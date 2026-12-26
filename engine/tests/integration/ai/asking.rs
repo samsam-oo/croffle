@@ -1,0 +1,415 @@
+//! `/ask` over both fake CLIs: the running CLI turn, new or resumed, gets
+//! the user's answer as the result of its call and goes on, with no message
+//! or turn of its own; meanwhile other calls finish, a message steers the
+//! turn, and one of another device waits in line; Stop and an engine that
+//! stopped close the card; and remembered answers and the asking mode reach
+//! only the chats they are for. What each request may hold is tested at the
+//! tool call in `ask_tools.rs`.
+
+use croffle_engine::Fault;
+use croffle_engine::chat;
+use croffle_proto::v1;
+use futures_util::SinkExt;
+use serde_json::{Value, json};
+use tokio::task::JoinHandle;
+
+use super::{
+    Env, POLL, Turn, WAIT, connect, encode, pair_device, read_until, send_chat, wait_until,
+};
+use crate::fakes::TOKEN_A;
+use crate::support::{RawResponse, request};
+
+const ASKING: &str = "/api/asking";
+
+/// The label of the answer that these tests have remembered.
+const LABEL: &str = "Weekly digest sentinel";
+
+fn ask() -> String {
+    let prompt = json!({
+        "title": "Report",
+        "questions": [
+            { "id": "rhythm", "type": "single_select", "title": "How often?",
+              "options": [{ "id": "daily", "label": "Every day" },
+                          { "id": "weekly", "label": LABEL }] },
+            { "id": "tone", "type": "text", "title": "Which tone?", "allow_delegate": true },
+        ],
+    });
+    format!("/ask {prompt}")
+}
+
+fn answered(card: &Value) -> Value {
+    json!({
+        "request_id": card["request_id"],
+        "status": "answered",
+        "answers": {
+            "rhythm": { "state": "answered", "option": "weekly" },
+            "tone": { "state": "delegated" },
+        },
+    })
+}
+
+/// An env whose default bot answers with `provider`'s account `alpha`.
+async fn env_on(provider: &str) -> Env {
+    let env = Env::start().await;
+    let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+    env.choose(env.bot, &[(provider, alpha, "")]).await;
+    env
+}
+
+/// The open cards as a device that connects now reads them.
+async fn cards(env: &Env) -> Vec<Value> {
+    let response = request(env.addr(), "GET", ASKING, &[&env.bearer()]).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    let body: Value = serde_json::from_str(&response.body).expect("JSON body");
+    body["requests"].as_array().expect("requests").clone()
+}
+
+/// The one open card, once `session` was asked after `after`.
+async fn card(env: &Env, session: i64, after: i64) -> Value {
+    let requested = env.wait_for(after, "ask_requested").await;
+    let mut cards = cards(env).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    let card = cards.remove(0);
+    assert_eq!(card["request_id"], json!(requested.text));
+    assert_eq!(card["session_id"], json!(session.to_string()));
+    card
+}
+
+async fn respond(env: &Env, body: &Value) -> RawResponse {
+    env.post(ASKING, body).await
+}
+
+async fn take(env: &Env, body: &Value) {
+    respond(env, body).await.assert_json(200, r#"{"ok":true}"#);
+}
+
+async fn done(task: JoinHandle<Result<(), Fault>>) -> Result<(), Fault> {
+    tokio::time::timeout(WAIT, task)
+        .await
+        .expect("turn ends in time")
+        .expect("send task joined")
+}
+
+/// The text of each answer `provider`'s CLI got for its calls, as it came.
+fn results(env: &Env, provider: &str) -> Vec<String> {
+    env.fakes
+        .lines(&format!("tool-{provider}-alpha"))
+        .iter()
+        .map(|line| {
+            let reply: Value = serde_json::from_str(line).expect("JSON tool reply");
+            let text = if provider == "codex" {
+                &reply["result"]["contentItems"][0]["text"]
+            } else {
+                &reply["response"]["response"]["mcp_response"]["result"]["content"][0]["text"]
+            };
+            text.as_str().expect("tool answer text").to_owned()
+        })
+        .collect()
+}
+
+/// The statuses of the `ask_resolved` events in `events`.
+fn closed(events: &[v1::Event]) -> Vec<Value> {
+    events
+        .iter()
+        .filter(|event| event.kind == "ask_resolved")
+        .map(|event| {
+            let record: Value = serde_json::from_str(&event.text).expect("JSON record");
+            record["status"].clone()
+        })
+        .collect()
+}
+
+/// The answer goes to the CLI turn that asked, in a new thread and in a
+/// resumed one, whose ID stays; nothing is sent as a message for it.
+async fn returns_to_the_running_turn(provider: &str) {
+    let env = env_on(provider).await;
+    env.fakes.plan(provider, TOKEN_A, "tools");
+    env.fakes.actions(&[ask()]);
+    for round in 1..=2 {
+        let before = env.events.latest().await.expect("latest cursor");
+        let task = env.spawn("Set up the report");
+        let card = card(&env, env.session, before).await;
+        assert_eq!(card["bot_id"], json!(env.bot.to_string()));
+        assert!(!task.is_finished());
+        assert_eq!(results(&env, provider).len(), round - 1);
+        let answer = answered(&card);
+        take(&env, &answer).await;
+        assert_eq!(done(task).await, Ok(()));
+
+        let told = results(&env, provider);
+        assert_eq!(told.len(), round, "{told:?}");
+        let told: Value = serde_json::from_str(&told[round - 1]).expect("JSON result");
+        assert_eq!(told, answer);
+        let turn = Turn::after(&env.events, before, env.session).await;
+        turn.assert_reply("tools done");
+        assert_eq!(turn.texts("user"), ["Set up the report"]);
+        assert_eq!(closed(&turn.events), [json!("answered")]);
+        let late = respond(&env, &answer).await;
+        assert_eq!(late.status, 409, "{late:?}");
+    }
+    let threads = env.fakes.lines(&format!("threads-{provider}"));
+    assert_eq!(threads.len(), 2, "{threads:?}");
+    let id = |line: &str| line.split(' ').nth(2).map(str::to_owned);
+    assert!(threads[0].starts_with("alpha start "), "{threads:?}");
+    assert!(threads[1].starts_with("alpha resume "), "{threads:?}");
+    assert_eq!(id(&threads[0]), id(&threads[1]));
+    env.finish(&[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_gets_the_answer_in_its_running_and_resumed_turn() {
+    returns_to_the_running_turn("codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_gets_the_answer_in_its_running_and_resumed_turn() {
+    returns_to_the_running_turn("claude").await;
+}
+
+/// While a card waits, a call the CLI sent with it finishes, a message of
+/// the same device steers the turn, and another device's message waits in
+/// line; none of them answers or closes the card.
+async fn the_chat_goes_on(provider: &str) {
+    let env = env_on(provider).await;
+    let (_, other_key) = pair_device(&env).await;
+    let session = env.session;
+    env.fakes.plan(provider, TOKEN_A, "parallel");
+    env.fakes
+        .actions(&[ask(), r#"/task {"op":"list"}"#.to_owned()]);
+    let start = env.events.latest().await.expect("latest cursor");
+    let mut ws = connect(env.addr(), &env.key, start).await;
+    let mut other = connect(env.addr(), &other_key, start).await;
+    ws.send(encode(send_chat(session, "first", None)))
+        .await
+        .expect("send first");
+    let card = card(&env, session, start).await;
+    wait_until(|| results(&env, provider).len() == 1).await;
+    let task = results(&env, provider).remove(0);
+    assert!(!task.contains("request_id"), "{task}");
+    env.fakes.plan(provider, TOKEN_A, "reply");
+
+    ws.send(encode(send_chat(session, "weekly please", None)))
+        .await
+        .expect("send steering");
+    read_until(&mut ws, session, |event| event.kind == "ai_steered").await;
+    other
+        .send(encode(send_chat(session, "later", None)))
+        .await
+        .expect("send another device's message");
+    read_until(&mut other, session, |event| {
+        event.kind == "user" && event.text == "later"
+    })
+    .await;
+    assert_eq!(cards(&env).await, std::slice::from_ref(&card), "still open");
+
+    let answer = answered(&card);
+    take(&env, &answer).await;
+    // The first turn's ending, then that of the message in line.
+    for _ in 0..2 {
+        read_until(&mut ws, session, |event| event.kind == "assistant").await;
+    }
+    let told = results(&env, provider);
+    assert_eq!(told.len(), 2, "{told:?}");
+    let told: Value = serde_json::from_str(&told[1]).expect("JSON result");
+    assert_eq!(told, answer);
+    let log = Turn::after(&env.events, start, session).await;
+    assert_eq!(log.texts("user"), ["first", "weekly please", "later"]);
+    assert_eq!(log.texts("ai_started").len(), 2, "{:?}", log.kinds());
+    assert_eq!(closed(&log.events), [json!("answered")]);
+    let steered = env.fakes.lines(&format!("steer-{provider}-alpha"));
+    assert_eq!(steered.len(), 1, "{steered:?}");
+    env.finish(&[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_works_steers_and_queues_while_a_card_waits() {
+    the_chat_goes_on("codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_works_steers_and_queues_while_a_card_waits() {
+    the_chat_goes_on("claude").await;
+}
+
+/// Stop cancels the card with the turn, the CLI never hears an answer, and
+/// the next message is answered as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_cancels_a_waiting_card() {
+    for provider in ["codex", "claude"] {
+        let env = env_on(provider).await;
+        env.fakes.plan(provider, TOKEN_A, "tools");
+        env.fakes.actions(&[ask()]);
+        let before = env.events.latest().await.expect("latest cursor");
+        let task = env.spawn("Set up the report");
+        let card = card(&env, env.session, before).await;
+        let turn = env.wait_for(before, "ai_started").await.cursor;
+        env.post(
+            "/api/ai/cancel",
+            &json!({"session_id": env.session, "turn": turn}),
+        )
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+        // Any event wakes the waiting call, which then notices the stop
+        // before the turn's own poll does.
+        env.events.notify();
+        // Refused from here on, whether or not the turn has ended.
+        let late = respond(&env, &answered(&card)).await;
+        assert_eq!(late.status, 409, "{late:?}");
+        assert_eq!(done(task).await, Ok(()));
+        let log = Turn::after(&env.events, before, env.session).await;
+        assert_eq!(log.terminal(), ("ai_cancelled", ""), "{provider}");
+        assert_eq!(closed(&log.events), [json!("cancelled")]);
+        assert!(cards(&env).await.is_empty());
+        env.fakes.assert_stopped(provider, "alpha").await;
+        let told = results(&env, provider);
+        assert!(told.is_empty(), "{provider}: {told:?}");
+
+        env.fakes.plan(provider, TOKEN_A, "reply");
+        let next = env.say("Never mind").await;
+        assert_eq!(next.terminal().0, "assistant");
+        assert!(closed(&next.events).is_empty());
+        env.finish(&[]).await;
+    }
+}
+
+/// An engine that stopped while a card waited closes it when it starts
+/// again: an answer from before is stale, and the question is not asked or
+/// answered again by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_interrupts_a_waiting_card() {
+    let env = env_on("claude").await;
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes.actions(&[ask()]);
+    let before = env.events.latest().await.expect("latest cursor");
+    let task = env.spawn("Set up the report");
+    let card = card(&env, env.session, before).await;
+    task.abort();
+    assert!(task.await.expect_err("aborted").is_cancelled());
+    env.fakes.assert_stopped("claude", "alpha").await;
+    // Here the engine lives on and lets go of the chat in the background.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let leased: bool =
+            sqlx::query_scalar("SELECT lease IS NOT NULL FROM croffle.sessions WHERE id = $1")
+                .bind(env.session)
+                .fetch_one(&env.pool)
+                .await
+                .expect("read lease");
+        if !leased {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "chat freed in time");
+        tokio::time::sleep(POLL).await;
+    }
+    chat::recover(&env.pool).await.expect("recover");
+
+    let log = Turn::after(&env.events, before, env.session).await;
+    assert_eq!(log.terminal(), ("ai_failed", chat::INTERRUPTED));
+    assert_eq!(closed(&log.events), [json!("interrupted")]);
+    assert!(cards(&env).await.is_empty());
+    let late = respond(&env, &answered(&card)).await;
+    assert_eq!(late.status, 409, "{late:?}");
+
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    let next = env.say("Are you back?").await;
+    next.assert_reply("Hello from alpha");
+    assert!(closed(&next.events).is_empty());
+    env.finish(&[]).await;
+}
+
+/// Everything the last Claude Code turn was given: its message and its
+/// guidance.
+fn given(env: &Env) -> String {
+    env.fakes.record("turn-claude-alpha") + &env.fakes.record("skill-claude-alpha")
+}
+
+/// A remembered answer comes back in the bot's own direct chats alone:
+/// not in a group it answers in, and not to another bot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remembered_answer_stays_in_the_bots_direct_chats() {
+    let env = env_on("claude").await;
+    let alpha: i64 = sqlx::query_scalar("SELECT id FROM croffle.ai_accounts")
+        .fetch_one(&env.pool)
+        .await
+        .expect("read the account");
+    let (bea, direct) = env.bot("Bea").await;
+    env.choose(bea, &[("claude", alpha, "")]).await;
+    let chat = async |members: Value, title: &str| -> i64 {
+        let created = env
+            .post(
+                "/api/chat/tree",
+                &json!({"op": "chat", "bot_id": env.bot, "members": members, "title": title,
+                    "folder_id": null}),
+            )
+            .await;
+        assert_eq!(created.status, 200, "{created:?}");
+        serde_json::from_str::<Value>(&created.body).expect("JSON answer")["id"]
+            .as_i64()
+            .expect("chat ID")
+    };
+    let second = chat(json!([]), "Second").await;
+    let room = chat(json!([env.bot, bea]), "Team").await;
+
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes.actions(&[ask()]);
+    let before = env.events.latest().await.expect("latest cursor");
+    let task = env.spawn("Set up the report");
+    let card = card(&env, env.session, before).await;
+    assert_eq!(card["can_remember"], json!(true));
+    let mut answer = answered(&card);
+    answer["remember"] = json!(["rhythm"]);
+    take(&env, &answer).await;
+    assert_eq!(done(task).await, Ok(()));
+    assert!(!given(&env).contains(LABEL), "not known before");
+
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    for (session, told) in [
+        (second, true),
+        (env.session, true),
+        (room, false),
+        (direct, false),
+    ] {
+        env.say_in(session, "And the next report?").await;
+        let given = given(&env);
+        assert!(given.contains("And the next report?"), "{given}");
+        assert_eq!(given.contains(LABEL), told, "session {session}: {given}");
+    }
+    env.finish(&[]).await;
+}
+
+/// The asking mode guides the next turn of its bot, and Balanced, the
+/// default, adds nothing to a plain message.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_asking_mode_guides_the_next_turn() {
+    let env = env_on("claude").await;
+    let mut seen = Vec::new();
+    for mode in [
+        None,
+        Some("autonomous"),
+        Some("collaborative"),
+        Some("balanced"),
+    ] {
+        if let Some(mode) = mode {
+            env.post("/api/ai/asking", &json!({"bot_id": env.bot, "mode": mode}))
+                .await
+                .assert_json(200, r#"{"ok":true}"#);
+        }
+        env.say("Plan my week")
+            .await
+            .assert_reply("Hello from alpha");
+        let line = env.fakes.record("turn-claude-alpha");
+        let message: Value = serde_json::from_str(line.trim_end()).expect("JSON turn record");
+        let prompt = message["message"]["content"]
+            .as_str()
+            .expect("prompt text")
+            .to_owned();
+        assert!(prompt.ends_with("Plan my week"), "{prompt}");
+        seen.push(prompt);
+    }
+    assert_eq!(seen[0], "Plan my week");
+    assert_eq!(seen[3], seen[0]);
+    assert_ne!(seen[1], seen[0]);
+    assert_ne!(seen[2], seen[0]);
+    assert_ne!(seen[1], seen[2]);
+    env.finish(&[]).await;
+}
