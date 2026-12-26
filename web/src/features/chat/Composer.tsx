@@ -89,6 +89,8 @@ function blocker(status: Engine["status"]): string | null {
       return "Connecting to the engine…";
     case "offline":
       return "Offline. You can send once the engine reconnects.";
+    case "suspended":
+    case "replaced":
     case "unpaired":
       return "Pair this device to send messages.";
   }

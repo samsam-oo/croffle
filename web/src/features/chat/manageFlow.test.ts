@@ -3,7 +3,7 @@ import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ManageOp } from "./manage";
-import { ManageFlow } from "./manageFlow";
+import { forgetManageFlows, manageFlow, ManageFlow } from "./manageFlow";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -318,6 +318,21 @@ describe("the server an MCP sign-in is for", () => {
 });
 
 describe("an approved MCP sign-in", () => {
+  it("drops a private link answered while another pairing took over", async () => {
+    approvalStatus = 200;
+    approvalPrivate = { url: SIGN_IN_URL };
+    const flow = manageFlow(KEY, APPROVAL_ID, "change_mcp_oauth");
+    flow.load();
+    await waitFor(() => {
+      expect(flow.snapshot().step).toBe("ready");
+    });
+    const approval = flow.approve({}, []);
+    forgetManageFlows("new-pairing");
+    await expect(approval).resolves.toBe(false);
+    expect(flow.snapshot().follow).toBeNull();
+    expect(statusReads()).toEqual([]);
+  });
+
   it("gives a browser the page to open and never asks an app", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     approvalStatus = 200;

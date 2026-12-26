@@ -243,7 +243,13 @@ export interface ChatHistory {
 }
 
 export type EngineStatus =
-  "unpaired" | "pairing" | "connecting" | "online" | "offline";
+  | "unpaired"
+  | "pairing"
+  | "connecting"
+  | "online"
+  | "offline"
+  | "suspended"
+  | "replaced";
 
 /**
  * What an unpaired device needs next: `required` a pairing link, `refused`

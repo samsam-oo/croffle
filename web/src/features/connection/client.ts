@@ -21,6 +21,8 @@ import type {
   TreeChange,
 } from "./types";
 
+import { inAndroidApp } from "../../android";
+import { cancelPushChoice } from "../../browserPush";
 import { inDesktopApp } from "../../desktop";
 import { haptic, inIosApp } from "../../ios";
 import { type LiveEvent, notifyLive } from "../../liveNotifications";
@@ -28,6 +30,7 @@ import { canChangeServer } from "../../server";
 import { cancelTurn } from "../ai/api";
 import { disconnectNotifications } from "../settings/notificationPlatform";
 import { clearKey, loadKey, saveKey } from "../storage";
+import { PairingStore } from "../storage/pairing";
 import { compactTurn } from "./compact";
 import * as api from "./http";
 import {
@@ -144,12 +147,14 @@ function checkedName(name: string): string | null {
 
 export const MESSAGES = {
   badToken:
-    "This pairing link is invalid, expired, already used, or not a device link. Make sure it came from croffle-engine pair device, or ask for a new one.",
+    "This pairing link is invalid, expired, already used, or not a device link. Ask for a new invitation or pairing link for your account.",
   pairLimited: "Too many pairing attempts. Wait a minute and try again.",
   saveFailed:
     "Could not store the device key on this device, so the new pairing was undone. Fix the key store, then pair again with a new link.",
   storeFailed:
     "The device key store could not be read, so pairing is blocked and the link was not used. Unlock the system's key store or clear this site's stored data, then try again.",
+  androidStoreFailed:
+    "The device key could not be read, so the pairing link was not used. Unlock your Android device and reopen croffle, then try again.",
   keychainFailed:
     "Keychain could not be read, so pairing is blocked and the link was not used. Unlock Keychain, then try again.",
   computerFailed:
@@ -227,13 +232,10 @@ function codeMessage(code: string): string {
   }
 }
 
-/**
- * Whether the iOS app is in the background. It then holds no connection: iOS
- * goes on answering the engine's pings for a while, and a device that
- * answers gets no notification.
- */
+/** A background socket can still answer pings, suppressing mobile push. */
 function away(): boolean {
-  return inIosApp() && document.visibilityState === "hidden";
+  if (document.visibilityState !== "hidden") return false;
+  return inIosApp() || inAndroidApp();
 }
 
 /** What went wrong creating a bot with a chosen AI account and model. */
@@ -261,7 +263,12 @@ export class EngineClient {
   /** Bumped on disconnect, so a pairing still in flight is discarded. */
   #epoch = 0;
 
+  readonly #store = new PairingStore();
+  #unwatch: (() => void) | undefined;
   #key = "";
+  /** Kept for replacement or disconnect only, never exposed to the UI. */
+  #suspended = "";
+  #replaced = false;
   #error: string | null = null;
   /** Told only while unpaired; null while the last key is being removed. */
   #linkNeed: LinkNeed | null = null;
@@ -380,6 +387,7 @@ export class EngineClient {
       return;
     }
     this.#running = true;
+    this.#unwatch = this.#store.watch(this.#checkStore);
     window.addEventListener("online", this.#onOnline);
     document.addEventListener("visibilitychange", this.#onVisibility);
     if (this.#loaded) {
@@ -395,6 +403,7 @@ export class EngineClient {
       return;
     }
     this.#running = false;
+    this.#unwatch?.();
     window.removeEventListener("online", this.#onOnline);
     document.removeEventListener("visibilitychange", this.#onVisibility);
     this.#close();
@@ -402,7 +411,7 @@ export class EngineClient {
   };
 
   readonly pair = (input: string): void => {
-    if (this.#pairing) {
+    if (this.#pairing || this.#replaced) {
       return;
     }
     const parsed = pairingToken(input, window.location.origin);
@@ -420,8 +429,7 @@ export class EngineClient {
 
   /** Forgets the key on this device; the engine keeps the device listed. */
   readonly disconnect = (): void => {
-    this.#epoch += 1;
-    this.#forget(null);
+    if (!this.#replaced) this.#forget(null);
   };
 
   readonly send = (
@@ -892,9 +900,11 @@ export class EngineClient {
   }
 
   #status(): EngineStatus {
+    if (this.#replaced) return "replaced";
     if (this.#pairing) {
       return "pairing";
     }
+    if (this.#suspended !== "") return "suspended";
     if (!this.#loaded) {
       return "connecting";
     }
@@ -1004,14 +1014,56 @@ export class EngineClient {
     return this.#loading;
   }
 
+  /** A change elsewhere ends this tab, never signs it into another account. */
+  readonly #checkStore = (): void => {
+    if (this.#replaced || this.#blocked !== null) return;
+    void this.#checkCurrent();
+  };
+
+  async #checkCurrent(): Promise<boolean> {
+    await this.#loading;
+    await this.#clearing;
+    const key = this.#suspended || this.#key;
+    const epoch = this.#epoch;
+    const current = await this.#store.current(key).catch(() => false);
+    if (epoch !== this.#epoch || key !== (this.#suspended || this.#key)) {
+      return false;
+    }
+    if (!current) this.#replace();
+    return current && !this.#replaced;
+  }
+
+  #replace(): void {
+    this.#epoch += 1;
+    this.#replaced = true;
+    cancelPushChoice();
+    this.#close();
+    this.#clearData();
+    this.#suspended = "";
+    this.#key = "";
+    this.#error = null;
+    this.#emit();
+  }
+
   async #redeem(token: string): Promise<void> {
     const epoch = this.#epoch;
+    const previous = this.#suspended || this.#key;
     // A removal that is still under way could take the new key with it.
     await this.#clearing;
     if (!(await this.#storeReady())) {
       this.#pairing = false;
       this.#error = this.#blockedMessage();
       this.#linkNeed = "held";
+      this.#emit();
+      return;
+    }
+    // A form or link may have been waiting in this tab while a different
+    // tab paired. In that case leave both its key and this token alone.
+    if (
+      previous !== (this.#suspended || this.#key) ||
+      !(await this.#checkCurrent())
+    ) {
+      this.#pairing = false;
       this.#emit();
       return;
     }
@@ -1030,21 +1082,31 @@ export class EngineClient {
       await this.#undo(paired, null);
       return;
     }
+    let saved: boolean;
     try {
-      await saveKey(paired.key);
+      saved = await this.#store.change(previous, async () => {
+        await saveKey(paired.key);
+        // End the old opt-in before releasing the pairing lock to other tabs.
+        if (previous !== "") disconnectNotifications(previous);
+      });
     } catch {
       // The previous key, if any, stays in use.
       await this.#undo(paired, MESSAGES.saveFailed);
       return;
     }
-    if (epoch !== this.#epoch) {
-      this.#forget(null);
+    if (!saved) {
+      this.#replace();
       await this.#undo(paired, null);
       return;
     }
-    // A replacement must not inherit the previous pairing’s opt-in.
-    if (this.#key === "") haptic("success");
-    else disconnectNotifications(this.#key);
+    if (epoch !== this.#epoch) {
+      // A disconnect raced the write. Never erase a newer tab's pairing.
+      await this.#store.change(paired.key, clearKey).catch(() => false);
+      await this.#undo(paired, null);
+      return;
+    }
+    if (previous === "") haptic("success");
+    this.#suspended = "";
     this.#pairing = false;
     this.#close();
     this.#clearData();
@@ -1075,6 +1137,7 @@ export class EngineClient {
       case "unsupported":
         return MESSAGES.storeUnsupported;
       case "failed":
+        if (inAndroidApp()) return MESSAGES.androidStoreFailed;
         if (inIosApp()) return MESSAGES.keychainFailed;
         return canChangeServer() || inDesktopApp()
           ? MESSAGES.computerFailed
@@ -1112,27 +1175,49 @@ export class EngineClient {
 
   /** Drops the key here and in storage, with all engine data. */
   #forget(error: string | null): void {
+    this.#epoch += 1;
+    const previous = this.#suspended || this.#key;
     this.#close();
     this.#clearData();
-    disconnectNotifications(this.#key, error !== null);
+    this.#suspended = "";
     this.#key = "";
     this.#error = error;
     this.#linkNeed = null;
     this.#emit();
-    const clearing: Promise<void> = clearKey().then(
-      () => {
-        // Not over a later removal, or an error that came up meanwhile.
-        if (this.#clearing !== clearing || this.#linkNeed !== null) return;
-        this.#linkNeed = "required";
-        this.#emit();
-      },
-      () => {
-        this.#error = MESSAGES.clearFailed;
-        this.#linkNeed = "held";
-        this.#emit();
-      },
-    );
+    const clearing: Promise<void> = this.#store
+      .change(previous, () => {
+        disconnectNotifications(previous, error !== null);
+        return clearKey();
+      })
+      .then(
+        (cleared) => {
+          // Not over a later removal, or an error that came up meanwhile.
+          if (this.#clearing !== clearing || this.#linkNeed !== null) return;
+          if (!cleared) {
+            this.#replace();
+            return;
+          }
+          this.#linkNeed = "required";
+          this.#emit();
+        },
+        () => {
+          this.#error = MESSAGES.clearFailed;
+          this.#linkNeed = "held";
+          this.#emit();
+        },
+      );
     this.#clearing = clearing;
+  }
+
+  /** A suspended account may be restored. Keep the key, not its contents. */
+  #suspend(): void {
+    cancelPushChoice();
+    this.#close();
+    this.#clearData();
+    this.#suspended = this.#key;
+    this.#key = "";
+    this.#error = null;
+    this.#emit();
   }
 
   #clearData(): void {
@@ -1182,12 +1267,12 @@ export class EngineClient {
     }
   };
 
-  /** Reconnects where it left off once the iOS app is shown again. */
+  /** Reconnects where it left off once the mobile app is shown again. */
   readonly #onVisibility = (): void => {
     if (away()) {
       this.#close();
       this.#emit();
-    } else if (inIosApp()) {
+    } else if (inIosApp() || inAndroidApp()) {
       this.#connect();
     }
   };
@@ -1661,9 +1746,18 @@ export class EngineClient {
   }
 
   #refused(code: string): void {
-    if (code === "unauthorized" || code === "forbidden") {
+    if (code === "unauthorized") {
       this.#forget(MESSAGES.unauthorized);
       return;
+    }
+    if (code === "forbidden") {
+      if (!this.#ready) {
+        this.#suspend();
+        return;
+      }
+      // After Ready a single action can also be forbidden. Ask a route
+      // that every active device may read before locking the workspace.
+      this.#fetch("devices");
     }
     if (!this.#ready) {
       // Refused before Ready: the engine closes the socket next.
@@ -1741,6 +1835,10 @@ export class EngineClient {
       if (fresh()) {
         this.#unread.add(resource);
         if (error instanceof api.RequestError) {
+          if (resource === "devices" && error.status === 403) {
+            this.#suspend();
+            return;
+          }
           this.#failed(key, error);
         } else {
           this.#error ??= this.#ready

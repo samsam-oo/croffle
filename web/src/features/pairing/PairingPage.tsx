@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode, type SubmitEvent } from "react";
+import { inAndroidApp } from "../../android";
 import { inIosApp } from "../../ios";
 import { canChangeServer, useServerSetup } from "../../server";
 import { CroffleMark } from "../shell/CroffleMark";
@@ -59,8 +60,15 @@ export function PairingPage({
   const errorId = useId();
 
   const problem = missing ? "Paste a pairing link or token first." : error;
-  const inApp = canChangeServer();
+  const android = inAndroidApp();
+  const changeable = canChangeServer();
+  const inApp = android || changeable;
   const host = inApp ? "this app" : "this browser";
+  const keyPlace = android
+    ? "encrypted on this device"
+    : inIosApp()
+      ? "in Keychain"
+      : "on this computer";
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -102,7 +110,8 @@ export function PairingPage({
         </div>
         <div className="flex flex-col gap-3">
           <p className="text-sm font-medium text-foreground">
-            On the engine host, run
+            Paste the invitation for your account or a pairing link from another
+            device. For the original owner account, run this on the engine host:
           </p>
           <code
             className="
@@ -111,15 +120,24 @@ export function PairingPage({
             "
           >
             croffle-engine pair device{" "}
-            <span className="whitespace-nowrap">{"<engine-origin>"}</span>
+            {android ? (
+              window.location.origin
+            ) : (
+              <span className="whitespace-nowrap">{"<engine-origin>"}</span>
+            )}
           </code>
           <p className="text-sm text-muted-foreground">
-            Replace{" "}
-            <code className="font-mono whitespace-nowrap">
-              {"<engine-origin>"}
-            </code>{" "}
-            with the address you use to open croffle, including the scheme,
-            host, and port. Then{" "}
+            {android ? null : (
+              <>
+                Replace{" "}
+                <code className="font-mono whitespace-nowrap">
+                  {"<engine-origin>"}
+                </code>{" "}
+                with the address you use to open croffle, including the scheme,
+                host, and port.{" "}
+              </>
+            )}
+            Then{" "}
             {connecting
               ? "paste the printed link below; this page holds the app's request."
               : inApp
@@ -168,7 +186,7 @@ export function PairingPage({
             <p id={hintId} className="text-xs text-muted-foreground">
               Links work once and expire after five minutes.{" "}
               {inApp
-                ? `This app keeps its device key ${inIosApp() ? "in Keychain" : "on this computer"} until you disconnect or revoke it.`
+                ? `This app keeps its device key ${keyPlace} until you disconnect or revoke it.`
                 : "This browser keeps its device key until you disconnect or revoke it."}
             </p>
           </div>
@@ -179,7 +197,7 @@ export function PairingPage({
             {pairing ? "Pairing…" : "Pair device"}
           </Button>
         </form>
-        {inApp ? <CurrentServer pairing={pairing} /> : null}
+        {changeable ? <CurrentServer pairing={pairing} /> : null}
       </div>
       {/* After the form in focus order. */}
       <div className="absolute top-3 right-3">{corner}</div>

@@ -198,8 +198,7 @@ export async function loadNotificationChoices(
 /**
  * Sends a reply to the chat, or an answer to the exact question. An answer
  * is never sent as a message, whatever became of its question. `current`
- * tells whether `engine` is still the pairing in use, right before sending:
- * `engine.send` outlives a pairing and would use the next one's connection.
+ * tells whether `engine` is still the pairing in use, right before sending.
  */
 export async function sendNotificationResponse(
   engine: Pick<Engine, "key" | "send" | "status">,

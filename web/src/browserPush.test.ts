@@ -60,6 +60,9 @@ function setup(origin: (typeof SECURE_ORIGINS)[number] = SECURE_ORIGINS[0]) {
   const registration = {
     scope: new URL("/assets/", origin).href,
     pushManager: manager,
+    getNotifications: vi.fn<() => Promise<{ close: () => void }[]>>(() =>
+      Promise.resolve([]),
+    ),
     active: {} as object | null,
     installing: Object.assign(new EventTarget(), { state: "installing" }),
   };
@@ -201,6 +204,16 @@ describe("browser push", () => {
     await expect(checkBrowserPush(KEY)).rejects.toThrow("denied");
     expect(manager.subscribe).toHaveBeenCalledTimes(4);
     expect(permissions.requestPermission).toHaveBeenCalledOnce();
+  });
+
+  it("closes a previous pairing's delivered previews when disconnected", async () => {
+    const { registration, browser } = setup();
+    await enableBrowserPush(KEY);
+    const close = vi.fn();
+    registration.getNotifications.mockResolvedValueOnce([{ close }]);
+    await disableBrowserPush(KEY);
+    expect(close).toHaveBeenCalledOnce();
+    expect(browser.subscription).toBeNull();
   });
 
   it("does not resurrect an offline opt-out when the engine still has an endpoint", async () => {

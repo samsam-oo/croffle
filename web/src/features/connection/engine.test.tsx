@@ -4,6 +4,7 @@ import {
   createEvent,
   fireEvent,
   render,
+  renderHook,
   screen,
   within,
 } from "@testing-library/react";
@@ -27,7 +28,7 @@ import {
 } from "../../generated/croffle/v1/envelope_pb";
 import type { ChatTree, Engine, HistoryPage, TreeChange } from "./types";
 
-import { appleNotifications } from "../../appleNotifications";
+import { nativeNotifications } from "../../nativeNotifications";
 import { haptic } from "../../ios";
 import { subscribeLiveNotifications } from "../../liveNotifications";
 import { clearKey, loadKey, saveKey } from "../storage";
@@ -55,9 +56,9 @@ vi.mock(import("../../ios"), async (importOriginal) => ({
   haptic: vi.fn(),
 }));
 
-vi.mock(import("../../appleNotifications"), async (importOriginal) => ({
+vi.mock(import("../../nativeNotifications"), async (importOriginal) => ({
   ...(await importOriginal()),
-  appleNotifications: vi.fn(() => Promise.resolve({ token: null })),
+  nativeNotifications: vi.fn(() => Promise.resolve({ token: null })),
 }));
 
 const TOKEN = "cd".repeat(32);
@@ -304,8 +305,14 @@ beforeEach(() => {
   routes = new Map();
   defaults();
   vi.mocked(loadKey).mockResolvedValue(null);
-  vi.mocked(saveKey).mockResolvedValue();
-  vi.mocked(clearKey).mockResolvedValue();
+  vi.mocked(saveKey).mockImplementation((key) => {
+    vi.mocked(loadKey).mockResolvedValue(key);
+    return Promise.resolve();
+  });
+  vi.mocked(clearKey).mockImplementation(() => {
+    vi.mocked(loadKey).mockResolvedValue(null);
+    return Promise.resolve();
+  });
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal(
     "fetch",
@@ -530,6 +537,7 @@ describe("pairing and authentication", () => {
     expect(calls.some((call) => call.url === "/api/pair")).toBe(false);
     expect(saveKey).not.toHaveBeenCalled();
 
+    vi.mocked(loadKey).mockResolvedValue(null);
     removed();
     await settle();
     expect(saveKey).toHaveBeenCalledExactlyOnceWith(KEY);
@@ -599,6 +607,101 @@ describe("pairing and authentication", () => {
     expect(state().error).toContain("Settings → Devices");
     expect(state().error).not.toMatch(/\d/);
     expect(state().error).not.toContain(KEY);
+  });
+
+  it("does not redeem over a pairing saved in a second tab", async () => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    vi.mocked(loadKey).mockResolvedValue(OTHER_KEY);
+    engine.pair(TOKEN);
+    await settle();
+    expect(calls).toEqual([]);
+    expect(saveKey).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ status: "replaced", key: "" });
+  });
+
+  it("undoes only its own invitation if another tab won during redemption", async () => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    routes.set("POST /api/pair", () => {
+      vi.mocked(loadKey).mockResolvedValue(OTHER_KEY);
+      return { status: 200, body: `{"id":2,"key":"${KEY}","kind":"device"}` };
+    });
+    route("POST", "/api/devices/2/revoke", 200, revoked(2));
+    engine.pair(TOKEN);
+    await settle();
+    expect(calls.at(-1)).toMatchObject({
+      url: "/api/devices/2/revoke",
+      authorization: `Bearer ${KEY}`,
+    });
+    expect(saveKey).not.toHaveBeenCalled();
+    expect(clearKey).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ status: "replaced", key: "" });
+  });
+
+  it("drops a stale tab's workspace, not the replacement key or its alerts", async () => {
+    const { state, socket } = await online([event(1n, "user")]);
+    vi.mocked(loadKey).mockResolvedValue(OTHER_KEY);
+    localStorage.setItem("croffle.tab-notifications", "true");
+    onTestFinished(() => {
+      localStorage.removeItem("croffle.tab-notifications");
+    });
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: "croffle.device-key" }),
+    );
+    await settle();
+    expect(socket.closed).toBe(true);
+    expect(state()).toMatchObject({
+      status: "replaced",
+      key: "",
+      events: [],
+      bots: [],
+      tree: null,
+      deviceId: 0n,
+    });
+    expect(clearKey).not.toHaveBeenCalled();
+    expect(localStorage.getItem("croffle.tab-notifications")).toBe("true");
+  });
+
+  it("does not clear another tab's new key or alerts on a late refusal", async () => {
+    const { state, socket } = await online([event(1n, "user")]);
+    vi.mocked(loadKey).mockResolvedValue(OTHER_KEY);
+    localStorage.setItem("croffle.tab-notifications", "true");
+    onTestFinished(() => {
+      localStorage.removeItem("croffle.tab-notifications");
+    });
+    socket.receive(failure("unauthorized"));
+    await settle();
+    expect(clearKey).not.toHaveBeenCalled();
+    expect(localStorage.getItem("croffle.tab-notifications")).toBe("true");
+    expect(state()).toMatchObject({ key: "", events: [], status: "replaced" });
+  });
+
+  it("locks a suspended workspace but keeps its pairing for reinstatement", async () => {
+    const { state, socket } = await online([event(1n, "user")]);
+    route("GET", "/api/devices", 403, `{"error":"forbidden"}`);
+    socket.receive(failure("forbidden"));
+    await settle();
+    expect(socket.closed).toBe(true);
+    expect(clearKey).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({
+      status: "suspended",
+      key: "",
+      events: [],
+      bots: [],
+      devices: [],
+      tree: null,
+      deviceId: 0n,
+    });
+    const fresh = client();
+    fresh.engine.start();
+    await settle();
+    latest().open();
+    latest().receive(failure("forbidden"));
+    expect(fresh.state().status).toBe("suspended");
+    expect(clearKey).not.toHaveBeenCalled();
   });
 
   it("does not transfer tab alerts to a replacement pairing", async () => {
@@ -699,6 +802,7 @@ describe("pairing and authentication", () => {
   });
 
   it.each([
+    ["Android", "Android", "croffleAndroid", MESSAGES.androidStoreFailed],
     ["Keychain", "iOS", "croffleIos", MESSAGES.keychainFailed],
     ["this computer", "macOS", "croffleServer", MESSAGES.computerFailed],
     ["this computer", "Windows", "croffleDesktop", MESSAGES.computerFailed],
@@ -740,8 +844,9 @@ describe("pairing and authentication", () => {
     expect(state().status).toBe("online");
 
     engine.disconnect();
-    expect(clearKey).toHaveBeenCalledOnce();
     expect(socket.closed).toBe(true);
+    await settle();
+    expect(clearKey).toHaveBeenCalledOnce();
     expect(state()).toMatchObject({
       status: "unpaired",
       key: "",
@@ -757,6 +862,7 @@ describe("pairing and authentication", () => {
     const { state, socket } = await online([event(1n, "user")]);
     socket.receive(failure("unauthorized"));
     socket.end();
+    await settle();
     expect(clearKey).toHaveBeenCalledOnce();
     expect(state()).toMatchObject({
       status: "unpaired",
@@ -3789,6 +3895,7 @@ describe("chat history", () => {
     await expect(engine.history(1n, { before: 5n })).rejects.toMatchObject({
       status: 401,
     });
+    await settle();
     expect(clearKey).toHaveBeenCalledOnce();
     expect(state()).toMatchObject({
       status: "unpaired",
@@ -3865,11 +3972,35 @@ describe("chat history", () => {
 
 describe("notification cleanup", () => {
   it("clears tab alerts when revoked elsewhere", async () => {
-    const { socket } = await online();
+    const { socket, state } = await online();
     localStorage.setItem("croffle.tab-notifications", "true");
     socket.receive(failure("unauthorized"));
+    expect(state().key).toBe("");
+    // Shared preferences are cleared only after checking the stored key.
+    await settle();
+    expect(clearKey).toHaveBeenCalledOnce();
     expect(localStorage.getItem("croffle.tab-notifications")).toBeNull();
   });
+
+  it.each(["browser", "Mac"])(
+    "keeps live notifications connected in the background on %s",
+    async (platform) => {
+      if (platform === "Mac") {
+        document.documentElement.dataset["croffleMac"] = "true";
+        onTestFinished(() => {
+          document.documentElement.removeAttribute("data-croffle-mac");
+        });
+      }
+      const { socket } = await online();
+      const notify = vi.fn();
+      onTestFinished(subscribeLiveNotifications(notify));
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(socket.closed).toBe(false);
+      socket.receive(event(1n, "assistant", { text: "done" }));
+      expect(notify.mock.calls).toEqual([[1n]]);
+    },
+  );
 
   it("disables Mac alerts and removes the paired device’s send token", async () => {
     document.documentElement.dataset["croffleMac"] = "true";
@@ -3879,7 +4010,7 @@ describe("notification cleanup", () => {
     const { engine } = await online();
     engine.disconnect();
     await settle();
-    expect(appleNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
+    expect(nativeNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
     expect(calls.at(-1)).toMatchObject({
       url: "/api/notifications",
       authorization: `Bearer ${KEY}`,
@@ -3888,7 +4019,8 @@ describe("notification cleanup", () => {
   });
 });
 
-describe("the iOS app", () => {
+describe.each(["iOS", "Android"])("the %s app", (os) => {
+  const marker = os === "Android" ? "data-croffle-android" : "data-croffle-ios";
   let visibility: DocumentVisibilityState = "visible";
 
   function show(state: DocumentVisibilityState) {
@@ -3901,12 +4033,12 @@ describe("the iOS app", () => {
     vi.spyOn(document, "visibilityState", "get").mockImplementation(
       () => visibility,
     );
-    document.documentElement.dataset["croffleIos"] = "true";
+    document.documentElement.setAttribute(marker, "true");
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-    document.documentElement.removeAttribute("data-croffle-ios");
+    document.documentElement.removeAttribute(marker);
   });
 
   it("holds no connection in the background, and resumes where it was", async () => {
@@ -3939,37 +4071,17 @@ describe("the iOS app", () => {
     expect(FakeSocket.sockets).toHaveLength(2);
   });
 
-  it.each(["browser", "Mac"])(
-    "keeps live notifications connected in the background on %s",
-    async (platform) => {
-      document.documentElement.removeAttribute("data-croffle-ios");
-      if (platform === "Mac") {
-        document.documentElement.dataset["croffleMac"] = "true";
-        onTestFinished(() => {
-          document.documentElement.removeAttribute("data-croffle-mac");
-        });
-      }
-      const { socket } = await online();
-      const notify = vi.fn();
-      onTestFinished(subscribeLiveNotifications(notify));
-      show("hidden");
-      expect(socket.closed).toBe(false);
-      socket.receive(event(1n, "assistant", { text: "done" }));
-      expect(notify.mock.calls).toEqual([[1n]]);
-    },
-  );
-
   it("ends notifications before it forgets the key, whatever the engine says", async () => {
     route("POST", "/api/notifications", 503, `{"error":"unavailable"}`);
     const { engine, state } = await online();
-    expect(appleNotifications).not.toHaveBeenCalled();
+    expect(nativeNotifications).not.toHaveBeenCalled();
     engine.disconnect();
-    expect(appleNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
+    await settle();
+    expect(nativeNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
     expect(clearKey).toHaveBeenCalledOnce();
     expect(
-      vi.mocked(appleNotifications).mock.invocationCallOrder[0],
+      vi.mocked(nativeNotifications).mock.invocationCallOrder[0],
     ).toBeLessThan(vi.mocked(clearKey).mock.invocationCallOrder[0] ?? 0);
-    await settle();
     expect(calls.at(-1)).toMatchObject({
       url: "/api/notifications",
       authorization: `Bearer ${KEY}`,
@@ -3979,9 +4091,11 @@ describe("the iOS app", () => {
   });
 
   it("pairs and unpairs without waiting for notification commands", async () => {
-    vi.mocked(appleNotifications).mockReturnValue(new Promise(() => undefined));
+    vi.mocked(nativeNotifications).mockReturnValue(
+      new Promise(() => undefined),
+    );
     onTestFinished(() => {
-      vi.mocked(appleNotifications).mockResolvedValue({ token: null });
+      vi.mocked(nativeNotifications).mockResolvedValue({ token: null });
     });
     const { engine, state } = client();
     engine.start();
@@ -4004,7 +4118,8 @@ describe("the iOS app", () => {
   it("ends notifications when this device was revoked elsewhere", async () => {
     const { socket, state } = await online();
     socket.receive(failure("unauthorized"));
-    expect(appleNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
+    await settle();
+    expect(nativeNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
     expect(state().error).toBe(MESSAGES.unauthorized);
   });
 
@@ -4012,10 +4127,10 @@ describe("the iOS app", () => {
     vi.mocked(loadKey).mockRejectedValueOnce(new Error("locked"));
     client().engine.start();
     await settle();
-    expect(appleNotifications).not.toHaveBeenCalled();
+    expect(nativeNotifications).not.toHaveBeenCalled();
     client().engine.start();
     await settle();
-    expect(appleNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
+    expect(nativeNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
   });
 });
 
@@ -4063,6 +4178,48 @@ describe("useEngine", () => {
 
     view.unmount();
     expect(socket.closed).toBe(true);
+  });
+
+  it("refuses stale actions even with identical device, chat and bot IDs", async () => {
+    vi.mocked(loadKey).mockResolvedValue(KEY);
+    const view = renderHook(useEngine);
+    await act(settle);
+    act(() => {
+      latest().open();
+      latest().receive(event(1n, "user", { text: "private" }));
+      latest().receive(ready(2n, 1n));
+    });
+    await act(settle);
+    const old = view.result.current;
+    route(
+      "POST",
+      "/api/pair",
+      200,
+      `{"id":2,"key":"${OTHER_KEY}","kind":"device"}`,
+    );
+    act(() => {
+      old.pair(TOKEN);
+    });
+    await act(settle);
+    const socket = latest();
+    act(() => {
+      socket.open();
+      socket.receive(ready(2n, 0n));
+    });
+    await act(settle);
+    expect(view.result.current).toMatchObject({
+      status: "online",
+      key: OTHER_KEY,
+      events: [],
+      deviceId: 2n,
+    });
+    expect(old.send(1n, "wrong account")).toBe(false);
+    old.decide(1n, true);
+    old.disconnect();
+    expect(socket.closed).toBe(false);
+    expect(socket.sent.map(({ case: kind }) => kind)).toEqual(["authenticate"]);
+    expect(view.result.current.send(1n, "right account")).toBe(true);
+    view.unmount();
   });
 
   it("does not auto-pair over a stored key while loading", async () => {

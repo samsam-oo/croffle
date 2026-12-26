@@ -193,6 +193,14 @@ describe("browser without WebCrypto", () => {
     await expect(loadKey()).resolves.toBe(KEY);
   });
 
+  it("never erases a newer pairing while cleaning up the old vault", async () => {
+    await saveKey(KEY);
+    const clearing = clearKey();
+    localStorage.setItem(PLAIN_ENTRY, OTHER);
+    await expect(clearing).rejects.toThrow("pairing changed");
+    await expect(loadKey()).resolves.toBe(OTHER);
+  });
+
   it("clears localStorage and the vault", async () => {
     await saveKey(KEY);
     await clearKey();
