@@ -157,8 +157,8 @@ function FriendChoice({
 /**
  * Private bot names pick just that bot; + keeps the private group. A friend
  * or their bot switches to a shared audience, then rows toggle in place.
- * My bots never tag along. Bringing one is a separate, permission-checked
- * choice in the action row, inside the picker even on a phone.
+ * With friends selected, My bots toggles one bot for the shared chat.
+ * Neither choosing a recipient nor switching audiences grants access.
  */
 export function RecipientPicker({
   bots,
@@ -203,21 +203,13 @@ export function RecipientPicker({
     useFloatingList<HTMLDivElement>(shown && wide, setOpen);
   const shared = selected.length > 0;
   const empty = !shared && to.length === 0;
-  const names = shared
-    ? selected.map(recipientName).join(", ")
-    : empty
-      ? "Choose recipients"
-      : namesOf(to, labels);
+  const names = selected.map(recipientName);
+  if (to.length > 0) names.push(namesOf(to, labels));
   const show = () => {
     if (!shown) {
       setQuery("");
       setOpen(true);
     }
-  };
-  const pick = (id: number) => {
-    if (wide) close();
-    else setOpen(false);
-    onChoose([id]);
   };
   const filter = (value: string) => {
     setQuery(value);
@@ -229,13 +221,24 @@ export function RecipientPicker({
     if (wide || query !== "") search.current?.focus();
     if (query !== "") filter("");
   };
+  const pick = (id: number) => {
+    if (shared) {
+      onChoose(to[0] === id ? [] : [id]);
+      continueSearch();
+    } else {
+      if (wide) close();
+      else setOpen(false);
+      onChoose([id]);
+    }
+  };
   const select = (choice: FriendRecipient) => {
     onSelect(toggleFriend(selected, choice));
     continueSearch();
   };
   const remove = (index: number) => {
-    if (shared) onSelect(selected.filter((_, i) => i !== index));
-    else onChoose(to.filter((_, i) => i !== index));
+    if (index < selected.length)
+      onSelect(selected.filter((_, i) => i !== index));
+    else onChoose(to.filter((_, i) => selected.length + i !== index));
     if (wide || shown) search.current?.focus();
     else trigger.current?.focus();
     show();
@@ -254,7 +257,7 @@ export function RecipientPicker({
     }
     if (event.key === "Backspace" && query === "" && !empty) {
       event.preventDefault();
-      if (!event.repeat) remove((shared ? selected : to).length - 1);
+      if (!event.repeat) remove(selected.length + to.length - 1);
     } else if (event.key === "Enter") {
       event.preventDefault();
       if (event.repeat || confirming || query.trim() === "") return;
@@ -268,26 +271,6 @@ export function RecipientPicker({
 
   const chips = (
     <>
-      {to.map((id, index) => {
-        const label = labels.get(id) ?? "Unknown bot";
-        return (
-          <Chip
-            key={id}
-            label={label}
-            name={label}
-            avatar={
-              <BotAvatar
-                name={bots.find((bot) => bot.id === id)?.name ?? label}
-                size="sm"
-              />
-            }
-            disabled={disabled}
-            onRemove={() => {
-              remove(index);
-            }}
-          />
-        );
-      })}
       {selected.map((choice, index) => (
         <Chip
           key={choice.key}
@@ -314,6 +297,26 @@ export function RecipientPicker({
           }}
         />
       ))}
+      {to.map((id, index) => {
+        const label = labels.get(id) ?? "Unknown bot";
+        return (
+          <Chip
+            key={id}
+            label={label}
+            name={label}
+            avatar={
+              <BotAvatar
+                name={bots.find((bot) => bot.id === id)?.name ?? label}
+                size="sm"
+              />
+            }
+            disabled={disabled}
+            onRemove={() => {
+              remove(selected.length + index);
+            }}
+          />
+        );
+      })}
     </>
   );
   const triggerButton = (
@@ -321,7 +324,7 @@ export function RecipientPicker({
       ref={trigger}
       variant="ghost"
       size="sm"
-      aria-label={`To ${names}`}
+      aria-label={`To ${empty ? "Choose recipients" : names.join(", ")}`}
       aria-expanded={shown}
       aria-controls={shown ? listId : undefined}
       disabled={disabled}
@@ -475,18 +478,25 @@ export function RecipientPicker({
               >
                 <h3 className="text-sm font-semibold">My bots</h3>
                 <span className="text-xs text-muted-foreground">
-                  {shared ? "Switch to a private chat" : "Private chat"}
+                  {shared ? "Bring one to this chat" : "Private chat"}
                 </span>
               </div>
               <ul aria-label="My bots">
                 {mine.map((bot) => {
                   const label = labels.get(bot.id) ?? bot.name;
                   const on = to.includes(bot.id);
-                  const toggle = `${on ? "Remove" : "Add"} ${label}`;
+                  const toggle = `${on ? "Remove" : shared ? "Bring" : "Add"} ${label}`;
+                  const Icon = on
+                    ? Check
+                    : to.length > 0
+                      ? ArrowLeftRight
+                      : Plus;
                   return (
                     <li key={bot.id} className="flex items-center gap-1">
                       <Button
                         variant="ghost"
+                        aria-label={shared ? toggle : undefined}
+                        title={shared ? toggle : undefined}
                         aria-pressed={on}
                         onClick={() => {
                           pick(bot.id);
@@ -497,7 +507,12 @@ export function RecipientPicker({
                         <bdi className="min-w-0 wrap-anywhere">
                           <PlainText text={label} strict />
                         </bdi>
-                        {to.length > 1 && bot.id === to[0] ? (
+                        {shared ? (
+                          <Icon
+                            aria-hidden="true"
+                            className="ml-auto size-4 shrink-0"
+                          />
+                        ) : to.length > 1 && bot.id === to[0] ? (
                           <span className="text-xs text-muted-foreground">
                             {" "}
                             Lead
@@ -630,7 +645,8 @@ export function RecipientPicker({
             </DialogClose>
           </div>
           <DialogDescription className="sr-only">
-            Choose a private bot, or select friends and shared bots together.
+            Choose bots for a private chat, or select friends and bring one of
+            your bots.
           </DialogDescription>
           <div
             className="

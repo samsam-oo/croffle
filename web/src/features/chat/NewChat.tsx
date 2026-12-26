@@ -130,7 +130,13 @@ export function NewChat({
   // leaves an empty To field, not a fallback to that draft or its first bot.
   const [keys, setKeys] = useState<readonly string[] | null>(null);
   const [options, setOptions] = useState(NO_OPTIONS);
+  const [suggestedBot, setSuggestedBot] = useState<number | null>(null);
   const privateChat = keys === null && lead !== undefined;
+  const myBots = privateChat ? to : options.bot === null ? [] : [options.bot];
+  const changeOptions = (next: ChatOptions) => {
+    if (next.bot !== options.bot) setSuggestedBot(null);
+    setOptions(next);
+  };
   // Keep only the addresses: re-check availability and permissions on refresh.
   const selected: Selection[] =
     keys?.map(
@@ -195,7 +201,7 @@ export function NewChat({
           <RecipientPicker
             bots={bots}
             labels={labels}
-            to={privateChat ? to : []}
+            to={myBots}
             friends={friends}
             selected={selected}
             wide={wide}
@@ -203,7 +209,9 @@ export function NewChat({
             open={open}
             setOpen={setOpen}
             onChoose={(next) => {
-              if (next.length === 0) {
+              if (selected.length > 0) {
+                changeOptions({ ...options, bot: next[0] ?? null });
+              } else if (next.length === 0) {
                 setKeys([]);
               } else {
                 setKeys(null);
@@ -212,8 +220,18 @@ export function NewChat({
             }}
             onSelect={(next) => {
               setKeys(next.map((choice) => choice.key));
-              // Never bring my bot, or a title, to a different audience.
-              setOptions(NO_OPTIONS);
+              // Only suggest a bot that was still in To when the first friend
+              // joined. Only an explicit shared selection follows more friends.
+              if (selected.length === 0) {
+                setSuggestedBot(
+                  privateChat && to.length === 1 ? (to[0] ?? null) : null,
+                );
+              }
+              setOptions(
+                next.length === 0
+                  ? NO_OPTIONS
+                  : { title: "", bot: options.bot },
+              );
             }}
             profile={
               privateChat && to.length === 1 && profiles !== null ? (
@@ -238,14 +256,15 @@ export function NewChat({
                 (choice): choice is FriendRecipient => choice.friend !== null,
               ) ? (
               <SharedStart
-                key={keys?.join(",")}
+                key={`${keys?.join(",") ?? ""}/${String(options.bot)}`}
                 people={people}
                 selected={selected}
                 labels={labels}
                 online={engine.status === "online"}
                 privateDraft={drafts.has(NEW_SESSION)}
+                suggestedBot={suggestedBot}
                 options={options}
-                onChange={setOptions}
+                onChange={changeOptions}
                 onStart={() => {
                   setOpen(false);
                 }}

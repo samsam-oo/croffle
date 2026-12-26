@@ -55,7 +55,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   profiles, requests, blocking and per-friend bot sharing. Add friend
   takes an exact local handle. Joining the engine doesn't make anyone
   friends. Settings → Connections → Other engines is for independent rooms.
-  Choose people or bots in New chat. Each person can share several
+  In New chat, choose friends and one of your bots in either order
+  ([0187](docs/adr/0187-bring-your-bot-to-new-chat.md), proposed).
+  A private bot is offered, never added automatically. No private history,
+  draft, attachments or model choice go into the room. "Share and start
+  chat" grants ongoing access only to selected friends who lack it,
+  not their bots. Revoke it in Friends. Each person can share several
   bots, with separate disclosure instructions and permission for questions
   from bots. Only one bot per person joins a room and all people see
   every post. Independent engines still use room invitations. Private
@@ -3015,6 +3020,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Explicit bot creation | proposed | Owner-directed 2026-12-27: do not automatically create a default bot. [0186](docs/adr/0186-explicit-bot-creation.md) proposes the empty workspace contract and how to route environment-linked rooms without a default bot. |
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
 | Friends and asking a shared bot | proposed | [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md): separate invitations from friendship, choose people or bots in New chat and confirm a question to a friend's shared bot from a private chat. |
+| Bring your bot to New chat with friends | proposed | User-directed 2026-12-27 ([0187](docs/adr/0187-bring-your-bot-to-new-chat.md)): start a chat with your bot and local friends. Explicit per-friend sharing in the same transaction as opening the room is drafted. |
 | Member invitations in Settings | proposed | Owner-directed 2026-12-26 ([0180](docs/adr/0180-member-invitations-in-settings.md)): only the owner and admins invite from Settings, not Friends. The recipient chooses both names during onboarding. The profile step in device pairing is drafted. Supersedes 0167 in part. |
 | First owner setup | proposed | Owner-directed 2026-12-26 ([0183](docs/adr/0183-first-owner-setup.md)): the first owner signs up and pairs in the same form as invited members. Draft: only the latest operator setup link works; pairing a node leaves setup open, revoking devices never reopens it. Supersedes 0180 in part. |
 | Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory under rules written by their owners, and ask the requester before asking the owner. One account per engine superseded by 0163; the host and polling protocol between installations remain. Open: stronger identity and delivery assurances, and limits on AI cost. |

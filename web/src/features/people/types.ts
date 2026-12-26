@@ -70,6 +70,7 @@ export type SocialAction =
       members: readonly Readonly<ChatMember>[];
       bot_id: number | null;
       title: string;
+      share?: { users: readonly string[]; rules: string };
     };
 
 export interface PeopleApi {

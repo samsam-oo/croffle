@@ -80,9 +80,21 @@ bot named Atlas that Mina shared with you. Choosing that bot includes
 Mina in the chat. Choose only your own bots for a private chat.
 
 A private bot chat is created only when its first message is sent;
-until then the draft lives in page memory. For friends,
-choose **Message** or **Start group chat** from **To** to open a room
-before the first post. A direct chat can reopen an existing room.
+until then the draft lives in page memory. With friends in **To**, choose
+one of **My bots** to bring it along. If you started with one private bot,
+add a friend and use the **Bring** suggestion. You can replace or remove
+the bot without dropping the friends. No private history, draft text,
+attachments or model choice go into the room.
+
+**Message** or **Start group chat** opens the room before the first post.
+A direct chat can reopen an existing room. If your bot needs new grants,
+review the named friends and optional private instructions instead.
+Only **Share and start chat** sends the [new grants](../docs/security.md#what-other-people-learn)
+with the room request. They let those friends, not their bots, ask your
+bot until revoked in **Friends**. Changing the audience or bot resets
+the instructions and consent ([ADR 0187](../docs/adr/0187-bring-your-bot-to-new-chat.md),
+proposed).
+
 [Asking a friend's bot](../README.md#questions-and-private-requests)
 from a private conversation can post a question to both people, not
 a private message to just the bot. The "Helper model" page

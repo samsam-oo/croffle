@@ -995,8 +995,9 @@ data. Report the device, Android version and which steps actually ran.
 For [ADR 0159](adr/0159-independent-accounts.md),
 [ADR 0163](adr/0163-local-accounts-and-friends.md),
 [ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md),
-[ADR 0180](adr/0180-member-invitations-in-settings.md) and
-[ADR 0183](adr/0183-first-owner-setup.md) (proposed), distinguish
+[ADR 0180](adr/0180-member-invitations-in-settings.md),
+[ADR 0183](adr/0183-first-owner-setup.md) and
+[ADR 0187](adr/0187-bring-your-bot-to-new-chat.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
@@ -1070,6 +1071,14 @@ output. Report which scenarios were actually exercised:
   from a private draft to a shared bot in New chat: verify the owner
   is visible and no draft text crosses accounts. Try duplicate names,
   keyboard-only selection, removal and a revoked grant.
+- Pick your bot and friends in both orders. Check that bringing, replacing
+  or removing your bot keeps the friends and grants nothing. Keep private
+  history, text, attachments and model out of the room. Try a mix of old
+  and missing grants. Change the audience: instructions and consent must
+  reset. Confirm only the missing grants, then check that the people but
+  not their bots gain access, existing rules survive and Friends can
+  revoke access. Try stale recipient IDs and a rejected group: neither
+  should leave new grants.
 - From a private direct turn, propose a question on Auto. Check the
   exact wording and both identities before approving. Deny, revoke
   while waiting and retry separately: no unapproved or duplicate post.
