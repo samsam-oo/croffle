@@ -35,11 +35,15 @@ mod file;
 #[cfg(target_os = "ios")]
 pub mod ios;
 pub mod keystore;
+#[cfg(any(target_os = "macos", test))]
+mod mac_update;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", windows, test))]
 mod managed;
 pub mod mcp;
+#[cfg(any(mobile, test))]
+mod mobile_update;
 pub mod notifications;
 pub mod origin;
 #[cfg(any(target_os = "macos", windows, test))]
@@ -599,6 +603,9 @@ fn expire(app: &AppHandle, session: &Session) -> bool {
 /// for whatever reason: WebKit's load errors do not reach the shell.
 #[cfg(target_vendor = "apple")]
 fn expect_start(app: AppHandle, session: Session) {
+    // Even an incompatible page that never reports ready can need an update.
+    #[cfg(target_os = "ios")]
+    mobile_update::check(&app, &session);
     tauri::async_runtime::spawn(async move {
         // In steps, so that hardly any of the time passes while iOS has
         // suspended the app.
@@ -909,6 +916,10 @@ fn start() -> Result<(), String> {
     let builder = builder.plugin(ios::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(android::init());
+    #[cfg(mobile)]
+    let builder = builder
+        .manage(std::sync::Mutex::new(mobile_update::Checks::default()))
+        .on_window_event(mobile_update::on_event);
     let app = builder
         // Used from Rust only: the engine page gets none of the plugin's
         // commands, and links in the page are left alone.
@@ -1092,6 +1103,10 @@ fn start() -> Result<(), String> {
                 .with_input_accessory_view_builder(|_| None)
                 .initialization_script(IOS_MARKER);
             window.build()?;
+            #[cfg(target_os = "android")]
+            if let Some(session) = &initial {
+                mobile_update::check(app.handle(), session);
+            }
             #[cfg(any(target_os = "macos", windows, test))]
             desktop::install(app.handle());
             #[cfg(target_vendor = "apple")]

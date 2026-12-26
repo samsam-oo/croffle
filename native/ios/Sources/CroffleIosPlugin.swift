@@ -3,6 +3,10 @@ import Tauri
 import UIKit
 import WebKit
 
+private struct AppStoreArgs: Decodable {
+  let id: String
+}
+
 private struct ThemeArgs: Decodable {
   let dark: Bool
 }
@@ -51,6 +55,25 @@ class CroffleIosPlugin: Plugin {
         webview?.evaluateJavaScript(
           "window.dispatchEvent(new Event('croffle-notification-open'))", completionHandler: nil)
       }
+    }
+  }
+
+  @objc public func offerUpdate(_ invoke: Invoke) {
+    guard let args = try? invoke.parseArgs(AppStoreArgs.self),
+      let id = UInt64(args.id), id > 0,
+      let listing = URL(string: "https://apps.apple.com/app/id\(id)")
+    else {
+      invoke.reject("invalid")
+      return
+    }
+    DispatchQueue.main.async {
+      guard let host = self.host else {
+        invoke.reject("unavailable")
+        return
+      }
+      // A dismissal or an unavailable App Store must not hold up the caller.
+      host.offerUpdate(listing)
+      invoke.resolve()
     }
   }
 
@@ -189,6 +212,7 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
 
   private weak var webView: WKWebView?
   private weak var viewController: UIViewController?
+  private var pendingListing: URL?
   /// The last theme a server's page reported. Until one has, the app follows
   /// the system, as the launcher does.
   private var isDark: Bool?
@@ -223,8 +247,39 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
     applyTheme()
     // While the app starts, the web view may not be in its window yet.
     NotificationCenter.default.addObserver(
-      self, selector: #selector(applyTheme),
+      self, selector: #selector(didBecomeActive),
       name: UIApplication.didBecomeActiveNotification, object: nil)
+  }
+
+  @objc private func didBecomeActive() {
+    applyTheme()
+    if let listing = pendingListing {
+      pendingListing = nil
+      offerUpdate(listing)
+    }
+  }
+
+  func offerUpdate(_ listing: URL) {
+    // The engine can answer before the first window becomes active.
+    if UIApplication.shared.applicationState == .inactive {
+      pendingListing = listing
+      return
+    }
+    guard let presenter = viewController,
+      presenter.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
+      presenter.presentedViewController == nil, !presenter.isBeingDismissed
+    else { return }
+
+    let alert = UIAlertController(
+      title: "Update croffle?",
+      message: "This server needs a newer version of croffle.",
+      preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    alert.addAction(
+      UIAlertAction(title: "Open App Store", style: .default) { _ in
+        UIApplication.shared.open(listing)
+      })
+    presenter.present(alert, animated: true)
   }
 
   func show(dark: Bool) {

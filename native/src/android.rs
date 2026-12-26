@@ -1,5 +1,5 @@
-//! Rust is the only caller of the Kotlin plugin. Only the app's commands can
-//! reach it, with their engine and main-window checks already done.
+//! Rust is the only caller of the Kotlin plugin. Page commands must pass the
+//! engine and main-window checks. The app update check is native only.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,10 @@ pub(crate) fn http_client() -> reqwest::ClientBuilder {
 }
 
 impl AndroidPlugin {
+    pub(crate) async fn offer_update(&self) {
+        let _ = self.call::<()>("offerUpdate", json!({})).await;
+    }
+
     // Device-key commands call these inside spawn_blocking. For notification
     // records the read/commit must not be interrupted by cancellation; let
     // Tokio hand other work off while this worker waits for the UI bridge.

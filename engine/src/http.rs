@@ -1,6 +1,7 @@
 //! HTTP routes and request hardening.
 //!
-//! Routes: `/healthz` (readiness), `POST /api/pair`, `GET`/`POST /api/bots`,
+//! Routes: `/healthz` (readiness), `GET /api/app-versions` (mobile minimums),
+//! `POST /api/pair`, `GET`/`POST /api/bots`,
 //! `GET`/`POST /api/accounts` and `GET`/`POST /api/social`,
 //! `POST /api/nodes/pair` and `GET`/`POST /api/nodes/linked` (see
 //! [`crate::api`]), `GET`/`POST /api/people`, `GET /api/people/pending` and
@@ -442,6 +443,10 @@ where
 pub fn router(state: AppState) -> Router {
     state.register(None);
     let guarded = Router::new()
+        .route(
+            "/api/app-versions",
+            get(app_versions).fallback(method_not_allowed),
+        )
         .route("/api/pair", post(api::pair).fallback(method_not_allowed))
         .route(
             "/api/accounts",
@@ -829,6 +834,14 @@ pub(crate) fn loopback_origin(url: &url::Url) -> bool {
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     }
+}
+
+// Oldest supported native apps for this engine release, independent of
+// the engine's own version. Public so the apps can check before pairing.
+const MOBILE_MINIMUMS: &str = r#"{"ios":"0.0.0","android":"0.0.0"}"#;
+
+async fn app_versions() -> Response {
+    json(StatusCode::OK, MOBILE_MINIMUMS)
 }
 
 /// Readiness: 200 only when the database answers within
