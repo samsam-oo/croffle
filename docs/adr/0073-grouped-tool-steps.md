@@ -17,6 +17,19 @@
   (proposed), only item 4: the listed steps no longer show who ran them
   or croffle's internal command, and one with nothing more to read is a
   plain line. The rest of this ADR stands.
+- Superseded in part by:
+  [0096](0096-tool-calls-always-counted-and-listed.md) (proposed; the
+  user asked on 2026-12-22 that three or more calls no longer be hidden
+  and that their number always show): item 1, since every run of tool
+  steps, also of one or two, has a line with its count and is listed from
+  the start; in item 2, that memory steps are left out; and in item 5,
+  that a group starts closed. What ends a row, approvals never being
+  grouped, what the line tells, and the rest stand. The text below is not
+  rewritten.
+- Note: since [0108](0108-tool-call-lists-closed-until-opened.md)
+  (proposed) every list starts closed again, now for any number of calls,
+  and one the user opened (item 5) is closed again after leaving the chat
+  and coming back.
 - Builds on: [0067](0067-natural-replies-and-quiet-memory-steps.md)
   (memory steps that are not shown) and
   [0052](0052-date-dividers-and-event-times.md) (date dividers).

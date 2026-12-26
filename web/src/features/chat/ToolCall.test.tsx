@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { render, within } from "@testing-library/react";
+import { fireEvent, render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -11,8 +11,11 @@ import { ToolCall } from "./ToolCall";
 const SELF = 3n;
 const SESSION = 10n;
 
-function events(...log: readonly (readonly [string, string?])[]): ChatEvent[] {
-  return log.map(([kind, text = ""], index) =>
+/** An event's kind, text, and when it was logged, 0 for unknown. */
+type Logged = readonly [kind: string, text?: string, at?: number];
+
+function events(...log: readonly Logged[]): ChatEvent[] {
+  return log.map(([kind, text = "", at = 0], index) =>
     create(EventSchema, {
       cursor: BigInt(index + 1),
       kind,
@@ -20,6 +23,7 @@ function events(...log: readonly (readonly [string, string?])[]): ChatEvent[] {
       sessionId: SESSION,
       text,
       actorId: SELF,
+      createdAtMs: BigInt(at),
     }),
   );
 }
@@ -28,10 +32,7 @@ function events(...log: readonly (readonly [string, string?])[]): ChatEvent[] {
  * Renders the first tool call of a turn logged as `log`, after `ai_started`:
  * a disclosure when it has something to inspect, else a plain line.
  */
-function show(
-  log: readonly (readonly [string, string?])[],
-  clipped = false,
-): HTMLElement {
+function show(log: readonly Logged[], clipped = false): HTMLElement {
   const tool = buildTimeline(events(["ai_started"], ...log), SESSION).find(
     (item) => item.type === "tool",
   );
@@ -54,13 +55,27 @@ function summary(details: HTMLElement): HTMLElement {
   return found;
 }
 
-/** What opening the call shows below its line. */
+/** Opens the call if needed and returns what it shows below its line. */
 function body(details: HTMLElement): HTMLElement {
-  const found = summary(details).nextElementSibling;
+  const line = summary(details);
+  if (!details.hasAttribute("open")) {
+    fireEvent.click(line);
+  }
+  const found = line.nextElementSibling;
   if (!(found instanceof HTMLElement)) {
     throw new Error("nothing below the summary");
   }
+  expect(found).toBeVisible();
   return found;
+}
+
+/** The facts an opened call lists, as "label: value", in order. */
+function facts(details: HTMLElement): string[] {
+  return Array.from(
+    body(details).querySelectorAll("dt"),
+    (term) =>
+      `${term.textContent}: ${term.nextElementSibling?.textContent ?? ""}`,
+  );
 }
 
 /** The call is only the line `text`: nothing to open, focus, or hover for. */
@@ -101,6 +116,16 @@ function expectOpens(call: HTMLElement, line: string, inside: string) {
 }
 
 describe("ToolCall", () => {
+  it("says that images were sent", () => {
+    expectPlain(
+      show([
+        ["ai_tool", "/images send"],
+        ["result", "ok"],
+      ]),
+      "Sent images",
+    );
+  });
+
   it("names the platform of a connection tool, also when it fails", () => {
     expectPlain(
       show([
@@ -117,6 +142,32 @@ describe("ToolCall", () => {
         ]),
       ),
     ).toHaveTextContent(/^Couldn't post to webhook/u);
+  });
+
+  it.each([
+    ["/discord history", "Reading older Discord messages…"],
+    ["/slack thread", "Reading a Slack thread…"],
+    ["/discord message", "Reading a Discord message…"],
+    ["/slack around", "Reading nearby Slack messages…"],
+    ["/slack search", "Searching Slack messages…"],
+  ])("says that %s looks messages up", (action, doing) => {
+    expectPlain(show([["ai_tool", action]]), doing);
+  });
+
+  it.each([
+    ["/discord upload", "Uploading files to Discord…"],
+    ["/slack attachments", "Listing Slack attachments…"],
+    ["/discord read_file", "Reading a file from Discord…"],
+    ["/slack rich", "Sending a rich message to Slack…"],
+    ["/discord edit", "Editing a Discord message…"],
+    ["/slack delete", "Deleting a Slack message…"],
+    ["/discord pin", "Pinning a Discord message…"],
+    ["/slack unpin", "Unpinning a Slack message…"],
+    ["/discord link", "Linking a Discord message…"],
+    ["/discord info", "Checking Discord channel details…"],
+    ["/slack api", "Calling the Slack bot API…"],
+  ])("labels the managed platform operation %s", (action, expected) => {
+    expectPlain(show([["ai_tool", action]]), expected);
   });
 
   it("reads an agent tool as what it does, then what it did", () => {
@@ -182,6 +233,46 @@ describe("ToolCall", () => {
   });
 
   it.each([
+    ["/doc context", "Recalling memory…", "Recalled memory"],
+    ["/memory read", "Reading memory…", "Read memory"],
+    ["/memory edit", "Updating memory…", "Updated memory"],
+    ["/memory link", "Linking to memory…", "Linked to memory"],
+  ])(
+    "says what %s does in a plain line, then what it did",
+    (action, doing, done) => {
+      expectPlain(show([["ai_tool", action]]), doing);
+      // A document call logs no answer, the notes of a chat only `ok`.
+      expectPlain(
+        show([
+          ["ai_tool", action],
+          ["assistant", "Hi"],
+        ]),
+        done,
+      );
+      expectPlain(
+        show([
+          ["ai_tool", action],
+          ["result", "ok"],
+        ]),
+        done,
+      );
+    },
+  );
+
+  it("says what an MCP change without an approval did only once it answered", () => {
+    const change = ["ai_tool", "/manage change_mcp"] as const;
+    expectPlain(show([change]), "Changing MCP servers…");
+    expectPlain(show([change, ["result", "ok"]]), "Changed MCP servers");
+    expect(summary(show([change, ["error", "conflict"]]))).toHaveTextContent(
+      /^Couldn't change MCP servers$/u,
+    );
+    // Unlike a memory step, it always logs how it went.
+    expect(summary(show([change, ["assistant", "Hi"]]))).toHaveTextContent(
+      /^Change MCP servers · no result$/u,
+    );
+  });
+
+  it.each([
     ["/doc context", "Couldn't recall memory", "Recall memory"],
     ["/memory read", "Couldn't read memory", "Read memory"],
     ["/memory edit", "Couldn't update memory", "Update memory"],
@@ -218,7 +309,7 @@ describe("ToolCall", () => {
     expect(summary(details).textContent).toBe(
       "Read file notes.txt · no result",
     );
-    expect(details).toHaveTextContent("No result was recorded.");
+    expect(body(details)).toHaveTextContent("No result was recorded.");
     expect(details).not.toHaveTextContent("Output");
   });
 
@@ -233,7 +324,7 @@ describe("ToolCall", () => {
       expect(summary(stopped)).toHaveTextContent(
         new RegExp(`^${base} · stopped$`, "u"),
       );
-      expect(stopped).toHaveTextContent(
+      expect(body(stopped)).toHaveTextContent(
         "The reply was stopped before a result was recorded.",
       );
       expect(stopped).not.toHaveTextContent("Done");
@@ -245,7 +336,7 @@ describe("ToolCall", () => {
       expect(summary(failed)).toHaveTextContent(
         new RegExp(`^${base} · reply failed$`, "u"),
       );
-      expect(failed).toHaveTextContent(
+      expect(body(failed)).toHaveTextContent(
         "The reply failed before a result was recorded.",
       );
 
@@ -271,7 +362,7 @@ describe("ToolCall", () => {
   it("shows no progress for a call whose end was not loaded", () => {
     const details = show([["ai_tool", "/schedule now"]], true);
     expect(summary(details)).toHaveTextContent(/^Check time$/u);
-    expect(details).toHaveTextContent(
+    expect(body(details)).toHaveTextContent(
       "Its result is past the loaded messages.",
     );
     expect(details.querySelector(".sign-in-spinner")).toBeNull();
@@ -302,10 +393,10 @@ describe("ToolCall", () => {
     ]);
     expect(details).not.toHaveAttribute("open");
     expect(summary(details).textContent).toBe("Read file audit.log");
-    const inside = body(details);
-    expect(inside).not.toBeVisible();
+    expect(within(details).queryByText(held)).toBeNull();
 
     await user.click(summary(details));
+    const inside = body(details);
     expect(within(inside).getByText("audit.log")).toBeVisible();
     expect(within(inside).getByText(held)).toBeVisible();
     expect(inside).toHaveTextContent("Output");
@@ -372,6 +463,7 @@ describe("ToolCall", () => {
       "Couldn't check the screen",
     ],
     ["/browser@7 open", "Browser action failed", "Couldn't open a web page"],
+    ["/browser open", "Browser action failed", "Couldn't open a web page"],
   ])(
     "reads %s as failed when its logged result says so",
     (action, result, line) => {
@@ -402,6 +494,7 @@ describe("ToolCall", () => {
     ["/read last.log", "Browser action failed", "Read file last.log"],
     ["/read last.log", "Command failed", "Read file last.log"],
     ["/read last.log", "Screen observation failed", "Read file last.log"],
+    ["/read last.log", "MCP tool failed", "Read file last.log"],
   ])(
     "never takes the output of %s, %j, for a failure",
     (action, text, line) => {
@@ -436,6 +529,7 @@ describe("ToolCall", () => {
     ['/computer {"type":"list_windows","app":"vault"}', "Checked open windows"],
     ["/browser@7 fill", "Filled in a field on the web page"],
     ["/browser@7 new_tab", "Opened a browser tab"],
+    ["/browser new_tab", "Opened a browser tab"],
   ])("names what %s did without its input or answer", (action, line) => {
     expectPlain(
       show([
@@ -453,6 +547,7 @@ describe("ToolCall", () => {
     ['/computer@7 {"type":"constructor","note":"vault"}', "computer"],
     ['/computer@7 {"note":"vault"}', "computer"],
     ["/browser@7 vault", "browser"],
+    ["/browser vault", "browser"],
     ["/browser@7 constructor", "browser"],
     ['/browser@7 {"type":"open","url":"https://vault.example"}', "browser"],
     ["/computer vault", "action"],
@@ -479,6 +574,7 @@ describe("ToolCall", () => {
     expect(summary(stopped).textContent).toBe(`${base} ${noun} · stopped`);
     // Neither the opened call nor its title or other attributes hold it.
     for (const call of [refused, stopped]) {
+      body(call);
       expect(call.outerHTML).not.toMatch(/vault|constructor/u);
       expect(call.outerHTML).not.toMatch(INTERNAL);
     }
@@ -492,6 +588,165 @@ describe("ToolCall", () => {
     expect(summary(details)).toHaveTextContent(/^Ran action$/u);
     expect(body(details)).toHaveTextContent("42 frobs");
     expect(details.outerHTML).not.toMatch(/frobnicate|vault/u);
+  });
+});
+
+describe("ToolCall with what the engine logs about it", () => {
+  const AT = 1_798_000_000_000;
+
+  it("tells pages of a service's tools apart and opens to the facts", async () => {
+    const user = userEvent.setup();
+    const details = show([
+      ["ai_tool", '/mcp tools {"service":"Gmail","page":2}', AT],
+      ["result", "ok", AT + 640],
+    ]);
+    const line = "Listed MCP tools Gmail · page 2";
+    expect(summary(details).textContent).toBe(line);
+    expect(summary(details)).toHaveAttribute("title", line);
+    expect(details).not.toHaveAttribute("open");
+    await user.click(summary(details));
+    expect(within(body(details)).getByText("640 ms")).toBeVisible();
+    expect(facts(details)).toEqual([
+      "Action: List MCP tools",
+      "Service: Gmail",
+      "Page: 2",
+      "Status: Done",
+      "Time: 640 ms",
+    ]);
+    // Only the facts: neither the label as logged nor the result.
+    expect(body(details)).not.toHaveTextContent("Output");
+    expect(details.outerHTML).not.toMatch(/\/mcp|[{}]/u);
+  });
+
+  it("says that a page follows one whose number is not known", () => {
+    const details = show([
+      ["ai_tool", '/mcp tools {"service":"Gmail","continued":true}'],
+      ["result", "ok"],
+    ]);
+    expect(summary(details).textContent).toBe(
+      "Listed MCP tools Gmail · continued",
+    );
+    expect(facts(details)).toContain("Page: Continued from an earlier one");
+  });
+
+  it.each<
+    [state: string, after: readonly Logged[], line: string, status: string]
+  >([
+    ["runs", [], "Calling MCP tool… Gmail · GMAIL_FETCH_EMAILS", "Running"],
+    [
+      "answered",
+      [["result", "ok"]],
+      "Called MCP tool Gmail · GMAIL_FETCH_EMAILS",
+      "Done",
+    ],
+    [
+      "failed by itself",
+      [["result", "MCP tool failed"]],
+      "MCP tool failed Gmail · GMAIL_FETCH_EMAILS",
+      "Failed",
+    ],
+    [
+      "was refused",
+      [["error", "forbidden"]],
+      "Couldn't call MCP tool Gmail · GMAIL_FETCH_EMAILS",
+      "Failed",
+    ],
+    [
+      "was stopped",
+      [["ai_cancelled"]],
+      "Call MCP tool Gmail · GMAIL_FETCH_EMAILS · stopped",
+      "Stopped",
+    ],
+  ])("names the MCP tool that %s", (_state, after, line, status) => {
+    const details = show([
+      ["ai_tool", '/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}'],
+      ...after,
+    ]);
+    expect(summary(details).textContent).toBe(line);
+    expect(facts(details)).toEqual([
+      "Action: Call MCP tool",
+      "Service: Gmail",
+      "Tool: GMAIL_FETCH_EMAILS",
+      `Status: ${status}`,
+    ]);
+    expect(body(details)).not.toHaveTextContent("Output");
+  });
+
+  it("reads an MCP tool's own failure as one also without its name", () => {
+    expectPlain(
+      show([
+        ["ai_tool", "/mcp call"],
+        ["result", "MCP tool failed"],
+      ]),
+      "MCP tool failed",
+    );
+  });
+
+  it("keeps the reason of a refused call below its facts", () => {
+    const details = show([
+      ["ai_tool", '/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}'],
+      ["error", "limited"],
+    ]);
+    expect(body(details)).toHaveTextContent(
+      /Status\s*Failed\s*Error · Over a limit/u,
+    );
+  });
+
+  it.each([
+    ["/memory read", "soul", "Read memory", "Personality"],
+    ["/memory edit", "user", "Updated memory", "Your profile"],
+    ["/memory read", "memory", "Read memory", "Long-term memory"],
+    ["/memory edit", "thread", "Updated memory", "This chat's notes"],
+    ["/doc context", "context", "Recalled memory", "Bot context"],
+  ])("says in words what %s of %s is about", (action, scope, done, name) => {
+    const details = show([
+      ["ai_tool", `${action} {"scope":"${scope}"}`],
+      ["result", "ok"],
+    ]);
+    expect(summary(details).textContent).toBe(`${done} ${name}`);
+    expect(facts(details)).toContain(`Memory: ${name}`);
+  });
+
+  it("names the site a browser step was on, also when it failed", () => {
+    const action = '/browser@3 open {"host":"example.com"}';
+    const opened = show([
+      ["ai_tool", action],
+      ["result", "Browser action done"],
+    ]);
+    expect(summary(opened).textContent).toBe("Opened a web page example.com");
+    expect(facts(opened)).toEqual([
+      "Action: Open a web page",
+      "Site: example.com",
+      "Status: Done",
+    ]);
+    const failed = show([
+      ["ai_tool", action],
+      ["result", "Browser action failed"],
+    ]);
+    expect(summary(failed).textContent).toBe(
+      "Couldn't open a web page example.com",
+    );
+    expect(facts(failed)).toContain("Status: Failed");
+  });
+
+  it.each([
+    [0, "<1 ms"],
+    [999, "999 ms"],
+    [2340, "2.3 s"],
+    [59_960, "1 min 0 s"],
+    [125_400, "2 min 5 s"],
+  ])("tells that a command took %i ms, and nothing of it", (ms, time) => {
+    const details = show([
+      ["ai_tool", "/shell status", AT],
+      ["result", "Command succeeded", AT + ms],
+    ]);
+    expect(summary(details).textContent).toBe("Checked Git status");
+    expect(facts(details)).toEqual([
+      "Action: Check Git status",
+      "Status: Done",
+      `Time: ${time}`,
+    ]);
+    expectNoLeak();
   });
 });
 
@@ -612,6 +867,7 @@ describe("ToolCall of a shell command", () => {
       ["result", OUTPUT],
     ]);
     expect(summary(done).textContent).toBe("Ran a command · outcome unknown");
+    body(done);
     expect(document.body.outerHTML).not.toContain("constructor");
     expectNoLeak();
   });

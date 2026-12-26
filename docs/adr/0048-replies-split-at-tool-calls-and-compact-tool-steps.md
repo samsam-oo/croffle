@@ -95,6 +95,13 @@
   and the exact command: a step opens only when it has something to
   read, and never shows croffle's internal command, who ran it, or the
   node. The rest of item 5 stands.
+- Amended in part by:
+  [0096](0096-tool-calls-always-counted-and-listed.md) (proposed; the
+  user asked on 2026-12-22 that tool calls always show with their number
+  instead of being hidden, memory included), only items 3 and 5 as
+  amended by 0067 and 0073: every run of tool steps, also of one or two,
+  stands below a line with its count and is listed from the start, and
+  memory steps show and split the reply like any other.
 
 ## Context
 

@@ -25,6 +25,16 @@
   output (item 4), also for older logs, and one that ran without an
   approval is logged as a label and a fixed outcome (item 5). The text
   below is not rewritten.
+- Superseded in part by:
+  [0100](0100-safe-details-and-elapsed-time-of-tool-steps.md) (proposed),
+  only items 1 to 3: a step may name a service and tool, a page, a kind of
+  memory, or a site, and one with such details or a known duration can be
+  opened. That no step shows croffle's internal command or raw request,
+  who ran it, or the node stands.
+- Amended in part by:
+  [0154](0154-ai-screenshots-inside-their-tool-call.md) (proposed), only
+  items 3 and 4: a step with a picture the AI got can be opened and shows it
+  there.
 
 ## Context
 

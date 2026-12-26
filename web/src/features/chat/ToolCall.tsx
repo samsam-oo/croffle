@@ -6,19 +6,31 @@ import {
   LoaderCircle,
   ShieldAlert,
 } from "lucide-react";
-import { Fragment, useRef, useState } from "react";
+import { Fragment, memo, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "../../ui";
+import type { Shot } from "../screen/shots";
+import { Arrival } from "./Arrival";
 import { Disclosure, StatusLine } from "./Disclosure";
 import { ErrorLine, Outcome } from "./Outcome";
 import { PlainText } from "./PlainText";
 import type { Tool } from "./rows";
-import { errorMessage, parseChannelCommand, reveal } from "./text";
+import { ShotStrip } from "./ShotStrip";
+import {
+  browserErrorMessage,
+  errorMessage,
+  onDefaultBrowser,
+  parseChannelCommand,
+  reveal,
+} from "./text";
 import {
   agentErrorMessage,
   failed,
+  mcpFailed,
+  scopeName,
   shellEnd,
   shellErrorMessage,
+  targetOf,
   toolKind,
   type ToolKind,
 } from "./tool";
@@ -48,11 +60,11 @@ const NODE_ERROR = "error: ";
 /**
  * Why a tool call failed: null when it did not, "" when the log tells no
  * more than that. The engine logs its own faults as `error`, but a computer
- * or browser action the node could not do as a `result`. A file's `result` is
- * free text and never read as a failure; of a shell command nothing but how
- * it ended is told.
+ * or browser action the node could not do, or an MCP tool that failed, as a
+ * `result`. A file's `result` is free text and never read as a failure; of a
+ * shell command nothing but how it ended is told.
  */
-function failureOf({ outcome }: Tool, kind: ToolKind): string | null {
+function failureOf({ action, outcome }: Tool, kind: ToolKind): string | null {
   if (outcome === null) {
     return null;
   }
@@ -64,9 +76,15 @@ function failureOf({ outcome }: Tool, kind: ToolKind): string | null {
     return shellEnd(kind.shell, text) === "failed" ? "" : null;
   }
   if (outcome.kind === "error") {
-    return kind.agent
-      ? agentErrorMessage(text)
+    if (kind.agent) {
+      return agentErrorMessage(text);
+    }
+    return onDefaultBrowser(kind.action)
+      ? browserErrorMessage(text)
       : errorMessage(text, outcome.channel);
+  }
+  if (mcpFailed(action, text)) {
+    return "";
   }
   const verb = kind.action?.verb;
   if (verb === "browser") {
@@ -190,6 +208,94 @@ const MISSING: Readonly<Partial<Record<State, string>>> = {
   clipped: "Its result is past the loaded messages.",
 };
 
+/** How a call stands, among the facts of an opened one. */
+const STATUS: Readonly<Record<State, string>> = {
+  running: "Running",
+  done: "Done",
+  failed: "Failed",
+  stopped: "Stopped",
+  interrupted: "Reply failed",
+  unknown: "No result",
+  ended: "Outcome unknown",
+  clipped: "Result not loaded",
+};
+
+/** "850 ms", "2.3 s", or "2 min 5 s". */
+function duration(ms: number): string {
+  if (ms < 1000) {
+    return ms < 1 ? "<1 ms" : `${String(Math.round(ms))} ms`;
+  }
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) {
+    return `${(tenths / 10).toFixed(1)} s`;
+  }
+  const seconds = Math.round(ms / 1000);
+  return `${String(Math.floor(seconds / 60))} min ${String(seconds % 60)} s`;
+}
+
+function Fact({
+  label,
+  children,
+}: {
+  readonly label: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-baseline gap-3">
+      <dt className="w-16 shrink-0">{label}</dt>
+      <dd className="min-w-0 wrap-anywhere text-foreground">{children}</dd>
+    </div>
+  );
+}
+
+/** What the log safely tells of a call, one fact a line. */
+function Facts({
+  tool: { detail = {}, elapsedMs },
+  action,
+  state,
+}: {
+  readonly tool: Tool;
+  /** What it does, as a plain request. */
+  readonly action: string;
+  readonly state: State;
+}) {
+  const { service, tool, scope, host, page, continued } = detail;
+  const memory = scope === undefined ? undefined : scopeName(scope);
+  return (
+    <dl className="flex min-w-0 flex-col gap-1">
+      <Fact label="Action">{action}</Fact>
+      {service === undefined ? null : (
+        <Fact label="Service">
+          <PlainText text={service} strict />
+        </Fact>
+      )}
+      {tool === undefined ? null : (
+        <Fact label="Tool">
+          <span className="font-mono">
+            <PlainText text={tool} strict />
+          </span>
+        </Fact>
+      )}
+      {memory === undefined ? null : <Fact label="Memory">{memory}</Fact>}
+      {host === undefined ? null : (
+        <Fact label="Site">
+          <PlainText text={host} strict />
+        </Fact>
+      )}
+      {page === undefined ? null : <Fact label="Page">{page}</Fact>}
+      {continued === true ? (
+        <Fact label="Page">Continued from an earlier one</Fact>
+      ) : null}
+      <Fact label="Status">{STATUS[state]}</Fact>
+      {elapsedMs === undefined ? null : (
+        <Fact label="Time">
+          <span className="tabular-nums">{duration(elapsedMs)}</span>
+        </Fact>
+      )}
+    </dl>
+  );
+}
+
 function StateIcon({ state }: { readonly state: State }) {
   switch (state) {
     case "running":
@@ -218,25 +324,29 @@ function StateIcon({ state }: { readonly state: State }) {
   }
 }
 
-/**
- * An action the AI ran during its turn without needing approval: one quiet
- * line that says what it is doing or did. It opens only when there is more to
- * read: the file or message it was given, with hidden characters revealed,
- * its output, why it failed, or why no result is known. How the AI asked for
- * it is never shown, nor is a shell command or its output, also from logs
- * that still hold them. Messages read from a room are marked as
- * untrusted. Tools whose answers the engine never logs read as done once the
- * turn goes on or finishes; a turn stopped or failed before any outcome says
- * so instead.
- */
-export function ToolCall({
-  tool,
-  clipped = false,
-}: {
+interface CallProps {
   readonly tool: Tool;
   /** Its outcome may lie past the loaded messages, so no progress shows. */
-  readonly clipped?: boolean;
-}) {
+  readonly clipped: boolean;
+  /** The screenshot the AI got from it, if this page has it. */
+  readonly shot?: Shot | undefined;
+}
+
+/**
+ * An action the AI ran during its turn without needing approval: one quiet
+ * line that says what it is doing or did, and to what: a file, or the
+ * service, tool, page, memory, or site the engine logs with it. It opens only
+ * when there is more to read: those facts and how long it took, the file or
+ * message it was given, with hidden characters revealed, its output, why it
+ * failed, or why no result is known. How the AI asked for it is never shown,
+ * nor is a shell command or its output, also from logs that still hold them.
+ * A screenshot the AI got from it is among what there is to read, and loads
+ * only while the call and the list it is in are both open.
+ * Messages read from a room are marked as untrusted. Tools whose answers the
+ * engine never logs read as done once the turn goes on or finishes; a turn
+ * stopped or failed before any outcome says so instead.
+ */
+export function ToolCall({ tool, clipped, shot }: CallProps) {
   const kind = toolKind(tool.action);
   const { action } = kind;
   const { outcome } = tool;
@@ -253,22 +363,32 @@ export function ToolCall({
     state === "ended" && tool.unclear
       ? "Steps may have run at the same time, so its result cannot be told apart."
       : MISSING[state];
-  if (given === null && !failure && output === null && missing === undefined) {
+  const { detail, elapsedMs } = tool;
+  const known = detail !== undefined || elapsedMs !== undefined;
+  if (
+    !known &&
+    given === null &&
+    !failure &&
+    output === null &&
+    missing === undefined &&
+    shot === undefined
+  ) {
     return <StatusLine icon={icon}>{label}</StatusLine>;
   }
-  // The path, on one line; the exact text is inside.
-  const detail = action === null || given === null ? null : action.target;
+  // The path, or what else it was about, on one line; all of it is inside.
+  const path = action === null || given === null ? null : action.target;
+  const target = path ?? (detail === undefined ? null : targetOf(detail));
   const suffix = SUFFIX[state];
-  // Only the path is ever cut: what happened to it stays whole
+  // Only the target is ever cut: what happened to it stays whole
   // beside it, and wraps on a narrow screen.
-  const whole = cn("min-w-0 wrap-break-word", detail !== null && "sm:shrink-0");
+  const whole = cn("min-w-0 wrap-break-word", target !== null && "sm:shrink-0");
   // The whole line, hidden characters spelled out, for a pointer on a cut one.
   const line = [
     label,
-    ...(detail === null
+    ...(target === null
       ? []
       : [
-          reveal(detail, true)
+          reveal(target, true)
             .map((segment) => (segment.hidden ? segment.code : segment.text))
             .join(""),
         ]),
@@ -276,6 +396,7 @@ export function ToolCall({
   ].join(" ");
   return (
     <Disclosure
+      compact
       wrap
       icon={icon}
       title={line}
@@ -284,11 +405,13 @@ export function ToolCall({
           <span className={cn("font-medium text-foreground", whole)}>
             {label}
           </span>
-          {detail === null ? null : (
+          {target === null ? null : (
             <>
               {" "}
-              <span className="min-w-0 truncate font-mono">
-                <PlainText text={detail} strict />
+              <span
+                className={cn("min-w-0 truncate", path !== null && "font-mono")}
+              >
+                <PlainText text={target} strict />
               </span>
             </>
           )}
@@ -301,33 +424,123 @@ export function ToolCall({
         </>
       }
     >
-      {given === null ? null : (
-        <pre
-          className="
-            font-mono text-sm wrap-break-word whitespace-pre-wrap
-            text-foreground
-          "
-        >
-          <PlainText text={given} strict />
-        </pre>
+      {() => (
+        <>
+          {known ? (
+            <Facts tool={tool} action={kind.phrase.base} state={state} />
+          ) : null}
+          {given === null ? null : (
+            <pre
+              className="
+                font-mono text-sm wrap-break-word whitespace-pre-wrap
+                text-foreground
+              "
+            >
+              <PlainText text={given} strict />
+            </pre>
+          )}
+          {failure ? (
+            <ErrorLine>
+              <PlainText text={failure} />
+            </ErrorLine>
+          ) : null}
+          {output !== null && kind.untrusted ? (
+            <p className="flex items-center gap-2">
+              <ShieldAlert aria-hidden="true" className="size-4 shrink-0" />
+              <span className="font-medium">External, untrusted</span>
+            </p>
+          ) : null}
+          {output === null ? null : (
+            // Always verbatim: text read from a room may look like a delivery.
+            <Outcome outcome={{ ...output, channel: false }} />
+          )}
+          {missing === undefined ? null : <p>{missing}</p>}
+          {shot === undefined ? null : <ShotStrip shot={shot} />}
+        </>
       )}
-      {failure ? (
-        <ErrorLine>
-          <PlainText text={failure} />
-        </ErrorLine>
-      ) : null}
-      {output !== null && kind.untrusted ? (
-        <p className="flex items-center gap-2">
-          <ShieldAlert aria-hidden="true" className="size-4 shrink-0" />
-          <span className="font-medium">External, untrusted</span>
-        </p>
-      ) : null}
-      {output === null ? null : (
-        // Always verbatim: text read from a room may look like a delivery.
-        <Outcome outcome={{ ...output, channel: false }} />
-      )}
-      {missing === undefined ? null : <p>{missing}</p>}
     </Disclosure>
+  );
+}
+
+/** The timeline rebuilds calls, including their outcome and facts, on every event. */
+function sameCall(a: Tool, b: Tool): boolean {
+  return (
+    a === b ||
+    (a.key === b.key &&
+      a.botId === b.botId &&
+      a.action === b.action &&
+      a.settled === b.settled &&
+      a.interrupted === b.interrupted &&
+      a.unclear === b.unclear &&
+      a.elapsedMs === b.elapsedMs &&
+      a.outcome?.kind === b.outcome?.kind &&
+      a.outcome?.text === b.outcome?.text &&
+      a.outcome?.channel === b.outcome?.channel &&
+      a.outcome?.actorId === b.outcome?.actorId &&
+      (a.detail === b.detail ||
+        (a.detail !== undefined &&
+          b.detail !== undefined &&
+          a.detail.service === b.detail.service &&
+          a.detail.tool === b.detail.tool &&
+          a.detail.scope === b.detail.scope &&
+          a.detail.host === b.detail.host &&
+          a.detail.page === b.detail.page &&
+          a.detail.continued === b.detail.continued)))
+  );
+}
+
+const ToolRow = memo(
+  function ToolRow({
+    arriving,
+    tool,
+    clipped,
+    shot,
+  }: CallProps & { readonly arriving: boolean }) {
+    return (
+      <li className="max-w-full min-w-0">
+        <Arrival
+          arriving={arriving}
+          effect="fade"
+          className="flex min-w-0 flex-col items-start"
+        >
+          <ToolCall tool={tool} clipped={clipped} shot={shot} />
+        </Arrival>
+      </li>
+    );
+  },
+  (a, b) =>
+    a.arriving === b.arriving &&
+    a.clipped === b.clipped &&
+    a.shot === b.shot &&
+    sameCall(a.tool, b.tool),
+);
+
+interface GroupProps {
+  readonly tools: readonly Tool[];
+  /** Keys of calls whose outcome may lie past the loaded messages. */
+  readonly clipped: ReadonlySet<string>;
+  /** The screenshots this page has, by the key of their call. */
+  readonly shots: ReadonlyMap<string, Shot>;
+  /** Whether the call with that key comes in in sight. */
+  readonly arrives: (key: string) => boolean;
+}
+
+function ToolList({ tools, clipped, shots, arrives }: GroupProps) {
+  // Calls that came in while closed are just there when the list opens.
+  const [through] = useState(() => tools.at(-1)?.key);
+  const last = tools.findIndex((tool) => tool.key === through);
+  return (
+    <ul className="-mr-3 flex min-w-0 flex-col items-start gap-0.5">
+      {tools.map((tool, index) => (
+        <ToolRow
+          key={tool.key}
+          arriving={index > last && arrives(tool.key)}
+          tool={tool}
+          clipped={clipped.has(tool.key)}
+          shot={shots.get(tool.key)}
+        />
+      ))}
+    </ul>
   );
 }
 
@@ -350,22 +563,16 @@ const NOTES: readonly (readonly [State, (count: number) => string])[] = [
 ];
 
 /**
- * Consecutive tool calls of one bot as one quiet line, closed at first: how
- * many there are, and any that failed, still run, or have no known outcome.
- * Opened, it lists each call in order as its own line. It stays as the user
- * left it while calls are added. As its line changes, the number and the
- * line's end glide along.
+ * Consecutive tool calls of one bot, also a single one, under one quiet line:
+ * how many there are, and any that failed, still run, or have no known
+ * outcome. Closed at first, it opens to each call in order as its own line.
+ * It stays as the user left it while calls are added, until the chat is left
+ * (see `foldToolCalls` in Conversation). As its line changes, the number and
+ * the line's end glide along, and a call that comes in sight fades in.
+ * The screenshot the AI got from a call is inside that call.
  */
-export function ToolCallGroup({
-  tools,
-  clipped,
-}: {
-  readonly tools: readonly Tool[];
-  /** Keys of calls whose outcome may lie past the loaded messages. */
-  readonly clipped: ReadonlySet<string>;
-}) {
-  // The calls render from the first opening on, and then keep their own state.
-  const [opened, setOpened] = useState(false);
+export function ToolCallGroup(props: GroupProps) {
+  const { tools, clipped } = props;
   const counts = new Map<State, number>();
   for (const tool of tools) {
     const state = stateOf(tool, toolKind(tool.action), clipped.has(tool.key));
@@ -378,7 +585,8 @@ export function ToolCallGroup({
     const count = counts.get(noted);
     return count === undefined ? [] : [`· ${say(count)}`];
   });
-  const title = [`${String(tools.length)} tool calls`, ...notes].join(" ");
+  const noun = tools.length === 1 ? "tool call" : "tool calls";
+  const title = [`${String(tools.length)} ${noun}`, ...notes].join(" ");
   const lead = tools[0]?.key;
   const line = useRef<HTMLSpanElement>(null);
   useLineGlide(line, title, lead);
@@ -387,15 +595,12 @@ export function ToolCallGroup({
       nested
       wrap
       lineRef={line}
-      onOpen={() => {
-        setOpened(true);
-      }}
       icon={<StateIcon state={state} />}
       title={title}
       summary={
         <>
           <span className="shrink-0 font-medium text-foreground">
-            <ToolCount key={lead} count={tools.length} /> tool calls
+            <ToolCount key={lead} count={tools.length} /> {noun}
           </span>
           {notes.map((note) => (
             <Fragment key={note}>
@@ -413,15 +618,7 @@ export function ToolCallGroup({
         </>
       }
     >
-      {opened ? (
-        <ul className="-mr-3 flex min-w-0 flex-col items-start gap-1">
-          {tools.map((tool) => (
-            <li key={tool.key} className="max-w-full min-w-0">
-              <ToolCall tool={tool} clipped={clipped.has(tool.key)} />
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {() => <ToolList {...props} />}
     </Disclosure>
   );
 }
