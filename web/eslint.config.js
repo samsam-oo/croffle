@@ -34,8 +34,11 @@ const UI = ["src/ui/**"];
  */
 const INLINE_STYLE_ALLOWLIST = [];
 
-/** The workspace grid, the one file with its own inline style allowlist. */
+/** The workspace grid, with its own inline style allowlist. */
 const PANE_COLUMNS = "src/features/shell/PaneColumns.tsx";
+
+/** The floating screen's frame, with its own inline style allowlist. */
+const VIEWER_FRAME = "src/features/screen/ViewerFrame.tsx";
 
 /**
  * Inline style allowlist of PANE_COLUMNS alone (ADR 0013 item 4): a dynamic
@@ -47,6 +50,29 @@ const PANE_WIDTH_STYLES = [
     property: "--workspace-roster",
     reason:
       "The bot list width the user dragged to, in CSS px, read by workspace-columns.",
+  },
+];
+
+/**
+ * Inline style allowlist of VIEWER_FRAME alone (ADR 0013 item 4): a dynamic
+ * width and place passed through CSS variables.
+ * @type {{ property: string, reason: string }[]}
+ */
+const VIEWER_FRAME_STYLES = [
+  {
+    property: "--screen-preview-width",
+    reason:
+      "The screen preview width the user resized to, in CSS px, read by screen-float.",
+  },
+  {
+    property: "--screen-offset-x",
+    reason:
+      "How far from its side edge the user left the screen preview, read by screen-float.",
+  },
+  {
+    property: "--screen-offset-y",
+    reason:
+      "How far from its top or bottom edge the user left the screen preview, read by screen-float.",
   },
 ];
 
@@ -172,6 +198,15 @@ export default defineConfig([
     files: [PANE_COLUMNS],
     rules: {
       "croffle/no-inline-style": ["error", { allow: PANE_WIDTH_STYLES }],
+    },
+  },
+
+  // The small screen preview carries its resized width and the place the user
+  // left it at as CSS variables.
+  {
+    files: [VIEWER_FRAME],
+    rules: {
+      "croffle/no-inline-style": ["error", { allow: VIEWER_FRAME_STYLES }],
     },
   },
 

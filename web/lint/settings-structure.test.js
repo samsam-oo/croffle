@@ -29,7 +29,7 @@ test("croffle/settings-structure", () => {
   ruleTester.run("settings-structure", rule, {
     valid: [
       {
-        name: "a page built from the containers, with conditionals and native select props",
+        name: "a page built from the containers, with conditionals and select props",
         code: sample(`
 <SettingsPage title="Appearance" description="How croffle looks." action={<Button>Reset</Button>}>
   <SettingsSection title="Theme" description={<span>Light or dark.</span>}>
@@ -39,9 +39,7 @@ test("croffle/settings-structure", () => {
           key={row}
           label={row}
           control={
-            <SettingsSelect aria-label="Bot" value={bot} onChange={choose} disabled={saving} {...selectProps}>
-              <option value="a">A</option>
-            </SettingsSelect>
+            <SettingsSelect aria-label="Bot" value={bot} options={bots} onValueChange={choose} disabled={saving} {...selectProps} />
           }
         />
       ))}
