@@ -1,0 +1,1757 @@
+//! Web Push registration and Apple notifications through a loopback mock gateway:
+//! the device boundary
+//! of `/api/notifications`, sealed send tokens bound to their device and
+//! gateway, one notification for each finished reply and each question
+//! to the user a device does not have yet, and retries that end with the
+//! reason for them.
+//!
+//! Tokens are sealed under the engine's keys, which are set up once per
+//! process from its AI home, so the tests that store one run themselves again
+//! as a child process with a home of its own ([`isolated`]).
+
+use std::collections::VecDeque;
+use std::net::{IpAddr, Ipv4Addr};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::routing::post;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use croffle_engine::ai::{self, Ai};
+use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::chat::Chat;
+use croffle_engine::events;
+use croffle_engine::http::{self, AppState};
+use croffle_engine::ingress::{IngressPolicy, PROXY_KEY};
+use croffle_engine::nodes::Hub;
+use croffle_engine::notifications::{GATEWAY_URL, Notifications, Timing, WEB_PUSH_SUBJECT};
+use croffle_engine::socket::PROTOCOL;
+use croffle_engine::{db, outbound, secrets};
+use croffle_proto::v1::envelope::Payload;
+use croffle_proto::v1::{self, Envelope};
+use croffle_proto::{decode_envelope, encode_envelope};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+use crate::support::{self, RawResponse, TestDb, TestServer};
+
+const ROUTE: &str = "/api/notifications";
+const WEB_ROUTE: &str = "/api/notifications/web";
+const BINDING: &str = "/api/notifications/binding";
+const PREVIEW: &str = "/api/notifications/preview";
+const PREVIEW_KEY: [u8; 32] = [0xbe; 32];
+const PRIVATE_REPLY: &str = "A private answer";
+const WEB_ENDPOINT: &str = "https://fcm.googleapis.com/fcm/send/croffle-test-endpoint";
+const WEB_AUTH: &str = "AQIDBAUGBwgJCgsMDQ4PEA";
+const JSON: &str = "Content-Type: application/json";
+/// The last migration that keeps send tokens of 64 hex digits.
+const EARLIER_TOKENS: i64 = 70;
+/// Set only for the child process.
+const CHILD: &str = "CROFFLE_TEST_NOTIFICATIONS";
+/// Longest run of the child process.
+const CHILD_WAIT: Duration = Duration::from_secs(120);
+/// The engine's waits, shortened. The retry leaves a test time to reconnect,
+/// replace, or revoke a device before it.
+const TIMING: Timing = Timing {
+    poll: Duration::from_millis(50),
+    grace: Duration::from_millis(500),
+    retries: [Duration::from_secs(1); 3],
+};
+/// Longest wait for anything that must happen, on a busy machine too.
+const CALL_WAIT: Duration = Duration::from_secs(20);
+/// Longer than the poll and grace of a notification that must not come.
+const QUIET: Duration = Duration::from_secs(1);
+/// Longer than the poll, grace, and first retry of one that must not come.
+const NO_RETRY: Duration = Duration::from_secs(2);
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// One notification the gateway received.
+#[derive(Debug, PartialEq, Eq)]
+struct Call {
+    kind: String,
+    token: String,
+    id: String,
+    sealed: Option<String>,
+}
+
+impl Call {
+    /// Open exactly the APNs envelope an app receives, with no engine state.
+    fn decrypt(&self, key: &[u8; 32]) -> Value {
+        let sealed = self.sealed.as_ref().expect("encrypted click target");
+        assert_eq!(sealed.len(), 2089);
+        let mut wire = URL_SAFE_NO_PAD
+            .decode(sealed.strip_prefix("v1.").expect("version"))
+            .expect("base64url");
+        let (nonce, body) = wire.split_at_mut(12);
+        let nonce = Nonce::try_assume_unique_for_key(nonce).expect("nonce");
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).expect("key"));
+        let aad = format!("croffle.notification.v1:{}:{}", self.kind, self.id);
+        let plain = key
+            .open_in_place(nonce, Aad::from(aad.as_bytes()), body)
+            .expect("authenticate kind, id and ciphertext");
+        assert_eq!(plain.len(), 1536);
+        assert_eq!(plain.last(), Some(&b' '));
+        serde_json::from_slice(plain).expect("padded alert JSON")
+    }
+}
+
+#[derive(Clone)]
+struct Gateway {
+    calls: mpsc::UnboundedSender<Call>,
+    /// Answers of the next calls; `204` once there are none.
+    answers: Arc<Mutex<VecDeque<StatusCode>>>,
+}
+
+/// Obviously fake send tokens in the gateway's format, as short as allowed.
+fn token(digit: char) -> String {
+    format!("s1.{}", digit.to_string().repeat(64))
+}
+
+/// The longest send token, with every kind of character it may have.
+fn longest() -> String {
+    format!("s1.{}Z9-_", "a".repeat(6140))
+}
+
+/// The stored card, titled "Trip", of one question of type `kind`.
+fn card(kind: &str, title: &str) -> Value {
+    let mut question = json!({"id":"q", "type":kind, "title":title, "required":true});
+    if kind == "single_select" {
+        question["options"] = json!([{"id":"a","label":"Alpha"}, {"id":"b","label":"Beta"}]);
+    }
+    json!({"title":"Trip", "presentation":"form", "questions":[question], "timeout_seconds":900})
+}
+
+/// A question's request ID in the engine's format.
+fn question_id(digit: char) -> String {
+    digit.to_string().repeat(32)
+}
+
+async fn receive(State(gateway): State<Gateway>, headers: HeaderMap, body: Bytes) -> StatusCode {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .expect("a bearer token")
+        .to_owned();
+    let body: Value = serde_json::from_slice(&body).expect("JSON body");
+    let kind = body["kind"].as_str().expect("a kind").to_owned();
+    let id = body["id"].as_str().expect("an ID").to_owned();
+    let sealed = body
+        .get("sealed")
+        .map(|value| value.as_str().expect("ciphertext").to_owned());
+    let mut expected = json!({ "kind": kind, "id": id });
+    if let Some(sealed) = &sealed {
+        expected["sealed"] = json!(sealed);
+    }
+    assert_eq!(body, expected, "nothing else is sent");
+    assert!(
+        id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{id}"
+    );
+    // Taken first: once the test sees the call, it may add the next answer.
+    let answer = gateway.answers.lock().expect("lock").pop_front();
+    // Fails only once the test stopped listening, while shutting down.
+    gateway
+        .calls
+        .send(Call {
+            kind,
+            token,
+            id,
+            sealed,
+        })
+        .ok();
+    answer.unwrap_or(StatusCode::NO_CONTENT)
+}
+
+struct Device {
+    id: i64,
+    key: String,
+}
+
+struct Fixture {
+    db: TestDb,
+    pool: PgPool,
+    state: AppState,
+    engine: TestServer,
+    gateway: TestServer,
+    origin: String,
+    answers: Arc<Mutex<VecDeque<StatusCode>>>,
+    calls: mpsc::UnboundedReceiver<Call>,
+    /// The chat the replies are in, and its bot.
+    session: i64,
+    bot: i64,
+    sender: i64,
+}
+
+impl Fixture {
+    /// An engine with a mock gateway that does not send anything before
+    /// [`Fixture::watch`].
+    async fn start() -> Self {
+        let db = TestDb::create().await;
+        let pool = db.pool().await;
+        Self::start_with(db, pool).await
+    }
+
+    async fn start_with(db: TestDb, pool: PgPool) -> Self {
+        db::migrate(&pool).await.expect("migrate test database");
+        secrets::initialize(&pool).await.expect("engine keys");
+        let (sender, calls) = mpsc::unbounded_channel();
+        let answers = Arc::new(Mutex::default());
+        let app = Router::new()
+            .route("/v1/notifications/send", post(receive))
+            .with_state(Gateway {
+                calls: sender,
+                answers: Arc::clone(&answers),
+            });
+        let gateway = TestServer::serve(app, IngressPolicy::default()).await;
+        let origin = format!("http://{}", gateway.addr());
+        let state = with_gateway(&pool, &origin);
+        let engine = TestServer::serve(http::router(state.clone()), IngressPolicy::default()).await;
+        let sender = pair(&pool, Kind::Device).await.id;
+        let chat = Chat::new(
+            pool.clone(),
+            state.events().clone(),
+            Ai::new(std::env::temp_dir().join("croffle-ai-unused")),
+            Hub::default(),
+        );
+        chat.bootstrap(sender).await.expect("bootstrap");
+        let bot = chat.list(sender).await.expect("list bots").remove(0);
+        Self {
+            db,
+            pool,
+            state,
+            engine,
+            gateway,
+            origin,
+            answers,
+            calls,
+            session: bot.session_id,
+            bot: bot.id,
+            sender,
+        }
+    }
+
+    /// Starts sending notifications for replies from here on.
+    async fn watch(&self) {
+        let started = self.state.notifications.start(&self.state).await;
+        started.expect("start notifications");
+    }
+
+    async fn get(&self, device: &Device) -> RawResponse {
+        support::request(self.engine.addr(), "GET", ROUTE, &[&bearer(&device.key)]).await
+    }
+
+    async fn post(&self, device: &Device, body: &Value) -> RawResponse {
+        self.post_to(device, ROUTE, body).await
+    }
+
+    async fn post_to(&self, device: &Device, route: &str, body: &Value) -> RawResponse {
+        support::request_with_body(
+            self.engine.addr(),
+            "POST",
+            route,
+            &[JSON, &bearer(&device.key)],
+            &body.to_string(),
+        )
+        .await
+    }
+
+    async fn binding(&self, device: &Device) -> String {
+        let response =
+            support::request(self.engine.addr(), "GET", BINDING, &[&bearer(&device.key)]).await;
+        assert_eq!(response.status, 200);
+        response.assert_security_headers();
+        let value: Value = serde_json::from_str(&response.body).expect("binding");
+        let binding = value["binding"].as_str().expect("click binding");
+        assert!(
+            binding.len() == 32
+                && binding
+                    .bytes()
+                    .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        );
+        assert_eq!(value, json!({"binding":binding}));
+        binding.to_owned()
+    }
+
+    async fn preview(&self, device: &Device, cursor: i64) -> RawResponse {
+        self.post_to(device, PREVIEW, &json!({"cursor":cursor.to_string()}))
+            .await
+    }
+
+    fn status(&self, enabled: bool) -> String {
+        format!(r#"{{"gateway":"{}","enabled":{enabled}}}"#, self.origin)
+    }
+
+    /// A paired device whose send token is `token`.
+    async fn register(&self, token: &str) -> Device {
+        let device = pair(&self.pool, Kind::Device).await;
+        self.replace(&device, token).await;
+        device
+    }
+
+    async fn replace(&self, device: &Device, token: &str) {
+        self.post(device, &json!({ "send_token": token }))
+            .await
+            .assert_json(200, &self.status(true));
+    }
+
+    /// Stores an event of `bot` in `session`; returns its cursor.
+    async fn event_in(&self, session: i64, bot: i64, kind: &str, text: &str) -> i64 {
+        let event = v1::Event {
+            kind: kind.to_owned(),
+            bot_id: bot,
+            session_id: session,
+            text: text.to_owned(),
+            ..v1::Event::default()
+        };
+        let stored = self.state.events().append(self.sender, event).await;
+        stored.expect("append event").cursor
+    }
+
+    /// Stores a gallery of one image that `bot` shows.
+    async fn gallery(&self, bot: i64) {
+        let event = v1::Event {
+            kind: "assistant_images".to_owned(),
+            bot_id: bot,
+            session_id: self.session,
+            image_count: 1,
+            ..v1::Event::default()
+        };
+        let stored = self.state.events().append(self.sender, event).await;
+        stored.expect("append a gallery");
+    }
+
+    async fn event(&self, kind: &str, text: &str) -> i64 {
+        self.event_in(self.session, self.bot, kind, text).await
+    }
+
+    /// A finished turn that answers a user's message.
+    async fn reply(&self) {
+        self.event("user", "question").await;
+        self.event("ai_started", "").await;
+        self.event("assistant", "answer").await;
+    }
+
+    /// A turn that asks the user question `digit`, which is `status` by then
+    /// and whose deadline is `minutes` from now.
+    async fn ask(&self, digit: char, status: &str, minutes: i32) -> i64 {
+        let prompt = json!({"questions":[{"title":"**Which** color?"}]});
+        self.ask_with(digit, status, minutes, &prompt).await
+    }
+
+    /// [`Fixture::ask`] with the card of `prompt`.
+    async fn ask_with(&self, digit: char, status: &str, minutes: i32, prompt: &Value) -> i64 {
+        self.event("user", "question").await;
+        let turn = self.event("ai_started", "").await;
+        let request = question_id(digit);
+        sqlx::query(
+            "INSERT INTO croffle.asking (request_id, session_id, bot_id, turn, requested_by, \
+                 title, prompt, status, created_at, expires_at, closed_at) \
+             VALUES ($1, $2, $3, $4, $5, $9, $8, $6, now() - interval '1 hour', \
+                 now() + make_interval(mins => $7), \
+                 CASE WHEN $6 <> 'pending' THEN now() END)",
+        )
+        .bind(&request)
+        .bind(self.session)
+        .bind(self.bot)
+        .bind(turn)
+        .bind(self.sender)
+        .bind(status)
+        .bind(minutes)
+        .bind(prompt.to_string())
+        .bind(prompt["title"].as_str().unwrap_or("Which one?"))
+        .execute(&self.pool)
+        .await
+        .expect("store a question");
+        self.event("ask_requested", &request).await
+    }
+
+    /// Answers question `digit`.
+    async fn resolve(&self, digit: char) {
+        let closed = sqlx::query(
+            "UPDATE croffle.asking SET status = 'answered', closed_at = now() \
+             WHERE request_id = $1",
+        )
+        .bind(question_id(digit))
+        .execute(&self.pool)
+        .await
+        .expect("answer a question");
+        assert_eq!(closed.rows_affected(), 1);
+    }
+
+    /// A session that only a channel uses, whose title no device may see.
+    async fn channel(&self) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+             VALUES ($1, false, $2, true) RETURNING id",
+        )
+        .bind(self.bot)
+        .bind(PRIVATE_REPLY)
+        .fetch_one(&self.pool)
+        .await
+        .expect("add a channel's session")
+    }
+
+    /// Starts a turn of the bot in `session` for the event `cause`, which
+    /// keeps running.
+    async fn turn(&self, session: i64, cause: &str) -> i64 {
+        let turn = self.event_in(session, self.bot, "ai_started", cause).await;
+        sqlx::query(
+            "UPDATE croffle.sessions SET ai_turn = $2, cancel_requested = false, \
+                 lease = nextval('croffle.session_leases'), \
+                 lease_expires = now() + interval '1 hour' WHERE id = $1",
+        )
+        .bind(session)
+        .bind(turn)
+        .execute(&self.pool)
+        .await
+        .expect("run the turn");
+        turn
+    }
+
+    /// Asks for an approval in `session`, bound to `turn` unless a user typed
+    /// the action; returns its ID and its event's cursor.
+    async fn approval(&self, session: i64, turn: Option<i64>) -> (i64, i64) {
+        let action = format!("/run echo {PRIVATE_REPLY}");
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.approvals (session_id, requested_by, action, ai_turn) \
+             VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(session)
+        .bind(self.sender)
+        .bind(&action)
+        .bind(turn)
+        .fetch_one(&self.pool)
+        .await
+        .expect("store an approval");
+        let event = v1::Event {
+            kind: "approval_requested".to_owned(),
+            bot_id: self.bot,
+            session_id: session,
+            approval_id: id,
+            text: action,
+            ..v1::Event::default()
+        };
+        let stored = self.state.events().append(self.sender, event).await;
+        (id, stored.expect("append an approval").cursor)
+    }
+
+    /// Approves or denies approval `id`.
+    async fn decide(&self, id: i64, state: &str) {
+        sqlx::query(
+            "UPDATE croffle.approvals SET state = $2, decided_by = $3, decided_at = now() \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(state)
+        .bind(self.sender)
+        .execute(&self.pool)
+        .await
+        .expect("decide an approval");
+    }
+
+    /// Asks which account of `app` the running `turn` may use; returns the
+    /// cursor of the question's event, which names no chat.
+    async fn choice(&self, digit: char, turn: i64, app: &str) -> i64 {
+        let mut tx = self.pool.begin().await.expect("begin");
+        let event = v1::Event {
+            kind: "settings_changed".to_owned(),
+            text: "integration_choices".to_owned(),
+            ..v1::Event::default()
+        };
+        let stored = events::append_in(&mut tx, self.sender, event).await;
+        let asked = stored.expect("append a question").cursor;
+        sqlx::query(
+            "INSERT INTO croffle.integration_choices \
+             (id, session_id, bot_id, turn, requested_by, app, suggested, multiple, asked) \
+             VALUES ($1, $2, $3, $4, $5, $6, 'app_private', false, $7)",
+        )
+        .bind(question_id(digit))
+        .bind(self.session)
+        .bind(self.bot)
+        .bind(turn)
+        .bind(self.sender)
+        .bind(app)
+        .bind(asked)
+        .execute(&mut *tx)
+        .await
+        .expect("store a question");
+        tx.commit().await.expect("commit");
+        // As the engine does; a connection's poll alone comes after the grace.
+        self.state.events().notify();
+        asked
+    }
+
+    fn answer_next(&self, status: StatusCode) {
+        self.answers.lock().expect("lock").push_back(status);
+    }
+
+    async fn call(&mut self) -> Call {
+        tokio::time::timeout(CALL_WAIT, self.calls.recv())
+            .await
+            .expect("a notification in time")
+            .expect("the gateway is alive")
+    }
+
+    /// The tokens of the next `count` notifications, sorted.
+    async fn tokens(&mut self, count: usize) -> Vec<String> {
+        let mut tokens = Vec::with_capacity(count);
+        for _ in 0..count {
+            tokens.push(self.call().await.token);
+        }
+        tokens.sort();
+        tokens
+    }
+
+    async fn no_call(&mut self, wait: Duration) {
+        if let Ok(call) = tokio::time::timeout(wait, self.calls.recv()).await {
+            panic!("unexpected notification: {call:?}");
+        }
+    }
+
+    async fn connect(&self, device: &Device) -> Ws {
+        let mut request = format!("ws://{}/ws", self.engine.addr())
+            .into_client_request()
+            .expect("valid client request");
+        request
+            .headers_mut()
+            .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(PROTOCOL));
+        let (mut ws, _) = connect_async(request).await.expect("upgrade accepted");
+        let authenticate = encode_envelope(&Envelope {
+            payload: Some(Payload::Authenticate(v1::Authenticate {
+                key: device.key.clone(),
+                cursor: 0,
+            })),
+        })
+        .expect("valid envelope");
+        ws.send(Message::Binary(authenticate.into()))
+            .await
+            .expect("send authenticate");
+        loop {
+            let frame = tokio::time::timeout(CALL_WAIT, ws.next()).await;
+            let frame = frame.expect("frame in time").expect("socket open");
+            if let Message::Binary(bytes) = frame.expect("valid frame")
+                && let Some(Payload::Ready(_)) =
+                    decode_envelope(&bytes).expect("valid envelope").payload
+            {
+                return ws;
+            }
+        }
+    }
+
+    async fn finish(self) {
+        self.engine.stop().await;
+        self.gateway.stop().await;
+        self.pool.close().await;
+        self.db.drop_database().await;
+    }
+}
+
+/// The engine state of `pool` with the gateway at `origin`.
+fn with_gateway(pool: &PgPool, origin: &str) -> AppState {
+    let client = outbound::client().expect("outbound client");
+    let mut state = AppState::new(pool.clone());
+    state.notifications = Notifications::new(client, origin, TIMING).expect("gateway origin");
+    state
+}
+
+async fn pair(pool: &PgPool, kind: Kind) -> Device {
+    let auth = Auth::new(pool.clone());
+    let token = auth.issue(kind).await.expect("issue a pairing token");
+    let paired = auth
+        .redeem(&token, kind, IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .await
+        .expect("redeem the pairing token");
+    Device {
+        id: paired.id,
+        key: paired.key,
+    }
+}
+
+fn bearer(key: &str) -> String {
+    format!("Authorization: Bearer {key}")
+}
+
+/// Reads `ws`, which answers its pings, as a page in the foreground does.
+async fn read(ws: &mut Ws) {
+    while let Some(frame) = ws.next().await {
+        frame.expect("valid frame");
+    }
+    panic!("the engine closed the stream");
+}
+
+fn token_dir() -> PathBuf {
+    Path::new(&std::env::var_os(ai::HOME).expect("AI home")).join("notifications")
+}
+
+/// The sealed token files, sorted by name.
+fn sealed() -> Vec<Vec<u8>> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(token_dir())
+        .expect("read the token directory")
+        .map(|entry| entry.expect("directory entry").path())
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| std::fs::read(path).expect("read a sealed token"))
+        .collect()
+}
+
+#[tokio::test]
+async fn routes_need_an_active_device_and_strict_bodies() {
+    let db = TestDb::create().await;
+    let pool = db.pool().await;
+    db::migrate(&pool).await.expect("migrate test database");
+    let engine = TestServer::start(pool.clone()).await;
+    let device = pair(&pool, Kind::Device).await;
+    let node = pair(&pool, Kind::Node).await;
+    let revoked = pair(&pool, Kind::Device).await;
+    let auth = Auth::new(pool.clone());
+    auth.revoke(revoked.id).await.expect("revoke");
+
+    let send = async |headers: &[&str], body: Option<&str>| match body {
+        None => support::request(engine.addr(), "GET", ROUTE, headers).await,
+        Some(body) => support::request_with_body(engine.addr(), "POST", ROUTE, headers, body).await,
+    };
+    let off = r#"{"send_token":null}"#;
+    for body in [None, Some(off)] {
+        send(&[JSON], body)
+            .await
+            .assert_json(401, r#"{"error":"unauthorized"}"#);
+        send(&[JSON, &bearer(&revoked.key)], body)
+            .await
+            .assert_json(401, r#"{"error":"unauthorized"}"#);
+        send(&[JSON, &bearer(&node.key)], body)
+            .await
+            .assert_json(403, r#"{"error":"forbidden"}"#);
+        // Without a gateway, turning them off still works.
+        send(&[JSON, &bearer(&device.key)], body)
+            .await
+            .assert_json(200, r#"{"gateway":null,"enabled":false}"#);
+    }
+
+    let node_auth = bearer(&node.key);
+    let revoked_auth = bearer(&revoked.key);
+    for (headers, status) in [
+        (&[JSON][..], 401),
+        (&[JSON, &node_auth][..], 403),
+        (&[JSON, &revoked_auth][..], 401),
+    ] {
+        assert_eq!(
+            support::request(engine.addr(), "GET", BINDING, headers)
+                .await
+                .status,
+            status
+        );
+        assert_eq!(
+            support::request_with_body(
+                engine.addr(),
+                "POST",
+                PREVIEW,
+                headers,
+                r#"{"cursor":"1"}"#
+            )
+            .await
+            .status,
+            status
+        );
+    }
+    let auth = bearer(&device.key);
+    assert_eq!(
+        support::request(engine.addr(), "POST", BINDING, &[&auth])
+            .await
+            .status,
+        405
+    );
+    for body in [r#"{"cursor":1}"#, r#"{"cursor":"1","binding":"x"}"#] {
+        support::request_with_body(engine.addr(), "POST", PREVIEW, &[JSON, &auth], body)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    let (earlier, revoke) = ("a".repeat(64), format!("r1.{}", "a".repeat(64)));
+    let (short, long) = ("a".repeat(63), "a".repeat(6145));
+    for body in [
+        "{}".to_owned(),
+        "[]".to_owned(),
+        r#"{"send_token":1}"#.to_owned(),
+        r#"{"send_token":""}"#.to_owned(),
+        r#"{"send_token":null,"device":1}"#.to_owned(),
+        json!({ "send_token": earlier }).to_string(),
+        json!({ "send_token": revoke }).to_string(),
+        json!({ "send_token": format!("s1.{short}") }).to_string(),
+        json!({ "send_token": format!("s1.{long}") }).to_string(),
+        json!({"send_token":null,"preview_key":hex::encode(PREVIEW_KEY)}).to_string(),
+        json!({"send_token":token('a'),"preview_key":null}).to_string(),
+        json!({"send_token":token('a'),"preview_key":"AB".repeat(32)}).to_string(),
+        json!({"send_token":token('a'),"preview_key":"0".repeat(63)}).to_string(),
+        json!({"send_token":token('a'),"preview_key":"0".repeat(65)}).to_string(),
+        json!({"send_token":token('a'),"preview_key":"g".repeat(64)}).to_string(),
+        json!({"send_token":token('a'),"preview_key":PREVIEW_KEY}).to_string(),
+    ] {
+        send(&[JSON, &auth], Some(&body))
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    for valid in [token('a'), longest()] {
+        let body = json!({ "send_token": valid }).to_string();
+        send(&[JSON, &auth], Some(&body))
+            .await
+            .assert_json(503, r#"{"error":"unavailable"}"#);
+    }
+    let oversized = json!({ "send_token": "a".repeat(http::MAX_NOTIFICATIONS_BYTES) }).to_string();
+    send(&[JSON, &auth], Some(&oversized))
+        .await
+        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+
+    engine.stop().await;
+    pool.close().await;
+    db.drop_database().await;
+}
+
+fn live_alert(response: RawResponse) -> Value {
+    assert_eq!(response.status, 200, "{response:?}");
+    response.assert_security_headers();
+    serde_json::from_str(&response.body).expect("live alert")
+}
+
+#[tokio::test]
+async fn live_previews_follow_the_pairing_without_a_push_registration() {
+    isolated("live_previews_follow_the_pairing_without_a_push_registration", async {
+        let db = TestDb::create().await;
+        let pool = db.pool().await;
+        db::migrator().run_to(75, &pool).await.expect("migrate to preview settings");
+        let tab = pair(&pool, Kind::Device).await;
+        let tab_binding: String = sqlx::query_scalar(
+            "UPDATE croffle.devices SET notification_previews = false WHERE id = $1 RETURNING notification_binding",
+        )
+        .bind(tab.id).fetch_one(&pool).await.expect("existing pairing");
+        let fx = Fixture::start_with(db, pool).await;
+        let mac = pair(&fx.pool, Kind::Device).await;
+        let binding = fx.binding(&mac).await;
+        assert_ne!(tab_binding, binding);
+        assert_eq!(fx.binding(&tab).await, tab_binding);
+        fx.get(&mac).await.assert_json(200, &fx.status(false));
+
+        let member: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.bots (name, created_by) VALUES ('Aster', $1) RETURNING id",
+        )
+        .bind(fx.sender).fetch_one(&fx.pool).await.expect("group member");
+        let group: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, members, is_primary, title) \
+             VALUES ($1, ARRAY[$1, $2], false, 'Team') RETURNING id",
+        )
+        .bind(fx.bot).bind(member).fetch_one(&fx.pool).await.expect("group chat");
+        let asked = fx.event_in(group, fx.bot, "user", "status?").await;
+        fx.event_in(group, member, "ai_started", &asked.to_string()).await;
+        fx.event_in(group, member, "assistant_part", "**See ").await;
+        let cursor = fx.event_in(group, member, "assistant", "[the guide](https://example.com)**").await;
+        assert_eq!(live_alert(fx.preview(&mac, cursor).await), json!({
+            "kind":"reply_finished", "session_id":group.to_string(), "binding":binding,
+            "title":"Team · Aster", "body":"See the guide"
+        }));
+        assert_eq!(live_alert(fx.preview(&tab, cursor).await), json!({
+            "kind":"reply_finished", "session_id":group.to_string(), "binding":tab_binding,
+            "title":"Team · Aster", "body":"See the guide"
+        }));
+        for bad in [format!("+{cursor}"), format!("0{cursor}"), "0".into(), "9223372036854775808".into()] {
+            fx.post_to(&mac, PREVIEW, &json!({"cursor":bad})).await.assert_json(400, r#"{"error":"invalid"}"#);
+        }
+
+        let bot: String = sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1")
+            .bind(fx.bot).fetch_one(&fx.pool).await.expect("bot name");
+        // Removing hidden characters must not reveal a credential.
+        fx.event("ai_started", "").await;
+        let masked = format!("Bear\u{200b}er {}", "ab12".repeat(5));
+        let cursor = fx.event("assistant", &masked).await;
+        assert_eq!(live_alert(fx.preview(&mac, cursor).await), json!({
+            "kind":"reply_finished", "session_id":fx.session.to_string(), "binding":binding,
+            "title":"Croffle", "body":"Reply finished"
+        }));
+
+        let scheduled = fx.event("scheduled", "private instructions").await;
+        fx.event("ai_started", &scheduled.to_string()).await;
+        let cursor = fx.event("assistant", &"가𐐀".repeat(61)).await;
+        assert_eq!(live_alert(fx.preview(&mac, cursor).await), json!({
+            "kind":"reply_finished", "session_id":fx.session.to_string(), "binding":binding,
+            "title":format!("{bot} · Scheduled"), "body":"가𐐀".repeat(60), "scheduled":true
+        }));
+        let question = fx.ask('a', "pending", 15).await;
+        assert_eq!(live_alert(fx.preview(&mac, question).await), json!({
+            "kind":"answer_needed", "session_id":fx.session.to_string(), "binding":binding,
+            "title":format!("{bot} · Answer needed"), "body":"Which color?"
+        }));
+        fx.resolve('a').await;
+        // A quick answer names exactly this question, and only when the body
+        // tells all of it and its card's title. Otherwise the body stays the
+        // question alone.
+        for (digit, kind, mode) in [
+            ('1', "text", "text"),
+            ('2', "boolean", "boolean"),
+            ('3', "single_select", "choice"),
+        ] {
+            let cursor = fx.ask_with(digit, "pending", 15, &card(kind, "Which city?")).await;
+            assert_eq!(live_alert(fx.preview(&mac, cursor).await), json!({
+                "kind":"answer_needed", "session_id":fx.session.to_string(), "binding":binding,
+                "title":format!("{bot} · Answer needed"), "body":"Trip · Which city?",
+                "question":{"request_id":question_id(digit), "mode":mode}
+            }));
+        }
+        let mut described = card("boolean", "Go on?");
+        described["description"] = json!("This cannot be undone.");
+        let mut oversized = card("text", "Which city?");
+        oversized["questions"][0]["placeholder"] = json!("x".repeat(8192));
+        for (digit, prompt, title, body) in [
+            ('4', described, None, "Go on?".to_owned()),
+            ('5', oversized, None, "Which city?".to_owned()),
+            ('6', card("text", &"봄".repeat(121)), None, "봄".repeat(120)),
+            ('7', card("text", &masked), Some("Croffle"), "Answer needed".to_owned()),
+            // With "Trip · " one character too many.
+            ('8', card("boolean", &"봄".repeat(114)), None, "봄".repeat(114)),
+        ] {
+            let cursor = fx.ask_with(digit, "pending", 15, &prompt).await;
+            let title = title.map_or_else(|| format!("{bot} · Answer needed"), str::to_owned);
+            assert_eq!(live_alert(fx.preview(&mac, cursor).await), json!({
+                "kind":"answer_needed", "session_id":fx.session.to_string(), "binding":binding,
+                "title":title, "body":body
+            }));
+        }
+        let expired = fx.ask('b', "pending", -1).await;
+        let assignment = fx.event("assignment", "internal").await;
+        fx.event("ai_started", &assignment.to_string()).await;
+        let delegated = fx.event("assistant", "for another bot").await;
+        let channel: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+             VALUES ($1, false, 'Channel', true) RETURNING id",
+        )
+        .bind(fx.bot).fetch_one(&fx.pool).await.expect("channel");
+        fx.event_in(channel, fx.bot, "ai_started", "").await;
+        let private = fx.event_in(channel, fx.bot, "assistant", "channel reply").await;
+        for cursor in [asked, scheduled, question, expired, delegated, private] {
+            fx.preview(&mac, cursor).await.assert_json(400, r#"{"error":"invalid"}"#);
+        }
+        fx.finish().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn apple_previews_are_sealed_afresh_on_retry() {
+    isolated("apple_previews_are_sealed_afresh_on_retry", async {
+        let mut fx = Fixture::start().await;
+        let phone = pair(&fx.pool, Kind::Device).await;
+        let binding = fx.binding(&phone).await;
+        let key = hex::encode(PREVIEW_KEY);
+        let registration = json!({"send_token":longest(), "preview_key":key});
+        fx.post(&phone, &registration)
+            .await
+            .assert_json(200, &fx.status(true));
+        let first = sealed();
+        assert_eq!(first.len(), 1);
+        let row: String =
+            sqlx::query_scalar("SELECT to_jsonb(n)::text FROM croffle.notifications n")
+                .fetch_one(&fx.pool)
+                .await
+                .expect("registration metadata");
+        assert!(!row.contains(&key) && !row.contains("preview_key"));
+        for secret in [key.as_bytes(), PREVIEW_KEY.as_slice()] {
+            assert!(
+                !first[0]
+                    .windows(secret.len())
+                    .any(|window| window == secret)
+            );
+        }
+        fx.post(&phone, &registration)
+            .await
+            .assert_json(200, &fx.status(true));
+        assert_eq!(sealed(), first, "sync keeps the generation");
+
+        fx.watch().await;
+        fx.answer_next(StatusCode::BAD_GATEWAY);
+        fx.event("user", "a question").await;
+        fx.event("ai_started", "").await;
+        let cursor = fx.event("assistant", &format!("**{PRIVATE_REPLY}**")).await;
+        let rich = fx.call().await;
+        assert_eq!(rich.token, longest());
+        let alert = rich.decrypt(&PREVIEW_KEY);
+        assert_eq!(alert["body"], PRIVATE_REPLY);
+        assert_eq!(alert["binding"], binding);
+        assert_eq!(alert["session_id"], fx.session.to_string());
+        assert_eq!(alert, live_alert(fx.preview(&phone, cursor).await));
+
+        let retry = fx.call().await;
+        assert_eq!(rich.id, retry.id);
+        assert_ne!(rich.sealed, retry.sealed);
+        assert_eq!(retry.decrypt(&PREVIEW_KEY), alert);
+
+        // The same send token with a new key replaces the whole credential.
+        let next_key = [0x39; 32];
+        fx.post(
+            &phone,
+            &json!({"send_token":longest(),"preview_key":hex::encode(next_key)}),
+        )
+        .await
+        .assert_json(200, &fx.status(true));
+        assert_ne!(sealed(), first);
+        let prompt = card("boolean", "Go on?");
+        let cursor = fx.ask_with('d', "pending", 10, &prompt).await;
+        let question = fx.call().await;
+        assert_eq!(question.kind, "answer_needed");
+        let alert = question.decrypt(&next_key);
+        assert_eq!(alert["body"], "Trip · Go on?");
+        assert_eq!(
+            alert["question"],
+            json!({"request_id":question_id('d'), "mode":"boolean"})
+        );
+        assert_eq!(alert, live_alert(fx.preview(&phone, cursor).await));
+
+        // A legacy client that syncs without a key goes back to kind/id only.
+        fx.replace(&phone, &longest()).await;
+        fx.reply().await;
+        assert_eq!(fx.call().await.sealed, None);
+        // `receive` refuses any field but these, such as a request ID.
+        fx.ask_with('e', "pending", 10, &prompt).await;
+        let question = fx.call().await;
+        assert_eq!(
+            (question.kind.as_str(), question.sealed),
+            ("answer_needed", None)
+        );
+        fx.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn web_push_is_https_only_and_sealed_without_an_apple_gateway() {
+    isolated(
+        "web_push_is_https_only_and_sealed_without_an_apple_gateway",
+        async {
+            let fx = Fixture::start().await;
+            let browser = pair(&fx.pool, Kind::Device).await;
+            let other = pair(&fx.pool, Kind::Device).await;
+            let node = pair(&fx.pool, Kind::Node).await;
+            let mut state = AppState::new(fx.pool.clone());
+            state.notifications = Notifications::configured(outbound::client().expect("client"))
+                .expect("Web Push alone");
+            let proxy_key = "ab".repeat(32);
+            let ingress = IngressPolicy::from_lookup(|name| {
+                (name == PROXY_KEY).then(|| proxy_key.clone().into())
+            })
+            .expect("proxy");
+            let server = TestServer::serve(http::router(state), ingress).await;
+            let addr = server.addr();
+            let proof = format!("X-Croffle-Proxy-Key: {proxy_key}");
+            let send = async |device: &Device, body: Option<&str>| {
+                let auth = bearer(&device.key);
+                let headers = [
+                    JSON,
+                    &auth,
+                    &proof,
+                    "X-Forwarded-For: 127.0.0.1",
+                    "X-Forwarded-Proto: https",
+                ];
+                match body {
+                    Some(body) => {
+                        support::request_with_body(addr, "POST", WEB_ROUTE, &headers, body).await
+                    }
+                    None => support::request(addr, "GET", WEB_ROUTE, &headers).await,
+                }
+            };
+            let auth = bearer(&browser.key);
+            support::request(addr, "GET", ROUTE, &[&auth])
+                .await
+                .assert_json(200, r#"{"gateway":null,"enabled":false}"#);
+            support::request(addr, "GET", WEB_ROUTE, &[&auth])
+                .await
+                .assert_json(200, r#"{"public_key":null,"enabled":false}"#);
+            let initial = send(&browser, None).await;
+            let status: Value = serde_json::from_str(&initial.body).expect("web status");
+            let key = status["public_key"].as_str().expect("VAPID key");
+            let bytes = URL_SAFE_NO_PAD.decode(key).expect("base64url");
+            assert_eq!(bytes.len(), 65);
+            assert_eq!(bytes[0], 4);
+            let status = |enabled| format!(r#"{{"public_key":"{key}","enabled":{enabled}}}"#);
+            initial.assert_json(200, &status(false));
+
+            // The worker never runs here. Use the returned valid public point
+            // as the browser key; the test never sends to a real push service.
+            let body = json!({"subscription":{
+                "endpoint": WEB_ENDPOINT, "keys":{"p256dh":key,"auth":WEB_AUTH}
+            }})
+            .to_string();
+            support::request_with_body(addr, "POST", WEB_ROUTE, &[JSON, &auth], &body)
+                .await
+                .assert_json(403, r#"{"error":"forbidden"}"#);
+            for request in [None, Some(body.as_str())] {
+                send(&node, request)
+                    .await
+                    .assert_json(403, r#"{"error":"forbidden"}"#);
+            }
+            for bad in [
+                "{}".to_owned(),
+                r#"{"subscription":null,"device":2}"#.to_owned(),
+                body.replace(WEB_AUTH, "bad"),
+                body.replace(WEB_ENDPOINT, "https://127.0.0.1/private"),
+                json!({"subscription":[WEB_ENDPOINT,{"p256dh":key,"auth":WEB_AUTH}]}).to_string(),
+                json!({"subscription":{"endpoint":WEB_ENDPOINT,"keys":[key,WEB_AUTH]}}).to_string(),
+            ] {
+                send(&browser, Some(&bad))
+                    .await
+                    .assert_json(400, r#"{"error":"invalid"}"#);
+            }
+            send(&browser, Some(&body))
+                .await
+                .assert_json(200, &status(true));
+            send(&other, None).await.assert_json(200, &status(false));
+            let first = sealed();
+            assert_eq!(first.len(), 1);
+            let row: String =
+                sqlx::query_scalar("SELECT to_jsonb(n)::text FROM croffle.notifications n")
+                    .fetch_one(&fx.pool)
+                    .await
+                    .expect("registration metadata");
+            for secret in [WEB_ENDPOINT, WEB_AUTH] {
+                assert!(!row.contains(secret));
+                assert!(
+                    !first[0]
+                        .windows(secret.len())
+                        .any(|bytes| bytes == secret.as_bytes())
+                );
+            }
+            send(&browser, Some(&body))
+                .await
+                .assert_json(200, &status(true));
+            assert_eq!(
+                sealed(),
+                first,
+                "an unchanged sync keeps the same generation"
+            );
+            let replacement = body.replace("croffle-test-endpoint", "croffle-second-endpoint");
+            send(&browser, Some(&replacement))
+                .await
+                .assert_json(200, &status(true));
+            assert_ne!(sealed(), first);
+
+            // The Apple route neither sees nor removes this registration.
+            fx.post(&browser, &json!({"send_token":null}))
+                .await
+                .assert_json(200, &fx.status(false));
+            send(&browser, None).await.assert_json(200, &status(true));
+            send(&browser, Some(r#"{"subscription":null}"#))
+                .await
+                .assert_json(200, &status(false));
+            assert!(sealed().is_empty());
+
+            // Lose the Web Push file before starting the watcher. Even when
+            // this browser ACKs the event, delivery must notice the lost file.
+            fx.replace(&browser, &token('a')).await;
+            send(&browser, Some(&body))
+                .await
+                .assert_json(200, &status(true));
+            let generation: String =
+                sqlx::query_scalar("SELECT generation FROM croffle.notifications WHERE web_push")
+                    .fetch_one(&fx.pool)
+                    .await
+                    .expect("web generation");
+            std::fs::remove_file(token_dir().join(generation)).expect("remove web file");
+            fx.watch().await;
+            let mut ws = fx.connect(&browser).await;
+            fx.reply().await;
+            tokio::select! {
+                () = read(&mut ws) => {}
+                result = tokio::time::timeout(CALL_WAIT, async {
+                    while send(&browser, None).await.body != status(false) {
+                        tokio::time::sleep(TIMING.poll).await;
+                    }
+                }) => result.expect("the missing Web Push registration is forgotten"),
+            }
+            drop(ws);
+            fx.get(&browser).await.assert_json(200, &fx.status(true));
+
+            send(&browser, Some(&body))
+                .await
+                .assert_json(200, &status(true));
+            Auth::new(fx.pool.clone())
+                .revoke(browser.id)
+                .await
+                .expect("revoke");
+            for request in [None, Some(body.as_str())] {
+                send(&browser, request)
+                    .await
+                    .assert_json(401, r#"{"error":"unauthorized"}"#);
+            }
+            let left: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.notifications")
+                .fetch_one(&fx.pool)
+                .await
+                .expect("remaining registrations");
+            assert_eq!(left, 0, "revoking a device ends both registrations");
+            server.stop().await;
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn tokens_are_sealed_and_bound_to_their_device_and_gateway() {
+    isolated(
+        "tokens_are_sealed_and_bound_to_their_device_and_gateway",
+        async {
+            let fx = Fixture::start().await;
+            let phone = fx.register(&token('a')).await;
+            let other = pair(&fx.pool, Kind::Device).await;
+            fx.get(&phone).await.assert_json(200, &fx.status(true));
+            fx.get(&other).await.assert_json(200, &fx.status(false));
+
+            let first = sealed();
+            assert_eq!(first.len(), 1);
+            let plain = token('a');
+            assert!(
+                !first[0]
+                    .windows(plain.len())
+                    .any(|bytes| bytes == plain.as_bytes()),
+                "plaintext on disk"
+            );
+            let row: String =
+                sqlx::query_scalar("SELECT to_jsonb(n)::text FROM croffle.notifications n")
+                    .fetch_one(&fx.pool)
+                    .await
+                    .expect("the stored row");
+            assert!(!row.contains(&plain), "plaintext in the database");
+
+            // The same token again changes nothing; another replaces it.
+            fx.replace(&phone, &plain).await;
+            assert_eq!(sealed(), first);
+            fx.replace(&phone, &token('b')).await;
+            let second = sealed();
+            assert_eq!(second.len(), 1);
+            assert_ne!(second, first);
+
+            // Another gateway never gets a token stored for this one.
+            let moved = with_gateway(&fx.pool, "https://gateway.example.com");
+            let engine = TestServer::serve(http::router(moved), IngressPolicy::default()).await;
+            support::request(engine.addr(), "GET", ROUTE, &[&bearer(&phone.key)])
+                .await
+                .assert_json(
+                    200,
+                    r#"{"gateway":"https://gateway.example.com","enabled":false}"#,
+                );
+            engine.stop().await;
+
+            for _ in 0..2 {
+                fx.post(&phone, &json!({ "send_token": null }))
+                    .await
+                    .assert_json(200, &fx.status(false));
+                assert!(sealed().is_empty(), "the token is deleted");
+            }
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_longest_token_is_kept_and_sent_whole() {
+    isolated("the_longest_token_is_kept_and_sent_whole", async {
+        let mut fx = Fixture::start().await;
+        fx.register(&longest()).await;
+        fx.watch().await;
+        fx.reply().await;
+        let call = fx.call().await;
+        assert_eq!(call.token, longest());
+        assert_eq!(call.sealed, None);
+        fx.finish().await;
+    })
+    .await;
+}
+
+/// Tokens of the earlier format mean nothing to the gateway any more. The
+/// upgrade forgets them, so the app finds its device without one and
+/// registers it again.
+#[tokio::test]
+async fn an_upgrade_drops_tokens_of_the_earlier_format() {
+    isolated("an_upgrade_drops_tokens_of_the_earlier_format", async {
+        const GATEWAY: &str = "https://gateway.example.com";
+        let db = TestDb::create().await;
+        let pool = db.pool().await;
+        db::migrator()
+            .run_to(EARLIER_TOKENS, &pool)
+            .await
+            .expect("migrate to before the current tokens");
+        let phone = pair(&pool, Kind::Device).await;
+        sqlx::query(
+            "INSERT INTO croffle.notifications (device_id, gateway, generation) \
+             VALUES ($1, $2, $3)",
+        )
+        .bind(phone.id)
+        .bind(GATEWAY)
+        .bind("1".repeat(64))
+        .execute(&pool)
+        .await
+        .expect("store a registration");
+
+        db::migrate(&pool).await.expect("migrate test database");
+        secrets::initialize(&pool).await.expect("engine keys");
+        let state = with_gateway(&pool, GATEWAY);
+        let engine = TestServer::serve(http::router(state), IngressPolicy::default()).await;
+        let auth = bearer(&phone.key);
+        let migrated = support::request(engine.addr(), "GET", BINDING, &[&auth]).await;
+        let value: Value = serde_json::from_str(&migrated.body).expect("existing pairing");
+        assert_eq!(value["binding"].as_str().expect("new binding").len(), 32);
+        support::request(engine.addr(), "GET", ROUTE, &[&auth])
+            .await
+            .assert_json(
+                200,
+                r#"{"gateway":"https://gateway.example.com","enabled":false}"#,
+            );
+        let body = json!({ "send_token": token('a') }).to_string();
+        support::request_with_body(engine.addr(), "POST", ROUTE, &[JSON, &auth], &body)
+            .await
+            .assert_json(
+                200,
+                r#"{"gateway":"https://gateway.example.com","enabled":true}"#,
+            );
+
+        engine.stop().await;
+        pool.close().await;
+        db.drop_database().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_new_finished_replies_notify() {
+    isolated("only_new_finished_replies_notify", async {
+        let mut fx = Fixture::start().await;
+        fx.register(&token('a')).await;
+        // Finished before the engine started: never sent.
+        fx.reply().await;
+        fx.watch().await;
+
+        // No finished reply that a device may see.
+        fx.event("user", "question").await;
+        fx.event("ai_started", "").await;
+        fx.event("ai_delta", "partial").await;
+        fx.event("assistant_part", "first part").await;
+        fx.event("approval_requested", "/run true").await;
+        fx.event("ai_failed", "unavailable").await;
+        fx.event("ai_cancelled", "").await;
+        fx.event("ai_started", "").await;
+        fx.event("assistant", "").await;
+        let channel: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+             VALUES ($1, false, 'Room', true) RETURNING id",
+        )
+        .bind(fx.bot)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("add a channel's session");
+        fx.event_in(channel, fx.bot, "ai_started", "").await;
+        fx.event_in(channel, fx.bot, "assistant", "to the channel")
+            .await;
+        // Work for another bot, answered while a group member answers the
+        // user in the same chat: only the member's reply counts.
+        let brief = fx.event("assignment", "brief").await;
+        fx.event("ai_started", &brief.to_string()).await;
+        let member = fx.bot + 1;
+        let asked = fx.event("user", "question").await;
+        fx.event_in(fx.session, member, "ai_started", &asked.to_string())
+            .await;
+        fx.event("assistant", "delegated work").await;
+        fx.event_in(fx.session, member, "assistant", "member's answer")
+            .await;
+        let first = fx.call().await;
+        assert_eq!(first.token, token('a'));
+        assert_eq!(first.kind, "reply_finished");
+        fx.no_call(QUIET).await;
+
+        // A reply in parts is one reply.
+        fx.event("ai_started", "").await;
+        fx.event("assistant_part", "first part ").await;
+        fx.event("assistant", "and the rest").await;
+        let second = fx.call().await;
+        assert_eq!(second.token, token('a'));
+        assert_ne!(second.id, first.id);
+        fx.no_call(QUIET).await;
+        fx.finish().await;
+    })
+    .await;
+}
+
+/// A reply without text is one only when its own bot showed images in that
+/// same turn.
+#[tokio::test]
+async fn a_reply_of_only_images_notifies() {
+    isolated("a_reply_of_only_images_notifies", async {
+        let mut fx = Fixture::start().await;
+        fx.register(&token('a')).await;
+        fx.watch().await;
+
+        fx.event("user", "draw a cat").await;
+        fx.event("ai_started", "").await;
+        fx.gallery(fx.bot).await;
+        fx.no_call(QUIET).await;
+        fx.event("assistant", "").await;
+        let first = fx.call().await;
+
+        // The images belong to the turn before this one.
+        fx.event("ai_started", "").await;
+        fx.event("assistant", "").await;
+        // These are another bot's, whose turn runs at the same time.
+        let member = fx.bot + 1;
+        fx.event("ai_started", "").await;
+        fx.event_in(fx.session, member, "ai_started", "").await;
+        fx.gallery(fx.bot).await;
+        fx.event_in(fx.session, member, "assistant", "").await;
+        fx.no_call(QUIET).await;
+        fx.event("assistant", "").await;
+        assert_ne!(fx.call().await.id, first.id);
+        fx.no_call(QUIET).await;
+        fx.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_device_that_received_the_reply_gets_no_notification() {
+    isolated(
+        "a_device_that_received_the_reply_gets_no_notification",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = fx.register(&token('a')).await;
+            fx.register(&token('b')).await;
+            fx.watch().await;
+            let mut ws = fx.connect(&phone).await;
+
+            // Its own stream counts, not that another device is connected.
+            fx.reply().await;
+            tokio::select! {
+                () = read(&mut ws) => {}
+                () = async {
+                    assert_eq!(fx.call().await.token, token('b'));
+                    fx.no_call(QUIET).await;
+                } => {}
+            }
+
+            // A suspended app's connection stays open but answers nothing.
+            fx.reply().await;
+            assert_eq!(fx.tokens(2).await, [token('a'), token('b')]);
+            drop(ws);
+
+            // Coming back with the reply ends the retries for it.
+            fx.answer_next(StatusCode::SERVICE_UNAVAILABLE);
+            fx.answer_next(StatusCode::SERVICE_UNAVAILABLE);
+            fx.reply().await;
+            assert_eq!(fx.tokens(2).await, [token('a'), token('b')]);
+            let mut ws = fx.connect(&phone).await;
+            tokio::select! {
+                () = read(&mut ws) => {}
+                () = async {
+                    assert_eq!(fx.call().await.token, token('b'));
+                    fx.no_call(NO_RETRY).await;
+                } => {}
+            }
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn retries_keep_the_id_and_end_with_the_registration() {
+    isolated("retries_keep_the_id_and_end_with_the_registration", async {
+        let mut fx = Fixture::start().await;
+        let phone = fx.register(&token('a')).await;
+        fx.watch().await;
+
+        fx.answer_next(StatusCode::BAD_GATEWAY);
+        fx.reply().await;
+        let failed = fx.call().await;
+        assert_eq!(fx.call().await, failed, "the same ID and token again");
+
+        // A refusal is final for this reply, not for the registration.
+        fx.answer_next(StatusCode::FORBIDDEN);
+        fx.reply().await;
+        assert_ne!(fx.call().await.id, failed.id);
+        fx.get(&phone).await.assert_json(200, &fx.status(true));
+
+        // Another token ends the retries with the earlier one.
+        fx.answer_next(StatusCode::TOO_MANY_REQUESTS);
+        fx.reply().await;
+        assert_eq!(fx.call().await.token, token('a'));
+        fx.replace(&phone, &token('b')).await;
+        fx.no_call(NO_RETRY).await;
+
+        // A token the gateway does not take, or no longer, is removed; the
+        // device can hand over another.
+        for (refused, status, next) in [
+            ('b', StatusCode::UNAUTHORIZED, 'a'),
+            ('a', StatusCode::GONE, 'c'),
+        ] {
+            fx.answer_next(status);
+            fx.reply().await;
+            assert_eq!(fx.call().await.token, token(refused));
+            let deadline = tokio::time::Instant::now() + CALL_WAIT;
+            while fx.get(&phone).await.body != fx.status(false) {
+                assert!(tokio::time::Instant::now() < deadline, "still enabled");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            fx.replace(&phone, &token(next)).await;
+        }
+
+        // Revoking the device ends its retries and every later one.
+        fx.answer_next(StatusCode::SERVICE_UNAVAILABLE);
+        fx.reply().await;
+        assert_eq!(fx.call().await.token, token('c'));
+        let auth = Auth::new(fx.pool.clone());
+        auth.revoke(phone.id).await.expect("revoke");
+        fx.reply().await;
+        fx.no_call(NO_RETRY).await;
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.notifications")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count registrations");
+        assert_eq!(left, 0);
+        fx.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn questions_notify_only_while_they_wait_for_an_answer() {
+    isolated(
+        "questions_notify_only_while_they_wait_for_an_answer",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = fx.register(&token('a')).await;
+            // Paired, but notifications were never turned on for it.
+            pair(&fx.pool, Kind::Device).await;
+            // Asked before the engine started: never sent.
+            fx.ask('0', "pending", 15).await;
+            fx.watch().await;
+
+            // Closed, or past its deadline, before it could be sent.
+            fx.ask('1', "answered", 15).await;
+            fx.ask('2', "cancelled", 15).await;
+            fx.ask('3', "pending", -1).await;
+            fx.no_call(QUIET).await;
+
+            // Tried again with the same ID while nobody has answered.
+            fx.answer_next(StatusCode::BAD_GATEWAY);
+            fx.ask('4', "pending", 15).await;
+            let first = fx.call().await;
+            assert_eq!(first.kind, "answer_needed");
+            assert_eq!(first.token, token('a'));
+            assert_eq!(fx.call().await, first, "the same notification again");
+
+            // An answer, from whatever device, ends the retries.
+            fx.answer_next(StatusCode::SERVICE_UNAVAILABLE);
+            fx.ask('5', "pending", 15).await;
+            let second = fx.call().await;
+            assert_ne!(second.id, first.id);
+            fx.resolve('5').await;
+            fx.no_call(NO_RETRY).await;
+
+            // A gateway that does not know the kind keeps the registration.
+            fx.answer_next(StatusCode::BAD_REQUEST);
+            fx.ask('6', "pending", 15).await;
+            assert_eq!(fx.call().await.kind, "answer_needed");
+            fx.no_call(NO_RETRY).await;
+            fx.get(&phone).await.assert_json(200, &fx.status(true));
+            fx.reply().await;
+            assert_eq!(fx.call().await.kind, "reply_finished");
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_device_that_received_the_question_gets_no_notification() {
+    isolated(
+        "a_device_that_received_the_question_gets_no_notification",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = fx.register(&token('a')).await;
+            fx.register(&token('b')).await;
+            fx.watch().await;
+            let mut ws = fx.connect(&phone).await;
+
+            fx.ask('1', "pending", 15).await;
+            tokio::select! {
+                () = read(&mut ws) => {}
+                () = async {
+                    assert_eq!(fx.call().await.token, token('b'));
+                    fx.no_call(QUIET).await;
+                } => {}
+            }
+
+            // A suspended app's connection stays open but answers nothing.
+            fx.ask('2', "pending", 15).await;
+            assert_eq!(fx.tokens(2).await, [token('a'), token('b')]);
+            drop(ws);
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+/// Any turn may wait for an approval, and only a device can decide it. What
+/// is sent never tells the action, nor the chat of a channel.
+#[tokio::test]
+async fn approvals_notify_only_while_they_can_be_decided() {
+    isolated("approvals_notify_only_while_they_can_be_decided", async {
+        let mut fx = Fixture::start().await;
+        let phone = pair(&fx.pool, Kind::Device).await;
+        let binding = fx.binding(&phone).await;
+        fx.post(
+            &phone,
+            &json!({"send_token":token('a'), "preview_key":hex::encode(PREVIEW_KEY)}),
+        )
+        .await
+        .assert_json(200, &fx.status(true));
+        // Paired, but notifications were never turned on for it.
+        pair(&fx.pool, Kind::Device).await;
+        let bot: String = sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1")
+            .bind(fx.bot)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("bot name");
+        let alert = |session: i64, body: &str| {
+            json!({
+                "kind":"answer_needed", "session_id":session.to_string(), "binding":binding,
+                "title":format!("{bot} · Approval needed"), "body":body, "approval":true
+            })
+        };
+        let in_chat = alert(fx.session, "Open the chat to review this request.");
+
+        // Asked for before the engine started: never sent.
+        let turn = fx.turn(fx.session, "").await;
+        fx.approval(fx.session, Some(turn)).await;
+        fx.watch().await;
+
+        // Tried again with the same ID while nobody has decided, and also in
+        // a scheduled turn, whose reply alone is called scheduled.
+        let scheduled = fx.event("scheduled", "private instructions").await;
+        let turn = fx.turn(fx.session, &scheduled.to_string()).await;
+        fx.answer_next(StatusCode::BAD_GATEWAY);
+        let (_, cursor) = fx.approval(fx.session, Some(turn)).await;
+        let first = fx.call().await;
+        assert_eq!(first.kind, "answer_needed");
+        assert_eq!(first.decrypt(&PREVIEW_KEY), in_chat);
+        assert_eq!(live_alert(fx.preview(&phone, cursor).await), in_chat);
+        let retry = fx.call().await;
+        assert_eq!(retry.id, first.id);
+        assert_eq!(retry.decrypt(&PREVIEW_KEY), in_chat);
+        fx.no_call(NO_RETRY).await;
+
+        // A decision ends the retries.
+        for state in ["approved", "denied"] {
+            fx.answer_next(StatusCode::SERVICE_UNAVAILABLE);
+            let (id, cursor) = fx.approval(fx.session, Some(turn)).await;
+            assert_ne!(fx.call().await.id, first.id);
+            fx.decide(id, state).await;
+            fx.no_call(NO_RETRY).await;
+            fx.preview(&phone, cursor)
+                .await
+                .assert_json(400, r#"{"error":"invalid"}"#);
+        }
+
+        // Work for another bot reports to that bot, but cannot be approved
+        // by it. An action a user typed belongs to no turn.
+        let brief = fx.event("assignment", "brief").await;
+        let turn = fx.turn(fx.session, &brief.to_string()).await;
+        for turn in [Some(turn), None] {
+            fx.approval(fx.session, turn).await;
+            assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY), in_chat);
+        }
+
+        // One left behind by a turn that stops or no longer runs.
+        for stopped in [
+            "UPDATE croffle.sessions SET cancel_requested = true WHERE id = $1",
+            "UPDATE croffle.sessions SET lease_expires = now() - interval '1 s' WHERE id = $1",
+            "UPDATE croffle.sessions SET ai_turn = NULL WHERE id = $1",
+        ] {
+            let turn = fx.turn(fx.session, "").await;
+            sqlx::query(stopped)
+                .bind(fx.session)
+                .execute(&fx.pool)
+                .await
+                .expect("stop the turn");
+            let (_, cursor) = fx.approval(fx.session, Some(turn)).await;
+            fx.preview(&phone, cursor)
+                .await
+                .assert_json(400, r#"{"error":"invalid"}"#);
+        }
+        fx.no_call(QUIET).await;
+
+        // A channel's session stays hidden; its approvals do not, and
+        // nothing else in it notifies.
+        let channel = fx.channel().await;
+        let turn = fx.turn(channel, "").await;
+        let (_, cursor) = fx.approval(channel, Some(turn)).await;
+        let hidden = alert(0, "Open Croffle to review this request.");
+        assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY), hidden);
+        assert_eq!(live_alert(fx.preview(&phone, cursor).await), hidden);
+        fx.event_in(channel, fx.bot, "assistant", "to the channel")
+            .await;
+        fx.no_call(QUIET).await;
+        fx.finish().await;
+    })
+    .await;
+}
+
+/// The events of asked, answered, and closed account choices look the same.
+#[tokio::test]
+async fn account_choices_notify_until_they_are_answered() {
+    isolated("account_choices_notify_until_they_are_answered", async {
+        let mut fx = Fixture::start().await;
+        let phone = fx.register(&token('a')).await;
+        fx.watch().await;
+        let turn = fx.turn(fx.session, "").await;
+
+        fx.answer_next(StatusCode::SERVICE_UNAVAILABLE);
+        let gmail = fx.choice('1', turn, "gmail").await;
+        let first = fx.call().await;
+        assert_eq!(first.kind, "answer_needed");
+        let alert = live_alert(fx.preview(&phone, gmail).await);
+        assert_eq!(alert["session_id"], fx.session.to_string());
+        assert_eq!(alert["body"], "Open the chat to choose an account.");
+        assert_eq!((alert.get("approval"), alert.get("question")), (None, None));
+
+        // Answered, while the turn waits for another app's account.
+        sqlx::query(
+            "UPDATE croffle.integration_choices \
+             SET selected = '{}', decided_by = $2, decided_at = now() WHERE id = $1",
+        )
+        .bind(question_id('1'))
+        .bind(fx.sender)
+        .execute(&fx.pool)
+        .await
+        .expect("answer a question");
+        let answered = fx
+            .event_in(0, 0, "settings_changed", "integration_choices")
+            .await;
+        fx.choice('2', turn, "github").await;
+        assert_ne!(fx.call().await.id, first.id);
+        fx.no_call(NO_RETRY).await;
+        for cursor in [gmail, answered] {
+            fx.preview(&phone, cursor)
+                .await
+                .assert_json(400, r#"{"error":"invalid"}"#);
+        }
+
+        // Its turn stopped before it could be sent.
+        sqlx::query("UPDATE croffle.sessions SET cancel_requested = true WHERE id = $1")
+            .bind(fx.session)
+            .execute(&fx.pool)
+            .await
+            .expect("stop the turn");
+        fx.choice('3', turn, "slack").await;
+        fx.no_call(QUIET).await;
+        fx.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_device_that_received_a_request_gets_no_notification() {
+    isolated(
+        "a_device_that_received_a_request_gets_no_notification",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = fx.register(&token('a')).await;
+            fx.register(&token('b')).await;
+            fx.watch().await;
+            let mut ws = fx.connect(&phone).await;
+            let turn = fx.turn(fx.session, "").await;
+            let channel = fx.channel().await;
+            let hidden = fx.turn(channel, "").await;
+
+            for request in 0..3 {
+                match request {
+                    0 => fx.approval(fx.session, Some(turn)).await.1,
+                    1 => fx.approval(channel, Some(hidden)).await.1,
+                    _ => fx.choice('1', turn, "gmail").await,
+                };
+                tokio::select! {
+                    () = read(&mut ws) => {}
+                    () = async {
+                        assert_eq!(fx.call().await.token, token('b'));
+                        fx.no_call(QUIET).await;
+                    } => {}
+                }
+            }
+            drop(ws);
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+/// Runs `test`, whose body is `body`, in a child process with an AI home of
+/// its own. The child logs everything down to `DEBUG`, which must not hold
+/// a send token.
+async fn isolated(test: &str, body: impl Future<Output = ()>) {
+    if std::env::var_os(CHILD).is_some() {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .init();
+        return body.await;
+    }
+    let place = tempfile::tempdir().expect("temporary directory");
+    std::fs::set_permissions(place.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("private directory");
+    let (_, module) = module_path!().split_once("::").expect("crate prefix");
+    let test = format!("{module}::{test}");
+    let mut command = tokio::process::Command::new(std::env::current_exe().expect("test binary"));
+    command
+        .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .env(ai::HOME, place.path().join("ai"))
+        .env_remove(secrets::KEY_VAR)
+        .env_remove(GATEWAY_URL)
+        .env_remove(WEB_PUSH_SUBJECT)
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(CHILD_WAIT, command.output())
+        .await
+        .expect("child test ends in time")
+        .expect("run child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "child test failed:\n{stdout}\n{stderr}"
+    );
+    for secret in [WEB_ENDPOINT, WEB_AUTH] {
+        assert!(
+            !stdout.contains(secret) && !stderr.contains(secret),
+            "a subscription was logged"
+        );
+    }
+    for secret in [hex::encode(PREVIEW_KEY), PRIVATE_REPLY.to_owned()] {
+        assert!(
+            !stdout.contains(&secret) && !stderr.contains(&secret),
+            "preview material was logged"
+        );
+    }
+    for digit in ['a', 'b', 'c'] {
+        let token = token(digit);
+        assert!(!stdout.contains(&token), "a token was logged");
+        assert!(!stderr.contains(&token), "a token was logged");
+    }
+}
