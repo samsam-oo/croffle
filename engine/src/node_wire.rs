@@ -24,13 +24,20 @@
 //!   of 1 to [`MAX_TEXT`] UTF-8 bytes; `data` is empty or one PNG or JPEG
 //!   image of at most [`MAX_IMAGE`] bytes that [`image_mime`] recognizes, the
 //!   capture a screen observation or browser view returns beside its text.
+//! - `file_result`, node to engine: a file-read task's JSON-RPC response in
+//!   `text` and up to [`MAX_FILE_DATA`] raw bytes in `data`; only the
+//!   dedicated file-read tool may use this kind.
+//! - `mcp_result`, node to engine: like `result` without an image, `text` of
+//!   1 to [`MAX_MCP_RESULT`] UTF-8 bytes. Only the final reply of an MCP
+//!   server that is too large for a `result` travels as one.
 //! - `open` (engine to node), `opened` (node to engine), and `close` (either
 //!   way): positive screen stream `id`.
 //! - `rfb`, either way: positive stream `id`; `data` is 1 to [`MAX_DATA`]
 //!   stream bytes.
 //!
-//! Scopes are a bitmask of [`SHELL`], [`FILES`], [`SCREEN`], and
-//! [`BROWSER`]. Keepalive uses WebSocket ping and pong, not frames.
+//! Scopes are a bitmask of [`SHELL`], [`FILES`], [`SCREEN`], [`BROWSER`], and
+//! [`MCP`]. A node offers [`MCP`] only when the engine's upgrade response has
+//! [`MCP_HEADER`]. Keepalive uses WebSocket ping and pong, not frames.
 
 use prost::Message;
 
@@ -44,14 +51,21 @@ pub const FILES: u32 = 2;
 pub const SCREEN: u32 = 4;
 /// Scope bit: the bots' own browsers.
 pub const BROWSER: u32 = 8;
+/// Scope bit: the MCP servers the node reaches for the engine.
+pub const MCP: u32 = 16;
 /// Every scope bit this version knows.
-pub const ALL: u32 = SHELL | FILES | SCREEN | BROWSER;
+pub const ALL: u32 = SHELL | FILES | SCREEN | BROWSER | MCP;
 /// Largest `result` image, in bytes.
 pub const MAX_IMAGE: usize = 4 * 1024 * 1024;
+/// Largest file chunk carried by a dedicated `file_result` frame.
+pub const MAX_FILE_DATA: usize = 512 * 1024;
 /// Largest encoded frame accepted, in bytes. Every valid frame is smaller.
 pub const MAX_FRAME: usize = MAX_IMAGE + 131_072;
 /// Largest `task` or `result` text, in UTF-8 bytes.
 pub const MAX_TEXT: usize = 32_768;
+/// Largest `mcp_result` text, in UTF-8 bytes: 1 MiB of the MCP server's
+/// result and its JSON-RPC envelope.
+pub const MAX_MCP_RESULT: usize = 1024 * 1024 + 1024;
 /// Largest `rfb` payload, in bytes.
 pub const MAX_DATA: usize = 65_536;
 /// Largest `auth` host name, in UTF-8 bytes.
@@ -60,6 +74,10 @@ pub const MAX_HOSTNAME: usize = 255;
 /// takes a `hostname` in `auth`. Nodes leave the field out without it, since
 /// engines from before it refuse the frame.
 pub const HOSTNAME_HEADER: &str = "x-croffle-node-hostname";
+/// Header of the engine's upgrade response, with any value, that says it
+/// knows [`MCP`]. Nodes leave the bit out of `auth` without it, since
+/// engines from before it refuse the frame.
+pub const MCP_HEADER: &str = "x-croffle-node-mcp";
 
 /// Length of the `auth` node key in hexadecimal characters.
 const KEY_LEN: usize = 64;
@@ -168,6 +186,18 @@ fn validate(frame: &Frame) -> Result<(), &'static str> {
             data == 0 || image_mime(&frame.data).is_some(),
             frame.scopes == 0,
         ),
+        "file_result" => (
+            frame.id > 0,
+            (1..=MAX_TEXT).contains(&text),
+            data <= MAX_FILE_DATA,
+            frame.scopes == 0,
+        ),
+        "mcp_result" => (
+            frame.id > 0,
+            (1..=MAX_MCP_RESULT).contains(&text),
+            data == 0,
+            frame.scopes == 0,
+        ),
         "open" | "opened" | "close" => (frame.id > 0, text == 0, data == 0, frame.scopes == 0),
         "rfb" => (
             frame.id > 0,
@@ -214,7 +244,7 @@ mod tests {
     // A 1x1 grayscale PNG.
     const PNG: &str = "89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc0000000049454e44ae426082";
 
-    const VALID: [(&str, &str); 13] = [
+    const VALID: [(&str, &str); 15] = [
         (
             "auth",
             "0a04617574681a40303132333435363738396162636465663031323334353637383961626364656630313233343536373839616263646566303132333435363738396162636465662807",
@@ -229,6 +259,7 @@ mod tests {
         ),
         ("ready", "0a0572656164792803"),
         ("ready-browser", "0a0572656164792808"),
+        ("ready-mcp", "0a0572656164792810"),
         ("ready-pending", "0a057265616479"),
         (
             "task",
@@ -242,13 +273,17 @@ mod tests {
             "result-image",
             "0a06726573756c7410011a2e7b226a736f6e727063223a22322e30222c226964223a312c22726573756c74223a7b22746f6f6c73223a5b5d7d7d224389504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc0000000049454e44ae426082",
         ),
+        (
+            "mcp-result",
+            "0a0a6d63705f726573756c7410011a2e7b226a736f6e727063223a22322e30222c226964223a312c22726573756c74223a7b22746f6f6c73223a5b5d7d7d",
+        ),
         ("open", "0a046f70656e10ac02"),
         ("opened", "0a066f70656e656410ac02"),
         ("close-max-id", "0a05636c6f736510ffffffffffffffffff01"),
         ("rfb", "0a0372666210ac02220c524642203030332e3030380a"),
     ];
 
-    const REJECTED: [(&str, &str, &str); 32] = [
+    const REJECTED: [(&str, &str, &str); 36] = [
         ("truncated", "0a046175", "malformed frame"),
         ("invalid-utf8", "0a01ff", "malformed frame"),
         ("wrong-wire-type", "0a046f70656e120100", "malformed frame"),
@@ -324,7 +359,7 @@ mod tests {
         ),
         (
             "auth-unknown-scope",
-            "0a04617574681a40303132333435363738396162636465663031323334353637383961626364656630313233343536373839616263646566303132333435363738396162636465662810",
+            "0a04617574681a40303132333435363738396162636465663031323334353637383961626364656630313233343536373839616263646566303132333435363738396162636465662820",
             "invalid frame scopes",
         ),
         (
@@ -339,7 +374,7 @@ mod tests {
         ),
         (
             "ready-unknown-scope",
-            "0a0572656164792810",
+            "0a0572656164792820",
             "invalid frame scopes",
         ),
         ("ready-text", "0a0572656164791a0178", "invalid frame text"),
@@ -353,6 +388,26 @@ mod tests {
         (
             "close-scopes",
             "0a05636c6f736510012804",
+            "invalid frame scopes",
+        ),
+        (
+            "mcp-result-zero-id",
+            "0a0a6d63705f726573756c741a2e7b226a736f6e727063223a22322e30222c226964223a312c22726573756c74223a7b22746f6f6c73223a5b5d7d7d",
+            "invalid frame id",
+        ),
+        (
+            "mcp-result-empty-text",
+            "0a0a6d63705f726573756c741001",
+            "invalid frame text",
+        ),
+        (
+            "mcp-result-image",
+            "0a0a6d63705f726573756c7410011a2e7b226a736f6e727063223a22322e30222c226964223a312c22726573756c74223a7b22746f6f6c73223a5b5d7d7d224389504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc0000000049454e44ae426082",
+            "invalid frame data",
+        ),
+        (
+            "mcp-result-scopes",
+            "0a0a6d63705f726573756c7410011a2e7b226a736f6e727063223a22322e30222c226964223a312c22726573756c74223a7b22746f6f6c73223a5b5d7d7d2810",
             "invalid frame scopes",
         ),
         ("rfb-empty", "0a037266621001", "invalid frame data"),
@@ -395,6 +450,18 @@ mod tests {
         ("gif", "4749463839610100010000003b", None),
     ];
 
+    #[test]
+    fn file_result_bounds_binary_data_without_image_validation() {
+        let text = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[],"isError":false}}"#;
+        let file_frame = frame("file_result", 1, text, &vec![0xff; MAX_FILE_DATA], 0);
+        assert_eq!(
+            decode(&encode(&file_frame).expect("encode")).expect("decode"),
+            file_frame
+        );
+        let oversized = frame("file_result", 1, text, &vec![0; MAX_FILE_DATA + 1], 0);
+        assert_eq!(encode(&oversized), Err("invalid frame data"));
+    }
+
     fn frame(kind: &str, id: u64, text: &str, data: &[u8], scopes: u32) -> Frame {
         Frame {
             kind: kind.to_owned(),
@@ -417,9 +484,11 @@ mod tests {
             "ready" => frame("ready", 0, "", &[], SHELL | FILES),
             "ready-pending" => frame("ready", 0, "", &[], 0),
             "ready-browser" => frame("ready", 0, "", &[], BROWSER),
+            "ready-mcp" => frame("ready", 0, "", &[], MCP),
             "task" => frame("task", 1, TASK, &[], 0),
             "result" => frame("result", 1, RESULT, &[], 0),
             "result-image" => frame("result", 1, RESULT, &hex(PNG), 0),
+            "mcp-result" => frame("mcp_result", 1, RESULT, &[], 0),
             "open" => frame("open", 300, "", &[], 0),
             "opened" => frame("opened", 300, "", &[], 0),
             "close-max-id" => frame("close", u64::MAX, "", &[], 0),
@@ -524,6 +593,14 @@ mod tests {
             Err("invalid frame text")
         );
 
+        let at_limit = frame("mcp_result", 1, &"a".repeat(MAX_MCP_RESULT), &[], 0);
+        let bytes = encode(&at_limit).expect("MCP result at the limit encodes");
+        assert_eq!(decode(&bytes), Ok(at_limit));
+        let multibyte = "\u{2615}".repeat(MAX_MCP_RESULT / 3 + 1);
+        let over = frame("mcp_result", 1, &multibyte, &[], 0);
+        assert_eq!(encode(&over), Err("invalid frame text"));
+        assert_eq!(decode(&over.encode_to_vec()), Err("invalid frame text"));
+
         let at_limit = frame("rfb", 1, "", &[0; MAX_DATA], 0);
         let bytes = encode(&at_limit).expect("data at the limit encodes");
         assert_eq!(decode(&bytes), Ok(at_limit));
@@ -556,18 +633,21 @@ mod tests {
     fn largest_frames_fit_the_frame_limit() {
         // Fields no kind combines, each at its bound (data at MAX_IMAGE, the
         // larger data bound), with the longest kind and varints: a strict
-        // upper bound on every valid frame.
-        let largest = Frame {
-            hostname: "a".repeat(MAX_HOSTNAME),
-            ..frame(
-                "opened",
-                u64::MAX,
-                &"a".repeat(MAX_TEXT),
-                &vec![0; MAX_IMAGE],
-                u32::MAX,
-            )
-        };
-        assert!(largest.encoded_len() < MAX_FRAME);
+        // upper bound on every valid frame. Only `mcp_result` has a longer
+        // text, and it carries no data.
+        for (text, data) in [(MAX_TEXT, MAX_IMAGE), (MAX_MCP_RESULT, 0)] {
+            let largest = Frame {
+                hostname: "a".repeat(MAX_HOSTNAME),
+                ..frame(
+                    "mcp_result",
+                    u64::MAX,
+                    &"a".repeat(text),
+                    &vec![0; data],
+                    u32::MAX,
+                )
+            };
+            assert!(largest.encoded_len() < MAX_FRAME);
+        }
     }
 
     #[test]
