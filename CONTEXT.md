@@ -2513,8 +2513,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   saved theme (light by default). Changing the address, trying again, and
   a run-time override on Mac still use both
   checks. The setup screen returns if the page does not call `server_ready`
-  within 12 seconds. Settings → Server and the message
-  for a lost connection (in the chat list after 10 seconds) also lead there.
+  within 12 seconds. Settings → Connections → Server also leads there.
+  After 10 seconds offline, a paired app offers the same action in a warning
+  bar above both panes (proposed
+  [0175](docs/adr/0175-server-warning-above-both-panes.md)).
   Each exact origin keeps its own device key; changing the server copies,
   deletes, and revokes none, but ends the Apple app's notifications from the
   earlier one. The engine's page can only ask for the setup screen, not name

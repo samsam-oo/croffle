@@ -259,9 +259,69 @@ describe("an app that can change its server", () => {
     pass(9_000);
     expect(changeServer()).not.toBeInTheDocument();
     pass(1_000);
-    expect(changeServer()).toBeInTheDocument();
+    const notice = screen.getByRole("group", { name: "Server connection" });
+    const chats = screen.getByRole("navigation", { name: "Chats" });
+    expect(chats).not.toContainElement(notice);
+    expect(notice).toContainElement(changeServer());
 
     show({ status: "connecting" });
+    expect(changeServer()).not.toBeInTheDocument();
+  });
+
+  it("can retry server setup without leaving an open chat on a phone", async () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      media,
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    window.history.replaceState(null, "", "/chats/11");
+    const chat = {
+      bots: [{ id: 1, name: "Research", sessionId: 11n }],
+      tree: {
+        folders: [],
+        chats: [
+          {
+            id: 11,
+            botId: 1,
+            members: [],
+            title: "General",
+            folderId: null,
+            pinned: false,
+            archived: false,
+            activity: 0,
+          },
+        ],
+      },
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { show } = open({ ...chat, status: "offline" });
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    vi.useRealTimers();
+
+    const user = userEvent.setup();
+    const notice = screen.getByRole("group", { name: "Server connection" });
+    expect(notice).toHaveTextContent(location.origin);
+    expect(screen.getByRole("main")).not.toContainElement(notice);
+    expect(screen.getByRole("button", { name: "Back to chats" })).toBeVisible();
+    const change = within(notice).getByRole("button", {
+      name: "Change server…",
+    });
+    vi.mocked(invoke).mockRejectedValueOnce("unavailable");
+    await user.click(change);
+    expect(await within(notice).findByRole("alert")).toBeVisible();
+    await user.click(change);
+    expect(within(notice).queryByRole("alert")).not.toBeInTheDocument();
+    expect(commands()).toEqual([
+      ["server_ready"],
+      ["show_server_setup"],
+      ["show_server_setup"],
+    ]);
+
+    show({ ...chat, status: "online" });
+    expect(notice).not.toBeInTheDocument();
     expect(changeServer()).not.toBeInTheDocument();
   });
 });

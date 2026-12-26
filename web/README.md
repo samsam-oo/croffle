@@ -176,9 +176,9 @@ app, and older apps keep them in `localStorage` as before (proposed
 [ADR 0150](../docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md)).
 
 In an app that lets its user choose the server, Settings → Connections →
-Server shows the current one, and "Change server…" there and in the chat list
-once the server has been out of reach for ten seconds opens the app's own
-server setup. `src/server.ts` holds this; the app
+Server shows the current address. After ten seconds offline, a paired app
+also shows the address in a warning bar above both panes. "Change server…"
+in either place opens the app's own server setup. `src/server.ts` holds this; the app
 marks the page with `data-croffle-server`, and browsers and older apps show
 none of it.
 

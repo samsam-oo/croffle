@@ -1495,8 +1495,8 @@ address instead. If the page does not start within 12 seconds, the address
 screen returns. Try again to check the connection, or correct the address.
 
 **Change it later** in Settings → Connections → Server → "Change server…"
-or in the notice that the chat list shows after 10
-seconds without a connection. Paste the new server's pairing link, or enter
+or in the warning bar at the top of the app after 10 seconds offline.
+Paste the new server's pairing link, or enter
 its address alone if the app is paired there. The app stays paired with the
 earlier server, so you can go back without pairing again. A
 [node running in the app](#share-this-computer-from-the-desktop-app) stops
