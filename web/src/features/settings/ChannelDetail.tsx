@@ -1,18 +1,5 @@
-import {
-  ChevronLeft,
-  CircleAlert,
-  CircleQuestionMark,
-  Plus,
-  X,
-} from "lucide-react";
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type SubmitEvent,
-} from "react";
+import { ChevronLeft, CircleAlert, CircleQuestionMark } from "lucide-react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
 import {
   Badge,
@@ -31,25 +18,31 @@ import { BotAvatar } from "../bots/BotAvatar";
 import { Disclosure } from "../chat/Disclosure";
 import { byteLength } from "../chat/text";
 import type { Bot } from "../connection";
+import { AccessSections, RateRow } from "./ChannelAccess";
 import {
   CopyText,
   GrantBoxes,
   ReplaceSecrets,
+  ScopeRow,
   TOKEN_LABELS,
 } from "./ChannelForms";
-import { ChannelIcon } from "./ChannelIcon";
+import {
+  ChannelPermissionEditor,
+  DraftProblem,
+  grantOf,
+  REPLACED,
+  withGrant,
+} from "./ChannelPermissions";
+import { picks } from "./channelPresets";
 import { ChannelRules } from "./ChannelRules";
 import { ChannelPanel, ChannelTabs, tabId, type Tab } from "./ChannelTabs";
 import * as api from "./channels";
 import { errorCode, type Draft } from "./channelStore";
 import { Confirm } from "./McpPage";
-import { Field } from "./McpServerForm";
 import { Problem } from "./Problem";
 
 /** The search target of the Channels page, in its list and in a channel. */
 export const CHANNELS_ID = "channels";
-
-const RATES: readonly number[] = [5, 10, 20, 40, 60, api.MAX_RATE];
 
 interface StatusText {
   readonly label: string;
@@ -106,9 +99,32 @@ function counted(count: number, one: string): string {
   return `${String(count)} ${one}${count === 1 ? "" : "s"}`;
 }
 
+/** Whether anyone at all is let in. */
+function letsSomeoneIn(config: api.ChannelConfig): boolean {
+  return config.all_users || config.users.length > 0 || config.roles.length > 0;
+}
+
+/** Where a platform bot answers, and to whom when that is everyone. */
+function reachText(config: api.ChannelConfig): string {
+  const { rooms, rules } = config;
+  let where: string;
+  if (config.all_rooms) where = "all channels";
+  else if (rooms.length > 0) where = counted(rooms.length, "channel");
+  else if (rules.dm) where = "direct messages";
+  else return "no channels yet";
+  const blocked =
+    (config.all_rooms ? config.blocked_rooms.length : 0) +
+    (config.all_users
+      ? config.blocked_users.length + config.blocked_roles.length
+      : 0);
+  return `${config.all_users ? "Everyone in " : ""}${where}${
+    blocked === 0 ? "" : `, ${String(blocked)} blocked`
+  }`;
+}
+
 /** What a channel is and does: its service, who answers what, and where. */
 export function summaryText(config: api.ChannelConfig, owner: string): string {
-  const { provider, rules, rooms } = config;
+  const { provider, rules } = config;
   const service = api.PROVIDERS[provider];
   if (provider === "incoming") {
     return `${service} · ${owner} works on each event`;
@@ -121,7 +137,7 @@ export function summaryText(config: api.ChannelConfig, owner: string): string {
         : `${counted(senders, "bot")} can post`
     }`;
   }
-  if (config.users.length === 0 && config.roles.length === 0) {
+  if (!letsSomeoneIn(config)) {
     return `${service} · ${owner} · Open to no one yet`;
   }
   let mode = "Answers some messages";
@@ -129,13 +145,9 @@ export function summaryText(config: api.ChannelConfig, owner: string): string {
   else if (rules.all) mode = "Answers everything";
   else if (rules.mention) mode = "Answers mentions";
   else if (rules.keywords.length > 0) mode = "Answers keywords";
-  const where =
-    rooms.length > 0
-      ? counted(rooms.length, "channel")
-      : rules.dm
-        ? "direct messages"
-        : "no channels yet";
-  return `${service} · ${owner} · ${mode} · ${where}`;
+  else if (picks(rules, provider, true).length === 0) mode = "Answers nothing";
+  else if (rules.dm) mode = "Answers direct messages";
+  return `${service} · ${owner} · ${mode} · ${reachText(config)}`;
 }
 
 /** Commits on Enter or when left; what the engine then holds is shown. */
@@ -169,7 +181,13 @@ function NameField({
     if (found === null) onCommit(trimmed);
   };
   return (
-    <div className="flex min-w-0 flex-col gap-1">
+    // On a phone the field fills the line below its label.
+    <div
+      className="
+        flex min-w-0 flex-col gap-1
+        max-sm:w-screen
+      "
+    >
       <Input
         aria-label="Name"
         aria-invalid={problem !== null}
@@ -235,183 +253,61 @@ function Instructions({
   );
 }
 
-/** The words for one kind of ID on one platform. */
-interface IdText {
-  readonly title: string;
-  readonly one: string;
-  readonly placeholder: string;
-  /** What an empty list means. */
-  readonly empty: string;
-}
-
-/** One allowlist of platform IDs: remove any, or paste one or more to add. */
-function IdList({
-  provider,
-  kind,
-  text,
-  ids,
-  onChange,
+/**
+ * What one bot may do through a Discord or Slack connection: the answering
+ * bot, until another is chosen.
+ */
+function BotPermissions({
+  config,
+  bots,
+  labels,
+  onEdit,
 }: {
-  readonly provider: "discord" | "slack";
-  readonly kind: api.IdKind;
-  readonly text: IdText;
-  readonly ids: readonly string[];
-  readonly onChange: (ids: readonly string[]) => void;
+  readonly config: api.ChannelConfig;
+  readonly bots: readonly Bot[];
+  readonly labels: ReadonlyMap<number, string>;
+  readonly onEdit: (config: api.ChannelConfig) => void;
 }) {
-  const field = useRef<HTMLInputElement>(null);
-  const [typed, setTyped] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
-
-  const add = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const read = api.readIds(provider, kind, typed);
-    const next = [...new Set([...ids, ...read.ids])];
-    let found: string | null = null;
-    if (read.bad !== null) {
-      found = `“${read.bad}” is not a ${api.PROVIDERS[provider]} ${text.one} ID.`;
-    } else if (read.ids.length === 0) {
-      found = `Paste a ${text.one} ID.`;
-    } else if (next.length === ids.length) {
-      found = "Already in the list.";
-    } else if (next.length > api.MAX_IDS) {
-      found = `Up to ${String(api.MAX_IDS)} entries.`;
-    }
-    setProblem(found);
-    field.current?.focus();
-    if (found !== null) return;
-    setTyped("");
-    onChange(next);
-  };
-
+  const [chosen, setChosen] = useState<number | null>(null);
+  const bot =
+    bots.find(({ id }) => id === chosen) ??
+    bots.find(({ id }) => id === config.owner) ??
+    bots[0];
   return (
-    <div
-      role="group"
-      aria-label={text.title}
-      className="flex flex-col gap-2 px-3 py-2"
-    >
-      <form noValidate onSubmit={add} className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <Field
-            ref={field}
-            label={text.title}
-            problem={problem}
-            {...(ids.length === 0 ? { help: text.empty } : {})}
-            placeholder={text.placeholder}
-            value={typed}
-            autoComplete="off"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            enterKeyHint="done"
-            onChange={(event) => {
-              setTyped(event.target.value);
-              setProblem(null);
+    <SettingsSection title="Bot permissions">
+      <SettingsGroup>
+        {bot === undefined ? (
+          <p className="px-3 py-2 text-sm text-muted-foreground">
+            No bots yet.
+          </p>
+        ) : (
+          <ScopeRow
+            label="Bot"
+            value={bot.id}
+            options={bots.map(({ id, name }) => ({
+              value: id,
+              label: labels.get(id) ?? name,
+            }))}
+            answers={bot.id === config.owner}
+            onChange={(value) => {
+              setChosen(Number(value));
             }}
           />
-        </div>
-        <Button
-          type="submit"
-          variant="secondary"
-          disabled={typed.trim() === ""}
-          aria-label={`Add ${text.one}`}
-          // Beside the field, under its label.
-          className="mt-6"
-        >
-          <Plus aria-hidden="true" className="size-4" />
-          Add
-        </Button>
-      </form>
-      {ids.length === 0 ? null : (
-        <ul aria-label={text.title} className="flex flex-wrap gap-1">
-          {ids.map((id) => (
-            <li
-              key={id}
-              className="
-                flex max-w-full min-w-0 items-center rounded-full bg-secondary
-                pl-3 text-secondary-foreground
-              "
-            >
-              <span className="min-w-0 truncate font-mono text-sm">{id}</span>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Remove ${text.one} ${id}`}
-                onClick={() => {
-                  field.current?.focus();
-                  onChange(ids.filter((other) => other !== id));
-                }}
-              >
-                <X aria-hidden="true" className="size-4" />
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-const ID_TEXTS: Readonly<
-  Record<"discord" | "slack", Readonly<Record<api.IdKind, IdText>>>
-> = {
-  discord: {
-    rooms: {
-      title: "Channel IDs",
-      one: "channel",
-      placeholder: "Channel ID",
-      empty: "Where the bot reads and writes.",
-    },
-    users: {
-      title: "User IDs",
-      one: "user",
-      placeholder: "User ID",
-      empty: "Who may talk to the bot.",
-    },
-    roles: {
-      title: "Role IDs",
-      one: "role",
-      placeholder: "Role ID",
-      empty: "Optional. Their members may, too, but not in direct messages.",
-    },
-  },
-  slack: {
-    rooms: {
-      title: "Channel IDs",
-      one: "channel",
-      placeholder: "C0123456789",
-      empty: "Where the bot reads and writes.",
-    },
-    users: {
-      title: "Member IDs",
-      one: "member",
-      placeholder: "U0123456789",
-      empty: "Who may talk to the bot.",
-    },
-    roles: { title: "", one: "", placeholder: "", empty: "" },
-  },
-};
-
-const ID_HELP: Readonly<Record<"discord" | "slack", string>> = {
-  discord:
-    "Turn on Developer Mode in Discord's advanced settings, then right-click a channel, user, or role to copy its ID.",
-  slack:
-    "A channel's ID is at the bottom of its details, a member's in the ⋮ menu of their profile.",
-};
-
-/** What each bot may do on a connection by itself. */
-function BotsTab(props: GrantsProps) {
-  return (
-    <SettingsSection
-      title="What bots can do on their own"
-      description={
-        api.isChat(props.config.provider)
-          ? "When a chat or a schedule asks for it. Answering people needs no permission here."
-          : "When a chat or a schedule asks for it."
-      }
-    >
-      <SettingsGroup>
-        <Grants {...props} />
+        )}
       </SettingsGroup>
+      {bot === undefined ? null : (
+        <ChannelPermissionEditor
+          // A rule typed for one bot never goes to another.
+          key={bot.id}
+          config={config}
+          bot={bot}
+          onChange={(next) => {
+            // The bot being edited stays, also when another one answers.
+            setChosen(bot.id);
+            onEdit(next);
+          }}
+        />
+      )}
     </SettingsSection>
   );
 }
@@ -423,6 +319,7 @@ interface GrantsProps {
   readonly onChange: (grants: readonly api.Grant[]) => void;
 }
 
+/** Which bots may post to an outgoing webhook. */
 function Grants({ config, bots, labels, onChange }: GrantsProps) {
   if (bots.length === 0) {
     return (
@@ -433,9 +330,6 @@ function Grants({ config, bots, labels, onChange }: GrantsProps) {
     <ul aria-label="Bot access" className="flex flex-col">
       {bots.map((bot) => {
         const label = labels.get(bot.id) ?? bot.name;
-        const grant =
-          config.grants.find((entry) => entry.bot === bot.id) ??
-          api.noGrant(bot.id);
         return (
           <li key={bot.id}>
             <div
@@ -448,31 +342,29 @@ function Grants({ config, bots, labels, onChange }: GrantsProps) {
             >
               <span className="flex min-w-0 flex-1 basis-1/2 items-center gap-3">
                 <BotAvatar name={bot.name} />
-                <span className="flex min-w-0 flex-col">
-                  <span className="text-base font-medium wrap-break-word">
-                    {label}
-                  </span>
-                  {bot.id === config.owner && config.provider !== "outgoing" ? (
-                    <span className="text-sm text-muted-foreground">
-                      Answers here
-                    </span>
-                  ) : null}
+                <span className="min-w-0 text-base font-medium wrap-break-word">
+                  {label}
                 </span>
               </span>
-              <span className="flex flex-wrap gap-x-5">
+              <span
+                className="
+                  flex flex-wrap gap-x-3
+                  sm:gap-x-5
+                "
+              >
                 <GrantBoxes
                   provider={config.provider}
-                  grant={grant}
+                  grant={grantOf(config, bot.id)}
                   onChange={(next) => {
-                    // A grant of nothing, or to a deleted bot, is dropped.
-                    onChange([
-                      ...config.grants.filter(
-                        (entry) =>
-                          entry.bot !== bot.id &&
+                    // A grant to a deleted bot is dropped, too.
+                    onChange(
+                      withGrant(
+                        config.grants.filter((entry) =>
                           bots.some((other) => other.id === entry.bot),
+                        ),
+                        next,
                       ),
-                      ...(next.send || next.react || next.read ? [next] : []),
-                    ]);
+                    );
                   }}
                 />
               </span>
@@ -481,6 +373,20 @@ function Grants({ config, bots, labels, onChange }: GrantsProps) {
         );
       })}
     </ul>
+  );
+}
+
+/** What each bot may do by itself with an outgoing webhook. */
+function WebhookBots(props: GrantsProps) {
+  return (
+    <SettingsSection
+      title="What bots can do on their own"
+      description="When a chat or a schedule asks for it."
+    >
+      <SettingsGroup>
+        <Grants {...props} />
+      </SettingsGroup>
+    </SettingsSection>
   );
 }
 
@@ -560,74 +466,6 @@ function RemoveChannel({
   );
 }
 
-/** Who may talk to a platform bot, and in which channels. */
-function AccessTab({
-  provider,
-  config,
-  onEdit,
-}: {
-  readonly provider: "discord" | "slack";
-  readonly config: api.ChannelConfig;
-  readonly onEdit: (change: Partial<api.ChannelConfig>) => void;
-}) {
-  const texts = ID_TEXTS[provider];
-  return (
-    <SettingsSection
-      title="Who and where"
-      description="Everyone and everywhere else is ignored."
-    >
-      <SettingsGroup>
-        <IdList
-          provider={provider}
-          kind="users"
-          text={texts.users}
-          ids={config.users}
-          onChange={(users) => {
-            onEdit({ users });
-          }}
-        />
-        <IdList
-          provider={provider}
-          kind="rooms"
-          text={texts.rooms}
-          ids={config.rooms}
-          onChange={(rooms) => {
-            onEdit({
-              rooms,
-              // Only a listed channel may have rules of its own.
-              overrides: Object.fromEntries(
-                Object.entries(config.overrides).filter(([room]) =>
-                  rooms.includes(room),
-                ),
-              ),
-            });
-          }}
-        />
-        {provider === "discord" ? (
-          <IdList
-            provider={provider}
-            kind="roles"
-            text={texts.roles}
-            ids={config.roles}
-            onChange={(roles) => {
-              onEdit({ roles });
-            }}
-          />
-        ) : null}
-      </SettingsGroup>
-      <Disclosure
-        icon={
-          <CircleQuestionMark aria-hidden="true" className="size-4 shrink-0" />
-        }
-        summary="Where to find IDs"
-        title="Where to find IDs"
-      >
-        <p>{ID_HELP[provider]}</p>
-      </Disclosure>
-    </SettingsSection>
-  );
-}
-
 /** Where a hook's sender posts its events, and how. */
 function AddressSection({ id }: { readonly id: string }) {
   return (
@@ -678,7 +516,7 @@ function InstructionsSection({
       description={
         hook
           ? "What to do with each event. Results are not shown in chat or posted back."
-          : "Answers use only these, recent messages, and the memory or profile you turn on above: no tools or other chats."
+          : "How the bot should answer here. It decides which context, memory, and tools help, within the settings above."
       }
     >
       <SettingsGroup>
@@ -698,7 +536,7 @@ function InstructionsSection({
 
 /**
  * The bot that answers, or works on a hook's events. Another one is asked
- * about first; the focus stays here, so the arrow keys can move on to it.
+ * about first; the focus stays here, so yet another can be chosen instead.
  */
 function AnsweringBot({
   config,
@@ -714,7 +552,7 @@ function AnsweringBot({
   readonly labels: ReadonlyMap<number, string>;
   readonly onSwitch: (bot: number) => void;
 }) {
-  const select = useRef<HTMLSelectElement>(null);
+  const select = useRef<HTMLButtonElement>(null);
   const [asked, setAsked] = useState<number | null>(null);
   // The bot asked about may be deleted, or chosen, on another device.
   const next =
@@ -743,21 +581,19 @@ function AnsweringBot({
             data-settings-escape={escape}
             onKeyDown={onKeyDown}
             value={next?.id ?? config.owner}
-            onChange={(event) => {
-              setAsked(Number(event.target.value));
+            options={[
+              ...(bots.some(({ id }) => id === config.owner)
+                ? []
+                : [{ value: config.owner, label: owner, disabled: true }]),
+              ...bots.map((bot) => ({
+                value: bot.id,
+                label: labels.get(bot.id) ?? bot.name,
+              })),
+            ]}
+            onValueChange={(value) => {
+              setAsked(Number(value));
             }}
-          >
-            {bots.some(({ id }) => id === config.owner) ? null : (
-              <option value={config.owner} disabled>
-                {owner}
-              </option>
-            )}
-            {bots.map((bot) => (
-              <option key={bot.id} value={bot.id}>
-                {labels.get(bot.id) ?? bot.name}
-              </option>
-            ))}
-          </SettingsSelect>
+          />
         }
       />
       <div
@@ -770,7 +606,7 @@ function AnsweringBot({
             <Confirm
               question={`Switch from ${owner} to ${name}? ${name} does not see ${
                 api.isChat(config.provider)
-                  ? "earlier conversations, messages still waiting get no answer, and memory and profile are turned off for all channels. What bots may do on their own stays the same."
+                  ? `earlier conversations, messages still waiting get no answer, and platform history is turned off for all channels. Memory and profile settings stay: where memory is on, answers use ${name}’s own notes. What bots may do on their own stays the same.`
                   : "earlier events, and events still waiting are dropped."
               }`}
               confirm="Switch bot"
@@ -791,7 +627,7 @@ function AnsweringBot({
   );
 }
 
-/** A channel's name, bot, and limit, its credentials, and its removal. */
+/** A channel's name and bot, its credentials, and its removal. */
 function SetupTab({
   connection,
   config,
@@ -854,33 +690,16 @@ function SetupTab({
               }}
             />
           )}
-          {provider === "outgoing" ? null : (
-            <SettingsRow
+          {provider === "incoming" ? (
+            <RateRow
               label="Limit"
-              description={
-                provider === "incoming"
-                  ? "Events over it are refused."
-                  : "Messages over it get no answer."
-              }
-              control={
-                <SettingsSelect
-                  aria-label="Limit"
-                  value={config.rate}
-                  onChange={(event) => {
-                    onEdit({ rate: Number(event.target.value) });
-                  }}
-                >
-                  {[...new Set([...RATES, config.rate])]
-                    .sort((a, b) => a - b)
-                    .map((rate) => (
-                      <option key={rate} value={rate}>
-                        {`${String(rate)} a minute`}
-                      </option>
-                    ))}
-                </SettingsSelect>
-              }
+              description="Events over it are refused."
+              value={config.rate}
+              onChange={(rate) => {
+                onEdit({ rate });
+              }}
             />
-          )}
+          ) : null}
         </SettingsGroup>
       </SettingsSection>
       <SettingsSection
@@ -936,7 +755,7 @@ function SetupTab({
   );
 }
 
-type TabId = "answers" | "access" | "events" | "bots" | "setup";
+export type TabId = "answers" | "access" | "events" | "bots" | "setup";
 
 const SETUP: Tab<TabId> = { id: "setup", label: "Setup" };
 const CHAT_TABS: readonly Tab<TabId>[] = [
@@ -968,25 +787,33 @@ function nextStep(config: api.ChannelConfig): {
         };
   }
   if (!api.isChat(config.provider)) return null;
-  if (config.users.length === 0 && config.roles.length === 0) {
+  if (!letsSomeoneIn(config)) {
     return {
       text: "No one can use this channel yet. Add who may talk to the bot.",
       tab: "access",
       action: "Add people",
     };
   }
-  if (config.rooms.length === 0 && !config.rules.dm) {
+  if (!config.all_rooms && config.rooms.length === 0 && !config.rules.dm) {
     return {
       text: "Add a channel the bot may read, or turn on direct messages.",
       tab: "access",
       action: "Add a channel",
     };
   }
-  return [config.rules, ...Object.values(config.overrides)].every(
-    (rules) => rules.receive_only,
-  )
+  const { provider, rules, overrides } = config;
+  const own = Object.values(overrides);
+  if ([rules, ...own].every((entry) => entry.receive_only)) {
+    return {
+      text: "The bot reads but does not answer yet.",
+      tab: "answers",
+      action: "Set answers",
+    };
+  }
+  return picks(rules, provider, true).length === 0 &&
+    own.every((entry) => picks(entry, provider, false).length === 0)
     ? {
-        text: "The bot reads but does not answer yet.",
+        text: "Nothing starts an answer yet.",
         tab: "answers",
         action: "Set answers",
       }
@@ -994,15 +821,29 @@ function nextStep(config: api.ChannelConfig): {
 }
 
 /**
+ * The tab `view` names, or without one of its own the tab a channel opens on:
+ * that of a missing step, else its first.
+ */
+export function tabOf(config: api.ChannelConfig, view: string | null): TabId {
+  const tabs = TABS[config.provider];
+  return (
+    tabs.find(({ id }) => id === view)?.id ??
+    nextStep(config)?.tab ??
+    tabs[0]?.id ??
+    "setup"
+  );
+}
+
+/**
  * One channel. Its header shows its state, the next step while something is
  * missing, and what happened to the last change, over the tabs: when it
  * answers, who can use it and where, what bots may do there by themselves,
- * and its setup. It opens on the tab of a missing step. Every change saves
- * by itself; one the engine refused stays shown until it is corrected or
- * undone.
+ * and its setup. The address names the tab. Every change saves by itself; one
+ * the engine refused stays shown until it is corrected or undone.
  */
 export function ChannelDetail({
   connection,
+  tab,
   connections,
   draft,
   replaced,
@@ -1015,9 +856,11 @@ export function ChannelDetail({
   onReplace,
   onRemove,
   onTest,
+  onTab,
   onBack,
 }: {
   readonly connection: api.Connection;
+  readonly tab: TabId;
   readonly connections: readonly api.Connection[];
   readonly draft: Draft | undefined;
   /** Another device's change replaced one made here. */
@@ -1032,6 +875,7 @@ export function ChannelDetail({
   readonly onReplace: (secrets: api.Secrets) => Promise<void>;
   readonly onRemove: () => Promise<void>;
   readonly onTest: (message: api.Incoming) => Promise<api.Decision>;
+  readonly onTab: (tab: TabId) => void;
   readonly onBack: () => void;
 }) {
   const base = useId();
@@ -1044,10 +888,6 @@ export function ChannelDetail({
   const status = statusText(connection, config);
   const owner = labels.get(config.owner) ?? "a removed bot";
   const step = nextStep(config);
-  const tabs = TABS[provider];
-  const [tab, setTab] = useState<TabId>(
-    () => step?.tab ?? tabs[0]?.id ?? "setup",
-  );
 
   // The list that held the focus is gone: start at the top of the page.
   useEffect(() => {
@@ -1059,10 +899,8 @@ export function ChannelDetail({
   };
 
   let state = "";
-  if (replaced) {
-    state =
-      "This channel changed on another device first. Your last change was not saved.";
-  } else if (renewed) state = "Credentials replaced.";
+  if (replaced) state = REPLACED;
+  else if (renewed) state = "Credentials replaced.";
 
   return (
     <SettingsPage
@@ -1085,7 +923,6 @@ export function ChannelDetail({
               flex items-center gap-3 rounded-xl bg-surface-raised px-3 py-3
             "
           >
-            <ChannelIcon provider={provider} />
             <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
               <span className="text-base font-medium">
                 {api.PROVIDERS[provider]}
@@ -1127,7 +964,7 @@ export function ChannelDetail({
               />
               <p
                 role="status"
-                className="min-w-0 flex-1 basis-1/2 text-sm text-foreground"
+                className="min-w-0 flex-1 basis-24 text-sm text-foreground"
               >
                 {step.text}
               </p>
@@ -1135,7 +972,7 @@ export function ChannelDetail({
                 <Button
                   size="sm"
                   onClick={() => {
-                    setTab(step.tab);
+                    onTab(step.tab);
                     document.getElementById(tabId(base, step.tab))?.focus();
                   }}
                 >
@@ -1144,17 +981,7 @@ export function ChannelDetail({
               )}
             </div>
           )}
-          <Problem onRetry={onRetry}>{failure}</Problem>
-          {failure === null ? null : (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="self-start"
-              onClick={onUndo}
-            >
-              Undo change
-            </Button>
-          )}
+          <DraftProblem failure={failure} onRetry={onRetry} onUndo={onUndo} />
           <p
             role="status"
             className="
@@ -1167,9 +994,9 @@ export function ChannelDetail({
           <ChannelTabs
             base={base}
             label={`Settings of ${config.name}`}
-            tabs={tabs}
+            tabs={TABS[provider]}
             active={tab}
-            onChange={setTab}
+            onChange={onTab}
           />
         </div>
       }
@@ -1192,7 +1019,12 @@ export function ChannelDetail({
             />
           </ChannelPanel>
           <ChannelPanel base={base} id="access" active={tab === "access"}>
-            <AccessTab provider={chat} config={config} onEdit={edit} />
+            <AccessSections
+              provider={chat}
+              config={config}
+              owner={owner}
+              onEdit={edit}
+            />
           </ChannelPanel>
         </>
       )}
@@ -1209,14 +1041,23 @@ export function ChannelDetail({
         </ChannelPanel>
       ) : (
         <ChannelPanel base={base} id="bots" active={tab === "bots"}>
-          <BotsTab
-            config={config}
-            bots={bots}
-            labels={labels}
-            onChange={(grants) => {
-              edit({ grants });
-            }}
-          />
+          {chat === null ? (
+            <WebhookBots
+              config={config}
+              bots={bots}
+              labels={labels}
+              onChange={(grants) => {
+                edit({ grants });
+              }}
+            />
+          ) : (
+            <BotPermissions
+              config={config}
+              bots={bots}
+              labels={labels}
+              onEdit={onEdit}
+            />
+          )}
         </ChannelPanel>
       )}
       <ChannelPanel base={base} id="setup" active={tab === "setup"}>

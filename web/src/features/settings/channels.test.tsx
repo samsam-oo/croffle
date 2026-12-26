@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { openOverHttp, openSecurely, SECURE_ORIGINS } from "../../test/origin";
+import { openOptions, pickOption } from "../../test/select";
 import type { Bot } from "../connection";
 import * as api from "./channels";
 import { ChannelsPage } from "./ChannelsPage";
@@ -20,6 +21,10 @@ const BOTS: readonly Bot[] = [
 const ROOM = "200000000000000001";
 const OTHER_ROOM = "200000000000000002";
 const USER = "300000000000000001";
+const OTHER_USER = "300000000000000002";
+const ROLE = "400000000000000001";
+/** The platform's own ID of the bot in `connection`. */
+const IDENTITY = "100000000000000001";
 /** Fake Slack credentials; no such tokens exist. */
 const BOT_TOKEN = "xoxb-fake-for-tests";
 const APP_TOKEN = "xapp-fake-for-tests";
@@ -81,9 +86,9 @@ function connection(
     id: index.toString(16).padStart(32, "0"),
     revision: 1,
     sponsor: 1,
-    identity: api.isChat(provider) ? "100000000000000001" : "",
+    identity: api.isChat(provider) ? IDENTITY : "",
     status: "connected",
-    config: { ...api.newConfig(provider, "Team", 1), ...change },
+    config: { ...api.closedConfig(provider, "Team", 1), ...change },
     ...fields,
   };
 }
@@ -149,8 +154,14 @@ describe("channels API", () => {
   it("reads a config whole and refuses a malformed one", async () => {
     const stored = connection(1, {
       rooms: [ROOM],
-      grants: [{ bot: 2, send: true, react: false, read: false }],
-      overrides: { [ROOM]: { ...api.defaultRules(), keywords: ["help"] } },
+      grants: [{ ...api.noGrant(2), send: true, history: true }],
+      overrides: {
+        [ROOM]: {
+          ...api.defaultRules(),
+          keywords: ["help"],
+          platform_history: true,
+        },
+      },
     });
     engine.connections = [stored];
     await expect(api.getChannels(KEY)).resolves.toEqual({
@@ -372,9 +383,9 @@ describe("channel autosave", () => {
 });
 
 describe("Channels page", () => {
-  function show() {
+  function show(bots = BOTS) {
     render(
-      <ChannelsPage engineKey={KEY} bots={BOTS} revision={0n} botId={2} />,
+      <ChannelsPage engineKey={KEY} bots={bots} revision={0n} botId={2} />,
     );
     return userEvent.setup();
   }
@@ -416,7 +427,62 @@ describe("Channels page", () => {
     await user.paste(secret);
   }
 
-  it("adds a Slack bot open to no one, with only the access chosen", async () => {
+  it("adds a bot open to all as it stands, and says who that lets in", async () => {
+    const user = show();
+    const form = await openAdd(user);
+    for (const name of [
+      "All channels",
+      "Everyone",
+      "Mentions and replies",
+      "Direct messages",
+    ]) {
+      expect(form.getByRole("checkbox", { name })).toBeChecked();
+    }
+    expect(
+      form.getByRole("checkbox", { name: "Read platform history" }),
+    ).toHaveAccessibleDescription(/before you connected Discord.*AI provider/u);
+    expect(form.getByRole("checkbox", { name: "Use memory" })).toBeChecked();
+    expect(
+      form.getByRole("checkbox", { name: "Use your profile" }),
+    ).toBeChecked();
+    expect(form.getByLabelText("Memory and profile privacy")).toHaveTextContent(
+      /anyone allowed.*your profile.*private details.*takes notes from/u,
+    );
+    expect(form.getByRole("checkbox", { name: "Use app tools" })).toBeChecked();
+    expect(form.getByLabelText("App tools privacy")).toHaveTextContent(
+      /see your screen and files.*control your computer.*run commands/u,
+    );
+    expect(
+      form.getByRole("button", { name: "On its own" }),
+    ).toHaveAccessibleDescription("Read history");
+    expect(form.getByText(/can use Second’s AI account/u)).toHaveTextContent(
+      "turn off Public Bot",
+    );
+    await user.click(form.getByRole("button", { name: "Slack" }));
+    expect(form.getByText(/Slack Connect/u)).toBeVisible();
+    expect(
+      form.getByLabelText("Memory and profile privacy"),
+    ).not.toHaveTextContent("takes notes");
+    await user.click(form.getByRole("button", { name: "Discord" }));
+
+    await user.type(form.getByRole("textbox", { name: "Name" }), "Team");
+    await paste(user, form.getByLabelText("Bot token"), "fake-token");
+    await user.click(form.getByRole("button", { name: "Add channel" }));
+    // Nothing is left to do: it opens on its answers.
+    expect(await screen.findByRole("tab", { name: "Answers" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(engine.changes).toEqual([
+      {
+        op: "save",
+        config: api.newConfig("discord", "Team", 2),
+        secrets: { token: "fake-token", app_token: "" },
+      },
+    ]);
+  });
+
+  it("adds a Slack bot with only the access and grants chosen", async () => {
     const user = show();
     const form = await openAdd(user);
     await paste(user, form.getByLabelText("Bot token"), "meant-for-discord");
@@ -431,7 +497,17 @@ describe("Channels page", () => {
     expect(form.getByLabelText("App-level token")).toHaveFocus();
     expect(engine.changes).toEqual([]);
 
+    expect(form.getByRole("checkbox", { name: "Use memory" })).toBeChecked();
+    expect(
+      form.getByRole("checkbox", { name: "Use your profile" }),
+    ).toBeChecked();
     await paste(user, form.getByLabelText("App-level token"), APP_TOKEN);
+    for (const name of ["All channels", "Everyone", "Mentions and replies"]) {
+      await user.click(form.getByRole("checkbox", { name }));
+    }
+    expect(form.queryByText(/AI account/u)).toBeNull();
+    await user.click(form.getByRole("button", { name: "On its own" }));
+    expect(form.queryByRole("checkbox", { name: "Read recent" })).toBeNull();
     const own = form.getByRole("group", {
       name: "What Second can do on its own",
     });
@@ -443,16 +519,118 @@ describe("Channels page", () => {
       await screen.findByText(/No one can use this channel yet/u),
     ).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Member IDs" })).toBeVisible();
+    const base = api.newConfig("slack", "Design", 2);
     expect(engine.changes).toEqual([
       {
         op: "save",
         config: {
-          ...api.newConfig("slack", "Design", 2),
-          grants: [{ bot: 2, send: true, react: false, read: false }],
+          ...base,
+          all_rooms: false,
+          all_users: false,
+          rules: { ...base.rules, mention: false, replied: false, dm: true },
+          grants: [{ ...api.noGrant(2), send: true, history: true }],
         },
         secrets: { token: BOT_TOKEN, app_token: APP_TOKEN },
       },
     ]);
+  });
+
+  it.each(["discord", "slack"] as const)(
+    "lets people opt out of memory and profile before adding %s",
+    async (provider) => {
+      const user = show();
+      const form = await openAdd(user);
+      if (provider === "slack") {
+        await user.click(form.getByRole("button", { name: "Slack" }));
+      }
+      expect(form.getByRole("checkbox", { name: "Use memory" })).toBeChecked();
+      expect(
+        form.getByRole("checkbox", { name: "Use your profile" }),
+      ).toBeChecked();
+      await user.click(form.getByRole("checkbox", { name: "Use app tools" }));
+      await user.click(form.getByRole("checkbox", { name: "Use memory" }));
+      await user.type(form.getByRole("textbox", { name: "Name" }), "Team");
+      await paste(user, form.getByLabelText("Bot token"), BOT_TOKEN);
+      if (provider === "slack") {
+        await paste(user, form.getByLabelText("App-level token"), APP_TOKEN);
+      }
+      await user.click(
+        form.getByRole("checkbox", { name: "Use your profile" }),
+      );
+      await user.click(form.getByRole("button", { name: "Add channel" }));
+      await waitFor(() => {
+        expect(engine.changes).toHaveLength(1);
+      });
+      const config = engine.changes[0]?.config;
+      expect(config?.rules).toMatchObject({
+        ...api.OPEN_ANSWER_DEFAULTS,
+        app_tools: false,
+        memory: false,
+        user_profile: false,
+      });
+      expect(config?.provider).toBe(provider);
+    },
+  );
+
+  it.each([
+    { off: ["Read platform history"], platform_history: false, history: true },
+    { off: ["Read history"], platform_history: true, history: false },
+    {
+      off: ["Read platform history", "Read history"],
+      platform_history: false,
+      history: false,
+    },
+  ])(
+    "adds a bot with $off turned off, also once another bot is chosen",
+    async ({ off, platform_history, history }) => {
+      const user = show();
+      const form = await openAdd(user);
+      await user.click(form.getByRole("button", { name: "On its own" }));
+      for (const name of off) {
+        await user.click(form.getByRole("checkbox", { name }));
+      }
+      await pickOption(
+        user,
+        form.getByRole("combobox", { name: "Answering bot" }),
+        "Helper",
+      );
+      await user.type(form.getByRole("textbox", { name: "Name" }), "Team");
+      await paste(user, form.getByLabelText("Bot token"), "fake-token");
+      await user.click(form.getByRole("button", { name: "Add channel" }));
+      await waitFor(() => {
+        expect(engine.changes).toHaveLength(1);
+      });
+      const base = api.newConfig("discord", "Team", 1);
+      expect(engine.changes[0]?.config).toEqual({
+        ...base,
+        rules: { ...base.rules, platform_history },
+        // Only the bot chosen last is granted anything.
+        grants: history ? [{ ...api.noGrant(1), history: true }] : [],
+      });
+    },
+  );
+
+  it("starts over with the history choices of another kind", async () => {
+    const user = show();
+    const form = await openAdd(user);
+    const own = () => form.getByRole("button", { name: "On its own" });
+    await user.click(own());
+    for (const name of ["Read platform history", "Read history"]) {
+      await user.click(form.getByRole("checkbox", { name }));
+    }
+    expect(own()).toHaveAccessibleDescription("Nothing");
+
+    await user.click(form.getByRole("button", { name: "Outgoing webhook" }));
+    expect(own()).toHaveAccessibleDescription("Send");
+    expect(
+      form.queryByRole("checkbox", { name: "Read platform history" }),
+    ).toBeNull();
+
+    await user.click(form.getByRole("button", { name: "Slack" }));
+    expect(own()).toHaveAccessibleDescription("Read history");
+    expect(
+      form.getByRole("checkbox", { name: "Read platform history" }),
+    ).toBeChecked();
   });
 
   it("keeps the form and its text when the platform refuses the token", async () => {
@@ -610,44 +788,542 @@ describe("Channels page", () => {
     });
   });
 
-  it("grants the answering bot nothing by itself until it is checked", async () => {
+  const saved = () => engine.connections[0]?.config;
+
+  it("keeps the allowed and the blocked lists apart", async () => {
+    engine.connections = [ready({ roles: [ROLE] })];
+    const user = show();
+    await open(user, "Access");
+    await user.click(screen.getByRole("switch", { name: "Everyone" }));
+    // Whoever was allowed is not blocked now.
+    const blocked = screen.getByRole("button", { name: "Blocked people" });
+    expect(blocked).toHaveAccessibleDescription("None");
+    expect(screen.queryByRole("textbox", { name: "User IDs" })).toBeNull();
+    expect(screen.getByText(/can use Helper’s AI account/u)).toBeVisible();
+
+    await user.click(blocked);
+    await user.type(
+      screen.getByRole("textbox", { name: "Blocked user IDs" }),
+      `${OTHER_USER}{Enter}`,
+    );
+    await waitFor(() => {
+      expect(saved()).toMatchObject({
+        all_users: true,
+        users: [USER],
+        roles: [ROLE],
+        blocked_users: [OTHER_USER],
+        blocked_roles: [],
+        // Letting everyone in opens no other channel.
+        all_rooms: false,
+      });
+    });
+
+    await user.click(screen.getByRole("switch", { name: "Everyone" }));
+    expect(
+      screen.getByRole("button", { name: `Remove user ${USER}` }),
+    ).toBeVisible();
+    expect(screen.queryByText(OTHER_USER)).toBeNull();
+    await waitFor(() => {
+      expect(saved()).toMatchObject({
+        all_users: false,
+        users: [USER],
+        blocked_users: [OTHER_USER],
+      });
+    });
+  });
+
+  it("says that a blocked role does not count in direct messages", async () => {
     engine.connections = [
-      // Bot 9 was deleted: its grant goes with the next change.
-      connection(1, {
-        grants: [{ bot: 9, send: true, react: true, read: true }],
-      }),
+      ready({ all_users: true, rules: { ...ready().config.rules, dm: true } }),
     ];
     const user = show();
-    await open(user, "Bots");
-    const helper = within(screen.getByRole("group", { name: "Helper" }));
-    const read = helper.getByRole("checkbox", { name: "Read recent" });
-    expect(read).not.toBeChecked();
-    await user.click(read);
+    await open(user, "Access");
+    expect(screen.queryByText(/Blocked roles do not count/u)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Blocked people" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Blocked role IDs" }),
+      `<@&${ROLE}>{Enter}`,
+    );
+    expect(screen.getByText(/Blocked roles do not count/u)).toBeVisible();
     await waitFor(() => {
-      expect(engine.connections[0]?.config.grants).toEqual([
-        { bot: 1, send: false, react: false, read: true },
-      ]);
+      expect(saved()?.blocked_roles).toEqual([ROLE]);
     });
-    await user.click(read);
+  });
+
+  it("asks before going back to the list removes a channel's own rules", async () => {
+    const own = { ...ready().config.rules, keywords: ["help"] };
+    engine.connections = [
+      ready({ all_rooms: true, overrides: { [ROOM]: own, [OTHER_ROOM]: own } }),
+    ];
+    const user = show();
+    await open(user, "Access");
+    const all = screen.getByRole("switch", { name: "All channels" });
+    await user.click(all);
+    expect(screen.getByText(/own rules of 1 channel not/u)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Keep all" }));
+    expect(all).toHaveFocus();
+    expect(all).toBeChecked();
+    expect(engine.changes).toEqual([]);
+
+    await user.click(all);
+    await user.click(screen.getByRole("button", { name: "Use the list" }));
+    expect(all).not.toBeChecked();
     await waitFor(() => {
-      expect(engine.connections[0]?.config.grants).toEqual([]);
+      expect(saved()).toMatchObject({ all_rooms: false, rooms: [ROOM] });
+    });
+    expect(saved()?.overrides).toEqual({ [ROOM]: own });
+  });
+
+  it("blocks a channel and drops the rules it had of its own", async () => {
+    engine.connections = [
+      ready({ all_rooms: true, overrides: { [ROOM]: ready().config.rules } }),
+    ];
+    const user = show();
+    await open(user, "Access");
+    await user.click(screen.getByRole("button", { name: "Blocked channels" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Blocked channel IDs" }),
+      `<#${ROOM}>{Enter}`,
+    );
+    await waitFor(() => {
+      expect(saved()).toMatchObject({
+        all_rooms: true,
+        rooms: [ROOM],
+        blocked_rooms: [ROOM],
+      });
+    });
+    expect(saved()?.overrides).toEqual({});
+    await user.click(
+      screen.getByRole("button", { name: `Unblock channel ${ROOM}` }),
+    );
+    await waitFor(() => {
+      expect(saved()?.blocked_rooms).toEqual([]);
+    });
+  });
+
+  it("limits each person apart from the whole channel", async () => {
+    engine.connections = [ready()];
+    const user = show();
+    await open(user, "Access");
+    const person = screen.getByRole("combobox", { name: "Per person" });
+    expect(person.textContent).toBe("No limit");
+    await pickOption(user, person, "5 a minute");
+    await waitFor(() => {
+      expect(saved()).toMatchObject({ user_rate: 5, rate: 20 });
+    });
+  });
+
+  it("shows the default sharing options in memory and profile", async () => {
+    const { rules } = api.newConfig("discord", "Team", 1);
+    engine.connections = [ready({ rules })];
+    const user = show();
+    await open(user, "Answers");
+    await user.click(
+      screen.getByRole("button", { name: "Memory and profile" }),
+    );
+    for (const name of [
+      "Use app tools",
+      "Use the bot’s memory",
+      "Use your profile",
+      "Also in channels",
+    ]) {
+      expect(screen.getByRole("switch", { name })).toBeChecked();
+    }
+  });
+
+  describe("the permissions of one bot", () => {
+    const SENDING = ["Upload files", "Send rich messages"];
+    const SOURCES = [
+      "Read files from nodes",
+      "Use chat images and screenshots",
+      "Fetch public HTTPS files",
+      "Upload text or base64 files",
+    ];
+    const READING = [
+      "Read attachments",
+      "Get message links",
+      "Read channel details",
+    ];
+    const ANSWERING = [
+      "Edit messages",
+      "Delete messages",
+      "Pin messages",
+      "Unpin messages",
+      "Platform API",
+    ];
+    const GRANTS = ["Send", "React", "Read history"];
+    const ALL = [...GRANTS, ...SENDING, ...SOURCES, ...READING, ...ANSWERING];
+
+    const allowed = (name: string) => screen.getByRole("switch", { name });
+    /** Which of the actions show as allowed now. */
+    const allowedOf = (names: readonly string[]) =>
+      names.filter(
+        (name) => allowed(name).getAttribute("aria-checked") === "true",
+      );
+    const chooser = () => screen.getByRole("combobox", { name: "Bot" });
+    const advanced = () =>
+      screen.getByRole("button", { name: "Advanced rules" });
+
+    it("shows one bot at a time, the answering one first, and grants only to it", async () => {
+      const other = { bot: 9, send: true, react: true, history: true };
+      engine.connections = [connection(1, { owner: 2, grants: [other] })];
+      const user = show();
+      await open(user, "Bots");
+      expect(chooser()).toHaveTextContent("Second");
+      expect(screen.getByText("Answers here")).toBeVisible();
+      const options = await openOptions(user, chooser());
+      expect(options.map(({ textContent }) => textContent)).toEqual([
+        "Helper",
+        "Second",
+      ]);
+      await pickOption(user, chooser(), "Helper");
+      expect(screen.getByText("Another bot answers here")).toBeVisible();
+
+      expect(allowed("Read history")).not.toBeChecked();
+      await user.click(allowed("Read history"));
+      expect(allowed("Read history")).toBeChecked();
+      await waitFor(() => {
+        expect(saved()?.grants).toEqual([
+          other,
+          { ...api.noGrant(1), history: true },
+        ]);
+      });
+      // A saved change does not lead back to the answering bot.
+      expect(chooser()).toHaveTextContent("Helper");
+      await user.click(allowed("Read history"));
+      await waitFor(() => {
+        expect(saved()?.grants).toEqual([other]);
+      });
+    });
+
+    it("offers no choice of bot when there is only one", async () => {
+      engine.connections = [connection(1)];
+      const user = show(BOTS.slice(0, 1));
+      await open(user, "Bots");
+      const section = within(
+        screen.getByRole("region", { name: "Bot permissions" }),
+      );
+      expect(section.getByText("Helper")).toBeVisible();
+      expect(section.queryByRole("combobox", { name: "Bot" })).toBeNull();
+      expect(section.getByRole("switch", { name: "Send" })).toBeEnabled();
+    });
+
+    it.each([
+      {
+        what: "the answering bot",
+        bot: "Second",
+        grant: api.noGrant(1),
+        on: [...SENDING, ...SOURCES, ...READING, ...ANSWERING],
+      },
+      { what: "another bot", bot: "Helper", grant: api.noGrant(1), on: [] },
+      {
+        what: "another bot that may send",
+        bot: "Helper",
+        grant: { ...api.noGrant(1), send: true },
+        on: ["Send", ...SENDING, ...SOURCES],
+      },
+      {
+        what: "another bot that may read history",
+        bot: "Helper",
+        grant: { ...api.noGrant(1), history: true },
+        on: ["Read history", ...READING],
+      },
+    ])(
+      "shows what $what may do without any rule",
+      async ({ bot, grant, on }) => {
+        engine.connections = [
+          connection(1, {
+            owner: 2,
+            all_rooms: true,
+            grants: [grant],
+          }),
+        ];
+        const user = show();
+        await open(user, "Bots");
+        await pickOption(user, chooser(), bot);
+        expect(allowedOf(ALL)).toEqual(on);
+        expect(screen.queryByRole("button", { name: /^Reset / })).toBeNull();
+        expect(advanced()).toHaveAccessibleDescription("None");
+        expect(engine.changes).toEqual([]);
+      },
+    );
+
+    it("lets the narrowest rule win, and resets one without touching the rest", async () => {
+      engine.connections = [
+        connection(1, {
+          owner: 2,
+          grants: [{ ...api.noGrant(1), history: true }],
+          permissions: {
+            "1": {
+              "*": false,
+              "messages.*": true,
+              "messages.delete": false,
+              "api.*": true,
+            },
+            "2": { "files.upload": true },
+          },
+        }),
+      ];
+      const user = show();
+      await open(user, "Bots");
+      await pickOption(user, chooser(), "Helper");
+      expect(allowed("Edit messages")).toBeChecked();
+      expect(allowed("Delete messages")).not.toBeChecked();
+      expect(allowed("Platform API")).toBeChecked();
+      // The rule for everything also wins over what a grant brings.
+      expect(allowed("Read history")).toBeChecked();
+      expect(allowed("Read attachments")).not.toBeChecked();
+      // Only a rule for exactly this action can be reset here.
+      expect(
+        screen.queryByRole("button", { name: "Reset Edit messages" }),
+      ).toBeNull();
+
+      await user.click(
+        screen.getByRole("button", { name: "Reset Delete messages" }),
+      );
+      expect(allowed("Delete messages")).toBeChecked();
+      expect(
+        screen.queryByRole("button", { name: "Reset Delete messages" }),
+      ).toBeNull();
+      await waitFor(() => {
+        expect(saved()?.permissions).toEqual({
+          "1": { "*": false, "messages.*": true, "api.*": true },
+          "2": { "files.upload": true },
+        });
+      });
+    });
+
+    it("keeps a rule that equals the default until it is reset", async () => {
+      engine.connections = [connection(1)];
+      const user = show();
+      await open(user, "Bots");
+      await user.click(allowed("Edit messages"));
+      await waitFor(() => {
+        expect(saved()?.permissions).toEqual({
+          "1": { "messages.edit": false },
+        });
+      });
+      await user.click(allowed("Edit messages"));
+      await waitFor(() => {
+        expect(saved()?.permissions).toEqual({
+          "1": { "messages.edit": true },
+        });
+      });
+      await user.click(
+        screen.getByRole("button", { name: "Reset Edit messages" }),
+      );
+      expect(allowed("Edit messages")).toBeChecked();
+      await waitFor(() => {
+        expect(saved()?.permissions).toBeUndefined();
+      });
+    });
+
+    it("offers file sources only while files may be uploaded, and keeps their rules", async () => {
+      engine.connections = [
+        connection(1, {
+          permissions: {
+            "1": { "files.upload": false, "files.source.url": true },
+          },
+        }),
+      ];
+      const user = show();
+      await open(user, "Bots");
+      const expectNoSource = () => {
+        for (const name of SOURCES) {
+          expect(allowed(name), name).toBeDisabled();
+          expect(allowed(name), name).not.toBeChecked();
+        }
+      };
+      expectNoSource();
+
+      await user.click(allowed("Upload files"));
+      for (const name of SOURCES) expect(allowed(name), name).toBeEnabled();
+      expect(allowedOf(SOURCES)).toEqual(SOURCES);
+      await user.click(allowed("Read files from nodes"));
+      await user.click(allowed("Upload files"));
+      expectNoSource();
+      await waitFor(() => {
+        expect(saved()?.permissions).toEqual({
+          "1": {
+            "files.upload": false,
+            "files.source.url": true,
+            "files.source.node": false,
+          },
+        });
+      });
+
+      await user.click(allowed("Upload files"));
+      expect(allowedOf(SOURCES)).toEqual(
+        SOURCES.filter((name) => name !== "Read files from nodes"),
+      );
+    });
+
+    it("allows the platform API apart from narrower rules, and says when it cannot be used", async () => {
+      const blocks = { "api.chat.delete": false, "api.users.list": false };
+      engine.connections = [
+        connection(1, { permissions: { "2": blocks } }),
+        connection(2, { name: "Open", all_rooms: true }),
+      ];
+      const user = show();
+      await open(user, "Bots");
+      await pickOption(user, chooser(), "Second");
+      const unusable = /must allow all channels and block none/u;
+      expect(screen.getByText(unusable)).toBeVisible();
+      expect(allowed("Platform API")).not.toBeChecked();
+      await user.click(allowed("Platform API"));
+      expect(allowed("Platform API")).toBeChecked();
+      expect(
+        screen.getByText(/Except 2 rules below that block some/u),
+      ).toBeVisible();
+      await waitFor(() => {
+        expect(saved()?.permissions).toEqual({
+          "2": { ...blocks, "api.*": true },
+        });
+      });
+      await user.click(
+        screen.getByRole("button", { name: "Reset Platform API" }),
+      );
+      expect(allowed("Platform API")).not.toBeChecked();
+      await waitFor(() => {
+        expect(saved()?.permissions).toEqual({ "2": blocks });
+      });
+
+      await user.click(screen.getByRole("button", { name: "All channels" }));
+      await open(user, "Bots", "Open Open, Discord");
+      expect(allowed("Platform API")).toBeChecked();
+      expect(screen.queryByText(unusable)).toBeNull();
+    });
+
+    it("adds, changes, and removes any rule in the advanced list", async () => {
+      const others = { "api.*": false };
+      engine.connections = [
+        connection(1, {
+          permissions: { "1": others, "2": { "messages.edit": true } },
+        }),
+      ];
+      const user = show();
+      await open(user, "Bots");
+      await pickOption(user, chooser(), "Second");
+      expect(advanced()).toHaveAttribute("aria-expanded", "false");
+      expect(advanced()).toHaveAccessibleDescription("1 rule");
+      expect(
+        screen.queryByRole("textbox", { name: "Permission key" }),
+      ).toBeNull();
+      await user.click(advanced());
+      const key = screen.getByRole("textbox", { name: "Permission key" });
+      const add = async (node: string, rule: "Allow" | "Deny") => {
+        await user.type(key, node);
+        await pickOption(
+          user,
+          screen.getByRole("combobox", { name: "Rule" }),
+          rule,
+        );
+        await user.click(screen.getByRole("button", { name: "Add rule" }));
+        expect(key).toHaveValue("");
+      };
+      const ruleFor = (node: string) =>
+        screen.getByRole("combobox", { name: `Rule for ${node}` });
+
+      await add("api.chat.postmessage", "Deny");
+      await add("messages.*", "Allow");
+      expect(advanced()).toHaveAccessibleDescription("3 rules");
+      // A rule for a group of actions shows on their switches.
+      expect(allowed("Delete messages")).toBeChecked();
+      expect(ruleFor("api.chat.postmessage")).toHaveTextContent("Deny");
+      await pickOption(user, ruleFor("api.chat.postmessage"), "Allow");
+      // An action with a switch of its own is listed, too.
+      await pickOption(user, ruleFor("messages.edit"), "Deny");
+      expect(allowed("Edit messages")).not.toBeChecked();
+      await waitFor(() => {
+        expect(saved()?.permissions).toEqual({
+          "1": others,
+          "2": {
+            "messages.edit": false,
+            "api.chat.postmessage": true,
+            "messages.*": true,
+          },
+        });
+      });
+
+      await user.click(
+        screen.getByRole("button", { name: "Remove messages.*" }),
+      );
+      expect(allowed("Delete messages")).not.toBeChecked();
+      await user.click(
+        screen.getByRole("button", { name: "Remove messages.edit" }),
+      );
+      await waitFor(() => {
+        expect(saved()?.permissions).toEqual({
+          "1": others,
+          "2": { "api.chat.postmessage": true },
+        });
+      });
+    });
+
+    it("reports an invalid permission key without saving it, and carries none to another bot", async () => {
+      engine.connections = [connection(1)];
+      const user = show();
+      await open(user, "Bots");
+      await user.click(advanced());
+      const key = () => screen.getByRole("textbox", { name: "Permission key" });
+      for (const bad of ["api.bad-name", "api.*.list", "API.list", "api."]) {
+        await user.clear(key());
+        expect(screen.queryByRole("alert")).toBeNull();
+        await user.type(key(), `${bad}{Enter}`);
+        expect(screen.getByRole("alert"), bad).toHaveTextContent(
+          "Use lowercase dot-separated letters, digits, or underscores",
+        );
+        expect(key()).toHaveValue(bad);
+      }
+
+      await pickOption(user, chooser(), "Second");
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(advanced());
+      expect(key()).toHaveValue("");
+      expect(engine.changes).toEqual([]);
+    });
+
+    it("keeps a refused permission while another bot is shown, and tries it again", async () => {
+      engine.connections = [
+        connection(1, { permissions: { "2": { "messages.pin": true } } }),
+      ];
+      const user = show();
+      await open(user, "Bots");
+      engine.refuse = "invalid";
+      await user.click(allowed("Edit messages"));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Not saved");
+      expect(allowed("Edit messages")).not.toBeChecked();
+      expect(saved()?.permissions).toEqual({ "2": { "messages.pin": true } });
+
+      await pickOption(user, chooser(), "Second");
+      expect(screen.getByRole("alert")).toHaveTextContent("Not saved");
+      expect(allowed("Pin messages")).toBeChecked();
+      await user.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => {
+        expect(saved()?.permissions).toEqual({
+          "1": { "messages.edit": false },
+          "2": { "messages.pin": true },
+        });
+      });
+      expect(screen.queryByRole("alert")).toBeNull();
     });
   });
 
   const answeringBot = () =>
     screen.getByRole("combobox", { name: "Answering bot" });
 
-  it("switches the answering bot once confirmed, sharing nothing with it", async () => {
+  it("switches the answering bot once confirmed, keeping memory and profile but not history", async () => {
     const shared = {
       ...api.defaultRules(),
       receive_only: false,
+      platform_history: true,
       memory: true,
       user_profile: true,
     };
     const stored = ready({
       grants: [
-        { bot: 1, send: true, react: true, read: true },
-        { bot: 2, send: true, react: false, read: false },
+        { bot: 1, send: true, react: true, history: true },
+        { ...api.noGrant(2), send: true },
       ],
       rules: shared,
       overrides: { [ROOM]: { ...shared, keywords: ["help"] } },
@@ -656,21 +1332,21 @@ describe("Channels page", () => {
     engine.connections = [stored];
     const user = show();
     await open(user, "Setup");
-    expect(answeringBot()).toHaveDisplayValue("Helper");
-    await user.selectOptions(answeringBot(), "Second");
+    expect(answeringBot().textContent).toBe("Helper");
+    await pickOption(user, answeringBot(), "Second");
     expect(
       screen.getByText(
-        /does not see earlier conversations.*memory and profile are turned off/u,
+        /does not see earlier conversations.*platform history is turned off.*Memory and profile settings stay.*Second’s own notes/u,
       ),
     ).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Keep" }));
-    expect(answeringBot()).toHaveDisplayValue("Helper");
+    expect(answeringBot().textContent).toBe("Helper");
     expect(answeringBot()).toHaveFocus();
     expect(engine.changes).toEqual([]);
 
-    await user.selectOptions(answeringBot(), "Second");
+    await pickOption(user, answeringBot(), "Second");
     await user.click(screen.getByRole("button", { name: "Switch bot" }));
-    const unshared = { ...shared, memory: false, user_profile: false };
+    const kept = { ...shared, platform_history: false };
     await waitFor(() => {
       expect(engine.changes).toEqual([
         {
@@ -680,21 +1356,39 @@ describe("Channels page", () => {
           config: {
             ...stored.config,
             owner: 2,
-            rules: unshared,
-            overrides: { [ROOM]: { ...unshared, keywords: ["help"] } },
+            rules: kept,
+            overrides: { [ROOM]: { ...kept, keywords: ["help"] } },
           },
         },
       ]);
     });
-    expect(answeringBot()).toHaveDisplayValue("Second");
+    expect(answeringBot().textContent).toBe("Second");
     expect(screen.queryByRole("button", { name: "Switch bot" })).toBeNull();
+  });
+
+  it("closes an open list of bots before Escape answers the question", async () => {
+    engine.connections = [ready()];
+    const user = show();
+    await open(user, "Setup");
+    await pickOption(user, answeringBot(), "Second");
+    await openOptions(user, answeringBot());
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Switch bot" })).toBeVisible();
+    expect(answeringBot().textContent).toBe("Second");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Switch bot" })).toBeNull();
+    expect(answeringBot().textContent).toBe("Helper");
+    expect(answeringBot()).toHaveFocus();
+    expect(engine.changes).toEqual([]);
   });
 
   it("switches the bot of an incoming webhook, which has no memory to share", async () => {
     engine.connections = [connection(1, { provider: "incoming" })];
     const user = show();
     await open(user, "Setup", "Open Team, Incoming webhook");
-    await user.selectOptions(answeringBot(), "Second");
+    await pickOption(user, answeringBot(), "Second");
     expect(
       screen.getByText(/events still waiting are dropped/u),
     ).not.toHaveTextContent(/memory|profile/u);
@@ -871,6 +1565,13 @@ describe("Channels page", () => {
       ready({ rooms: [ROOM, OTHER_ROOM] }),
       connection(2, { name: "New" }),
       connection(3, { name: "Posts", provider: "outgoing" }),
+      connection(4, {
+        ...api.newConfig("slack", "Open", 2),
+        blocked_rooms: ["C0EXAMPLE1"],
+        blocked_users: ["U0EXAMPLE1"],
+        // Not in use while everyone is let in.
+        users: ["U0EXAMPLE2"],
+      }),
     ];
     show();
     expect(
@@ -886,6 +1587,11 @@ describe("Channels page", () => {
     expect(
       screen.getByRole("button", { name: "Open Posts, Outgoing webhook" }),
     ).toHaveAccessibleDescription("Outgoing webhook · No bot can post yet. On");
+    expect(
+      screen.getByRole("button", { name: "Open Open, Slack" }),
+    ).toHaveAccessibleDescription(
+      "Slack · Second · Answers mentions · Everyone in all channels, 2 blocked. Connected",
+    );
   });
 
   it("returns to the opened row in the list", async () => {
@@ -896,9 +1602,18 @@ describe("Channels page", () => {
     const user = show();
     await open(user, "Bots", "Open Other, Outgoing webhook");
     expect(screen.getAllByRole("checkbox", { name: "Send" })).toHaveLength(2);
-    // A webhook is only sent to: no people, rules, or reactions.
+    // A webhook is only sent to: no people, rules, reactions, or permissions.
     expect(screen.queryByRole("textbox", { name: "User IDs" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: "React" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Bot" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Upload files" })).toBeNull();
+    const second = within(screen.getByRole("group", { name: "Second" }));
+    await user.click(second.getByRole("checkbox", { name: "Send" }));
+    await waitFor(() => {
+      expect(engine.connections[1]?.config.grants).toEqual([
+        { ...api.noGrant(2), send: true },
+      ]);
+    });
     await user.click(screen.getByRole("button", { name: "All channels" }));
     expect(
       screen.getByRole("button", { name: "Open Other, Outgoing webhook" }),

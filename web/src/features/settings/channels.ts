@@ -31,6 +31,12 @@ export type ReplyPlace = "same" | "thread" | "channel";
 /** What in a thread is answered without a new trigger. */
 export type ThreadMode =
   "mention" | "after_mention" | "after_reply" | "all" | "never";
+/**
+ * Whose answers may use memory and profile: everyone who may use the bot,
+ * the people of `memory_users`, or, from before there was a choice, everyone
+ * in the list of allowed `users`.
+ */
+export type MemoryScope = "selected" | "all" | "listed";
 
 /** When and where one connection answers; never who may use it. */
 export interface Rules {
@@ -64,27 +70,91 @@ export interface Rules {
   /** Seconds an unanswered message is kept as context; 0 drops it. */
   readonly retention: number;
   /**
-   * Discord and Slack: answers to people allowed by their own ID may use the
-   * answering bot's memory, and the user's profile, only to read.
+   * Discord and Slack: take in what other bots, and webhooks, write, and
+   * later edits of a message, as context only.
+   */
+  readonly read_bots: boolean;
+  readonly read_webhooks: boolean;
+  readonly read_edits: boolean;
+  /** Bring an answer being written up to date with newer context. */
+  readonly live_updates: boolean;
+  /** Answer a bot or webhook that is taken in when it mentions this bot. */
+  readonly answer_bots: boolean;
+  /**
+   * Discord and Slack: an answer to a person may look up older messages of
+   * its own conversation on the platform; not while `context` is 0.
+   */
+  readonly platform_history: boolean;
+  /** Discord and Slack: answers may use app tools in the answering bot. */
+  readonly app_tools: boolean;
+  /**
+   * Discord and Slack: answers to the people of `memory_scope` may use the
+   * answering bot's memory, and the user's profile. On Discord the bot also
+   * learns memories from the conversations `memory` covers, as its settings
+   * say.
    */
   readonly memory: boolean;
   readonly user_profile: boolean;
+  readonly memory_scope: MemoryScope;
+  /** The user IDs of the scope `selected`. */
+  readonly memory_users: readonly string[];
+  /**
+   * Also in channels, where others see the answer, and not only in direct
+   * messages. The scope `listed` always covers both.
+   */
+  readonly memory_in_rooms: boolean;
 }
 
 /** The most earlier messages given to the bot. */
 export const MAX_CONTEXT = 40;
+
+/** Open, maximum context defaults for a new Discord or Slack connection. */
+export const OPEN_ANSWER_DEFAULTS = {
+  app_tools: true,
+  memory: true,
+  user_profile: true,
+  memory_scope: "all",
+  memory_in_rooms: true,
+  context: MAX_CONTEXT,
+  retention: 2_592_000,
+  read_bots: true,
+  read_webhooks: true,
+  read_edits: true,
+  live_updates: true,
+  platform_history: true,
+} satisfies Pick<
+  Rules,
+  | "app_tools"
+  | "memory"
+  | "user_profile"
+  | "memory_scope"
+  | "memory_in_rooms"
+  | "context"
+  | "retention"
+  | "read_bots"
+  | "read_webhooks"
+  | "read_edits"
+  | "live_updates"
+  | "platform_history"
+>;
 
 /** What one bot may do on a connection by itself. */
 export interface Grant {
   readonly bot: number;
   readonly send: boolean;
   readonly react: boolean;
-  readonly read: boolean;
+  /** Read older messages from the platform itself, never direct messages. */
+  readonly history: boolean;
 }
 
 /** The grant that allows a bot nothing. */
 export function noGrant(bot: number): Grant {
-  return { bot, send: false, react: false, read: false };
+  return { bot, send: false, react: false, history: false };
+}
+
+/** Whether a grant allows anything; one of nothing is not kept. */
+export function grantsAny({ send, react, history }: Grant): boolean {
+  return send || react || history;
 }
 
 export interface ChannelConfig {
@@ -93,12 +163,30 @@ export interface ChannelConfig {
   /** The bot that answers. */
   readonly owner: number;
   readonly enabled: boolean;
+  /**
+   * Every channel the bot can see but `blocked_rooms`, instead of `rooms`
+   * alone. The list not in use is kept, and never means its opposite.
+   */
+  readonly all_rooms: boolean;
   /** Channel IDs messages are taken from and sent to; empty is none. */
   readonly rooms: readonly string[];
+  readonly blocked_rooms: readonly string[];
+  /**
+   * Everyone but `blocked_users` and `blocked_roles`, instead of `users` and
+   * `roles` alone.
+   */
+  readonly all_users: boolean;
   readonly users: readonly string[];
   /** Discord only; a message needs an allowed user or an allowed role. */
   readonly roles: readonly string[];
+  readonly blocked_users: readonly string[];
+  /** Discord only. */
+  readonly blocked_roles: readonly string[];
   readonly grants: readonly Grant[];
+  /** Per-connection, per-bot action overrides; missing nodes inherit defaults. */
+  readonly permissions?: Readonly<
+    Record<string, Readonly<Record<string, boolean>>>
+  >;
   readonly rules: Rules;
   /** Rules that replace `rules` whole in one channel, by its ID. */
   readonly overrides: Readonly<Record<string, Rules>>;
@@ -106,6 +194,8 @@ export interface ChannelConfig {
   readonly instructions: string;
   /** The most messages handled per minute, 1 to `MAX_RATE`. */
   readonly rate: number;
+  /** The most of them from one person, up to `MAX_RATE`; 0 has no limit. */
+  readonly user_rate: number;
 }
 
 /** One message as the rules see it; `room` is always the parent channel. */
@@ -120,6 +210,11 @@ export interface Incoming {
   readonly mentioned: boolean;
   readonly replied: boolean;
   readonly other_mention: boolean;
+  /** Written by another bot, or by a webhook, never both. */
+  readonly bot: boolean;
+  readonly webhook: boolean;
+  /** A later edit of a message. */
+  readonly edited: boolean;
 }
 
 /**
@@ -174,7 +269,7 @@ export interface Decision {
   readonly thread: string | null;
 }
 
-/** The engine's own defaults. */
+/** The engine's own defaults, also for what an older config leaves out. */
 export function defaultRules(): Rules {
   return {
     receive_only: true,
@@ -198,8 +293,18 @@ export function defaultRules(): Rules {
     failed: "",
     context: 10,
     retention: 0,
+    read_bots: false,
+    read_webhooks: false,
+    read_edits: false,
+    live_updates: false,
+    answer_bots: false,
+    platform_history: false,
+    app_tools: false,
     memory: false,
     user_profile: false,
+    memory_scope: "listed",
+    memory_users: [],
+    memory_in_rooms: false,
   };
 }
 
@@ -225,6 +330,8 @@ function texts(value: Json | undefined): string[] {
 
 function rules(value: Json | undefined): Rules {
   const fields = record(value ?? false);
+  const { memory_scope: scope = "listed", memory_users: memoryUsers = [] } =
+    fields;
   return {
     receive_only: flag(fields["receive_only"]),
     dm: flag(fields["dm"]),
@@ -258,14 +365,31 @@ function rules(value: Json | undefined): Rules {
     failed: text(fields["failed"]),
     context: whole(fields["context"], MAX_CONTEXT),
     retention: whole(fields["retention"]),
-    // An engine from before these never shares either.
+    // An engine from before these does none of them.
+    read_bots: flag(fields["read_bots"] ?? false),
+    read_webhooks: flag(fields["read_webhooks"] ?? false),
+    read_edits: flag(fields["read_edits"] ?? false),
+    live_updates: flag(fields["live_updates"] ?? false),
+    answer_bots: flag(fields["answer_bots"] ?? false),
+    platform_history: flag(fields["platform_history"] ?? false),
+    app_tools: flag(fields["app_tools"] ?? false),
     memory: flag(fields["memory"] ?? false),
     user_profile: flag(fields["user_profile"] ?? false),
+    memory_scope: oneOf(scope, ["selected", "all", "listed"]),
+    memory_users: texts(memoryUsers),
+    memory_in_rooms: flag(fields["memory_in_rooms"] ?? false),
   };
 }
 
 function config(value: Json | undefined): ChannelConfig {
   const fields = record(value ?? false);
+  // Only a missing list is empty: a malformed one would let people in.
+  const {
+    blocked_rooms: blockedRooms = [],
+    blocked_users: blockedUsers = [],
+    blocked_roles: blockedRoles = [],
+    user_rate: userRate = 0n,
+  } = fields;
   return {
     name: text(fields["name"]),
     provider: oneOf(fields["provider"], [
@@ -276,18 +400,40 @@ function config(value: Json | undefined): ChannelConfig {
     ]),
     owner: id(fields["owner"]),
     enabled: flag(fields["enabled"]),
+    all_rooms: flag(fields["all_rooms"] ?? false),
     rooms: texts(fields["rooms"]),
+    blocked_rooms: texts(blockedRooms),
+    all_users: flag(fields["all_users"] ?? false),
     users: texts(fields["users"]),
     roles: texts(fields["roles"]),
+    blocked_users: texts(blockedUsers),
+    blocked_roles: texts(blockedRoles),
     grants: list(fields["grants"] ?? false, MAX_BOTS).map((entry) => {
       const grant = record(entry);
       return {
         bot: id(grant["bot"]),
         send: flag(grant["send"]),
         react: flag(grant["react"]),
-        read: flag(grant["read"]),
+        history: flag(grant["history"] ?? false),
       };
     }),
+    ...(fields["permissions"] === undefined
+      ? {}
+      : {
+          permissions: Object.fromEntries(
+            Object.entries(record(fields["permissions"])).map(
+              ([bot, nodes]) => [
+                bot,
+                Object.fromEntries(
+                  Object.entries(record(nodes)).map(([node, allowed]) => [
+                    node,
+                    flag(allowed),
+                  ]),
+                ),
+              ],
+            ),
+          ),
+        }),
     rules: rules(fields["rules"]),
     overrides: Object.fromEntries(
       Object.entries(record(fields["overrides"] ?? false)).map(
@@ -296,6 +442,25 @@ function config(value: Json | undefined): ChannelConfig {
     ),
     instructions: text(fields["instructions"]),
     rate: whole(fields["rate"], MAX_RATE),
+    user_rate: whole(userRate, MAX_RATE),
+  };
+}
+
+function configBody(value: ChannelConfig): Body {
+  const { permissions, ...body } = value;
+  return {
+    ...body,
+    grants: value.grants.map((grant) => ({ ...grant })),
+    ...(permissions === undefined || Object.keys(permissions).length === 0
+      ? {}
+      : { permissions }),
+    rules: { ...value.rules },
+    overrides: Object.fromEntries(
+      Object.entries(value.overrides).map(([room, entry]) => [
+        room,
+        { ...entry },
+      ]),
+    ),
   };
 }
 
@@ -322,20 +487,6 @@ function overview(value: Json): Channels {
         ]),
       };
     }),
-  };
-}
-
-function configBody(value: ChannelConfig): Body {
-  return {
-    ...value,
-    grants: value.grants.map((grant) => ({ ...grant })),
-    rules: { ...value.rules },
-    overrides: Object.fromEntries(
-      Object.entries(value.overrides).map(([room, entry]) => [
-        room,
-        { ...entry },
-      ]),
-    ),
   };
 }
 
@@ -473,7 +624,8 @@ const IDS: Readonly<
   },
   slack: {
     rooms: /^[CG][A-Z0-9]{8,23}$/u,
-    users: /^[UW][A-Z0-9]{8,23}$/u,
+    // `B` is a bot that posts without a user ID.
+    users: /^[UWB][A-Z0-9]{8,23}$/u,
     roles: /^$/u,
   },
 };
@@ -548,8 +700,35 @@ export function secretsProblem(
   }
 }
 
-/** A new connection: on, but open to no one and no channel yet. */
-export function newConfig(
+/** Whether messages of the channel `room` are taken, as the engine decides. */
+export function allowsRoom(
+  value: Pick<ChannelConfig, "all_rooms" | "rooms" | "blocked_rooms">,
+  room: string,
+): boolean {
+  return value.all_rooms
+    ? !value.blocked_rooms.includes(room)
+    : value.rooms.includes(room);
+}
+
+/**
+ * `value` with other channels, and without the rules of those no longer
+ * taken: the engine refuses them.
+ */
+export function withRooms(
+  value: ChannelConfig,
+  change: Partial<Pick<ChannelConfig, "all_rooms" | "rooms" | "blocked_rooms">>,
+): ChannelConfig {
+  const next = { ...value, ...change };
+  return {
+    ...next,
+    overrides: Object.fromEntries(
+      Object.entries(next.overrides).filter(([room]) => allowsRoom(next, room)),
+    ),
+  };
+}
+
+/** A connection that is on, but open to no one and no channel yet. */
+export function closedConfig(
   provider: Provider,
   name: string,
   owner: number,
@@ -559,37 +738,73 @@ export function newConfig(
     provider,
     owner,
     enabled: true,
+    all_rooms: false,
     rooms: [],
+    blocked_rooms: [],
+    all_users: false,
     users: [],
     roles: [],
+    blocked_users: [],
+    blocked_roles: [],
     grants: [],
     // A webhook has no one to show the bot typing to.
     rules: { ...defaultRules(), typing: isChat(provider) },
     overrides: {},
     instructions: "",
     rate: 20,
+    user_rate: 0,
   };
 }
 
 /**
- * `value` answered by another bot. Consent to use one bot's memory and the
- * profile never carries over to the next, as the engine enforces, too; what
- * bots may do by themselves stays.
+ * What a connection added here starts with. A Discord or Slack bot answers
+ * everyone who mentions, replies to, or writes to it, in every channel it can
+ * see. All allowed people may use app tools, memory, and profile in direct
+ * messages and channels, and context uses the maximum message count and
+ * retention. Answers, and that bot by itself, may look up older messages on
+ * the platform; no other bot may. A stored config is never opened up like this.
+ */
+export function newConfig(
+  provider: Provider,
+  name: string,
+  owner: number,
+): ChannelConfig {
+  const closed = closedConfig(provider, name, owner);
+  if (!isChat(provider)) return closed;
+  return {
+    ...closed,
+    all_rooms: true,
+    all_users: true,
+    user_rate: 5,
+    grants: [{ ...noGrant(owner), history: true }],
+    rules: {
+      ...closed.rules,
+      receive_only: false,
+      dm: true,
+      replied: true,
+      reply: provider === "slack" ? "thread" : "same",
+      threads: "after_mention",
+      thread_follow: 3600,
+      ...OPEN_ANSWER_DEFAULTS,
+    },
+  };
+}
+
+/**
+ * `value` answered by another bot. Consent to look up older messages never
+ * carries over to the next, as the engine enforces, too. Whether and for whom
+ * answers use memory, then the next bot's own, and the profile stays, and so
+ * does what bots may do by themselves.
  */
 export function withOwner(value: ChannelConfig, owner: number): ChannelConfig {
-  const unshared = (entry: Rules): Rules => ({
-    ...entry,
-    memory: false,
-    user_profile: false,
-  });
   return {
     ...value,
     owner,
-    rules: unshared(value.rules),
+    rules: { ...value.rules, platform_history: false },
     overrides: Object.fromEntries(
       Object.entries(value.overrides).map(([room, entry]) => [
         room,
-        unshared(entry),
+        { ...entry, platform_history: false },
       ]),
     ),
   };

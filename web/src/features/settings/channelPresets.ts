@@ -13,7 +13,7 @@ const MAX_EMOJI_BYTES = 64;
 /** The rules a preset sets; everything else stays as it is. */
 type PresetRules = Partial<Rules>;
 
-export type PresetId = "mention" | "thread" | "keywords" | "every";
+export type PresetId = "replies" | "mention" | "thread" | "keywords" | "every";
 
 export interface Preset {
   readonly id: PresetId;
@@ -22,6 +22,18 @@ export interface Preset {
 }
 
 export const PRESETS: readonly Preset[] = [
+  {
+    // What a new connection follows, wherever its answers go.
+    id: "replies",
+    label: "Mentions and replies",
+    rules: {
+      mention: true,
+      replied: true,
+      all: false,
+      threads: "after_mention",
+      channel_follow: 0,
+    },
+  },
   {
     id: "mention",
     label: "When mentioned",
@@ -172,7 +184,7 @@ export function emojiProblem(emoji: string, provider: Provider): string | null {
 /**
  * What these rules pick, in words; empty when nothing can start an answer.
  * `base` rules alone cover direct messages. Slack knows a reply to the bot
- * only in threads, where just one thread mode counts it.
+ * only in threads, where not every thread mode counts it.
  */
 export function picks(
   rules: Rules,
@@ -185,7 +197,12 @@ export function picks(
     found.push("every channel message");
   } else {
     if (rules.mention) found.push("mentions");
-    if (rules.replied && (provider !== "slack" || threads === "after_reply")) {
+    if (
+      rules.replied &&
+      (provider !== "slack" ||
+        threads === "after_mention" ||
+        threads === "after_reply")
+    ) {
       found.push("replies to the bot");
     }
     if (keywords.length > 0) {

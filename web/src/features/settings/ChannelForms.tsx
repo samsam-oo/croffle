@@ -19,13 +19,15 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  SettingsRow,
   SettingsSelect,
 } from "../../ui";
 import { Disclosure } from "../chat/Disclosure";
 import type { Bot } from "../connection";
-import { ChannelIcon } from "./ChannelIcon";
+import { audienceText } from "./ChannelAccess";
 import * as api from "./channels";
 import { errorCode } from "./channelStore";
+import { Expander } from "./Expander";
 import { HttpNote } from "./HttpNote";
 import { Field } from "./McpServerForm";
 import { Problem } from "./Problem";
@@ -40,7 +42,7 @@ function signingSecret(): string {
 }
 
 /** Empty credentials, but for a hook, whose secret starts out made up here. */
-function blank(provider: api.Provider): api.Secrets {
+export function blankSecrets(provider: api.Provider): api.Secrets {
   return provider === "incoming" ? { ...EMPTY, token: signingSecret() } : EMPTY;
 }
 
@@ -205,7 +207,8 @@ function Guide({ provider }: { readonly provider: api.Provider }) {
       steps = [
         "Create an application and open its Bot page.",
         "Turn on Message Content Intent, then reset and copy the token.",
-        "Invite the bot to your server with View Channels, Send Messages, Read Message History, and Add Reactions. For threads, add Create Public Threads and Send Messages in Threads.",
+        "Invite the bot with View Channels, Send Messages, Read Message History, and Add Reactions. File uploads also need Attach Files; channel and attachment reads need View Channels. For threads, add Create Public Threads and Send Messages in Threads; without them, it cannot answer there.",
+        "To keep others from adding the bot to their servers, set Install Link to None under Installation, then turn off Public Bot.",
       ];
       break;
     case "slack":
@@ -216,8 +219,10 @@ function Guide({ provider }: { readonly provider: api.Provider }) {
       );
       steps = [
         "Create an app and turn on Socket Mode. Its app-level token needs connections:write.",
-        "Add the bot scopes chat:write, reactions:write, app_mentions:read, and channels:history; groups:history for private channels and im:history for direct messages.",
-        "Subscribe to the bot events app_mention and message.channels; message.groups and message.im as needed.",
+        "Add the bot scopes chat:write, reactions:write, app_mentions:read, channels:history, groups:history (private channels), and im:history (direct messages). File uploads need files:write; reading attachments needs files:read. Fine-grained permissions cannot add scopes the installed bot token does not have.",
+        "Subscribe to the bot events app_mention, message.channels, message.groups, and message.im.",
+        "For direct messages, turn on the Messages Tab under App Home and let people send messages from it.",
+        "Optional, for Slack’s stop button in threads: make the app an agent in Slack’s app settings and subscribe to the bot event agent_session_stopped. The bot answers without this, and croffle does not turn it on for you. Warning: an existing app that switches from assistant_view to agent_view cannot switch back.",
         "Install the app, copy the bot token, and invite the bot to each channel.",
       ];
       break;
@@ -258,8 +263,13 @@ function Guide({ provider }: { readonly provider: api.Provider }) {
 const GRANTS = [
   { field: "send", label: "Send" },
   { field: "react", label: "React" },
-  { field: "read", label: "Read recent" },
+  { field: "history", label: "Read history" },
 ] as const;
+
+/** What “Read history” allows. */
+export function historyGrantHelp(provider: "discord" | "slack"): string {
+  return `Only the answering bot can search messages the engine kept automatically; it needs no grant. Read history looks up older messages still visible on ${api.PROVIDERS[provider]}, even from before it was connected, and sends them to the bot’s AI provider. Never direct messages.`;
+}
 
 /** What one bot may do by itself; a webhook can only be sent to. */
 export function GrantBoxes({
@@ -288,6 +298,58 @@ export function GrantBoxes({
   );
 }
 
+/**
+ * Which bot or connection the permissions below are for. One alone is only
+ * named.
+ */
+export function ScopeRow({
+  label,
+  value,
+  options,
+  answers,
+  saving = false,
+  onChange,
+}: {
+  readonly label: string;
+  readonly value: string | number;
+  readonly options: readonly {
+    readonly value: string | number;
+    readonly label: string;
+  }[];
+  /** Whether the bot shown is the one that answers on the connection. */
+  readonly answers: boolean;
+  readonly saving?: boolean;
+  readonly onChange: (value: string) => void;
+}) {
+  const [only] = options;
+  return (
+    <SettingsRow
+      label={label}
+      description={
+        // On one line, so a save never moves the controls below.
+        <span className="flex flex-wrap gap-x-2">
+          <span>{answers ? "Answers here" : "Another bot answers here"}</span>
+          <span role="status">{saving ? "Saving…" : ""}</span>
+        </span>
+      }
+      control={
+        only !== undefined && options.length === 1 ? (
+          <span className="min-w-0 text-base wrap-break-word">
+            {only.label}
+          </span>
+        ) : (
+          <SettingsSelect
+            aria-label={label}
+            value={value}
+            options={options}
+            onValueChange={onChange}
+          />
+        )
+      }
+    />
+  );
+}
+
 export const TOKEN_LABELS: Readonly<Record<api.Provider, string>> = {
   discord: "Bot token",
   slack: "Bot token",
@@ -300,7 +362,7 @@ export const TOKEN_LABELS: Readonly<Record<api.Provider, string>> = {
  * HTTP; only a new signing secret is shown. A problem moves the focus to its
  * field.
  */
-function SecretFields({
+export function SecretFields({
   provider,
   value,
   problem,
@@ -393,7 +455,7 @@ export function ReplaceSecrets({
   /** Called with whether they were replaced. */
   readonly onClose: (replaced: boolean) => void;
 }) {
-  const [secrets, setSecrets] = useState(() => blank(provider));
+  const [secrets, setSecrets] = useState(() => blankSecrets(provider));
   const [problem, setProblem] = useState<api.SecretsProblem | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -457,7 +519,7 @@ export function ReplaceSecrets({
   );
 }
 
-const KINDS: readonly api.Provider[] = [
+export const KINDS: readonly api.Provider[] = [
   "discord",
   "slack",
   "incoming",
@@ -472,17 +534,167 @@ const SUMMARY: Readonly<Record<api.Provider, string>> = {
   outgoing: "Bots you allow send data to another service.",
 };
 
+/** What a new Discord or Slack bot is open to, and what it answers. */
+interface Access {
+  readonly all_rooms: boolean;
+  readonly all_users: boolean;
+  readonly mention: boolean;
+  readonly dm: boolean;
+}
+
+const OPEN: Access = {
+  all_rooms: true,
+  all_users: true,
+  mention: true,
+  dm: true,
+};
+
+const ACCESS = [
+  {
+    title: "Open to",
+    choices: [
+      { field: "all_rooms", label: "All channels" },
+      { field: "all_users", label: "Everyone" },
+    ],
+  },
+  {
+    title: "Answers",
+    choices: [
+      { field: "mention", label: "Mentions and replies" },
+      { field: "dm", label: "Direct messages" },
+    ],
+  },
+] as const;
+
+/** What the unchecked boxes leave to do on the page of the channel. */
+function leftToDo(access: Access): string | null {
+  if (!access.mention && !access.dm) {
+    return "Nothing starts an answer yet. You can set that up next.";
+  }
+  if (!access.all_users) {
+    return access.all_rooms
+      ? "You add the people next."
+      : "You add the people and channels next.";
+  }
+  if (access.all_rooms) return null;
+  return access.dm
+    ? "Only direct messages until you add channels under Access."
+    : "You add the channels next.";
+}
+
+/** Who can use a new platform bot, and what it answers, as four boxes. */
+function AccessBoxes({
+  provider,
+  owner,
+  value,
+  disabled,
+  onChange,
+}: {
+  readonly provider: "discord" | "slack";
+  /** The answering bot in words. */
+  readonly owner: string;
+  readonly value: Access;
+  readonly disabled: boolean;
+  readonly onChange: (value: Access) => void;
+}) {
+  const audience = audienceText(provider, value, owner);
+  const left = leftToDo(value);
+  return (
+    <div className="flex flex-col gap-2 rounded-xl bg-surface px-3 py-2">
+      <div className="grid grid-cols-2 gap-x-3">
+        {ACCESS.map(({ title, choices }) => (
+          <div
+            key={title}
+            role="group"
+            aria-label={title}
+            className="flex min-w-0 flex-col items-start"
+          >
+            <span className="text-sm font-medium text-foreground">{title}</span>
+            {choices.map(({ field, label }) => (
+              <Checkbox
+                key={field}
+                label={label}
+                checked={value[field]}
+                disabled={disabled}
+                onCheckedChange={(checked) => {
+                  onChange({ ...value, [field]: checked });
+                }}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+      {left === null ? null : (
+        <p role="status" className="text-xs text-foreground">
+          {left}
+        </p>
+      )}
+      {audience === null ? null : (
+        <p className="text-xs text-muted-foreground">{audience}</p>
+      )}
+    </div>
+  );
+}
+
+/** Whether answers of a new platform bot may look up older messages. */
+function HistoryBox({
+  provider,
+  checked,
+  disabled,
+  onChange,
+}: {
+  readonly provider: "discord" | "slack";
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly onChange: (checked: boolean) => void;
+}) {
+  const helpId = useId();
+  return (
+    <div className="flex flex-col items-start rounded-xl bg-surface px-3 py-2">
+      <Checkbox
+        label="Read platform history"
+        aria-describedby={helpId}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onChange}
+      />
+      <p id={helpId} className="text-xs text-muted-foreground">
+        {`When a person asks, the bot can read older messages of that conversation, even from before you connected ${api.PROVIDERS[provider]}. They are sent to its AI provider. For chats and schedules, “Read history” under “On its own” is a separate choice.`}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * What the chosen bot may do by itself at first: look up older messages on a
+ * platform, or send, which is all an outgoing webhook is for.
+ */
+function firstGrant(provider: api.Provider): api.Grant {
+  return {
+    ...api.noGrant(0),
+    send: provider === "outgoing",
+    history: api.isChat(provider),
+  };
+}
+
 interface AddChannelProps {
+  /** The kind the address names, also after Back. */
+  readonly provider: api.Provider;
+  readonly onProvider: (provider: api.Provider) => void;
   readonly bots: readonly Bot[];
   readonly labels: ReadonlyMap<number, string>;
   /** The bot the chat shows, chosen first. */
   readonly botId: number | undefined;
   readonly connections: readonly api.Connection[];
+  /** Must stay the same function between renders. */
   readonly onBusy: (busy: boolean) => void;
+  /** Answers the ID of the new channel, or null when it is already gone. */
   readonly onAdd: (
     config: api.ChannelConfig,
     secrets: api.Secrets,
-  ) => Promise<void>;
+  ) => Promise<string | null>;
+  /** Called with that ID, unless the form that sent it was left meanwhile. */
+  readonly onAdded: (id: string | null) => void;
 }
 
 /**
@@ -495,12 +707,12 @@ export function AddChannel(props: AddChannelProps) {
       onKeyDown={(event) => {
         event.stopPropagation();
       }}
-      className="mcp-dialog-width gap-4 p-4"
+      className="mcp-dialog-width gap-4 overflow-clip p-4"
     >
       <DialogHeader className="gap-0.5">
         <DialogTitle>Add channel</DialogTitle>
         <DialogDescription>
-          You choose who can use it in the next step.
+          Connect a chat bot or a webhook to one of your bots.
         </DialogDescription>
       </DialogHeader>
       <AddChannelForm {...props} />
@@ -509,32 +721,79 @@ export function AddChannel(props: AddChannelProps) {
 }
 
 function AddChannelForm({
+  provider,
+  onProvider,
   bots,
   labels,
   botId,
   connections,
   onBusy,
   onAdd,
+  onAdded,
 }: AddChannelProps) {
   const ownerId = useId();
   const kindId = useId();
   const grantId = useId();
   const nameField = useRef<HTMLInputElement>(null);
-  const [provider, setProvider] = useState<api.Provider>("discord");
+  /** The request this form waits for; null again once its kind is left. */
+  const request = useRef<object | null>(null);
   const [name, setName] = useState("");
-  const [owner, setOwner] = useState(
-    () => (bots.find((bot) => bot.id === botId) ?? bots[0])?.id,
+  const suggested = bots.find((bot) => bot.id === botId);
+  const [owner, setOwner] = useState((suggested ?? bots[0])?.id);
+  // After a reload, the bot the chat shows may be known only later.
+  const [settled, setSettled] = useState(suggested !== undefined);
+  if (!settled && suggested !== undefined) {
+    setSettled(true);
+    setOwner(suggested.id);
+  }
+  const [access, setAccess] = useState(OPEN);
+  const [platformHistory, setPlatformHistory] = useState(true);
+  const [appTools, setAppTools] = useState<boolean>(
+    api.OPEN_ANSWER_DEFAULTS.app_tools,
   );
-  const [grant, setGrant] = useState(() => api.noGrant(0));
-  const [secrets, setSecrets] = useState(EMPTY);
+  const [memory, setMemory] = useState<boolean>(
+    api.OPEN_ANSWER_DEFAULTS.memory,
+  );
+  const [userProfile, setUserProfile] = useState<boolean>(
+    api.OPEN_ANSWER_DEFAULTS.user_profile,
+  );
+  const [grant, setGrant] = useState(() => firstGrant(provider));
+  const [secrets, setSecrets] = useState(() => blankSecrets(provider));
   const [nameProblem, setNameProblem] = useState<string | null>(null);
   const [problem, setProblem] = useState<api.SecretsProblem | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [seen, setSeen] = useState(provider);
+  if (seen !== provider) {
+    // A credential typed for one platform never goes to another.
+    setSeen(provider);
+    setSecrets(blankSecrets(provider));
+    setPlatformHistory(true);
+    setAppTools(api.OPEN_ANSWER_DEFAULTS.app_tools);
+    setMemory(api.OPEN_ANSWER_DEFAULTS.memory);
+    setUserProfile(api.OPEN_ANSWER_DEFAULTS.user_profile);
+    setGrant(firstGrant(provider));
+    setProblem(null);
+    setNameProblem(null);
+    setFailure(null);
+    setBusy(false);
+  }
+  useEffect(
+    () => () => {
+      request.current = null;
+      onBusy(false);
+    },
+    [provider, onBusy],
+  );
   // The chosen bot may be deleted on another device meanwhile.
   const chosen = bots.find((bot) => bot.id === owner);
+  const chat = api.isChat(provider) ? provider : null;
   const chosenName =
     chosen === undefined ? "the bot" : (labels.get(chosen.id) ?? chosen.name);
+
+  const granted = GRANTS.filter(({ field }) => grant[field]).map(
+    ({ label }) => label,
+  );
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -554,26 +813,46 @@ function AddChannelForm({
       return;
     }
     if (found !== null) return;
+    const sent = {};
+    request.current = sent;
     setBusy(true);
     onBusy(true);
     setFailure(null);
+    const config = api.newConfig(provider, trimmed, chosen.id);
+    const { all_rooms, all_users, mention, dm } = access;
     onAdd(
       {
-        ...api.newConfig(provider, trimmed, chosen.id),
-        grants:
-          grant.send || grant.react || grant.read
-            ? [{ ...grant, bot: chosen.id }]
-            : [],
+        ...config,
+        ...(chat === null
+          ? {}
+          : {
+              all_rooms,
+              all_users,
+              rules: {
+                ...config.rules,
+                mention,
+                replied: mention,
+                dm,
+                platform_history: platformHistory,
+                app_tools: appTools,
+                memory,
+                user_profile: userProfile,
+              },
+            }),
+        grants: api.grantsAny(grant) ? [{ ...grant, bot: chosen.id }] : [],
       },
       secrets,
-    )
-      .catch((error: unknown) => {
+    ).then(
+      (added) => {
+        if (request.current === sent) onAdded(added);
+      },
+      (error: unknown) => {
+        if (request.current !== sent) return;
         setFailure(secretsFailure(provider, error, false));
-      })
-      .finally(() => {
         setBusy(false);
         onBusy(false);
-      });
+      },
+    );
   };
 
   return (
@@ -599,26 +878,17 @@ function AddChannelForm({
                 aria-pressed={pressed}
                 disabled={busy}
                 onClick={() => {
-                  if (pressed) return;
-                  // A credential typed for one platform never goes to another.
-                  setProvider(kind);
-                  setSecrets(blank(kind));
-                  // Sending is all an outgoing webhook is for.
-                  setGrant({ ...api.noGrant(0), send: kind === "outgoing" });
-                  setProblem(null);
-                  setNameProblem(null);
-                  setFailure(null);
+                  if (!pressed) onProvider(kind);
                 }}
                 className="
-                  min-w-0 justify-start rounded-xl bg-surface p-2 text-left
-                  whitespace-normal
+                  min-w-0 justify-start rounded-xl bg-surface px-3 py-2
+                  text-left whitespace-normal
                   aria-pressed:bg-selected aria-pressed:text-foreground
                   aria-pressed:hover:bg-selected
                   aria-pressed:hover:text-foreground
                   aria-pressed:active:bg-selected
                 "
               >
-                <ChannelIcon provider={kind} />
                 <span className="min-w-0 flex-1">{api.PROVIDERS[kind]}</span>
                 {pressed ? (
                   <Check aria-hidden="true" className="size-4 shrink-0" />
@@ -653,23 +923,22 @@ function AddChannelForm({
         </label>
         <SettingsSelect
           id={ownerId}
-          value={chosen === undefined ? "" : String(chosen.id)}
+          value={chosen?.id ?? ""}
+          options={[
+            ...(chosen === undefined
+              ? [{ value: "", label: "Choose a bot", disabled: true }]
+              : []),
+            ...bots.map((bot) => ({
+              value: bot.id,
+              label: labels.get(bot.id) ?? bot.name,
+            })),
+          ]}
           disabled={busy}
-          onChange={(event) => {
-            setOwner(Number(event.target.value));
+          onValueChange={(value) => {
+            setSettled(true);
+            setOwner(Number(value));
           }}
-        >
-          {chosen === undefined ? (
-            <option value="" disabled>
-              Choose a bot
-            </option>
-          ) : null}
-          {bots.map((bot) => (
-            <option key={bot.id} value={bot.id}>
-              {labels.get(bot.id) ?? bot.name}
-            </option>
-          ))}
-        </SettingsSelect>
+        />
         {provider === "outgoing" ? (
           <p className="text-xs text-muted-foreground">
             This can’t be changed later.
@@ -689,36 +958,118 @@ function AddChannelForm({
           setProblem(null);
         }}
       />
-      {provider === "incoming" ? null : (
-        <div
-          role="group"
-          aria-label={`What ${chosenName} can do on its own`}
-          aria-describedby={grantId}
-          className="flex flex-col gap-1 rounded-xl bg-surface px-3 py-2"
-        >
-          <span className="text-sm font-medium text-foreground">
-            On its own
-          </span>
-          <p id={grantId} className="text-xs text-muted-foreground">
-            {provider === "outgoing"
-              ? "When a chat or a schedule asks for it."
-              : "When a chat or a schedule asks for it. Answering people needs no permission here."}
-          </p>
-          <div className="flex flex-wrap gap-x-6">
-            <GrantBoxes
-              provider={provider}
-              grant={grant}
+      {chat === null ? null : (
+        <>
+          <aside
+            aria-label="Memory and profile privacy"
+            className="
+              rounded-xl border border-warning/40 bg-warning/10 px-3 py-2
+              text-sm text-foreground
+            "
+          >
+            Answers to anyone allowed to use this bot can use its memory and
+            your profile, which may reveal private details. The bot judges from
+            the conversation who is speaking.{" "}
+            {chat === "discord"
+              ? "While memory is on, it also takes notes from conversations, as set under Automatic learning for the bot. "
+              : null}
+            Turn either off below to opt out.
+          </aside>
+          <aside
+            aria-label="App tools privacy"
+            className="
+              rounded-xl border border-warning/40 bg-warning/10 px-3 py-2
+              text-sm text-foreground
+            "
+          >
+            By default, anyone allowed to use this bot can see your screen and
+            files, control your computer, and run commands, subject to the bot’s
+            existing tool permissions and approvals. Turn app tools off below to
+            opt out.
+          </aside>
+          <div
+            className="
+              flex flex-col items-start rounded-xl bg-surface px-3 py-2
+            "
+          >
+            <Checkbox
+              label="Use app tools"
+              checked={appTools}
               disabled={busy}
-              onChange={setGrant}
+              onCheckedChange={setAppTools}
+            />
+            <Checkbox
+              label="Use memory"
+              checked={memory}
+              disabled={busy}
+              onCheckedChange={setMemory}
+            />
+            <Checkbox
+              label="Use your profile"
+              checked={userProfile}
+              disabled={busy}
+              onCheckedChange={setUserProfile}
             />
           </div>
+          <AccessBoxes
+            provider={chat}
+            owner={chosenName}
+            value={access}
+            disabled={busy}
+            onChange={setAccess}
+          />
+          <HistoryBox
+            provider={chat}
+            checked={platformHistory}
+            disabled={busy}
+            onChange={setPlatformHistory}
+          />
+        </>
+      )}
+      {provider === "incoming" ? null : (
+        <div className="flex flex-col rounded-xl bg-surface">
+          <Expander
+            // Sending is all an outgoing webhook is for: shown at once.
+            key={provider}
+            label="On its own"
+            value={granted.length === 0 ? "Nothing" : granted.join(", ")}
+            needed={provider === "outgoing"}
+          >
+            <div
+              role="group"
+              aria-label={`What ${chosenName} can do on its own`}
+              aria-describedby={grantId}
+              className="flex flex-col gap-1 px-3 py-1"
+            >
+              <p id={grantId} className="text-xs text-muted-foreground">
+                {chat === null
+                  ? "When a chat or a schedule asks for it."
+                  : access.all_rooms
+                    ? "When a chat or a schedule asks for it, in every channel. Answering people needs no permission here."
+                    : "When a chat or a schedule asks for it. Answering people needs no permission here."}
+                {chat === null ? null : ` ${historyGrantHelp(chat)}`}
+              </p>
+              <div className="flex flex-wrap gap-x-6">
+                <GrantBoxes
+                  provider={provider}
+                  grant={grant}
+                  disabled={busy}
+                  onChange={setGrant}
+                />
+              </div>
+            </div>
+          </Expander>
         </div>
       )}
-      {/* Stays in reach at the bottom while a long form scrolls. */}
+      {/* Stays in reach at the bottom while a long form scrolls. It stops at
+          the overlay's bottom padding, so its fill goes on below it, over
+          the form there; the dialog clips that at its own end. */}
       <div
         className="
-          sticky bottom-0 z-sticky -mx-4 -mb-4 flex flex-col gap-2 rounded-b-2xl
+          sticky bottom-0 z-sticky -mx-4 -mb-4 flex flex-col gap-2
           bg-surface-raised px-4 py-3
+          after:absolute after:inset-x-0 after:-bottom-10 after:h-10
+          after:bg-surface-raised
         "
       >
         <Problem>{failure}</Problem>

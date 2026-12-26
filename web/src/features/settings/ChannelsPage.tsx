@@ -25,16 +25,20 @@ import {
   ChannelDetail,
   statusText,
   summaryText,
+  tabOf,
 } from "./ChannelDetail";
-import { AddChannel } from "./ChannelForms";
-import { ChannelIcon } from "./ChannelIcon";
+import { AddChannel, KINDS } from "./ChannelForms";
 import * as api from "./channels";
 import { ChannelStore } from "./channelStore";
+import { useSettingsDetail } from "./detailRoute";
 import { Announcer } from "./McpPage";
 import { Problem } from "./Problem";
 
 /** How often the state of running connections is read again. */
 export const POLL_MS = 3000;
+
+/** What the address names in place of a channel while one is added. */
+const NEW = "new";
 
 /** Why credentials cannot be entered here, or null when they can. */
 function unavailable(channels: api.Channels): string | null {
@@ -70,7 +74,6 @@ function ChannelRow({
         whitespace-normal
       "
     >
-      <ChannelIcon provider={config.provider} />
       {/* The state sits under the summary, or at the right on a wide screen. */}
       <span
         className="
@@ -109,17 +112,21 @@ function ChannelRow({
 /**
  * Settings → Channels: the Discord and Slack bots and the webhooks connected
  * to croffle, as a list, or one of them with everything about it. A channel
- * is added in a dialog and then opened, since it starts open to no one.
+ * is added in a dialog and then opened, on the step it still needs if any.
+ * The address names the channel and its tab, or the kind being added.
  * Reloads when any device changes a channel (`revision`), and reads the state
  * of running ones every `POLL_MS`.
  */
 export function ChannelsPage({
   engineKey,
+  store: shared,
   bots,
   revision,
   botId,
 }: {
   readonly engineKey: string;
+  /** The channels of `engineKey`, shared with other pages; else its own. */
+  readonly store?: ChannelStore | undefined;
   /** The engine's live bot roster. */
   readonly bots: readonly Bot[];
   /** Cursor of the newest channel change seen; a change reloads. */
@@ -129,13 +136,17 @@ export function ChannelsPage({
 }) {
   const hintId = useId();
   const addButton = useRef<HTMLButtonElement>(null);
-  const store = useMemo(() => new ChannelStore(engineKey), [engineKey]);
+  const store = useMemo(
+    () => shared ?? new ChannelStore(engineKey),
+    [shared, engineKey],
+  );
   const { channels, loadFailed, drafts, replaced } = useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,
   );
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  /** What the store held before this page loaded it, which may be old. */
+  const [before] = useState(channels);
+  const { id: openId, view, show } = useSettingsDetail("channels");
   /** The engine is asking the platform: the dialog stays. */
   const [held, setHeld] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -159,6 +170,27 @@ export function ChannelsPage({
 
   const shown = connections.find(({ id }) => id === openId);
   const shownId = shown?.id ?? null;
+  const tab =
+    shown === undefined
+      ? null
+      : tabOf(drafts.get(shown.id)?.config ?? shown.config, view);
+  const kind = KINDS.find((entry) => entry === view) ?? "discord";
+
+  // The address of a channel that is gone, or without a tab or kind that
+  // exists, is corrected before anything else can change it. Only what was
+  // loaded since the page was shown tells that a channel is gone.
+  const gone =
+    openId !== null &&
+    openId !== NEW &&
+    shown === undefined &&
+    channels !== null &&
+    channels !== before &&
+    !loadFailed;
+  const named = openId === NEW ? kind : tab;
+  useLayoutEffect(() => {
+    if (gone) show(null, null, "replace");
+    else if (named !== null && named !== view) show(openId, named, "replace");
+  }, [gone, named, openId, show, view]);
 
   // Back in the list, the focus returns to the channel that was open.
   const lastShown = useRef<string | null>(null);
@@ -174,12 +206,13 @@ export function ChannelsPage({
 
   const blocked = channels === null ? null : unavailable(channels);
 
-  if (shown !== undefined) {
+  if (shown !== undefined && tab !== null) {
     const { id } = shown;
     return (
       <ChannelDetail
         key={id}
         connection={shown}
+        tab={tab}
         connections={connections}
         draft={drafts.get(id)}
         replaced={replaced.has(id)}
@@ -201,9 +234,12 @@ export function ChannelsPage({
           setNote(`Removed ${shown.config.name}.`);
         }}
         onTest={(message) => store.test(id, message)}
+        onTab={(next) => {
+          show(id, next);
+        }}
         onBack={() => {
           setNote(null);
-          setOpenId(null);
+          show(null);
         }}
       />
     );
@@ -216,6 +252,8 @@ export function ChannelsPage({
   } else if (channels !== null && bots.length === 0) {
     hint = "Create a bot first: a channel always belongs to one.";
   }
+  // The new channel may take the last place before its request is answered.
+  const adding = openId === NEW && channels !== null && (held || hint === null);
 
   return (
     <SettingsPage
@@ -227,7 +265,8 @@ export function ChannelsPage({
           onOpenChange={(next) => {
             if (held) return;
             setNote(null);
-            setAdding(next);
+            if (next) show(NEW, kind);
+            else show(null);
           }}
         >
           <DialogTrigger asChild>
@@ -243,15 +282,19 @@ export function ChannelsPage({
           </DialogTrigger>
           {adding ? (
             <AddChannel
+              provider={kind}
+              onProvider={(next) => {
+                show(NEW, next);
+              }}
               bots={bots}
               labels={labels}
               botId={botId}
               connections={connections}
               onBusy={setHeld}
-              onAdd={async (config, secrets) => {
-                const added = await store.add(config, secrets);
-                setAdding(false);
-                setOpenId(added);
+              onAdd={(config, secrets) => store.add(config, secrets)}
+              onAdded={(added) => {
+                // Back leads to the list, not to a form already sent.
+                show(added, null, "replace");
               }}
             />
           ) : null}
@@ -274,21 +317,13 @@ export function ChannelsPage({
                 : "Loading the channels…"}
             </p>
           ) : connections.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 p-6 text-center">
-              <span className="flex gap-2">
-                <ChannelIcon provider="discord" />
-                <ChannelIcon provider="slack" />
-                <ChannelIcon provider="incoming" />
-                <ChannelIcon provider="outgoing" />
+            <div className="flex flex-col items-center gap-1 p-6 text-center">
+              <span className="text-base font-medium text-foreground">
+                No channels yet.
               </span>
-              <span className="flex flex-col gap-1">
-                <span className="text-base font-medium text-foreground">
-                  No channels yet.
-                </span>
-                <span className="text-sm text-muted-foreground">
-                  Add a Discord or Slack bot, or a webhook. Rooms linked by the
-                  engine’s environment variables are not listed here.
-                </span>
+              <span className="text-sm text-muted-foreground">
+                Add a Discord or Slack bot, or a webhook. Rooms linked by the
+                engine’s environment variables are not listed here.
               </span>
             </div>
           ) : (
@@ -304,7 +339,7 @@ export function ChannelsPage({
                       owner={labels.get(config.owner) ?? "A removed bot"}
                       onOpen={() => {
                         setNote(null);
-                        setOpenId(connection.id);
+                        show(connection.id, tabOf(config, null));
                       }}
                     />
                   </li>
