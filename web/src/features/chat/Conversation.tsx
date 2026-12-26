@@ -4,6 +4,7 @@ import {
   Copy,
   Link2,
   MessageSquareQuote,
+  TextSelect,
   Users,
 } from "lucide-react";
 import {
@@ -14,7 +15,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
@@ -23,14 +23,24 @@ import type { ChatModels } from "../ai/ChatAiModel";
 import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
 import { botLabels, displayLabels } from "../labels";
-import { StepShots } from "../screen/shots";
-import { messageUrl, navigate, useMessageCursor } from "../shell/navigation";
+import { useScreenshots, type Shot } from "../screen/shots";
+import {
+  messageUrl,
+  navigate,
+  useMessageCursor,
+  useRouteParam,
+} from "../shell/navigation";
 import { Button, cn, useQuickActions } from "../../ui";
 import { AccountChoiceCard } from "./AccountChoiceCard";
 import { actorName } from "./actors";
 import { captureAnchors, restoreAnchors, type Anchor } from "./anchor";
 import { settleArchive } from "./archive";
 import { ApprovalCard } from "./ApprovalCard";
+import { Arrival } from "./Arrival";
+import { AskEntry } from "./asking/AskEntry";
+import { AskSummary } from "./asking/AskSummary";
+import type { AskRequest, Submission } from "./asking/types";
+import type { AskingView } from "./asking/useAsking";
 import { AutomationNote } from "./AutomationNote";
 import { unanswered, useAccountChoices } from "./choices";
 import { Composer, type ComposerHandle } from "./Composer";
@@ -50,8 +60,8 @@ import { ReceiptTime } from "./ReceiptTime";
 import { Receipts } from "./receipts";
 import { Reply } from "./Reply";
 import type { ChatHistories } from "./histories";
-import { GroupLeads, placeShots, rowsOf, type Tool } from "./rows";
-import { ShotStrip } from "./ShotStrip";
+import { ImageGallery } from "./ImageGallery";
+import { GroupLeads, rowsOf, type Tool } from "./rows";
 import {
   activityOf,
   buildTimeline,
@@ -59,7 +69,7 @@ import {
   type Activity,
   type Item,
 } from "./timeline";
-import { ToolCall, ToolCallGroup } from "./ToolCall";
+import { ToolCallGroup } from "./ToolCall";
 import { handoffText, providerNames, reveal } from "./text";
 import { useChatHistory } from "./useChatHistory";
 import { useMessageLink } from "./useMessageLink";
@@ -90,8 +100,8 @@ const LINK_MARKED = 4000;
 
 const NONE_CLIPPED: ReadonlySet<string> = new Set();
 
-/** For a chat without a screen, where nothing ever turns them on. */
-const NO_SHOTS = new StepShots();
+/** The key of an open question among those of the log's entries. */
+const askKey = ({ request_id: id }: AskRequest) => `ask:${id}`;
 
 /** The message a link asked for, or none, as this chat last opened it. */
 interface Visit {
@@ -107,6 +117,43 @@ interface Visit {
 /** Pixels between the bottom of the view and the end of the log. */
 function bottomGap(element: HTMLElement): number {
   return element.scrollHeight - element.scrollTop - element.clientHeight;
+}
+
+/**
+ * Pixels between the bottom of the view and the latest there is to read: the
+ * first open question, however long its card, or else the end of the log.
+ * Not positive while that question is in view, which nothing may cover.
+ */
+function latestGap(element: HTMLElement): number {
+  const ask = element.querySelector('[data-slot="ask"]');
+  return ask === null
+    ? bottomGap(element)
+    : ask.getBoundingClientRect().top -
+        element.getBoundingClientRect().top -
+        element.clientHeight;
+}
+
+/** Scrolls `entry` to the middle, or to its start when taller than the view. */
+function center(scroller: HTMLElement, entry: Element) {
+  const { top, height } = entry.getBoundingClientRect();
+  scroller.scrollTop +=
+    top -
+    scroller.getBoundingClientRect().top -
+    Math.max(0, (scroller.clientHeight - height) / 2);
+}
+
+/**
+ * Closes every group of tool calls in `entries`, and the calls opened in them.
+ * Each group hears of it from its element, as when the user closes it.
+ */
+function foldToolCalls(entries: Element | null) {
+  const opened =
+    entries?.querySelectorAll<HTMLDetailsElement>(
+      '[data-slot="tool-calls"] details[open]',
+    ) ?? [];
+  for (const details of opened) {
+    details.open = false;
+  }
 }
 
 /** Something the log could not show, over its edge, with what to do about it. */
@@ -168,10 +215,16 @@ function authorOf(item: Item): string | null {
       return `user:${item.actorId.toString()}:${item.botId.toString()}`;
     case "reply":
     case "tool":
+    case "images":
       return `bot:${item.botId.toString()}`;
     default:
       return null;
   }
+}
+
+/** Whether a message with images has a caption to show. */
+function worded({ text }: { readonly text: string }): boolean {
+  return text.trim() !== "";
 }
 
 /** A group chat's icon: several bots answer there, not one. */
@@ -207,14 +260,16 @@ function Entry({
   end,
   prompted,
   cutoff,
+  arrivals,
   receipts,
   clipped,
+  shots,
   linked,
   onQuickActions,
 }: {
   readonly item: Item;
-  /** The tool calls shown as one group, `item` the first; null for `item` alone. */
-  readonly tools: readonly Tool[] | null;
+  /** The tool calls shown as one group, `item` the first; else empty. */
+  readonly tools: readonly Tool[];
   readonly bot: Bot;
   /** The bot of the chat with this ID: the one asked or answering. */
   readonly speaker: (botId: bigint) => Bot;
@@ -237,6 +292,8 @@ function Entry({
   readonly prompted: boolean;
   /** Entries after this cursor arrived live; null while not online. */
   readonly cutoff: bigint | null;
+  /** Entries after this cursor arrive in sight; null while none can. */
+  readonly arrivals: bigint | null;
   /** When entries that arrived live came in. */
   readonly receipts: Receipts;
   /**
@@ -244,6 +301,8 @@ function Entry({
    * progress, no decision.
    */
   readonly clipped: ReadonlySet<string>;
+  /** The screenshots this page has, by the key of their call or approval. */
+  readonly shots: ReadonlyMap<string, Shot>;
   /** The message a link just opened. */
   readonly linked: boolean;
   /** Opens the Quick actions of the text of the message with that key. */
@@ -256,6 +315,16 @@ function Entry({
   const openActions = (event: MessageMenuEvent, text: string) => {
     onQuickActions(event, text, item.key);
   };
+  // Paging may bring an entry back, and a background tab would play all it
+  // missed at once: neither arrives.
+  const arrives = (key: string) =>
+    arrivals !== null &&
+    BigInt(key) > arrivals &&
+    receipts.at(key, false) === undefined &&
+    document.visibilityState !== "hidden";
+  // Before the receipt below, which marks the entry as seen.
+  const [fresh] = useState(() => arrives(item.key));
+  const arriving = fresh && arrivals !== null;
   // An entry that arrived live shows when this device received it.
   const [time] = useState(() =>
     receipts.at(item.key, cutoff !== null && BigInt(item.key) > cutoff),
@@ -277,51 +346,67 @@ function Entry({
         <li
           className={cn(
             `
-              flex flex-col items-end gap-1 pl-8
+              pl-8
               sm:pl-24
             `,
             start && "mt-4",
             start && "sm:mt-6",
           )}
         >
-          {/* This device's own messages need no visible name; other devices do. */}
-          {start ? (
-            actor === "you" ? (
-              <>
-                <span className="sr-only">You</span>
-                {to === null ? null : (
-                  <span className="px-4 text-xs text-muted-foreground">
-                    To {to}
-                  </span>
-                )}
-              </>
-            ) : (
-              <span className="px-4 text-xs text-muted-foreground">
-                From {actor}
-                {to === null ? null : ` to ${to}`}
-              </span>
-            )
-          ) : null}
-          <MessageText
-            text={item.text}
-            literal={command}
-            participants={participants}
-            linked={linked}
-            onQuickActions={openActions}
-            className={cn(
-              `
-                max-w-full rounded-2xl bg-bubble-self px-4 py-2 text-lg
-                leading-normal wrap-break-word whitespace-pre-wrap
-                text-bubble-self-foreground
-                sm:text-base
-              `,
-              // Bubbles of one group meet with tighter corners.
-              start ? null : "rounded-tr-md",
-              end ? null : "rounded-br-md",
-              command ? "font-mono" : null,
+          <Arrival
+            arriving={arriving}
+            className="flex flex-col items-end gap-1"
+          >
+            {/* This device's own messages need no visible name; other devices
+                do. */}
+            {start ? (
+              actor === "you" ? (
+                <>
+                  <span className="sr-only">You</span>
+                  {to === null ? null : (
+                    <span className="px-4 text-xs text-muted-foreground">
+                      To {to}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="px-4 text-xs text-muted-foreground">
+                  From {actor}
+                  {to === null ? null : ` to ${to}`}
+                </span>
+              )
+            ) : null}
+            {item.images === 0 ? null : (
+              <ImageGallery
+                engine={engine}
+                cursor={BigInt(item.key)}
+                count={item.images}
+                linked={linked && !worded(item)}
+              />
             )}
-          />
-          {end && time !== undefined ? <ReceiptTime time={time} /> : null}
+            {item.images > 0 && !worded(item) ? null : (
+              <MessageText
+                text={item.text}
+                literal={command}
+                participants={participants}
+                linked={linked}
+                onQuickActions={openActions}
+                className={cn(
+                  `
+                    max-w-full rounded-2xl bg-bubble-self px-4 py-2 text-lg
+                    leading-normal wrap-break-word whitespace-pre-wrap
+                    text-bubble-self-foreground
+                    sm:text-base
+                  `,
+                  // Bubbles of one group meet with tighter corners.
+                  start ? null : "rounded-tr-md",
+                  end ? null : "rounded-br-md",
+                  command ? "font-mono" : null,
+                )}
+              />
+            )}
+            {end && time !== undefined ? <ReceiptTime time={time} /> : null}
+          </Arrival>
         </li>
       );
     }
@@ -340,30 +425,95 @@ function Entry({
           named={group}
           participants={participants}
           live={cutoff !== null && BigInt(item.key) > cutoff}
+          arriving={arriving}
           linked={linked}
           onQuickActions={openActions}
         />
       );
+    case "images": {
+      const by = group ? speaker(item.botId) : bot;
+      return (
+        <li
+          className={cn(
+            `
+              flex gap-3 pr-8
+              sm:pr-24
+            `,
+            start && (prompted ? "mt-1" : "mt-4"),
+            start && !prompted && "sm:mt-6",
+          )}
+        >
+          <Arrival
+            arriving={arriving}
+            effect="fade"
+            className="w-8 shrink-0 pt-1"
+          >
+            {start ? <BotAvatar name={by.name} /> : null}
+          </Arrival>
+          <Arrival
+            arriving={arriving}
+            className="flex min-w-0 flex-1 flex-col items-start gap-1"
+          >
+            {start ? (
+              <span
+                className={cn(
+                  group ? "px-1 text-xs text-muted-foreground" : "sr-only",
+                )}
+              >
+                {group ? nameOf(item.botId) : by.name}
+              </span>
+            ) : null}
+            <ImageGallery
+              engine={engine}
+              cursor={BigInt(item.key)}
+              count={item.images}
+              linked={linked && !worded(item)}
+            />
+            {worded(item) ? (
+              <MessageText
+                text={item.text}
+                participants={participants}
+                linked={linked}
+                onQuickActions={openActions}
+                className={cn(
+                  `
+                    max-w-full rounded-2xl bg-bubble-other px-4 py-2 text-lg
+                    leading-normal wrap-break-word whitespace-pre-wrap
+                    text-foreground
+                    sm:text-base
+                  `,
+                  // Bubbles of one group meet with tighter corners.
+                  start ? null : "rounded-tl-md",
+                  end ? null : "rounded-bl-md",
+                )}
+              />
+            ) : null}
+            {end && time !== undefined ? <ReceiptTime time={time} /> : null}
+          </Arrival>
+        </li>
+      );
+    }
     // Everything else sits in the bot's lane, past the avatar column. A tool
     // call that opens the bot's messages shows who speaks, as a reply does.
     case "tool": {
       const by = group ? speaker(item.botId) : bot;
       return (
         <li
-          data-slot={tools === null ? undefined : "tool-calls"}
+          data-slot="tool-calls"
           className={cn(
+            // The group's line and the calls in it need a phone's full width.
             `
               flex gap-3
               sm:pr-24
             `,
-            // A group's line and the calls in it need a phone's full width.
-            tools === null && "pr-8",
             start && (prompted ? "mt-1" : "mt-4"),
             start && !prompted && "sm:mt-6",
           )}
         >
-          {/* Beside the name in a group, else centered on the call's line. */}
-          <span
+          {/* Beside the name in a group, else centered on the calls' line. */}
+          <Arrival
+            arriving={arriving}
+            effect="fade"
             className={cn(
               "w-8 shrink-0",
               group
@@ -375,8 +525,13 @@ function Entry({
             )}
           >
             {start ? <BotAvatar name={by.name} /> : null}
-          </span>
-          <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
+          </Arrival>
+          {/* A group of calls never moves as it first shows. */}
+          <Arrival
+            arriving={arriving}
+            effect="fade"
+            className="flex min-w-0 flex-1 flex-col items-start gap-1"
+          >
             {start ? (
               <span
                 className={cn(
@@ -386,12 +541,13 @@ function Entry({
                 {group ? nameOf(item.botId) : by.name}
               </span>
             ) : null}
-            {tools === null ? (
-              <ToolCall tool={item} clipped={clipped.has(item.key)} />
-            ) : (
-              <ToolCallGroup tools={tools} clipped={clipped} />
-            )}
-          </div>
+            <ToolCallGroup
+              tools={tools}
+              clipped={clipped}
+              shots={shots}
+              arrives={arrives}
+            />
+          </Arrival>
         </li>
       );
     }
@@ -404,13 +560,34 @@ function Entry({
           "
         >
           <span aria-hidden="true" className="w-8 shrink-0" />
-          <div className="flex min-w-0 flex-1 flex-col">
+          <Arrival arriving={arriving} className="flex min-w-0 flex-1 flex-col">
             <ApprovalCard
               approval={item}
               engine={engine}
               clipped={clipped.has(item.key)}
+              shot={shots.get(item.key)}
             />
-          </div>
+          </Arrival>
+        </li>
+      );
+    case "ask":
+      return (
+        <li
+          className="
+            mt-4 flex gap-3 pr-8
+            sm:mt-6 sm:pr-24
+          "
+        >
+          <span aria-hidden="true" className="w-8 shrink-0" />
+          <Arrival
+            arriving={arriving}
+            className="flex min-w-0 flex-1 flex-col items-start"
+          >
+            <AskSummary
+              resolved={item.resolved}
+              actor={actorName(item.actorId, engine)}
+            />
+          </Arrival>
         </li>
       );
     case "outcome":
@@ -423,9 +600,12 @@ function Entry({
           "
         >
           <span aria-hidden="true" className="w-8 shrink-0" />
-          <div className="flex min-w-0 flex-1 flex-col items-start">
+          <Arrival
+            arriving={arriving}
+            className="flex min-w-0 flex-1 flex-col items-start"
+          >
             <Outcome outcome={item} actor={actorName(item.actorId, engine)} />
-          </div>
+          </Arrival>
         </li>
       );
     case "automation":
@@ -435,6 +615,7 @@ function Entry({
           text={handoffText(item.kind, item.text, labels)}
           time={time}
           failed={item.replyFailed}
+          arriving={arriving}
         />
       );
     case "note":
@@ -464,9 +645,9 @@ function Entry({
  * composer. Chat messages render as safe Markdown (see Markdown); node
  * commands and every other text from the engine render as plain text. A
  * group chat (a `room` with members) names each bot it speaks with and
- * offers mentions to ask one; everything else works as in a direct chat,
- * for the bot the draft is to: its AI controls and model choices, and its
- * commands, read after the mention.
+ * offers mentions to ask one, and its bots always answer with their saved
+ * models; everything else works as in a direct chat, for the bot the draft
+ * is to: the way to set its AI up, and its commands, read after the mention.
  */
 export function Conversation({
   engine,
@@ -478,9 +659,11 @@ export function Conversation({
   actions,
   ai,
   models,
+  asking,
   compose = false,
+  prefills = 0,
   unsent = false,
-  shots: stepShots = NO_SHOTS,
+  visible = true,
 }: {
   readonly engine: Engine;
   /** The direct chat's bot, or the group's lead, with the chat's session. */
@@ -499,15 +682,19 @@ export function Conversation({
   readonly ai?: AiView;
   /** This page's per-chat model picks, kept above the chat so they outlive it. */
   readonly models?: ChatModels;
+  /** The bots' open questions, of all chats; without it none show here. */
+  readonly asking?: AskingView;
   /**
    * A chat just created by its first message, which is on its way unless
    * `unsent`: the message field opens focused.
    */
   readonly compose?: boolean;
+  /** Changes when `drafts` got a text from elsewhere, for the field to show. */
+  readonly prefills?: number;
   /** The kept draft is a message the engine did not take. */
   readonly unsent?: boolean;
-  /** Screenshots of the bots' steps, which the chat's screen takes. */
-  readonly shots?: StepShots;
+  /** Whether the chat is in sight, not behind the list of a narrow screen. */
+  readonly visible?: boolean;
 }) {
   const headingId = useId();
   const scroller = useRef<HTMLDivElement>(null);
@@ -518,6 +705,11 @@ export function Conversation({
   const anchors = useRef<readonly Anchor[]>([]);
   const shownKeys = useRef<readonly string[]>([]);
   const lastTop = useRef(0);
+  // The view's size as last followed or corrected; null before the first time.
+  const fitted = useRef<{
+    readonly width: number;
+    readonly height: number;
+  } | null>(null);
   // The way the reader last paged; more pages load on their own only that way.
   const heading = useRef<"older" | "newer">("older");
   // The events shown when more was last asked for: one view asks only once.
@@ -527,6 +719,14 @@ export function Conversation({
   // The message the address names, and whether the log has yet to go to it.
   const named = useRef<bigint | null>(null);
   const landing = useRef(false);
+  // That message once gone to, kept in the middle while the layout around it
+  // settles, until the reader scrolls or its mark goes; with the heights it
+  // was centered at, which tell a scroll by the reader from one by layout.
+  const centered = useRef<{
+    readonly key: string;
+    readonly view: number;
+    readonly content: number;
+  } | null>(null);
   // Scrolling into an edge asks once, then again only after leaving it.
   const armed = useRef({ older: true, newer: true });
   const [receipts] = useState(() => new Receipts());
@@ -594,6 +794,22 @@ export function Conversation({
   const cutoff = stretch.online ? stretch.cutoff : null;
   const linkCursor = useMessageCursor(bot.sessionId);
   const history = useChatHistory(engine, bot.sessionId, histories, linkCursor);
+  // Entries arrive in sight only while the latest ones show; those that came
+  // in meanwhile are just there once they do.
+  const watching = online && visible && !history.newer;
+  const [watch, setWatch] = useState(() => ({
+    watching,
+    sessionId: bot.sessionId,
+    cutoff: engine.events.at(-1)?.cursor ?? 0n,
+  }));
+  if (watch.watching !== watching || watch.sessionId !== bot.sessionId) {
+    setWatch({
+      watching,
+      sessionId: bot.sessionId,
+      cutoff: engine.events.at(-1)?.cursor ?? 0n,
+    });
+  }
+  const arrivals = watch.watching ? watch.cutoff : null;
   // The latest events say what is under way now, even while older messages
   // show: the status, Stop, and which approvals still take a decision.
   const live = useMemo(
@@ -659,20 +875,48 @@ export function Conversation({
     () => rowsOf(items, breaks, leads),
     [items, breaks, leads],
   );
-  const { shots } = useSyncExternalStore(stepShots.subscribe, stepShots.get);
-  const placed = useMemo(() => placeShots(rows, shots), [rows, shots]);
-  const newestShots = [...placed.keys()].at(-1);
+  // Each names the exact call or approval it came from, whose cursor is its
+  // key here; one without its message shows nowhere. Out of sight, the chat
+  // names no session, so it gets none and drops those it had.
+  const taken = useScreenshots(engine, visible ? bot.sessionId : 0n);
+  const shots = useMemo(
+    () => new Map(taken.map((shot) => [shot.cursor.toString(), shot])),
+    [taken],
+  );
+  // The questions of this chat's bots that wait for the user. They stand at
+  // the end of the latest messages, however much the bot says meanwhile.
+  const openAsks = asking?.requests;
+  const asks = useMemo(
+    () =>
+      (openAsks ?? []).filter(
+        ({ session_id: id }) => id === bot.sessionId.toString(),
+      ),
+    [openAsks, bot.sessionId],
+  );
+  const asksShown = !history.newer;
+  /** The newest screenshot of the bot that asks about its screen. */
+  const screenOf = ({ bot_id: id, prompt }: AskRequest): string | undefined =>
+    prompt.questions.some(({ screen }) => screen === true)
+      ? taken.findLast(
+          ({ cursor }) =>
+            !group ||
+            engine.events
+              .find((event) => event.cursor === cursor)
+              ?.botId.toString() === id,
+        )?.url
+      : undefined;
   // One key per child of the list, its dates included, for the anchors. A
   // group goes by its first call here: one that grows upward is no anchor,
-  // so the entries below it stay put.
+  // so the entries below it stay put. Hidden questions, at the end, have none.
   const keys = useMemo(
-    () =>
-      rows.flatMap(({ item: { key } }) => [
+    () => [
+      ...rows.flatMap(({ item: { key } }) => [
         ...(breaks.has(key) ? [dayKey(key)] : []),
         key,
-        ...(placed.has(key) ? [`shots:${key}`] : []),
       ]),
-    [rows, breaks, placed],
+      ...(asksShown ? asks.map(askKey) : []),
+    ],
+    [rows, breaks, asks, asksShown],
   );
   // The session whose first message is on its way: it waits for that instead
   // of saying it is empty, until something shows or the message may be lost.
@@ -691,14 +935,14 @@ export function Conversation({
   // Before the log's first replay (`tail` null) nothing is known of the chat.
   const empty =
     items.length === 0 &&
+    asks.length === 0 &&
     !history.older &&
     !history.newer &&
     engine.tail !== null &&
     seeking !== "loading" &&
     expecting === null;
   // The bot the draft is to, as the composer reads it: in a group, the
-  // participant it mentions, else the lead. Its AI is the one to connect and
-  // pick a model for, in this chat's session, as in its direct chat.
+  // participant it mentions, else the lead. Its AI is the one to set up.
   const [addressed, setAddressed] = useState<{
     readonly sessionId: bigint;
     readonly id: number;
@@ -718,8 +962,7 @@ export function Conversation({
     bot: target,
     online,
     ai,
-    models,
-    empty,
+    models: group ? undefined : models,
   });
   const composer = useRef<ComposerHandle>(null);
   const quickActions = useQuickActions();
@@ -729,6 +972,8 @@ export function Conversation({
     source: string,
     key: string,
   ) => {
+    // A long press takes the place of the browser's own, which selects text.
+    const held = "touches" in event ? event.currentTarget : null;
     quickActions.open(event, () => {
       // The Markdown as written, with leading mentions named and hidden
       // characters spelled out as code points the way the bubble shows them.
@@ -752,6 +997,20 @@ export function Conversation({
               },
             ]
           : []),
+        ...(held === null
+          ? []
+          : [
+              {
+                label: "Select text",
+                icon: TextSelect,
+                onSelect: () => {
+                  // Out of the message field first: while it has the focus,
+                  // the browser may not treat the selection as the page's.
+                  held.focus({ preventScroll: true });
+                  document.getSelection()?.selectAllChildren(held);
+                },
+              },
+            ]),
         {
           label: "Quote reply",
           icon: MessageSquareQuote,
@@ -761,6 +1020,14 @@ export function Conversation({
         },
       ];
     });
+  };
+
+  const lastAsk = asks.at(-1);
+  const submitAsk = async (submission: Submission) => {
+    if (asking === undefined || !online) {
+      throw new Error("Not connected. Your answer is kept here; try again.");
+    }
+    await asking.submit(submission);
   };
 
   const activity = activityOf(live);
@@ -773,15 +1040,18 @@ export function Conversation({
   const state =
     held !== undefined && activity !== "waiting"
       ? { label: "Needs an account", dot: "bg-waiting" }
-      : activity === "idle"
-        ? null
-        : activityStates[activity];
+      : asks.length > 0 && activity !== "waiting"
+        ? { label: "Needs your answer", dot: "bg-waiting" }
+        : activity === "idle"
+          ? null
+          : activityStates[activity];
   // A group says which of its bots are replying.
   const status =
     state !== null &&
     group &&
     activity === "replying" &&
     held === undefined &&
+    asks.length === 0 &&
     reply !== null
       ? {
           ...state,
@@ -792,7 +1062,7 @@ export function Conversation({
       : state;
   // An empty chat reads from the top; it follows the end only once there is
   // a message to show there, and none a link asked for still to come.
-  const pinBottom = items.length > 0 && !veiled;
+  const pinBottom = (items.length > 0 || asks.length > 0) && !veiled;
   const pinned = useRef(pinBottom);
 
   useEffect(() => {
@@ -800,6 +1070,7 @@ export function Conversation({
   }, [pinBottom]);
 
   const jumpToLatest = () => {
+    centered.current = null;
     heading.current = "older";
     asked.current = null;
     setAwayFrom(null);
@@ -837,10 +1108,30 @@ export function Conversation({
     };
   }, [visit]);
 
+  // Tool calls the reader opened are closed again once they leave the chat:
+  // for another one, the list of a narrow screen, the settings, or another
+  // tab or app. Losing only the focus is not leaving.
+  const settings = useRouteParam("settings") !== null;
+  useLayoutEffect(() => {
+    foldToolCalls(list.current);
+  }, [bot.sessionId, visible, settings]);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        foldToolCalls(list.current);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
   // Another chat opens at its latest message.
   useLayoutEffect(() => {
     named.current = null;
     landing.current = false;
+    centered.current = null;
     following.current = true;
     anchors.current = [];
     heading.current = "older";
@@ -871,6 +1162,9 @@ export function Conversation({
       return;
     }
     const entries = list.current?.children;
+    if (linkedKey === null) {
+      centered.current = null;
+    }
     if (landing.current && linkedKey !== null && entries !== undefined) {
       const entry = entries.item(keys.indexOf(linkedKey));
       if (entry !== null) {
@@ -878,12 +1172,12 @@ export function Conversation({
         jumping.current = false;
         following.current = false;
         armed.current = { older: true, newer: true };
-        // In the middle, or from its start when taller than the view.
-        const { top, height } = entry.getBoundingClientRect();
-        element.scrollTop +=
-          top -
-          element.getBoundingClientRect().top -
-          Math.max(0, (element.clientHeight - height) / 2);
+        center(element, entry);
+        centered.current = {
+          key: linkedKey,
+          view: element.clientHeight,
+          content: element.scrollHeight,
+        };
         const gap = bottomGap(element);
         // A view that ends with the loaded messages fills from below.
         heading.current =
@@ -892,7 +1186,7 @@ export function Conversation({
           (!history.older || element.scrollTop >= EDGE)
             ? "newer"
             : "older";
-        setAwayFrom(gap > EDGE ? bot.sessionId : null);
+        setAwayFrom(latestGap(element) > EDGE ? bot.sessionId : null);
         lastTop.current = element.scrollTop;
         shownKeys.current = keys;
         anchors.current = captureAnchors(element, entries, keys);
@@ -911,7 +1205,7 @@ export function Conversation({
         return;
       }
     }
-    if (history.newer) {
+    if (history.newer || centered.current !== null) {
       following.current = false;
     } else if (jumping.current) {
       jumping.current = false;
@@ -919,6 +1213,20 @@ export function Conversation({
     }
     if (following.current && pinBottom) {
       element.scrollTop = element.scrollHeight;
+      // A question taller than the view just came: it reads from its start.
+      const at = keys.findIndex(
+        (key) => key.startsWith("ask:") && !shownKeys.current.includes(key),
+      );
+      const card = at === -1 ? null : (entries?.item(at) ?? null);
+      if (card !== null) {
+        const above =
+          card.getBoundingClientRect().top -
+          element.getBoundingClientRect().top;
+        if (above < 0) {
+          element.scrollTop += above;
+          following.current = bottomGap(element) <= FOLLOW_SLACK;
+        }
+      }
     } else if (entries !== undefined) {
       // With the entries above the view as they were, nothing moved it but
       // the reader, whose scrolling under way a correction would stop.
@@ -993,8 +1301,8 @@ export function Conversation({
     }
   }, [history, seeking]);
 
-  // Keeps the latest message in view when the pane appears or changes size,
-  // such as when the message field grows.
+  // Keeps the latest message, or the one a link just opened, in view when the
+  // pane appears or changes size, such as when the message field grows.
   useEffect(() => {
     const element = scroller.current;
     const content = log.current;
@@ -1006,19 +1314,23 @@ export function Conversation({
       return;
     }
     // The reader just opened or closed a group of tool calls, or a call in
-    // one: that is no new message, so the line they used stays in view.
+    // one, or used a question's card, which may grow or shrink with it: that
+    // is no new message, so the line they used stays in view.
     let toggled = false;
     let frame = 0;
-    // The click comes before the line opens, `toggle` before its calls first
-    // render; a frame may pass between them. Past the frame after either, a
-    // resize is about something else.
-    const onToggle = (event: Event) => {
-      const part = event.type === "toggle" ? "details" : "summary";
+    // The click, also from the keyboard, comes right before the line opens or
+    // closes; past the frame after it, a resize is about something else.
+    // `toggle` would not do: a group also fires it as leaving the chat closes
+    // it.
+    const onToggle = (event: MouseEvent) => {
       if (
         event.target instanceof Element &&
-        event.target.closest(`[data-slot="tool-calls"] ${part}`) !== null
+        event.target.closest(
+          '[data-slot="tool-calls"] summary, [data-slot="ask"]',
+        ) !== null
       ) {
         toggled = true;
+        centered.current = null;
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(() => {
           frame = requestAnimationFrame(() => {
@@ -1029,30 +1341,46 @@ export function Conversation({
     };
     const observer = new ResizeObserver(() => {
       const entries = list.current?.children;
-      if (following.current && pinned.current && !toggled) {
+      const kept = centered.current;
+      const entry =
+        kept === null
+          ? null
+          : (entries?.item(shownKeys.current.indexOf(kept.key)) ?? null);
+      if (kept !== null && entry !== null) {
+        center(element, entry);
+        centered.current = {
+          key: kept.key,
+          view: element.clientHeight,
+          content: element.scrollHeight,
+        };
+        following.current = false;
+      } else if (following.current && pinned.current && !toggled) {
         element.scrollTop = element.scrollHeight;
       } else if (entries !== undefined) {
         restoreAnchors(element, entries, shownKeys.current, anchors.current);
       }
+      // The end may have moved without a scroll.
+      const gap = bottomGap(element);
       if (toggled) {
-        // The end moved without a scroll.
-        const gap = bottomGap(element);
         following.current = gap <= FOLLOW_SLACK && !history.newer;
-        setAwayFrom(gap > EDGE ? bot.sessionId : null);
       }
+      setAwayFrom(
+        !following.current && latestGap(element) > EDGE ? bot.sessionId : null,
+      );
       lastTop.current = element.scrollTop;
+      fitted.current = {
+        width: element.clientWidth,
+        height: element.clientHeight,
+      };
       if (entries !== undefined) {
         anchors.current = captureAnchors(element, entries, shownKeys.current);
       }
     });
     content.addEventListener("click", onToggle);
-    // `toggle` does not bubble.
-    content.addEventListener("toggle", onToggle, true);
     observer.observe(element);
     observer.observe(content);
     return () => {
       content.removeEventListener("click", onToggle);
-      content.removeEventListener("toggle", onToggle, true);
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
@@ -1061,18 +1389,19 @@ export function Conversation({
   return (
     <section
       aria-labelledby={headingId}
-      className="flex min-h-0 flex-1 flex-col bg-background"
+      className="flex min-h-0 flex-1 flex-col bg-background chat-pane"
     >
       {/* 72px on desktop: py-4 around a 40px row, level with the rail brand.
           A phone, or a touch screen that shows the chat alone, such as a
           phone on its side, keeps 56px for the messages: a row as tall as
-          its touch buttons. */}
+          its touch buttons. The macOS app's title bar takes the place of the
+          top padding, here and at the rail brand. */}
       <div
         className="
-          shrink-0 px-3 py-1
+          shrink-0 px-3 titlebar-pt-1 pb-1
           sm:px-6
-          lg:py-4
-          sm:pointer-fine:py-4
+          lg:titlebar-pt-4 lg:pb-4
+          sm:pointer-fine:titlebar-pt-4 sm:pointer-fine:pb-4
         "
       >
         <header
@@ -1114,11 +1443,14 @@ export function Conversation({
             >
               {group ? title : bot.name}
             </h2>
-            {/* The chat's title beside its bot, or who takes part in a group. */}
+            {/* The chat's title beside its bot, or who takes part in a group.
+                On a phone too narrow for both, the status goes below. */}
             {participants !== undefined || room !== undefined ? (
               <div
                 className="
-                  flex min-w-0 items-center gap-2 text-xs text-muted-foreground
+                  flex min-w-0 items-center gap-x-2 text-xs
+                  text-muted-foreground
+                  max-sm:flex-wrap
                 "
               >
                 {participants === undefined ? (
@@ -1168,26 +1500,12 @@ export function Conversation({
           {actions}
         </header>
       </div>
-      {/* The AI's dialogs portal out; they stay out of the header. */}
+      {/* The AI's sign-in portals out; it stays out of the header. */}
       {chatAi.dialogs}
       {/* The room between the header and the composer, which keeps its full
           height: on a short view, such as a phone with its keyboard open,
-          the card and the log give way, never the message field. */}
+          the log gives way, never the message field. */}
       <div className="flex min-h-0 flex-1 flex-col">
-        {/* With messages the Connect AI card waits under the header; an
-            empty chat shows it in place. It takes at most half of the room
-            and scrolls, so the log always keeps the rest. */}
-        {chatAi.card === null || empty ? null : (
-          <div
-            className="
-              max-h-1/2 shrink-0 overflow-y-auto overscroll-contain px-3 pb-2
-              sm:px-6
-            "
-          >
-            <div className="mx-auto thread-width">{chatAi.card}</div>
-          </div>
-        )}
-
         {/* Paging state floats over the log's edges, so the composer never
             moves; what floats over the log stays within it. */}
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1207,6 +1525,16 @@ export function Conversation({
             aria-busy={reply !== null || seeking === "loading"}
             onScroll={(event) => {
               const element = event.currentTarget;
+              // A view of another size, as when a phone turns or its keyboard
+              // opens, was moved by the layout, not the reader: the observer
+              // is about to follow the end or put the reading place back.
+              if (
+                fitted.current !== null &&
+                (fitted.current.width !== element.clientWidth ||
+                  fitted.current.height !== element.clientHeight)
+              ) {
+                return;
+              }
               const gap = bottomGap(element);
               const moved = element.scrollTop - lastTop.current;
               lastTop.current = element.scrollTop;
@@ -1214,6 +1542,15 @@ export function Conversation({
               // reader's: the log may have grown since, which the observer
               // has yet to follow or correct.
               if (moved !== 0) {
+                // With other heights the layout moved it: the observer
+                // centers the message a link opened again.
+                const kept = centered.current;
+                if (
+                  kept?.view === element.clientHeight &&
+                  kept.content === element.scrollHeight
+                ) {
+                  centered.current = null;
+                }
                 following.current = gap <= FOLLOW_SLACK && !history.newer;
                 const entries = list.current?.children;
                 if (entries !== undefined) {
@@ -1221,7 +1558,9 @@ export function Conversation({
                 }
               }
               setAwayFrom(
-                !following.current && gap > EDGE ? bot.sessionId : null,
+                !following.current && latestGap(element) > EDGE
+                  ? bot.sessionId
+                  : null,
               );
               if (element.scrollTop >= EDGE) {
                 armed.current.older = true;
@@ -1280,83 +1619,77 @@ export function Conversation({
                 sm:pointer-fine:py-6
               "
             >
-              {items.length === 0 ? (
+              {items.length === 0 && asks.length === 0 ? (
                 empty ? (
                   <div className="flex flex-1 items-center justify-center">
-                    {chatAi.card !== null ? (
-                      chatAi.card
-                    ) : (
-                      <div
-                        className="
-                          flex max-w-full flex-col items-center gap-3
-                          text-center
-                        "
+                    <div
+                      className="
+                        flex max-w-full flex-col items-center gap-3 text-center
+                      "
+                    >
+                      {/* A short greeting, replayed for each empty chat:
+                          the group's first bots, lead first, wave in turn;
+                          a direct chat's bot is typing a hello. */}
+                      <span
+                        key={bot.sessionId.toString()}
+                        data-slot="chat-greeting"
+                        aria-hidden="true"
+                        className="relative flex"
                       >
-                        {/* A short greeting, replayed for each empty chat:
-                            the group's first bots, lead first, wave in turn;
-                            a direct chat's bot is typing a hello. */}
-                        <span
-                          key={bot.sessionId.toString()}
-                          data-slot="chat-greeting"
-                          aria-hidden="true"
-                          className="relative flex"
-                        >
-                          {participants === undefined ? (
-                            <>
-                              <BotAvatar name={bot.name} size="lg" />
-                              <span
-                                className="
-                                  absolute -top-3 -right-5 flex gap-1
-                                  rounded-full rounded-bl-sm bg-muted px-2 py-2
-                                  shadow-sm
-                                "
-                              >
-                                {[0, 1, 2].map((dot) => (
-                                  <span
-                                    key={dot}
-                                    className="
-                                      h-1 w-1 chat-greeting rounded-full
-                                      bg-muted-foreground
-                                    "
-                                  />
-                                ))}
-                              </span>
-                            </>
-                          ) : (
-                            <span className="flex -space-x-2">
-                              {participants.slice(0, 3).map((participant) => (
+                        {participants === undefined ? (
+                          <>
+                            <BotAvatar name={bot.name} size="lg" />
+                            <span
+                              className="
+                                absolute -top-3 -right-5 flex gap-1 rounded-full
+                                rounded-bl-sm bg-muted px-2 py-2 shadow-sm
+                              "
+                            >
+                              {[0, 1, 2].map((dot) => (
                                 <span
-                                  key={participant.id}
+                                  key={dot}
                                   className="
-                                    flex chat-greeting rounded-full ring-2
-                                    ring-background
+                                    h-1 w-1 chat-greeting rounded-full
+                                    bg-muted-foreground
                                   "
-                                >
-                                  <BotAvatar
-                                    name={speaker(BigInt(participant.id)).name}
-                                    size="lg"
-                                  />
-                                </span>
+                                />
                               ))}
                             </span>
-                          )}
-                        </span>
-                        <div className="flex max-w-full flex-col gap-0.5">
-                          <p className="truncate text-base font-medium">
-                            {group ? title : bot.name}
-                          </p>
+                          </>
+                        ) : (
+                          <span className="flex -space-x-2">
+                            {participants.slice(0, 3).map((participant) => (
+                              <span
+                                key={participant.id}
+                                className="
+                                  flex chat-greeting rounded-full ring-2
+                                  ring-background
+                                "
+                              >
+                                <BotAvatar
+                                  name={speaker(BigInt(participant.id)).name}
+                                  size="lg"
+                                />
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                      </span>
+                      <div className="flex max-w-full flex-col gap-0.5">
+                        <p className="truncate text-base font-medium">
+                          {group ? title : bot.name}
+                        </p>
+                        <p className="text-sm text-muted-foreground">
+                          No messages yet
+                        </p>
+                        {group ? (
                           <p className="text-sm text-muted-foreground">
-                            No messages yet
+                            The lead answers and can bring in others. Start with
+                            @ and a participant&apos;s name to choose.
                           </p>
-                          {group ? (
-                            <p className="text-sm text-muted-foreground">
-                              The lead answers and can bring in others. Start
-                              with @ and a participant&apos;s name to choose.
-                            </p>
-                          ) : null}
-                        </div>
+                        ) : null}
                       </div>
-                    )}
+                    </div>
                   </div>
                 ) : null
               ) : (
@@ -1372,7 +1705,6 @@ export function Conversation({
                     const before = items[index - 1];
                     const after = items[index + 1];
                     const day = breaks.get(item.key);
-                    const taken = placed.get(item.key);
                     const entry = (
                       <Entry
                         key={id}
@@ -1406,8 +1738,10 @@ export function Conversation({
                           before.kind !== "reminder"
                         }
                         cutoff={cutoff}
+                        arrivals={arrivals}
                         receipts={receipts}
                         clipped={clipped}
+                        shots={shots}
                         linked={item.key === linkedKey}
                         onQuickActions={openMessageActions}
                       />
@@ -1417,26 +1751,20 @@ export function Conversation({
                         <DayDivider key={dayKey(item.key)} time={day} />
                       ),
                       entry,
-                      taken === undefined ? null : (
-                        <ShotStrip
-                          key={`shots:${item.key}`}
-                          shots={taken}
-                          onTurnOff={
-                            item.key === newestShots
-                              ? () => {
-                                  stepShots.clear();
-                                  // The button goes away; the log keeps the
-                                  // keyboard's place.
-                                  scroller.current?.focus({
-                                    preventScroll: true,
-                                  });
-                                }
-                              : null
-                          }
-                        />
-                      ),
                     ];
                   })}
+                  {asks.map((request) => (
+                    <AskEntry
+                      key={askKey(request)}
+                      request={request}
+                      botName={nameOf(BigInt(request.bot_id))}
+                      deviceKey={engine.key}
+                      onSubmit={submitAsk}
+                      screenshot={screenOf(request)}
+                      shown={asksShown}
+                      arriving={arrivals !== null}
+                    />
+                  ))}
                 </ol>
               )}
             </div>
@@ -1450,7 +1778,9 @@ export function Conversation({
                   ? "Loading newer messages"
                   : held !== undefined
                     ? `${nameOf(held.botId)} needs to know which account to use`
-                    : null}
+                    : lastAsk !== undefined
+                      ? `${nameOf(BigInt(lastAsk.bot_id))} asks a question`
+                      : null}
           </p>
           {history.loading === "older" || seeking === "loading" ? (
             <div
@@ -1532,63 +1862,106 @@ export function Conversation({
           {history.failed === "newer" || history.newer || away ? (
             <div
               className="
-                pointer-events-none absolute inset-x-0 bottom-4 z-sticky flex
-                flex-wrap items-center justify-center gap-2 px-4
+                pointer-events-none absolute inset-0 z-sticky flex flex-col
               "
             >
-              {history.failed === "newer" ? (
-                <LoadFailed
-                  what="newer"
-                  onRetry={() => {
-                    heading.current = "newer";
-                    asked.current = history.events;
-                    history.loadNewer();
-                  }}
-                />
-              ) : null}
-              {history.newer || away ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="pointer-events-auto rounded-full shadow-sm"
-                  onClick={() => {
-                    jumpToLatest();
-                    if (linkCursor !== null) {
-                      // The address lets go of the message left behind.
-                      navigate("chat", bot.sessionId.toString(), "replace");
-                    }
-                    // The button goes away; the log keeps the keyboard's place.
-                    scroller.current?.focus({ preventScroll: true });
-                  }}
-                >
-                  <ArrowDown aria-hidden="true" className="size-4" />
-                  Jump to latest
-                </Button>
-              ) : null}
+              <div
+                className="
+                  mt-auto flex shrink-0 flex-wrap items-center justify-center
+                  gap-2 px-4
+                "
+              >
+                {history.failed === "newer" ? (
+                  <LoadFailed
+                    what="newer"
+                    onRetry={() => {
+                      heading.current = "newer";
+                      asked.current = history.events;
+                      history.loadNewer();
+                    }}
+                  />
+                ) : null}
+                {history.newer || away ? (
+                  <Arrival arriving={visible} className="flex">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="pointer-events-auto rounded-full shadow-sm"
+                      onClick={() => {
+                        jumpToLatest();
+                        if (linkCursor !== null) {
+                          // The address lets go of the message left behind.
+                          navigate("chat", bot.sessionId.toString(), "replace");
+                        }
+                        // The button goes away; the log keeps the keyboard's
+                        // place.
+                        scroller.current?.focus({ preventScroll: true });
+                      }}
+                    >
+                      <ArrowDown aria-hidden="true" className="size-4" />
+                      Jump to latest
+                    </Button>
+                  </Arrival>
+                ) : null}
+              </div>
+              {/* The room below them, which a very short log gives up first,
+                  so they are not cut off at its top. */}
+              <div aria-hidden="true" className="h-4" />
             </div>
           ) : null}
         </div>
 
+        {/* The question itself is not known, so it has no place in the log. */}
+        {asking?.missed.has(bot.sessionId) === true ? (
+          <div
+            className="
+              shrink-0 px-3 py-1
+              sm:px-6
+            "
+          >
+            <div
+              data-slot="ask-missed"
+              className="mx-auto flex thread-width flex-wrap items-center gap-2"
+            >
+              <p role="alert" className="text-sm text-destructive">
+                Could not load a bot&apos;s question.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="Retry loading the question"
+                onClick={() => {
+                  void asking.reload();
+                }}
+              >
+                Retry
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         {/* Account choices wait above the message field, in reach wherever
-            the log is scrolled; like the card above it, never past half. */}
+            the log is scrolled, and always leave it some of the room. */}
         {choices.choices.length === 0 && !choices.failed ? null : (
           <div
             role="region"
             aria-label="Account choices"
             className="
-              max-h-1/2 shrink-0 overflow-y-auto overscroll-contain px-3 py-1
+              account-choices shrink-0 overflow-y-auto overscroll-contain px-3
+              py-1
               sm:px-6
             "
           >
             <div className="mx-auto flex thread-width flex-col gap-2">
               {choices.choices.map((choice) => (
-                <AccountChoiceCard
-                  key={choice.id}
-                  choice={choice}
-                  bot={nameOf(choice.botId)}
-                  engine={engine}
-                  reload={choices.reload}
-                />
+                <Arrival key={choice.id} arriving={visible} effect="fade">
+                  <AccountChoiceCard
+                    choice={choice}
+                    bot={nameOf(choice.botId)}
+                    engine={engine}
+                    reload={choices.reload}
+                  />
+                </Arrival>
               ))}
               {choices.failed ? (
                 <div className="flex flex-wrap items-center gap-2">
@@ -1619,6 +1992,7 @@ export function Conversation({
         "
       >
         <Composer
+          key={prefills}
           ref={composer}
           engine={engine}
           bot={bot}
@@ -1628,11 +2002,13 @@ export function Conversation({
           turn={reply?.turn ?? 0n}
           replies={replies.length}
           model={chatAi.model}
-          modelLoading={models !== undefined && ai?.state === null}
+          modelRow={models !== undefined && ai !== undefined}
           override={chatAi.override}
           onRecipient={address}
           autoFocus={compose}
           unsent={unsent}
+          visible={visible}
+          log={scroller}
         />
       </div>
       {quickActions.menu}
