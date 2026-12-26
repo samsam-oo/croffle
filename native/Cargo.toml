@@ -21,24 +21,66 @@ path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2.8.1", default-features = false, features = ["config-json"] }
+# Builds and links the Swift package in `ios/`; tauri-build uses the same.
+tauri-utils = { version = "2.11.1", features = ["build-2"] }
 
 [dependencies]
 keyring-core = "1.1.0"
+# Requests of the shell's own to the engine. `rustls` here verifies
+# certificates with the system's trust store; no system proxy, HTTP/2, or
+# decompression.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 tauri = { version = "2.13.1", default-features = false, features = ["common-controls-v6", "custom-protocol", "dynamic-acl", "wry", "x11"] }
+tauri-plugin-opener = "2.7.3"
+tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 url = "2.5.9"
 zeroize = "1.9.1"
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rust"] }
 
+# Saves the server address chosen in the Apple apps, and how the page looks in
+# the desktop ones.
+[target.'cfg(any(target_os = "macos", target_os = "ios", windows))'.dependencies]
+tempfile = "3.27.0"
+
+# The credential store on macOS is files, opened relative to their folder and
+# named by a digest.
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+sha2 = { version = "0.11.3", default-features = false }
+swift-bridge = "0.1.59"
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+swift-bridge-build = "0.1.59"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
+
+# The app in the menu bar or tray, and the node that it runs.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+# `common-controls-v6` is for buttons with their own text on Windows.
+rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
+tauri = { version = "2.13.1", default-features = false, features = ["tray-icon"] }
+tauri-plugin-single-instance = "2.5.5"
+tokio = { version = "1.54.2", features = ["process"] }
+
+# The same as above, so that the tests of that code run on every platform.
+[dev-dependencies]
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+tauri = { version = "2.13.1", default-features = false, features = ["tray-icon"] }
+tauri-plugin-single-instance = "2.5.5"
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["process"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+sha2 = { version = "0.11.3", default-features = false }
 
 [lints]
 workspace = true
