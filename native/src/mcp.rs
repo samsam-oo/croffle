@@ -266,7 +266,11 @@ impl Engine {
     fn new(session: &Session, key: Zeroizing<String>, port: u16) -> Option<Self> {
         // The key goes to this origin only: neither through a proxy nor
         // where a redirect leads.
-        let client = Client::builder()
+        #[cfg(target_os = "android")]
+        let builder = crate::android::http_client();
+        #[cfg(not(target_os = "android"))]
+        let builder = Client::builder();
+        let client = builder
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
             .no_proxy()

@@ -1,4 +1,4 @@
-//! Apple notifications for finished replies, questions and approval requests.
+//! Native notifications for finished replies, questions and approval requests.
 //! On Mac an opt-in can cover just local alerts, without a push token or
 //! gateway.
 //!
@@ -20,6 +20,8 @@ use crate::origin::EngineOrigin;
 
 #[cfg(target_vendor = "apple")]
 pub(crate) mod credentials;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod http;
 
 const REGISTRATIONS: &str = "/v1/notifications/registrations";
 const CONFIRM: &str = "/v1/notifications/registrations/confirm";
@@ -67,7 +69,7 @@ pub enum Failure {
     Denied,
     /// The engine uses another gateway than this app, or the app has none.
     Mismatch,
-    /// The network, the gateway, Apple's push service, or the credential
+    /// The network, the gateway, the push service, or the credential
     /// store did not do its part; trying again later may work.
     Unavailable,
 }
@@ -83,14 +85,40 @@ impl Failure {
     }
 }
 
-/// The phone's address at Apple's push service.
+/// Only the native bridge chooses a platform; old records were all APNs.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    #[default]
+    Apns,
+    Fcm,
+}
+
+/// The phone's address at its push service.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushToken {
     pub token: String,
     pub environment: Environment,
+    #[serde(default)]
+    pub platform: Platform,
 }
 
-/// Which of Apple's push services issued a token.
+impl PushToken {
+    /// FCM tokens are opaque, not hexadecimal. There is no sandbox on FCM.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn fcm(token: String) -> Result<Self, Failure> {
+        if token.is_empty() || token.len() > 4096 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Failure::Unavailable);
+        }
+        Ok(Self {
+            token,
+            platform: Platform::Fcm,
+            environment: Environment::Production,
+        })
+    }
+}
+
+/// Which environment issued a token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Environment {
@@ -126,7 +154,7 @@ impl Response {
 }
 
 /// Internal bridge request. Only `binding` comes from the page.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 #[derive(Serialize)]
 pub(crate) struct PreviewKeyArgs<'a> {
     pub origin: &'a str,
@@ -137,8 +165,7 @@ pub(crate) struct PreviewKeyArgs<'a> {
 /// except that `push_token` waits for the user when it asks.
 pub trait Phone: Sync {
     /// The current push token. Fails with [`Failure::Denied`] without
-    /// permission; asks the user for it only if `ask` is set and iOS has not
-    /// asked before.
+    /// permission; may ask the user only if `ask` is set.
     fn push_token(&self, ask: bool) -> impl Future<Output = Result<PushToken, Failure>> + Send;
 
     /// Makes a random nonce and from now on keeps the proof that a push
@@ -396,7 +423,7 @@ struct Record {
     engine: String,
     /// The gateway origin that issued the tokens.
     gateway: String,
-    /// Present only for an APNs registration.
+    /// Present only for a push registration.
     active: Option<Registration>,
     /// Opted in to local alerts only. Older iOS records have no such field.
     #[serde(default)]
@@ -501,8 +528,8 @@ impl<P: Phone> Notifications<P> {
         }
     }
 
-    /// iOS uses only APNs. `gateway` is the one the engine sends to and is
-    /// not needed to disable; the app itself only ever talks to its own.
+    /// Phones use push only. `gateway` is the one the engine sends to and
+    /// is not needed to disable; the app only ever talks to its own.
     /// `now` is in seconds since the Unix epoch.
     pub async fn run(
         &self,
@@ -604,6 +631,24 @@ impl<P: Phone> Notifications<P> {
     pub async fn disconnect(&self) -> Result<(), Failure> {
         self.stopped.notify_waiters();
         self.phone.clear_preview().await
+    }
+
+    /// A device key change must not pass an Android opt-in on to a new
+    /// pairing, even if the page did not finish disabling notifications.
+    /// Leave any gateway work for disable or the next adoption.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) async fn unpair(&self, engine: &EngineOrigin) -> Result<(), Failure> {
+        self.stopped.notify_waiters();
+        let _serial = self.serial.lock().await;
+        let cleared = self.phone.clear_preview().await;
+        let mut record = self.load(engine).await?;
+        if record.enabled() {
+            record.retire();
+            record.binding = None;
+            self.save(&record)?;
+            self.phone.unregister().await;
+        }
+        cleared
     }
 
     /// Runs `work` alone, or drops it as soon as notifications are disabled.
@@ -710,8 +755,11 @@ impl<P: Phone> Notifications<P> {
     ) -> Result<String, Failure> {
         // Before the request: the push can arrive before its answer.
         let nonce = self.phone.expect_proof().await?;
+        if !crate::keystore::well_formed(&nonce) {
+            return Err(Failure::Unavailable);
+        }
         let mut body = json!({
-            "platform": "apns",
+            "platform": push.platform,
             "environment": push.environment,
             "token": push.token,
             "nonce": nonce,
@@ -720,7 +768,11 @@ impl<P: Phone> Notifications<P> {
             .await?
             .expect(202)?;
         // The gateway kept no address, only a hash of all this to compare.
-        body["proof"] = self.phone.proof().await?.into();
+        let proof = self.phone.proof().await?;
+        if !crate::keystore::well_formed(&proof) {
+            return Err(Failure::Unavailable);
+        }
+        body["proof"] = proof.into();
 
         // Nothing is issued that a failing credential store could not keep.
         self.save(record)?;
@@ -937,6 +989,7 @@ mod tests {
         preview: Option<(String, String)>,
         pending: VecDeque<Open>,
         no_push_service: bool,
+        platform: Platform,
         push_token: String,
         stored: Option<String>,
         keychain_locked: bool,
@@ -1008,10 +1061,14 @@ mod tests {
             if state.no_push_service {
                 return Err(Failure::Unavailable);
             }
-            Ok(PushToken {
-                token: state.push_token.clone(),
-                environment: Environment::Sandbox,
-            })
+            match state.platform {
+                Platform::Fcm => PushToken::fcm(state.push_token.clone()),
+                Platform::Apns => Ok(PushToken {
+                    token: state.push_token.clone(),
+                    environment: Environment::Sandbox,
+                    platform: Platform::Apns,
+                }),
+            }
         }
 
         async fn expect_proof(&self) -> Result<String, Failure> {
@@ -1050,8 +1107,12 @@ mod tests {
                 "POST /v1/notifications/registrations" => {
                     // The push overtakes the answer to this request.
                     assert_eq!(body["nonce"], state.nonce.as_str());
-                    assert_eq!(body["platform"], "apns");
-                    assert_eq!(body["environment"], "sandbox");
+                    let (platform, environment) = match state.platform {
+                        Platform::Apns => ("apns", "sandbox"),
+                        Platform::Fcm => ("fcm", "production"),
+                    };
+                    assert_eq!(body["platform"], platform);
+                    assert_eq!(body["environment"], environment);
                     assert_eq!(body["token"], state.push_token.as_str());
                     state.proof = Some(hex('b', state.nonces));
                     state.registration = body;
@@ -1189,6 +1250,51 @@ mod tests {
         let requests = phone.state().requests.len();
         assert_eq!(run(&app(&phone), Action::Sync, NOW + DAY), Ok(token));
         assert_eq!(phone.state().requests.len(), requests);
+    }
+
+    #[test]
+    fn fcm_rotation_reproves_the_new_token_without_prompting_or_losing_the_binding() {
+        let phone = phone();
+        phone.state().platform = Platform::Fcm;
+        phone.state().push_token = "first:opaque-fcm_token".into();
+        let first = app(&phone);
+        let old = run(&first, Action::Enable, NOW).expect("enable");
+        block_on(first.notifications.preview_key(&first.engine, BINDING, NOW)).expect("key");
+
+        let restarted = app(&phone);
+        assert_eq!(run(&restarted, Action::Sync, NOW), Ok(old.clone()));
+        phone.state().push_token = "second:opaque-fcm_token".into();
+        phone.state().unreachable = vec!["POST /v1/notifications/registrations/confirm"];
+        assert_eq!(
+            run(&restarted, Action::Sync, NOW),
+            Err(Failure::Unavailable)
+        );
+        assert_eq!(Some(live(&phone)), old);
+        phone.state().unreachable.clear();
+        let new = run(&restarted, Action::Sync, NOW).expect("rotated");
+        assert_ne!(new, old);
+        assert_eq!(new, Some(live(&phone)));
+        assert_eq!(phone.state().asked, 1);
+        phone.state().pending.push_back(tap(target()));
+        let opened = block_on(restarted.notifications.take_open(&restarted.engine)).expect("tap");
+        assert!(opened == Some(tap(target())));
+    }
+
+    #[test]
+    fn unpairing_android_retires_locally_before_an_offline_gateway_can_answer() {
+        let phone = phone();
+        phone.state().platform = Platform::Fcm;
+        let app = app(&phone);
+        run(&app, Action::Enable, NOW).expect("enable");
+        block_on(app.notifications.preview_key(&app.engine, BINDING, NOW)).expect("key");
+        phone.state().unreachable = vec!["DELETE /v1/notifications/registrations"];
+        block_on(app.notifications.unpair(&app.engine)).expect("disconnect");
+        assert!(phone.state().preview.is_none());
+        assert_eq!(run(&app, Action::Sync, NOW), Ok(None));
+        assert_eq!(phone.state().live.len(), 1);
+        phone.state().unreachable.clear();
+        block_on(app.notifications.adopt(&app.engine));
+        assert!(phone.state().live.is_empty());
     }
 
     #[test]

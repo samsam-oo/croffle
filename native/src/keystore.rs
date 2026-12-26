@@ -2,20 +2,23 @@
 //!
 //! One entry per engine origin: Secret Service on Linux and the BSDs,
 //! private files on macOS (see `files`), the data protection keychain on
-//! iOS, and the Credential Manager (local persistence) on Windows. Other
-//! platforms (Android) have no store and every operation fails; there is no
-//! fallback to another store.
+//! iOS, Android Keystore via the private Kotlin plugin on Android, and the
+//! Credential Manager (local persistence) on Windows. No fallback.
 
 #[cfg(any(target_os = "macos", all(unix, test)))]
 mod files;
 
-use std::sync::{Arc, Mutex};
+#[cfg(any(not(target_os = "android"), test))]
+use std::sync::Arc;
+use std::sync::Mutex;
 
+#[cfg(any(not(target_os = "android"), test))]
 use keyring_core::{CredentialStore, Entry, Error};
-use zeroize::Zeroizing;
+use zeroize::Zeroize;
 
 /// The service name of every croffle device key entry. The account is the
 /// engine origin, so a key is bound to scheme, host, and port.
+#[cfg(any(not(target_os = "android"), test))]
 const SERVICE: &str = "croffle device key";
 
 /// Why a key operation failed. Only [`KeyError::code`] crosses the IPC
@@ -58,14 +61,22 @@ pub fn well_formed(key: &str) -> bool {
 pub struct KeyStore {
     account: String,
     lock: Mutex<()>,
+    // The Android shell is fixed before Tauri initializes the plugin.
+    #[cfg(all(target_os = "android", not(test)))]
+    pub(crate) plugin: std::sync::OnceLock<crate::android::AndroidPlugin>,
 }
 
 impl KeyStore {
     /// The entry for the engine at `origin` (`scheme://host[:port]`).
     pub fn new(origin: &str) -> Self {
         Self {
+            #[cfg(any(not(target_os = "android"), test))]
             account: origin.to_owned(),
+            #[cfg(all(target_os = "android", not(test)))]
+            account: format!("device:{origin}"),
             lock: Mutex::new(()),
+            #[cfg(all(target_os = "android", not(test)))]
+            plugin: std::sync::OnceLock::new(),
         }
     }
 
@@ -73,15 +84,28 @@ impl KeyStore {
     /// an error, never silently ignored.
     pub fn load(&self) -> Result<Option<String>, KeyError> {
         let _serial = self.lock.lock().map_err(|_| KeyError::Unavailable)?;
+        let Some(mut key) = self.read()? else {
+            return Ok(None);
+        };
+        if !well_formed(&key) {
+            key.zeroize();
+            return Err(KeyError::Corrupt);
+        }
+        Ok(Some(key))
+    }
+
+    #[cfg(all(target_os = "android", not(test)))]
+    fn read(&self) -> Result<Option<String>, KeyError> {
+        self.plugin
+            .get()
+            .ok_or(KeyError::Unavailable)?
+            .read_secret(&self.account)
+    }
+
+    #[cfg(any(not(target_os = "android"), test))]
+    fn read(&self) -> Result<Option<String>, KeyError> {
         match self.entry()?.get_password() {
-            Ok(stored) => {
-                let stored = Zeroizing::new(stored);
-                if well_formed(&stored) {
-                    Ok(Some(stored.as_str().to_owned()))
-                } else {
-                    Err(KeyError::Corrupt)
-                }
-            }
+            Ok(stored) => Ok(Some(stored)),
             Err(Error::NoEntry) => Ok(None),
             Err(Error::BadEncoding(mut bytes)) => {
                 bytes.fill(0);
@@ -97,20 +121,38 @@ impl KeyStore {
             return Err(KeyError::Invalid);
         }
         let _serial = self.lock.lock().map_err(|_| KeyError::Unavailable)?;
-        self.entry()?
-            .set_password(key)
-            .map_err(|_| KeyError::Unavailable)
+        self.write(Some(key))
     }
 
     /// Removes the key of this origin; succeeds when there is none.
     pub fn clear(&self) -> Result<(), KeyError> {
         let _serial = self.lock.lock().map_err(|_| KeyError::Unavailable)?;
+        self.write(None)
+    }
+
+    #[cfg(all(target_os = "android", not(test)))]
+    fn write(&self, value: Option<&str>) -> Result<(), KeyError> {
+        self.plugin
+            .get()
+            .ok_or(KeyError::Unavailable)?
+            .write_secret(&self.account, value)
+    }
+
+    #[cfg(any(not(target_os = "android"), test))]
+    fn write(&self, value: Option<&str>) -> Result<(), KeyError> {
+        if let Some(key) = value {
+            return self
+                .entry()?
+                .set_password(key)
+                .map_err(|_| KeyError::Unavailable);
+        }
         match self.entry()?.delete_credential() {
             Ok(()) | Err(Error::NoEntry) => Ok(()),
             Err(_) => Err(KeyError::Unavailable),
         }
     }
 
+    #[cfg(any(not(target_os = "android"), test))]
     fn entry(&self) -> Result<Entry, KeyError> {
         entry(&store()?, SERVICE, &self.account).map_err(|_| KeyError::Unavailable)
     }
@@ -166,11 +208,6 @@ pub(crate) fn store() -> Result<Arc<CredentialStore>, KeyError> {
     Err(KeyError::Unsupported)
 }
 
-#[cfg(all(target_os = "android", not(test)))]
-pub(crate) fn store() -> Result<Arc<CredentialStore>, KeyError> {
-    Err(KeyError::Unsupported)
-}
-
 /// The entry of `account` under the service name `service`.
 #[cfg(all(windows, not(test)))]
 pub(crate) fn entry(
@@ -186,7 +223,7 @@ pub(crate) fn entry(
 }
 
 /// The entry of `account` under the service name `service`.
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, target_os = "android")), test))]
 pub(crate) fn entry(
     store: &Arc<CredentialStore>,
     service: &str,

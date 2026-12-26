@@ -7,8 +7,8 @@ mod bridge;
 use tokio::sync::oneshot;
 
 use crate::notifications::{
-    Alert, Environment, Failure, Mac, Notifications, Open, Phone, PreviewKeyArgs, PushToken,
-    Request, Response, credentials,
+    Alert, Environment, Failure, Mac, Notifications, Open, Phone, Platform, PreviewKeyArgs,
+    PushToken, Request, Response, credentials,
 };
 use crate::origin::EngineOrigin;
 use bridge::ffi::{self, NotificationOperation as Operation, NotificationResult as Answer};
@@ -98,7 +98,11 @@ impl Phone for MacPlugin {
             Answer::Production => Environment::Production,
             _ => return Err(Failure::Unavailable),
         };
-        Ok(PushToken { token, environment })
+        Ok(PushToken {
+            token,
+            environment,
+            platform: Platform::Apns,
+        })
     }
 
     async fn expect_proof(&self) -> Result<String, Failure> {
