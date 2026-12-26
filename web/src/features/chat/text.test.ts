@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  browserErrorMessage,
   byteLength,
   errorMessage,
   handoffText,
   parseAction,
   parseCall,
   parseChannelCommand,
+  replyErrorMessage,
   reveal,
 } from "./text";
 
@@ -73,9 +75,34 @@ describe("parseCall", () => {
       target: "new_tab",
     });
     expect(parseCall("/run ls")).toEqual(parseAction("/run ls"));
-    for (const text of ["/browser@0 open", "/browser@3 ", "/browser@3 a b"]) {
+    for (const text of [
+      "/browser@0 open",
+      "/browser@ open",
+      "/browser@3 ",
+      "/browser@3 a b",
+      "/browser",
+      "/browser ",
+      "/browser a b",
+      "/browsers open",
+    ]) {
       expect(parseCall(text), text).toBeNull();
     }
+    expect(parseAction(request)).toBeNull();
+  });
+
+  it("reads the default browser's actions as on no node", () => {
+    const request = '/browser {"type":"press","key":"Enter"}';
+    expect(parseCall(request)).toEqual({
+      verb: "browser",
+      node: null,
+      target: '{"type":"press","key":"Enter"}',
+      contents: null,
+    });
+    expect(parseCall("/browser new_tab")).toMatchObject({
+      verb: "browser",
+      node: null,
+      target: "new_tab",
+    });
     expect(parseAction(request)).toBeNull();
   });
 });
@@ -202,6 +229,20 @@ describe("byteLength", () => {
   });
 });
 
+describe("replyErrorMessage", () => {
+  it("points to Settings when no account could answer", () => {
+    expect(replyErrorMessage("unauthorized")).toBe(
+      "No AI account could answer. Check AI Accounts and the bot’s default model in Settings.",
+    );
+  });
+
+  it("does not blame an account for a reply that called too many tools", () => {
+    expect(replyErrorMessage("runaway")).toBe(
+      "The reply was stopped because it called tools too many times.",
+    );
+  });
+});
+
 describe("errorMessage", () => {
   it("keeps unknown codes visible", () => {
     expect(errorMessage("node_gone")).toBe("Failed (node_gone).");
@@ -219,5 +260,18 @@ describe("errorMessage", () => {
       expect(errorMessage(code, true), code).not.toMatch(/node|scope/u);
     }
     expect(errorMessage("node_gone", true)).toBe("Failed (node_gone).");
+  });
+
+  it("explains default browser failures without node wording", () => {
+    for (const code of [
+      "unavailable",
+      "forbidden",
+      "invalid",
+      "limited",
+      "conflict",
+      "unauthorized",
+    ]) {
+      expect(browserErrorMessage(code), code).not.toMatch(/node|scope/u);
+    }
   });
 });

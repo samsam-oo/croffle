@@ -21,7 +21,13 @@ function event(
   cursor: number,
   kind: string,
   text = "",
-  fields: { botId?: bigint; approvalId?: bigint; actorId?: bigint } = {},
+  fields: {
+    botId?: bigint;
+    approvalId?: bigint;
+    actorId?: bigint;
+    /** When it was logged; 0 when not known. */
+    at?: number;
+  } = {},
 ): Event {
   return create(EventSchema, {
     cursor: BigInt(cursor),
@@ -30,6 +36,7 @@ function event(
     sessionId: SESSION,
     actorId: fields.actorId ?? 3n,
     approvalId: fields.approvalId ?? 0n,
+    createdAtMs: BigInt(fields.at ?? 0),
     text,
   });
 }
@@ -443,6 +450,19 @@ describe("buildTimeline", () => {
     });
     expect(clipped.size).toBe(0);
   });
+
+  it("takes the time of a clipped archive's tool from the live log", () => {
+    const events = [
+      event(1, "ai_started"),
+      event(2, "ai_tool", "/nodes list", { at: 1000 }),
+    ];
+    const live = timeline([...events, event(3, "result", "ok", { at: 1250 })]);
+    const { items } = settleArchive(timeline(events), live);
+    expect(items.find((item) => item.type === "tool")).toMatchObject({
+      outcome: { text: "ok" },
+      elapsedMs: 250,
+    });
+  });
 });
 
 describe("buildTimeline with members answering at once", () => {
@@ -669,13 +689,25 @@ describe("buildTimeline with members answering at once", () => {
       event(7, "ai_tool", "/nodes list", by(BO)),
       event(8, "error", "unavailable", by(BO)),
     ];
+    // Bo's error leaves Ada's memory step running.
+    expect(tools(group(start))).toEqual([
+      ["6", null, false],
+      ["7", "error", false],
+    ]);
+    expect(activityOf(group(start))).toBe("running");
+
     const going = group([...start, event(9, "ai_delta", " 다나 님.", by(ADA))]);
     expect(shown(going).slice(1)).toEqual([
-      ["2", "streaming", "반가워요. 다나 님."],
+      ["2", "done", "반가워요."],
+      ["6", "tool", "/memory edit"],
+      ["5", "streaming", " 다나 님."],
       ["7", "tool", "/nodes list"],
       ["3", "streaming", ""],
     ]);
-    expect(tools(going)).toEqual([["7", "error", false]]);
+    expect(tools(going)).toEqual([
+      ["6", null, true],
+      ["7", "error", false],
+    ]);
     expect(activityOf(going)).toBe("replying");
 
     const failed = group([
@@ -685,14 +717,14 @@ describe("buildTimeline with members answering at once", () => {
     ]);
     expect(shown(failed).slice(1)).toEqual([
       ["2", "done", "반가워요."],
-      ["7", "tool", "/nodes list"],
-      ["3", "streaming", ""],
       ["6", "tool", "/memory edit"],
       ["5", "streaming", " 저장하지 못했어요."],
+      ["7", "tool", "/nodes list"],
+      ["3", "streaming", ""],
     ]);
     expect(tools(failed)).toEqual([
-      ["7", "error", false],
       ["6", "error", false],
+      ["7", "error", false],
     ]);
   });
 
@@ -943,6 +975,78 @@ describe("buildTimeline with members answering at once", () => {
   });
 });
 
+describe("buildTimeline with questions to the user", () => {
+  const id = "a".repeat(32);
+  const resolved = (cursor: number) =>
+    event(
+      cursor,
+      "ask_resolved",
+      JSON.stringify({
+        request_id: id,
+        status: "answered",
+        title: "Where to?",
+        summary: "Place: Busan",
+      }),
+      { actorId: 7n },
+    );
+  const start = [
+    event(1, "user", "Plan a trip"),
+    event(2, "ai_started"),
+    event(3, "ai_delta", "Let me ask. "),
+    event(4, "ai_boundary", "12"),
+    event(5, "ask_requested", id),
+  ];
+
+  it("shows no item while open, then the answer where the bot asked, live and compacted alike", () => {
+    expect(shown(timeline(start))).toEqual([
+      ["1", "user", "Plan a trip"],
+      ["2", "done", "Let me ask. "],
+      ["4", "streaming", ""],
+    ]);
+    const live = [
+      ...start,
+      event(6, "ai_delta", "Meanwhile, "),
+      resolved(7),
+      event(8, "ai_delta", "Busan it is."),
+    ];
+    const items = timeline(live);
+    expect(shown(items)).toEqual([
+      ["1", "user", "Plan a trip"],
+      ["2", "done", "Let me ask. "],
+      ["5", "ask"],
+      ["4", "streaming", "Meanwhile, Busan it is."],
+    ]);
+    expect(items[2]).toMatchObject({
+      botId: 1n,
+      actorId: 7n,
+      resolved: { status: "answered", summary: "Place: Busan" },
+    });
+    const ending = event(9, "assistant", "Let me ask. Meanwhile, Busan it is.");
+    expect(shown(timeline(compacted(live, ending)))).toEqual(
+      shown(timeline([...live, ending])),
+    );
+  });
+
+  it("keeps a step that runs alongside waiting for its outcome", () => {
+    const items = timeline([
+      event(1, "ai_started"),
+      event(2, "ai_tool", "/read@2 notes.txt"),
+      event(3, "ask_requested", id),
+      resolved(4),
+    ]);
+    expect(items.find(({ type }) => type === "tool")).toMatchObject({
+      outcome: null,
+      settled: false,
+    });
+  });
+
+  it("shows an end whose question was not loaded, and skips one it cannot read", () => {
+    expect(
+      shown(timeline([event(6, "ask_resolved", "{"), resolved(7)])),
+    ).toEqual([["7", "ask"]]);
+  });
+});
+
 describe("buildTimeline with steered messages", () => {
   it("shows the words after a steered message below it, in the same turn", () => {
     const sent = [
@@ -1175,8 +1279,390 @@ describe("buildTimeline with steered messages", () => {
   });
 });
 
+describe("buildTimeline with tool details", () => {
+  /** The action and detail of the one step logged as `text`. */
+  const step = (text: string) => {
+    const [item] = timeline([event(1, "ai_tool", text)]);
+    if (item?.type !== "tool") {
+      throw new Error("no tool call");
+    }
+    return [item.action, item.detail];
+  };
+
+  it("splits what the engine adds from the action it is about", () => {
+    const longest = "가".repeat(21) + "a";
+    for (const [action, detail] of [
+      ["/mcp tools", { service: "Gmail", page: 2 }],
+      ["/mcp tools", { service: "Gmail", continued: true }],
+      ["/mcp tools", { page: 1 }],
+      ["/mcp call", { service: "Gmail", tool: "GMAIL_FETCH_EMAILS" }],
+      ["/mcp call", { service: '내 "서버" \\ 1', tool: "a.b-c_1" }],
+      ["/mcp call", { service: longest }],
+      ["/memory read", { scope: "user" }],
+      ["/memory edit", { scope: "soul" }],
+      ["/memory edit", { scope: "thread" }],
+      ["/memory link", { scope: "memory" }],
+      ["/doc context", { scope: "context" }],
+      ["/browser open", { host: "example.com" }],
+      ["/browser@3 open", { host: "www.example.com" }],
+      ["/browser@12 new_tab", { host: "xn--bcher-kva.de" }],
+    ] as const) {
+      expect(step(`${action} ${JSON.stringify(detail)}`)).toEqual([
+        action,
+        detail,
+      ]);
+    }
+  });
+
+  it("drops whatever else follows such a label", () => {
+    const secret = "private";
+    for (const [action, rest] of [
+      // Not one compact object, or one that names a field twice.
+      ["/mcp call", secret],
+      ["/mcp call", `{"service":"${secret}`],
+      ["/mcp call", `["${secret}"]`],
+      ["/mcp call", "null"],
+      ["/mcp call", "{}"],
+      ["/mcp call", `{"service": "${secret}"}`],
+      ["/mcp call", `{"service":"${secret}"} `],
+      ["/mcp call", `{"service":"${secret}","service":"Gmail"}`],
+      ["/mcp call", `{"service":"Gmail"}\n${secret}`],
+      // Fields that are not its own, beside ones that are.
+      ["/mcp call", `{"service":"Gmail","arguments":{"q":"${secret}"}}`],
+      ["/mcp call", `{"service":"Gmail","page":1}`],
+      ["/mcp call", `{"service":"Gmail","__proto__":"${secret}"}`],
+      ["/mcp list", `{"service":"${secret}"}`],
+      ["/mcp tools", `{"service":"Gmail","tool":"${secret}"}`],
+      ["/memory read", `{"scope":"user","id":7}`],
+      ["/browser open", `{"host":"example.com","url":"${secret}"}`],
+      ["/browser@3 click", `{"host":"example.com"}`],
+      // Values that are not what the engine writes.
+      ["/mcp call", `{"service":""}`],
+      ["/mcp call", `{"service":" Gmail"}`],
+      ["/mcp call", `{"service":"${"가".repeat(22)}"}`],
+      ["/mcp call", `{"service":"dana@example.com"}`],
+      ["/mcp call", `{"service":"https://example.com/${secret}"}`],
+      ["/mcp call", `{"service":"Gmail\\n${secret}"}`],
+      ["/mcp call", `{"service":"Gmail\u202e"}`],
+      ["/mcp call", `{"service":1}`],
+      ["/mcp call", `{"service":"Gmail","tool":"${secret} tool"}`],
+      ["/mcp call", `{"tool":"${"a".repeat(129)}"}`],
+      ["/mcp tools", `{"page":0}`],
+      ["/mcp tools", `{"page":1.5}`],
+      ["/mcp tools", `{"page":"2"}`],
+      ["/mcp tools", `{"continued":false}`],
+      ["/mcp tools", `{"page":2,"continued":true}`],
+      ["/memory read", `{"scope":"${secret}"}`],
+      ["/memory read", `{"scope":"context"}`],
+      ["/doc context", `{"scope":"user"}`],
+      ["/doc context", `{"scope":"context","query":"${secret}"}`],
+      ["/browser open", `{"host":"example.com:8443"}`],
+      ["/browser open", `{"host":"example.com/${secret}"}`],
+      ["/browser open", `{"host":"dana@example.com"}`],
+      ["/browser open", `{"host":"127.0.0.1"}`],
+      ["/browser open", `{"host":"localhost"}`],
+    ] as const) {
+      expect(step(`${action} ${rest}`), rest).toEqual([action, undefined]);
+    }
+  });
+
+  it("keeps every other action as it was logged", () => {
+    for (const text of [
+      "/mcp list",
+      "/mcp call",
+      "/memory read",
+      "/browser open",
+      "/browser@3 screenshot",
+      "/shell status",
+      "/doc context",
+      '/doc read {"scope":"user"}',
+      '/read /mcp call {"service":"Gmail"}',
+      '/write notes.txt\n/memory read {"scope":"user"}',
+      '/computer {"type":"screenshot"}',
+    ]) {
+      expect(step(text)).toEqual([text, undefined]);
+    }
+  });
+
+  it("leaves the text of an approval alone", () => {
+    const text = '/browser open {"host":"example.com"}';
+    expect(
+      timeline([event(1, "approval_requested", text, { approvalId: 7n })])[0],
+    ).toMatchObject({ type: "approval", action: text });
+  });
+});
+
+describe("buildTimeline with tool times", () => {
+  /** A turn's log of `[kind, text, time]`, each logged after the other. */
+  const turn = (
+    ...log: readonly (readonly [string, string, number])[]
+  ): readonly Item[] =>
+    timeline([
+      event(1, "ai_started"),
+      ...log.map(([kind, text, at], index) =>
+        event(index + 2, kind, text, { at }),
+      ),
+    ]);
+  /** Each step's outcome and time. */
+  const times = (items: readonly Item[]) =>
+    items.flatMap((item) =>
+      item.type === "tool"
+        ? [[item.action, item.outcome?.text, item.elapsedMs]]
+        : [],
+    );
+
+  it("times each step that ran on its own", () => {
+    expect(
+      times(
+        turn(
+          ["ai_tool", '/doc context {"scope":"context"}', 1000],
+          ["result", "ok", 1040],
+          ["ai_tool", '/memory edit {"scope":"user"}', 2000],
+          ["result", "ok", 2100],
+          ["ai_tool", '/mcp call {"service":"Gmail"}', 3000],
+          ["result", "MCP tool failed", 4500],
+          ["ai_tool", "/shell status", 5000],
+          ["result", "Command succeeded", 5000],
+          ["ai_tool", '/browser open {"host":"example.com"}', 6000],
+          ["error", "unavailable", 6010],
+          ["ai_tool", "/room call 2", 7000],
+          ["error", "forbidden", 7005],
+        ),
+      ),
+    ).toEqual([
+      ["/doc context", "ok", 40],
+      ["/memory edit", "ok", 100],
+      ["/mcp call", "MCP tool failed", 1500],
+      ["/shell status", "Command succeeded", 0],
+      ["/browser open", "unavailable", 10],
+      ["/room call 2", "forbidden", 5],
+    ]);
+  });
+
+  it("gives no time without both, or when they run backwards", () => {
+    for (const [began, ended] of [
+      [0, 0],
+      [0, 1000],
+      [1000, 0],
+      [1000, 999],
+    ] as const) {
+      const [, tool] = timeline([
+        event(1, "user", "nodes?"),
+        event(2, "ai_tool", "/nodes list", { at: began }),
+        event(3, "result", "ok", { at: ended }),
+      ]);
+      expect(tool).toMatchObject({ outcome: { text: "ok" } });
+      expect(tool).not.toHaveProperty("elapsedMs");
+    }
+  });
+
+  it("gives no time to a step cut short or without an outcome", () => {
+    for (const [kind, text] of [
+      ["ai_cancelled", ""],
+      ["ai_failed", "unavailable"],
+      ["assistant", "Done."],
+    ] as const) {
+      const items = turn(["ai_tool", "/nodes list", 1000], [kind, text, 2000]);
+      expect(times(items)).toEqual([["/nodes list", undefined, undefined]]);
+    }
+  });
+
+  it("times no step that overlapped another until all have answered", () => {
+    const items = turn(
+      ["ai_tool", "/nodes list", 1000],
+      ["ai_tool", "/bots list", 1100],
+      ["result", "ok", 1200],
+      // One of the two may still answer.
+      ["ai_tool", "/task list", 1300],
+      ["result", "ok", 1400],
+      ["result", "ok", 1500],
+      ["ai_tool", "/skill list", 2000],
+      ["result", "ok", 2300],
+    );
+    expect(times(items)).toEqual([
+      ["/nodes list", undefined, undefined],
+      ["/bots list", "ok", undefined],
+      ["/task list", "ok", undefined],
+      ["/skill list", "ok", 300],
+    ]);
+  });
+
+  it("never times a failure that a step before it may have logged", () => {
+    const after = (kind: string, text: string) =>
+      times(
+        turn(
+          ["ai_tool", "/doc read", 1000],
+          ["ai_tool", "/mcp call", 2000],
+          [kind, text, 2500],
+        ),
+      ).at(-1);
+    // A document step logs no success, so a result is never its own.
+    expect(after("result", "ok")).toEqual(["/mcp call", "ok", 500]);
+    expect(after("error", "conflict")).toEqual([
+      "/mcp call",
+      "conflict",
+      undefined,
+    ]);
+  });
+
+  it("times each bot's steps apart", () => {
+    const [ada, bo] = [{ botId: 2n }, { botId: 3n }];
+    const items = timeline([
+      event(1, "ai_started", "", ada),
+      event(2, "ai_started", "", bo),
+      event(3, "ai_tool", "/nodes list", { ...ada, at: 1000 }),
+      event(4, "ai_tool", "/bots list", { ...bo, at: 1100 }),
+      event(5, "result", "ok", { ...ada, at: 1400 }),
+      event(6, "error", "limited", { ...bo, at: 1900 }),
+    ]);
+    expect(times(items)).toEqual([
+      ["/nodes list", "ok", 400],
+      ["/bots list", "limited", 800],
+    ]);
+  });
+
+  describe("with a memory step beside another step", () => {
+    const memory = '/memory read {"scope":"user"}';
+    const mcp = '/mcp call {"service":"Gmail"}';
+    /** Both steps at once, then their outcomes, whichever logs first. */
+    const beside = (
+      steps: readonly [string, string],
+      ...outcomes: readonly (readonly [string, string])[]
+    ) => {
+      const items = turn(
+        ...steps.map(
+          (action, index) => ["ai_tool", action, 1000 + index] as const,
+        ),
+        ...outcomes.map(
+          ([kind, text], index) => [kind, text, 1100 + index] as const,
+        ),
+      );
+      // No outcome shows on its own, apart from its step, or with a time.
+      expect(items.some((item) => item.type === "outcome")).toBe(false);
+      expect(
+        items.some((item) => item.type === "tool" && "elapsedMs" in item),
+      ).toBe(false);
+      return new Map(
+        items.flatMap((item) =>
+          item.type === "tool" ? [[item.action, item] as const] : [],
+        ),
+      );
+    };
+    const orders = <T>(one: T, other: T) =>
+      [
+        [one, other],
+        [other, one],
+      ] as const;
+
+    it("gives each its own when only one of them can have logged it", () => {
+      const context = '/doc context {"scope":"context"}';
+      for (const [recall, action, text] of [
+        [memory, mcp, "MCP tool failed"],
+        [context, mcp, "MCP tool failed"],
+        [memory, "/shell tests", "Command failed"],
+        [memory, "/browser click", "Browser action failed"],
+      ] as const) {
+        for (const steps of orders<string>(recall, action)) {
+          for (const texts of orders<string>("ok", text)) {
+            const tools = beside(
+              steps,
+              ["result", texts[0]],
+              ["result", texts[1]],
+            );
+            expect(tools.get(recall.split(" {")[0] ?? "")).toMatchObject({
+              outcome: { kind: "result", text: "ok" },
+              unclear: false,
+            });
+            expect(tools.get(action.split(" {")[0] ?? "")).toMatchObject({
+              outcome: { kind: "result", text },
+              unclear: false,
+            });
+          }
+        }
+      }
+    });
+
+    it("gives both the outcome they share", () => {
+      for (const [kind, text] of [
+        ["result", "ok"],
+        ["error", "unavailable"],
+      ] as const) {
+        const tools = beside([memory, mcp], [kind, text], [kind, text]);
+        for (const tool of tools.values()) {
+          expect(tool).toMatchObject({ outcome: { kind, text } });
+        }
+      }
+    });
+
+    it("tells of neither when either may have failed", () => {
+      const unknown = { outcome: null, settled: true, unclear: true };
+      for (const steps of [
+        ...orders<string>(memory, mcp),
+        ...orders<string>('/doc context {"scope":"context"}', "/schedule list"),
+      ]) {
+        for (const outcomes of orders<readonly [string, string]>(
+          ["result", "ok"],
+          ["error", "unavailable"],
+        )) {
+          for (const tool of beside(steps, ...outcomes).values()) {
+            expect(tool).toMatchObject(unknown);
+          }
+        }
+      }
+    });
+
+    it("tells nothing until both have answered, and then goes on", () => {
+      const start = [
+        ["ai_tool", memory, 1000],
+        ["ai_tool", mcp, 1010],
+        ["result", "ok", 1100],
+      ] as const;
+      const running = turn(...start);
+      expect(times(running)).toEqual([
+        ["/memory read", undefined, undefined],
+        ["/mcp call", undefined, undefined],
+      ]);
+      expect(activityOf(running)).toBe("running");
+      expect(
+        times(
+          turn(
+            ...start,
+            ["result", "MCP tool failed", 1200],
+            ["ai_tool", "/nodes list", 2000],
+            ["result", "ok", 2300],
+          ),
+        ),
+      ).toEqual([
+        ["/memory read", "ok", undefined],
+        ["/mcp call", "MCP tool failed", undefined],
+        ["/nodes list", "ok", 300],
+      ]);
+    });
+
+    it("times the steps after an older memory step, which logged no result", () => {
+      expect(
+        times(
+          turn(
+            ["ai_tool", "/doc context", 1000],
+            ["ai_tool", "/memory read", 1500],
+            ["ai_tool", "/nodes list", 2000],
+            ["result", "ok", 2100],
+            ["ai_tool", "/mcp call", 3000],
+            ["result", "ok", 3400],
+          ),
+        ),
+      ).toEqual([
+        ["/doc context", undefined, undefined],
+        ["/memory read", undefined, undefined],
+        ["/nodes list", "ok", 100],
+        ["/mcp call", "ok", 400],
+      ]);
+    });
+  });
+});
+
 describe("buildTimeline with memory steps", () => {
-  it("keeps a reply one message across memory steps, live and replayed", () => {
+  it("shows memory steps and splits the reply at them, live and replayed", () => {
     const start = [
       event(1, "user", "넌 지금부터 다날이야"),
       event(2, "ai_started"),
@@ -1188,31 +1674,35 @@ describe("buildTimeline with memory steps", () => {
     const running = timeline(start);
     expect(shown(running)).toEqual([
       ["1", "user", "넌 지금부터 다날이야"],
-      ["2", "streaming", "좋아요."],
+      ["3", "tool", "/doc context"],
+      ["2", "done", "좋아요."],
+      ["6", "tool", "/memory edit"],
+      ["5", "streaming", ""],
     ]);
-    // Still a plain reply in progress: Stop stays, nothing waits on a call.
-    expect(running.at(-1)).toMatchObject({ beforeStep: false });
-    expect(openReply(running)?.key).toBe("2");
-    expect(activityOf(running)).toBe("replying");
-    expect(waiting(running)).toEqual([]);
+    // The first answered, as the turn went on; the latest still runs.
+    expect(running[1]).toMatchObject({ outcome: null, settled: true });
+    expect(running[3]).toMatchObject({ outcome: null, settled: false });
+    expect(waiting(running)).toEqual(["5"]);
+    expect(activityOf(running)).toBe("running");
 
     const live = [...start, event(7, "ai_delta", "이제 다날이에요.")];
-    // The words on both sides of the call join exactly as they were stored.
-    expect(shown(timeline(live)).at(-1)).toEqual([
-      "2",
-      "streaming",
-      "좋아요.이제 다날이에요.",
-    ]);
-    const ending = event(8, "assistant", "좋아요.이제 다날이에요.");
-    const done = shown(timeline([...live, ending]));
-    expect(done).toEqual([
-      ["1", "user", "넌 지금부터 다날이야"],
-      ["2", "done", "좋아요.이제 다날이에요."],
-    ]);
-    const compacted = live.filter((item) => item.kind !== "ai_delta");
-    expect(shown(timeline([...compacted, ending]))).toEqual(done);
+    const going = timeline(live);
+    expect(shown(going).at(-1)).toEqual(["5", "streaming", "이제 다날이에요."]);
+    expect(going[3]).toMatchObject({ settled: true, interrupted: null });
+    expect(activityOf(going)).toBe("replying");
 
-    // Words with a space between them keep it, and only it.
+    const ending = event(8, "assistant", "좋아요.이제 다날이에요.");
+    const done = timeline([...live, ending]);
+    expect(shown(done)).toEqual([
+      ["1", "user", "넌 지금부터 다날이야"],
+      ["3", "tool", "/doc context"],
+      ["2", "done", "좋아요."],
+      ["6", "tool", "/memory edit"],
+      ["5", "done", "이제 다날이에요."],
+    ]);
+    expect(timeline(compacted(live, ending))).toEqual(done);
+
+    // Memory steps in a row sit next to each other, between the words.
     expect(
       shown(
         timeline([
@@ -1223,10 +1713,15 @@ describe("buildTimeline with memory steps", () => {
           event(5, "assistant", "Got it Dana."),
         ]),
       ),
-    ).toEqual([["1", "done", "Got it Dana."]]);
+    ).toEqual([
+      ["1", "done", "Got it "],
+      ["3", "tool", "/memory read"],
+      ["4", "tool", "/memory link"],
+      ["2", "done", "Dana."],
+    ]);
   });
 
-  it("shows a memory step that failed like any call, each outcome on its own call", () => {
+  it("keeps each outcome on its own call around memory steps", () => {
     const items = timeline([
       event(1, "ai_started"),
       event(2, "ai_tool", "/time"),
@@ -1247,6 +1742,7 @@ describe("buildTimeline with memory steps", () => {
       ["1", "done", "Saving."],
       ["6", "tool", "/memory edit"],
       ["5", "done", " It did not save."],
+      ["10", "tool", "/memory read"],
       ["11", "tool", "/schedule list"],
     ]);
     expect(
@@ -1256,6 +1752,7 @@ describe("buildTimeline with memory steps", () => {
     ).toEqual([
       ["2", "12:00"],
       ["6", "unavailable"],
+      ["10", null],
       ["11", "limited"],
     ]);
   });
@@ -1328,10 +1825,11 @@ describe("buildTimeline with memory steps", () => {
     expect(shown(items)).toEqual([
       ["2", "tool", "/doc edit"],
       ["3", "tool", "/doc search"],
+      ["4", "tool", "/doc context"],
       ["5", "approval", '/doc {"op":"edit","id":7}'],
       ["1", "done", "Done."],
     ]);
-    expect(items[2]).toMatchObject({
+    expect(items[3]).toMatchObject({
       outcome: { kind: "result", text: "document 7 version 2" },
     });
   });
@@ -1378,6 +1876,123 @@ describe("buildTimeline with memory steps", () => {
     ]);
   });
 
+  it("never shows a command's result as that of a memory step beside it", () => {
+    const outcomes = (command: string, ...results: readonly string[]) =>
+      timeline([
+        event(1, "ai_started"),
+        event(2, "ai_tool", command),
+        event(3, "ai_tool", "/memory read"),
+        ...results.map((text, index) => event(4 + index, "result", text)),
+        event(9, "assistant", "Done."),
+      ]).flatMap((item) =>
+        item.type === "tool" || item.type === "outcome"
+          ? [[item.key, item.type === "tool" ? item.outcome : item.text]]
+          : [],
+      );
+    const none = [
+      ["2", null],
+      ["3", null],
+    ];
+    expect(outcomes("/run cat key", "private\n[exit status 0]")).toEqual(none);
+    // The memory step may answer before the command does.
+    expect(outcomes("/shell tests", "ok", "Command succeeded")).toEqual(none);
+  });
+
+  describe("with images the bot sent", () => {
+    const gallery = (cursor: number, imageCount: number, text = "") => {
+      const sent = event(cursor, "assistant_images", text);
+      sent.imageCount = imageCount;
+      return sent;
+    };
+
+    it("splits the words at them, live and once the pieces are dropped", () => {
+      const start = [
+        event(1, "ai_started"),
+        event(2, "ai_delta", "Here: "),
+        event(3, "ai_boundary", "6"),
+        gallery(4, 2),
+        gallery(5, 1, "Last"),
+      ];
+      const open = timeline(start);
+      expect(shown(open)).toEqual([
+        ["1", "done", "Here: "],
+        ["4", "images"],
+        ["5", "images"],
+        ["3", "streaming", ""],
+      ]);
+      expect(open.slice(1, 3)).toMatchObject([
+        { images: 2, text: "", botId: 1n },
+        { images: 1, text: "Last", botId: 1n },
+      ]);
+      expect(activityOf(open)).toBe("replying");
+
+      const live = [...start, event(6, "ai_delta", "done.")];
+      const ending = event(7, "assistant", "Here: done.");
+      const done = shown(timeline([...live, ending]));
+      expect(done).toEqual([
+        ["1", "done", "Here: "],
+        ["4", "images"],
+        ["5", "images"],
+        ["3", "done", "done."],
+      ]);
+      expect(shown(timeline(compacted(live, ending)))).toEqual(done);
+    });
+
+    it("leaves only them of an answer without words", () => {
+      const start = [event(1, "ai_started"), gallery(2, 3)];
+      expect(shown(timeline(start))).toEqual([
+        ["2", "images"],
+        ["1", "streaming", ""],
+      ]);
+      expect(shown(timeline([...start, event(3, "assistant", "")]))).toEqual([
+        ["2", "images"],
+      ]);
+      expect(
+        shown(timeline([...start, event(3, "ai_failed", "limited")])),
+      ).toEqual([
+        ["2", "images"],
+        ["1", "failed", ""],
+      ]);
+    });
+
+    it("leaves a step that still runs beside them waiting", () => {
+      const start = [
+        event(1, "ai_started"),
+        event(2, "ai_tool", "/mcp list"),
+        gallery(3, 1),
+      ];
+      const running = timeline(start);
+      expect(running[0]).toMatchObject({ outcome: null, settled: false });
+      expect(activityOf(running)).toBe("running");
+      expect(timeline([...start, event(4, "result", "ok")])[0]).toMatchObject({
+        outcome: { text: "ok" },
+      });
+    });
+
+    it("keeps each bot's among its own words in concurrent turns", () => {
+      const other = gallery(5, 1);
+      other.botId = 2n;
+      expect(
+        shown(
+          timeline([
+            event(1, "ai_started"),
+            event(2, "ai_started", "", { botId: 2n }),
+            event(3, "ai_delta", "One"),
+            event(4, "ai_delta", "Two", { botId: 2n }),
+            other,
+            event(6, "ai_delta", " more"),
+            event(7, "assistant", "One more"),
+            event(8, "assistant", "Two", { botId: 2n }),
+          ]),
+        ),
+      ).toEqual([
+        ["1", "done", "One more"],
+        ["2", "done", "Two"],
+        ["5", "images"],
+      ]);
+    });
+  });
+
   it("shows nothing for the screen a tool call acted on", () => {
     const before = [
       event(1, "ai_started"),
@@ -1388,22 +2003,24 @@ describe("buildTimeline with memory steps", () => {
     expect(timeline(marked)).toEqual(timeline(before));
   });
 
-  it("shows a memory step outside any loaded turn only when it failed", () => {
-    expect(
-      shown(
-        timeline([
-          event(5, "ai_tool", "/memory edit"),
-          event(6, "ai_delta", "Hi"),
-        ]),
-      ),
-    ).toEqual([["6", "streaming", "Hi"]]);
-    expect(
-      shown(
-        timeline([
-          event(5, "ai_tool", "/memory edit"),
-          event(6, "error", "forbidden"),
-        ]),
-      ),
-    ).toEqual([["5", "tool", "/memory edit"]]);
+  it("shows a memory step outside any loaded turn, but a call of others only when it failed", () => {
+    const alone = (action: string, kind: string, text: string) =>
+      timeline([event(5, "ai_tool", action), event(6, kind, text)]);
+    const answered = alone("/memory edit", "ai_delta", "Hi");
+    expect(shown(answered)).toEqual([
+      ["5", "tool", "/memory edit"],
+      ["6", "streaming", "Hi"],
+    ]);
+    expect(answered[0]).toMatchObject({ settled: true, interrupted: null });
+    expect(shown(alone("/memory edit", "error", "forbidden"))).toEqual([
+      ["5", "tool", "/memory edit"],
+    ]);
+
+    expect(shown(alone("/room call 2", "ai_delta", "Hi"))).toEqual([
+      ["6", "streaming", "Hi"],
+    ]);
+    expect(shown(alone("/room call", "error", "forbidden"))).toEqual([
+      ["5", "tool", "/room call"],
+    ]);
   });
 });

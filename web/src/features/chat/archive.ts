@@ -58,6 +58,9 @@ export function settleArchive(
         settled: current.settled,
         interrupted: current.interrupted,
         unclear: current.unclear,
+        ...(current.elapsedMs === undefined
+          ? {}
+          : { elapsedMs: current.elapsedMs }),
       };
     }
     if (item.type === "approval" && current?.type === "approval") {

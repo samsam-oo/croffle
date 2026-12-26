@@ -4,6 +4,7 @@ import type { Bot, Engine } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
 import { cn } from "../../ui";
 import { actorName } from "./actors";
+import { Arrival } from "./Arrival";
 import type { Participant } from "./mention";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
 import { usePacedLength } from "./paced";
@@ -50,6 +51,7 @@ export function Reply({
   named = false,
   participants,
   live = false,
+  arriving = false,
   linked = false,
   onQuickActions,
 }: {
@@ -78,6 +80,8 @@ export function Reply({
    * in too instead of showing at once.
    */
   readonly live?: boolean;
+  /** Came in in sight, so it arrives softly, once, not again as it grows. */
+  readonly arriving?: boolean;
   /** The message a link just opened. */
   readonly linked?: boolean;
   /** Opens the Quick actions of the reply's text. */
@@ -111,10 +115,13 @@ export function Reply({
       )}
     >
       {/* Centered on a one-line bubble. */}
-      <span className="w-8 shrink-0 pt-1">
+      <Arrival arriving={arriving} effect="fade" className="w-8 shrink-0 pt-1">
         {start ? <BotAvatar name={bot.name} /> : null}
-      </span>
-      <div className="flex min-w-0 flex-col items-start gap-1">
+      </Arrival>
+      <Arrival
+        arriving={arriving}
+        className="flex min-w-0 flex-col items-start gap-1"
+      >
         {start ? (
           <span
             className={cn(
@@ -202,7 +209,7 @@ export function Reply({
           </p>
         ) : null}
         {time === undefined ? null : <ReceiptTime time={time} />}
-      </div>
+      </Arrival>
     </li>
   );
 }

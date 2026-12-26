@@ -7,6 +7,7 @@ import {
   Zap,
 } from "lucide-react";
 
+import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
 import { PlainText } from "./PlainText";
 import { ReceiptTime } from "./ReceiptTime";
@@ -61,6 +62,7 @@ export function AutomationNote({
   text,
   time,
   failed,
+  arriving,
 }: {
   readonly kind: Kind;
   readonly text: string;
@@ -68,6 +70,8 @@ export function AutomationNote({
   readonly time: number | undefined;
   /** Its automatic reply failed. */
   readonly failed: boolean;
+  /** Came in in sight, so it arrives softly, once. */
+  readonly arriving: boolean;
 }) {
   const { title, Icon, subject: named } = KINDS[kind];
   const subject = named ? subjectOf(text) : null;
@@ -87,7 +91,10 @@ export function AutomationNote({
   return (
     <li className="mt-6 flex gap-3">
       <span aria-hidden="true" className="w-8 shrink-0" />
-      <div className="flex min-w-0 flex-1 items-center gap-3">
+      <Arrival
+        arriving={arriving}
+        className="flex min-w-0 flex-1 items-center gap-3"
+      >
         <Disclosure
           className="peer"
           open={failed || kind === "reminder"}
@@ -136,7 +143,7 @@ export function AutomationNote({
             peer-open:hidden
           "
         />
-      </div>
+      </Arrival>
     </li>
   );
 }

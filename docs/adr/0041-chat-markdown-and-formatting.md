@@ -115,6 +115,10 @@ of the way until asked for.
 - In the message field, a plain right-click no longer offers the
   browser's own menu (for example spelling suggestions); it takes
   Shift+right-click. Keyboard paste and the other fields are unaffected.
+- Implementation note (2026-12-22): Strikethrough, Inline code, and Quote
+  now have key combinations too, besides those for Bold and Italic in
+  item 5. They are listed under "Keyboard shortcuts" in
+  [CONTEXT.md, Current status](../../CONTEXT.md#current-status).
 - The engine receives the draft's source text as before; nothing is
   converted or forwarded, and ordinary chat still never reaches an
   external channel.
