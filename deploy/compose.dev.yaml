@@ -131,7 +131,8 @@ services:
     environment:
       # Inside the container; the port below publishes it on host loopback.
       BIND_ADDR: 0.0.0.0:3000
-      # croffle_engine owns the croffle database and is not a superuser.
+      # Non-superuser with CREATEDB for member databases. Existing volumes
+      # need the one-time upgrade in postgres/upgrade-members.sh.
       DATABASE_URL: postgres://croffle_engine:${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD in .env.hot}@postgres:5432/croffle
       CROFFLE_AI_HOME: /ai
       HOME: /tmp

@@ -8,8 +8,8 @@
 #   docker compose --env-file .env -f deploy/compose.yaml \
 #     -f deploy/compose.semantic.yaml build postgres
 #
-# The extension is enabled in the croffle database by entrypoint.sh on every
-# start (see that file); the engine's role cannot create it.
+# entrypoint.sh enables the extension for existing and new workspaces
+# on every start; the engine's role cannot create it.
 
 FROM postgres:18-alpine
 
