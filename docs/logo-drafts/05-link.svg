@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <title>croffle — Link</title>
+  <g fill="none" stroke="currentColor" stroke-width="13" transform="translate(48 48) rotate(45)">
+    <path d="M-3-15H27a15 15 0 0 1 0 30M15-3V27a15 15 0 0 1-30 0M3 15H-27a15 15 0 0 1 0-30M-15 3V-27a15 15 0 0 1 30 0"/>
+  </g>
+</svg>
