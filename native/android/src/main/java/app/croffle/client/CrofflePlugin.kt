@@ -27,6 +27,7 @@ import org.json.JSONObject
 class CrofflePlugin(activity: Activity) : Plugin(activity) {
     private val context = activity.applicationContext
     private val token = PushToken(context, main)
+    private val updates = PlayUpdates(context, main)
     // Keep taps, reads, writes and clearing in IPC order, off the Android UI thread.
     private val storage = Executors.newSingleThreadExecutor()
 
@@ -47,15 +48,19 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
         }
         // A plugin can load after onResume. Cold launches do not call onNewIntent.
         foreground = host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        if (foreground) updates.resume(host)
         host.intent?.let(::onNewIntent)
     }
 
     override fun onResume(activity: AppCompatActivity) {
         foreground = true
+        val view = window?.get() ?: return
+        if (view.context === activity && view.settings.javaScriptEnabled) updates.resume(activity)
     }
 
     override fun onPause(activity: AppCompatActivity) {
         foreground = false
+        updates.pause()
     }
 
     override fun onDestroy(activity: AppCompatActivity) {
@@ -65,6 +70,7 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
         // PluginManager survives activity recreation and otherwise skips load()
         // on the next WebView, including its document-start check and launch tap.
         handle?.loaded = false
+        updates.destroy()
         token.cancel()
         proofs.cancel()
     }
@@ -79,6 +85,12 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
                 }
             }
         }
+    }
+
+    @Command
+    fun offerUpdate(invoke: Invoke) {
+        updates.offer()
+        invoke.resolve()
     }
 
     @Command

@@ -50,6 +50,42 @@ async fn healthz_takes_no_query() {
 }
 
 #[tokio::test]
+async fn app_versions_exposes_only_mobile_minimums_before_pairing() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let path = "/api/app-versions";
+    let response = support::get(addr, path).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    response.assert_security_headers();
+
+    let versions: Value = serde_json::from_str(&response.body).expect("mobile minimums");
+    assert_eq!(versions.as_object().expect("version map").len(), 2);
+    for platform in ["ios", "android"] {
+        let version = versions[platform].as_str().expect("version string");
+        let mut parts = version.split('.');
+        for _ in 0..3 {
+            let part = parts.next().expect("major.minor.patch");
+            assert!(part == "0" || !part.starts_with('0'), "{version}");
+            assert!(part.bytes().all(|byte| byte.is_ascii_digit()), "{version}");
+            part.parse::<u64>().expect("version number");
+        }
+        assert_eq!(parts.next(), None);
+    }
+
+    support::request(addr, "POST", path, &[])
+        .await
+        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+    support::get(addr, "/api/app-versions?verbose=1")
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    support::request(addr, "GET", path, &["Origin: https://other.example.com"])
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+    harness.finish().await;
+}
+
+#[tokio::test]
 async fn unknown_paths_are_not_found() {
     let harness = Harness::start().await;
     for target in [

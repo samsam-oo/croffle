@@ -64,6 +64,7 @@ const appBuild = insertBefore(
 dependencies {
     implementation("com.google.firebase:firebase-messaging:25.0.2")
     implementation("com.google.android.gms:play-services-tasks:18.4.0")
+    implementation("com.google.android.play:app-update:2.1.0")
     testImplementation("org.json:json:20250517")
 }
 

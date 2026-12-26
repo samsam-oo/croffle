@@ -904,6 +904,29 @@ cannot establish what the icon shows. On Android 7 expect alerts only.
    that notification. Try disabling its channel and delivering the same
    authenticated reply twice; the duplicate must not add to the count.
 
+### Native app updates
+
+Use [supporting builds](../README.md#native-app-updates) and test
+distribution channels. Record the actual OS, app versions and results.
+Host checks alone cannot demonstrate store delivery or bundle replacement.
+
+1. Open a saved engine and a new session. Check the unauthenticated,
+   uncached request even if the page fails to start. Vary one minimum at
+   a time below, at and above the installed version. Only a higher one on
+   that platform should prompt. Try an older engine, malformed response,
+   timeout, rapid resumes and refusal. None should block opening the app.
+2. On iPhone check the intended listing after consent and no offer without
+   a configured ID. On a Play test track with a higher eligible version
+   code, decline Immediate, then accept and interrupt it. Check resume
+   without the engine, completion and the new version. Without Immediate,
+   check the optional link to the correct Play listing.
+3. On a Mac use a disposable installed copy and a test signing key.
+   Check no automatic request, no updater without configuration and no
+   install on cancel. Try a redirect, wrong key, altered archive and
+   mismatched signed version. None should replace the app. Confirm a valid
+   upgrade, then check restart, version, pairing and the linked node's
+   saved start choice. Repeat with the current version: no reinstall.
+
 ### Android pairing and push
 
 From `native/`, run `node --test android/setup.test.mjs`. After

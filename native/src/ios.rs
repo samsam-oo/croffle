@@ -38,6 +38,20 @@ pub fn init() -> TauriPlugin<Wry> {
 
 // The async calls hold no thread while UIKit works on the main thread.
 impl IosPlugin {
+    /// Offers the App Store listing chosen at build time, never by the engine.
+    pub async fn offer_update(&self) {
+        let Some(id) = option_env!("CROFFLE_APP_STORE_ID") else {
+            return;
+        };
+        if !id.bytes().all(|byte| byte.is_ascii_digit()) || !id.bytes().any(|byte| byte != b'0') {
+            return;
+        }
+        let _: Result<(), PluginInvokeError> = self
+            .0
+            .run_mobile_plugin_async("offerUpdate", HashMap::from([("id", id)]))
+            .await;
+    }
+
     /// Matches the native side to the page's light or dark theme.
     pub async fn set_theme(&self, dark: bool) -> Result<(), PluginInvokeError> {
         self.0

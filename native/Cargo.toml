@@ -29,6 +29,7 @@ keyring-core = "1.1.0"
 # Requests of the shell's own to the engine and, on Android, the gateway.
 # System roots except on Android; no system proxy, HTTP/2 or decompression.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+semver = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tauri = { version = "2.13.1", default-features = false, features = ["common-controls-v6", "custom-protocol", "dynamic-acl", "wry", "x11"] }
@@ -45,9 +46,15 @@ dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rus
 [target.'cfg(any(target_os = "macos", target_os = "ios", windows))'.dependencies]
 tempfile = "3.27.0"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Reject a malformed updater key before showing the menu. These are the
+# decoders the plugin uses. reqwest above supplies TLS on all platforms.
+base64 = "0.23.1"
+minisign-verify = "0.3.2"
+rfd = { version = "0.18.0", default-features = false }
+tauri-plugin-updater = { version = "2.14.1", default-features = false }
 # The credential store on macOS is files, opened relative to their folder and
 # named by a digest.
-[target.'cfg(target_os = "macos")'.dependencies]
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 sha2 = { version = "0.11.3", default-features = false }
 swift-bridge = "0.1.59"
@@ -75,8 +82,12 @@ tokio = { version = "1.54.2", features = ["process"] }
 
 # The same as above, so that the tests of that code run on every platform.
 [dev-dependencies]
+base64 = "0.23.1"
+minisign-verify = "0.3.2"
+rfd = { version = "0.18.0", default-features = false, features = ["gtk3"] }
 tauri = { version = "2.13.1", default-features = false, features = ["tray-icon"] }
 tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-updater = { version = "2.14.1", default-features = false }
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["process"] }
 

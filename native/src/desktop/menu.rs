@@ -8,23 +8,33 @@ pub(super) enum Action {
     Open,
     /// Opens the page's view of the node, which has everything about it.
     Node,
+    #[cfg(any(target_os = "macos", test))]
+    Update,
     Quit,
 }
 
 impl Action {
-    const ALL: [Self; 3] = [Self::Open, Self::Node, Self::Quit];
+    const ALL: &[Self] = &[
+        Self::Open,
+        Self::Node,
+        #[cfg(any(target_os = "macos", test))]
+        Self::Update,
+        Self::Quit,
+    ];
 
     pub(super) fn id(self) -> &'static str {
         match self {
             Self::Open => "croffle-open",
             Self::Node => "croffle-node",
+            #[cfg(any(target_os = "macos", test))]
+            Self::Update => "croffle-update",
             Self::Quit => "croffle-quit",
         }
     }
 
     /// `None` for an item of another menu.
     pub(super) fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|action| action.id() == id)
+        Self::ALL.iter().copied().find(|action| action.id() == id)
     }
 }
 
@@ -69,7 +79,20 @@ pub(super) fn badge(state: &str) -> Badge {
     }
 }
 
-pub(super) fn items(state: &str) -> [Item; 5] {
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn update(step: Option<crate::mac_update::Step>) -> Option<Item> {
+    use crate::mac_update::Step;
+
+    match step? {
+        Step::Idle => Some(Item::Action(Action::Update, "Check for Updates…")),
+        Step::Checking => Some(Item::Text("Checking for Updates…")),
+        Step::Downloading => Some(Item::Text("Downloading Update…")),
+        Step::Installing => Some(Item::Text("Installing Update…")),
+        Step::Leaving => None,
+    }
+}
+
+pub(super) fn items(state: &str, update: Option<Item>) -> impl Iterator<Item = Item> {
     let node = status(state);
     let node = if state == "unsupported" {
         // There is nothing to open.
@@ -87,8 +110,10 @@ pub(super) fn items(state: &str) -> [Item; 5] {
         Item::Separator,
         node,
         Item::Separator,
-        Item::Action(Action::Quit, quit),
     ]
+    .into_iter()
+    .chain(update)
+    .chain([Item::Action(Action::Quit, quit)])
 }
 
 #[cfg(test)]
@@ -109,7 +134,7 @@ mod tests {
             ("removed", "Quit croffle"),
             ("orphan", "Quit croffle"),
         ] {
-            let items = items(state);
+            let items: Vec<_> = items(state, None).collect();
             let node = Item::Action(Action::Node, status(state));
             assert!(items.contains(&node), "{state}");
             assert!(items.contains(&Item::Action(Action::Quit, quit)), "{state}");
@@ -118,7 +143,7 @@ mod tests {
 
     #[test]
     fn a_system_without_the_node_only_says_so() {
-        let items = items("unsupported");
+        let items: Vec<_> = items("unsupported", None).collect();
         assert!(items.contains(&Item::Text("Node: Needs macOS 14 or later")));
         assert!(
             !items
@@ -128,8 +153,30 @@ mod tests {
     }
 
     #[test]
+    fn update_checks_are_optional_and_cannot_be_started_twice() {
+        use crate::mac_update::Step;
+
+        for step in [
+            None,
+            Some(Step::Checking),
+            Some(Step::Downloading),
+            Some(Step::Installing),
+        ] {
+            assert!(
+                !items("ready", update(step))
+                    .any(|item| matches!(item, Item::Action(Action::Update, _)))
+            );
+        }
+        // The app can still update on a Mac too old for the node.
+        assert!(
+            items("unsupported", update(Some(Step::Idle)))
+                .any(|item| matches!(item, Item::Action(Action::Update, _)))
+        );
+    }
+
+    #[test]
     fn items_of_other_menus_do_nothing() {
-        for action in Action::ALL {
+        for &action in Action::ALL {
             assert_eq!(Action::from_id(action.id()), Some(action));
         }
         assert_eq!(Action::from_id("quit"), None);

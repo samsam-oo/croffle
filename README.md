@@ -1462,6 +1462,78 @@ can be delayed or blocked by Android, especially after a force stop.
 See [verification steps](docs/quality.md#android-pairing-and-push);
 real Android pairing and delivery have not been verified.
 
+#### Native app updates
+
+**Install a supporting build once.** Updating the engine changes the web
+page, not an installed app. Older builds cannot offer these updates.
+Browsers, Linux and Windows are unchanged.
+
+- **iPhone and Android:** When you open an engine, the app checks whether
+  it is older than the minimum for that phone. It checks again on return
+  to the foreground if at least five minutes have passed since the check.
+  You can decline. An older engine, a timeout or a bad response won't
+  block the app. It tries to offer an update at most once in 24 hours
+  across engines while running; restarting the process resets the limit.
+- **iPhone:** Accept to open croffle's App Store page.
+- **Android:** Google Play asks before an Immediate update and resumes an
+  interrupted update when you return. If Immediate is unavailable, you
+  can open the Google Play listing instead.
+- **Mac (direct distribution only):** Choose **Check for Updates…** in
+  croffle's menu in the menu bar. There is no automatic check. Choose
+  **Install and Restart** to let Tauri verify and replace the app in
+  place, or **Cancel**. Finish work on the bundled node first: restarting
+  interrupts it.
+
+**Preparing a phone release.** Bump the app version in
+`native/Cargo.toml` and the store build number or Android `versionCode`.
+The check compares the installed Tauri package version as a semantic
+version, not the store build number or the engine version.
+
+- For iOS pass the numeric Apple ID from App Store Connect to the Rust
+  build, not the bundle ID. From `native/`, replace `<NUMERIC_ID>` in
+  `cargo tauri ios build -- --config 'env.CROFFLE_APP_STORE_ID="<NUMERIC_ID>"'`.
+  Without a valid ID there's no iPhone update offer.
+- For [Android](#android) rerun `node android/setup.mjs` from `native/`.
+  Play In-App Updates needs an account that owns the app and an eligible
+  release with the same application ID and signing key and a higher
+  `versionCode`. No Firebase setup is needed for updates.
+
+Make the update available to affected users **before** raising that
+platform's minimum in `MOBILE_MINIMUMS` in
+[engine/src/http.rs](engine/src/http.rs) for an engine release. Leave
+the other platform unchanged. Public, uncached `GET /api/app-versions`
+currently returns `{"ios":"0.0.0","android":"0.0.0"}`.
+
+**Preparing a direct Mac release.** Use Tauri CLI 2.13.1. Generate a
+Tauri signing key pair once with `cargo tauri signer generate -w <KEY_PATH>`
+outside the repository. Before the desktop build above, set
+`CROFFLE_UPDATER_ENDPOINT` to your HTTPS feed URL and
+`CROFFLE_UPDATER_PUBKEY` to the contents of the `.pub` file. Without both,
+updates are off. Keep the same bundle ID, feed and key across upgrades;
+use separate feeds and keys for different app variants.
+
+Bump `native/Cargo.toml` for each release. Finish Developer ID signing
+(including [embedding push](#notifications-optional) if used), notarization
+and stapling **before** packaging. For this step only, supply
+`TAURI_SIGNING_PRIVATE_KEY_PATH` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+securely. From `native/`:
+
+```sh
+bash macos/package-update.sh ../target/release/bundle/macos/croffle.app
+```
+
+The script checks the code signature and stapled ticket, then prepares
+`croffle.app.tar.gz` and its `.sig` beside the app without publishing
+them. In a static Tauri JSON feed, set `version` to the signed app
+version. Under `platforms`, give each supported `darwin-aarch64` or
+`darwin-x86_64` entry its archive `url` and the **contents** of its
+`.sig` as `signature`. Feed and archives must share one HTTPS origin;
+no redirects, embedded credentials or fragments. Serve both with HTTP
+200, up to 128 KiB for the feed and 512 MiB per archive. See the
+[security notes](docs/security.md#native-app-updates) and
+[device checks](docs/quality.md#native-app-updates). Store delivery and
+signed Mac replacement are unverified.
+
 #### Choose the server (iPhone and Mac)
 
 The first time you open the iPhone or Mac app, paste one pairing link. It chooses

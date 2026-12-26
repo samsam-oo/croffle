@@ -188,6 +188,12 @@ tied to a single bot: one node holds separate sessions for several bots.
     macOS and iOS bundles allow plain HTTP on the local network; Android
     uses a fixed HTTPS engine and protects the per-origin device key with
     Android Keystore, with no plaintext or web storage fallback;
+  - [native app updates](README.md#native-app-updates) (proposed
+    [0174](docs/adr/0174-native-app-updates.md)): iPhone and Android can
+    offer a store update below the engine release's minimum for that
+    platform (both `0.0.0` for now). Direct Mac builds can opt into
+    signed updates from the menu bar. Store flows and replacement on a
+    real Mac are unverified;
   - the app reads its key store before it redeems a pairing link, so a
     refused store leaves the link unused; if saving
     the new key fails, it revokes the new device, and if that revoke
@@ -2946,6 +2952,7 @@ These items are not decided. Do not treat any of them as a requirement.
 |---|---|---|
 | Dream across chats | proposed | Independent nightly review per bot, richer evidence, note maintenance and actions on ideas endorsed as a direction 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md), [0164](docs/adr/0164-dream-evidence-and-ideas.md)); defaults, limits and approval flow drafted. |
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
+| Native app updates | proposed | [0174](docs/adr/0174-native-app-updates.md): advisory phone checks, Google Play Immediate and a separate, user-initiated Tauri update on Mac. Installation stays with the person at the device. |
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
 | Friends and asking a shared bot | proposed | [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md): separate invitations from friendship, choose people or bots in New chat and confirm a question to a friend's shared bot from a private chat. |
 | Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory under rules written by their owners, and ask the requester before asking the owner. One account per engine superseded by 0163; the host and polling protocol between installations remain. Open: stronger identity and delivery assurances, and limits on AI cost. |

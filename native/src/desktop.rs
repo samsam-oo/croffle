@@ -91,6 +91,8 @@ pub(crate) struct Desktop {
     prompt: Mutex<Option<prompt::Pending>>,
     /// Asks the engine about the node again.
     refresh: Notify,
+    /// Redraws just the menu, without sending a node event to the page.
+    menu_changed: Notify,
 }
 
 impl Desktop {
@@ -104,6 +106,7 @@ impl Desktop {
             shown: Mutex::default(),
             prompt: Mutex::default(),
             refresh: Notify::new(),
+            menu_changed: Notify::new(),
         }
     }
 
@@ -173,6 +176,8 @@ fn session(app: &AppHandle) -> Option<Session> {
 
 /// Adds the icon. Without one the app is an ordinary window.
 pub(crate) fn install(app: &AppHandle) {
+    #[cfg(any(target_os = "macos", test))]
+    crate::mac_update::configure(app);
     match tray(app) {
         Ok(tray) => {
             let _ = app.state::<Desktop>().tray.set(tray);
@@ -189,7 +194,7 @@ fn tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     TrayIconBuilder::with_id("croffle")
         .icon_templated(icon::image(menu::badge(state)))
         .tooltip("croffle")
-        .menu(&native_menu(app, &menu::items(state))?)
+        .menu(&native_menu(app, state)?)
         .on_menu_event(|app, event| {
             if let Some(action) = Action::from_id(event.id().as_ref()) {
                 act(app, action);
@@ -208,12 +213,16 @@ fn tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .build(app)
 }
 
-fn native_menu(app: &AppHandle, items: &[Item]) -> tauri::Result<Menu<Wry>> {
+fn native_menu(app: &AppHandle, state: &str) -> tauri::Result<Menu<Wry>> {
+    #[cfg(any(target_os = "macos", test))]
+    let update = menu::update(crate::mac_update::step(app));
+    #[cfg(not(any(target_os = "macos", test)))]
+    let update = None;
     let menu = Menu::new(app)?;
-    for item in items {
+    for item in menu::items(state, update) {
         match item {
             Item::Text(text) => {
-                menu.append(&MenuItemBuilder::new(*text).enabled(false).build(app)?)?;
+                menu.append(&MenuItemBuilder::new(text).enabled(false).build(app)?)?;
             }
             Item::Action(action, text) => {
                 menu.append(&MenuItemBuilder::with_id(action.id(), text).build(app)?)?;
@@ -235,8 +244,20 @@ async fn keep_state(app: AppHandle) {
         if let Some(main) = app.get_webview_window(MAIN) {
             report(main.as_ref());
         }
-        if states.changed().await.is_err() {
-            return;
+        loop {
+            tokio::select! {
+                changed = states.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    break;
+                }
+                () = desktop.menu_changed.notified() => {
+                    if let Some(tray) = desktop.tray.get() {
+                        set_menu(&app, tray, desktop.state());
+                    }
+                }
+            }
         }
         let state = *states.borrow_and_update();
         // The engine's side may be news as well, but not after a task.
@@ -247,14 +268,23 @@ async fn keep_state(app: AppHandle) {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn refresh_menu(app: &AppHandle) {
+    app.state::<Desktop>().menu_changed.notify_one();
+}
+
+fn set_menu(app: &AppHandle, tray: &TrayIcon, state: &str) {
+    if let Ok(menu) = native_menu(app, state) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
 fn draw(app: &AppHandle, desktop: &Desktop) {
     let Some(tray) = desktop.tray.get() else {
         return;
     };
     let state = desktop.state();
-    if let Ok(menu) = native_menu(app, &menu::items(state)) {
-        let _ = tray.set_menu(Some(menu));
-    }
+    set_menu(app, tray, state);
     let _ = tray.set_icon_templated(Some(icon::image(menu::badge(state))));
     let _ = tray.set_tooltip(Some(format!("croffle\n{}", menu::status(state))));
 }
@@ -323,11 +353,17 @@ fn act(app: &AppHandle, action: Action) {
                 );
             }
         }
+        #[cfg(any(target_os = "macos", test))]
+        Action::Update => crate::mac_update::check(app),
         Action::Quit => quit(app),
     }
 }
 
 fn quit(app: &AppHandle) {
+    #[cfg(any(target_os = "macos", test))]
+    if !crate::mac_update::can_quit(app) {
+        return;
+    }
     shutdown(app);
     app.exit(0);
 }
@@ -419,6 +455,12 @@ pub(crate) fn on_event(app: &AppHandle, event: &RunEvent) {
             if !has_visible_windows || app.state::<Desktop>().hidden.load(Ordering::Relaxed) {
                 show(app);
             }
+        }
+        #[cfg(any(target_os = "macos", test))]
+        RunEvent::ExitRequested { api, code, .. }
+            if *code != Some(tauri::RESTART_EXIT_CODE) && !crate::mac_update::can_quit(app) =>
+        {
+            api.prevent_exit();
         }
         // Also for Command-Q and the end of the login session. The node ends
         // with the pipe to it at the latest.
