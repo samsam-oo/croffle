@@ -31,6 +31,11 @@
   [0089](0089-change-the-answering-bot-and-opt-in-memory-in-channels.md)
   (proposed): changing the answering bot of a connection removes its
   messages kept for quoting (item 10). Events and chats stay.
+- Superseded in part by:
+  [0106](0106-progress-in-slack-and-early-threads-in-discord.md)
+  (proposed): Slack threads show steps through `agents.sessions.setStatus`
+  and a stream, with items 5 and 6 as fallbacks, and a new Discord thread is
+  opened before the typing starts (item 4). The text below is unchanged.
 
 ## Context
 

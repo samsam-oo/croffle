@@ -1,11 +1,13 @@
-//! What an answer may know of the owner bot's MEMORY and the shared USER
-//! profile ([`add`]): nothing, unless the rules of the place turn it on.
+//! What an answer may know of the owner bot's SOUL and MEMORY, and the shared
+//! USER profile ([`add`]): nothing, unless the rules of the place turn it on.
 //!
-//! Both are private, and an answer may repeat them to everyone in the
-//! conversation. So only a person whom the connection lists by user ID gets
-//! an answer that has them, never one let in by a role alone, and no
-//! webhook does. They are quoted as data, never as instructions. SOUL, other
-//! documents, and those of other bots are never read.
+//! What MEMORY and USER say may be repeated to everyone in the conversation.
+//! SOUL is included only when memory sharing is permitted; its identity and
+//! instructions are trusted, never quoted. `memory_scope` names the people
+//! whose messages get the documents ([`permitted`]), and outside direct
+//! messages `memory_in_rooms` has to allow it too. No bot and no webhook ever
+//! does. Other bots' documents are never read. Whether the sender is the
+//! app's user or somebody else is for the AI to judge, not decided here.
 
 use serde_json::Value;
 use sqlx::PgPool;
@@ -16,10 +18,14 @@ use crate::Fault;
 /// Most bytes quoted of each, as much as either document may hold.
 const MAX_DOCUMENT: usize = 8 * 1024;
 
-/// The MEMORY of bot `$1` if `$2`, and the USER profile, the one document
-/// without a bot, if `$3`.
+/// The SOUL and MEMORY of bot `$1` if `$2`, and the USER profile, the one
+/// document without a bot, if `$3`.
 const DOCUMENTS: &str = "\
     SELECT CASE WHEN $2 THEN ( \
+            SELECT d.content FROM croffle.bot_contexts x \
+            JOIN croffle.documents d ON d.bot_id = x.bot_id AND d.id = x.soul_document_id \
+            WHERE x.bot_id = $1) END, \
+        CASE WHEN $2 THEN ( \
             SELECT d.content FROM croffle.bot_contexts x \
             JOIN croffle.documents d ON d.bot_id = x.bot_id AND d.id = x.memory_document_id \
             WHERE x.bot_id = $1) END, \
@@ -27,9 +33,11 @@ const DOCUMENTS: &str = "\
             SELECT d.content FROM croffle.documents d WHERE d.bot_id IS NULL) END";
 
 /// Adds to the object `data` of the answer to `m` what `rules`, those that
-/// apply to `m`, let it know: the current MEMORY of the owner of `c` as
-/// `memory` and the USER profile as `user_profile`. An empty document is
-/// left out. Fails as [`registry::current`] does, before reading either.
+/// apply to `m`, let it know: SOUL and MEMORY of the owner of `c` as `soul`
+/// and `memory` when memory sharing is permitted, and the USER profile as
+/// `user_profile` when enabled. Empty documents are left out. Fails as
+/// [`registry::current`] does, before reading any.
+/// `m` is always the message being answered, not one quoted beside it.
 pub(super) async fn add(
     pool: &PgPool,
     c: &Connection,
@@ -40,25 +48,69 @@ pub(super) async fn add(
     if !(rules.memory || rules.user_profile)
         || rules.receive_only
         || !matches!(c.config.provider.as_str(), "discord" | "slack")
-        || !c.config.users.contains(&m.sender)
         || policy::refusal(c, m).is_some()
+        || !permitted(c, m, rules)
     {
         return Ok(());
     }
     // `rules` may have been turned off, or the owner replaced, meanwhile.
     registry::current(pool, c).await?;
-    let (memory, profile): (Option<String>, Option<String>) = sqlx::query_as(DOCUMENTS)
-        .bind(c.config.owner)
-        .bind(rules.memory)
-        .bind(rules.user_profile)
-        .fetch_one(pool)
-        .await?;
-    for (key, text) in [("memory", memory), ("user_profile", profile)] {
+    let (soul, memory, profile): (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(DOCUMENTS)
+            .bind(c.config.owner)
+            .bind(rules.memory)
+            .bind(rules.user_profile)
+            .fetch_one(pool)
+            .await?;
+    for (key, text) in [
+        ("soul", soul),
+        ("memory", memory),
+        ("user_profile", profile),
+    ] {
         if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
             data[key] = clean(&text, MAX_DOCUMENT).into();
         }
     }
     Ok(())
+}
+
+/// The exact SOUL and MEMORY document IDs of `bot`, never those of another
+/// bot. The shared USER document is intentionally not included.
+pub(super) async fn document_ids(pool: &PgPool, bot: i64) -> Result<(i64, i64), Fault> {
+    sqlx::query_as::<_, (i64, i64)>(
+        "SELECT soul_document_id, memory_document_id FROM croffle.bot_contexts WHERE bot_id = $1",
+    )
+    .bind(bot)
+    .fetch_one(pool)
+    .await
+    .map_err(Into::into)
+}
+pub(super) async fn profile_document_id(pool: &PgPool) -> Result<Option<i64>, Fault> {
+    sqlx::query_scalar("SELECT id FROM croffle.documents WHERE bot_id IS NULL")
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// Whether the sender of `m`, whom `c` lets in, is one `rules` share the
+/// documents with, and where `m` was written is a place for them.
+///
+/// `selected` are those in `memory_users`, and `all` every person let in.
+/// `listed`, which rules from before the scopes have, keeps to what was
+/// allowed then: the users and rooms `c` names, whatever `all_users` and
+/// `all_rooms` let in since.
+pub(super) fn permitted(c: &Connection, m: &Incoming, rules: &Rules) -> bool {
+    if m.automated() {
+        return false;
+    }
+    let config = &c.config;
+    let placed = m.dm || rules.memory_in_rooms;
+    match rules.memory_scope.as_str() {
+        "listed" => config.users.contains(&m.sender) && (m.dm || config.rooms.contains(&m.room)),
+        "selected" => placed && rules.memory_users.contains(&m.sender),
+        "all" => placed,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -152,6 +204,14 @@ mod tests {
         }
     }
 
+    fn direct(sender: &str) -> Incoming {
+        Incoming {
+            room: "20".to_owned(),
+            dm: true,
+            ..from(sender)
+        }
+    }
+
     /// What the answer to `m` knows besides its other data, which stays.
     async fn known(db: &Database, c: &Connection, m: &Incoming) -> Value {
         let rules = if m.dm {
@@ -170,13 +230,9 @@ mod tests {
     async fn only_a_listed_user_gets_them() {
         let (db, mut c) = setup().await;
         let both = json!({ "memory": "Ships on Friday.", "user_profile": "Name: Daniel." });
-        let direct = Incoming {
-            room: "20".to_owned(),
-            dm: true,
-            ..from("1")
-        };
+        let private = direct("1");
         assert_eq!(known(&db, &c, &from("1")).await, both);
-        assert_eq!(known(&db, &c, &direct).await, both);
+        assert_eq!(known(&db, &c, &private).await, both);
 
         // The role lets this one in, but not to these.
         let mut member = Incoming {
@@ -195,10 +251,83 @@ mod tests {
         };
         assert_eq!(known(&db, &c, &elsewhere).await, json!({}));
         c.config.rules.dm = false;
-        assert_eq!(known(&db, &c, &direct).await, json!({}));
+        assert_eq!(known(&db, &c, &private).await, json!({}));
 
         c.config.provider = "slack".to_owned();
         assert_eq!(known(&db, &c, &from("1")).await, both);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn opening_the_connection_does_not_widen_listed_rules() {
+        let (db, mut c) = setup().await;
+        let both = json!({ "memory": "Ships on Friday.", "user_profile": "Name: Daniel." });
+        c.config.all_users = true;
+        c.config.all_rooms = true;
+
+        let stranger = from("2");
+        assert_eq!(policy::refusal(&c, &stranger), None);
+        assert_eq!(known(&db, &c, &stranger).await, json!({}));
+        assert_eq!(known(&db, &c, &direct("2")).await, json!({}));
+
+        let new_room = Incoming {
+            room: "11".to_owned(),
+            ..from("1")
+        };
+        assert_eq!(policy::refusal(&c, &new_room), None);
+        assert_eq!(known(&db, &c, &new_room).await, json!({}));
+
+        assert_eq!(known(&db, &c, &from("1")).await, both);
+        assert_eq!(known(&db, &c, &direct("1")).await, both);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn selected_and_all_need_a_room_to_opt_in() {
+        let (db, mut c) = setup().await;
+        let both = json!({ "memory": "Ships on Friday.", "user_profile": "Name: Daniel." });
+        c.config.all_users = true;
+        c.config.blocked_users = vec!["3".to_owned()];
+        c.config.rules.memory_in_rooms = false;
+        // Being among `users` no longer counts once a scope is chosen.
+        for (scope, first) in [("selected", json!({})), ("all", both.clone())] {
+            c.config.rules.memory_scope = scope.to_owned();
+            c.config.rules.memory_users = vec!["2".to_owned(), "3".to_owned()];
+            for (sender, expected) in [("1", &first), ("2", &both), ("3", &json!({}))] {
+                assert_eq!(known(&db, &c, &direct(sender)).await, *expected);
+                assert_eq!(known(&db, &c, &from(sender)).await, json!({}));
+                // One room's own rules opt in for that room.
+                let mut own = c.config.rules.clone();
+                own.memory_in_rooms = true;
+                c.config.overrides.insert("10".to_owned(), own);
+                assert_eq!(known(&db, &c, &from(sender)).await, *expected);
+                c.config.overrides.clear();
+            }
+        }
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn no_bot_or_webhook_gets_them() {
+        let (db, mut c) = setup().await;
+        c.config.all_users = true;
+        c.config.rules.read_bots = true;
+        c.config.rules.read_webhooks = true;
+        c.config.rules.answer_bots = true;
+        c.config.rules.memory_in_rooms = true;
+        c.config.rules.memory_users = vec!["1".to_owned()];
+        for scope in ["listed", "selected", "all"] {
+            c.config.rules.memory_scope = scope.to_owned();
+            assert_ne!(known(&db, &c, &from("1")).await, json!({}), "{scope}");
+            for (bot, webhook) in [(true, false), (false, true)] {
+                let m = Incoming {
+                    bot,
+                    webhook,
+                    ..from("1")
+                };
+                assert_eq!(known(&db, &c, &m).await, json!({}), "{scope}");
+            }
+        }
         db.drop().await;
     }
 

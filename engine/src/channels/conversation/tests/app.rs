@@ -1,0 +1,1048 @@
+//! App-tool access in managed channel turns.
+
+use std::net::IpAddr;
+
+use super::*;
+use crate::auth::{Auth, Kind};
+use crate::channels::registry;
+use crate::{http, outbound};
+
+mod login;
+mod screenshots;
+
+const NODES: &str = r#"/nodes {"op":"list"}"#;
+
+const DOC_CONTEXT: &str = r#"/doc {"op":"context"}"#;
+
+const READ_GUIDE: &str = r#"/skill {"op":"read","name":"channel-setup"}"#;
+
+const ADD_SERVER: &str = r#"/manage {"op":"change_mcp","body":{"op":"add","name":"Notion","url":"https://mcp.notion.com/mcp"}}"#;
+
+/// A Discord connection with app tools whose bot sets up MCP servers without
+/// asking, where it may manage croffle at all.
+async fn with_automatic_setup(manage: bool) -> Live {
+    with_setup(manage, "auto").await
+}
+
+/// [`with_automatic_setup`] under the `mcp_setup` mode `setup`; every other
+/// approval is automatic.
+async fn with_setup(manage: bool, setup: &str) -> Live {
+    let live = Live::with(
+        "Done.",
+        "discord",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+        }),
+    )
+    .await;
+    let bot = live.c.config.owner;
+    store(
+        &live,
+        &settings::permissions_key(bot),
+        json!({ "manage": manage }),
+    )
+    .await;
+    set_up_mcp(&live, setup).await;
+    live
+}
+
+/// Sets the `mcp_setup` mode of the answering bot to `mode`.
+async fn set_up_mcp(live: &Live, mode: &str) {
+    let approvals = json!({
+        "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
+        "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
+        "mcp_setup": mode,
+    });
+    store(
+        live,
+        &settings::approvals_key(live.c.config.owner),
+        approvals,
+    )
+    .await;
+}
+
+async fn store(live: &Live, key: &str, value: Value) {
+    let mut tx = live.db.pool.begin().await.expect("begin");
+    settings::put(&mut tx, live.c.sponsor, key, &value, false)
+        .await
+        .expect("store the setting");
+    tx.commit().await.expect("commit");
+}
+
+fn connect_request(id: &str) -> Incoming {
+    Incoming {
+        id: id.to_owned(),
+        room: GUILD_ROOM.to_owned(),
+        sender: GUILD_USER.to_owned(),
+        text: "노션 연결해 줘".to_owned(),
+        mentioned: true,
+        ..Incoming::default()
+    }
+}
+
+/// The registered MCP servers.
+async fn servers(live: &Live) -> Vec<Value> {
+    let stored = settings::get(&live.db.pool, "mcp").await.expect("registry");
+    stored.map_or_else(Vec::new, |registry| {
+        registry["servers"].as_array().expect("servers").clone()
+    })
+}
+
+async fn approvals(live: &Live) -> Vec<(i64, String, String)> {
+    sqlx::query_as("SELECT id, action, state FROM croffle.approvals ORDER BY id")
+        .fetch_all(&live.db.pool)
+        .await
+        .expect("approvals")
+}
+
+/// The paired device of the person who decides, and the engine it reaches
+/// over HTTP.
+struct Person {
+    id: i64,
+    key: String,
+    engine: String,
+}
+
+impl Person {
+    /// Serves the engine of `live` and pairs a device with it.
+    async fn of(live: &Live) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let engine = format!("http://{}", listener.local_addr().expect("address"));
+        tokio::spawn(server::serve(
+            listener,
+            http::router(live.state.clone()),
+            IngressPolicy::default(),
+            std::future::pending(),
+        ));
+        let auth = Auth::new(live.db.pool.clone());
+        let token = auth.issue(Kind::Device).await.expect("issue a token");
+        let device = auth
+            .redeem(&token, Kind::Device, IpAddr::from([127, 0, 0, 2]))
+            .await
+            .expect("pair a device");
+        Self {
+            id: device.id,
+            key: device.key,
+            engine,
+        }
+    }
+
+    async fn send(&self, path: &str, headers: &[(&str, &str)], body: &Value) -> reqwest::Response {
+        let mut request = outbound::client()
+            .expect("client")
+            .post(format!("{}{path}", self.engine))
+            .bearer_auth(&self.key)
+            .json(body);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.send().await.expect("an answer")
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> Value {
+        let response = self.send(path, &[], body).await;
+        assert_eq!(response.status().as_u16(), 200);
+        serde_json::from_str(&response.text().await.expect("a body")).expect("JSON")
+    }
+}
+
+#[tokio::test]
+async fn automatic_setup_connects_an_mcp_server_for_the_answering_bot_alone() {
+    let live = with_automatic_setup(true).await;
+    live.look_up(&[ADD_SERVER, r#"/mcp {"op":"list"}"#]);
+    live.process(&live.state, &connect_request("600"))
+        .await
+        .expect("answer");
+    let replies: Vec<Value> = live
+        .replies()
+        .into_iter()
+        .map(|reply| serde_json::from_str(&reply.expect("an answer")).expect("JSON"))
+        .collect();
+    let id = replies[0]["id"].as_str().expect("the new server's ID");
+    assert_eq!(
+        replies[1]["servers"],
+        json!([{ "id": id, "name": "Notion" }])
+    );
+    assert_eq!(
+        servers(&live).await,
+        [json!({
+            "id": id, "name": "Notion", "url": "https://mcp.notion.com/mcp",
+            "bot_ids": [live.c.config.owner],
+        })]
+    );
+    assert!(approvals(&live).await.is_empty());
+    live.db.drop().await;
+}
+
+/// The permission opens nothing of `/manage` but the two setup requests, and
+/// what is refused leaves nothing to approve.
+#[tokio::test]
+async fn a_channel_message_cannot_manage_anything_else() {
+    let live = with_automatic_setup(false).await;
+    live.look_up(&[ADD_SERVER]);
+    live.process(&live.state, &connect_request("600"))
+        .await
+        .expect("a refused request does not fail the answer");
+    assert!(matches!(live.replies().as_slice(), [Err(_)]));
+    assert!(servers(&live).await.is_empty());
+    assert!(approvals(&live).await.is_empty());
+    live.db.drop().await;
+
+    let live = with_automatic_setup(true).await;
+    let refused = [
+        r#"/manage {"op":"mcp"}"#,
+        r#"/manage {"op":"channels"}"#,
+        r#"/manage {"op":"create_bot","body":{"name":"Other"}}"#,
+        r#"/manage {"op":"change_mcp","body":{"op":"remove","id":"0123456789abcdef"}}"#,
+        r#"/manage {"op":"change_mcp","body":{"op":"add","name":"All","url":"https://mcp.example.com/mcp","bot_ids":null}}"#,
+        r#"/manage {"op":"change_mcp","body":{"op":"add","name":"Run","stdio":{"command":"npx"},"node_id":1}}"#,
+        // Not a server of this bot.
+        r#"/manage {"op":"change_mcp_oauth","body":{"op":"start","id":"0123456789abcdef"}}"#,
+        r#"/ask {"question":"Connect?"}"#,
+    ];
+    live.look_up(&refused);
+    live.process(&live.state, &connect_request("601"))
+        .await
+        .expect("refused requests do not fail the answer");
+    let replies = live.replies();
+    assert_eq!(replies.len(), refused.len());
+    for (request, reply) in refused.iter().zip(replies) {
+        assert!(reply.is_err(), "{request}: {reply:?}");
+    }
+    assert!(servers(&live).await.is_empty());
+    assert!(approvals(&live).await.is_empty());
+    live.db.drop().await;
+}
+
+/// On Manual a server is added only by a paired device, and a sign-in waits
+/// for one in every mode. The conversation is told once that a device is
+/// needed, not what for.
+#[tokio::test]
+async fn setup_is_handed_to_a_paired_device_and_the_conversation_told() {
+    let live = with_setup(true, "manual").await;
+    let person = Person::of(&live).await;
+    let post = async |body: Value| person.post("/api/manage", &body).await;
+
+    live.look_up(&[ADD_SERVER]);
+    let asked = connect_request("600");
+    let deciding = async {
+        live.fake.until("channels/600/messages", 1).await;
+        assert!(servers(&live).await.is_empty());
+        let mut waiting = approvals(&live).await;
+        let (id, action, state) = waiting.pop().expect("a request");
+        assert_eq!(
+            (action.as_str(), state.as_str()),
+            ("/manage change_mcp", "pending")
+        );
+        let shown = post(json!({ "approval_id": id, "action": "review" })).await;
+        assert_eq!(
+            shown["request"]["body"]["bot_ids"],
+            json!([live.c.config.owner])
+        );
+        post(json!({ "approval_id": id, "action": "approve", "values": {} })).await;
+    };
+    let ((), answered) = tokio::join!(deciding, live.process(&live.state, &asked));
+    answered.expect("answer");
+    let added = servers(&live).await;
+    assert_eq!(added[0]["bot_ids"], json!([live.c.config.owner]));
+    let posted: Vec<String> = live
+        .calls()
+        .into_iter()
+        .filter(|(method, _)| method == "channels/600/messages")
+        .map(|(_, body)| body["content"].as_str().expect("text").to_owned())
+        .collect();
+    let [notice, answer] = posted.as_slice() else {
+        panic!("one notice and the answer: {posted:?}");
+    };
+    assert!(notice.contains("croffle 앱") && !notice.contains("Notion"));
+    assert_eq!(answer, "Done.");
+
+    set_up_mcp(&live, "auto").await;
+    let id = added[0]["id"].as_str().expect("an ID");
+    let start =
+        format!(r#"/manage {{"op":"change_mcp_oauth","body":{{"op":"start","id":"{id}"}}}}"#);
+    live.look_up(&[&start]);
+    let asked = connect_request("601");
+    let denying = async {
+        live.fake.until("channels/601/messages", 1).await;
+        let mut waiting = approvals(&live).await;
+        let (id, action, state) = waiting.pop().expect("a sign-in to open");
+        assert_eq!(
+            (action.as_str(), state.as_str()),
+            ("/manage change_mcp_oauth", "pending")
+        );
+        live.state
+            .chat
+            .decide(person.id, id, false)
+            .await
+            .expect("deny the sign-in");
+    };
+    let ((), answered) = tokio::join!(denying, live.process(&live.state, &asked));
+    answered.expect("answer");
+    assert!(matches!(live.replies().as_slice(), [Ok(_), Err(_)]));
+    live.db.drop().await;
+}
+
+async fn permissions(live: &mut Live, values: &[(&str, bool)]) {
+    let mut config = live.c.config.clone();
+    config.permissions.insert(
+        config.owner,
+        values
+            .iter()
+            .map(|(name, allowed)| ((*name).to_owned(), *allowed))
+            .collect(),
+    );
+    live.c = registry::save(
+        &live.db.pool,
+        live.c.sponsor,
+        Some(&live.c.id),
+        Some(live.c.revision),
+        config,
+        None,
+    )
+    .await
+    .expect("set channel permissions");
+}
+
+#[tokio::test]
+async fn an_automatic_reply_uploads_to_its_bound_destination() {
+    let mut live = Live::with(
+        "Uploaded.",
+        "discord",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+        }),
+    )
+    .await;
+    permissions(&mut live, &[("files.upload", true)]).await;
+    let upload = r#"/discord {"op":"upload","files":[{"name":"note.txt","text":"private note"}]}"#;
+    live.look_up(&[upload, upload]);
+    let incoming = Incoming {
+        id: "600".to_owned(),
+        room: GUILD_ROOM.to_owned(),
+        sender: GUILD_USER.to_owned(),
+        text: "send this file here".to_owned(),
+        mentioned: true,
+        ..Incoming::default()
+    };
+    live.process(&live.state, &incoming)
+        .await
+        .expect("automatic upload answer");
+    assert_eq!(live.modes(), ["scoped"]);
+    let replies = live.replies();
+    assert_eq!(replies.len(), 2);
+    let result: Value = serde_json::from_str(replies[0].as_ref().expect("upload succeeded"))
+        .expect("platform result JSON");
+    assert_eq!(result["message"], GUILD_POSTED);
+    assert!(replies[1].is_err(), "a repeated upload must not run again");
+    let posted = live.calls();
+    assert_eq!(
+        posted
+            .iter()
+            .filter(|(method, _)| method == "channels/600/messages")
+            .count(),
+        2,
+        "the file and the final answer both go to the current channel"
+    );
+    live.db.drop().await;
+}
+
+#[tokio::test]
+async fn an_automatic_reply_reads_only_the_current_message_without_history() {
+    let live = Live::with(
+        "It has an attachment.",
+        "slack",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+        }),
+    )
+    .await;
+    let action = r#"/slack {"op":"attachments"}"#;
+    live.look_up(&[action]);
+    live.fake.past.lock().expect("fake provider").insert(
+        "conversations.history".to_owned(),
+        (
+            Duration::ZERO,
+            json!({
+                "ok": true,
+                "messages": [{
+                    "ts": "1700000000.000311",
+                    "files": [{"id":"F0FAKEFILE","name":"brief.txt","size":12}]
+                }]
+            }),
+        ),
+    );
+    let incoming = Incoming {
+        id: "1700000000.000311".to_owned(),
+        text: "what is attached?".to_owned(),
+        ..asked_as("1700000000.000311")
+    };
+    live.process(&live.state, &incoming)
+        .await
+        .expect("automatic attachment lookup");
+    let replies = live.replies();
+    assert_eq!(replies.len(), 1);
+    let result: Value = serde_json::from_str(replies[0].as_ref().expect("attachment lookup"))
+        .expect("attachment JSON");
+    assert_eq!(result["files"][0]["id"], "F0FAKEFILE");
+    assert_eq!(result["files"][0]["name"], "brief.txt");
+    assert!(result["files"][0].get("url").is_none());
+    live.db.drop().await;
+}
+
+#[tokio::test]
+async fn an_automatic_reply_cannot_read_an_older_file_without_history() {
+    let live = Live::with(
+        "No.",
+        "slack",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+        }),
+    )
+    .await;
+    live.look_up(&[
+        r#"/slack {"op":"read_file","message":"1700000000.000299","payload":"F0FAKEFILE"}"#,
+    ]);
+    let incoming = Incoming {
+        id: "1700000000.000312".to_owned(),
+        text: "read the old file".to_owned(),
+        ..asked_as("1700000000.000312")
+    };
+    live.process(&live.state, &incoming)
+        .await
+        .expect("denied file request does not fail the answer");
+    assert!(live.replies()[0].is_err());
+    assert!(!live.fake.called("conversations.history", 1));
+    live.db.drop().await;
+}
+
+/// Waits until the AI got the reply to its tool call number `count`.
+async fn until_replied(live: &Live, count: usize) {
+    timeout(Duration::from_secs(5), async {
+        while live.replies().len() < count {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("app tool result was not returned");
+}
+
+/// A human sender gets the opted-in app tool through the isolated
+/// conversation, and a live update does not replay it in the final run, also
+/// when a guide was read after it.
+#[tokio::test]
+async fn a_human_can_use_app_tools_without_replaying_them_on_update() {
+    let mut live = Live::with(
+        "Done.",
+        "slack",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+            "live_updates": true,
+        }),
+    )
+    .await;
+    live.follow_updates();
+    live.look_up(&[NODES, READ_GUIDE]);
+
+    let old = Incoming {
+        sender: "U0TESTOTHER".to_owned(),
+        text: "before".to_owned(),
+        ..asked_as("1700000000.000300")
+    };
+    hear(&live.db.pool, &live.c, &old).await;
+    let hold = live.hold();
+    let pause = live.dir.path().join("pause");
+    fs::write(&pause, "").expect("pause after tool use");
+    let incoming = Incoming {
+        text: "check nodes".to_owned(),
+        ..asked_as("1700000000.000301")
+    };
+    assert_eq!(
+        super::super::super::policy::refusal(&live.c, &incoming),
+        None
+    );
+    let answering = async {
+        live.process(&live.state, &incoming)
+            .await
+            .expect("process accepted human message");
+    };
+    let update = async {
+        live.until_asked(1).await;
+        fs::remove_file(&hold).expect("start app tool");
+        until_replied(&live, 2).await;
+        hear(&live.db.pool, &live.c, &edit(&old, "after")).await;
+        fs::remove_file(&pause).expect("continue the answer");
+    };
+    let ((), ()) = tokio::join!(update, answering);
+    assert_eq!(live.modes(), ["scoped"]);
+    assert_eq!(live.replies().len(), 2);
+    let reply = live.replies().remove(0).expect("app tool result");
+    let result: Value = serde_json::from_str(&reply).expect("nodes JSON");
+    assert_eq!(result["nodes"], json!([]));
+    live.db.drop().await;
+}
+
+/// Reading a guide changes nothing, so an answer that did only that is still
+/// written anew when a message it quotes is edited meanwhile.
+#[tokio::test]
+async fn an_answer_that_only_read_a_guide_still_follows_an_edit() {
+    let mut live = Live::with(
+        "Outdated.",
+        "slack",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+        }),
+    )
+    .await;
+    live.follow_updates();
+    live.look_up(&[READ_GUIDE]);
+    let old = Incoming {
+        sender: "U0TESTOTHER".to_owned(),
+        text: "before".to_owned(),
+        ..asked_as("1700000000.000300")
+    };
+    hear(&live.db.pool, &live.c, &old).await;
+    let pause = live.dir.path().join("pause");
+    fs::write(&pause, "").expect("pause after tool use");
+    let incoming = asked_as("1700000000.000301");
+    let update = async {
+        until_replied(&live, 1).await;
+        fs::remove_file(live.dir.path().join("lookup")).expect("read it only once");
+        hear(&live.db.pool, &live.c, &edit(&old, "after")).await;
+        // The first run never gets to answer.
+        live.until_asked(2).await;
+        fs::write(live.dir.path().join("answer"), "Refreshed.").expect("a new answer");
+        fs::remove_file(&pause).expect("continue the answer");
+    };
+    let (done, ()) = tokio::join!(live.process(&live.state, &incoming), update);
+    assert_eq!(done, Ok(()));
+    assert_eq!(live.modes(), ["scoped", "scoped"]);
+    assert!(matches!(live.replies().as_slice(), [Ok(_)]));
+    let prompts = live.asked();
+    assert_eq!(texts(&prompts[0]["history"]), ["before"]);
+    assert_eq!(texts(&prompts[1]["history"]), ["after"]);
+    let calls = live.calls();
+    assert_eq!(names(&calls), ["chat.postMessage"]);
+    assert_eq!(calls[0].1["text"], "Refreshed.");
+    live.db.drop().await;
+}
+
+/// An answer reads the built-in guides its tool description names even where
+/// everything else asks first and "Manage croffle" is off: reading one asks
+/// nobody, sets nothing up, and posts nothing but the answer.
+#[tokio::test]
+async fn an_automatic_reply_reads_guides_without_a_permission_or_an_approval() {
+    for (provider, incoming, post) in [
+        ("discord", connect_request("600"), "channels/600/messages"),
+        ("slack", asked("노션 연결해 줘"), "chat.postMessage"),
+    ] {
+        let live = Live::with(
+            "Done.",
+            provider,
+            json!({
+                "receive_only": false,
+                "reply": "thread",
+                "typing": false,
+                "app_tools": true,
+            }),
+        )
+        .await;
+        let state = live
+            .state
+            .clone()
+            .with_approval_mode(crate::config::ApprovalMode::Manual);
+        let guides = ["channel-setup", "mcp", provider];
+        let reads = guides.map(|name| format!("/skill {}", json!({ "op": "read", "name": name })));
+        live.look_up(&reads.each_ref().map(String::as_str));
+        live.process(&state, &incoming).await.expect("answer");
+
+        assert_eq!(live.modes(), ["scoped"], "{provider}");
+        let replies = live.replies();
+        assert_eq!(replies.len(), guides.len(), "{provider}");
+        for (name, reply) in guides.iter().zip(replies) {
+            let guide: Value =
+                serde_json::from_str(&reply.expect("a guide")).expect("a JSON answer");
+            assert_eq!(guide["name"], *name);
+            let content = guide["content"].as_str().expect("content");
+            assert!(!content.trim().is_empty(), "{provider}: {name}");
+        }
+        assert!(approvals(&live).await.is_empty(), "{provider}");
+        assert!(servers(&live).await.is_empty(), "{provider}");
+        let posted: Vec<Value> = live
+            .calls()
+            .into_iter()
+            .filter(|(method, _)| method == post)
+            .map(|(_, mut body)| {
+                let text = if provider == "slack" {
+                    "text"
+                } else {
+                    "content"
+                };
+                body[text].take()
+            })
+            .collect();
+        assert_eq!(posted, ["Done."], "{provider}");
+        live.db.drop().await;
+    }
+}
+
+/// App tools stay unavailable to automated senders even when enabled, and to
+/// a person when the connection has opted out.
+#[tokio::test]
+async fn app_tools_are_not_exposed_when_off_or_to_automated_senders() {
+    let mut live = Live::with(
+        "Done.",
+        "slack",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+            "read_bots": true,
+            "answer_bots": true,
+        }),
+    )
+    .await;
+    live.c.config.all_users = true;
+    let bot = Incoming {
+        sender: "U0OTHERBOT".to_owned(),
+        bot: true,
+        ..asked_as("1700000000.000303")
+    };
+    assert_eq!(live.process(&live.state, &bot).await, Ok(()));
+    assert_eq!(live.modes(), ["isolated"]);
+
+    live.c.config.rules.app_tools = false;
+    let human = asked_as("1700000000.000304");
+    assert_eq!(live.process(&live.state, &human).await, Ok(()));
+    assert_eq!(live.modes(), ["isolated", "isolated"]);
+    live.db.drop().await;
+}
+
+/// An answer that runs away with tool calls, or retries an offline node, is
+/// ended without a post, and the next message is answered.
+#[tokio::test]
+async fn an_answer_that_runs_away_is_ended_and_the_next_one_posted() {
+    let live = with_setup(false, "auto").await;
+    let ran = |live: &Live| {
+        let replies = live.replies();
+        fs::remove_file(live.dir.path().join("replies")).expect("forget the replies");
+        replies
+    };
+
+    live.look_up(&[READ_GUIDE; 138]);
+    let start = tokio::time::Instant::now();
+    let ended = live.process(&live.state, &connect_request("700")).await;
+    assert_eq!(ended.err(), Some(Fault::Runaway));
+    let replies = ran(&live);
+    let ran_at_most = 8 + (start.elapsed().as_secs() / 2) as usize;
+    let answered = replies.iter().filter(|reply| reply.is_ok()).count();
+    assert!(
+        (8..=ran_at_most).contains(&answered),
+        "{answered} calls ran"
+    );
+    let refused = replies
+        .iter()
+        .filter(|reply| {
+            reply
+                .as_ref()
+                .is_err_and(|told| told.starts_with("runaway: "))
+        })
+        .count();
+    assert_eq!(refused, 2);
+    assert_eq!(replies.len(), answered + refused);
+
+    live.look_up(&["/run ls"; 40]);
+    let ended = live.process(&live.state, &connect_request("701")).await;
+    assert_eq!(ended.err(), Some(Fault::Runaway));
+    assert_eq!(ran(&live), vec![Err("unavailable".to_owned()); 3]);
+
+    let endings: Vec<String> = sqlx::query_scalar(
+        "SELECT text FROM croffle.events WHERE kind = 'ai_failed' ORDER BY cursor",
+    )
+    .fetch_all(&live.db.pool)
+    .await
+    .expect("endings");
+    assert_eq!(endings, ["runaway", "runaway"]);
+    let open: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.sessions WHERE ai_turn IS NOT NULL")
+            .fetch_one(&live.db.pool)
+            .await
+            .expect("open turns");
+    assert_eq!(open, 0);
+
+    fs::remove_file(live.dir.path().join("lookup")).expect("no more tool calls");
+    live.process(&live.state, &connect_request("702"))
+        .await
+        .expect("the next answer");
+    live.db.drop().await;
+}
+
+/// A manual screen decision is bound to the channel turn and its explicit
+/// node. Denying it dispatches no action and releases the hidden turn lease.
+#[tokio::test]
+async fn a_channel_screen_tool_waits_for_and_honors_manual_denial() {
+    let mut live = Live::with(
+        "Done.",
+        "slack",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+        }),
+    )
+    .await;
+    live.c.config.all_users = true;
+    let node: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash, name) \
+         VALUES ('node', $1, 'channel screen') RETURNING id",
+    )
+    .bind(vec![17u8; 32])
+    .fetch_one(&live.db.pool)
+    .await
+    .expect("add an offline node");
+    crate::nodes::grant(&live.db.pool, node, crate::node_wire::SCREEN)
+        .await
+        .expect("grant screen");
+    let action = format!(r#"/computer@{node} {{"type":"list_windows"}}"#);
+    live.look_up(&[&action]);
+    let incoming = Incoming {
+        text: "show windows".to_owned(),
+        ..asked_as("1700000000.000305")
+    };
+    assert_eq!(
+        super::super::super::policy::refusal(&live.c, &incoming),
+        None
+    );
+    let hold = live.hold();
+    let state = live
+        .state
+        .clone()
+        .with_approval_mode(crate::config::ApprovalMode::Manual);
+    let answering = async {
+        live.process(&state, &incoming)
+            .await
+            .expect("process accepted human message");
+    };
+    let approval = async {
+        live.until_asked(1).await;
+        fs::remove_file(&hold).expect("start the app tool");
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(id) = sqlx::query_scalar::<_, i64>(
+                    "SELECT id FROM croffle.approvals \
+                     WHERE action = $1 AND state = 'pending' ORDER BY id DESC LIMIT 1",
+                )
+                .bind(&action)
+                .fetch_optional(&live.db.pool)
+                .await
+                .expect("find approval")
+                {
+                    live.state
+                        .chat
+                        .decide(live.c.sponsor, id, false)
+                        .await
+                        .expect("deny screen action");
+                    break id;
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("channel approval was not requested")
+    };
+    let (approval, ()) = tokio::join!(approval, answering);
+    assert!(matches!(live.replies().as_slice(), [Err(_)]));
+    let (state, turn): (String, Option<i64>) = sqlx::query_as(
+        "SELECT a.state, s.ai_turn FROM croffle.approvals a \
+         JOIN croffle.sessions s ON s.id = a.session_id WHERE a.id = $1",
+    )
+    .bind(approval)
+    .fetch_one(&live.db.pool)
+    .await
+    .expect("approval and channel lease");
+    assert_eq!(state, "denied");
+    assert_eq!(turn, None);
+    live.db.drop().await;
+}
+
+/// A Discord turn can persist an explicit MEMORY fact and bot identity with
+/// normal document tools, then recall both in a fresh turn while USER is off.
+#[tokio::test]
+async fn discord_doc_tools_remember_facts_and_identity_without_exposing_other_profiles() {
+    let live = Live::with(
+        "Remembered.",
+        "discord",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+            "memory": true,
+            "user_profile": false,
+            "memory_scope": "all",
+            "memory_in_rooms": true,
+        }),
+    )
+    .await;
+    let other = live
+        .state
+        .chat
+        .create(live.c.sponsor, "Other profile")
+        .await
+        .expect("create an independent bot");
+    let other_bot = live
+        .state
+        .chat
+        .session_bot(live.c.sponsor, other)
+        .await
+        .expect("other profile bot");
+    let (memory_id, memory_version, soul_id, soul_version): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT m.id, m.version, s.id, s.version \
+             FROM croffle.bot_contexts c \
+             JOIN croffle.documents m ON m.id = c.memory_document_id \
+             JOIN croffle.documents s ON s.id = c.soul_document_id \
+             WHERE c.bot_id = $1",
+    )
+    .bind(live.c.config.owner)
+    .fetch_one(&live.db.pool)
+    .await
+    .expect("owner documents");
+    let other_memory_id: i64 =
+        sqlx::query_scalar("SELECT memory_document_id FROM croffle.bot_contexts WHERE bot_id = $1")
+            .bind(other_bot)
+            .fetch_one(&live.db.pool)
+            .await
+            .expect("other bot memory");
+    sqlx::query("UPDATE croffle.documents SET content = $2 WHERE id = $1")
+        .bind(memory_id)
+        .bind("Apollo release decision: Friday.")
+        .execute(&live.db.pool)
+        .await
+        .expect("seed own memory");
+    sqlx::query("UPDATE croffle.documents SET content = 'My name is Assistant.' WHERE id = $1")
+        .bind(soul_id)
+        .execute(&live.db.pool)
+        .await
+        .expect("seed own SOUL");
+    sqlx::query("UPDATE croffle.documents SET content = $2 WHERE id = $1")
+        .bind(other_memory_id)
+        .bind("OTHER PROFILE SECRET")
+        .execute(&live.db.pool)
+        .await
+        .expect("seed other memory");
+    sqlx::query(
+        "UPDATE croffle.documents SET content = 'USER PROFILE SECRET' WHERE bot_id IS NULL",
+    )
+    .execute(&live.db.pool)
+    .await
+    .expect("seed shared profile");
+
+    let memory_edit = format!(
+        "/doc {}",
+        json!({
+            "op": "edit",
+            "id": memory_id,
+            "version": memory_version,
+            "content": "Apollo release decision: Friday. The user explicitly asked me to remember this.",
+        }),
+    );
+    let soul_edit = format!(
+        "/doc {}",
+        json!({
+            "op": "edit",
+            "id": soul_id,
+            "version": soul_version,
+            "content": "My name is Bell, as the user explicitly requested.",
+        }),
+    );
+    let foreign_edit = format!(
+        "/doc {}",
+        json!({
+            "op": "edit",
+            "id": other_memory_id,
+            "version": 1,
+            "content": "overwritten by another profile",
+        }),
+    );
+    live.look_up(&[DOC_CONTEXT, &memory_edit, &soul_edit, &foreign_edit]);
+    let first = Incoming {
+        id: "601".to_owned(),
+        room: GUILD_ROOM.to_owned(),
+        sender: GUILD_USER.to_owned(),
+        text: "이제 네 이름은 벨이야. 기억을 바꾸라고.".to_owned(),
+        mentioned: true,
+        ..Incoming::default()
+    };
+    let auto = live
+        .state
+        .clone()
+        .with_approval_mode(crate::config::ApprovalMode::Auto);
+    live.process(&auto, &first)
+        .await
+        .expect("process explicit Discord memory request");
+    assert_eq!(live.modes(), ["scoped"]);
+    let replies = live.replies();
+    assert_eq!(replies.len(), 4);
+    let context: Value =
+        serde_json::from_str(replies[0].as_ref().expect("context")).expect("context JSON");
+    assert_eq!(context["memory"]["id"], memory_id);
+    assert!(
+        context["memory"]["content"]
+            .as_str()
+            .expect("memory content")
+            .contains("Apollo release decision")
+    );
+    assert!(
+        context["soul"]["content"]
+            .as_str()
+            .expect("SOUL content")
+            .contains("My name is Assistant")
+    );
+    assert!(context.get("user").is_none(), "USER profile was opted out");
+    let read: Value = serde_json::from_str(replies[1].as_ref().expect("read")).expect("read JSON");
+    assert_eq!(read["id"], memory_id);
+    assert!(
+        read["content"]
+            .as_str()
+            .expect("read content")
+            .contains("Apollo release decision")
+    );
+    assert!(
+        replies[2].is_ok(),
+        "the requested memory and identity are writable"
+    );
+    assert!(
+        replies[3].is_err(),
+        "a different bot's document is not writable"
+    );
+
+    let own_content: String =
+        sqlx::query_scalar("SELECT content FROM croffle.documents WHERE id = $1")
+            .bind(memory_id)
+            .fetch_one(&live.db.pool)
+            .await
+            .expect("updated own memory");
+    let own_soul: String =
+        sqlx::query_scalar("SELECT content FROM croffle.documents WHERE id = $1")
+            .bind(soul_id)
+            .fetch_one(&live.db.pool)
+            .await
+            .expect("updated SOUL");
+    let other_content: String =
+        sqlx::query_scalar("SELECT content FROM croffle.documents WHERE id = $1")
+            .bind(other_memory_id)
+            .fetch_one(&live.db.pool)
+            .await
+            .expect("untouched other memory");
+    assert!(own_content.contains("explicitly asked me to remember"));
+    assert!(own_soul.contains("My name is Bell"));
+    assert_eq!(other_content, "OTHER PROFILE SECRET");
+
+    live.look_up(&[DOC_CONTEXT]);
+    let next = Incoming {
+        id: "602".to_owned(),
+        text: "What did I ask you to remember, and what is your name?".to_owned(),
+        ..first
+    };
+    live.process(&auto, &next)
+        .await
+        .expect("fresh Discord turn recalls documents");
+    assert_eq!(live.modes(), ["scoped", "scoped"]);
+    let next_context: Value = serde_json::from_str(
+        live.replies()
+            .last()
+            .and_then(|result| result.as_ref().ok())
+            .expect("fresh context"),
+    )
+    .expect("fresh context JSON");
+    assert!(
+        next_context["memory"]["content"]
+            .as_str()
+            .expect("fresh memory content")
+            .contains("explicitly asked me to remember")
+    );
+    assert!(
+        next_context["soul"]["content"]
+            .as_str()
+            .expect("fresh SOUL content")
+            .contains("My name is Bell")
+    );
+    assert!(!next_context.to_string().contains("USER PROFILE SECRET"));
+    assert!(!next_context.to_string().contains("OTHER PROFILE SECRET"));
+    let asked = live.asked();
+    let prompt = asked.last().expect("fresh prompt");
+    assert!(
+        prompt["memory"]
+            .as_str()
+            .expect("prompt memory")
+            .contains("explicitly asked me to remember")
+    );
+    assert!(
+        !prompt["memory"]
+            .as_str()
+            .expect("prompt memory")
+            .contains("USER PROFILE SECRET")
+    );
+    assert!(!prompt.to_string().contains("OTHER PROFILE SECRET"));
+    live.db.drop().await;
+}
+
+/// `/doc` is not a route around a user's MEMORY and USER profile opt-outs.
+#[tokio::test]
+async fn channel_document_tools_deny_access_when_private_context_is_off() {
+    let live = Live::with(
+        "No private context.",
+        "discord",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+            "memory": false,
+            "user_profile": false,
+        }),
+    )
+    .await;
+    live.look_up(&[DOC_CONTEXT]);
+    let incoming = Incoming {
+        id: "603".to_owned(),
+        room: GUILD_ROOM.to_owned(),
+        sender: GUILD_USER.to_owned(),
+        text: "read your private profile".to_owned(),
+        mentioned: true,
+        ..Incoming::default()
+    };
+    live.process(&live.state, &incoming)
+        .await
+        .expect("a denied tool does not fail the channel reply");
+    assert_eq!(live.modes(), ["scoped"]);
+    assert_eq!(live.replies().len(), 1);
+    assert!(
+        live.replies()[0].is_err(),
+        "opted-out documents stay inaccessible"
+    );
+    let data = live.asked().pop().expect("prompt data");
+    assert!(data.get("memory").is_none());
+    assert!(data.get("user_profile").is_none());
+    live.db.drop().await;
+}
