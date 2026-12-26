@@ -1289,6 +1289,9 @@ formatting tool to see its shortcut. The empty "Search chats" and
 
 #### Page addresses
 
+The browser tab shows the current page or chat title followed by
+“— Croffle”. Chat titles may also appear in your browser history.
+
 The address bar names the chat or Settings page you are on, so you can
 copy it, bookmark it, reload it, or open it in a new window and land on
 the same page. The browser's Back and Forward buttons move between the

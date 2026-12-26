@@ -61,6 +61,15 @@ function pageLabel(
     const title = SETTINGS[section];
     return typeof title === "string" ? `Settings · ${title}` : "Settings";
   }
+  return chatPageLabel(chat, threads, chats);
+}
+
+/** History can resolve earlier conversations; the tab uses the visible one. */
+export function chatPageLabel(
+  chat: string | null,
+  threads: Labels["threads"],
+  chats?: Labels["chats"],
+): string {
   switch (chat) {
     case null:
     case "list":
@@ -84,7 +93,7 @@ function pageLabel(
     );
   }
   const id = parseRouteId(parent);
-  if (id === null) return "Chats";
+  if (id === null || chats === undefined) return "Chats";
   const title = chats.get(id)?.title ?? "Chat";
   if (detail === "messages") return `${title} · Message`;
   if (detail === "screen") return `${title} · Screen`;
