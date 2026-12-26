@@ -556,6 +556,11 @@
   @media (width < 64rem) {
     container: chat / size;
   }
+
+  /* The conversation already compensates for changes above the reader. */
+  & [role="log"] {
+    overflow-anchor: none;
+  }
 }
 
 /* Make room for the thread by putting the model beside the field. */

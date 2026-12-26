@@ -1,4 +1,4 @@
-/** An entry of the log and how far below the scroller's top it starts, in pixels. */
+/** An entry and its position in the scrollable content, in pixels. */
 export interface Anchor {
   readonly key: string;
   readonly offset: number;
@@ -30,20 +30,22 @@ export function captureAnchors(
       high = middle;
     }
   }
+  const origin = top - scroller.scrollTop;
   const anchors: Anchor[] = [];
   for (let index = low; index < Math.min(count, low + COUNT); index += 1) {
     const entry = entries.item(index);
     const key = keys[index];
     if (entry !== null && key !== undefined) {
-      anchors.push({ key, offset: entry.getBoundingClientRect().top - top });
+      anchors.push({ key, offset: entry.getBoundingClientRect().top - origin });
     }
   }
   return anchors;
 }
 
 /**
- * Scrolls so the first remembered entry still shown sits where it was, after
- * entries came or went above it or browser scroll anchoring moved the view.
+ * Apply only the distance the entry moved in the content. Its position in
+ * the viewport also includes any scrolling since the last scroll event;
+ * that belongs to the reader, even while a page or a resize is settling.
  */
 export function restoreAnchors(
   scroller: HTMLElement,
@@ -55,11 +57,9 @@ export function restoreAnchors(
     const index = keys.indexOf(anchor.key);
     const entry = index === -1 ? null : entries.item(index);
     if (entry !== null) {
-      const shift =
-        entry.getBoundingClientRect().top -
-        scroller.getBoundingClientRect().top -
-        anchor.offset;
-      if (shift !== 0) {
+      const origin = scroller.getBoundingClientRect().top - scroller.scrollTop;
+      const shift = entry.getBoundingClientRect().top - origin - anchor.offset;
+      if (Math.abs(shift) >= 0.5) {
         scroller.scrollTop += shift;
       }
       return;

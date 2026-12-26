@@ -92,7 +92,7 @@ const activityStates: Readonly<
 /** Distance from the bottom, in pixels, that still counts as following the conversation. */
 const FOLLOW_SLACK = 48;
 
-/** Distance from an end of the log, in pixels, at which more past it loads. */
+/** Distance from an end of the log for filling, paging down and short logs. */
 const EDGE = 160;
 
 /** How long the message a link opened stays marked once in sight, in milliseconds. */
@@ -138,10 +138,35 @@ function latestGap(element: HTMLElement): number {
         element.clientHeight;
 }
 
-/** How much could scroll without the paging buttons sharing the pane. */
-function scrollRange(element: HTMLElement): number {
+/** The runway is room to scroll, not loaded history. */
+function runwayHeight(runway: HTMLElement | null): number {
+  return runway?.getBoundingClientRect().height ?? 0;
+}
+
+/** How much real content could scroll without paging buttons sharing the pane. */
+function scrollRange(element: HTMLElement, runway: number): number {
   const pane = element.parentElement?.clientHeight ?? 0;
-  return element.scrollHeight - Math.max(element.clientHeight, pane);
+  const content = Math.ceil(element.scrollHeight - runway);
+  return content - Math.max(element.clientHeight, pane);
+}
+
+/** Look ahead only as the reader scrolls up, not on opening or filling. */
+function nearStart(
+  element: HTMLElement,
+  runway: HTMLElement | null,
+  scrolling = false,
+): boolean {
+  const edge =
+    scrolling && runway !== null
+      ? Math.max(EDGE, 1.5 * element.clientHeight)
+      : EDGE;
+  return element.scrollTop - runwayHeight(runway) < edge;
+}
+
+/** Movement still to be reported by a scroll event, excluding a layout clamp. */
+function pendingScroll(element: HTMLElement, lastTop: number): number {
+  const end = element.scrollHeight - element.clientHeight;
+  return element.scrollTop - Math.min(lastTop, end);
 }
 
 /** Scrolls `entry` to the middle, or to its start when taller than the view. */
@@ -709,6 +734,7 @@ export function Conversation({
 }) {
   const headingId = useId();
   const scroller = useRef<HTMLDivElement>(null);
+  const runway = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLOListElement>(null);
   const following = useRef(true);
@@ -725,6 +751,8 @@ export function Conversation({
   // A button steps one page only; scrolling can keep going in that direction.
   const heading = useRef<"fill" | "older" | "newer" | null>("fill");
   const [short, setShort] = useState(false);
+  // A folded page can add no height at all, even at the end of the runway.
+  const [stalled, setStalled] = useState(false);
   // The events shown when more was last asked for: one view asks only once.
   const asked = useRef<readonly ChatEvent[] | null>(null);
   // Asked back to the latest messages, which may still have to load.
@@ -740,7 +768,7 @@ export function Conversation({
     readonly view: number;
     readonly content: number;
   } | null>(null);
-  // Scrolling into an edge asks once, then again only after leaving it.
+  // A correction alone must not ask again, even when a page adds no height.
   const armed = useRef({ older: true, newer: true });
   const [receipts] = useState(() => new Receipts());
   const [leads] = useState(() => new GroupLeads());
@@ -1161,6 +1189,7 @@ export function Conversation({
     centered.current = null;
     following.current = true;
     anchors.current = [];
+    lastTop.current = scroller.current?.scrollTop ?? 0;
     heading.current = "fill";
     asked.current = null;
     jumping.current = false;
@@ -1210,7 +1239,7 @@ export function Conversation({
         heading.current =
           history.newer &&
           gap < EDGE &&
-          (!history.older || element.scrollTop >= EDGE)
+          (!history.older || !nearStart(element, runway.current))
             ? "newer"
             : "fill";
         setAwayFrom(latestGap(element) > EDGE ? bot.sessionId : null);
@@ -1232,14 +1261,18 @@ export function Conversation({
         return;
       }
     }
+    let pending = pendingScroll(element, lastTop.current);
     if (history.newer || centered.current !== null) {
       following.current = false;
     } else if (jumping.current) {
       jumping.current = false;
       heading.current = "fill";
       following.current = true;
+    } else if (pending < 0 && !nearEnd(element)) {
+      following.current = false;
     }
     if (following.current && pinBottom) {
+      pending = 0;
       element.scrollTop = element.scrollHeight;
       // A question taller than the view just came: it reads from its start.
       const at = keys.findIndex(
@@ -1256,21 +1289,6 @@ export function Conversation({
         }
       }
     } else if (entries !== undefined) {
-      // With the entries above the view as they were, nothing moved it but
-      // the reader, whose scrolling under way a correction would stop.
-      const shown = shownKeys.current;
-      const top = shown.indexOf(anchors.current[0]?.key ?? "");
-      if (
-        top !== -1 &&
-        shown.every((key, at) => at > top || keys[at] === key)
-      ) {
-        shownKeys.current = keys;
-        if (!history.newer && nearEnd(element)) {
-          following.current = true;
-          setAwayFrom(null);
-        }
-        return;
-      }
       restoreAnchors(element, entries, keys, anchors.current);
       // Paged back to the latest message while at the end: follow again.
       if (!history.newer && nearEnd(element)) {
@@ -1280,7 +1298,8 @@ export function Conversation({
     if (following.current) {
       setAwayFrom(null);
     }
-    lastTop.current = element.scrollTop;
+    // The next event should see the reader's movement but not our correction.
+    lastTop.current = element.scrollTop - pending;
     shownKeys.current = keys;
     anchors.current =
       entries === undefined ? [] : captureAnchors(element, entries, keys);
@@ -1289,6 +1308,7 @@ export function Conversation({
     pinBottom,
     history.newer,
     history.older,
+    short,
     linkedKey,
     linkCursor,
     bot.sessionId,
@@ -1306,7 +1326,7 @@ export function Conversation({
       ) {
         return;
       }
-      if (!history.newer && heading.current !== "older") {
+      if (!history.newer && heading.current === "newer") {
         heading.current = "fill";
       }
       // While both edges stay in reach, one scroll gets one page. A folded
@@ -1316,7 +1336,7 @@ export function Conversation({
         heading.current !== null &&
         heading.current !== "fill" &&
         !armed.current[heading.current] &&
-        scrollRange(element) < EDGE
+        scrollRange(element, runwayHeight(runway.current)) < EDGE
       ) {
         heading.current = history.newer ? null : "fill";
       }
@@ -1331,7 +1351,8 @@ export function Conversation({
         direction !== null &&
         history.older &&
         history.failed !== "older" &&
-        element.scrollTop < EDGE
+        (direction === "fill" || armed.current.older) &&
+        nearStart(element, runway.current, direction === "older")
       ) {
         if (direction === "fill") {
           if (!history.full) {
@@ -1353,10 +1374,12 @@ export function Conversation({
     if (element !== null) {
       // With both edges in reach, changing direction to make room for
       // another scroll could just load the page the reader came from.
-      setShort(scrollRange(element) < EDGE);
+      const height = runwayHeight(runway.current);
+      setShort(scrollRange(element, height) < EDGE);
+      setStalled(history.loading === null && element.scrollTop < height);
       pageAtEdge(element);
     }
-  }, [pageAtEdge]);
+  }, [history.loading, pageAtEdge]);
 
   // Keeps the latest message, or the one a link just opened, in view when the
   // pane appears or changes size, such as when the message field grows.
@@ -1398,6 +1421,13 @@ export function Conversation({
     };
     const observer = new ResizeObserver(() => {
       const entries = list.current?.children;
+      let pending = pendingScroll(element, lastTop.current);
+      if (pending !== 0) {
+        centered.current = null;
+        if (pending < 0 && !nearEnd(element)) {
+          following.current = false;
+        }
+      }
       const kept = centered.current;
       const entry =
         kept === null
@@ -1412,6 +1442,7 @@ export function Conversation({
         };
         following.current = false;
       } else if (following.current && pinned.current && !toggled) {
+        pending = 0;
         element.scrollTop = element.scrollHeight;
       } else if (entries !== undefined) {
         restoreAnchors(element, entries, shownKeys.current, anchors.current);
@@ -1421,11 +1452,11 @@ export function Conversation({
       if (toggled || (kept === null && atEnd)) {
         following.current = atEnd && !history.newer;
       }
-      setShort(scrollRange(element) < EDGE);
+      setShort(scrollRange(element, runwayHeight(runway.current)) < EDGE);
       setAwayFrom(
         !following.current && latestGap(element) > EDGE ? bot.sessionId : null,
       );
-      lastTop.current = element.scrollTop;
+      lastTop.current = element.scrollTop - pending;
       fitted.current = {
         width: element.clientWidth,
         height: element.clientHeight,
@@ -1443,6 +1474,24 @@ export function Conversation({
       observer.disconnect();
     };
   }, [bot.sessionId, history.newer]);
+
+  const earlier =
+    history.older &&
+    (short ? history.full || history.newer : stalled) &&
+    history.failed !== "older" &&
+    seeking === null ? (
+      <Button
+        variant="ghost"
+        size="sm"
+        className="shrink-0 self-center rounded-full"
+        disabled={history.loading !== null}
+        onClick={() => {
+          step("older");
+        }}
+      >
+        Load earlier messages
+      </Button>
+    ) : null;
 
   return (
     <section
@@ -1565,23 +1614,7 @@ export function Conversation({
         {/* Paging state floats over the log's edges, so the composer never
             moves; what floats over the log stays within it. */}
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          {short &&
-          history.older &&
-          (history.full || history.newer) &&
-          history.failed !== "older" &&
-          seeking === null ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="shrink-0 self-center rounded-full"
-              disabled={history.loading !== null}
-              onClick={() => {
-                step("older");
-              }}
-            >
-              Load earlier messages
-            </Button>
-          ) : null}
+          {short ? earlier : null}
           {/* The scrolling log takes focus, so the keyboard can scroll it
               too. It is the containing block of what it positions, such as
               visually hidden names, so nothing in it reaches past it to
@@ -1630,12 +1663,19 @@ export function Conversation({
                   anchors.current = captureAnchors(element, entries, keys);
                 }
               }
-              setAwayFrom(
-                !following.current && latestGap(element) > EDGE
-                  ? bot.sessionId
-                  : null,
-              );
-              if (element.scrollTop >= EDGE || moved > 0) {
+              const latest =
+                asksShown && asks.length > 0 ? latestGap(element) : gap;
+              const showJump = !following.current && latest > EDGE;
+              if (away !== showJump) {
+                setAwayFrom(showJump ? bot.sessionId : null);
+              }
+              if (
+                stalled &&
+                element.scrollTop >= runwayHeight(runway.current)
+              ) {
+                setStalled(false);
+              }
+              if (short && moved > 0) {
                 armed.current.older = true;
               }
               if (gap >= EDGE || moved < 0) {
@@ -1645,9 +1685,19 @@ export function Conversation({
               // leave both ends in reach, without another scroll event.
               if (
                 moved < 0 &&
-                element.scrollTop < EDGE &&
-                armed.current.older
+                !following.current &&
+                history.older &&
+                history.failed !== "older" &&
+                (!short || armed.current.older) &&
+                nearStart(element, runway.current, true)
               ) {
+                // On a long log, more upward movement after the page came
+                // in is enough. Never require a trip back down to rearm.
+                if (!short) {
+                  armed.current.older =
+                    history.loading !== "older" &&
+                    asked.current !== history.events;
+                }
                 heading.current = "older";
               } else if (moved > 0 && gap < EDGE && armed.current.newer) {
                 heading.current = "newer";
@@ -1664,6 +1714,26 @@ export function Conversation({
               sm:px-6
             "
           >
+            {/* A fast scroll can move past the first loaded message before
+                its page arrives, without ever losing the whole thread. */}
+            {history.older && !short ? (
+              <div
+                ref={runway}
+                data-slot="history-runway"
+                className="flex h-3/4 shrink-0 items-center justify-center"
+              >
+                {history.loading === "older" ? (
+                  <span
+                    aria-hidden="true"
+                    className="text-xs text-muted-foreground"
+                  >
+                    Loading…
+                  </span>
+                ) : (
+                  earlier
+                )}
+              </div>
+            ) : null}
             {/* A touch screen that shows the chat alone at sm and up, such
                 as a phone on its side, has little height once the keyboard
                 is up: the last message sits almost at the log's bottom. */}
