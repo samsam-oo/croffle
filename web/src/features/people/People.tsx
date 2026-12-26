@@ -260,8 +260,9 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
         <div
           role="alert"
           className={cn(
-            "mx-3 my-2 flex shrink-0 flex-wrap items-center gap-2 rounded-lg",
-            "bg-destructive/10 p-2 text-sm text-destructive",
+            "flex shrink-0 flex-wrap items-center gap-2 rounded-lg p-2",
+            "bg-destructive/10 text-sm text-destructive",
+            !directory && "mx-3 my-2",
           )}
         >
           {notice}
@@ -350,51 +351,32 @@ export function PeoplePane({
   readonly onBot: (id: number) => void;
 }) {
   const { api, data, route, room, threads, submit, run, busy } = people;
-  const local = data?.rooms.find((local) => local.room.id === room);
-  const thread = threads.find((thread) => thread.id === room);
-  const external = route === CREATE || route === JOIN;
-  const title =
-    room !== null
-      ? (thread?.title ?? "Shared chat")
-      : route === HOME
-        ? "People"
-        : route === OTHER
-          ? "Other engines"
-          : route === CREATE
-            ? "Create room"
-            : "Join room";
-  return (
-    <section aria-label={title} className="flex min-h-0 flex-1 flex-col">
-      <div
-        className={cn(
-          "flex min-h-16 shrink-0 items-center gap-2",
-          "px-4 titlebar-pt-1",
-        )}
-      >
-        {navigation}
-        {external || route === OTHER ? (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={external ? "Back to other engines" : "Back to People"}
-            onClick={() => {
-              show(external ? OTHER : HOME);
-            }}
-          >
-            <ChevronLeft aria-hidden="true" className="size-5" />
-          </Button>
-        ) : (
+  const loading = people.notice === null &&
+    (route === HOME ? api === null : data === null) && (
+      <p role="status" className="text-muted-foreground">
+        Loading People&#8230;
+      </p>
+    );
+
+  if (room !== null) {
+    const local = data?.rooms.find((local) => local.room.id === room);
+    const title =
+      threads.find((thread) => thread.id === room)?.title ?? "Shared chat";
+    return (
+      <section aria-label={title} className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-16 shrink-0 items-center gap-2 px-4">
+          {navigation}
           <Users aria-hidden="true" className="size-5 shrink-0" />
-        )}
-        <h2 className="min-w-0 truncate text-lg font-semibold">
-          <bdi>
-            <PlainText text={title} strict />
-          </bdi>
-        </h2>
-      </div>
-      {people.notice}
-      {room !== null ? (
-        data === null ? null : local === undefined ? (
+          <h2 className="min-w-0 truncate text-lg font-semibold">
+            <bdi>
+              <PlainText text={title} strict />
+            </bdi>
+          </h2>
+        </div>
+        {people.notice}
+        {data === null ? (
+          <div className="px-4">{loading}</div>
+        ) : local === undefined ? (
           <p className="p-4">This chat is not available.</p>
         ) : (
           <Room
@@ -406,57 +388,99 @@ export function PeoplePane({
             busy={busy}
             inbox={people.inbox}
           />
-        )
-      ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          <div
-            className="
-              mx-auto flex w-full thread-width flex-col gap-4 px-4 pb-6
-            "
-          >
-            {route === HOME ? (
-              <>
-                {threads
-                  .filter((thread) => thread.pending)
-                  .map(({ id, title }) => (
-                    <Button
-                      key={id}
-                      variant="secondary"
-                      className="justify-start"
-                      onClick={() => {
-                        people.review(id);
-                      }}
-                    >
-                      <LockKeyhole aria-hidden="true" className="size-4" />
-                      <span className="truncate">
-                        Private request · {title}
-                      </span>
-                    </Button>
-                  ))}
-                {api === null ? (
-                  data !== null && people.notice !== null ? (
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        show(OTHER);
-                      }}
-                    >
-                      Other engines
-                    </Button>
-                  ) : null
-                ) : (
-                  <Contacts
-                    key={api.accounts.me.id}
-                    api={api}
-                    bots={engine.bots}
-                    onBot={onBot}
-                    onPair={engine.pair}
-                    onExternal={() => {
-                      show(OTHER);
-                    }}
-                  />
-                )}
-              </>
+        )}
+      </section>
+    );
+  }
+
+  const home = route === HOME;
+  const title = home
+    ? "People"
+    : route === OTHER
+      ? "Other engines"
+      : route === CREATE
+        ? "Create room"
+        : "Join room";
+  const notices = (
+    <>
+      {people.notice}
+      {home &&
+        threads.map(({ id, title, pending }) =>
+          pending ? (
+            <Button
+              key={id}
+              variant="secondary"
+              className="min-w-0 justify-start"
+              onClick={() => {
+                people.review(id);
+              }}
+            >
+              <LockKeyhole aria-hidden="true" className="size-4" />
+              <span className="truncate">Private request · {title}</span>
+            </Button>
+          ) : null,
+        )}
+    </>
+  );
+
+  return (
+    <section
+      aria-label={title}
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+    >
+      <div
+        className="
+          mx-auto flex w-full thread-width flex-col gap-4 px-4 pt-3 safe-bottom
+          sm:px-6 sm:pt-8
+        "
+      >
+        {home && api !== null ? (
+          <Contacts
+            key={api.accounts.me.id}
+            navigation={navigation}
+            notices={notices}
+            api={api}
+            bots={engine.bots}
+            onBot={onBot}
+            onPair={engine.pair}
+            onExternal={() => {
+              show(OTHER);
+            }}
+          />
+        ) : (
+          <>
+            <div className="flex min-h-12 items-center gap-2">
+              {navigation}
+              {!home && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={
+                    route === OTHER ? "Back to People" : "Back to other engines"
+                  }
+                  onClick={() => {
+                    show(route === OTHER ? HOME : OTHER);
+                  }}
+                >
+                  <ChevronLeft aria-hidden="true" className="size-5" />
+                </Button>
+              )}
+              <h2 className="text-xl font-semibold">{title}</h2>
+            </div>
+            {notices}
+            {loading}
+            {home ? (
+              data !== null && people.notice !== null ? (
+                <Button
+                  variant="secondary"
+                  className="self-start"
+                  onClick={() => {
+                    show(OTHER);
+                  }}
+                >
+                  Other engines
+                </Button>
+              ) : null
             ) : route === OTHER ? (
               <>
                 <p className="text-muted-foreground">
@@ -491,15 +515,9 @@ export function PeoplePane({
                 busy={busy}
               />
             )}
-          </div>
-        </div>
-      )}
-      {people.notice === null &&
-      (route === HOME ? api === null : data === null) ? (
-        <p role="status" className="p-4 text-muted-foreground">
-          Loading People…
-        </p>
-      ) : null}
+          </>
+        )}
+      </div>
     </section>
   );
 }

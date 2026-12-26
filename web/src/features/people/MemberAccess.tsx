@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { Badge, Button, cn } from "../../ui";
+import { Button } from "../../ui";
 import { PersonHeading } from "./ProfileAvatar";
 import type { AccountAction, PeopleApi, User } from "./types";
 
@@ -64,10 +64,12 @@ export function MemberAccess({
   return (
     <>
       <PersonHeading person={member} />
-      <div className="flex justify-center gap-2">
-        <Badge variant="secondary">{roles[member.role]}</Badge>
-        {member.suspended ? <Badge variant="warning">Suspended</Badge> : null}
-      </div>
+      <p className="text-center text-sm text-muted-foreground">
+        {roles[member.role]}
+        {member.suspended ? (
+          <span className="text-warning"> · Suspended</span>
+        ) : null}
+      </p>
       {selected === undefined ? (
         <div className="flex flex-wrap justify-center gap-2">
           {options.map(({ label }) => (
@@ -84,12 +86,7 @@ export function MemberAccess({
           ))}
         </div>
       ) : (
-        <div
-          className={cn(
-            "flex flex-col items-start gap-3 rounded-xl",
-            "bg-surface p-4",
-          )}
-        >
+        <div className="flex flex-col gap-3">
           <h3 className="font-semibold wrap-anywhere">
             {selected.label} · @{member.username}
           </h3>
