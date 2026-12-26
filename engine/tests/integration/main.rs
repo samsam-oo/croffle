@@ -22,6 +22,7 @@ mod channels;
 mod chat;
 mod chat_upgrade;
 mod connect;
+mod connect_upgrade;
 mod document_ai;
 mod documents;
 mod events;

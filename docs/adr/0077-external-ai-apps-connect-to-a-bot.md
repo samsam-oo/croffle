@@ -18,6 +18,29 @@
   [0012](0012-security-principles.md), and
   [0015](0015-local-network-transport-and-ingress.md) (who can reach the
   engine).
+- Superseded in part by: [0093](0093-connected-apps-read-the-bots-live-knowledge.md)
+  (proposed; its direction owner-directed 2026-12-22), only for what
+  `knowledge:read` covers in items 3 and 4 and for editing the external
+  profile and notes in item 5: with that permission an app reaches the
+  bot's current MEMORY and knowledge documents, not only shared notes.
+  It also answers the open question on sharing existing documents. The
+  text below is unchanged.
+- Superseded in part by: [0098](0098-connected-apps-chat-with-the-bot.md)
+  (proposed; its direction owner-directed 2026-12-22), for `ask` only: item
+  4, what item 3 keeps out of its reach, and the alternative "`ask` as a
+  normal chat turn", which is now chosen. An app allowed to chat gets the
+  bot's ordinary direct chat with its context and tools. Items 1, 2, 5,
+  and 6 stay for everything else. The text below is unchanged.
+- Superseded in part by:
+  [0112](0112-no-profile-or-notes-for-connected-apps-in-settings.md)
+  (proposed; asked for by the user 2026-12-22): item 5, only that the user
+  publishes submitted information as a note in the app. The text below is
+  unchanged.
+- Superseded in part by:
+  [0119](0119-no-separate-profile-or-notes-for-connected-apps.md)
+  (proposed; directed by the user 2026-12-22): the external profile and
+  shared notes in items 3 and 5. `get_profile` returns only the bot's name,
+  and the notes became documents. The text below is unchanged.
 - Not to be confused with [0062](0062-mcp-servers-assigned-to-bots.md) and
   [0068](0068-oauth-sign-in-for-mcp-servers.md), where croffle is the MCP
   client and signs in elsewhere. Here croffle is the MCP server and the
