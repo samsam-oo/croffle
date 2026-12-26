@@ -520,11 +520,14 @@ export function ThisComputer({
   return (
     <>
       <SettingsSection id={id} busy={checking && !running}>
-        <SettingsGroup layout="list">
+        <SettingsGroup>
           <div
             role="region"
             aria-label="This computer"
-            className="flex min-w-0 flex-col gap-2"
+            className="
+              flex min-w-0 flex-col gap-2 px-3 py-2
+              sm:px-4 sm:py-3
+            "
           >
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <div
