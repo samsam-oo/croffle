@@ -1,6 +1,7 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -16,11 +17,11 @@ import {
   ErrorSchema,
   EventSchema,
 } from "../../generated/croffle/v1/envelope_pb";
+import { applyLocal } from "../chat/manageLocal";
 import type { Bot, ChatEvent, Engine, NodeInfo } from "../connection";
+import { navigate } from "../shell/navigation";
 import { openScreen, type ScreenPhase } from "./screen";
 import { ScreenPanel } from "./ScreenPanel";
-import { StepShots } from "./shots";
-import { plainCanvas } from "../../test/canvas";
 
 /** Not a real key; only used to prove it stays out of URLs. */
 const KEY = "0123456789abcdef".repeat(4);
@@ -172,6 +173,7 @@ function fakeEngine(overrides: Partial<Engine> = {}): Engine {
     key: KEY,
     bots: [ada, ben, cleo],
     nodes: [],
+    defaultBrowser: false,
     devices: [],
     events: [],
     pair: vi.fn(),
@@ -203,9 +205,6 @@ const otherNode: NodeInfo = {
 /** The chat the panel floats over. */
 const CHAT = 1n;
 
-/** The step screenshots of the chat under test. */
-let shots = new StepShots();
-
 /** The panel over a chat Ada leads; a group chat names its `members`. */
 function panel(
   engine: Engine,
@@ -218,10 +217,16 @@ function panel(
       sessionId={sessionId}
       bot={ada}
       members={members}
-      shots={shots}
     />
   );
 }
+
+/** Opens the page of the chat `sessionId`, as a press on its row does. */
+const openChat = (sessionId: bigint) => {
+  act(() => {
+    navigate("chat", String(sessionId));
+  });
+};
 
 function lastSocket(): FakeSocket {
   const socket = FakeSocket.instances.at(-1);
@@ -249,14 +254,30 @@ const viewed = () =>
     .queryByRole("region", { name: /^Screen of/ })
     ?.getAttribute("aria-label") ?? null;
 
-/** The viewer's title, such as "Studio" or "Ada · Cloud"; null while closed. */
+/**
+ * The viewer's title, such as "Studio", "Ada · Cloud", or "Ada · Default
+ * browser", not a choice of the same name; null while closed.
+ */
 const subject = () => {
   const frame = screen.queryByLabelText("Screen preview");
   return frame === null
     ? null
-    : within(frame).getByText(/(?:Studio|Laptop|Cloud|Backup|Den)$/)
-        .textContent;
+    : within(frame).getByText(
+        /(?:Studio|Laptop|Cloud|Backup|Den|Default browser)$/,
+        { ignore: "button, button *" },
+      ).textContent;
 };
+/** The title of the live browser, which shows the others to choose from. */
+const browserTitle = () =>
+  screen.getByRole("button", { name: /^Change browser: / });
+/** What the group `name` offers, as `[name, pressed]`. */
+const choicesOf = (name: string) =>
+  within(screen.getByRole("group", { name }))
+    .getAllByRole("button")
+    .map((choice) => [
+      choice.textContent,
+      choice.getAttribute("aria-pressed") === "true",
+    ]);
 /** The source the one switch on the page has pressed. */
 const source = () =>
   within(screen.getByRole("group", { name: "Screen source" }))
@@ -293,6 +314,25 @@ async function startPreview(user: UserEvent) {
   return { socket, rfb: lastRfb() };
 }
 
+/** Previews the computer and waits until it is live. */
+async function goLive(user: UserEvent) {
+  const started = await startPreview(user);
+  act(() => {
+    started.rfb.emit("connect", {});
+  });
+  return started;
+}
+
+/** What takes, cancels, or returns control: only ever in the large view. */
+const controls = () =>
+  screen.queryAllByRole("button", { name: /take ?over|control|keyboard/i });
+
+/** Neither noVNC nor its picture takes any input. */
+const sealed = (rfb: {
+  readonly viewOnly: boolean;
+  readonly target: Element;
+}) => rfb.viewOnly && rfb.target.closest("[inert]") !== null;
+
 /**
  * Previews a desktop called `desktop`, takes over, and hands back twice:
  * with Shift+Esc (Shift still held) and with the button. Returns the keys
@@ -325,7 +365,6 @@ beforeEach(() => {
   FakeSocket.instances = [];
   FakeSocket.history = [];
   novnc.FakeRfb.instances = [];
-  shots = new StepShots();
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -347,7 +386,7 @@ describe("idle popup", () => {
     await user.click(opener);
     expect(trigger()).toEqual({ pinned: true, open: true });
     expect(popup()).toBeInTheDocument();
-    await user.tab();
+    expect(button("Preview")).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(popup()).not.toBeInTheDocument();
     expect(trigger()).toEqual(CLOSED);
@@ -387,6 +426,10 @@ describe("idle popup", () => {
       await press();
       expect(popup()).toBeInTheDocument();
       expect(trigger()).toEqual({ pinned: true, open: true });
+      // Opening moved the focus to Preview.
+      act(() => {
+        opener.focus();
+      });
       await press();
       expect(popup()).not.toBeInTheDocument();
       expect(trigger()).toEqual(CLOSED);
@@ -395,9 +438,7 @@ describe("idle popup", () => {
     // The press takes the focus out of the popup before it clicks: closing
     // on that alone would let the click open it again.
     await user.click(opener);
-    act(() => {
-      button("Preview").focus();
-    });
+    expect(button("Preview")).toHaveFocus();
     await user.click(opener);
     expect(popup()).not.toBeInTheDocument();
     expect(FakeSocket.instances).toHaveLength(0);
@@ -498,7 +539,7 @@ describe("screen viewer", () => {
     await user.click(button("Screen"));
     await user.click(button("Preview"));
     expect(popup()).not.toBeInTheDocument();
-    expect(button("Screen")).toHaveFocus();
+    expect(button("Expand screen")).toHaveFocus();
     await waitFor(() => {
       expect(FakeSocket.instances).toHaveLength(1);
     });
@@ -542,43 +583,104 @@ describe("screen viewer", () => {
     expect(screen.getByRole("status")).toHaveTextContent(/^Live$/);
   });
 
-  it("gives control only expanded, in takeover, and hands it back", async () => {
+  it("gives control only in takeover and hands it back in the large viewer", async () => {
     const user = userEvent.setup();
     render(panel(fakeEngine({ nodes: [screenNode] })));
     const { rfb } = await startPreview(user);
+    await user.click(button("Expand screen"));
+    expect(button("Take over")).toBeDisabled();
     act(() => {
       rfb.emit("connect", {});
     });
-    expect(
-      screen.queryByRole("button", { name: "Take over" }),
-    ).not.toBeInTheDocument();
+    expect(sealed(rfb)).toBe(true);
+    expect(rfb.focused).toBe(0);
 
-    await user.click(button("Expand screen"));
-    expect(rfb.viewOnly).toBe(true);
     await user.click(button("Take over"));
+    expect(sealed(rfb)).toBe(false);
     expect(rfb.viewOnly).toBe(false);
     expect(rfb.focused).toBe(1);
-    expect(screen.getByText("You have control")).toBeVisible();
-
     const canvas = rfb.target.querySelector("canvas");
     if (canvas === null) throw new Error("no canvas");
+    // Escape alone is for the screen, and leaves the view as it is.
+    fireEvent.keyDown(canvas, { key: "Escape" });
+    expect(rfb.viewOnly).toBe(false);
     fireEvent.keyDown(canvas, { key: "Escape", shiftKey: true });
-    expect(rfb.viewOnly).toBe(true);
+    expect(sealed(rfb)).toBe(true);
     expect(button("Take over")).toHaveFocus();
 
     await user.click(button("Take over"));
     await user.click(button("Exit takeover"));
-    expect(rfb.viewOnly).toBe(true);
-
-    // Minimizing always takes the control away, on the same stream.
-    await user.click(button("Take over"));
-    await user.click(button("Minimize screen"));
-    expect(rfb.viewOnly).toBe(true);
-    expect(rfb.disconnected).toBe(false);
+    expect(sealed(rfb)).toBe(true);
+    expect(button("Take over")).toHaveFocus();
     expect(
-      screen.queryByRole("button", { name: "Exit takeover" }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("dialog", { name: "Screen preview" }),
+    ).toBeInTheDocument();
     expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("offers no control in the small viewer, and none by itself once large", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [screenNode] })));
+    const { rfb } = await startPreview(user);
+    expect(controls()).toEqual([]);
+    act(() => {
+      rfb.emit("connect", {});
+    });
+    expect(controls()).toEqual([]);
+    expect(sealed(rfb)).toBe(true);
+
+    await user.click(button("Expand screen"));
+    expect(button("Take over")).toBeEnabled();
+    expect(sealed(rfb)).toBe(true);
+    expect(rfb.focused).toBe(0);
+  });
+
+  it("takes control away when minimized, on the same stream", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [screenNode] })));
+    const { rfb } = await goLive(user);
+    await user.click(button("Expand screen"));
+    await user.click(button("Take over"));
+    expect(screen.getByText("You have control")).toBeVisible();
+    await user.click(button("Minimize screen"));
+    expect(sealed(rfb)).toBe(true);
+    expect(rfb.disconnected).toBe(false);
+    expect(controls()).toEqual([]);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Live$/);
+
+    await user.click(button("Expand screen"));
+    expect(sealed(rfb)).toBe(true);
+    expect(button("Take over")).toBeEnabled();
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("ends control with the stream and starts the next one without it", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [screenNode] })));
+    const { rfb } = await goLive(user);
+    await user.click(button("Expand screen"));
+    await user.click(button("Take over"));
+    act(() => {
+      rfb.emit("disconnect", { clean: false });
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("broke off");
+    expect(
+      screen.queryByRole("button", { name: /take ?over/i }),
+    ).not.toBeInTheDocument();
+
+    await user.click(button("Reconnect"));
+    await waitFor(() => {
+      expect(FakeSocket.instances).toHaveLength(2);
+    });
+    accept();
+    const next = lastRfb();
+    expect(next).not.toBe(rfb);
+    act(() => {
+      next.emit("connect", {});
+    });
+    expect(sealed(next)).toBe(true);
+    expect(next.focused).toBe(0);
+    expect(button("Take over")).toBeEnabled();
   });
 
   it("lets go of held keys on the built-in macOS screen when handing back", async () => {
@@ -590,13 +692,13 @@ describe("screen viewer", () => {
     expect(await handBackFrom("Office Mac")).toEqual([]);
   });
 
-  it("closes the stream on stop and when the screen scope is withdrawn", async () => {
+  it("closes the stream on Close screen and when the screen scope is withdrawn", async () => {
     const user = userEvent.setup();
     const engine = fakeEngine({ nodes: [screenNode] });
     const { rerender } = render(panel(engine));
     const first = await startPreview(user);
 
-    await user.click(button("Stop preview"));
+    await user.click(button("Close screen"));
     expect(first.rfb.disconnected).toBe(true);
     expect(first.socket.closed).toBe(true);
     expect(viewed()).toBeNull();
@@ -621,14 +723,14 @@ describe("screen viewer", () => {
     expect(button("Expand screen")).toBeInTheDocument();
   });
 
-  it("stops a waiting preview from its popup", async () => {
+  it("closes a waiting preview from its popup", async () => {
     const user = userEvent.setup();
     const engine = fakeEngine({ nodes: [screenNode] });
     const { rerender } = render(panel(engine));
     await startPreview(user);
     rerender(panel({ ...engine, nodes: [] }));
     expect(popup()).toHaveTextContent("Waiting for the node to share");
-    await user.click(button("Stop preview"));
+    await user.click(button("Close screen"));
     expect(popup()).not.toBeInTheDocument();
     expect(button("Screen")).toHaveFocus();
     rerender(panel(engine));
@@ -729,6 +831,7 @@ describe("screen viewer", () => {
     await user.click(button("Take over"));
     expect(rfb.viewOnly).toBe(false);
 
+    openChat(2n);
     rerender(panel(engine, 2n));
     expect(rfb.disconnected).toBe(true);
     expect(socket.closed).toBe(true);
@@ -736,6 +839,7 @@ describe("screen viewer", () => {
     await user.click(button("Screen"));
     expect(popup()).toHaveTextContent("Studio, view only");
 
+    openChat(CHAT);
     rerender(panel(engine));
     expect(viewed()).toBeNull();
     expect(popup()).not.toBeInTheDocument();
@@ -802,7 +906,7 @@ describe("choosing between the computer and the browser", () => {
 
     await user.click(button("Preview"));
     expect(popup()).not.toBeInTheDocument();
-    expect(button("Screen")).toHaveFocus();
+    expect(button("Expand screen")).toHaveFocus();
     expect(subject()).toBe("Ada · Cloud");
     expect(source()).toBe("Browser");
     expect(streams()).toEqual(["/api/nodes/9/browser/1"]);
@@ -824,13 +928,13 @@ describe("choosing between the computer and the browser", () => {
   });
 
   it.each([
-    ["no node", [], "No browser yet."],
+    ["no node", [], "The browser service is not running."],
     // An engine from before the scope never tells what a node offers.
-    ["an older engine", [screenNode], "No browser yet."],
+    ["an older engine", [screenNode], "The browser service is not running."],
     [
       "a node not allowed",
       [{ id: 9, scopes: 7, effective: 7, online: true }],
-      "allow Browser",
+      "The browser service is not running.",
     ],
     [
       "a node without a browser",
@@ -840,7 +944,7 @@ describe("choosing between the computer and the browser", () => {
     [
       "an offline node",
       [{ ...browserNode, effective: 0, online: false }],
-      "offline",
+      "no node allowed to use Browser is online",
     ],
   ])(
     "says why there is no browser with %s, and leads back",
@@ -897,7 +1001,7 @@ describe("choosing between the computer and the browser", () => {
     ).toEqual(["Ada", "Ben"]);
     await user.click(button("Ben"));
     await user.click(
-      within(screen.getByRole("group", { name: "Browser node" })).getByRole(
+      within(screen.getByRole("group", { name: "Browser to view" })).getByRole(
         "button",
         { name: "Backup" },
       ),
@@ -929,7 +1033,14 @@ describe("choosing between the computer and the browser", () => {
     "switches in the $size viewer, ending one connection before the next",
     async ({ size, role }) => {
       const user = userEvent.setup();
-      render(panel(fakeEngine({ nodes: [screenNode, browserNode] })));
+      render(
+        panel(
+          fakeEngine({
+            defaultBrowser: true,
+            nodes: [screenNode, browserNode],
+          }),
+        ),
+      );
       await startPreview(user);
       if (size === "large") {
         await user.click(button("Expand screen"));
@@ -937,7 +1048,7 @@ describe("choosing between the computer and the browser", () => {
       expect(source()).toBe("Computer");
 
       await user.click(button("Browser"));
-      expect(subject()).toBe("Ada · Cloud");
+      expect(subject()).toBe("Ada · Default browser");
       expect(source()).toBe("Browser");
       expect(
         screen.getByRole(role, { name: "Screen preview" }),
@@ -956,8 +1067,8 @@ describe("choosing between the computer and the browser", () => {
       expect(FakeSocket.history).toEqual([
         "+/api/nodes/4/screen",
         "-/api/nodes/4/screen",
-        "+/api/nodes/9/browser/1",
-        "-/api/nodes/9/browser/1",
+        "+/api/browser/1",
+        "-/api/browser/1",
         "+/api/nodes/4/screen",
       ]);
     },
@@ -970,9 +1081,6 @@ describe("choosing between the computer and the browser", () => {
     await user.click(button("Browser"));
     await user.click(button("Preview"));
     const first = accept();
-    expect(
-      screen.queryByRole("button", { name: "Take control" }),
-    ).not.toBeInTheDocument();
     await user.click(button("Expand screen"));
     // Ends the wait for the first picture, which needs no canvas then.
     act(() => {
@@ -1004,8 +1112,10 @@ describe("choosing between the computer and the browser", () => {
     expect(socket.closed).toBe(true);
     expect(subject()).toBeNull();
     expect(source()).toBe("Browser");
-    expect(screen.getByRole("status")).toHaveTextContent("No browser yet.");
-    expect(button("Screen")).toHaveFocus();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "The browser service is not running.",
+    );
+    expect(button("Browser")).toHaveFocus();
 
     await user.click(button("Computer"));
     expect(button("Preview")).toBeEnabled();
@@ -1053,15 +1163,1890 @@ describe("choosing between the computer and the browser", () => {
     await user.click(button("Preview"));
     expect(trigger()).toEqual({ pinned: true, open: true });
 
+    openChat(2n);
     rerender(panel(engine, 2n));
     expect(streams()).toEqual([]);
     expect(trigger()).toEqual(CLOSED);
     await user.click(button("Screen"));
     expect(trigger()).toEqual({ pinned: true, open: true });
 
+    openChat(CHAT);
     rerender(panel(engine));
     expect(trigger()).toEqual(CLOSED);
     expect(popup()).not.toBeInTheDocument();
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+});
+
+describe("a node open to only some bots", () => {
+  const adaNode: NodeInfo = { ...browserNode, bot_ids: [1] };
+  const benNode: NodeInfo = { ...otherBrowserNode, bot_ids: [2] };
+
+  it("offers each bot only the browsers it may use, and names one before it connects", async () => {
+    const user = userEvent.setup();
+    const nodes = [{ ...screenNode, bot_ids: [] }, adaNode, benNode];
+    render(panel(fakeEngine({ nodes }), CHAT, [1, 2]));
+    await user.click(button("Screen"));
+    // The choice of bots says nothing of the user's own view of a computer.
+    expect(popup()).toHaveTextContent("Studio, view only");
+    await user.click(button("Browser"));
+    expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+    expect(
+      screen.queryByRole("group", { name: "Browser to view" }),
+    ).not.toBeInTheDocument();
+    await user.click(button("Ben"));
+    expect(popup()).toHaveTextContent("Ben on Backup, view only");
+    await user.click(button("Preview"));
+    expect(streams()).toEqual(["/api/nodes/12/browser/2"]);
+
+    await user.click(browserTitle());
+    expect(choicesOf("Browser to view")).toEqual([["Backup", true]]);
+    await user.click(button("Ada"));
+    expect(streams()).toEqual([]);
+    expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+    await user.click(button("Preview"));
+    expect(FakeSocket.history).toEqual([
+      "+/api/nodes/12/browser/2",
+      "-/api/nodes/12/browser/2",
+      "+/api/nodes/9/browser/1",
+    ]);
+  });
+
+  it("leaves out a bot without any browser, also the lead", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [benNode] }), CHAT, [1, 2]));
+    await user.click(button("Screen"));
+    expect(source()).toBe("Browser");
+    expect(popup()).toHaveTextContent("Ben on Backup, view only");
+    expect(
+      screen.queryByRole("group", { name: "Bot" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says so when no bot of the chat may use one", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [benNode] })));
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "no node allowed to use Browser is open to a bot of this chat",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Preview" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("ends a live browser once closed to its bot, but not the computer", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine({ nodes: [bothNode] });
+    const { rerender } = render(panel(engine));
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    await user.click(button("Preview"));
+    expect(subject()).toBe("Ada · Den");
+
+    rerender(panel({ ...engine, nodes: [{ ...bothNode, bot_ids: [2] }] }));
+    expect(streams()).toEqual([]);
+    expect(popup()).toHaveTextContent("Den is not open to Ada.");
+    await user.click(button("Computer"));
+    await streaming("/api/nodes/5/screen");
+    expect(subject()).toBe("Den");
+  });
+});
+
+describe("choosing another node while one is shown", () => {
+  it.each([
+    { size: "small", role: "group" },
+    { size: "large", role: "dialog" },
+  ])(
+    "leaves the screen, also under control, for the other one, view-only, in the $size viewer",
+    async ({ size, role }) => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode, otherNode] })));
+      const { rfb } = await goLive(user);
+      if (size === "large") {
+        await user.click(button("Expand screen"));
+        await user.click(button("Take over"));
+        expect(rfb.viewOnly).toBe(false);
+      }
+
+      await user.click(button("Laptop"));
+      expect(rfb.disconnected).toBe(true);
+      await streaming("/api/nodes/6/screen");
+      accept();
+      const next = lastRfb();
+      act(() => {
+        next.emit("connect", {});
+      });
+      expect(sealed(next)).toBe(true);
+      expect(next.focused).toBe(0);
+      expect(subject()).toBe("Laptop");
+      expect(
+        screen.getByRole(role, { name: "Screen preview" }),
+      ).toBeInTheDocument();
+      expect(button("Laptop")).toHaveFocus();
+      expect(button("Laptop")).toHaveAttribute("aria-pressed", "true");
+      expect(button("Studio")).toHaveAttribute("aria-pressed", "false");
+      expect(FakeSocket.history).toEqual([
+        "+/api/nodes/4/screen",
+        "-/api/nodes/4/screen",
+        "+/api/nodes/6/screen",
+      ]);
+    },
+  );
+
+  it("is offered as soon as there is another, also while the first is waited for", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine({ nodes: [screenNode] });
+    const { rerender } = render(panel(engine));
+    await startPreview(user);
+    const choices = () => screen.queryByRole("group", { name: "Node to view" });
+    expect(choices()).not.toBeInTheDocument();
+
+    rerender(panel({ ...engine, nodes: [screenNode, otherNode] }));
+    expect(choices()).toBeInTheDocument();
+    rerender(
+      panel({
+        ...engine,
+        nodes: [{ ...screenNode, online: false }, otherNode],
+      }),
+    );
+    expect(popup()).toHaveTextContent("Waiting for Studio");
+    expect(streams()).toEqual([]);
+    await user.click(button("Laptop"));
+    expect(viewed()).toBe("Screen of Laptop");
+    await streaming("/api/nodes/6/screen");
+  });
+
+  it("leaves the browser under control for another one, view-only", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ defaultBrowser: true, nodes: [browserNode] })));
+    await user.click(button("Screen"));
+    await user.click(button("Preview"));
+    const first = accept();
+    // Ends the wait for the first picture, which needs no canvas then.
+    act(() => {
+      first.answer({ type: "error", code: "limited" });
+    });
+    await user.click(button("Expand screen"));
+    await user.click(button("Take control"));
+    act(() => {
+      first.answer({ type: "ok" });
+    });
+    // A look at the others is not a choice yet.
+    await user.click(browserTitle());
+    expect(button("Return control")).toBeInTheDocument();
+    expect(first.closed).toBe(false);
+
+    await user.click(button("Cloud"));
+    expect(first.closed).toBe(true);
+    const next = accept();
+    expect(button("Take control")).toBeEnabled();
+    expect(next.sent).not.toContain('{"type":"take"}');
+    expect(FakeSocket.history).toEqual([
+      "+/api/browser/1",
+      "-/api/browser/1",
+      "+/api/nodes/9/browser/1",
+    ]);
+  });
+});
+
+describe("choosing by the title of a live browser", () => {
+  const nodes = [
+    screenNode,
+    browserNode,
+    // Allowed a browser, but offers none now.
+    { ...otherBrowserNode, effective: 0 },
+  ];
+  const picker = () => screen.queryByRole("group", { name: "Choose browser" });
+  const path = () => window.location.pathname;
+
+  /** Previews Ada's browser on Cloud in a group chat of Ada and Ben. */
+  async function start(user: UserEvent) {
+    render(panel(fakeEngine({ defaultBrowser: true, nodes }), CHAT, [1, 2]));
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    await user.click(button("Cloud"));
+    await user.click(button("Preview"));
+    const socket = accept();
+    // Ends the wait for the first picture, which needs no canvas then.
+    act(() => {
+      socket.answer({ type: "error", code: "limited" });
+    });
+    return socket;
+  }
+
+  it.each([
+    { size: "small", role: "group" },
+    { size: "large", role: "dialog" },
+  ])(
+    "changes the bot or the place, and keeps the other, in the $size viewer",
+    async ({ size, role }) => {
+      const user = userEvent.setup();
+      const first = await start(user);
+      if (size === "large") {
+        await user.click(button("Expand screen"));
+      }
+      expect(picker()).not.toBeInTheDocument();
+      expect(browserTitle()).toHaveAttribute("aria-expanded", "false");
+
+      await user.click(browserTitle());
+      expect(browserTitle()).toHaveAttribute("aria-expanded", "true");
+      expect(choicesOf("Bot")).toEqual([
+        ["Ada", true],
+        ["Ben", false],
+      ]);
+      expect(choicesOf("Browser to view")).toEqual([
+        ["Default browser", false],
+        ["Cloud", true],
+      ]);
+      expect(button("Ada")).toHaveFocus();
+      expect(first.closed).toBe(false);
+
+      await user.click(button("Ben"));
+      expect(first.closed).toBe(true);
+      expect(subject()).toBe("Ben · Cloud");
+      expect(picker()).not.toBeInTheDocument();
+      expect(browserTitle()).toHaveFocus();
+      expect(path()).toBe("/chats/1/browser/9/bots/2");
+      const second = accept();
+      expect(second.sent).not.toContain('{"type":"take"}');
+
+      await user.click(browserTitle());
+      await user.click(button("Default browser"));
+      expect(subject()).toBe("Ben · Default browser");
+      expect(path()).toBe("/chats/1/browser/default/bots/2");
+      expect(
+        screen.getByRole(role, { name: "Screen preview" }),
+      ).toBeInTheDocument();
+      expect(trigger()).toEqual({ pinned: true, open: true });
+      expect(FakeSocket.history).toEqual([
+        "+/api/nodes/9/browser/1",
+        "-/api/nodes/9/browser/1",
+        "+/api/nodes/9/browser/2",
+        "-/api/nodes/9/browser/2",
+        "+/api/browser/2",
+      ]);
+
+      // Standby offers what was chosen last.
+      await user.click(button("Stop preview"));
+      expect(popup()).toHaveTextContent("Ben's default browser, view only");
+      expect(streams()).toEqual([]);
+    },
+  );
+
+  it("only closes on the browser that is shown", async () => {
+    const user = userEvent.setup();
+    await start(user);
+    await user.click(button("Pin screen"));
+    expect(path()).toBe("/chats/1");
+    for (const shown of ["Ada", "Cloud"]) {
+      await user.click(browserTitle());
+      await user.click(button(shown));
+      expect(picker()).not.toBeInTheDocument();
+      expect(browserTitle()).toHaveFocus();
+    }
+    expect(subject()).toBe("Ada · Cloud");
+    expect(trigger()).toEqual({ pinned: false, open: true });
+    expect(path()).toBe("/chats/1");
+    expect(FakeSocket.history).toEqual(["+/api/nodes/9/browser/1"]);
+  });
+
+  it("closes on Escape before the large view does, and keeps the small one", async () => {
+    const user = userEvent.setup();
+    await start(user);
+    await user.click(button("Expand screen"));
+    await user.click(browserTitle());
+    await user.keyboard("{Escape}");
+    expect(picker()).not.toBeInTheDocument();
+    expect(browserTitle()).toHaveFocus();
+    expect(button("Minimize screen")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(button("Expand screen")).toBeInTheDocument();
+
+    await user.click(browserTitle());
+    await user.keyboard("{Escape}");
+    expect(picker()).not.toBeInTheDocument();
+    expect(browserTitle()).toHaveFocus();
+    expect(subject()).toBe("Ada · Cloud");
+    expect(FakeSocket.history).toEqual(["+/api/nodes/9/browser/1"]);
+  });
+
+  it("keeps its keys from the page under control, and the control", async () => {
+    const user = userEvent.setup();
+    const first = await start(user);
+    await user.click(button("Expand screen"));
+    await user.click(button("Take control"));
+    act(() => {
+      first.answer({ type: "ok" });
+    });
+    await user.click(browserTitle());
+    await user.keyboard("{Tab}{Escape}");
+    expect(picker()).not.toBeInTheDocument();
+    expect(button("Return control")).toBeInTheDocument();
+    // Neither key reached the page, and nothing was given back.
+    expect(
+      first.sent.filter((data) => typeof data === "string").join(),
+    ).not.toMatch(/"(?:press|release)"/);
+
+    await user.click(browserTitle());
+    await user.click(button("Ben"));
+    expect(first.closed).toBe(true);
+    const next = accept();
+    expect(button("Take control")).toBeInTheDocument();
+    expect(next.sent).not.toContain('{"type":"take"}');
+  });
+
+  it("names the one there is when there is no other", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ defaultBrowser: true })));
+    await user.click(button("Screen"));
+    await user.click(button("Preview"));
+    await user.click(browserTitle());
+    expect(choicesOf("Bot")).toEqual([["Ada", true]]);
+    expect(choicesOf("Browser to view")).toEqual([["Default browser", true]]);
+    await user.click(browserTitle());
+    expect(picker()).not.toBeInTheDocument();
+    expect(FakeSocket.history).toEqual(["+/api/browser/1"]);
+  });
+
+  it("closes when the view changes its size or source", async () => {
+    const user = userEvent.setup();
+    await start(user);
+    for (const change of ["Expand screen", "Minimize screen", "Computer"]) {
+      await user.click(browserTitle());
+      expect(picker()).toBeInTheDocument();
+      await user.click(button(change));
+      expect(picker()).not.toBeInTheDocument();
+    }
+    // A computer is chosen under its picture, not by its title.
+    expect(subject()).toBe("Studio");
+    expect(
+      screen.queryByRole("button", { name: /^Change browser/ }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("resizing the small viewer", () => {
+  const MIN = 192;
+  const MAX = 640;
+  /** The height of what is under the picture, in CSS px. */
+  const UNDER = 60;
+  /** The room at the top and the bottom of the page. */
+  const GAP = 8;
+  /** The width the page gives a viewer nobody resized, in CSS px. */
+  let auto = 320;
+  /**
+   * The page: its size, the room at its sides, and how much lower than
+   * `GAP` a viewer nobody moved up or down rests at the top.
+   */
+  let page = { width: 1024, height: 768, edge: 16, header: 0 };
+  /** How far a drag shows the box from where it rests. */
+  let carried = { x: 0, y: 0 };
+  let bounds: HTMLStyleElement;
+
+  const setPage = (next: typeof page) => {
+    page = next;
+    vi.stubGlobal("innerWidth", next.width);
+    vi.stubGlobal("innerHeight", next.height);
+  };
+
+  /** Where `screen-float` rests the box, and a drag shows it from there. */
+  const layout = (box: HTMLElement): DOMRect => {
+    const px = (name: string, unset: number) => {
+      const value = Number.parseFloat(box.style.getPropertyValue(name));
+      return Number.isNaN(value) ? unset : value;
+    };
+    const corner = box.dataset["corner"] ?? "";
+    const top = corner.startsWith("top");
+    const width = Math.min(
+      MAX,
+      Math.max(MIN, px("--screen-preview-width", auto)),
+    );
+    const height = (width * 9) / 16 + UNDER;
+    const x = Math.min(
+      px("--screen-offset-x", 0),
+      page.width - 2 * page.edge - width,
+    );
+    const y = Math.min(
+      px("--screen-offset-y", top ? page.header : 0),
+      page.height - 2 * GAP - height,
+    );
+    return new DOMRect(
+      carried.x +
+        (corner.endsWith("left")
+          ? page.edge + x
+          : page.width - page.edge - x - width),
+      carried.y + (top ? GAP + y : page.height - GAP - y - height),
+      width,
+      height,
+    );
+  };
+
+  // jsdom lays nothing out and animates nothing: this stands in for both.
+  beforeEach(() => {
+    auto = 320;
+    carried = { x: 0, y: 0 };
+    setPage({ width: 1024, height: 768, edge: 16, header: 0 });
+    bounds = document.createElement("style");
+    bounds.textContent = `[data-corner] {
+      min-width: ${String(MIN)}px;
+      max-width: ${String(MAX)}px;
+    }`;
+    document.head.append(bounds);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        const box = this.closest<HTMLElement>("[data-corner]");
+        if (box !== null) {
+          const { x, y, width, height } = layout(box);
+          // The picture lies at the top of the box, as wide as it is.
+          return new DOMRect(
+            x,
+            y,
+            width,
+            this === box ? height : height - UNDER,
+          );
+        }
+        // The header's button, at the upper right.
+        return this.matches('button[aria-label="Screen"]')
+          ? new DOMRect(page.width - 60, 12, 36, 36)
+          : new DOMRect();
+      },
+    );
+    HTMLElement.prototype.setPointerCapture = () => undefined;
+    HTMLElement.prototype.releasePointerCapture = () => undefined;
+    let running = 0;
+    HTMLElement.prototype.animate = function (keyframes, options) {
+      running += 1;
+      const own = running;
+      const shift = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(
+        JSON.stringify(keyframes),
+      );
+      if (
+        shift !== null &&
+        typeof options === "object" &&
+        options.fill === "forwards"
+      ) {
+        carried = { x: Number(shift[1]), y: Number(shift[2]) };
+      }
+      return {
+        cancel: () => {
+          if (own === running) {
+            carried = { x: 0, y: 0 };
+          }
+        },
+      } as unknown as Animation;
+    };
+  });
+
+  afterEach(() => {
+    bounds.remove();
+    Reflect.deleteProperty(HTMLElement.prototype, "animate");
+  });
+
+  /** The small box, live or not yet. */
+  const small = () =>
+    screen.queryByRole("group", { name: "Screen preview" }) ??
+    screen.getByRole("dialog", { name: "Screen" });
+  const width = () => small().getBoundingClientRect().width;
+  /** Where the upper left corner of the box shows. */
+  const spot = () => {
+    const { x, y } = small().getBoundingClientRect();
+    return { x, y };
+  };
+  const handle = () =>
+    screen.getByRole("separator", { name: "Resize screen preview" });
+  const at = (clientX: number, more: PointerEventInit = {}) => ({
+    pointerId: 1,
+    isPrimary: true,
+    button: 0,
+    clientX,
+    ...more,
+  });
+  /** Presses the handle and moves it by `by` px to the right, still held. */
+  const pull = (by: number) => {
+    fireEvent.pointerDown(handle(), at(500));
+    fireEvent.pointerMove(handle(), at(500 + by));
+  };
+  /** Drags the handle by `by` px, with the click a browser ends it with. */
+  const drag = (by: number) => {
+    pull(by);
+    fireEvent.pointerUp(handle(), at(500 + by));
+    fireEvent.click(handle(), { detail: 1 });
+  };
+  const key = (name: string) => fireEvent.keyDown(handle(), { key: name });
+
+  /** Opens the live computer, resting at the upper `side`. */
+  async function openAt(side: "left" | "right") {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [screenNode] })));
+    await startPreview(user);
+    if (side === "left") {
+      fireEvent.keyDown(button("Expand screen"), { key: "ArrowLeft" });
+    }
+    rests(side);
+  }
+
+  /** The box is at the top, against that side of the page. */
+  const rests = (side: "left" | "right") => {
+    const { left, right, top } = small().getBoundingClientRect();
+    expect(top).toBe(GAP);
+    expect(side === "left" ? left : page.width - right).toBe(page.edge);
+  };
+
+  /** The one connection made is still open, and the viewer where it was. */
+  const undisturbed = (side: "left" | "right") => {
+    expect(FakeSocket.history).toEqual(["+/api/nodes/4/screen"]);
+    expect(novnc.FakeRfb.instances).toHaveLength(1);
+    expect(lastRfb().keys).toEqual([]);
+    rests(side);
+    expect(trigger()).toEqual({ pinned: true, open: true });
+  };
+
+  it.each([
+    { side: "right", inward: -1 },
+    { side: "left", inward: 1 },
+  ] as const)(
+    "follows a drag of its free edge at the $side, within its bounds",
+    async ({ side, inward }) => {
+      await openAt(side);
+      pull(60 * inward);
+      expect(width()).toBe(380);
+      fireEvent.pointerMove(handle(), at(500 + 40 * inward));
+      expect(width()).toBe(360);
+      fireEvent.pointerUp(handle(), at(500 + 40 * inward));
+      fireEvent.pointerMove(handle(), at(500 + 90 * inward));
+      expect(width()).toBe(360);
+
+      drag(-20 * inward);
+      expect(width()).toBe(340);
+      drag(2000 * inward);
+      expect(width()).toBe(MAX);
+      drag(-2000 * inward);
+      expect(width()).toBe(MIN);
+      // Past a bound nothing is stored up that the next drag had to undo.
+      drag(30 * inward);
+      expect(width()).toBe(MIN + 30);
+      undisturbed(side);
+    },
+  );
+
+  it.each([
+    { side: "right", grow: "ArrowLeft", shrink: "ArrowRight" },
+    { side: "left", grow: "ArrowRight", shrink: "ArrowLeft" },
+  ] as const)(
+    "moves its free edge at the $side with the arrow keys, Home, and End",
+    async ({ side, grow, shrink }) => {
+      await openAt(side);
+      handle().focus();
+      key(grow);
+      expect(width()).toBe(336);
+      key(shrink);
+      key(shrink);
+      expect(width()).toBe(304);
+      key("End");
+      expect(width()).toBe(MAX);
+      key(grow);
+      expect(width()).toBe(MAX);
+      expect(handle()).toHaveAttribute("aria-valuenow", String(MAX));
+      key("Home");
+      expect(width()).toBe(MIN);
+      key(shrink);
+      expect(width()).toBe(MIN);
+      expect(handle()).toHaveAttribute("aria-valuenow", String(MIN));
+      expect(handle()).toHaveAttribute("aria-valuemin", String(MIN));
+      expect(handle()).toHaveAttribute("aria-valuemax", String(MAX));
+      expect(handle()).toHaveFocus();
+      undisturbed(side);
+    },
+  );
+
+  it.each([
+    [
+      "the pointer is cancelled",
+      () => fireEvent.pointerCancel(handle(), at(0)),
+    ],
+    [
+      "its capture is lost",
+      () => fireEvent.lostPointerCapture(handle(), at(0)),
+    ],
+    ["Escape is pressed", () => key("Escape")],
+  ])(
+    "goes back to the width before the drag when %s",
+    async (_case, cancel) => {
+      await openAt("right");
+      pull(-100);
+      expect(width()).toBe(420);
+      cancel();
+      fireEvent.pointerMove(handle(), at(300));
+      fireEvent.pointerUp(handle(), at(300));
+      // Nothing was chosen, so the page still decides.
+      auto = 366;
+      expect(width()).toBe(366);
+
+      key("ArrowLeft");
+      expect(width()).toBe(382);
+      pull(-100);
+      expect(width()).toBe(482);
+      cancel();
+      expect(width()).toBe(382);
+      drag(-10);
+      expect(width()).toBe(392);
+      undisturbed("right");
+    },
+  );
+
+  it("chooses nothing by a press, a drag back to its start, another button, or a second finger", async () => {
+    await openAt("right");
+    drag(0);
+    pull(-50);
+    fireEvent.pointerMove(handle(), at(500));
+    fireEvent.pointerUp(handle(), at(500));
+    fireEvent.pointerDown(handle(), at(500, { button: 2 }));
+    fireEvent.pointerMove(handle(), at(400));
+    fireEvent.pointerUp(handle(), at(400));
+    fireEvent.pointerDown(
+      handle(),
+      at(500, { pointerId: 2, isPrimary: false }),
+    );
+    fireEvent.pointerMove(handle(), at(400, { pointerId: 2 }));
+    fireEvent.pointerUp(handle(), at(400, { pointerId: 2 }));
+    auto = 366;
+    expect(width()).toBe(366);
+
+    // Another finger neither moves nor ends the drag of the first.
+    pull(-20);
+    fireEvent.pointerMove(handle(), at(100, { pointerId: 2 }));
+    fireEvent.pointerUp(handle(), at(100, { pointerId: 2 }));
+    expect(width()).toBe(386);
+    fireEvent.pointerMove(handle(), at(460));
+    expect(width()).toBe(406);
+    undisturbed("right");
+  });
+
+  it("goes back to the width of the page on a double click", async () => {
+    await openAt("right");
+    drag(-100);
+    expect(width()).toBe(420);
+    fireEvent.doubleClick(handle());
+    expect(width()).toBe(320);
+    auto = 366;
+    expect(width()).toBe(366);
+    undisturbed("right");
+  });
+
+  it("keeps its width over the large view, the other source, and Close screen, but not in another chat", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine({
+      defaultBrowser: true,
+      nodes: [screenNode, browserNode],
+    });
+    const { rerender } = render(panel(engine));
+    await startPreview(user);
+    drag(-80);
+    expect(width()).toBe(400);
+
+    await user.click(button("Browser"));
+    expect(subject()).toBe("Ada · Default browser");
+    expect(width()).toBe(400);
+    key("ArrowLeft");
+    expect(width()).toBe(416);
+
+    // Large, it has a size of its own; the source changes there as well.
+    await user.click(button("Expand screen"));
+    expect(screen.queryByRole("separator")).not.toBeInTheDocument();
+    await user.click(button("Computer"));
+    await streaming("/api/nodes/4/screen");
+    await user.click(button("Minimize screen"));
+    expect(width()).toBe(416);
+    expect(FakeSocket.history).toEqual([
+      "+/api/nodes/4/screen",
+      "-/api/nodes/4/screen",
+      "+/api/browser/1",
+      "-/api/browser/1",
+      "+/api/nodes/4/screen",
+    ]);
+
+    await user.click(button("Close screen"));
+    await startPreview(user);
+    expect(width()).toBe(416);
+
+    rerender(panel(engine, 2n));
+    await startPreview(user);
+    expect(width()).toBe(320);
+  });
+
+  describe("and moving it", () => {
+    /** The picture, live or not yet, which moves the box. */
+    const surface = () =>
+      screen.getByRole("button", {
+        name: /^(?:Expand screen|Move screen preview)$/,
+      });
+
+    /** Presses the picture. */
+    const press = (pointerType = "mouse") =>
+      fireEvent.pointerDown(surface(), at(500, { clientY: 300, pointerType }));
+    /** Moves the pointer to `x`, `y` px from where it was pressed. */
+    const move = (x: number, y: number, pointerType = "mouse") =>
+      fireEvent.pointerMove(
+        surface(),
+        at(500 + x, { clientY: 300 + y, pointerType }),
+      );
+    /** Lets go there, with the click a browser ends it with. */
+    const release = (x: number, y: number, pointerType = "mouse") => {
+      fireEvent.pointerUp(
+        surface(),
+        at(500 + x, { clientY: 300 + y, pointerType }),
+      );
+      fireEvent.click(surface(), { detail: 1 });
+    };
+    /** Drags the box until it shows at `x`, `y`, and lets go of it. */
+    const drop = (x: number, y: number, pointerType = "mouse") => {
+      const from = spot();
+      press(pointerType);
+      move(x - from.x, y - from.y, pointerType);
+      release(x - from.x, y - from.y, pointerType);
+    };
+
+    it.each([
+      { state: "on standby", live: false, pointerType: "touch" },
+      { state: "live", live: true, pointerType: "mouse" },
+    ])(
+      "stays wherever a $pointerType lets go of it, $state",
+      async ({ live, pointerType }) => {
+        const user = userEvent.setup();
+        render(panel(fakeEngine({ nodes: [screenNode] })));
+        if (live) {
+          await goLive(user);
+        } else {
+          await user.click(button("Screen"));
+        }
+        const box = small();
+        const { length } = FakeSocket.instances;
+        for (const place of [
+          { x: 40, y: 30 },
+          { x: 652, y: 21 },
+          // The middle of the page, then beside it in each quarter.
+          { x: 352, y: 264 },
+          { x: 300, y: 200 },
+          { x: 420, y: 210 },
+          { x: 290, y: 300 },
+          { x: 430, y: 310 },
+          // The very bottom, and a little above it.
+          { x: 352, y: 520 },
+          { x: 100, y: 519 },
+          { x: 688, y: 500 },
+          { x: 16, y: 8 },
+        ]) {
+          drop(place.x, place.y, pointerType);
+          expect(spot()).toEqual(place);
+        }
+        // None of it was a press on the picture, or on anything else.
+        expect(small()).toBe(box);
+        expect(FakeSocket.instances).toHaveLength(length);
+        expect(streams()).toHaveLength(length);
+      },
+    );
+
+    it("follows the pointer without a jump, from the slop to the release", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      const { rfb } = await goLive(user);
+      const from = spot();
+      const moved = (x: number, y: number) => ({
+        x: from.x + x,
+        y: from.y + y,
+      });
+      press();
+      move(-3, 3);
+      expect(spot()).toEqual(from);
+      move(-10, 4);
+      expect(spot()).toEqual(moved(-10, 4));
+      move(-300, 200);
+      expect(spot()).toEqual(moved(-300, 200));
+      // The release may be further on than the last move.
+      release(-310, 210);
+      expect(spot()).toEqual(moved(-310, 210));
+
+      // A short drag is one too, from where the box is now.
+      press();
+      move(8, -7);
+      release(8, -7);
+      expect(spot()).toEqual(moved(-302, 203));
+      expect(button("Expand screen")).toBeInTheDocument();
+      expect(sealed(rfb)).toBe(true);
+      expect(rfb.focused).toBe(0);
+      expect(rfb.keys).toEqual([]);
+      expect(FakeSocket.history).toEqual(["+/api/nodes/4/screen"]);
+    });
+
+    it("stops at the edges, and moves on from there", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await user.click(button("Screen"));
+      for (const [x, y, place] of [
+        [-900, 2000, { x: 16, y: 520 }],
+        [3000, 1500, { x: 688, y: 520 }],
+        [2500, -700, { x: 688, y: 8 }],
+        [-50, -60, { x: 16, y: 8 }],
+        [330, 4000, { x: 330, y: 520 }],
+      ] as const) {
+        drop(x, y);
+        expect(spot()).toEqual(place);
+      }
+      press();
+      move(10, -20);
+      expect(spot()).toEqual({ x: 340, y: 500 });
+      release(10, -20);
+      expect(spot()).toEqual({ x: 340, y: 500 });
+    });
+
+    it.each([
+      [
+        "the pointer is cancelled",
+        () => fireEvent.pointerCancel(surface(), at(0)),
+      ],
+      [
+        "its capture is lost",
+        () => fireEvent.lostPointerCapture(surface(), at(0)),
+      ],
+    ])("goes back to where it was when %s", async (_case, cancel) => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await goLive(user);
+      drop(300, 200);
+      press();
+      move(200, 150);
+      expect(spot()).toEqual({ x: 500, y: 350 });
+      cancel();
+      expect(spot()).toEqual({ x: 300, y: 200 });
+      move(250, 160);
+      fireEvent.pointerUp(surface(), at(750, { clientY: 460 }));
+      expect(spot()).toEqual({ x: 300, y: 200 });
+      expect(button("Expand screen")).toBeInTheDocument();
+    });
+
+    it("expands on a press that hardly moves, also right after a drag", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await goLive(user);
+      drop(300, 200);
+      expect(button("Expand screen")).toBeInTheDocument();
+      press();
+      move(2, -3);
+      release(2, -3);
+      expect(button("Minimize screen")).toBeInTheDocument();
+      await user.click(button("Minimize screen"));
+      expect(spot()).toEqual({ x: 300, y: 200 });
+    });
+
+    it("ignores another button and a second finger", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await goLive(user);
+      drop(300, 200);
+      fireEvent.pointerDown(surface(), at(500, { clientY: 300, button: 2 }));
+      move(80, 80);
+      expect(spot()).toEqual({ x: 300, y: 200 });
+
+      press("touch");
+      move(40, 30, "touch");
+      const second = { clientY: 0, pointerId: 2, isPrimary: false };
+      fireEvent.pointerDown(surface(), at(0, second));
+      fireEvent.pointerMove(surface(), at(90, second));
+      fireEvent.pointerUp(surface(), at(90, second));
+      expect(spot()).toEqual({ x: 340, y: 230 });
+      release(50, 60, "touch");
+      expect(spot()).toEqual({ x: 350, y: 260 });
+    });
+
+    it("goes to the edge on the side of an arrow key, and no other way", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await goLive(user);
+      for (const [name, place] of [
+        ["ArrowLeft", { x: 16, y: 200 }],
+        ["ArrowRight", { x: 688, y: 200 }],
+        ["ArrowUp", { x: 300, y: 8 }],
+        ["ArrowDown", { x: 300, y: 520 }],
+      ] as const) {
+        drop(300, 200);
+        for (let time = 0; time < 2; time += 1) {
+          fireEvent.keyDown(surface(), { key: name });
+          expect(spot()).toEqual(place);
+        }
+      }
+      expect(button("Expand screen")).toBeInTheDocument();
+      expect(lastRfb().keys).toEqual([]);
+    });
+
+    it("is resized by the edge toward the middle, and the others hold still", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await user.click(button("Screen"));
+      drop(400, 200);
+      drag(-80);
+      expect(width()).toBe(400);
+      expect(spot()).toEqual({ x: 320, y: 200 });
+
+      drop(200, 200);
+      drag(80);
+      expect(width()).toBe(480);
+      expect(spot()).toEqual({ x: 200, y: 200 });
+    });
+
+    it("keeps its distance from the nearest corner in another size of page", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await user.click(button("Screen"));
+      drop(600, 400);
+      const resize = (width: number, height: number) => {
+        setPage({ ...page, width, height });
+        fireEvent(window, new Event("resize"));
+      };
+      resize(700, 500);
+      expect(spot()).toEqual({ x: 276, y: 132 });
+      // Too small for that, and then large again.
+      resize(360, 270);
+      expect(spot()).toEqual({ x: 16, y: 8 });
+      resize(1024, 768);
+      expect(spot()).toEqual({ x: 600, y: 400 });
+    });
+
+    it("keeps its place through the other source, the large view, and a takeover", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ defaultBrowser: true, nodes: [screenNode] })));
+      const { rfb } = await goLive(user);
+      const place = { x: 300, y: 200 };
+      drop(place.x, place.y);
+      await user.click(button("Expand screen"));
+      await user.click(button("Take over"));
+      // Presses on the picture are for the screen now, and move nothing.
+      const canvas = rfb.target.querySelector("canvas");
+      if (canvas === null) throw new Error("no canvas");
+      fireEvent.pointerDown(canvas, at(500, { clientY: 100 }));
+      fireEvent.pointerMove(canvas, at(100, { clientY: 500 }));
+      fireEvent.pointerUp(canvas, at(100, { clientY: 500 }));
+      expect(rfb.viewOnly).toBe(false);
+
+      await user.click(button("Minimize screen"));
+      expect(spot()).toEqual(place);
+      expect(sealed(rfb)).toBe(true);
+      expect(rfb.keys).toEqual([]);
+
+      await user.click(button("Browser"));
+      expect(subject()).toBe("Ada · Default browser");
+      expect(spot()).toEqual(place);
+      await user.click(button("Expand screen"));
+      await user.click(button("Computer"));
+      await streaming("/api/nodes/4/screen");
+      await user.click(button("Minimize screen"));
+      expect(spot()).toEqual(place);
+    });
+
+    it("goes to the corner a bot was allowed to choose, from anywhere", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await user.click(button("Screen"));
+      for (const [corner, place] of [
+        ["top-left", { x: 16, y: 8 }],
+        ["top-right", { x: 688, y: 8 }],
+        ["bottom-left", { x: 16, y: 520 }],
+        ["bottom-right", { x: 688, y: 520 }],
+      ] as const) {
+        drop(300, 200);
+        await act(async () => {
+          await applyLocal({ op: "screen_view", corner });
+        });
+        expect(spot()).toEqual(place);
+      }
+    });
+
+    it("starts below the chat header on a phone, and lies over it only by hand", async () => {
+      auto = 352;
+      setPage({ width: 376, height: 812, edge: 12, header: 72 });
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ defaultBrowser: true, nodes: [screenNode] })));
+      await startPreview(user);
+      expect(spot()).toEqual({ x: 12, y: 80 });
+      fireEvent.keyDown(surface(), { key: "ArrowLeft" });
+      expect(spot()).toEqual({ x: 12, y: 80 });
+
+      drop(12, 60);
+      expect(spot()).toEqual({ x: 12, y: 60 });
+      drop(12, 277);
+      expect(spot()).toEqual({ x: 12, y: 277 });
+      fireEvent.keyDown(surface(), { key: "ArrowDown" });
+      expect(spot()).toEqual({ x: 12, y: 546 });
+      fireEvent.keyDown(surface(), { key: "ArrowUp" });
+      expect(spot()).toEqual({ x: 12, y: 8 });
+      await user.click(button("Browser"));
+      await user.click(button("Expand screen"));
+      await user.click(button("Minimize screen"));
+      expect(spot()).toEqual({ x: 12, y: 8 });
+
+      await user.click(button("Close screen"));
+      await startPreview(user);
+      expect(spot()).toEqual({ x: 12, y: 80 });
+    });
+
+    it("takes the header's button out of the way only while it covers it", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await user.click(button("Screen"));
+      // tokens.css hides the button by this.
+      const covers = () => small().hasAttribute("data-over-trigger");
+      expect(covers()).toBe(true);
+      // Still at the upper right, but below it, and then beside it.
+      drop(688, 60);
+      expect(covers()).toBe(false);
+      drop(600, 8);
+      expect(covers()).toBe(false);
+      drop(660, 20);
+      expect(covers()).toBe(true);
+      fireEvent.keyDown(surface(), { key: "ArrowDown" });
+      expect(covers()).toBe(false);
+    });
+
+    it.each([
+      {
+        kind: "Computer",
+        pointerType: "mouse",
+        path: "/api/nodes/4/screen",
+      },
+      { kind: "Browser", pointerType: "touch", path: "/api/browser/1" },
+    ])(
+      "shows the $kind in the same box, where and as wide as a $pointerType left it",
+      async ({ kind, pointerType, path }) => {
+        const user = userEvent.setup();
+        render(
+          panel(fakeEngine({ defaultBrowser: true, nodes: [screenNode] })),
+        );
+        await user.click(button("Screen"));
+        await user.click(button(kind));
+        const box = small();
+        drop(20, 450, pointerType);
+        // Its free edge is the right one now, and it grows upward.
+        drag(80);
+        expect(width()).toBe(400);
+        expect(spot()).toEqual({ x: 20, y: 405 });
+        expect(popup()).toBe(box);
+        expect(FakeSocket.instances).toHaveLength(0);
+
+        await user.click(button("Preview"));
+        await streaming(path);
+        expect(screen.getByRole("group", { name: "Screen preview" })).toBe(box);
+        expect(source()).toBe(kind);
+        expect(spot()).toEqual({ x: 20, y: 405 });
+        expect(width()).toBe(400);
+        expect(button("Expand screen")).toHaveFocus();
+        expect(FakeSocket.history).toEqual([`+${path}`]);
+      },
+    );
+
+    it.each<{ state: string; preview: boolean; nodes: NodeInfo[] }>([
+      { state: "a preview is offered", preview: false, nodes: [screenNode] },
+      { state: "there is nothing to preview", preview: false, nodes: [] },
+      {
+        state: "a preview waits for its node",
+        preview: true,
+        nodes: [{ ...screenNode, online: false }],
+      },
+    ])(
+      "takes the arrow keys while $state, and stays there",
+      async ({ preview, nodes }) => {
+        const user = userEvent.setup();
+        const engine = fakeEngine({ nodes: [screenNode] });
+        const { rerender } = render(
+          panel(preview ? engine : { ...engine, nodes }),
+        );
+        if (preview) {
+          await startPreview(user);
+          rerender(panel({ ...engine, nodes }));
+        } else {
+          await user.click(button("Screen"));
+        }
+        const { length } = FakeSocket.instances;
+        const box = small();
+        expect(popup()).toBe(box);
+
+        act(() => {
+          surface().focus();
+        });
+        await user.keyboard("{ArrowDown}");
+        expect(spot()).toEqual({ x: 688, y: 520 });
+        await user.keyboard("{ArrowLeft}");
+        expect(spot()).toEqual({ x: 16, y: 520 });
+        await user.keyboard("{ArrowUp}");
+        expect(spot()).toEqual({ x: 16, y: 8 });
+        expect(surface()).toHaveFocus();
+        key("ArrowRight");
+        expect(width()).toBe(336);
+        expect(popup()).toBe(box);
+        expect(FakeSocket.instances).toHaveLength(length);
+
+        // The node is there again, or for the first time.
+        rerender(panel(engine));
+        if (!preview) {
+          await user.click(button("Preview"));
+        }
+        expect(viewed()).toBe("Screen of Studio");
+        expect(small()).toBe(box);
+        expect(spot()).toEqual({ x: 16, y: 8 });
+        expect(width()).toBe(336);
+      },
+    );
+
+    it("connects only on Preview, not by a press, a drag, or another choice", async () => {
+      const user = userEvent.setup();
+      render(
+        panel(
+          fakeEngine({
+            defaultBrowser: true,
+            nodes: [screenNode, otherNode, browserNode],
+          }),
+        ),
+      );
+      await user.click(button("Screen"));
+      await user.click(surface());
+      await user.dblClick(surface());
+      await user.pointer({ keys: "[TouchA]", target: surface() });
+      act(() => {
+        surface().focus();
+      });
+      await user.keyboard("{Enter} ");
+      drop(600, 450);
+      drag(-40);
+      fireEvent.doubleClick(handle());
+      await user.click(button("Laptop"));
+      await user.click(button("Browser"));
+      await user.click(button("Cloud"));
+      await user.click(button("Computer"));
+      expect(popup()).toHaveTextContent("Laptop, view only");
+      expect(FakeSocket.instances).toHaveLength(0);
+
+      await user.click(button("Preview"));
+      await streaming("/api/nodes/6/screen");
+    });
+
+    it("keeps its place through a source it cannot show", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await startPreview(user);
+      const box = small();
+      drop(400, 450);
+      key("ArrowLeft");
+      const unmoved = () => {
+        expect(small()).toBe(box);
+        expect(spot()).toEqual({ x: 384, y: 441 });
+        expect(width()).toBe(336);
+      };
+
+      await user.click(button("Browser"));
+      expect(popup()).toHaveTextContent("No browser to show");
+      unmoved();
+      await user.click(button("Computer"));
+      expect(popup()).toHaveTextContent("Studio, view only");
+      unmoved();
+      await user.click(button("Preview"));
+      expect(viewed()).toBe("Screen of Studio");
+      unmoved();
+    });
+
+    it.each([
+      {
+        kind: "Computer",
+        picks: ["Laptop"],
+        offered: "Laptop, view only",
+        path: "/api/nodes/6/screen",
+      },
+      {
+        kind: "Browser",
+        picks: ["Ben", "Backup"],
+        offered: "Ben on Backup, view only",
+        path: "/api/nodes/12/browser/2",
+      },
+    ])(
+      "goes from the $kind back to standby with Stop preview, same place and choice",
+      async ({ kind, picks, offered, path }) => {
+        const user = userEvent.setup();
+        const nodes = [screenNode, otherNode, browserNode, otherBrowserNode];
+        render(
+          panel(fakeEngine({ defaultBrowser: true, nodes }), CHAT, [1, 2]),
+        );
+        await user.click(button("Screen"));
+        await user.click(button(kind));
+        for (const pick of picks) {
+          await user.click(button(pick));
+        }
+        await user.click(button("Preview"));
+        await streaming(path);
+        const box = small();
+        drop(400, 200);
+        key("ArrowLeft");
+        const place = { x: 384, y: 200 };
+        expect(spot()).toEqual(place);
+
+        await user.click(button("Stop preview"));
+        expect(streams()).toEqual([]);
+        expect(popup()).toBe(box);
+        expect(popup()).toHaveTextContent(offered);
+        expect(spot()).toEqual(place);
+        expect(width()).toBe(336);
+        expect(button("Preview")).toHaveFocus();
+        expect(trigger()).toEqual({ pinned: true, open: true });
+        expect(
+          screen.queryByRole("button", { name: "Stop preview" }),
+        ).not.toBeInTheDocument();
+
+        await user.click(button("Preview"));
+        await streaming(path);
+        expect(small()).toBe(box);
+        expect(popup()).not.toBeInTheDocument();
+        expect(spot()).toEqual(place);
+        expect(width()).toBe(336);
+        expect(FakeSocket.history).toEqual([
+          `+${path}`,
+          `-${path}`,
+          `+${path}`,
+        ]);
+      },
+    );
+
+    it("starts in its first place, as wide as before, once closed", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await user.click(button("Screen"));
+      drop(300, 200);
+      key("ArrowRight");
+      expect(spot()).toEqual({ x: 300, y: 200 });
+      expect(width()).toBe(336);
+
+      await user.click(button("Close screen"));
+      await user.click(button("Screen"));
+      expect(spot()).toEqual({ x: 672, y: 8 });
+      expect(width()).toBe(336);
+    });
+
+    it.each([
+      ["Preview", () => button("Preview")],
+      ["the picture", surface],
+      ["the resize edge", handle],
+      ["the source", () => button("Computer")],
+      ["the header's button", () => button("Screen")],
+    ])("closes on Escape from %s", async (_place, element) => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await user.click(button("Screen"));
+      act(() => {
+        element().focus();
+      });
+      await user.keyboard("{Escape}");
+      expect(popup()).not.toBeInTheDocument();
+      expect(trigger()).toEqual(CLOSED);
+      expect(button("Screen")).toHaveFocus();
+      expect(FakeSocket.instances).toHaveLength(0);
+    });
+
+    it("cancels only the resize on the first Escape", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await user.click(button("Screen"));
+      pull(-50);
+      expect(width()).toBe(370);
+      key("Escape");
+      expect(width()).toBe(320);
+      expect(popup()).toBeInTheDocument();
+      key("Escape");
+      expect(popup()).not.toBeInTheDocument();
+    });
+
+    it("holds the focus on the picture when what had it goes away", async () => {
+      const user = userEvent.setup();
+      const engine = fakeEngine({ nodes: [screenNode] });
+      const lost = { ...engine, nodes: [{ ...screenNode, online: false }] };
+      const { rerender } = render(panel(lost));
+      await user.click(button("Screen"));
+      expect(surface()).toHaveFocus();
+      rerender(panel(engine));
+      expect(surface()).toHaveFocus();
+
+      act(() => {
+        button("Preview").focus();
+      });
+      rerender(panel(lost));
+      expect(surface()).toHaveFocus();
+
+      rerender(panel(engine));
+      await user.click(button("Preview"));
+      expect(button("Expand screen")).toHaveFocus();
+      rerender(panel(lost));
+      expect(popup()).toHaveTextContent("Waiting for Studio");
+      expect(surface()).toHaveFocus();
+      rerender(panel(engine));
+      expect(button("Expand screen")).toHaveFocus();
+    });
+  });
+});
+
+describe("Stop preview", () => {
+  it("ends control and leaves the large view, and Preview starts view-only", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [screenNode] })));
+    const { rfb, socket } = await goLive(user);
+    await user.click(button("Expand screen"));
+    await user.click(button("Take over"));
+    await user.click(button("Stop preview"));
+    expect(rfb.disconnected).toBe(true);
+    expect(socket.closed).toBe(true);
+    expect(popup()).toHaveTextContent("Studio, view only");
+    expect(button("Preview")).toHaveFocus();
+    expect(
+      screen.queryByRole("button", { name: "Minimize screen" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(button("Preview"));
+    await streaming("/api/nodes/4/screen");
+    accept();
+    const next = lastRfb();
+    act(() => {
+      next.emit("connect", {});
+    });
+    expect(sealed(next)).toBe(true);
+    expect(button("Expand screen")).toBeInTheDocument();
+    expect(controls()).toEqual([]);
+  });
+
+  it("no longer waits for a lost node, and does not connect when it is back", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine({ nodes: [screenNode] });
+    const { rerender } = render(panel(engine));
+    await startPreview(user);
+    rerender(panel({ ...engine, nodes: [{ ...screenNode, online: false }] }));
+    await user.click(button("Stop preview"));
+    expect(popup()).toHaveTextContent("No screen to show");
+    expect(button("Move screen preview")).toHaveFocus();
+
+    rerender(panel(engine));
+    expect(popup()).toHaveTextContent("Studio, view only");
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("goes back to standby from a stream that broke off", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [screenNode] })));
+    const { rfb } = await startPreview(user);
+    act(() => {
+      rfb.emit("disconnect", { clean: false });
+    });
+    await user.click(button("Stop preview"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(popup()).toHaveTextContent("Studio, view only");
+    expect(button("Preview")).toHaveFocus();
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+});
+
+describe("what a bot was allowed to do with the window", () => {
+  const allow = (body: object) =>
+    act(async () => {
+      await applyLocal(body);
+    });
+  const small = () => screen.getByRole("group", { name: "Screen preview" });
+
+  it("changes the window as the user could, without a new connection", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [screenNode] })));
+    await expect(allow({ op: "screen_view", width: 400 })).rejects.toThrow(
+      "Nothing open",
+    );
+    await user.click(button("Screen"));
+    await expect(allow({ op: "screen_view", size: "large" })).rejects.toThrow(
+      "No live screen",
+    );
+    await user.click(button("Screen"));
+    await goLive(user);
+
+    await allow({
+      op: "screen_view",
+      corner: "bottom-left",
+      width: 400,
+      pinned: false,
+    });
+    expect(small().style.getPropertyValue("--screen-preview-width")).toBe(
+      "400px",
+    );
+    expect(button("Pin screen")).toHaveAttribute("aria-pressed", "false");
+    await allow({ op: "screen_view", size: "large" });
+    expect(button("Minimize screen")).toBeInTheDocument();
+    await allow({ op: "screen_view", size: "small", width: null });
+    expect(small().style.getPropertyValue("--screen-preview-width")).toBe("");
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("leaves taking control to the user's own press", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [screenNode] })));
+    const { rfb } = await goLive(user);
+    await expect(allow({ op: "return_control" })).rejects.toThrow(
+      "do not have control",
+    );
+    // Small, there is no control to offer, and it does not grow by itself.
+    await expect(allow({ op: "offer_takeover" })).rejects.toThrow(
+      "only in the large view",
+    );
+    expect(button("Expand screen")).toBeInTheDocument();
+
+    await allow({ op: "screen_view", size: "large" });
+    await allow({ op: "offer_takeover" });
+    expect(button("Take over")).toHaveFocus();
+    expect(sealed(rfb)).toBe(true);
+
+    await user.keyboard("{Enter}");
+    expect(sealed(rfb)).toBe(false);
+    await allow({ op: "return_control" });
+    expect(sealed(rfb)).toBe(true);
+
+    await user.click(button("Take over"));
+    expect(sealed(rfb)).toBe(false);
+    await allow({ op: "screen_view", size: "small" });
+    expect(sealed(rfb)).toBe(true);
+    expect(controls()).toEqual([]);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("connects again and closes", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ nodes: [screenNode] })));
+    await expect(allow({ op: "close_screen" })).rejects.toThrow("No screen");
+    await goLive(user);
+    await allow({ op: "reconnect_screen" });
+    await waitFor(() => {
+      expect(FakeSocket.instances).toHaveLength(2);
+    });
+    await allow({ op: "close_screen" });
+    expect(screen.queryByRole("group", { name: "Screen preview" })).toBeNull();
+  });
+});
+
+describe("the default browser", () => {
+  it("opens without any node, and asks for none", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ defaultBrowser: true })));
+    await user.click(button("Screen"));
+    expect(source()).toBe("Browser");
+    expect(popup()).toHaveTextContent("Ada's default browser, view only");
+    expect(popup()).not.toHaveTextContent(/node|pair|allow|settings/i);
+    expect(
+      screen.queryByRole("group", { name: "Browser to view" }),
+    ).not.toBeInTheDocument();
+    expect(FakeSocket.instances).toHaveLength(0);
+
+    await user.click(button("Preview"));
+    expect(subject()).toBe("Ada · Default browser");
+    expect(streams()).toEqual(["/api/browser/1"]);
+    expect(lastSocket().url).not.toContain(KEY);
+  });
+
+  it("is no computer to view", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ defaultBrowser: true })));
+    await user.click(button("Screen"));
+    await user.click(button("Computer"));
+    expect(popup()).toHaveTextContent("No nodes yet");
+    expect(
+      screen.queryByRole("button", { name: "Preview" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("is not offered while the engine is offline", async () => {
+    const user = userEvent.setup();
+    render(panel(fakeEngine({ defaultBrowser: true, status: "offline" })));
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    expect(screen.getByRole("status")).toHaveTextContent("offline");
+    expect(
+      screen.queryByRole("button", { name: "Preview" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("comes first, beside every node that has a browser, whatever its name", async () => {
+    const user = userEvent.setup();
+    render(
+      panel(
+        fakeEngine({
+          defaultBrowser: true,
+          nodes: [
+            screenNode,
+            { ...browserNode, name: "croffle-browser" },
+            otherBrowserNode,
+          ],
+        }),
+      ),
+    );
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    expect(choicesOf("Browser to view")).toEqual([
+      ["Default browser", true],
+      ["croffle-browser", false],
+      ["Backup", false],
+    ]);
+
+    await user.click(button("Backup"));
+    expect(popup()).toHaveTextContent("Ada on Backup, view only");
+    await user.click(button("Default browser"));
+    expect(popup()).toHaveTextContent("Ada's default browser, view only");
+    await user.click(button("Backup"));
+    await user.click(button("Preview"));
+    expect(FakeSocket.history).toEqual(["+/api/nodes/12/browser/1"]);
+  });
+
+  it("belongs to the chosen bot and is kept over a look at the computer", async () => {
+    const user = userEvent.setup();
+    render(
+      panel(
+        fakeEngine({ defaultBrowser: true, nodes: [screenNode, browserNode] }),
+        CHAT,
+        [1, 2],
+      ),
+    );
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    await user.click(button("Ben"));
+    await user.click(button("Preview"));
+    expect(subject()).toBe("Ben · Default browser");
+
+    await user.click(button("Computer"));
+    await streaming("/api/nodes/4/screen");
+    await user.click(button("Browser"));
+    expect(FakeSocket.history).toEqual([
+      "+/api/browser/2",
+      "-/api/browser/2",
+      "+/api/nodes/4/screen",
+      "-/api/nodes/4/screen",
+      "+/api/browser/2",
+    ]);
+  });
+
+  it.each([
+    { size: "small", role: "group" },
+    { size: "large", role: "dialog" },
+  ])(
+    "gives way to a node's browser and back in the $size viewer",
+    async ({ size, role }) => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ defaultBrowser: true, nodes: [browserNode] })));
+      await user.click(button("Screen"));
+      await user.click(button("Preview"));
+      if (size === "large") {
+        await user.click(button("Expand screen"));
+      }
+      await user.click(browserTitle());
+      expect(choicesOf("Browser to view")).toEqual([
+        ["Default browser", true],
+        ["Cloud", false],
+      ]);
+
+      await user.click(button("Cloud"));
+      expect(subject()).toBe("Ada · Cloud");
+      expect(trigger()).toEqual({ pinned: true, open: true });
+      await user.click(browserTitle());
+      expect(choicesOf("Browser to view")).toEqual([
+        ["Default browser", false],
+        ["Cloud", true],
+      ]);
+
+      await user.click(button("Default browser"));
+      expect(subject()).toBe("Ada · Default browser");
+      expect(
+        screen.getByRole(role, { name: "Screen preview" }),
+      ).toBeInTheDocument();
+      expect(FakeSocket.history).toEqual([
+        "+/api/browser/1",
+        "-/api/browser/1",
+        "+/api/nodes/9/browser/1",
+        "-/api/nodes/9/browser/1",
+        "+/api/browser/1",
+      ]);
+    },
+  );
+
+  it("is waited for when lost, and gives way to a node only by hand", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine({ defaultBrowser: true, nodes: [browserNode] });
+    const { rerender } = render(panel(engine));
+    await user.click(button("Screen"));
+    await user.click(button("Preview"));
+    const lost: Engine = { ...engine, defaultBrowser: false };
+    rerender(panel(lost));
+    expect(popup()).toHaveTextContent(
+      "Waiting for Ada's default browser to come back.",
+    );
+    expect(streams()).toEqual([]);
+
+    rerender(panel(engine));
+    expect(subject()).toBe("Ada · Default browser");
+    rerender(panel(lost));
+    await user.click(button("Cloud"));
+    expect(subject()).toBe("Ada · Cloud");
+    expect(FakeSocket.history).toEqual([
+      "+/api/browser/1",
+      "-/api/browser/1",
+      "+/api/browser/1",
+      "-/api/browser/1",
+      "+/api/nodes/9/browser/1",
+    ]);
+  });
+
+  it("does not stand in for a node's browser that was lost", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine({ defaultBrowser: true, nodes: [browserNode] });
+    const { rerender } = render(panel(engine));
+    await user.click(button("Screen"));
+    await user.click(button("Cloud"));
+    await user.click(button("Preview"));
+    rerender(
+      panel({
+        ...engine,
+        nodes: [{ ...browserNode, effective: 0, online: false }],
+      }),
+    );
+    expect(popup()).toHaveTextContent(
+      "Waiting for Ada's browser on Cloud to come back.",
+    );
+    expect(streams()).toEqual([]);
+
+    await user.click(button("Default browser"));
+    expect(subject()).toBe("Ada · Default browser");
+    expect(FakeSocket.history).toEqual([
+      "+/api/nodes/9/browser/1",
+      "-/api/nodes/9/browser/1",
+      "+/api/browser/1",
+    ]);
+  });
+});
+
+describe("switching the live computer to a browser", () => {
+  const awayNode: NodeInfo = { ...browserNode, effective: 0, online: false };
+
+  /** The popup asks first: it names what it offers and nothing is connected. */
+  const expectOffer = (offered: string) => {
+    expect(subject()).toBeNull();
+    expect(streams()).toEqual([]);
+    expect(source()).toBe("Browser");
+    expect(popup()).toHaveTextContent(`${offered}, view only`);
+    expect(button("Preview")).toBeEnabled();
+  };
+
+  it.each([
+    {
+      count: "the only node",
+      nodes: [screenNode, browserNode],
+      pick: null,
+      picked: "Ada · Cloud",
+      path: "/api/nodes/9/browser/1",
+    },
+    {
+      count: "one of two nodes",
+      nodes: [screenNode, browserNode, otherBrowserNode],
+      pick: "Backup",
+      picked: "Ada · Backup",
+      path: "/api/nodes/12/browser/1",
+    },
+  ])(
+    "asks before the browser of $count without a default one, then comes back to it",
+    async ({ nodes, pick, picked, path }) => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes })));
+      await startPreview(user);
+      await user.click(button("Browser"));
+      expectOffer("Ada on Cloud");
+      expect(trigger()).toEqual({ pinned: true, open: true });
+      expect(button("Browser")).toHaveFocus();
+
+      if (pick !== null) {
+        await user.click(button(pick));
+        expectOffer("Ada on Backup");
+      }
+      await user.click(button("Preview"));
+      expect(subject()).toBe(picked);
+
+      await user.click(button("Computer"));
+      await streaming("/api/nodes/4/screen");
+      await user.click(button("Browser"));
+      expect(subject()).toBe(picked);
+      expect(FakeSocket.history).toEqual([
+        "+/api/nodes/4/screen",
+        "-/api/nodes/4/screen",
+        `+${path}`,
+        `-${path}`,
+        "+/api/nodes/4/screen",
+        "-/api/nodes/4/screen",
+        `+${path}`,
+      ]);
+    },
+  );
+
+  it.each<{
+    lost: string;
+    before: Partial<Engine>;
+    pick: string;
+    change: Partial<Engine>;
+    offered: string;
+    path: string;
+  }>([
+    {
+      lost: "default browser for a node's",
+      before: { defaultBrowser: true, nodes: [screenNode, browserNode] },
+      pick: "Default browser",
+      change: { defaultBrowser: false },
+      offered: "Ada on Cloud",
+      path: "/api/nodes/9/browser/1",
+    },
+    {
+      lost: "node's browser for another node's",
+      before: { nodes: [screenNode, browserNode, otherBrowserNode] },
+      pick: "Cloud",
+      change: { nodes: [screenNode, awayNode, otherBrowserNode] },
+      offered: "Ada on Backup",
+      path: "/api/nodes/12/browser/1",
+    },
+    {
+      lost: "node's browser for the default one",
+      before: { defaultBrowser: true, nodes: [screenNode, browserNode] },
+      pick: "Cloud",
+      change: { nodes: [screenNode, awayNode] },
+      offered: "Ada's default browser",
+      path: "/api/browser/1",
+    },
+  ])(
+    "does not trade a lost $lost by itself",
+    async ({ before, pick, change, offered, path }) => {
+      const user = userEvent.setup();
+      const engine = fakeEngine(before);
+      const { rerender } = render(panel(engine));
+      await user.click(button("Screen"));
+      await user.click(button("Browser"));
+      await user.click(button(pick));
+      await user.click(button("Preview"));
+      await user.click(button("Computer"));
+      await streaming("/api/nodes/4/screen");
+
+      rerender(panel({ ...engine, ...change }));
+      expect(subject()).toBe("Studio");
+      const { length } = FakeSocket.instances;
+      await user.click(button("Browser"));
+      expectOffer(offered);
+      expect(FakeSocket.instances).toHaveLength(length);
+
+      await user.click(button("Preview"));
+      expect(streams()).toEqual([path]);
+    },
+  );
+
+  it("does not trade a default browser lost while it was shown", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine({
+      defaultBrowser: true,
+      nodes: [screenNode, browserNode],
+    });
+    const { rerender } = render(panel(engine));
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    await user.click(button("Preview"));
+    rerender(panel({ ...engine, defaultBrowser: false }));
+    expect(popup()).toHaveTextContent("Waiting for Ada's default browser");
+
+    await user.click(button("Computer"));
+    await streaming("/api/nodes/4/screen");
+    await user.click(button("Browser"));
+    expectOffer("Ada on Cloud");
+    expect(FakeSocket.history).toEqual([
+      "+/api/browser/1",
+      "-/api/browser/1",
+      "+/api/nodes/4/screen",
+      "-/api/nodes/4/screen",
+    ]);
+  });
+
+  it("goes straight to a node picked before the computer was shown", async () => {
+    const user = userEvent.setup();
+    render(
+      panel(fakeEngine({ nodes: [screenNode, browserNode, otherBrowserNode] })),
+    );
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    await user.click(button("Backup"));
+    await user.click(button("Computer"));
+    await user.click(button("Preview"));
+    await streaming("/api/nodes/4/screen");
+    await user.click(button("Browser"));
+    expect(subject()).toBe("Ada · Backup");
+    expect(streams()).toEqual(["/api/nodes/12/browser/1"]);
+  });
+
+  it("remembers the picked node after Close screen, and asks once it is lost", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine({
+      defaultBrowser: true,
+      nodes: [screenNode, browserNode],
+    });
+    const { rerender } = render(panel(engine));
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    await user.click(button("Preview"));
+    // Picked in the live view, not in the popup.
+    await user.click(browserTitle());
+    await user.click(button("Cloud"));
+    await user.click(button("Close screen"));
+
+    await user.click(button("Screen"));
+    await user.click(button("Computer"));
+    await user.click(button("Preview"));
+    await streaming("/api/nodes/4/screen");
+    await user.click(button("Browser"));
+    expect(subject()).toBe("Ada · Cloud");
+    await user.click(button("Computer"));
+    await streaming("/api/nodes/4/screen");
+
+    rerender(panel({ ...engine, nodes: [screenNode, awayNode] }));
+    await user.click(button("Browser"));
+    expectOffer("Ada's default browser");
+  });
+
+  it("does not trade a node picked but never shown for the default browser", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine({
+      defaultBrowser: true,
+      nodes: [screenNode, browserNode],
+    });
+    const { rerender } = render(panel(engine));
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    await user.click(button("Cloud"));
+    await user.click(button("Computer"));
+    await user.click(button("Preview"));
+    await streaming("/api/nodes/4/screen");
+
+    rerender(panel({ ...engine, nodes: [screenNode, awayNode] }));
+    await user.click(button("Browser"));
+    expectOffer("Ada's default browser");
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("does not take the choice of a bot for one of a node", async () => {
+    const user = userEvent.setup();
+    render(
+      panel(fakeEngine({ nodes: [screenNode, browserNode] }), CHAT, [1, 2]),
+    );
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    await user.click(button("Ben"));
+    await user.click(button("Computer"));
+    await user.click(button("Preview"));
+    await streaming("/api/nodes/4/screen");
+    await user.click(button("Browser"));
+    expectOffer("Ben on Cloud");
     expect(FakeSocket.instances).toHaveLength(1);
   });
 });
@@ -1093,6 +3078,10 @@ const browses = (cursor: number, turn: number, nodeId: number, botId = 1n) =>
     text: `${String(turn)}:${String(nodeId)}:browser`,
     botId,
   });
+
+/** As `browses`, but in the default browser, which is on no node. */
+const browsesDefault = (cursor: number, turn: number, botId = 1n) =>
+  event(cursor, "ai_screen", { text: `${String(turn)}:browser`, botId });
 
 /** `engine` with a turn of bot 1 begun at `turn`, then `events`. */
 function working(
@@ -1157,9 +3146,7 @@ describe("a bot acting on a screen", () => {
     receive([uses(11, 10, 6)]);
     expect(viewed()).toBe("Screen of Laptop");
     expect(trigger()).toEqual({ pinned: false, open: true });
-    expect(
-      screen.queryByRole("button", { name: "Take over" }),
-    ).not.toBeInTheDocument();
+    expect(controls()).toEqual([]);
     await wait(0);
     expect(field).toHaveFocus();
 
@@ -1260,10 +3247,10 @@ describe("a bot acting on a screen", () => {
     expect(viewed()).toBeNull();
   });
 
-  it("stays closed for the turn it was stopped in, even after leaving the chat", () => {
+  it("stays closed for the turn it was closed in, even after leaving the chat", () => {
     const { receive, unmount, current } = start();
     receive([uses(11, 10, 4)]);
-    fireEvent.click(button("Stop preview"));
+    fireEvent.click(button("Close screen"));
     expect(viewed()).toBeNull();
     receive([uses(12, 10, 4)]);
     expect(viewed()).toBeNull();
@@ -1394,10 +3381,85 @@ describe("a bot acting on a screen", () => {
     expect(viewed()).toBe("Screen of Studio");
   });
 
+  it("stays on standby after Stop preview, whatever the bot does", async () => {
+    const { receive } = start({ nodes: [...nodes, browserNode] });
+    receive([uses(11, 10, 4)]);
+    await streaming("/api/nodes/4/screen");
+    fireEvent.click(button("Stop preview"));
+    receive([uses(12, 10, 4), uses(13, 10, 6), browses(14, 10, 9)]);
+    receive([event(15, "assistant"), event(16, "ai_started")]);
+    receive([uses(17, 16, 6)]);
+    await wait(LINGER * 2);
+    expect(popup()).toHaveTextContent("Studio, view only");
+    expect(trigger()).toEqual({ pinned: true, open: true });
+    expect(FakeSocket.history).toEqual([
+      "+/api/nodes/4/screen",
+      "-/api/nodes/4/screen",
+    ]);
+
+    fireEvent.click(button("Preview"));
+    await streaming("/api/nodes/4/screen");
+    expect(viewed()).toBe("Screen of Studio");
+  });
+
+  it("does not open again in the turn it was stopped in once standby is closed", () => {
+    const { receive } = start();
+    receive([uses(11, 10, 4)]);
+    fireEvent.click(button("Stop preview"));
+    fireEvent.click(button("Close screen"));
+    expect(trigger()).toEqual(CLOSED);
+    receive([uses(12, 10, 4)]);
+    expect(trigger()).toEqual(CLOSED);
+
+    receive([event(13, "assistant"), event(14, "ai_started")]);
+    receive([uses(15, 14, 4)]);
+    expect(viewed()).toBe("Screen of Studio");
+  });
+
+  it("stays with a node chosen by hand", () => {
+    const { receive } = start();
+    receive([uses(11, 10, 4)]);
+    fireEvent.click(button("Laptop"));
+    expect(viewed()).toBe("Screen of Laptop");
+    expect(trigger()).toEqual({ pinned: true, open: true });
+    receive([uses(12, 10, 4)]);
+    expect(viewed()).toBe("Screen of Laptop");
+  });
+
+  it("stays under the hands of a user who took over, unpinned, until it is small again", async () => {
+    const { receive } = start();
+    receive([uses(11, 10, 4)]);
+    await streaming("/api/nodes/4/screen");
+    accept();
+    const rfb = lastRfb();
+    act(() => {
+      rfb.emit("connect", {});
+    });
+    fireEvent.click(button("Expand screen"));
+    fireEvent.click(button("Take over"));
+    expect(trigger()).toEqual({ pinned: false, open: true });
+    receive([uses(12, 10, 6), event(13, "assistant")]);
+    await wait(LINGER * 2);
+    expect(viewed()).toBe("Screen of Studio");
+    expect(rfb.viewOnly).toBe(false);
+
+    fireEvent.click(button("Minimize screen"));
+    expect(sealed(rfb)).toBe(true);
+    expect(trigger()).toEqual({ pinned: false, open: true });
+    await wait(LINGER - 1);
+    expect(viewed()).toBe("Screen of Studio");
+    await wait(1);
+    expect(viewed()).toBeNull();
+    expect(FakeSocket.history).toEqual([
+      "+/api/nodes/4/screen",
+      "-/api/nodes/4/screen",
+    ]);
+  });
+
   it("offers the node in use first", () => {
     const { receive } = start();
     receive([uses(11, 10, 6)]);
-    fireEvent.click(button("Stop preview"));
+    fireEvent.click(button("Close screen"));
     expect(viewed()).toBeNull();
     fireEvent.click(button("Screen"));
     expect(popup()).toHaveTextContent("Laptop, view only");
@@ -1526,11 +3588,11 @@ describe("a bot acting on a screen", () => {
       expect(viewed()).toBe("Screen of Studio");
     });
 
-    it("is unpinned by Stop preview, and so is the next one", () => {
+    it("is unpinned by Close screen, and so is the next one", () => {
       const { receive } = start();
       receive([uses(11, 10, 4)]);
       fireEvent.click(button("Screen"));
-      fireEvent.click(button("Stop preview"));
+      fireEvent.click(button("Close screen"));
       expect(trigger()).toEqual(CLOSED);
       receive([uses(12, 10, 4)]);
       expect(viewed()).toBeNull();
@@ -1568,132 +3630,6 @@ describe("a bot acting on a screen", () => {
     });
   });
 
-  describe("with step screenshots", () => {
-    const choice = () =>
-      screen.getByRole("checkbox", { name: "Step screenshots in chat" });
-    const taken = () => shots.get().shots.map(({ cursor }) => Number(cursor));
-    /** The end of the call logged at `cursor` - 1, on the screen of node 4. */
-    const step = (cursor: number) => [
-      uses(cursor - 1, 10, 4),
-      event(cursor, "result", { text: "ok" }),
-    ];
-
-    /** The bot at work on node 4, whose screen shows live. */
-    async function watch() {
-      const picture = plainCanvas();
-      const chat = start();
-      chat.receive([uses(11, 10, 4)]);
-      await streaming("/api/nodes/4/screen");
-      act(() => {
-        lastSocket().open();
-        lastSocket().receive(bytes("ready"));
-      });
-      act(() => {
-        lastRfb().emit("connect", {});
-      });
-      return { ...chat, picture };
-    }
-
-    it("takes none until asked, then one where a step changed the picture", async () => {
-      const { receive, picture } = await watch();
-      expect(choice()).not.toBeChecked();
-      expect(choice()).toHaveAccessibleDescription(/private content/);
-      receive([event(12, "result", { text: "ok" })]);
-      await wait(1000);
-      fireEvent.click(choice());
-      await wait(1000);
-      expect(taken()).toEqual([]);
-
-      receive(step(14));
-      await wait(499);
-      expect(taken()).toEqual([]);
-      await wait(1);
-      expect(taken()).toEqual([14]);
-
-      // Nothing new to see, a failed call, and a call that used no screen.
-      receive(step(16));
-      await wait(1000);
-      picture.shade = 120;
-      receive([uses(17, 10, 4), event(18, "error", { text: "unavailable" })]);
-      receive([event(19, "ai_tool"), event(20, "result", { text: "ok" })]);
-      await wait(1000);
-      expect(taken()).toEqual([14]);
-
-      receive([event(21, "assistant")]);
-      await wait(1000);
-      expect(taken()).toEqual([14, 21]);
-    });
-
-    it("drops them all and the one under way when turned off", async () => {
-      const { receive, picture } = await watch();
-      fireEvent.click(choice());
-      receive(step(14));
-      await wait(1000);
-      picture.shade = 120;
-      receive(step(16));
-      fireEvent.click(choice());
-      expect(choice()).not.toBeChecked();
-      await wait(1000);
-      expect(taken()).toEqual([]);
-    });
-
-    it("takes none of what the user did in takeover, not even after it", async () => {
-      const { receive } = await watch();
-      fireEvent.click(choice());
-      fireEvent.click(button("Expand screen"));
-      receive(step(14));
-      fireEvent.click(button("Take over"));
-      receive(step(16));
-      await wait(1000);
-      fireEvent.click(button("Exit takeover"));
-      await wait(1000);
-      expect(taken()).toEqual([]);
-
-      receive(step(18));
-      await wait(1000);
-      expect(taken()).toEqual([18]);
-    });
-
-    it("takes none for a step the page was hidden after", async () => {
-      const { receive } = await watch();
-      fireEvent.click(choice());
-      fireEvent.click(button("Pin screen"));
-      const visibility = vi.spyOn(document, "visibilityState", "get");
-      const show = (state: DocumentVisibilityState) => {
-        visibility.mockReturnValue(state);
-        fireEvent(document, new Event("visibilitychange"));
-      };
-      receive(step(14));
-      show("hidden");
-      receive(step(16));
-      await wait(1000);
-      show("visible");
-      await wait(1000);
-      expect(taken()).toEqual([]);
-      expect(choice()).toBeChecked();
-    });
-
-    it("takes none for the backlog of a reconnect", async () => {
-      const { receive } = await watch();
-      fireEvent.click(choice());
-      fireEvent.click(button("Pin screen"));
-      receive([], { status: "offline" });
-      receive(step(14), { status: "online" });
-      await wait(1000);
-      expect(taken()).toEqual([]);
-    });
-
-    it("drops them and turns off when the chat is left", async () => {
-      const { receive, unmount } = await watch();
-      fireEvent.click(choice());
-      receive(step(14));
-      await wait(1000);
-      expect(taken()).toEqual([14]);
-      unmount();
-      expect(shots.get()).toMatchObject({ on: false, shots: [] });
-    });
-  });
-
   describe("or in its browser", () => {
     const mixed = [screenNode, browserNode];
 
@@ -1708,11 +3644,37 @@ describe("a bot acting on a screen", () => {
       expect(source()).toBe("Browser");
       expect(trigger()).toEqual({ pinned: false, open: true });
       expect(streams()).toEqual(["/api/nodes/9/browser/1"]);
-      expect(
-        screen.queryByRole("button", { name: "Take control" }),
-      ).not.toBeInTheDocument();
+      expect(controls()).toEqual([]);
       expect(field).toHaveFocus();
       field.remove();
+    });
+
+    it("stays with the browser a user took over", () => {
+      const { receive } = start({ nodes: mixed });
+      receive([browses(11, 10, 9)]);
+      const socket = accept();
+      // Ends the wait for the first picture, which needs no canvas then.
+      act(() => {
+        socket.answer({ type: "error", code: "limited" });
+      });
+      fireEvent.click(button("Expand screen"));
+      fireEvent.click(button("Take control"));
+      expect(socket.sent.at(-1)).toBe('{"type":"take"}');
+      receive([uses(12, 10, 4)]);
+      act(() => {
+        socket.answer({ type: "ok" });
+      });
+      expect(button("Return control")).toBeInTheDocument();
+      receive([uses(13, 10, 4)]);
+      expect(subject()).toBe("Ada · Cloud");
+      expect(trigger()).toEqual({ pinned: false, open: true });
+      expect(FakeSocket.history).toEqual(["+/api/nodes/9/browser/1"]);
+
+      // Taking control pinned nothing: small, it follows the bot again.
+      fireEvent.click(button("Minimize screen"));
+      expect(controls()).toEqual([]);
+      receive([uses(14, 10, 4)]);
+      expect(subject()).toBe("Studio");
     });
 
     it("moves between the computer and the browser with the latest action", async () => {
@@ -1787,6 +3749,18 @@ describe("a bot acting on a screen", () => {
       ]);
       expect(subject()).toBeNull();
       expect(FakeSocket.instances).toHaveLength(0);
+    });
+
+    it("opens on a node only for a bot that may use it", () => {
+      const { receive } = start(
+        { nodes: [screenNode, { ...browserNode, bot_ids: [2] }] },
+        [1, 2],
+      );
+      receive([browses(11, 10, 9)]);
+      expect(subject()).toBeNull();
+      expect(FakeSocket.instances).toHaveLength(0);
+      receive([event(12, "ai_started", { botId: 2n }), browses(13, 12, 9, 2n)]);
+      expect(subject()).toBe("Ben · Cloud");
     });
 
     it.each([
@@ -1865,44 +3839,225 @@ describe("a bot acting on a screen", () => {
       expect(FakeSocket.instances).toHaveLength(0);
     });
 
-    it("pins a source chosen by hand and follows the bot again once unpinned", async () => {
+    it("is what a switch by hand shows, but only during that turn", async () => {
       const { receive } = start({ nodes: mixed });
       receive([uses(11, 10, 4)]);
+      fireEvent.click(button("Pin screen"));
+      receive([browses(12, 10, 9)]);
+      expect(subject()).toBe("Studio");
       fireEvent.click(button("Browser"));
       expect(subject()).toBe("Ada · Cloud");
+      expect(streams()).toEqual(["/api/nodes/9/browser/1"]);
+
+      fireEvent.click(button("Computer"));
+      await streaming("/api/nodes/4/screen");
+      receive([event(13, "assistant")]);
+      fireEvent.click(button("Browser"));
+      expect(subject()).toBeNull();
+      expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+      expect(streams()).toEqual([]);
+    });
+
+    it("is not taken for the user's choice once the popup offered it", async () => {
+      const { receive } = start({ nodes: mixed });
+      receive([browses(11, 10, 9)]);
+      fireEvent.click(button("Close screen"));
+      fireEvent.click(button("Screen"));
+      expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+      receive([event(12, "assistant")]);
+      fireEvent.click(button("Computer"));
+      fireEvent.click(button("Preview"));
+      await streaming("/api/nodes/4/screen");
+
+      fireEvent.click(button("Browser"));
+      expect(subject()).toBeNull();
+      expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+      expect(streams()).toEqual([]);
+    });
+
+    it("pins a source chosen by hand and follows the bot again once unpinned", async () => {
+      const { receive } = start({ defaultBrowser: true, nodes: mixed });
+      receive([uses(11, 10, 4)]);
+      fireEvent.click(button("Browser"));
+      expect(subject()).toBe("Ada · Default browser");
       expect(trigger()).toEqual({ pinned: true, open: true });
       receive([uses(12, 10, 4)]);
       await wait(LINGER * 2);
-      expect(subject()).toBe("Ada · Cloud");
+      expect(subject()).toBe("Ada · Default browser");
 
       // Unpinning alone neither moves it nor connects again.
       const { length } = FakeSocket.instances;
       fireEvent.click(button("Screen"));
-      expect(subject()).toBe("Ada · Cloud");
+      expect(subject()).toBe("Ada · Default browser");
       expect(FakeSocket.instances).toHaveLength(length);
       receive([uses(13, 10, 4)]);
       expect(subject()).toBe("Studio");
     });
 
-    it("stays closed for the whole turn it was stopped in, but not for another bot's", () => {
+    it("stays closed for the whole turn it was closed in, but not for another bot's", () => {
       const { receive } = start({ nodes: mixed }, [1, 2]);
       receive([event(11, "ai_started", { botId: 2n })]);
       receive([browses(12, 10, 9), browses(13, 11, 9, 2n)]);
       expect(subject()).toBe("Ada · Cloud");
-      fireEvent.click(button("Stop preview"));
+      fireEvent.click(button("Close screen"));
       receive([browses(14, 10, 9), uses(15, 10, 4)]);
       expect(subject()).toBeNull();
       receive([browses(16, 11, 9, 2n)]);
       expect(subject()).toBe("Ben · Cloud");
     });
 
-    it("stays closed when stopped after a switch away from the bot's work", () => {
+    it("stays closed for that turn when the switch away went through the popup", () => {
       const { receive } = start({ nodes: mixed });
       receive([uses(11, 10, 4)]);
       fireEvent.click(button("Browser"));
-      fireEvent.click(button("Stop preview"));
+      expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+      fireEvent.click(button("Preview"));
+      expect(subject()).toBe("Ada · Cloud");
+      fireEvent.click(button("Close screen"));
       receive([uses(12, 10, 4)]);
       expect(subject()).toBeNull();
+
+      receive([event(13, "assistant"), event(14, "ai_started")]);
+      receive([uses(15, 14, 4)]);
+      expect(subject()).toBe("Studio");
+    });
+
+    it("opens again in that turn when the popup was closed without a preview", () => {
+      const { receive } = start({ nodes: mixed });
+      receive([uses(11, 10, 4)]);
+      fireEvent.click(button("Browser"));
+      fireEvent.click(button("Close screen"));
+      expect(popup()).not.toBeInTheDocument();
+      receive([uses(12, 10, 4)]);
+      expect(subject()).toBe("Studio");
+    });
+
+    it("stays closed when closed after a switch away from the bot's work", () => {
+      const { receive } = start({ defaultBrowser: true, nodes: mixed });
+      receive([uses(11, 10, 4)]);
+      fireEvent.click(button("Browser"));
+      expect(subject()).toBe("Ada · Default browser");
+      fireEvent.click(button("Close screen"));
+      receive([uses(12, 10, 4)]);
+      expect(subject()).toBeNull();
+    });
+
+    describe("which is the default one", () => {
+      const onDefault = { defaultBrowser: true, nodes: mixed };
+
+      it("opens it view-only without any node and closes 30 seconds after the turn", async () => {
+        const { receive } = start({ defaultBrowser: true, nodes: [] });
+        receive([browsesDefault(11, 10)]);
+        expect(subject()).toBe("Ada · Default browser");
+        expect(trigger()).toEqual({ pinned: false, open: true });
+        expect(streams()).toEqual(["/api/browser/1"]);
+        expect(controls()).toEqual([]);
+
+        receive([event(12, "assistant")]);
+        await wait(LINGER - 1);
+        expect(subject()).toBe("Ada · Default browser");
+        await wait(1);
+        expect(subject()).toBeNull();
+        expect(streams()).toEqual([]);
+      });
+
+      it("moves between it and a node's browser with the latest action", () => {
+        const { receive } = start(onDefault);
+        receive([browsesDefault(11, 10)]);
+        receive([browses(12, 10, 9)]);
+        expect(subject()).toBe("Ada · Cloud");
+        receive([browsesDefault(13, 10)]);
+        expect(subject()).toBe("Ada · Default browser");
+        expect(FakeSocket.history).toEqual([
+          "+/api/browser/1",
+          "-/api/browser/1",
+          "+/api/nodes/9/browser/1",
+          "-/api/nodes/9/browser/1",
+          "+/api/browser/1",
+        ]);
+      });
+
+      it("pins a place chosen by hand and follows the bot again once unpinned", () => {
+        const { receive } = start(onDefault);
+        receive([browsesDefault(11, 10)]);
+        fireEvent.click(browserTitle());
+        fireEvent.click(button("Cloud"));
+        expect(trigger()).toEqual({ pinned: true, open: true });
+        receive([browsesDefault(12, 10)]);
+        expect(subject()).toBe("Ada · Cloud");
+
+        fireEvent.click(button("Screen"));
+        expect(subject()).toBe("Ada · Cloud");
+        receive([browsesDefault(13, 10)]);
+        expect(subject()).toBe("Ada · Default browser");
+      });
+
+      it("keeps it while pinned", async () => {
+        const { receive } = start(onDefault);
+        receive([browsesDefault(11, 10)]);
+        const socket = accept();
+        // An engine that answers, so the connection itself does not time out.
+        act(() => {
+          socket.answer({ type: "error", code: "limited" });
+        });
+        fireEvent.click(button("Pin screen"));
+        receive([browses(12, 10, 9), event(13, "assistant")]);
+        await wait(LINGER * 2);
+        expect(subject()).toBe("Ada · Default browser");
+        expect(FakeSocket.history).toEqual(["+/api/browser/1"]);
+      });
+
+      it("tells two bots in it apart", () => {
+        const { receive } = start(onDefault, [1, 2]);
+        receive([event(11, "ai_started", { botId: 2n })]);
+        receive([browsesDefault(12, 10)]);
+        receive([browsesDefault(13, 11, 2n)]);
+        expect(subject()).toBe("Ada · Default browser");
+        receive([event(14, "assistant")]);
+        receive([browsesDefault(15, 11, 2n)]);
+        expect(subject()).toBe("Ben · Default browser");
+        expect(streams()).toEqual(["/api/browser/2"]);
+      });
+
+      it("opens nothing for a replayed log and offers the latest in use", () => {
+        const engine = working(
+          fakeEngine(onDefault),
+          10,
+          browsesDefault(11, 10),
+          browses(12, 10, 9),
+          browsesDefault(13, 10),
+        );
+        render(panel(engine));
+        expect(subject()).toBeNull();
+        fireEvent.click(button("Screen"));
+        expect(source()).toBe("Browser");
+        expect(popup()).toHaveTextContent("Ada's default browser, view only");
+        expect(FakeSocket.instances).toHaveLength(0);
+      });
+
+      it("opens a node's browser for it no more than it for a node's", () => {
+        const { receive } = start({ nodes: mixed });
+        receive([browsesDefault(11, 10)]);
+        expect(subject()).toBeNull();
+        // The engine offers it now, but not the browser of node 9.
+        receive([browses(12, 10, 9)], {
+          defaultBrowser: true,
+          nodes: [screenNode],
+        });
+        expect(subject()).toBeNull();
+        expect(FakeSocket.instances).toHaveLength(0);
+      });
+
+      it("opens for no malformed text", () => {
+        const { receive } = start(onDefault);
+        receive(
+          ["10:0:browser", "10::browser", "10:browser:9", "browser"].map(
+            (text, index) => event(11 + index, "ai_screen", { text }),
+          ),
+        );
+        expect(subject()).toBeNull();
+        expect(FakeSocket.instances).toHaveLength(0);
+      });
     });
 
     it("frees the browser while the page is hidden", () => {
@@ -1915,6 +4070,423 @@ describe("a bot acting on a screen", () => {
       expect(streams()).toEqual([]);
       expect(subject()).toBeNull();
     });
+  });
+});
+
+describe("a screen in the address", () => {
+  const nodes = [screenNode, browserNode];
+  const path = () => window.location.pathname;
+
+  /** Opens `link` in a window of its own, with the panel of chat 1. */
+  function visit(
+    link: string,
+    overrides: Partial<Engine> = {},
+    members: readonly number[] = [],
+  ) {
+    window.history.replaceState(null, "", link);
+    const engine = fakeEngine({ defaultBrowser: true, nodes, ...overrides });
+    const { rerender } = render(panel(engine, CHAT, members));
+    return {
+      engine,
+      update: (next: Engine) => {
+        rerender(panel(next, CHAT, members));
+      },
+    };
+  }
+
+  /** Presses Back or Forward; the browser answers later with `popstate`. */
+  const travel = (delta: number) =>
+    act(async () => {
+      const arrived = new Promise((resolve) => {
+        window.addEventListener("popstate", resolve, { once: true });
+      });
+      window.history.go(delta);
+      await arrived;
+    });
+
+  it.each([
+    ["/chats/1/screen/4", "Studio", "/api/nodes/4/screen"],
+    ["/chats/1/browser/default", "Ada · Default browser", "/api/browser/1"],
+    ["/chats/1/browser/9", "Ada · Cloud", "/api/nodes/9/browser/1"],
+    [
+      "/chats/1/browser/default/bots/2",
+      "Ben · Default browser",
+      "/api/browser/2",
+    ],
+    ["/chats/1/browser/9/bots/2", "Ben · Cloud", "/api/nodes/9/browser/2"],
+  ])("opens %s as a pinned, view-only preview", async (link, title, stream) => {
+    const { length } = window.history;
+    const { engine, update } = visit(link, {}, [1, 2]);
+    expect(subject()).toBe(title);
+    expect(trigger()).toEqual({ pinned: true, open: true });
+    await streaming(stream);
+    accept();
+    expect(button("Expand screen")).toBeInTheDocument();
+    expect(controls()).toEqual([]);
+    expect(lastSocket().sent).not.toContain('{"type":"take"}');
+    for (const rfb of novnc.FakeRfb.instances) {
+      expect(rfb.viewOnly).toBe(true);
+    }
+
+    // What the engine tells later neither connects again nor moves it.
+    update({ ...engine, nodes: [...nodes] });
+    update(working(engine, 10, uses(11, 10, 4), browses(12, 10, 9)));
+    expect(subject()).toBe(title);
+    expect(FakeSocket.history).toEqual([`+${stream}`]);
+    expect(path()).toBe(link);
+    expect(window.history).toHaveLength(length);
+  });
+
+  it("opens a single socket for a link under StrictMode", async () => {
+    window.history.replaceState(null, "", "/chats/1/screen/4");
+    render(<StrictMode>{panel(fakeEngine({ nodes }))}</StrictMode>);
+    await streaming("/api/nodes/4/screen");
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("waits for the engine and its nodes before it connects", async () => {
+    const { engine, update } = visit("/chats/1/screen/4", {
+      status: "connecting",
+      defaultBrowser: false,
+      nodes: [],
+    });
+    expect(popup()).toHaveTextContent("Connecting to the engine.");
+    // Online, but its nodes are still on their way.
+    update({ ...engine, status: "online" });
+    expect(popup()).toHaveTextContent("Waiting for the node");
+    expect(FakeSocket.instances).toHaveLength(0);
+
+    update({ ...engine, status: "online", nodes });
+    await streaming("/api/nodes/4/screen");
+    expect(subject()).toBe("Studio");
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(path()).toBe("/chats/1/screen/4");
+  });
+
+  it.each<{
+    missing: string;
+    link: string;
+    change: Partial<Engine>;
+    says: string;
+  }>([
+    {
+      missing: "a node not allowed Screen",
+      link: "/chats/1/screen/4",
+      change: { nodes: [{ ...screenNode, scopes: 3 }, otherNode, browserNode] },
+      says: "Waiting for Studio to share its screen",
+    },
+    {
+      missing: "a node that is offline",
+      link: "/chats/1/screen/4",
+      change: { nodes: [{ ...screenNode, online: false }, otherNode] },
+      says: "Waiting for Studio to share its screen",
+    },
+    {
+      missing: "a node that is not paired",
+      link: "/chats/1/screen/77",
+      change: {},
+      says: "Waiting for the node to share its screen",
+    },
+    {
+      missing: "a node without a browser",
+      link: "/chats/1/browser/4",
+      change: {},
+      says: "Waiting for Ada's browser on Studio",
+    },
+    {
+      missing: "a node closed to the bot",
+      link: "/chats/1/browser/9",
+      change: { nodes: [screenNode, { ...browserNode, bot_ids: [2] }] },
+      says: "Cloud is not open to Ada.",
+    },
+    {
+      missing: "the default browser",
+      link: "/chats/1/browser/default",
+      change: { defaultBrowser: false },
+      says: "Waiting for Ada's default browser",
+    },
+    {
+      missing: "a bot of another chat",
+      link: "/chats/1/browser/9/bots/2",
+      change: {},
+      says: "Ben is not in this chat.",
+    },
+    {
+      missing: "a bot that does not exist",
+      link: "/chats/1/browser/default/bots/88",
+      change: {},
+      says: "The bot of this link is not in this chat.",
+    },
+  ])(
+    "connects to nothing else in place of $missing",
+    ({ link, change, says }) => {
+      visit(link, change);
+      expect(popup()).toHaveTextContent(says);
+      expect(subject()).toBeNull();
+      expect(FakeSocket.instances).toHaveLength(0);
+      expect(path()).toBe(link);
+    },
+  );
+
+  it("leaves a link to a bot of another chat by hand", async () => {
+    const user = userEvent.setup();
+    visit("/chats/1/browser/9/bots/2");
+    await user.click(button("Ada"));
+    expect(subject()).toBe("Ada · Cloud");
+    expect(
+      screen.queryByRole("group", { name: "Bot" }),
+    ).not.toBeInTheDocument();
+    expect(streams()).toEqual(["/api/nodes/9/browser/1"]);
+    expect(path()).toBe("/chats/1/browser/9");
+  });
+
+  it("takes no screen from the address of another chat", () => {
+    visit("/chats/2/screen/4");
+    expect(trigger()).toEqual(CLOSED);
+    expect(FakeSocket.instances).toHaveLength(0);
+    expect(path()).toBe("/chats/2/screen/4");
+  });
+
+  it("follows Preview, the switch, the place, and Close, then Back and Forward", async () => {
+    const user = userEvent.setup();
+    visit("/chats/1");
+    await user.click(button("Screen"));
+    expect(path()).toBe("/chats/1");
+    await user.click(button("Preview"));
+    expect(path()).toBe("/chats/1/screen/4");
+    await user.click(button("Browser"));
+    expect(path()).toBe("/chats/1/browser/default");
+    await user.click(browserTitle());
+    await user.click(button("Cloud"));
+    expect(path()).toBe("/chats/1/browser/9");
+    await user.click(button("Close screen"));
+    expect(path()).toBe("/chats/1");
+    expect(trigger()).toEqual(CLOSED);
+
+    await travel(-1);
+    expect(subject()).toBe("Ada · Cloud");
+    expect(trigger()).toEqual({ pinned: true, open: true });
+    await travel(-2);
+    expect(subject()).toBe("Studio");
+    await streaming("/api/nodes/4/screen");
+    await travel(-1);
+    expect(path()).toBe("/chats/1");
+    expect(trigger()).toEqual(CLOSED);
+    expect(streams()).toEqual([]);
+
+    await travel(2);
+    expect(subject()).toBe("Ada · Default browser");
+    expect(streams()).toEqual(["/api/browser/1"]);
+    expect(path()).toBe("/chats/1/browser/default");
+  });
+
+  it("follows a node chosen live, and Stop preview, which Back undoes", async () => {
+    const user = userEvent.setup();
+    visit("/chats/1/screen/4", { nodes: [screenNode, otherNode] });
+    await streaming("/api/nodes/4/screen");
+    await user.click(button("Laptop"));
+    expect(path()).toBe("/chats/1/screen/6");
+    await streaming("/api/nodes/6/screen");
+    await user.click(button("Stop preview"));
+    expect(path()).toBe("/chats/1");
+    expect(popup()).toHaveTextContent("Laptop, view only");
+    expect(streams()).toEqual([]);
+
+    await travel(-1);
+    expect(subject()).toBe("Laptop");
+    await streaming("/api/nodes/6/screen");
+    expect(popup()).not.toBeInTheDocument();
+  });
+
+  it("names the bot chosen in a group chat unless it leads", async () => {
+    const user = userEvent.setup();
+    visit("/chats/1", {}, [1, 2]);
+    await user.click(button("Screen"));
+    await user.click(button("Browser"));
+    await user.click(button("Ben"));
+    expect(path()).toBe("/chats/1");
+    await user.click(button("Preview"));
+    expect(path()).toBe("/chats/1/browser/default/bots/2");
+    await user.click(browserTitle());
+    await user.click(button("Cloud"));
+    expect(path()).toBe("/chats/1/browser/9/bots/2");
+  });
+
+  it("lets go of the screen when the switch leads to the popup", async () => {
+    const user = userEvent.setup();
+    visit("/chats/1/screen/4", { defaultBrowser: false });
+    await user.click(button("Browser"));
+    expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+    expect(trigger()).toEqual({ pinned: true, open: true });
+    expect(path()).toBe("/chats/1");
+  });
+
+  it("keeps one address and one connection for the lead, also when another takes over", () => {
+    const { length } = window.history;
+    const { engine } = visit("/chats/1/browser/default/bots/1", {}, [1, 2]);
+    expect(path()).toBe("/chats/1/browser/default");
+    cleanup();
+    FakeSocket.history = [];
+
+    const led = (bot: Bot) => (
+      <ScreenPanel
+        engine={engine}
+        sessionId={CHAT}
+        bot={bot}
+        members={[1, 2]}
+      />
+    );
+    const { rerender } = render(led(ada));
+    rerender(led(ben));
+    expect(subject()).toBe("Ada · Default browser");
+    expect(path()).toBe("/chats/1/browser/default/bots/1");
+    expect(FakeSocket.history).toEqual(["+/api/browser/1"]);
+    expect(window.history).toHaveLength(length);
+  });
+
+  it("stays open under the settings", async () => {
+    visit("/chats/1/screen/4");
+    await streaming("/api/nodes/4/screen");
+    act(() => {
+      navigate("settings", "devices");
+    });
+    expect(path()).toBe("/settings/devices");
+    expect(subject()).toBe("Studio");
+    act(() => {
+      navigate("settings", null);
+    });
+    expect(path()).toBe("/chats/1/screen/4");
+    expect(FakeSocket.history).toEqual(["+/api/nodes/4/screen"]);
+  });
+
+  it("holds a screen a bot opened only while it is pinned", async () => {
+    const { length } = window.history;
+    const { engine, update } = visit("/chats/1");
+    let now = working(engine, 10);
+    const receive = (event: ChatEvent) => {
+      now = after(now, event);
+      update(now);
+    };
+    update(now);
+    receive(browses(11, 10, 9));
+    receive(uses(12, 10, 4));
+    expect(subject()).toBe("Studio");
+    await streaming("/api/nodes/4/screen");
+    expect(path()).toBe("/chats/1");
+    expect(window.history).toHaveLength(length);
+
+    fireEvent.click(button("Pin screen"));
+    expect(path()).toBe("/chats/1/screen/4");
+    fireEvent.click(button("Pin screen"));
+    expect(path()).toBe("/chats/1");
+    expect(trigger()).toEqual({ pinned: false, open: true });
+    expect(FakeSocket.history).toEqual([
+      "+/api/nodes/9/browser/1",
+      "-/api/nodes/9/browser/1",
+      "+/api/nodes/4/screen",
+    ]);
+
+    receive(browses(13, 10, 9));
+    expect(subject()).toBe("Ada · Cloud");
+    expect(path()).toBe("/chats/1");
+  });
+
+  it("stays closed after Back for the turn at work on it", async () => {
+    const { engine, update } = visit("/chats/1");
+    const begun = working(engine, 10);
+    update(begun);
+    const used = after(begun, uses(11, 10, 4));
+    update(used);
+    fireEvent.click(button("Pin screen"));
+    await travel(-1);
+    expect(trigger()).toEqual(CLOSED);
+    update(after(used, uses(12, 10, 4)));
+    expect(trigger()).toEqual(CLOSED);
+
+    // The page itself still opens it.
+    await travel(1);
+    expect(subject()).toBe("Studio");
+  });
+});
+
+describe("the app's window, hidden by closing it", () => {
+  const nodes = [screenNode, browserNode];
+  const hide = () => {
+    fireEvent(window, new Event("croffle-hide"));
+  };
+  const show = () => {
+    fireEvent(window, new Event("croffle-show"));
+  };
+
+  afterEach(show);
+
+  it("ends a pinned, large takeover for good", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/chats/1/screen/4");
+    render(panel(fakeEngine({ nodes })));
+    await streaming("/api/nodes/4/screen");
+    accept();
+    const rfb = lastRfb();
+    act(() => {
+      rfb.emit("connect", {});
+    });
+    await user.click(button("Expand screen"));
+    await user.click(button("Take over"));
+    expect(rfb.viewOnly).toBe(false);
+
+    hide();
+    expect(streams()).toEqual([]);
+    expect(rfb.disconnected).toBe(true);
+    expect(trigger()).toEqual(CLOSED);
+    expect(window.location.pathname).toBe("/chats/1");
+
+    show();
+    expect(trigger()).toEqual(CLOSED);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("gives back a browser under control", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/chats/1/browser/9");
+    render(panel(fakeEngine({ nodes })));
+    await streaming("/api/nodes/9/browser/1");
+    const socket = accept();
+    await user.click(button("Expand screen"));
+    // Ends the wait for the first picture, which needs no canvas then.
+    act(() => {
+      socket.answer({ type: "error", code: "limited" });
+    });
+    await user.click(button("Take control"));
+    expect(socket.sent.at(-1)).toBe('{"type":"take"}');
+
+    hide();
+    expect(socket.closed).toBe(true);
+    expect(trigger()).toEqual(CLOSED);
+  });
+
+  it("connects to nothing until it shows again, also in a chat opened meanwhile", () => {
+    hide();
+    let engine = working(fakeEngine({ defaultBrowser: true, nodes }), 10);
+    window.history.replaceState(null, "", "/chats/1/browser/default");
+    const { rerender } = render(panel(engine));
+    const receive = (next: ChatEvent) => {
+      engine = after(engine, next);
+      rerender(panel(engine));
+    };
+    expect(window.location.pathname).toBe("/chats/1");
+    receive(browsesDefault(11, 10));
+    act(() => {
+      navigate("chat", "1/browser/9");
+    });
+    expect(trigger()).toEqual(CLOSED);
+    expect(FakeSocket.instances).toEqual([]);
+
+    show();
+    expect(trigger()).toEqual(CLOSED);
+    // Hiding the window did not dismiss the turn.
+    receive(browsesDefault(12, 10));
+    expect(trigger()).toEqual({ pinned: false, open: true });
+    expect(streams()).toEqual(["/api/browser/1"]);
   });
 });
 

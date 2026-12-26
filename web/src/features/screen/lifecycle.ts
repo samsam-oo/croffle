@@ -8,17 +8,20 @@ const TERMINAL: Readonly<Record<string, true>> = {
 };
 
 /**
- * An `ai_screen` text: the cursor of its turn's `ai_started`, the node, and
- * `:browser` when the bot acted in its own browser there.
+ * An `ai_screen` text: the cursor of its turn's `ai_started`, then the node,
+ * `browser` when the bot acted in its own default browser, or both for its
+ * browser on that node.
  */
-const SCREEN_USE = /^([1-9][0-9]{0,18}):([1-9][0-9]{0,14})(:browser)?$/;
+const SCREEN_USE =
+  /^([1-9][0-9]{0,18})(?=:)(?::([1-9][0-9]{0,14}))?(:browser)?$/;
 
-/** What a view shows: a node's own screen or a bot's browser on a node. */
+/** What a view shows: a node's own screen or a bot's browser. */
 export type Source = "computer" | "browser";
 
 /** One screen to view. */
 export interface Target {
-  readonly nodeId: number;
+  /** The node it is on; null for the default browser, which is on none. */
+  readonly nodeId: number | null;
   /** The bot whose browser it is; null for the node's own screen. */
   readonly botId: number | null;
 }
@@ -42,19 +45,6 @@ interface Turn {
 interface Use {
   readonly turn: bigint;
   readonly target: Target;
-  /** Its latest action there has no outcome yet. */
-  readonly waits: boolean;
-}
-
-/** A step of a bot's work that ended on the screen shown. */
-export interface Step {
-  /** Cursor of the event that ended it. */
-  readonly cursor: bigint;
-  readonly turn: bigint;
-  readonly botId: bigint;
-  readonly target: Target;
-  /** It ended the turn, not only one action in it. */
-  readonly last: boolean;
 }
 
 /** The screen shown over the chat. */
@@ -93,11 +83,6 @@ export interface ScreenState {
   /** What the idle popup offers first for each source, if it still can. */
   readonly chosen: Readonly<Record<Source, Target | null>>;
   readonly viewing: Viewing | null;
-  /**
-   * The latest step that ended live on the screen shown, while it has been
-   * in sight ever since; else null.
-   */
-  readonly step: Step | null;
 }
 
 export const IDLE: ScreenState = {
@@ -111,15 +96,16 @@ export const IDLE: ScreenState = {
   source: null,
   chosen: { computer: null, browser: null },
   viewing: null,
-  step: null,
 };
 
 /**
  * Whether the user can see the chat now: `active` in the focused window with
  * no dialog over it, `inactive` when either is missing, `hidden` when the
- * page itself is out of sight.
+ * page itself is out of sight, and `closed` when the user closed the app's
+ * window, which only hides it: nothing is watched or controlled from there,
+ * whatever the user kept open.
  */
-export type Attention = "active" | "inactive" | "hidden";
+export type Attention = "active" | "inactive" | "hidden" | "closed";
 
 /** What the screen follows, as of one render. */
 export interface Surroundings {
@@ -148,6 +134,38 @@ export function opened(target: Target, picked: Target | null = null): Viewing {
 /** Whether only the bots' work keeps the view open, not the user's claim. */
 function unclaimed(pinned: boolean, viewing: Viewing): boolean {
   return !pinned && !viewing.expanded;
+}
+
+/**
+ * What the address asks for once it changed: the screen it names, pinned as
+ * after "Preview", or with null none of the user's own any more. It returns
+ * `state` itself when that is what is open, so nothing connects again.
+ */
+export function visit(state: ScreenState, target: Target | null): ScreenState {
+  const { viewing, pinned } = state;
+  if (target === null) {
+    return pinned && viewing !== null
+      ? { ...state, pinned: false, viewing: null }
+      : state;
+  }
+  if (viewing !== null && sameTarget(viewing.target, target)) {
+    return pinned ? state : { ...state, pinned: true };
+  }
+  return {
+    ...state,
+    pinned: true,
+    choosing: false,
+    viewing:
+      viewing === null
+        ? opened(target, target)
+        : {
+            ...viewing,
+            target,
+            picked: target,
+            left: [...viewing.left, ...turnsOn(state, viewing.target)],
+            attempt: 0,
+          },
+  };
 }
 
 /** The open turns that acted on `target`, by the cursor they began at. */
@@ -219,8 +237,7 @@ export function advance(
   const cursor = events.at(-1)?.cursor ?? after;
   let turns = same ? state.turns : [];
   let uses = same ? state.uses : [];
-  let viewing = state.viewing;
-  let step = same ? state.step : null;
+  let { viewing, pinned, choosing } = state;
   const start =
     cursor === after
       ? events.length
@@ -241,41 +258,11 @@ export function advance(
         ) {
           viewing = { ...viewing, endedAt: event.cursor };
         }
-        const use = uses.findLast(({ turn }) => turn === ended);
-        if (live && event.kind === "assistant" && use !== undefined) {
-          step = {
-            cursor: event.cursor,
-            turn: use.turn,
-            botId,
-            target: use.target,
-            last: true,
-          };
-        }
         turns = turns.filter(({ turn }) => turn !== ended);
         uses = uses.filter(({ turn }) => turn !== ended);
       }
       if (event.kind === "ai_started") {
         turns = [...turns, { botId, turn: event.cursor }];
-      }
-      continue;
-    }
-    if (event.kind === "result" || event.kind === "error") {
-      const turn = turns.find((open) => open.botId === botId)?.turn;
-      const use = uses.findLast((other) => other.turn === turn);
-      // Any other call's outcome says nothing about a screen.
-      if (use?.waits === true) {
-        uses = uses.map((other) =>
-          other === use ? { ...use, waits: false } : other,
-        );
-        if (live && event.kind === "result") {
-          step = {
-            cursor: event.cursor,
-            turn: use.turn,
-            botId,
-            target: use.target,
-            last: false,
-          };
-        }
       }
       continue;
     }
@@ -286,7 +273,7 @@ export function advance(
     }
     const id = BigInt(match[1] ?? "");
     const target: Target = {
-      nodeId: Number(match[2]),
+      nodeId: match[2] === undefined ? null : Number(match[2]),
       botId: match[3] === undefined ? null : Number(botId),
     };
     // An action of a turn that already ended would never close its screen.
@@ -297,12 +284,8 @@ export function advance(
       ...uses.filter(
         (use) => use.turn !== id || !sameTarget(use.target, target),
       ),
-      { turn: id, target, waits: true },
+      { turn: id, target },
     ];
-    if (step !== null && step.turn !== id && sameTarget(step.target, target)) {
-      // The picture is about to show another turn's work.
-      step = null;
-    }
     if (
       live &&
       attention === "active" &&
@@ -313,8 +296,12 @@ export function advance(
       viewing = follow(viewing, target, uses, state.pinned);
     }
   }
-  if (viewing !== null) {
-    if (attention === "hidden" && unclaimed(state.pinned, viewing)) {
+  if (attention === "closed") {
+    viewing = null;
+    pinned = false;
+    choosing = false;
+  } else if (viewing !== null) {
+    if (attention === "hidden" && unclaimed(pinned, viewing)) {
       // A node streams to one viewer at a time: free it for another device.
       viewing = null;
     } else if (viewing.expanded && !viewable(viewing.target)) {
@@ -322,22 +309,22 @@ export function advance(
       viewing = { ...viewing, expanded: false };
     }
   }
-  if (
-    step !== null &&
-    (!online ||
-      attention === "hidden" ||
-      viewing === null ||
-      !sameTarget(viewing.target, step.target) ||
-      !viewable(step.target))
-  ) {
-    // What the view shows later is no longer what that step led to.
-    step = null;
-  }
   return same &&
     state.online === online &&
     state.cursor === cursor &&
     state.viewing === viewing &&
-    state.step === step
+    state.pinned === pinned &&
+    state.choosing === choosing
     ? state
-    : { ...state, online, log, cursor, turns, uses, viewing, step };
+    : {
+        ...state,
+        online,
+        log,
+        cursor,
+        turns,
+        uses,
+        viewing,
+        pinned,
+        choosing,
+      };
 }
