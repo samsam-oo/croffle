@@ -1106,16 +1106,23 @@ export function Workspace({
       data-slot={titlebar ? "workspace-titlebar" : undefined}
       data-tauri-drag-region={dragRegion}
       className={cn(
-        // The chat frame supplies the matching gap below the controls.
-        "flex shrink-0 justify-center edge-right edge-left bg-sidebar px-4 pt-2",
-        titlebar && "h-8",
-        !titlebar && !showServer && problem === null && "edge-top",
+        "flex min-w-0 justify-center edge-right bg-sidebar px-4",
+        titlebar
+          ? "h-8 shrink-0 edge-left pt-2"
+          : `
+            col-start-2 row-start-1 edge-top pt-3
+            pointer-coarse:pl-6
+          `,
       )}
     >
       <div
         ref={setNavigationBar}
         data-tauri-drag-region={dragRegion}
-        className="relative container flex w-4/5 items-center gap-2"
+        className={cn(
+          "relative container flex items-center gap-2",
+          // Match the brand row, including the taller touch targets.
+          titlebar ? "w-4/5" : "min-h-10 w-full",
+        )}
       />
     </div>
   ) : null;
@@ -1129,8 +1136,8 @@ export function Workspace({
           {problem}
         </Problem>
       )}
-      {titlebar ? null : navigation}
       <PaneColumns wide={wide} rosterId={rosterId}>
+        {titlebar ? null : navigation}
         <div
           ref={rail}
           id={rosterId}
@@ -1138,11 +1145,10 @@ export function Workspace({
           tabIndex={-1}
           className={cn(
             `
-              edge-back-under col-start-1 row-start-1 flex min-h-0 min-w-0
-              flex-col edge-bottom edge-left bg-sidebar
+              edge-back-under col-start-1 row-span-full flex min-h-0 min-w-0
+              flex-col edge-top edge-bottom edge-left bg-sidebar
               focus-visible:outline-none
-              max-lg:overflow-x-hidden max-lg:overflow-y-auto max-lg:edge-top
-              max-lg:edge-right
+              max-lg:overflow-x-hidden max-lg:overflow-y-auto max-lg:edge-right
               lg:visible
             `,
             shown !== "list"
@@ -1262,7 +1268,7 @@ export function Workspace({
               edge-bottom bg-background
               data-edge-back:shadow-md
               max-lg:edge-top max-lg:edge-left
-              lg:visible lg:col-start-2
+              lg:visible lg:col-start-2 lg:row-start-2
             `,
             (inInbox ||
               people.room !== null ||

@@ -891,8 +891,11 @@ The icon buttons beside the croffle logo at its top are "Organize" and
   notice above "Settings" or Settings → Other → Archived chats brings it
   back; until then it cannot be opened.
 
-On wide screens, the toolbar above both the sidebar and the chat holds
-**Back**, **Forward**, **Recent pages** (the clock), and **Search chats**.
+On wide screens, **Back**, **Forward**, **Recent pages** (the clock),
+and **Search chats** share the top row with the Croffle logo, **Organize**,
+**New folder**, and **Chat list options**. **New chat** and **New bot**
+sit below the logo. This layout applies even in a browser on a Mac.
+Only the Mac app puts navigation and search in the window’s title bar.
 Use the arrows to retrace your steps or the clock to jump to a page.
 Both work only within the current workspace in this tab.
 

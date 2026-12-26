@@ -426,17 +426,22 @@
 @utility workspace-search-bounds {
   --search-gap: max(1rem, env(safe-area-inset-bottom));
   position: absolute;
-  inset: 0 0 auto;
+  /* At the widest rail, grow back over the arrows rather than squeeze
+   * the search input and its filters. Keep the field's right edge fixed. */
+  inset: 0 0 auto auto;
+  width: 100%;
+  min-width: 22rem;
   height: calc(
-    var(--viewport-height) - var(--edge-top) - 0.5rem - var(--search-gap)
+    var(--viewport-height) - var(--edge-top) - var(--search-top, 0.5rem) -
+      var(--search-gap)
   );
   max-height: 40rem;
 
   @supports (anchor-name: --workspace-search) {
     position: fixed;
     position-anchor: --workspace-search;
-    inset: anchor(top) auto calc(var(--keyboard-inset) + var(--search-gap))
-      anchor(left);
+    inset: anchor(top) anchor(right)
+      calc(var(--keyboard-inset) + var(--search-gap)) auto;
     width: anchor-size(width);
     height: auto;
   }
@@ -989,6 +994,16 @@
   grid-template-columns:
     var(--workspace-roster-px, clamp(16rem, 21vw, 19rem))
     minmax(0, 1fr);
+  /* The rail spans both rows. With navigation in the native Mac title
+   * bar the first row is empty and collapses. */
+  grid-template-rows: auto minmax(0, 1fr);
+
+  /* Fallback for browsers without anchors: the field is centered in the
+   * brand row, below its top padding. */
+  --search-top: 1rem;
+  @media (pointer: coarse) {
+    --search-top: 0.875rem;
+  }
 }
 
 /* Let touch targets share a resized rail, including the tooltip wrappers

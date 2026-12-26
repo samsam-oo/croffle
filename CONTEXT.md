@@ -1514,9 +1514,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   unchanged. The chat-list actions are Organize, New folder, and Chat list
   options. Organize requires a distinct second press after the first
   expands its button.
-- On wide screens, a toolbar above both the sidebar and the chat holds
-  Back, Forward, Recent pages, and "Search chats". In the Mac app, this
-  toolbar sits in the title bar alongside the window buttons. Empty space
+- On wide screens, Back, Forward, Recent pages, and "Search chats" sit
+  on the same row as the Croffle logo and chat-list actions, including
+  in browsers on macOS. New chat and New bot sit below the logo. In the
+  native Mac app, navigation and search instead share the title bar
+  with the window buttons above both panes. Empty space
   there remains draggable. Navigation stays within the current workspace
   in this tab (proposed [0182](docs/adr/0182-workspace-navigation.md)).
   Focusing search expands a panel below the field with unread chats,
