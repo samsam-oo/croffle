@@ -12,10 +12,14 @@ import type { ChatHistories, HeldHistory } from "./histories";
 import { messageAt } from "./linked";
 import { buildTimeline } from "./timeline";
 
-/** Most session events held and shown at once, reply pieces aside. */
+/** Ordinary events in the window, apart from reply pieces and tool traffic. */
 export const WINDOW = 240;
+/** Hard limit including both: room for a turn of 200 calls with screen markers. */
+const RAW = 3 * WINDOW;
 /** Events of one history page, the engine's limit. */
 export const PAGE = 40;
+/** Most pages fetched without the reader paging or resuming a search. */
+const FURTHER = 20;
 /** Most events of a chat kept once it is left, reply pieces included. */
 export const KEPT = 80;
 /** Most text of a chat kept once it is left, in UTF-16 code units. */
@@ -40,11 +44,14 @@ type Direction = "older" | "newer";
 
 interface Request {
   /**
-   * `latest` loads the page above the live tail, to show both in place of a
-   * window apart from it; `target` loads the window around a message.
+   * `fill` adds earlier events without displacing the latest ones. `latest`
+   * does so on the live tail instead of the current window; `target` loads
+   * the window around a message.
    */
-  readonly page: Direction | "latest" | "target";
+  readonly page: Direction | "fill" | "latest" | "target";
   readonly cursor: bigint;
+  /** Finish just the turn cut off at the head of the initial replay. */
+  readonly tool?: bigint;
 }
 
 /** The message asked for by its cursor, and how far finding it got. */
@@ -64,7 +71,7 @@ interface Search {
   readonly target: ChatEvent;
   /** The cursor its message goes by in `events`; null while not shown. */
   readonly at: bigint | null;
-  /** At most `WINDOW`, reply pieces aside. */
+  /** Within both window limits. */
   readonly events: readonly ChatEvent[];
   /** As in `HeldHistory`. */
   readonly from: bigint;
@@ -75,6 +82,8 @@ interface Search {
 
 /** What the hook remembers for one session of one log. */
 interface State extends HeldHistory {
+  /** Consecutive fills, including any pages compacted away in full. */
+  readonly fills?: number;
   /** Apart from the live tail: events after `through` are not shown. */
   readonly newer: boolean;
   readonly request: Request | null;
@@ -94,8 +103,9 @@ interface View {
   readonly floor: bigint | null;
   /** Newest cursor of the live log; `all` is complete up to it unless apart. */
   readonly last: bigint;
-  /** The window's events: `all` trimmed to `WINDOW` events. */
+  /** The window's events: `all` trimmed to fit. */
   readonly held: readonly ChatEvent[];
+  readonly full: boolean;
   /** Cursor the next older page lies before; null when there is none. */
   readonly lower: bigint | null;
   readonly older: boolean;
@@ -104,8 +114,8 @@ interface View {
 
 export interface ChatHistoryWindow {
   /**
-   * The open session's events, oldest first, at most `WINDOW`; at the live
-   * tail also, ahead of them, the live markers from `pinned` they leave out.
+   * The open session's events, oldest first; at the live tail also, ahead
+   * of them, the live markers from `pinned` they leave out.
    */
   readonly events: readonly ChatEvent[];
   /** Older events exist above `events`. */
@@ -114,8 +124,10 @@ export interface ChatHistoryWindow {
   readonly newer: boolean;
   readonly loading: Direction | null;
   readonly failed: Direction | null;
-  /** Loads the page above; a no-op while loading or at the start. */
-  readonly loadOlder: () => void;
+  /** Filling from above would displace events or exceed the page limit. */
+  readonly full: boolean;
+  /** Loads the page above. A fill keeps only as much of it as fits. */
+  readonly loadOlder: (mode?: "fill") => void;
   /** Loads the page below; a no-op while loading or at the live tail. */
   readonly loadNewer: () => void;
   /**
@@ -189,17 +201,25 @@ function reopen(
   return kept?.key === key &&
     kept.log === log &&
     tail !== null &&
+    kept.from !== null &&
+    kept.from <= tail &&
     kept.through + 1n >= tail
     ? { ...kept, newer: false, request: null, failed: null, seek: null }
     : initial(key, log, sessionId);
 }
 
-/**
- * Whether an event takes room in the window. The pieces of a reply do not:
- * most go once it is stored, so messages pushed out by them would come back
- * when the reply ends.
- */
+/** Reply pieces disappear on completion, so do not size pages by them. */
 const counts = (event: ChatEvent) => event.kind !== "ai_delta";
+
+/** A folded call, its screen marker or its outcome, not an approval's. */
+function toolTraffic(event: ChatEvent): boolean {
+  return (
+    event.kind === "ai_tool" ||
+    event.kind === "ai_screen" ||
+    ((event.kind === "result" || event.kind === "error") &&
+      event.approvalId === 0n)
+  );
+}
 
 /** How many of `events` count, up to `limit`. */
 function countUpTo(events: readonly ChatEvent[], limit: number): number {
@@ -215,31 +235,43 @@ function countUpTo(events: readonly ChatEvent[], limit: number): number {
   return count;
 }
 
-/** Index from which `events` hold their last `WINDOW` that count. */
-function windowStart(events: readonly ChatEvent[]): number {
-  if (events.length <= WINDOW) {
-    return 0;
-  }
-  let count = 0;
-  return (
-    events.findLastIndex((event) => {
-      count += counts(event) ? 1 : 0;
-      return count > WINDOW;
-    }) + 1
-  );
-}
-
-/** Index up to which `events` hold their first `WINDOW` that count. */
-function windowEnd(events: readonly ChatEvent[]): number {
-  if (events.length <= WINDOW) {
+/**
+ * How much fits from one end, allowing for `reserve` more ordinary events.
+ * A closed list can be hundreds of events on one line. Count them and the
+ * transient reply pieces only against the raw limit, in either direction.
+ */
+function windowSize(
+  events: readonly ChatEvent[],
+  keep: Direction,
+  reserve = 0,
+): number {
+  const limit = WINDOW - reserve;
+  if (events.length <= limit) {
     return events.length;
   }
+  const max = Math.min(events.length, RAW - reserve);
   let count = 0;
-  const end = events.findIndex((event) => {
-    count += counts(event) ? 1 : 0;
-    return count > WINDOW;
-  });
-  return end === -1 ? events.length : end;
+  for (let at = 0; at < max; at += 1) {
+    const event = events[keep === "older" ? at : events.length - 1 - at];
+    if (event !== undefined && counts(event) && !toolTraffic(event)) {
+      count += 1;
+      if (count > limit) {
+        return at;
+      }
+    }
+  }
+  return max;
+}
+
+const windowStart = (events: readonly ChatEvent[]) =>
+  events.length - windowSize(events, "newer");
+
+function full(events: readonly ChatEvent[], fills: number): boolean {
+  return (
+    fills >= FURTHER ||
+    events.length >= RAW ||
+    windowSize(events, "older", 1) < events.length
+  );
 }
 
 /**
@@ -284,10 +316,15 @@ function openStarts(events: readonly ChatEvent[]): number[] {
   return starts;
 }
 
-/** Moves a front cut back to the start of the turns still open at the end. */
+/** Keep live turns whole where possible, never exceeding the raw limit. */
 function keepOpenTurn(all: readonly ChatEvent[], cut: number): number {
+  if (all.length - cut === RAW) {
+    return cut;
+  }
   const start = openStarts(all).at(-1);
-  return start !== undefined && start < cut ? start : cut;
+  return start !== undefined && start < cut
+    ? Math.max(start, all.length - RAW)
+    : cut;
 }
 
 /**
@@ -432,6 +469,7 @@ function build(
       floor: null,
       last,
       held: own,
+      full: false,
       lower: null,
       older: false,
       events: own,
@@ -479,12 +517,49 @@ function build(
   } else if (older) {
     events = pin(events, live, state.sessionId);
   }
-  return { state, live, tail, all, floor, last, held, lower, older, events };
+  return {
+    state,
+    live,
+    tail,
+    all,
+    floor,
+    last,
+    held,
+    full: full(held, state.fills ?? 0),
+    lower,
+    older,
+    events,
+  };
 }
 
-/** The live tail alone holds little of a session that has more above. */
+/**
+ * A tool in the turn cut off above the window. Even a start at the very
+ * first cursor lacks the question above it. Look in the contiguous span,
+ * not among the live markers pinned ahead of it or only the rows shown.
+ */
+function leadingTool(events: readonly ChatEvent[]): bigint | undefined {
+  for (const [index, event] of events.entries()) {
+    if (toolTraffic(event)) {
+      return event.cursor;
+    }
+    if (
+      event.kind === "user" ||
+      TERMINAL[event.kind] === true ||
+      (event.kind === "ai_started" && index > 0)
+    ) {
+      break;
+    }
+  }
+  return undefined;
+}
+
+/** A partial list needs its context even if, say, an image fills the pane. */
 function sparse(view: View): boolean {
-  return view.older && countUpTo(view.held, PAGE) < PAGE;
+  return (
+    view.older &&
+    !view.full &&
+    (countUpTo(view.held, PAGE) < PAGE || leadingTool(view.held) !== undefined)
+  );
 }
 
 /**
@@ -504,10 +579,10 @@ function hold(view: View): State {
 }
 
 /** Asks for the page above the window, whose end at `cursor` stays held. */
-function askOlder(view: View, cursor: bigint): State {
+function askOlder(view: View, cursor: bigint, page: "older" | "fill"): State {
   return {
     ...hold(view),
-    request: { page: "older", cursor },
+    request: { page, cursor },
     failed: null,
   };
 }
@@ -585,9 +660,6 @@ function unfinished(events: readonly ChatEvent[], event: ChatEvent): boolean {
 
 type Load = (page: HistoryPage) => Promise<ChatHistory>;
 
-/** Most further pages loaded at once until a message asked for shows. */
-const FURTHER = 20;
-
 /** The cursor from which on the events after a page's start are held. */
 function startOf(page: ChatHistory): bigint {
   return page.more ? (page.events[0]?.cursor ?? 0n) : 0n;
@@ -638,7 +710,7 @@ async function continueSearch(
       return { target, at, events, from, through, more };
     }
     if (taken !== null && taken < from && from < target.cursor) {
-      if (left <= 0 || countUpTo(events, WINDOW) + PAGE > WINDOW) {
+      if (left <= 0 || windowSize(events, "older", PAGE) < events.length) {
         events = events.filter((event) => event.cursor >= target.cursor);
         from = target.cursor;
       } else {
@@ -693,8 +765,9 @@ function startSeek(
  * What the state becomes by itself; the same state when nothing is due. It
  * looks for the message asked for first, ahead of any page under way. At the
  * live tail it drops history that no longer joins the tail, loads one page
- * above a sparse one, and takes the live events in well before the live log
- * drops them, once they outnumber what still joins the two.
+ * above a sparse one or recovers a cut tool turn, and takes live events in
+ * well before the live log drops them, once they outnumber what still
+ * joins the two.
  */
 function advance(view: View, online: boolean, paged: boolean): State {
   const { state, tail, last, lower } = view;
@@ -718,7 +791,7 @@ function advance(view: View, online: boolean, paged: boolean): State {
     lower !== null &&
     sparse(view)
   ) {
-    return askOlder(view, lower);
+    return askOlder(view, lower, "fill");
   }
   return state.from !== null &&
     last > state.through &&
@@ -766,12 +839,49 @@ function recent(view: View): HeldHistory | null {
     archive: cut > 0 ? held.slice(cut) : held,
     from,
     through: last > state.through ? last : state.through,
-    filled: state.filled,
+    filled: state.filled && cut === 0 && state.request?.tool === undefined,
   };
 }
 
-/** Adds the page above, trimming the far end past `WINDOW`. */
-function addOlder(view: View, before: bigint, page: ChatHistory): State {
+/**
+ * Continue only as far as the start and question of the original turn.
+ * The first page of a quiet session may itself be where its tools begin.
+ * A page reaching the question can overlap a different tool run; don't
+ * follow that one too. Bound the work even if compaction sheds whole pages.
+ */
+function recoverTurn(
+  view: View,
+  archive: readonly ChatEvent[],
+  from: bigint,
+  fills: number,
+): Request | null {
+  const { state } = view;
+  const pending = state.request?.tool;
+  if (state.filled && pending === undefined) {
+    return null;
+  }
+  const tool = pending ?? leadingTool(view.held) ?? leadingTool(archive);
+  if (
+    tool === undefined ||
+    archive.some(
+      (event, index) =>
+        event.cursor < tool &&
+        (event.kind === "user" || (index > 0 && isBoundary(event))),
+    ) ||
+    full(archive, fills)
+  ) {
+    return null;
+  }
+  return { page: "fill", cursor: from, tool };
+}
+
+/** Only paging up, not filling space above, can displace the newest events. */
+function addOlder(
+  view: View,
+  before: bigint,
+  page: ChatHistory,
+  fill: boolean,
+): State {
   const { state } = view;
   if (view.floor === null || view.floor > before) {
     // The window no longer reaches the page: drop it.
@@ -787,25 +897,41 @@ function addOlder(view: View, before: bigint, page: ChatHistory): State {
       ? view.last
       : state.through;
   let newer = state.newer;
-  const end = windowEnd(archive);
-  if (end < archive.length) {
-    archive = archive.slice(0, end);
-    through = archive.at(-1)?.cursor ?? through;
-    newer = true;
+  let from = startOf(page);
+  const fills = fill ? (state.fills ?? 0) + 1 : 0;
+  if (fill) {
+    // Count after joining: live events may have arrived during the request.
+    const start = windowStart(archive);
+    const cut = newer || start === 0 ? start : keepOpenTurn(archive, start);
+    if (cut > 0) {
+      archive = archive.slice(cut);
+      from = archive[0]?.cursor ?? from;
+    }
+  } else {
+    const end = windowSize(archive, "older");
+    if (end < archive.length) {
+      archive = archive.slice(0, end);
+      through = archive.at(-1)?.cursor ?? through;
+      newer = true;
+    }
   }
   return {
     ...state,
     archive,
-    from: page.more ? (page.events[0]?.cursor ?? 0n) : 0n,
+    from,
     through,
     filled: true,
+    fills,
     newer,
-    request: null,
+    request:
+      fill && !newer && page.more && from < before
+        ? recoverTurn(view, archive, from, fills)
+        : null,
     failed: null,
   };
 }
 
-/** Adds the page below, trimming the far end past `WINDOW`. */
+/** Adds the page below, trimming the far end to fit. */
 function addNewer(
   view: View,
   after: bigint,
@@ -832,6 +958,8 @@ function addNewer(
     // the live log's newest cursor when the page was asked for.
     through: page.more ? end : end > last ? end : last,
     newer: page.more,
+    filled: page.more || leadingTool(archive) === undefined,
+    fills: 0,
     request: null,
     failed: null,
   };
@@ -867,6 +995,7 @@ function addTarget(
     from,
     through,
     filled: true,
+    fills: 0,
     // Apart also when the live log dropped events since they were loaded.
     newer: more || tail === null || through + 1n < tail,
     request: null,
@@ -878,11 +1007,12 @@ function addTarget(
 /**
  * The open session's chat as a bounded window of its events: the live tail
  * of `engine.events`, extended upward with history pages on request. Paging
- * away from the live tail keeps at most `WINDOW` events, trimming the far
- * end, and then shows no live events until paged back or `jumpToLatest`.
+ * away from the live tail trims the far end to both limits and then shows
+ * no live events until paged back or `jumpToLatest`.
  * At the live tail, an open turn's start and pending approval requests the
  * window leaves out still show ahead of it.
- * A sparse session on a truncated tail loads one page above by itself.
+ * A sparse session loads one page above by itself; a partial leading tool
+ * turn loads back to its question while it fits.
  * History loaded onto the live tail stays while the live log drops its
  * oldest events, and with `histories` the window's end is there again when
  * the user comes back to the session.
@@ -998,16 +1128,17 @@ export function useChatHistory(
           asked === "newer"
             ? addNewer(now, cursor, result, last)
             : addOlder(
-                asked === "older"
-                  ? now
-                  : build(
+                asked === "latest"
+                  ? build(
                       initial(key, log, sessionId, now.state.seek),
                       now.live,
                       now.tail,
                       true,
-                    ),
+                    )
+                  : now,
                 cursor,
                 result,
+                asked !== "older",
               );
         setState((prev) => (prev === now.state ? next : prev));
       },
@@ -1025,7 +1156,11 @@ export function useChatHistory(
                   ...initial(key, log, sessionId, prev.seek),
                   failed: "older",
                 }
-              : { ...prev, request: null, failed: asked },
+              : {
+                  ...prev,
+                  request: null,
+                  failed: asked === "fill" ? "older" : asked,
+                },
         );
       },
     );
@@ -1035,11 +1170,18 @@ export function useChatHistory(
   }, [history, key, log, sessionId, asked, cursor]);
 
   const lower = view.lower;
-  const loadOlder = () => {
-    if (!paged || request !== null || !view.older || lower === null) {
+  const loadOlder = (mode?: "fill") => {
+    if (
+      !view.older ||
+      request !== null ||
+      lower === null ||
+      (mode === "fill" && view.full)
+    ) {
       return;
     }
-    setState((prev) => (prev === state ? askOlder(view, lower) : prev));
+    setState((prev) =>
+      prev === state ? askOlder(view, lower, mode ?? "older") : prev,
+    );
   };
   const loadNewer = () => {
     if (!paged || request !== null || !state.newer) {
@@ -1088,10 +1230,11 @@ export function useChatHistory(
     events: view.events,
     older: view.older,
     newer: paged && state.newer,
+    full: view.full,
     loading:
       asked === undefined || asked === "target"
         ? null
-        : asked === "older"
+        : asked === "older" || asked === "fill"
           ? "older"
           : "newer",
     failed: state.failed,

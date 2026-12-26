@@ -119,6 +119,11 @@ function bottomGap(element: HTMLElement): number {
   return element.scrollHeight - element.scrollTop - element.clientHeight;
 }
 
+/** On a short log, the slack must not pull a reader at the top back down. */
+function nearEnd(element: HTMLElement, gap = bottomGap(element)): boolean {
+  return gap <= FOLLOW_SLACK && (gap < 1 || gap <= element.scrollTop);
+}
+
 /**
  * Pixels between the bottom of the view and the latest there is to read: the
  * first open question, however long its card, or else the end of the log.
@@ -131,6 +136,12 @@ function latestGap(element: HTMLElement): number {
     : ask.getBoundingClientRect().top -
         element.getBoundingClientRect().top -
         element.clientHeight;
+}
+
+/** How much could scroll without the paging buttons sharing the pane. */
+function scrollRange(element: HTMLElement): number {
+  const pane = element.parentElement?.clientHeight ?? 0;
+  return element.scrollHeight - Math.max(element.clientHeight, pane);
 }
 
 /** Scrolls `entry` to the middle, or to its start when taller than the view. */
@@ -710,8 +721,10 @@ export function Conversation({
     readonly width: number;
     readonly height: number;
   } | null>(null);
-  // The way the reader last paged; more pages load on their own only that way.
-  const heading = useRef<"older" | "newer">("older");
+  // Filling space never moves the window away from its latest messages.
+  // A button steps one page only; scrolling can keep going in that direction.
+  const heading = useRef<"fill" | "older" | "newer" | null>("fill");
+  const [short, setShort] = useState(false);
   // The events shown when more was last asked for: one view asks only once.
   const asked = useRef<readonly ChatEvent[] | null>(null);
   // Asked back to the latest messages, which may still have to load.
@@ -1069,9 +1082,23 @@ export function Conversation({
     pinned.current = pinBottom;
   }, [pinBottom]);
 
+  const step = (direction: "older" | "newer") => {
+    centered.current = null;
+    heading.current = null;
+    armed.current = { older: true, newer: true };
+    asked.current = history.events;
+    if (direction === "older") {
+      history.loadOlder();
+    } else {
+      history.loadNewer();
+    }
+    scroller.current?.focus({ preventScroll: true });
+  };
+
   const jumpToLatest = () => {
     centered.current = null;
-    heading.current = "older";
+    heading.current = "fill";
+    armed.current = { older: true, newer: true };
     asked.current = null;
     setAwayFrom(null);
     const element = scroller.current;
@@ -1134,7 +1161,7 @@ export function Conversation({
     centered.current = null;
     following.current = true;
     anchors.current = [];
-    heading.current = "older";
+    heading.current = "fill";
     asked.current = null;
     jumping.current = false;
     armed.current = { older: true, newer: true };
@@ -1185,7 +1212,7 @@ export function Conversation({
           gap < EDGE &&
           (!history.older || element.scrollTop >= EDGE)
             ? "newer"
-            : "older";
+            : "fill";
         setAwayFrom(latestGap(element) > EDGE ? bot.sessionId : null);
         lastTop.current = element.scrollTop;
         shownKeys.current = keys;
@@ -1209,6 +1236,7 @@ export function Conversation({
       following.current = false;
     } else if (jumping.current) {
       jumping.current = false;
+      heading.current = "fill";
       following.current = true;
     }
     if (following.current && pinBottom) {
@@ -1224,7 +1252,7 @@ export function Conversation({
           element.getBoundingClientRect().top;
         if (above < 0) {
           element.scrollTop += above;
-          following.current = bottomGap(element) <= FOLLOW_SLACK;
+          following.current = nearEnd(element);
         }
       }
     } else if (entries !== undefined) {
@@ -1237,16 +1265,20 @@ export function Conversation({
         shown.every((key, at) => at > top || keys[at] === key)
       ) {
         shownKeys.current = keys;
-        if (!history.newer && bottomGap(element) <= FOLLOW_SLACK) {
+        if (!history.newer && nearEnd(element)) {
           following.current = true;
+          setAwayFrom(null);
         }
         return;
       }
       restoreAnchors(element, entries, keys, anchors.current);
       // Paged back to the latest message while at the end: follow again.
-      if (!history.newer && bottomGap(element) <= FOLLOW_SLACK) {
+      if (!history.newer && nearEnd(element)) {
         following.current = true;
       }
+    }
+    if (following.current) {
+      setAwayFrom(null);
     }
     lastTop.current = element.scrollTop;
     shownKeys.current = keys;
@@ -1262,44 +1294,69 @@ export function Conversation({
     bot.sessionId,
   ]);
 
-  // A short log or a small page leaves the reader at the end they paged
-  // toward, where scrolling no longer moves: the next page loads by itself.
-  // Only that way, so it never pages back and forth, and once per edge.
-  // Asked before the page just loaded paints, so its progress goes on
-  // instead of leaving and coming back between two pages.
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    if (
-      element === null ||
-      seeking === "loading" ||
-      history.loading !== null ||
-      asked.current === history.events
-    ) {
-      return;
-    }
-    if (!history.newer) {
-      heading.current = "older";
-    }
-    if (heading.current === "older") {
+  // A small page can leave the reader at the same edge. Keep going only
+  // that way. On reaching the live tail, only a fill is safe: a whole window
+  // of events can take as little as one folded line.
+  const pageAtEdge = useCallback(
+    (element: HTMLElement) => {
       if (
+        seeking === "loading" ||
+        history.loading !== null ||
+        asked.current === history.events
+      ) {
+        return;
+      }
+      if (!history.newer && heading.current !== "older") {
+        heading.current = "fill";
+      }
+      // While both edges stay in reach, one scroll gets one page. A folded
+      // page may not move either edge at all. The buttons can step again;
+      // at the live end a fill can still use any space left in the window.
+      if (
+        heading.current !== null &&
+        heading.current !== "fill" &&
+        !armed.current[heading.current] &&
+        scrollRange(element) < EDGE
+      ) {
+        heading.current = history.newer ? null : "fill";
+      }
+      const direction = heading.current;
+      if (direction === "newer") {
+        if (history.failed !== "newer" && bottomGap(element) < EDGE) {
+          asked.current = history.events;
+          armed.current.newer = false;
+          history.loadNewer();
+        }
+      } else if (
+        direction !== null &&
         history.older &&
         history.failed !== "older" &&
         element.scrollTop < EDGE
       ) {
-        asked.current = history.events;
-        armed.current.older = false;
-        history.loadOlder();
+        if (direction === "fill") {
+          if (!history.full) {
+            asked.current = history.events;
+            history.loadOlder("fill");
+          }
+        } else {
+          asked.current = history.events;
+          armed.current.older = false;
+          history.loadOlder();
+        }
       }
-    } else if (
-      history.newer &&
-      history.failed !== "newer" &&
-      bottomGap(element) < EDGE
-    ) {
-      asked.current = history.events;
-      armed.current.newer = false;
-      history.loadNewer();
+    },
+    [history, seeking],
+  );
+
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (element !== null) {
+      // With both edges in reach, changing direction to make room for
+      // another scroll could just load the page the reader came from.
+      setShort(scrollRange(element) < EDGE);
+      pageAtEdge(element);
     }
-  }, [history, seeking]);
+  }, [pageAtEdge]);
 
   // Keeps the latest message, or the one a link just opened, in view when the
   // pane appears or changes size, such as when the message field grows.
@@ -1360,10 +1417,11 @@ export function Conversation({
         restoreAnchors(element, entries, shownKeys.current, anchors.current);
       }
       // The end may have moved without a scroll.
-      const gap = bottomGap(element);
-      if (toggled) {
-        following.current = gap <= FOLLOW_SLACK && !history.newer;
+      const atEnd = nearEnd(element);
+      if (toggled || (kept === null && atEnd)) {
+        following.current = atEnd && !history.newer;
       }
+      setShort(scrollRange(element) < EDGE);
       setAwayFrom(
         !following.current && latestGap(element) > EDGE ? bot.sessionId : null,
       );
@@ -1391,11 +1449,9 @@ export function Conversation({
       aria-labelledby={headingId}
       className="flex min-h-0 flex-1 flex-col bg-background chat-pane"
     >
-      {/* 72px on desktop: py-4 around a 40px row, level with the rail brand.
-          A phone, or a touch screen that shows the chat alone, such as a
-          phone on its side, keeps 56px for the messages: a row as tall as
-          its touch buttons. The macOS app's title bar takes the place of the
-          top padding, here and at the rail brand. */}
+      {/* Desktop browsers get py-4 around a 40px row. On macOS the space
+          reserved for dragging the window replaces the top padding. A narrow
+          touch screen keeps the header to 56px around a 48px row. */}
       <div
         className="
           shrink-0 px-3 titlebar-pt-1 pb-1
@@ -1509,6 +1565,23 @@ export function Conversation({
         {/* Paging state floats over the log's edges, so the composer never
             moves; what floats over the log stays within it. */}
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          {short &&
+          history.older &&
+          (history.full || history.newer) &&
+          history.failed !== "older" &&
+          seeking === null ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="shrink-0 self-center rounded-full"
+              disabled={history.loading !== null}
+              onClick={() => {
+                step("older");
+              }}
+            >
+              Load earlier messages
+            </Button>
+          ) : null}
           {/* The scrolling log takes focus, so the keyboard can scroll it
               too. It is the containing block of what it positions, such as
               visually hidden names, so nothing in it reaches past it to
@@ -1551,7 +1624,7 @@ export function Conversation({
                 ) {
                   centered.current = null;
                 }
-                following.current = gap <= FOLLOW_SLACK && !history.newer;
+                following.current = nearEnd(element, gap) && !history.newer;
                 const entries = list.current?.children;
                 if (entries !== undefined) {
                   anchors.current = captureAnchors(element, entries, keys);
@@ -1562,42 +1635,26 @@ export function Conversation({
                   ? bot.sessionId
                   : null,
               );
-              if (element.scrollTop >= EDGE) {
+              if (element.scrollTop >= EDGE || moved > 0) {
                 armed.current.older = true;
               }
-              if (gap >= EDGE) {
+              if (gap >= EDGE || moved < 0) {
                 armed.current.newer = true;
               }
-              if (
-                seeking === "loading" ||
-                history.loading !== null ||
-                asked.current === history.events
-              ) {
-                return;
-              }
+              // Remember a reversal even during a request. Its result may
+              // leave both ends in reach, without another scroll event.
               if (
                 moved < 0 &&
                 element.scrollTop < EDGE &&
-                armed.current.older &&
-                history.older &&
-                history.failed !== "older"
+                armed.current.older
               ) {
                 heading.current = "older";
-                asked.current = history.events;
-                armed.current.older = false;
-                history.loadOlder();
-              } else if (
-                moved > 0 &&
-                gap < EDGE &&
-                armed.current.newer &&
-                history.newer &&
-                history.failed !== "newer"
-              ) {
+              } else if (moved > 0 && gap < EDGE && armed.current.newer) {
                 heading.current = "newer";
-                asked.current = history.events;
-                armed.current.newer = false;
-                history.loadNewer();
+              } else {
+                return;
               }
+              pageAtEdge(element);
             }}
             className="
               relative flex min-h-0 flex-1 flex-col overflow-y-auto
@@ -1851,9 +1908,12 @@ export function Conversation({
                 <LoadFailed
                   what="earlier"
                   onRetry={() => {
-                    heading.current = "older";
                     asked.current = history.events;
-                    history.loadOlder();
+                    if (heading.current === "fill" && !history.full) {
+                      history.loadOlder("fill");
+                    } else {
+                      history.loadOlder();
+                    }
                   }}
                 />
               ) : null}
@@ -1861,9 +1921,10 @@ export function Conversation({
           ) : null}
           {history.failed === "newer" || history.newer || away ? (
             <div
-              className="
-                pointer-events-none absolute inset-0 z-sticky flex flex-col
-              "
+              className={cn(
+                "pointer-events-none z-sticky flex flex-col",
+                short ? "shrink-0" : "absolute inset-0",
+              )}
             >
               <div
                 className="
@@ -1875,11 +1936,23 @@ export function Conversation({
                   <LoadFailed
                     what="newer"
                     onRetry={() => {
-                      heading.current = "newer";
                       asked.current = history.events;
                       history.loadNewer();
                     }}
                   />
+                ) : null}
+                {short && history.newer && history.failed !== "newer" ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="pointer-events-auto rounded-full"
+                    disabled={history.loading !== null}
+                    onClick={() => {
+                      step("newer");
+                    }}
+                  >
+                    Load newer messages
+                  </Button>
                 ) : null}
                 {history.newer || away ? (
                   <Arrival arriving={visible} className="flex">

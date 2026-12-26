@@ -296,6 +296,44 @@ describe("useChatHistory", () => {
     expect(result.current.newer).toBe(false);
   });
 
+  it("makes room for a live message during a fill without paging away from it or losing a pending approval", async () => {
+    const approval = event(1, "approval_requested", OWN, 7n);
+    const log = [
+      approval,
+      ...Array.from({ length: WINDOW + PAGE }, (_, index) => event(index + 2)),
+    ];
+    // Exactly one page fits when the request leaves, not when it returns.
+    const tail = log.slice(PAGE - WINDOW);
+    const { history, pending } = deferred();
+    const engine = engineWith({
+      events: [approval, ...tail],
+      tail: tail[0]?.cursor ?? 0n,
+      history,
+    });
+    const { result, rerender } = mount(engine);
+    act(() => {
+      result.current.loadOlder("fill");
+    });
+    const request = pending[0];
+    if (request === undefined) {
+      throw new Error("no request");
+    }
+
+    const live = event(log.length + 1);
+    rerender({
+      engine: { ...engine, events: [...engine.events, live] },
+      sessionId: OWN,
+    });
+    request.resolve(answer(log, OWN, request.page));
+    await settle();
+
+    expect(cursors(result.current.events)).toEqual(
+      cursors([approval, ...log.slice(1 - WINDOW), live]),
+    );
+    expect(result.current.older).toBe(true);
+    expect(result.current.newer).toBe(false);
+  });
+
   it("ignores a page for a session that is no longer open", async () => {
     const log = [
       event(1, "user"),
@@ -401,8 +439,7 @@ describe("useChatHistory", () => {
       engine: engineWith({ events: turn, history: serve(turn) }),
       sessionId: OWN,
     });
-    expect(result.current.events[0]?.kind).toBe("ai_started");
-    expect(result.current.events.at(-1)?.cursor).toBe(350n);
+    expect(cursors(result.current.events)).toEqual(cursors(turn));
   });
 
   it("compacts completed turns and hides one cut off above until its start loads", async () => {
@@ -549,19 +586,260 @@ describe("useChatHistory", () => {
     expect(result.current.events.at(-1)?.cursor).toBe(603n);
   });
 
+  it.each([
+    { calls: 153, screen: false, other: 0 },
+    { calls: 200, screen: true, other: 90 },
+  ])(
+    "recovers the question and both sides of $calls calls on open, paging, jump and return",
+    async ({ calls, screen, other }) => {
+      const log = Array.from({ length: WINDOW + PAGE }, (_, index) =>
+        event(index + 1),
+      );
+      const append = (kind: string, text: string) => {
+        log.push({ ...event(log.length + 1, kind), text });
+      };
+      const run = (count: number) => {
+        for (let index = 0; index < count; index += 1) {
+          append("ai_tool", "/time");
+          if (screen) {
+            append("ai_screen", "1:4");
+          }
+          append("result", "12:00");
+        }
+      };
+      // The last page needed for the question overlaps a different list.
+      append("user", "Previous question");
+      append("ai_started", "");
+      run(PAGE);
+      append("assistant", "Previous answer");
+
+      const question = event(log.length + 1);
+      log.push(question);
+      append("ai_started", "");
+      const first = 7;
+      run(first);
+      const intro = "Checking 𝑡.";
+      const outro = "That's all.";
+      append("ai_delta", intro);
+      append("ai_boundary", String(intro.length));
+      run(calls - first);
+      append("assistant", intro + outro);
+      log.push({ ...event(log.length + 1), text: "Again?", imageCount: 1 });
+      append("ai_started", "");
+      append("ai_delta", "No.");
+      append("assistant", "No.");
+      for (let index = 0; index < other; index += 1) {
+        log.push(event(log.length + 1, "user", OTHER));
+      }
+
+      const history = serve(log);
+      const engine = engineWith({ ...recent(log), history });
+      const { result, rerender } = mount(engine, OWN, new ChatHistories());
+      const check = () => {
+        expect(result.current.newer).toBe(false);
+        expect(result.current.older).toBe(true);
+        expect(result.current.loading).toBeNull();
+        const items = buildTimeline(result.current.events, OWN);
+        const start = items.findIndex(
+          (item) => item.key === String(question.cursor),
+        );
+        const rows = items.slice(start).map((item) => {
+          if (item.type === "reply" || item.type === "user") {
+            return item.text;
+          }
+          return item.type;
+        });
+        expect(rows).toEqual([
+          question.text,
+          ...Array.from({ length: first }, () => "tool"),
+          intro,
+          ...Array.from({ length: calls - first }, () => "tool"),
+          outro,
+          "Again?",
+          "No.",
+        ]);
+      };
+      await settle();
+      check();
+      // Stop at the page containing the question, even with earlier tools.
+      const missing = Number(engine.tail ?? 0n) - Number(question.cursor);
+      expect(history).toHaveBeenCalledTimes(Math.ceil(missing / PAGE));
+
+      rerender({ engine, sessionId: OTHER });
+      rerender({ engine, sessionId: OWN });
+      await settle();
+      check();
+
+      const pageAway = async () => {
+        for (let pass = 0; !result.current.newer; pass += 1) {
+          expect(pass).toBeLessThan(log.length / PAGE);
+          act(() => {
+            result.current.loadOlder();
+          });
+          await settle();
+        }
+        expect(result.current.events.at(-1)?.text).not.toBe("No.");
+      };
+      await pageAway();
+      for (let pass = 0; result.current.newer; pass += 1) {
+        expect(pass).toBeLessThan(log.length / PAGE);
+        act(() => {
+          result.current.loadNewer();
+        });
+        await settle();
+      }
+      check();
+
+      await pageAway();
+      act(() => {
+        result.current.jumpToLatest();
+      });
+      await settle();
+      check();
+    },
+  );
+
+  it("loads the question when the first event of a page is the tool turn's start", async () => {
+    const log = [event(1), event(2, "ai_started")];
+    while (log.length < RECENT + PAGE) {
+      log.push(event(log.length + 1, "ai_tool"));
+    }
+    log.push(event(log.length + 1, "assistant"));
+    const history = serve(log);
+    const { result } = mount(engineWith({ ...recent(log), history }));
+    await settle();
+    expect(result.current.events[0]?.cursor).toBe(1n);
+    expect(history).toHaveBeenLastCalledWith(OWN, { before: 2n });
+    expect(result.current.older).toBe(false);
+  });
+
+  it("stops filling a pathological run, then pages past it only on request", async () => {
+    const log = [
+      event(1),
+      event(2, "ai_started"),
+      ...Array.from({ length: 1500 }, (_, index) =>
+        event(index + 3, index % 2 === 0 ? "ai_tool" : "ai_delta"),
+      ),
+      event(1503, "ai_cancelled"),
+    ];
+    const history = serve(log);
+    const { result } = mount(engineWith({ ...recent(log), history }));
+    await settle();
+    const latest = cursors(result.current.events);
+    expect(latest.at(-1)).toBe(log.length);
+    expect(result.current.full).toBe(true);
+    expect(result.current.loading).toBeNull();
+    expect(result.current.older).toBe(true);
+    const requests = history.mock.calls.length;
+    expect(requests).toBeLessThan((log.length - RECENT) / PAGE);
+    act(() => {
+      result.current.loadOlder("fill");
+    });
+    await settle();
+    expect(history).toHaveBeenCalledTimes(requests);
+    act(() => {
+      result.current.loadOlder();
+    });
+    await settle();
+    expect(result.current.newer).toBe(true);
+    expect(result.current.events[0]?.cursor).toBe(
+      BigInt(log.length - latest.length - PAGE + 1),
+    );
+    act(() => {
+      result.current.loadNewer();
+    });
+    await settle();
+    expect(cursors(result.current.events)).toEqual(latest);
+    expect(history).toHaveBeenCalledTimes(requests + 2);
+  });
+
+  it("bounds automatic requests even when compaction drops entire pages", async () => {
+    const log = [
+      event(1),
+      event(2, "ai_started"),
+      ...Array.from({ length: 2000 }, (_, index) =>
+        event(index + 3, "ai_delta"),
+      ),
+      { ...event(2003, "ai_boundary"), text: "1" },
+      event(2004, "ai_tool"),
+      event(2005, "assistant"),
+    ];
+    const history = serve(log);
+    const { result } = mount(engineWith({ ...recent(log), history }));
+    await settle();
+
+    const requests = history.mock.calls.length;
+    expect(requests).toBeLessThan((log.length - RECENT) / PAGE);
+    expect(result.current.full).toBe(true);
+    expect(result.current.older).toBe(true);
+    expect(result.current.loading).toBeNull();
+    act(() => {
+      result.current.loadOlder("fill");
+    });
+    await settle();
+    expect(history).toHaveBeenCalledTimes(requests);
+    act(() => {
+      result.current.loadOlder();
+    });
+    await settle();
+    expect(history).toHaveBeenCalledTimes(requests + 1);
+    expect(history).toHaveBeenLastCalledWith(OWN, {
+      before: BigInt(log.length - RECENT - requests * PAGE + 1),
+    });
+    expect(result.current.events.at(-1)?.cursor).toBe(2005n);
+  });
+
+  it("joins a live completion to a paged tool run without losing legacy splits", async () => {
+    const start = event(2, "ai_started");
+    const intro = "A word before the calls.";
+    const log = [
+      event(1),
+      start,
+      { ...event(3, "ai_delta"), text: intro },
+      ...Array.from({ length: 300 }, (_, index) =>
+        event(index + 4, index % 2 === 0 ? "ai_tool" : "result"),
+      ),
+    ];
+    const tail = recent(log);
+    const engine = engineWith({
+      ...tail,
+      events: [start, ...(tail.events ?? [])],
+      history: serve(log),
+    });
+    const { result, rerender } = mount(engine);
+    await settle();
+    expect(cursors(result.current.events)).toEqual(cursors(log));
+
+    const answer = { ...event(304, "assistant"), text: intro + "After." };
+    rerender({
+      engine: { ...engine, events: [...engine.events, answer] },
+      sessionId: OWN,
+    });
+    const items = buildTimeline(result.current.events, OWN);
+    const replies = items.filter((item) => item.type === "reply");
+    expect(replies.map((reply) => reply.text)).toEqual([intro, "After."]);
+    expect(result.current.events[0]?.cursor).toBe(1n);
+    expect(result.current.events.at(-1)?.cursor).toBe(answer.cursor);
+  });
+
   it("keeps an open turn's start ahead of a long live tail until the turn ends, never apart from it", async () => {
     const log = [
       event(1, "session"),
       event(2, "ai_started"),
-      ...Array.from({ length: 300 }, (_, index) => event(index + 3, "ai_tool")),
+      ...Array.from({ length: 1200 }, (_, index) =>
+        event(index + 3, "ai_tool"),
+      ),
     ];
     const history = serve(log);
     const engine = engineWith({ events: log.slice(1), tail: 3n, history });
     const { result, rerender } = mount(engine);
 
-    expect(result.current.events).toHaveLength(WINDOW + 1);
-    expect(cursors(result.current.events.slice(0, 2))).toEqual([2, 63]);
-    expect(result.current.events.at(-1)?.cursor).toBe(302n);
+    const pinned = cursors(result.current.events);
+    const first = result.current.events[1]?.cursor ?? 0n;
+    expect(result.current.full).toBe(true);
+    expect(pinned[0]).toBe(2);
+    expect(first).toBeGreaterThan(3n);
+    expect(pinned.at(-1)).toBe(log.length);
     expect(result.current.older).toBe(true);
 
     act(() => {
@@ -569,23 +847,22 @@ describe("useChatHistory", () => {
     });
     await settle();
     // Apart from the live tail: only the held span, without the start.
-    expect(history).toHaveBeenLastCalledWith(OWN, { before: 63n });
+    expect(history).toHaveBeenLastCalledWith(OWN, { before: first });
     expect(result.current.newer).toBe(true);
     expect(cursors(result.current.events)).toEqual(
       span(log, result.current.events),
     );
-    expect(result.current.events[0]?.cursor).toBe(23n);
+    expect(result.current.events[0]?.cursor).toBe(first - BigInt(PAGE));
 
     act(() => {
       result.current.jumpToLatest();
     });
-    expect(cursors(result.current.events.slice(0, 2))).toEqual([2, 63]);
+    expect(cursors(result.current.events)).toEqual(pinned);
 
-    const ended = [...engine.events, event(303, "ai_cancelled")];
+    const ended = [...engine.events, event(log.length + 1, "ai_cancelled")];
     rerender({ engine: { ...engine, events: ended }, sessionId: OWN });
     expect(cursors(result.current.events)).not.toContain(2);
-    expect(result.current.events).toHaveLength(WINDOW);
-    expect(result.current.events.at(-1)?.cursor).toBe(303n);
+    expect(result.current.events.at(-1)?.kind).toBe("ai_cancelled");
   });
 
   it("hides each bot's turn cut off at the front up to its own end", () => {
@@ -646,10 +923,9 @@ describe("useChatHistory", () => {
     ];
     const { result } = mount(engineWith({ events: log, history: serve(log) }));
 
-    // The cut moves back to the earlier start, not only the latest.
-    expect(cursors(result.current.events.slice(0, 2))).toEqual([51, 52]);
-    expect(result.current.events).toHaveLength(302);
-    expect(result.current.older).toBe(true);
+    // Neither turn nor the messages they answer age out behind their calls.
+    expect(cursors(result.current.events)).toEqual(cursors(log));
+    expect(result.current.older).toBe(false);
   });
 
   it("keeps a bot's pieces streaming ahead while another bot's reply above ends, across pages", async () => {
@@ -1062,26 +1338,26 @@ describe("useChatHistory", () => {
         event(51, "ai_started"),
         event(52, "ai_started", OWN, 0n, 2n),
         // Another bot of the group speaks first, in the window reached.
-        ...Array.from({ length: 500 }, (_, index) =>
+        ...Array.from({ length: 800 }, (_, index) =>
           index === 400
             ? event(453, "assistant", OWN, 0n, 2n)
             : event(index + 53, "ai_tool"),
         ),
-        event(553, "ai_delta"),
-        event(554, "assistant"),
-        ...Array.from({ length: 100 }, (_, index) => event(index + 555)),
-        ...others(655, 150),
+        event(853, "ai_delta"),
+        event(854, "assistant"),
+        ...Array.from({ length: 100 }, (_, index) => event(index + 855)),
+        ...others(955, 150),
       ];
       const engine = engineWith({ ...recent(log), history: serve(log) });
       const { result } = open(engine, 51);
       await settle();
       expect(result.current.seeking).toBeNull();
-      expect(result.current.target).toBe(554n);
-      expect(shown(result, engine.events, 554)).toBe("assistant 554");
+      expect(result.current.target).toBe(854n);
+      expect(shown(result, engine.events, 854)).toBe("assistant 854");
       const { events } = result.current;
-      expect(events.length).toBeLessThanOrEqual(WINDOW);
+      expect(result.current.full).toBe(true);
       expect(cursors(events)).toEqual(
-        span(log, events).filter((cursor) => cursor !== 553),
+        span(log, events).filter((cursor) => cursor !== 853),
       );
     });
 
@@ -1115,7 +1391,8 @@ describe("useChatHistory", () => {
       expect(result.current.seeking).toBeNull();
       expect(result.current.target).toBe(902n);
       expect(shown(result, engine.events, 902)).toBe("assistant 902");
-      expect(result.current.events.length).toBeLessThanOrEqual(WINDOW);
+      expect(result.current.full).toBe(true);
+      expect(result.current.events[0]?.cursor).toBeGreaterThan(1n);
     });
 
     it("follows no turn for an event that is no message", async () => {
@@ -1234,7 +1511,7 @@ describe("useChatHistory", () => {
       expect(history).not.toHaveBeenCalled();
     });
 
-    it("keeps the end of a turn cut off above while a new reply streams below", async () => {
+    it("restores a stopped tool turn and keeps it while a new reply streams below", async () => {
       const log = [
         event(1, "ai_started"),
         ...Array.from({ length: 24 }, (_, index) =>
@@ -1247,7 +1524,7 @@ describe("useChatHistory", () => {
       const engine = engineWith({ ...recent(log), history: serve(log) });
       const { result, rerender } = mount(engine);
       await settle();
-      expect(result.current.events[0]?.cursor).toBe(2n);
+      expect(result.current.events[0]?.cursor).toBe(1n);
 
       const events = [
         ...engine.events,
@@ -1257,7 +1534,7 @@ describe("useChatHistory", () => {
         ),
       ];
       rerender({ engine: { ...engine, events }, sessionId: OWN });
-      expect(result.current.events[0]?.cursor).toBe(2n);
+      expect(result.current.events[0]?.cursor).toBe(1n);
       expect(result.current.events.at(-1)?.cursor).toBe(252n);
     });
 

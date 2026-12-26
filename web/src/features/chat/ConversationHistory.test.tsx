@@ -5,22 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import type { Bot, ChatEvent, Engine } from "../connection";
 import { Conversation } from "./Conversation";
-import type { ChatHistoryWindow } from "./useChatHistory";
+import * as chatHistory from "./useChatHistory";
 
-const fake = vi.hoisted(
-  (): {
-    current: ChatHistoryWindow | null;
-    /** The message the history was last asked for. */
-    target: unknown;
-  } => ({ current: null, target: null }),
-);
-
-vi.mock("./useChatHistory", () => ({
-  useChatHistory: (...args: readonly unknown[]) => {
-    fake.target = args[3];
-    return fake.current;
-  },
-}));
+const fake: {
+  current: chatHistory.ChatHistoryWindow | null;
+  /** The message the history was last asked for. */
+  target: bigint | null | undefined;
+} = { current: null, target: null };
 
 const SELF = 3n;
 const bot: Bot = { id: 1, name: "Scout", sessionId: 10n };
@@ -87,11 +78,48 @@ function engineWith(events: readonly ChatEvent[] = []): Engine {
   };
 }
 
-function history(change: Partial<ChatHistoryWindow>): ChatHistoryWindow {
-  fake.current = {
+/** A fresh socket replay and the session pages on either side of a cursor. */
+function replay(events: ChatEvent[]) {
+  const { PAGE } = chatHistory;
+  const tail = events.slice(-100);
+  let requests = 0;
+  const engine: Engine = {
+    ...engineWith(tail),
+    tail: tail[0]?.cursor ?? 0n,
+    history: (_session, page) => {
+      requests += 1;
+      if (requests > Math.ceil(events.length / PAGE) + 2) {
+        throw new Error("History kept paging without a reader");
+      }
+      // Cursors start at one and all belong to this session.
+      const end =
+        "before" in page ? Number(page.before) - 1 : Number(page.after) + PAGE;
+      return Promise.resolve({
+        events: events.slice(Math.max(0, end - PAGE), end),
+        more: "before" in page ? end > PAGE : end < events.length,
+      });
+    },
+  };
+  return { engine, requests: () => requests };
+}
+
+function appendCalls(events: ChatEvent[], count: number) {
+  for (let call = 0; call < count; call += 1) {
+    const cursor = BigInt(events.length + 1);
+    events.push(
+      event(cursor, "ai_tool", { text: "/time" }),
+      event(cursor + 1n, "result", { text: "12:00" }),
+    );
+  }
+}
+
+/** Only tests that supply a window replace the real history hook. */
+function history(change: Partial<chatHistory.ChatHistoryWindow>) {
+  const loaded: chatHistory.ChatHistoryWindow = {
     events: [],
     older: false,
     newer: false,
+    full: false,
     loading: null,
     failed: null,
     loadOlder: vi.fn(),
@@ -100,7 +128,12 @@ function history(change: Partial<ChatHistoryWindow>): ChatHistoryWindow {
     ...fake.current,
     ...change,
   };
-  return fake.current;
+  fake.current = loaded;
+  vi.spyOn(chatHistory, "useChatHistory").mockImplementation((...args) => {
+    fake.target = args[3];
+    return loaded;
+  });
+  return loaded;
 }
 
 function log() {
@@ -165,7 +198,8 @@ beforeEach(() => {
     this: Element,
     value: number,
   ) {
-    tops.set(this, Math.min(Math.max(0, value), height(this) - VIEW));
+    const range = height(this) - this.clientHeight;
+    tops.set(this, Math.max(0, Math.min(value, range)));
   });
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
     function (this: Element) {
@@ -335,6 +369,103 @@ describe("Conversation history", () => {
     expect(rows()).toBe(5);
   });
 
+  it("recovers the question and split reply across folded pages without losing the latest turn", async () => {
+    const events: ChatEvent[] = [];
+    const append = (kind: string, text = "") => {
+      events.push(event(BigInt(events.length + 1), kind, { text }));
+    };
+    for (let turn = 0; turn < 40; turn += 1) {
+      append("user", `Question ${String(turn)}`);
+      append("ai_started");
+      append("assistant", `Answer ${String(turn)}`);
+    }
+
+    const intro = "Checking 𝑡 now.";
+    const outro = "The checks are complete.";
+    append("user", "Can you compare the clocks?");
+    append("ai_started");
+    appendCalls(events, 7);
+    append("ai_delta", intro);
+    append("ai_boundary", String(intro.length));
+    appendCalls(events, 146);
+    append("assistant", intro + outro);
+    append("user", "Do they agree?");
+    append("ai_started");
+    append("ai_delta", "Yes.");
+    append("assistant", "Yes.");
+
+    const { engine, requests } = replay(events);
+    render(<Conversation engine={engine} bot={bot} />);
+    await act(() => Promise.resolve());
+
+    const chat = within(log());
+    const tail = [
+      chat.getByText("Can you compare the clocks?"),
+      chat.getByTitle("7 tool calls"),
+      chat.getByText(intro),
+      chat.getByTitle("146 tool calls"),
+      chat.getByText(outro),
+      chat.getByText("Do they agree?"),
+      chat.getByText("Yes."),
+    ];
+    const entries = Array.from(log().querySelectorAll("ol > li")).slice(-7);
+    for (const [index, item] of tail.entries()) {
+      expect(entries[index]).toContainElement(item);
+      expect(item).toBeVisible();
+    }
+    expect(log().scrollTop).toBe(log().scrollHeight - VIEW);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    // The many unrelated older turns need not load to finish this reply.
+    expect(chat.queryByText("Question 0")).toBeNull();
+    const filled = requests();
+    fireEvent.scroll(log());
+    await act(() => Promise.resolve());
+    expect(requests()).toBe(filled);
+  });
+
+  it("keeps the last reply below a folded run that takes more than a window, until the reader pages away", async () => {
+    const events = [
+      event(1n, "user", { text: "Check the time" }),
+      event(2n, "ai_started"),
+    ];
+    appendCalls(events, 600);
+    events.push(
+      event(BigInt(events.length + 1), "assistant", { text: "Noon." }),
+    );
+
+    const { engine, requests } = replay(events);
+    const jump = () => screen.queryByRole("button", { name: "Jump to latest" });
+    render(<Conversation engine={engine} bot={bot} />);
+    await act(() => Promise.resolve());
+
+    const fills = requests();
+    expect(log().scrollHeight).toBe(log().clientHeight);
+    const calls = within(log()).getByTitle(/^\d+ tool calls\b/u);
+    expect(calls.parentElement).not.toHaveAttribute("open");
+    expect(within(log()).getByText("Noon.")).toBeVisible();
+    expect(jump()).toBeNull();
+
+    // No scrolling is possible. A deliberate move into the past leaves
+    // newer messages unloaded even at the physical bottom of the log.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load earlier messages" }),
+    );
+    await act(() => Promise.resolve());
+    expect(requests()).toBe(fills + 1);
+    expect(log().scrollHeight).toBe(log().clientHeight);
+    expect(within(log()).queryByText("Noon.")).toBeNull();
+    expect(jump()).toBeVisible();
+
+    // Paging back, without Jump or a scroll event, reaches the actual end.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load newer messages" }),
+    );
+    await act(() => Promise.resolve());
+    expect(requests()).toBe(fills + 2);
+    expect(within(log()).getByText("Noon.")).toBeVisible();
+    expect(jump()).toBeNull();
+  });
+
   it("offers a retry after a page fails, without asking again on its own", () => {
     const loaded = history({
       events: messages(101, 110),
@@ -370,6 +501,79 @@ describe("Conversation history", () => {
     fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
     expect(loaded.jumpToLatest).toHaveBeenCalledTimes(1);
     expect(log()).toHaveFocus();
+  });
+
+  it("steps once per edge in a full short log, even when another page leaves both ends in reach", () => {
+    const loaded = history({
+      events: messages(101, 104),
+      full: true,
+      older: true,
+    });
+    const engine = engineWith(loaded.events);
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    scrollTo(0);
+    history({ events: messages(97, 100), newer: true });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+    expect(loaded.loadNewer).not.toHaveBeenCalled();
+
+    scrollTo(ROW);
+    history({ events: messages(99, 102) });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(loaded.loadNewer).toHaveBeenCalledTimes(1);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load newer messages" }),
+    );
+    expect(loaded.loadNewer).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not pull the reader back down when the whole scroll range is within follow slack", () => {
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(
+      4 * ROW - 30,
+    );
+    const loaded = history({
+      events: messages(101, 104),
+      full: true,
+      older: true,
+    });
+    const engine = engineWith(loaded.events);
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    expect(log().scrollTop).toBe(30);
+    scrollTo(0);
+    history({ events: messages(101, 104), loading: "older" });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(log().scrollTop).toBe(0);
+    expect(firstShown()).toHaveTextContent("message 101");
+  });
+
+  it("follows a scroll back down while the earlier page loads, even within reach of both ends", () => {
+    const loaded = history({
+      events: messages(101, 104),
+      full: true,
+      older: true,
+    });
+    const engine = engineWith(loaded.events);
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    expect(log().scrollTop).toBe(ROW);
+    expect(loaded.loadOlder).not.toHaveBeenCalled();
+
+    scrollTo(0);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+    history({ loading: "older" });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    scrollTo(ROW);
+
+    // The earlier page displaces the latest reply after the last scroll.
+    history({ events: messages(97, 100), loading: null, newer: true });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(loaded.loadNewer).toHaveBeenCalledTimes(1);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+
+    history({ events: loaded.events, newer: false });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(log().scrollTop).toBe(ROW);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
   });
 
   it("opens the latest messages at their end once a jump has loaded them", () => {
