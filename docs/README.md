@@ -422,6 +422,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0191](adr/0191-context-compaction-in-direct-chats.md) | Context compaction in direct chats | proposed; owner direction to manage context and keep about six recent turns verbatim. Native compaction, idle preparation, a summary or excerpts for a fresh session, `/context`, `/compact` and bounded recovery |
 | [0192](adr/0192-share-bots-when-starting-a-chat.md) | Share bots when starting a chat | proposed; share in New chat, manage existing access in Friends |
 | [0193](adr/0193-ask-a-friends-bot-one-to-one.md) | Ask a friend's bot one-to-one | proposed; Ask as yourself opens a separate bot chat; only confirmed questions go to its owner |
+| [0194](adr/0194-iphone-previews-on-a-development-lan.md) | iPhone previews on a development LAN | proposed; opt into one private HTTP engine origin per iOS debug build, exposing the preview key to interception. Amends 0130 item 5 |
 
 
 ## Adding an ADR

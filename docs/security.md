@@ -1810,9 +1810,8 @@ existing opt-in is paused, not permission to ask again.
     same account may be able to read it. It is left out of Time Machine.
     Without that group in the signature the app does not touch the container.
 
-  The native app releases it only over
-  HTTPS or trusted localhost/loopback, never remote HTTP or to another
-  server. The page passes it directly to its paired engine as `preview_key`
+  The native app normally releases it only over HTTPS or trusted
+  localhost/loopback. The page passes it directly to its paired engine as `preview_key`
   with `send_token`; never persist it in web storage or log request bodies.
   Protect the TLS termination point and the connection behind it too.
   The engine trusts the paired client to supply its key. As with a send
@@ -1821,6 +1820,18 @@ existing opt-in is paused, not permission to ask again.
   recorded under that same key.
   A new binding gets a new key; disabling notifications, disconnecting or
   changing servers clears the app's key. Removing the Mac app does not.
+- **iPhone development exception** (proposed
+  [0194](adr/0194-iphone-previews-on-a-development-lan.md)). Only an iOS
+  debug build can opt in at build time with `CROFFLE_DEV_HTTP_PREVIEW_ORIGIN`.
+  It must name one HTTP origin with a literal RFC 1918 IPv4 or unique-local
+  IPv6 address matching the active engine, including the effective port.
+  Missing, invalid or mismatched settings grant nothing. Only on an exact
+  match does `ios_notifications` add `http_preview: true` to a result
+  with an active `send_token`. `notification_key` checks the
+  current origin itself, never a flag from the page. This does **not**
+  authenticate the server. Someone on the HTTP path can read the key and
+  chat, replace the page and invoke native commands. The same address may
+  identify a different machine on another network. Prefer HTTPS.
 - **Badge estimate.** The app and signed extension share the count, a
   random revision and the last 64 authenticated reply delivery ID prefixes
   (128 bits each) as metadata on the preview key: `kSecAttrGeneric` on
@@ -1835,8 +1846,8 @@ existing opt-in is paused, not permission to ask again.
   and authenticated kind and ID. The gateway passes the envelope through
   with a generic `aps.alert` and `aps.mutable-content` set to `1`. No key
   is exchanged with the gateway. Upgrade it first: older gateways may
-  reject the extra field. Without a key, including over remote HTTP, Apple
-  push stays generic, with no chat routing.
+  reject the extra field. Without a key, Apple push stays generic, with
+  no chat routing.
 - **Display and taps.** The extension verifies and decrypts on the device;
   missing keys, an unavailable extension, invalid data, a timeout or an
   older envelope without preview text leave the generic alert. The app

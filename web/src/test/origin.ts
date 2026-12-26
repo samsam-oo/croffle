@@ -22,8 +22,8 @@ function moveTo(origin: string) {
  * insecure context, with only the parts of Web Crypto such a page gets.
  * Undone after each test, like every stubbed global.
  */
-export function openOverHttp() {
-  moveTo("http://engine.example.com:8080");
+export function openOverHttp(origin = "http://engine.example.com:8080") {
+  moveTo(origin);
   vi.stubGlobal("isSecureContext", false);
   vi.stubGlobal("crypto", {
     getRandomValues: crypto.getRandomValues.bind(crypto),
