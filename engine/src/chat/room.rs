@@ -37,6 +37,8 @@ pub(super) struct Responder<'a> {
     /// What they are asked: the text after its leading mentions, or all of
     /// it without one.
     pub(super) command: &'a str,
+    /// Whether the chat is a group.
+    pub(super) group: bool,
     /// Whether the chat still waits for an automatic title.
     pub(super) unnamed: bool,
 }
@@ -66,6 +68,7 @@ pub(super) async fn responder<'a>(
         return Ok(Responder {
             bots: vec![lead],
             command: text,
+            group: !members.is_empty(),
             unnamed,
         });
     }
@@ -73,6 +76,7 @@ pub(super) async fn responder<'a>(
     Ok(Responder {
         bots,
         command,
+        group: true,
         unnamed,
     })
 }
@@ -162,7 +166,7 @@ fn brought_in_among(
 /// The members of the group `named` (each member's ID and name, `lead`
 /// among them) that the leading mentions of `text` address, as the module
 /// docs describe, with the text after them; none without a mention.
-fn targets<'a>(
+pub(super) fn targets<'a>(
     text: &'a str,
     lead: i64,
     named: &[(i64, String)],

@@ -43,8 +43,12 @@
 //!   `ai_boundary`, so a call before any text or right after another call
 //!   has none. A call refused before it logs anything leaves no tool event
 //!   after its boundary, so the reply splits there only when a tool event
-//!   follows before the next `ai_boundary` or the ending;
-//! - tool events of [`tools::execute`] for each tool call;
+//!   follows before the next `ai_boundary` or the ending. Images split the
+//!   reply the same way;
+//! - tool events of [`tools::execute`] for each tool call; calls run one at
+//!   a time, except that a question card (`tools::asking`) waits beside them;
+//! - `assistant_images` for images the provider itself answers with, as
+//!   [Images](#images) describes;
 //! - `ai_steered` once the adapter took a queued message into the running
 //!   turn (see [Queued messages](#queued-messages)), after the reply text
 //!   before it is flushed as before a tool call: `<user cursor>:<offset>`,
@@ -61,11 +65,15 @@
 //! call when [`guard::Stream::pause`] finds it safe. A turn ends
 //! with `ai_failed` when it exceeds [`MAX_REPLY_BYTES`] (`limited`), runs
 //! longer than [`MAX_TURN`] (`unavailable`), its text looks like a
-//! credential (`invalid`), or its device is revoked (`unauthorized`);
-//! nothing is truncated. A device asks to cancel with [`Chat::cancel`];
+//! credential (`invalid`), its device is revoked (`unauthorized`), or it
+//! runs away with tool calls (`runaway`, see [`runaway`]), which drops the
+//! running call and every waiting one; nothing is truncated. A call refused
+//! by those limits writes no event.
+//! A device asks to cancel with [`Chat::cancel`];
 //! the turn checks for that and for revocation every [`CANCEL_POLL`] and
 //! then drops the adapter, which kills the CLI. A cancellation recorded
-//! before the ending wins over a finished reply. A turn left open by a
+//! before the ending wins over a finished reply, and a reply that finishes
+//! after its device was revoked fails with `unauthorized`. A turn left open by a
 //! dropped run is failed with `unavailable`, together with every other turn
 //! of its batch, when its session starts the next turn. A turn left open
 //! because the engine stopped mid-turn is
@@ -96,10 +104,10 @@
 //! steers it instead when it is for exactly one bot that answers in one of
 //! that message's own AI turns (never an automatic turn, a turn of
 //! [`Chat::send`], or a group follow-up), from the same device, still
-//! active, with an equal model override or none for both, and that turn is
-//! not being cancelled. The message is offered to that turn's adapter
-//! (`ai::steer`); one offer is open at a time, since the message behind
-//! waits until it is answered. Taken, the turn stores
+//! active, with an equal model override or none for both (always none in a
+//! group), and that turn is not being cancelled. The message is offered to
+//! that turn's adapter (`ai::steer`); one offer is open at a time, since the
+//! message behind waits until it is answered. Taken, the turn stores
 //! `ai_steered`, goes on, and the message leaves the line answered once
 //! that is stored, with no `ai_started` of its own. Refused, or never
 //! delivered because the turn ended first, it keeps its place and gets its
@@ -115,6 +123,28 @@
 //! released. The panic message is never stored or logged; the log records
 //! only that the turn panicked. A panic while storing that failure is not
 //! caught.
+//!
+//! # Images
+//!
+//! A socket message may carry images its device uploaded before (module
+//! `images`), named by their IDs in order, and may then have no text. Its
+//! `user` event tells only their number, `image_count`, and the uploads
+//! become its images in the same transaction, wherever that event is
+//! stored: an ID that cannot be used refuses the message whole. Every bot
+//! that answers the message, follow-ups included, and a turn it steers get
+//! the images beside the prompt; for a message without text, a turn of its
+//! own is asked to describe them, a prompt that is never stored. A node
+//! action takes no images: that is `Invalid` before anything is stored.
+//! When the images cannot be read back, the turn fails.
+//!
+//! Only turns that answer a message a device sent in the app, follow-ups
+//! included, take images from the provider: never an automatic turn or one
+//! for a connected app. They are stored as one `assistant_images` event
+//! with their number and empty text, in order with the tool calls of the
+//! turn: after the reply text before them, with an `ai_boundary` where that
+//! text grew, both in the transaction that stores the images. They are no
+//! ending: `assistant` still follows, empty when the reply is images alone.
+//! None are stored once the turn was cancelled or its device revoked.
 //!
 //! # Chats and groups
 //!
@@ -134,14 +164,17 @@
 //! A message for one member is taken as that member's own bot would take it
 //! in a direct chat: the text after the mentions is parsed as
 //! a node action under that member's approval policy, an action and its
-//! approval carry that text and the member, and a model override applies
-//! to the member's turn.
+//! approval carry that text and the member.
+//!
+//! Every member always answers with its own saved model, account, effort,
+//! and Fast mode, whoever brings it in: a model override in any group
+//! message is `Invalid` before anything is stored.
 //!
 //! A message that addresses several members is answered by all of them at
-//! once. It is plain chat for each of them: a node action in it, or a model
-//! override, is `Invalid`, so that an action never runs once per member and
-//! each member answers with its own saved model. Under the session's one
-//! lease and line place, a single transaction stores the `user` event and
+//! once. It is plain chat for each of them: a node action in it is
+//! `Invalid`, so that an action never runs once per member. Under the
+//! session's one lease and line place, a single transaction stores the
+//! `user` event and
 //! one `ai_started` per member, in mention order, each with the decimal
 //! cursor of that `user` event as text. The first turn is
 //! `sessions.ai_turn`, the others are `sessions.parallel_turns` in order;
@@ -162,17 +195,28 @@
 //! stored as a nonblank `assistant` without a cancellation, they start one
 //! batch as above in the same lease, renewed for the new turns, and the
 //! same line place, with the same device as actor and `ai_started` texts
-//! naming the user's `user` event, and answer the user's text with their
-//! usual models. They bring in nobody again, nor does a member answering
-//! with others or in an automatic turn; a failed, cancelled, revoked, or
+//! naming the user's `user` event, and answer the user's text. They bring
+//! in nobody again, nor does a member answering with others or in an
+//! automatic turn; a failed, cancelled, revoked, or
 //! empty first reply brings in nobody, and any other reply text is just
 //! text.
 //!
+//! # Connected apps
+//!
+//! An outside AI app connected to a bot over MCP sends its messages with
+//! `connected`, in the one direct chat of its connection, as the device
+//! that approved it. They are ordinary messages in the chat's line with
+//! ordinary turns, except that they never steer a reply nor have theirs
+//! steered, so that each gets the answer to itself, and that their turns may
+//! not use `/manage`. The connection is checked wherever the device is, and a
+//! turn whose connection ended, or may no longer chat, fails with
+//! `unauthorized` like one whose device was revoked.
+//!
 //! # Titles
 //!
-//! The first `user` message of a chat created as "New chat", once stored,
-//! has the engine's helper model name that chat in the background, as the
-//! `title` module describes; no reply waits for it.
+//! The first `user` message with text of a chat created as "New chat", once
+//! stored, has the engine's helper model name that chat in the background,
+//! as the `title` module describes; no reply waits for it.
 //!
 //! # Automatic turns
 //!
@@ -184,21 +228,24 @@
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
-use futures_util::FutureExt;
 use futures_util::future::join_all;
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::Fault;
-use crate::ai::tools::{self, Context};
+use crate::ai::data::{self, BotModel};
+use crate::ai::tools::{self, Context, asking};
 use crate::ai::{Ai, ModelOverride, Piece, Steered, steer};
 use crate::api;
 use crate::auth::{Auth, Kind};
@@ -207,21 +254,29 @@ use crate::config::ApprovalMode;
 use crate::events::{self, Events};
 use crate::guard;
 use crate::http::{self, AppState};
+use crate::images::{self, Picture};
 use crate::nodes::{Hub, ToolOutput};
 use crate::risk;
+use crate::settings;
 
+pub(crate) mod channel;
+mod connected;
 mod drain;
 pub(crate) mod handoff;
 mod queue;
 pub(crate) mod room;
+pub(crate) mod runaway;
 pub mod schedule;
 mod title;
 pub(crate) mod tree;
 
+use connected::Connection;
+pub(crate) use connected::connected;
 pub use drain::{Drain, Pass};
 pub use queue::{MAX_QUEUED, Ticket};
 use queue::{Mark, Open, Queue, Slot, Target, Want};
 use room::Responder;
+use runaway::{Limits, Verdict};
 
 const DEFAULT_BOT: &str = "croffle";
 const MAX_NAME_CHARS: usize = 64;
@@ -242,6 +297,8 @@ pub const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 /// Pieces buffered between the adapter and the turn.
 const PIECE_QUEUE: usize = 32;
+/// What the AI is asked when a message is images without text.
+const IMAGES_ONLY: &str = "Describe the attached images.";
 /// The `ai_failed` code [`recover`] stores for a turn that the engine
 /// stopped in the middle of (restart, reload, crash, or stop), as opposed
 /// to a [`Fault`] of the turn itself.
@@ -265,6 +322,58 @@ pub struct Action {
     pub text: String,
 }
 
+/// A chat message as a socket or connected app sends it.
+#[derive(Clone, Copy)]
+pub(crate) struct Message<'a> {
+    /// May be blank when it has `uploads`.
+    pub(crate) text: &'a str,
+    /// IDs of the images its device uploaded for it, in order.
+    pub(crate) uploads: &'a [String],
+    pub(crate) model: Option<&'a ModelOverride>,
+}
+
+/// Whether live turn `$2` of session `$1` was cancelled, and whether it may
+/// still act: device `$3` is active and connection `$4`, if not null, has
+/// been allowed to chat in this session since epoch `$5`. No row for a turn
+/// that ended.
+macro_rules! live_turn {
+    () => {
+        "SELECT s.cancel_requested, \
+             EXISTS (SELECT 1 FROM croffle.devices d WHERE d.id = $3) \
+             AND ($4::bigint IS NULL OR EXISTS (\
+                 SELECT 1 FROM croffle.connect_grants g \
+                 WHERE g.id = $4 AND g.device_id = $3 AND g.bot_id = s.bot_id \
+                   AND g.session_id = s.id AND g.expires_at > now() \
+                   AND 'questions:ask' = ANY (g.scopes) AND g.chat_epoch = $5)) \
+         FROM croffle.sessions s \
+         WHERE s.id = $1 AND (s.ai_turn = $2 OR $2 = ANY (s.parallel_turns))"
+    };
+}
+
+/// What became of one chat message.
+enum Answered {
+    /// A node action to release.
+    Action(Action),
+    /// A node action that waits for this approval.
+    Approval(i64),
+    /// The AI turn of its one bot ended so; what a group's follow-up did is
+    /// only stored.
+    Turn(Ending),
+    /// The turns of all its bots ended.
+    Batch,
+    /// A running turn took it.
+    Steered,
+}
+
+impl Answered {
+    fn action(self) -> Option<Action> {
+        match self {
+            Self::Action(action) => Some(action),
+            Self::Approval(_) | Self::Turn(_) | Self::Batch | Self::Steered => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Chat {
     pool: PgPool,
@@ -274,7 +383,8 @@ pub struct Chat {
     nodes: Hub,
     queue: Queue,
     drain: Drain,
-    /// Mode of every category for a bot without a stored approval policy.
+    /// Mode of every category but `mcp_setup` for a bot without a stored
+    /// approval policy.
     approval_mode: ApprovalMode,
 }
 
@@ -311,8 +421,8 @@ impl Chat {
         }
     }
 
-    /// The mode of every category for a bot without a stored approval
-    /// policy, as set by [`Chat::with_approval_mode`].
+    /// The mode of every category but `mcp_setup` for a bot without a stored
+    /// approval policy, as set by [`Chat::with_approval_mode`].
     pub(crate) fn approval_default(&self) -> ApprovalMode {
         self.approval_mode
     }
@@ -339,6 +449,19 @@ impl Chat {
     /// Adds a bot with its session and returns the session ID. The name is
     /// trimmed and must be 1 to 64 characters without control characters.
     pub async fn create(&self, device: i64, name: &str) -> Result<i64, Fault> {
+        self.create_with(device, name, None).await
+    }
+
+    /// [`Chat::create`], with `ai` stored as the bot's own AI choice in the
+    /// same transaction: either both exist afterwards or neither. Without
+    /// it, the bot follows `ai.default`. `Invalid` for an unknown account
+    /// or a malformed model, `Conflict` for an account not signed in.
+    pub async fn create_with(
+        &self,
+        device: i64,
+        name: &str,
+        ai: Option<BotModel>,
+    ) -> Result<i64, Fault> {
         let name = name.trim();
         let chars = name.chars().count();
         if chars == 0 || chars > MAX_NAME_CHARS || name.chars().any(char::is_control) {
@@ -352,7 +475,16 @@ impl Chat {
         if bots >= MAX_BOTS {
             return Err(Fault::Limited);
         }
-        let session = add_bot(&mut tx, device, name, false).await?;
+        // Locked before the bot's events, which take the event log: a
+        // settings writer holds these locks while it waits for the log.
+        let choice = match ai {
+            Some(ai) => Some(data::lock_new_choice(&mut tx, device, ai).await?),
+            None => None,
+        };
+        let (bot, session) = add_bot(&mut tx, device, name, false).await?;
+        if let Some(choice) = choice {
+            settings::put(&mut tx, device, &settings::bot_key(bot), &choice, false).await?;
+        }
         self.commit(tx).await?;
         Ok(session)
     }
@@ -403,12 +535,11 @@ impl Chat {
     /// only, as the [`crate::ai`] module describes; it is never stored.
     ///
     /// In a group chat the addressed member, or without a leading mention
-    /// the lead, answers (see the module docs),
-    /// exactly as its own bot would in a direct chat; several members
-    /// answer concurrently, and this returns once all of them ended. A
-    /// leading `@` that addresses no single member is
-    /// `Invalid`, and so is a node action or `model` in a message to
-    /// several members.
+    /// the lead, answers (see the module docs), exactly as its own bot
+    /// would in a direct chat; several members answer concurrently, and
+    /// this returns once all of them ended. A leading `@` that addresses no
+    /// single member is `Invalid`, and so is a node action in a message to
+    /// several members, or any `model`: each member keeps its saved one.
     ///
     /// Credential-shaped text is `Invalid` and never stored.
     pub async fn send(
@@ -424,15 +555,17 @@ impl Chat {
         let Responder {
             bots,
             command,
+            group,
             unnamed,
         } = room::responder(&self.pool, session, text).await?;
-        let request = parse(&bots, command, model)?;
+        let request = parse(&bots, command, group, model)?;
         let lease = Lease::acquire(&self.pool, session, None).await?;
         let turn = Turn {
             device,
             session,
             bots,
             text,
+            uploads: &[],
             command,
             request,
             model,
@@ -442,10 +575,11 @@ impl Chat {
             recorded: None,
             slot: None,
             lease: lease.token,
+            connection: None,
         };
         let result = self.turn(turn).await;
         lease.release().await;
-        result
+        result.map(|(_, answered)| answered.action())
     }
 
     /// The next place in `session`'s line for a message that arrives now,
@@ -462,26 +596,65 @@ impl Chat {
     /// lease is held outside the line.
     pub async fn send_queued(
         &self,
-        mut ticket: Ticket,
+        ticket: Ticket,
         device: i64,
         text: &str,
         model: Option<&ModelOverride>,
         channels: &Channels,
     ) -> Result<Option<Action>, Fault> {
-        check_text(text)?;
+        let message = Message {
+            text,
+            uploads: &[],
+            model,
+        };
+        self.send_message(ticket, device, message, channels).await
+    }
+
+    /// [`Chat::send_queued`] for a message that may carry images, as the
+    /// module docs describe.
+    pub(crate) async fn send_message(
+        &self,
+        ticket: Ticket,
+        device: i64,
+        message: Message<'_>,
+        channels: &Channels,
+    ) -> Result<Option<Action>, Fault> {
+        self.queued(ticket, device, None, message, channels)
+            .await
+            .map(|(_, answered)| answered.action())
+    }
+
+    /// [`Chat::send_message`], for the app of `connection` if any, as the
+    /// module docs describe. Returns the cursor of the message's `user`
+    /// event and what became of it.
+    async fn queued(
+        &self,
+        mut ticket: Ticket,
+        device: i64,
+        connection: Option<Connection>,
+        message: Message<'_>,
+        channels: &Channels,
+    ) -> Result<(i64, Answered), Fault> {
+        let Message { uploads, model, .. } = message;
+        let text = message.checked()?;
         let session = ticket.session;
         let Responder {
             bots,
             command,
+            group,
             unnamed,
         } = room::responder(&self.pool, session, text).await?;
-        let request = parse(&bots, command, model)?;
+        let request = parse(&bots, command, group, model)?;
+        if request.is_some() && !uploads.is_empty() {
+            return Err(Fault::Invalid);
+        }
         ticket.after_recorded().await;
         let behind = ticket.behind();
         let asked = if behind && request.is_none() {
-            self.active(device).await?;
-            let user = event("user", bots[0], session, 0, text);
-            let user = self.events.append(device, user).await?.cursor;
+            self.permitted(device, connection).await?;
+            let mut tx = self.pool.begin().await?;
+            let user = ask(&mut tx, device, bots[0], session, text, uploads).await?;
+            self.commit(tx).await?;
             if unnamed {
                 self.name_later(device, session, user, command);
             }
@@ -492,14 +665,14 @@ impl Chat {
         if behind {
             ticket.recorded();
         }
-        if let (Some(user), &[bot]) = (asked, bots.as_slice()) {
+        if let (Some(user), &[bot], None) = (asked, bots.as_slice(), connection) {
             let want = Want { device, bot, model };
-            if self.steer(&mut ticket, want, user, text).await? {
-                return Ok(None);
+            if self.steer(&mut ticket, want, user, text, uploads).await? {
+                return Ok((user, Answered::Steered));
             }
         }
         ticket.after_turn().await;
-        self.active(device).await?;
+        self.permitted(device, connection).await?;
         let (recorded, slot) = ticket.into_parts();
         let lease = Lease::acquire(&self.pool, session, Some(slot)).await?;
         let turn = Turn {
@@ -507,6 +680,7 @@ impl Chat {
             session,
             bots,
             text,
+            uploads,
             command,
             request,
             model,
@@ -514,8 +688,9 @@ impl Chat {
             unnamed,
             asked,
             recorded,
-            slot: lease.slot.as_ref(),
+            slot: lease.slot.as_ref().filter(|_| connection.is_none()),
             lease: lease.token,
+            connection,
         };
         let result = self.turn(turn).await;
         lease.release().await;
@@ -523,19 +698,20 @@ impl Chat {
     }
 
     /// Offers the waiting plain chat message `text`, stored as the `user`
-    /// event at cursor `user`, to the running turn of the message right
-    /// before it in `ticket`'s line, once that turn takes `want`, as the
-    /// module docs describe. `true` once the turn took it; `false` when the
-    /// message waits for a turn of its own: no turn takes it, the turn is
-    /// being cancelled, or it refused or never got the message. The fault
-    /// when the message may have reached the CLI without an answer: it is
-    /// never offered or answered again.
+    /// event at cursor `user` with the images of `uploads`, to the running
+    /// turn of the message right before it in `ticket`'s line, once that
+    /// turn takes `want`, as the module docs describe. `true` once the turn
+    /// took it; `false` when the message waits for a turn of its own: no
+    /// turn takes it, the turn is being cancelled, or it refused or never
+    /// got the message. The fault when the message may have reached the CLI
+    /// without an answer: it is never offered or answered again.
     async fn steer(
         &self,
         ticket: &mut Ticket,
         want: Want<'_>,
         user: i64,
         text: &str,
+        uploads: &[String],
     ) -> Result<bool, Fault> {
         let Some(turn) = ticket.steerable(want).await else {
             return Ok(false);
@@ -553,7 +729,12 @@ impl Chat {
         if !running {
             return Ok(false);
         }
-        let (input, outcome) = steer::Input::new(user, text);
+        let (input, outcome) = if uploads.is_empty() {
+            steer::Input::new(user, text)
+        } else {
+            let images = pictures(&self.pool, user, uploads).await?;
+            steer::Input::with_images(user, text, images)
+        };
         if ticket.offer(want, turn, input).is_err() {
             return Ok(false);
         }
@@ -564,12 +745,15 @@ impl Chat {
         }
     }
 
-    async fn turn(&self, turn: Turn<'_>) -> Result<Option<Action>, Fault> {
+    /// Stores and answers one message under its session's lease; returns the
+    /// cursor of its `user` event and what became of it.
+    async fn turn(&self, turn: Turn<'_>) -> Result<(i64, Answered), Fault> {
         let Turn {
             device,
             session,
             bots,
             text,
+            uploads,
             command,
             request,
             model,
@@ -579,6 +763,7 @@ impl Chat {
             recorded,
             slot,
             lease,
+            connection,
         } = turn;
         // Only a message to one bot carries a node action.
         let bot_id = bots[0];
@@ -606,10 +791,7 @@ impl Chat {
         };
         let user = match asked {
             Some(cursor) => cursor,
-            None => {
-                let user = event("user", bot_id, session, 0, text);
-                events::append_in(&mut tx, device, user).await?.cursor
-            }
+            None => ask(&mut tx, device, bot_id, session, text, uploads).await?,
         };
         if risky {
             let requested = event("approval_requested", bot_id, session, approval_id, command);
@@ -624,6 +806,7 @@ impl Chat {
                 self.name_later(device, session, user, command);
             }
             let calls = tools::Calls::default();
+            let images = pictures(&self.pool, user, uploads).await;
             // Each turn checks the device before its adapter starts.
             let batch: Vec<Running<'_>> = bots
                 .iter()
@@ -633,10 +816,13 @@ impl Chat {
                     session,
                     bot,
                     turn,
-                    prompt: text,
+                    prompt: prompt(text),
+                    images: images.as_ref().map_err(|fault| *fault),
+                    app_chat: connection.is_none(),
                     model,
                     channels,
                     calls: (bots.len() == 1).then_some(&calls),
+                    connection,
                 })
                 .collect();
             let mut steering: Vec<Option<Steering>> = batch
@@ -645,28 +831,30 @@ impl Chat {
                 .collect();
             drop(recorded);
             if let [running] = batch.as_slice() {
-                if let Some(reply) = self.reply_with(running, steering.pop().flatten()).await? {
+                let ending = self.reply_with(running, steering.pop().flatten()).await?;
+                if let Ending::Reply(reply) = &ending {
                     let called = calls.called();
-                    self.follow_up(running, user, &reply, &called, lease)
-                        .await?;
+                    self.follow_up(running, user, reply, &called, lease).await?;
                 }
-                return Ok(None);
+                return Ok((user, Answered::Turn(ending)));
             }
-            return self.replies(&batch, steering).await.map(|()| None);
+            self.replies(&batch, steering).await?;
+            return Ok((user, Answered::Batch));
         }
         self.commit(tx).await?;
         drop(recorded);
         if risky {
-            return Ok(None);
+            return Ok((user, Answered::Approval(approval_id)));
         }
 
         // Everything below acts on the device's behalf.
-        self.active(device).await?;
-        Ok(Some(Action {
+        self.permitted(device, connection).await?;
+        let action = Action {
             session_id: session,
             bot_id,
             text: command.to_owned(),
-        }))
+        };
+        Ok((user, Answered::Action(action)))
     }
 
     /// The one follow-up of the group turn `first`, which alone answered
@@ -744,8 +932,8 @@ impl Chat {
     }
 
     /// Runs the AI turn `running` and stores its ending, `unavailable` when
-    /// the run panics; returns the reply when one was stored.
-    async fn reply(&self, running: &Running<'_>) -> Result<Option<String>, Fault> {
+    /// the run panics; returns the ending as stored.
+    async fn reply(&self, running: &Running<'_>) -> Result<Ending, Fault> {
         self.reply_with(running, None).await
     }
 
@@ -755,7 +943,7 @@ impl Chat {
         &self,
         running: &Running<'_>,
         steering: Option<Steering>,
-    ) -> Result<Option<String>, Fault> {
+    ) -> Result<Ending, Fault> {
         // The whole run, the CLI included, is dropped once this returns.
         let caught = AssertUnwindSafe(self.respond(running, steering))
             .catch_unwind()
@@ -773,13 +961,13 @@ impl Chat {
         self.end(running, Ending::Failed(Fault::Unavailable)).await
     }
 
-    /// Runs the AI turn `running` and stores its ending; returns the reply
-    /// when one was stored.
+    /// Runs the AI turn `running` and stores its ending; returns the ending
+    /// as stored.
     async fn respond(
         &self,
         running: &Running<'_>,
         steering: Option<Steering>,
-    ) -> Result<Option<String>, Fault> {
+    ) -> Result<Ending, Fault> {
         let mut reply = Reply::default();
         let (inbox, open) = steering
             .map(|steering| (steering.inbox, steering.open))
@@ -807,15 +995,20 @@ impl Chat {
 
     /// Runs the adapter for `running`, storing its streamed text in `reply`
     /// and as `ai_delta` events, executing its tool calls one at a time,
-    /// each after its `ai_boundary`, and marking each message it took from
-    /// `inbox` with `ai_steered`, until it finishes or the turn has to
-    /// stop.
+    /// except that a question card waits beside the calls after it, and
+    /// storing its images in order with them, each after its `ai_boundary`,
+    /// and marking each message it took from `inbox` with `ai_steered`,
+    /// until it finishes or the turn has to stop.
     async fn drive(
         &self,
         running: &Running<'_>,
         reply: &mut Reply,
         inbox: Option<steer::Inbox>,
     ) -> End {
+        let images = match running.images {
+            Ok(images) => Arc::clone(images),
+            Err(fault) => return End::Failed(fault),
+        };
         let (sender, mut pieces) = mpsc::channel(PIECE_QUEUE);
         let run = self.ai.run_interactive(
             &self.pool,
@@ -823,7 +1016,12 @@ impl Chat {
             running.session,
             running.prompt,
             running.model,
-            steer::Stream { tx: sender, inbox },
+            steer::Stream {
+                tx: sender,
+                inbox,
+                images,
+                app_chat: running.app_chat,
+            },
         );
         tokio::pin!(run);
         let deadline = time::sleep(MAX_TURN);
@@ -833,26 +1031,51 @@ impl Chat {
         let mut poll = time::interval(CANCEL_POLL);
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut flush_at: Option<Instant> = None;
-        // Each call with the reply offset at which it came.
-        let mut queued: VecDeque<(String, Answer, usize)> = VecDeque::new();
+        // Each step with the reply offset at which it came.
+        let mut steps: VecDeque<(Step, usize)> = VecDeque::new();
         // What the turn's calls saw; it ends with the turn.
         let focus = tools::Focus::default();
+        let mut limits = Limits::new(Instant::now());
         let mut call: Option<(ToolCall<'_>, Answer)> = None;
+        // Question cards that wait for the user.
+        let mut asks = FuturesUnordered::new();
         let mut outcome: Option<Result<(), Fault>> = None;
         let mut open = true;
         loop {
+            if !open && outcome.is_some() {
+                // Images still waiting behind it are stored below.
+                call = None;
+                asks.clear();
+            }
+            while call.is_none()
+                && let Some((step, at)) = steps.pop_front()
+            {
+                match step {
+                    // Nobody waits for it once the adapter returned.
+                    Step::Tool { .. } if outcome.is_some() => {}
+                    Step::Tool { action, answer } => {
+                        if let Err(fault) = self.boundary(running, reply, at).await {
+                            return End::Failed(fault);
+                        }
+                        let asks_user = asking::split(&action).is_some();
+                        let tool = self.tool(running, &focus, action);
+                        if asks_user {
+                            asks.push(async move { (tool.await, answer) });
+                        } else {
+                            call = Some((tool, answer));
+                        }
+                    }
+                    Step::Images(pictures) => {
+                        match self.gallery(running, reply, at, &pictures).await {
+                            Ok(None) => {}
+                            Ok(Some(end)) => return end,
+                            Err(fault) => return End::Failed(fault),
+                        }
+                    }
+                }
+            }
             if !open && let Some(outcome) = outcome {
                 return outcome.map_or_else(End::Failed, |()| End::Done);
-            }
-            // Calls queued after the adapter returned have nobody waiting.
-            if call.is_none()
-                && outcome.is_none()
-                && let Some((action, answer, at)) = queued.pop_front()
-            {
-                if let Err(fault) = self.boundary(running, reply, at).await {
-                    return End::Failed(fault);
-                }
-                call = Some((self.tool(running, &focus, action), answer));
             }
             tokio::select! {
                 biased;
@@ -890,11 +1113,29 @@ impl Chat {
                             self.steered(running, reply, steered).await
                         }
                         Some(Piece::Tool { action, reply: answer }) => {
-                            // Text before a call is stored before its events,
-                            // with the held last word when it is safe prose.
+                            match limits.arrived(Instant::now()) {
+                                Verdict::Run => {
+                                    // Text before a call is stored before its
+                                    // events, with the held last word when it
+                                    // is safe prose.
+                                    flush_at = None;
+                                    reply.pause();
+                                    steps.push_back((Step::Tool { action, answer }, reply.units));
+                                    self.flush(running, reply).await
+                                }
+                                Verdict::Refuse => {
+                                    let _ = answer.send(Err(Fault::Runaway));
+                                    Ok(())
+                                }
+                                Verdict::End => Err(self.overrun(running, reply, &limits).await),
+                            }
+                        }
+                        Some(Piece::Images(_)) if !running.app_chat => Ok(()),
+                        Some(Piece::Images(pictures)) => {
+                            // As before a call.
                             flush_at = None;
                             reply.pause();
-                            queued.push_back((action, answer, reply.units));
+                            steps.push_back((Step::Images(pictures), reply.units));
                             self.flush(running, reply).await
                         }
                     };
@@ -908,10 +1149,28 @@ impl Chat {
                         None => std::future::pending().await,
                     }
                 }, if call.is_some() => {
+                    if limits.finished(&done) {
+                        return End::Failed(self.overrun(running, reply, &limits).await);
+                    }
                     if let Some((_, answer)) = call.take() {
                         // The adapter may have stopped waiting for it.
                         let _ = answer.send(done);
                     }
+                }
+                Some((done, answer)) = asks.next(), if !asks.is_empty() => {
+                    // A waiting card may notice a stop before the poll above
+                    // does; the CLI must not go on with that failure.
+                    if done.is_err() {
+                        match self.check(running).await {
+                            Ok(None) => {}
+                            Ok(Some(end)) => return end,
+                            Err(fault) => return End::Failed(fault),
+                        }
+                    }
+                    if limits.finished(&done) {
+                        return End::Failed(self.overrun(running, reply, &limits).await);
+                    }
+                    let _ = answer.send(done);
                 }
                 done = &mut run, if outcome.is_none() => outcome = Some(done),
                 () = time::sleep_until(flush_at.unwrap_or_else(Instant::now)), if flush_at.is_some() => {
@@ -924,7 +1183,21 @@ impl Chat {
         }
     }
 
-    /// One tool call of `running`, executed through the approval gate.
+    /// Logs that `running` ends for its tool calls and stores the reply so
+    /// far; answers the fault it ends with.
+    async fn overrun(&self, running: &Running<'_>, reply: &mut Reply, limits: &Limits) -> Fault {
+        limits.warn(running.session, running.turn);
+        reply.pause();
+        match self.flush(running, reply).await {
+            Ok(()) => Fault::Runaway,
+            Err(fault) => fault,
+        }
+    }
+
+    /// One tool call of `running`, executed through the approval gate;
+    /// `Conflict` once a connected app's turn has to stop, even before the
+    /// next poll stops it, and `Forbidden` for a `/manage` request in a turn
+    /// that no message sent in the app started.
     fn tool<'a>(
         &'a self,
         running: &'a Running<'_>,
@@ -932,6 +1205,15 @@ impl Chat {
         action: String,
     ) -> ToolCall<'a> {
         Box::pin(async move {
+            if running.connection.is_some() && self.check(running).await?.is_some() {
+                return Err(Fault::Conflict);
+            }
+            if !running.app_chat && asking::split(&action).is_some() {
+                return Ok(asking::UNATTENDED.to_owned().into());
+            }
+            if !running.app_chat && tools::manage::is_request(&action) {
+                return Err(Fault::Forbidden);
+            }
             let context = Context {
                 pool: &self.pool,
                 events: &self.events,
@@ -948,26 +1230,10 @@ impl Chat {
         })
     }
 
-    /// Whether `running` has to stop: its batch cancelled, its device
-    /// revoked, or the turn no longer live in its session.
+    /// Whether `running` has to stop: its batch cancelled, its device or
+    /// connection revoked, or the turn no longer live in its session.
     async fn check(&self, running: &Running<'_>) -> Result<Option<End>, Fault> {
-        let state: Option<(bool, bool)> = sqlx::query_as(
-            "SELECT s.cancel_requested, EXISTS (\
-                 SELECT 1 FROM croffle.devices d WHERE d.id = $3) \
-             FROM croffle.sessions s \
-             WHERE s.id = $1 AND (s.ai_turn = $2 OR $2 = ANY (s.parallel_turns))",
-        )
-        .bind(running.session)
-        .bind(running.turn)
-        .bind(running.device)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(match state {
-            None => Some(End::Failed(Fault::Conflict)),
-            Some((_, false)) => Some(End::Revoked),
-            Some((true, true)) => Some(End::Cancelled),
-            Some((false, true)) => None,
-        })
+        stopped(&self.pool, live_turn!(), running).await
     }
 
     /// Stores the reply text released since the last flush as `ai_delta`
@@ -1010,6 +1276,39 @@ impl Chat {
         Ok(())
     }
 
+    /// Stores `pictures`, which the provider answered with at the reply
+    /// offset `at`, as `assistant_images`, together with the `ai_boundary`
+    /// before it when the reply grew since the last one. Stores nothing and
+    /// returns the end when `running` has to stop.
+    async fn gallery(
+        &self,
+        running: &Running<'_>,
+        reply: &mut Reply,
+        at: usize,
+        pictures: &[Picture],
+    ) -> Result<Option<End>, Fault> {
+        let mut tx = self.pool.begin().await?;
+        // The session row stays locked, so a cancellation comes either
+        // before this check or after the images.
+        let locked = concat!(live_turn!(), " FOR SHARE OF s");
+        if let Some(end) = stopped(&mut *tx, locked, running).await? {
+            return Ok(Some(end));
+        }
+        if at > reply.marked {
+            let boundary = running.event("ai_boundary", &at.to_string());
+            events::append_in(&mut tx, running.device, boundary).await?;
+        }
+        let gallery = v1::Event {
+            image_count: image_count(pictures.len())?,
+            ..running.event("assistant_images", "")
+        };
+        let gallery = events::append_in(&mut tx, running.device, gallery).await?;
+        images::save(&mut tx, gallery.cursor, pictures).await?;
+        self.commit(tx).await?;
+        reply.marked = reply.marked.max(at);
+        Ok(None)
+    }
+
     /// Stores `ai_steered` once the adapter took the queued message of
     /// `steered` into the running turn: `<user>:<offset>`, the cursor of
     /// its `user` event and the offset counted as an `ai_boundary`'s, after
@@ -1045,12 +1344,14 @@ impl Chat {
         self.commit(tx).await
     }
 
-    /// Stores the ending of `running`, closes its approvals left pending,
-    /// and removes it from the session's live turns. A cancellation
-    /// recorded meanwhile replaces any other ending. `Conflict` when the
-    /// turn was already ended elsewhere. Returns the reply when one was
-    /// stored.
-    async fn end(&self, running: &Running<'_>, ending: Ending) -> Result<Option<String>, Fault> {
+    /// Stores the ending of `running`, closes its approvals and question
+    /// card left pending, and removes it from the session's live turns. A
+    /// cancellation
+    /// recorded meanwhile replaces any other ending; a reply that finished
+    /// after its device or connection was revoked fails instead, with
+    /// `Unauthorized` returned once that is stored. `Conflict` when the
+    /// turn was already ended elsewhere. Returns the ending as stored.
+    async fn end(&self, running: &Running<'_>, ending: Ending) -> Result<Ending, Fault> {
         // Events are checked again when stored; a reply whose cut parts
         // would fail that check fails as a whole instead.
         let ending = match ending {
@@ -1060,37 +1361,46 @@ impl Chat {
             ending => ending,
         };
         let mut tx = self.pool.begin().await?;
-        let cancelled: bool = sqlx::query_scalar(
-            "SELECT cancel_requested FROM croffle.sessions \
-             WHERE id = $1 AND (ai_turn = $2 OR $2 = ANY (parallel_turns)) FOR UPDATE",
-        )
-        .bind(running.session)
-        .bind(running.turn)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Fault::Conflict)?;
+        let (cancelled, active): (bool, bool) =
+            sqlx::query_as(concat!(live_turn!(), " FOR UPDATE OF s"))
+                .bind(running.session)
+                .bind(running.turn)
+                .bind(running.device)
+                .bind(running.connection.map(|connection| connection.grant))
+                .bind(running.connection.map(|connection| connection.epoch))
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Fault::Conflict)?;
         leave(&mut tx, running.session, running.turn).await?;
+        if cancelled {
+            // The user stopped it; `expire` finds no card open any more.
+            asking::end(&mut tx, running.session, running.turn, asking::CANCELLED).await?;
+        }
         tools::expire(&mut tx, running.session, running.turn).await?;
-        let ending = if cancelled { Ending::Cancelled } else { ending };
+        // A reply may finish between a revocation and the turn's next check.
+        let revoked = !active && !cancelled && matches!(ending, Ending::Reply(_));
+        let ending = if cancelled {
+            Ending::Cancelled
+        } else if revoked {
+            Ending::Failed(Fault::Unauthorized)
+        } else {
+            ending
+        };
         let device = running.device;
-        let mut stored = None;
-        match ending {
+        match &ending {
             Ending::Reply(text) => {
-                {
-                    let mut parts = chunks(&text).peekable();
-                    if parts.peek().is_none() {
-                        events::append_in(&mut tx, device, running.event("assistant", "")).await?;
-                    }
-                    while let Some(part) = parts.next() {
-                        let kind = if parts.peek().is_some() {
-                            "assistant_part"
-                        } else {
-                            "assistant"
-                        };
-                        events::append_in(&mut tx, device, running.event(kind, part)).await?;
-                    }
+                let mut parts = chunks(text).peekable();
+                if parts.peek().is_none() {
+                    events::append_in(&mut tx, device, running.event("assistant", "")).await?;
                 }
-                stored = Some(text);
+                while let Some(part) = parts.next() {
+                    let kind = if parts.peek().is_some() {
+                        "assistant_part"
+                    } else {
+                        "assistant"
+                    };
+                    events::append_in(&mut tx, device, running.event(kind, part)).await?;
+                }
             }
             Ending::Failed(fault) => {
                 let failed = running.event("ai_failed", fault.code());
@@ -1101,7 +1411,10 @@ impl Chat {
             }
         }
         self.commit(tx).await?;
-        Ok(stored)
+        if revoked {
+            return Err(Fault::Unauthorized);
+        }
+        Ok(ending)
     }
 
     /// Asks the AI turn `turn` of `session` to stop, on behalf of any
@@ -1147,12 +1460,38 @@ impl Chat {
     ///
     /// An approval of an AI tool call is decided only while its turn runs
     /// and its batch is not being cancelled, else `Conflict`; it returns
-    /// `None`, because the waiting turn dispatches it.
+    /// `None`, because the waiting turn dispatches it. A `/manage` request
+    /// can only be denied here; approving it is `Forbidden` and leaves it
+    /// pending (see `Chat::approve_management`).
     pub async fn decide(
         &self,
         device: i64,
         approval_id: i64,
         approve: bool,
+    ) -> Result<Option<Action>, Fault> {
+        self.settle(device, approval_id, approve, false).await
+    }
+
+    /// Approves the pending `/manage` request `approval_id`, and nothing
+    /// else, on behalf of an active device, with the checks of
+    /// [`Chat::decide`]. Only for the caller that then runs it
+    /// ([`tools::manage`]).
+    pub(crate) async fn approve_management(
+        &self,
+        device: i64,
+        approval_id: i64,
+    ) -> Result<(), Fault> {
+        self.settle(device, approval_id, true, true).await.map(drop)
+    }
+
+    /// Stores a decision; an approval only of an action that is a `/manage`
+    /// request exactly when `management` is set, else `Forbidden`.
+    async fn settle(
+        &self,
+        device: i64,
+        approval_id: i64,
+        approve: bool,
+        management: bool,
     ) -> Result<Option<Action>, Fault> {
         if approval_id <= 0 {
             return Err(Fault::Invalid);
@@ -1184,6 +1523,7 @@ impl Chat {
              FROM s \
              WHERE a.id = $1 AND a.state = 'pending' AND s.id = a.session_id \
                AND s.bot_id IS NOT NULL \
+               AND ($4 OR starts_with(a.action, $5) = $6) \
                AND (a.ai_turn IS NULL OR (\
                    (a.ai_turn = s.ai_turn OR a.ai_turn = ANY (s.parallel_turns)) \
                    AND NOT s.cancel_requested)) \
@@ -1192,18 +1532,23 @@ impl Chat {
         .bind(approval_id)
         .bind(state)
         .bind(device)
+        .bind(!approve)
+        .bind(tools::manage::PREFIX)
+        .bind(management)
         .fetch_optional(&mut *tx)
         .await?;
         let Some((session_id, bot_id, text, ai)) = decided else {
-            let exists: bool =
-                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.approvals WHERE id = $1)")
-                    .bind(approval_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            return Err(if exists {
-                Fault::Conflict
-            } else {
-                Fault::Invalid
+            let managed: Option<bool> = sqlx::query_scalar(
+                "SELECT starts_with(action, $2) FROM croffle.approvals WHERE id = $1",
+            )
+            .bind(approval_id)
+            .bind(tools::manage::PREFIX)
+            .fetch_optional(&mut *tx)
+            .await?;
+            return Err(match managed {
+                None => Fault::Invalid,
+                Some(managed) if approve && managed != management => Fault::Forbidden,
+                Some(_) => Fault::Conflict,
             });
         };
         // The approval row stays locked until commit: a revocation that
@@ -1221,6 +1566,15 @@ impl Chat {
 
     async fn active(&self, device: i64) -> Result<(), Fault> {
         self.auth.check(device, Kind::Device).await
+    }
+
+    /// `Ok` while `device` is active and `connection`, if any, may chat.
+    async fn permitted(&self, device: i64, connection: Option<Connection>) -> Result<(), Fault> {
+        self.active(device).await?;
+        match connection {
+            Some(connection) => connection.check(&self.pool).await,
+            None => Ok(()),
+        }
     }
 
     /// A transaction that holds the roster lock: roster changes run one at
@@ -1361,13 +1715,13 @@ async fn leave(tx: &mut Transaction<'_, Postgres>, session: i64, turn: i64) -> R
 /// A queued turn names the exact earlier message, not necessarily the last
 /// one before the turn; so does a group member's follow-up, whose message
 /// carries the first member's `bot_id`. Automatic turns have no initiating
-/// user message.
+/// user message, and one of images alone has no text to retrieve.
 async fn original_request(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     turn: i64,
 ) -> Result<Option<String>, Fault> {
-    Ok(sqlx::query_scalar(
+    let text: Option<String> = sqlx::query_scalar(
         "SELECT u.text FROM croffle.events t JOIN croffle.events u \
              ON u.session_id = t.session_id AND u.actor_id = t.actor_id \
          WHERE t.session_id = $1 AND t.cursor = $2 AND t.kind = 'ai_started' \
@@ -1378,7 +1732,69 @@ async fn original_request(
     .bind(session)
     .bind(turn)
     .fetch_optional(&mut **tx)
-    .await?)
+    .await?;
+    Ok(text.filter(|text| !text.is_empty()))
+}
+
+/// Why `running` has to stop, if it does, as `query`, `live_turn!` with any
+/// lock, tells.
+async fn stopped<'e>(
+    db: impl PgExecutor<'e>,
+    query: &'static str,
+    running: &Running<'_>,
+) -> Result<Option<End>, Fault> {
+    let state: Option<(bool, bool)> = sqlx::query_as(query)
+        .bind(running.session)
+        .bind(running.turn)
+        .bind(running.device)
+        .bind(running.connection.map(|connection| connection.grant))
+        .bind(running.connection.map(|connection| connection.epoch))
+        .fetch_optional(db)
+        .await?;
+    Ok(match state {
+        None => Some(End::Failed(Fault::Conflict)),
+        Some((_, false)) => Some(End::Revoked),
+        Some((true, true)) => Some(End::Cancelled),
+        Some((false, true)) => None,
+    })
+}
+
+/// Stores the `user` event of a message with `text` and makes the images
+/// `device` uploaded as `uploads` its own; returns its cursor.
+async fn ask(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    bot: i64,
+    session: i64,
+    text: &str,
+    uploads: &[String],
+) -> Result<i64, Fault> {
+    let user = v1::Event {
+        image_count: image_count(uploads.len())?,
+        ..event("user", bot, session, 0, text)
+    };
+    let cursor = events::append_in(tx, device, user).await?.cursor;
+    images::attach(tx, device, cursor, uploads).await?;
+    Ok(cursor)
+}
+
+/// The images stored with the `user` event at cursor `user`, whose message
+/// had `uploads`.
+async fn pictures(pool: &PgPool, user: i64, uploads: &[String]) -> Result<Arc<[Picture]>, Fault> {
+    if uploads.is_empty() {
+        return Ok(Arc::default());
+    }
+    Ok(images::load(pool, user).await?.into())
+}
+
+/// `len` as an event's `image_count`, whose bounds the event log checks.
+fn image_count(len: usize) -> Result<u32, Fault> {
+    u32::try_from(len).map_err(|_| Fault::Invalid)
+}
+
+/// What a turn asks for a message with `text`, empty only beside images.
+fn prompt(text: &str) -> &str {
+    if text.is_empty() { IMAGES_ONLY } else { text }
 }
 
 /// Stores `ai_started` of a new turn in `session` and makes it the
@@ -1430,15 +1846,16 @@ async fn start_turns(
 
 /// The node action `command` asks the addressed `bots` for. A message to
 /// several bots is plain chat for each of them: a node action in it is
-/// `Invalid`, so that it never runs once per bot, and so is `model`,
-/// since each of them answers with its own saved model.
+/// `Invalid`, so that it never runs once per bot. So is any `model` in a
+/// `group`, whose members always answer with their own saved models.
 fn parse<'a>(
     bots: &[i64],
     command: &'a str,
+    group: bool,
     model: Option<&ModelOverride>,
 ) -> Result<Option<risk::Request<'a>>, Fault> {
     let request = risk::parse_node(command);
-    if bots.len() > 1 && (request.is_some() || model.is_some()) {
+    if (bots.len() > 1 && request.is_some()) || (group && model.is_some()) {
         return Err(Fault::Invalid);
     }
     Ok(request)
@@ -1453,6 +1870,18 @@ fn check_text(text: &str) -> Result<(), Fault> {
     guard::check(text)
 }
 
+impl<'a> Message<'a> {
+    /// Its text as stored, once checked as by [`check_text`]; empty when it
+    /// is blank beside images.
+    fn checked(&self) -> Result<&'a str, Fault> {
+        if !self.uploads.is_empty() && self.text.trim().is_empty() {
+            return Ok("");
+        }
+        check_text(self.text)?;
+        Ok(self.text)
+    }
+}
+
 /// One chat message being answered, with its parsed node action, if any.
 struct Turn<'a> {
     device: i64,
@@ -1461,8 +1890,11 @@ struct Turn<'a> {
     /// bot, or a group's addressed members or else its lead. Several only
     /// for plain chat.
     bots: Vec<i64>,
-    /// The message as stored and answered by the AI.
+    /// The message as stored and answered by the AI; empty only with
+    /// `uploads`.
     text: &'a str,
+    /// IDs of the images uploaded for it; none with a node action.
+    uploads: &'a [String],
     /// `text` without a group's leading mentions: what a node action and
     /// its approval carry.
     command: &'a str,
@@ -1482,6 +1914,8 @@ struct Turn<'a> {
     slot: Option<&'a Slot>,
     /// Token of the session lease the turn runs under.
     lease: Option<i64>,
+    /// The connection of the app that sent the message, if one did.
+    connection: Option<Connection>,
 }
 
 /// What lets the next socket message in line steer one running AI turn:
@@ -1513,6 +1947,13 @@ struct Running<'a> {
     bot: i64,
     turn: i64,
     prompt: &'a str,
+    /// The images of the message it answers, or why they could not be read,
+    /// which fails the turn.
+    images: Result<&'a Arc<[Picture]>, Fault>,
+    /// Whether it answers a message a device sent in the app, so that it may
+    /// answer with images and use `/manage`: not an automatic turn or one for
+    /// a connected app.
+    app_chat: bool,
     /// Model, effort, or Fast mode for this message instead of its first
     /// step's saved ones.
     model: Option<&'a ModelOverride>,
@@ -1521,6 +1962,9 @@ struct Running<'a> {
     /// Where `/room call` keeps whom the turn brings in; only for a turn
     /// that alone answers a user's message.
     calls: Option<&'a tools::Calls>,
+    /// The connection of the app whose message it answers; the turn stops
+    /// once that may no longer chat.
+    connection: Option<Connection>,
 }
 
 impl Running<'_> {
@@ -1531,6 +1975,12 @@ impl Running<'_> {
 
 /// Where a tool call's output goes back to the adapter.
 type Answer = oneshot::Sender<Result<ToolOutput, Fault>>;
+
+/// What a turn does in the order the adapter sent it.
+enum Step {
+    Tool { action: String, answer: Answer },
+    Images(Vec<Picture>),
+}
 
 type ToolCall<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput, Fault>> + Send + 'a>>;
 
@@ -1621,13 +2071,14 @@ fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Inserts a bot, its session, and their events; returns the session ID.
+/// Inserts a bot, its session, and their events; returns the bot and
+/// session IDs.
 async fn add_bot(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     name: &str,
     default: bool,
-) -> Result<i64, Fault> {
+) -> Result<(i64, i64), Fault> {
     let bot_id: i64 = sqlx::query_scalar(
         "INSERT INTO croffle.bots (name, is_default, created_by) VALUES ($1, $2, $3) RETURNING id",
     )
@@ -1643,7 +2094,7 @@ async fn add_bot(
             .await?;
     events::append_in(tx, device, event("bot", bot_id, 0, 0, name)).await?;
     events::append_in(tx, device, event("session", bot_id, session_id, 0, "")).await?;
-    Ok(session_id)
+    Ok((bot_id, session_id))
 }
 
 fn event(kind: &str, bot_id: i64, session_id: i64, approval_id: i64, text: &str) -> v1::Event {
