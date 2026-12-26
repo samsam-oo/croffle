@@ -7,13 +7,13 @@
 //! like allowed ones, without approval rows or events, and keep every
 //! other boundary. A bot's stored approval policy outranks that fallback
 //! per category and decides each next action of a running turn, never an
-//! approval already asked for. Screen observations answer their text and
-//! image to the CLI alone and log only a fixed summary, and so does a
-//! command that ran without an approval. Every computer or
-//! browser action that reaches a node logs which screen the turn uses. An
-//! input that relies on a look the turn does not have reaches no node. A
-//! group member's turn has every tool of a direct turn as its own bot, which
-//! no other member of the group can act as.
+//! approval already asked for. Screen observations answer their text to the
+//! CLI alone, show their image live to devices that watch the chat, and log
+//! only a fixed summary, as does a command that ran without an approval.
+//! Every computer or browser action that reaches a node logs which screen
+//! the turn uses. An input that relies on a look the turn does not have
+//! reaches no node. A group member's turn has every tool of a direct turn as
+//! its own bot, which no other member of the group can act as.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -45,14 +45,18 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-use crate::support::{Harness, TestDb, TestServer};
+use crate::support::{BrowserHome, Harness, TestDb, TestServer};
 
+#[path = "ask_tools.rs"]
+mod ask_tools;
 #[path = "bots_tools.rs"]
 mod bots_tools;
 #[path = "browser_tools.rs"]
 mod browser_tools;
 #[path = "focus_tools.rs"]
 mod focus_tools;
+#[path = "manage_tools.rs"]
+mod manage_tools;
 #[path = "mcp_oauth.rs"]
 mod mcp_oauth;
 #[path = "mcp_tools.rs"]
@@ -63,6 +67,8 @@ mod nodes_tools;
 mod schedule_tools;
 #[path = "screen_tools.rs"]
 mod screen_tools;
+#[path = "screenshot_socket.rs"]
+mod screenshot_socket;
 #[path = "shell_tools.rs"]
 mod shell_tools;
 #[path = "skill_tools.rs"]
@@ -86,6 +92,8 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 struct Setup {
     harness: Harness,
     hub: Hub,
+    /// Where the default browser is served, once a test does.
+    browser: BrowserHome,
     channels: Channels,
     slack: Arc<Room>,
     events: Events,
@@ -117,14 +125,16 @@ impl Setup {
         croffle_engine::db::migrate(&pool)
             .await
             .expect("migrate test database");
-        let state = AppState::new(pool.clone()).with_approval_mode(mode);
-        let hub = state.nodes().clone();
+        let ai = Ai::new(std::env::temp_dir().join("croffle-ai-unused"));
+        let browser = BrowserHome::new();
+        let hub = browser.hub();
+        let state =
+            AppState::with_nodes(pool.clone(), ai.clone(), hub.clone()).with_approval_mode(mode);
+        // The engine's own, so that its sockets see what the calls send.
+        let events = state.events().clone();
         let server = TestServer::serve(router(state), IngressPolicy::default()).await;
         let harness = Harness { db, pool, server };
         let pool = harness.pool.clone();
-
-        let events = Events::new(pool.clone());
-        let ai = Ai::new(std::env::temp_dir().join("croffle-ai-unused"));
         let chat =
             Chat::new(pool.clone(), events.clone(), ai, hub.clone()).with_approval_mode(mode);
         let device = pair(&pool, Kind::Device, 1).await;
@@ -176,6 +186,7 @@ impl Setup {
         Self {
             harness,
             hub,
+            browser,
             channels,
             slack,
             events,
@@ -295,6 +306,18 @@ impl Setup {
                     .map(|event| (event.kind, event.approval_id, event.actor_id, event.text)),
             );
         }
+    }
+
+    /// Cursor of the session's newest `kind` event.
+    async fn newest(&self, kind: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT max(cursor) FROM croffle.events WHERE session_id = $1 AND kind = $2",
+        )
+        .bind(self.session)
+        .bind(kind)
+        .fetch_one(self.pool())
+        .await
+        .expect("an event of that kind")
     }
 
     /// The first pending approval of turn `turn` with an ID above `after`,
@@ -433,6 +456,17 @@ async fn finished<T>(task: JoinHandle<Result<T, Fault>>) -> Result<T, Fault> {
         .await
         .expect("tool call ends in time")
         .expect("tool call task")
+}
+
+/// Expects `answer` to be `text` and the engine's offer to send the PNG that
+/// the call shown by the event `cursor` captured.
+#[track_caller]
+fn offers(answer: &str, text: &str, cursor: i64) {
+    let file = json!({ "name": "screen.png", "screenshot": cursor }).to_string();
+    let offer = answer
+        .strip_prefix(text)
+        .and_then(|rest| rest.strip_prefix("\n\n[croffle] "));
+    assert!(offer.is_some_and(|offer| offer.contains(&file)), "{answer}");
 }
 
 fn entry(kind: &str, approval: i64, actor: i64, text: &str) -> (String, i64, i64, String) {
@@ -651,7 +685,7 @@ async fn refused_calls_store_and_dispatch_nothing() {
         (r#"/browser {"type":"frame"}"#, Fault::Invalid),
         (r#"/browser {"type":"snapshot","bot_id":1}"#, Fault::Invalid),
         (r#"/browser@0 {"type":"snapshot"}"#, Fault::Invalid),
-        // The linked node was granted no browser.
+        // Nobody serves the default browser.
         (r#"/browser {"type":"snapshot"}"#, Fault::Unavailable),
         (r#"/schedule {"op":"list","session_id":1}"#, Fault::Invalid),
         (r#"/schedule {"op":"now","op":"create"}"#, Fault::Invalid),
@@ -923,7 +957,11 @@ async fn screen_observations_reach_the_cli_and_only_a_fixed_summary_is_logged() 
         .answer_with(id, desktop, false, image.clone())
         .await;
     let output = finished(task).await.expect("screenshot");
-    assert_eq!(output.text, desktop);
+    offers(
+        &output.text,
+        desktop,
+        setup.newest("approval_requested").await,
+    );
     assert!(output.observation);
     assert_eq!(
         output.image,
@@ -1134,7 +1172,8 @@ async fn window_inputs_are_approved_as_written_and_never_sent_without_their_wind
     assert_eq!(setup.chat.decide(other, looked, true).await, Ok(None));
     let (id, ..) = setup.link.task().await;
     setup.link.answer_with(id, "tree", false, png()).await;
-    assert_eq!(finished(task).await, Ok("tree".to_owned()));
+    let answer = finished(task).await.expect("the window");
+    offers(&answer, "tree", setup.newest("approval_requested").await);
 
     let click = r#"/computer {"type":"click","pid":42,"window_id":7,"x":1,"y":2}"#;
     let task = setup.spawn(setup.turn, click);
