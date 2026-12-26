@@ -1,8 +1,8 @@
 #!/bin/sh
 # Entrypoint of the croffle PostgreSQL image (deploy/postgres.Dockerfile).
 # Starts the server through the official entrypoint, unchanged, then, once
-# the real server accepts connections, enables pgvector in the croffle
-# database as the bootstrap superuser through the socket inside the
+# the real server accepts connections, enables pgvector for each workspace
+# as the bootstrap superuser through the socket inside the
 # container. It runs on every start, so a data volume created before
 # pgvector was added gets the extension too, and ALTER EXTENSION brings its
 # SQL objects up to the installed library after an image update. The engine
@@ -36,17 +36,39 @@ until pg_isready --quiet --host=127.0.0.1 --port=5432 \
 	sleep 1
 done
 
-if running; then
+admin() {
 	# The password is passed in the environment, never on argv.
-	if PGPASSWORD=$POSTGRES_PASSWORD PGOPTIONS='-c client_min_messages=warning' \
-		psql --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
-		--username="$POSTGRES_USER" --dbname=croffle \
+	PGPASSWORD=$POSTGRES_PASSWORD PGOPTIONS='-c client_min_messages=warning -c search_path=pg_catalog' \
+		psql --no-psqlrc --no-password --quiet --set=ON_ERROR_STOP=1 \
+		--username="$POSTGRES_USER" "$@"
+}
+
+enable_vector() {
+	if ! admin --dbname="$1" \
 		--command='CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public' \
 		--command='ALTER EXTENSION vector UPDATE'; then
-		echo 'croffle: pgvector enabled in database croffle'
-	else
 		# For example a downgraded image: ALTER EXTENSION never downgrades.
-		echo 'croffle: could not enable or update pgvector in database croffle; semantic search may be unavailable' >&2
+		echo 'croffle: could not enable or update pgvector; semantic search may be unavailable' >&2
+	fi
+}
+
+if running; then
+	# New member databases copy template1. Existing ones need their own
+	# update; do not connect to a database still being provisioned.
+	enable_vector template1
+	enable_vector croffle
+	if members=$(admin --dbname=postgres --tuples-only --no-align <<'SQL'
+SELECT datname FROM pg_database
+WHERE datname ~ '^croffle_user_[0-9a-f]{32}$'
+  AND datdba = 'croffle_engine'::regrole AND datallowconn AND NOT datistemplate;
+SQL
+	); then
+		# The anchored pattern admits neither whitespace nor shell metacharacters.
+		for member in $members; do
+			enable_vector "$member"
+		done
+	else
+		echo 'croffle: could not list member databases; semantic search may be unavailable' >&2
 	fi
 fi
 

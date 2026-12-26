@@ -14,8 +14,9 @@
 #   no port, and sends nothing anywhere: documents never leave this stack.
 # - `postgres` becomes postgres:18-alpine plus pgvector (postgres.Dockerfile),
 #   so an existing data volume keeps working. On every start its entrypoint
-#   (postgres/entrypoint.sh) enables pgvector in the croffle database as
-#   the superuser, through the socket inside the container, signing in with
+#   (postgres/entrypoint.sh) enables pgvector in croffle, existing member
+#   databases and template1 (inherited by all new databases on this dedicated
+#   cluster) as the superuser through the container socket, signing in with
 #   POSTGRES_PASSWORD: keep that equal to the superuser's current password.
 #   Already indexed or not, existing documents are embedded in the
 #   background after the first start.
