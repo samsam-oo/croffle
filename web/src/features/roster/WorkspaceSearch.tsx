@@ -1,0 +1,636 @@
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  Clock,
+  CornerDownLeft,
+  FileText,
+  MessageSquare,
+  MessagesSquare,
+  Search,
+  SlidersHorizontal,
+  SquarePen,
+  Users,
+} from "lucide-react";
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type Ref,
+} from "react";
+
+import {
+  Badge,
+  Button,
+  cn,
+  composes,
+  Input,
+  shortcutAria,
+  shortcutLabel,
+} from "../../ui";
+import { useFloatingList } from "../ai/floatingList";
+import { searchKey } from "./TreeDialogModel";
+
+export interface SearchPlace {
+  readonly key: string;
+  readonly title: string;
+  readonly detail?: string;
+  readonly kind: "chat" | "group" | "shared" | "draft" | "page";
+  readonly unread: number;
+  readonly draft: boolean;
+  readonly open: (mouseClick?: boolean) => void;
+}
+
+const ICON = {
+  chat: MessageSquare,
+  group: Users,
+  shared: MessagesSquare,
+  draft: SquarePen,
+  page: FileText,
+  more: ChevronDown,
+};
+const FILTERS = ["All", "Unread", "Drafts"] as const;
+const LIMIT = 10;
+
+type Mode = (typeof FILTERS)[number] | "Recent places" | null;
+interface View {
+  readonly query: string;
+  readonly mode: Mode;
+  readonly expanded: boolean;
+  readonly active: string | null;
+}
+const INITIAL: View = { query: "", mode: null, expanded: false, active: null };
+
+type Option =
+  | SearchPlace
+  | {
+      readonly kind: "more";
+      readonly key: "more";
+      readonly title: string;
+      readonly next: string;
+    };
+interface Section {
+  readonly heading: string;
+  readonly options: readonly Option[];
+}
+
+function priority(place: SearchPlace) {
+  return place.draft || place.unread > 0;
+}
+
+/** Keep history's navigation and label, but take live counts and drafts from the chat. */
+function sections(
+  chats: readonly SearchPlace[],
+  recent: readonly SearchPlace[],
+  query: string,
+  mode: Mode,
+  expanded: boolean,
+): Section[] {
+  if (mode === "Unread" || mode === "Drafts") {
+    return [
+      {
+        heading: mode === "Unread" ? "Unread chats" : "Drafts",
+        options: chats.filter((chat) =>
+          mode === "Unread" ? chat.unread > 0 : chat.draft,
+        ),
+      },
+    ];
+  }
+  if (query !== "" && mode !== "Recent places") {
+    return [{ heading: "Search results", options: chats }];
+  }
+
+  const places = new Map(recent.map((page) => [page.key, page]));
+  for (const chat of chats) {
+    const page = places.get(chat.key);
+    if (page)
+      places.set(chat.key, { ...chat, title: page.title, open: page.open });
+  }
+  if (mode === "Recent places") {
+    const words = searchKey(query).split(/\s+/u);
+    const options = Array.from(places.values()).filter(({ title }) => {
+      const name = searchKey(title);
+      return words.every((word) => name.includes(word));
+    });
+    return [{ heading: mode, options }];
+  }
+
+  const groups: Section[] = [];
+  const first = chats.filter(priority);
+  if (first.length > 0) {
+    const options: Option[] = expanded ? first : first.slice(0, LIMIT);
+    const next = first[options.length];
+    if (next) {
+      options.push({
+        kind: "more",
+        key: "more",
+        next: next.key,
+        title: `Show ${String(first.length - LIMIT)} more`,
+      });
+    }
+    groups.push({ heading: "Unread and drafts", options });
+  }
+  const history = Array.from(places.values()).filter(
+    (place) => !priority(place),
+  );
+  if (history.length > 0)
+    groups.push({ heading: "Recent places", options: history });
+
+  // A quiet workspace still offers destinations, even before the first visit.
+  const room = LIMIT - first.length - history.length;
+  if (room > 0) {
+    const others: SearchPlace[] = [];
+    for (const chat of chats) {
+      if (!priority(chat) && !places.has(chat.key)) others.push(chat);
+      if (others.length === room) break;
+    }
+    if (others.length > 0) groups.push({ heading: "Chats", options: others });
+  }
+  return groups;
+}
+
+function optionLabel(option: Option): string {
+  if (option.kind === "more") return option.title;
+  let label = option.title;
+  if (option.detail) label += ` ${option.detail}`;
+  if (option.draft) label += " Draft";
+  if (option.unread > 0) label += ` ${String(option.unread)} unread`;
+  return label;
+}
+
+function Result({
+  option,
+  active,
+}: {
+  readonly option: Option;
+  readonly active: boolean;
+}) {
+  const Icon = ICON[option.kind];
+  return (
+    <>
+      <Icon
+        aria-hidden="true"
+        className="size-4 shrink-0 text-muted-foreground"
+      />
+      <span
+        className={cn(
+          "truncate",
+          option.kind === "more"
+            ? `text-sm text-muted-foreground`
+            : `font-medium`,
+        )}
+      >
+        {option.title}
+      </span>
+      {option.kind !== "more" && option.detail ? (
+        <span className="max-w-1/2 truncate text-sm text-muted-foreground">
+          {option.detail}
+        </span>
+      ) : null}
+      {option.kind !== "more" && option.draft ? (
+        <span className="shrink-0 text-xs font-medium text-warning">Draft</span>
+      ) : null}
+      {option.kind !== "more" && option.unread > 0 ? (
+        <Badge className="min-w-5 justify-center rounded-full tabular-nums">
+          {option.unread}
+        </Badge>
+      ) : null}
+      {active ? (
+        <CornerDownLeft
+          aria-hidden="true"
+          className="ml-auto size-4 shrink-0 text-muted-foreground"
+        />
+      ) : null}
+    </>
+  );
+}
+
+function emptyMessage(mode: Mode, term: string, hasHistory: boolean) {
+  if (mode === "Recent places")
+    return hasHistory ? "No matching places" : "No recent places";
+  if (term !== "" || mode === "Unread" || mode === "Drafts")
+    return "No matching chats";
+  return "No chats yet";
+}
+
+/** The toolbar keeps its closed height. Only the field's surface grows over the panes. */
+export function WorkspaceSearch({
+  searchRef,
+  find,
+  recent,
+  request,
+}: {
+  readonly searchRef: Ref<HTMLInputElement>;
+  readonly find: (query: string) => readonly SearchPlace[];
+  readonly recent: readonly SearchPlace[];
+  /** A newly approved search on this device, including repeated queries. */
+  readonly request?: { readonly query: string } | undefined;
+}) {
+  const id = useId();
+  const [view, setView] = useState<View | null>(null);
+  const shown = view !== null;
+  const { query, mode, expanded, active } = view ?? INITIAL;
+  const history = mode === "Recent places";
+  const filters = mode !== null && !history;
+  const show = useCallback((open: boolean) => {
+    setView((current) => (open ? (current ?? INITIAL) : null));
+  }, []);
+  const { root, onBlur } = useFloatingList<HTMLDivElement>(shown, show);
+  const list = useRef<HTMLDivElement>(null);
+  const focus = useCallback(() => {
+    root.current?.querySelector("input")?.focus({ preventScroll: true });
+  }, [root]);
+  const [handled, setHandled] = useState<typeof request>();
+  useLayoutEffect(() => {
+    if (request) focus();
+  }, [request, focus]);
+
+  const term = query.trim();
+  const lookup = history ? "" : term;
+  const chats = useMemo(
+    () => (shown ? find(lookup) : []),
+    [find, lookup, shown],
+  );
+  const groups = useMemo(
+    () => (shown ? sections(chats, recent, term, mode, expanded) : []),
+    [chats, recent, term, mode, expanded, shown],
+  );
+  const options = useMemo(
+    () => groups.flatMap((group) => group.options),
+    [groups],
+  );
+  const index =
+    active === null
+      ? 0
+      : Math.max(
+          0,
+          options.findIndex((option) => option.key === active),
+        );
+  const chosen = options[index];
+  if (request !== handled) {
+    setHandled(request);
+    if (request) setView({ ...INITIAL, query: request.query });
+  } else if (view && active !== null && chosen?.key !== active) {
+    // A live update removed the selection. Do not resurrect it if it returns.
+    setView({ ...view, active: null });
+  }
+  const current = chosen ? `${id}-${chosen.key}` : undefined;
+  const mousePress = useRef(false);
+  const composition = useRef({
+    active: false,
+    confirmed: false,
+    endedAt: Number.NEGATIVE_INFINITY,
+  });
+
+  // Only scroll the results, never the toolbar or the workspace underneath.
+  useLayoutEffect(() => {
+    const box = list.current;
+    if (!box) return;
+    if (index === 0) {
+      box.scrollTop = 0;
+      return;
+    }
+    const row = box.querySelector('[aria-selected="true"]');
+    if (!row) return;
+    const bounds = box.getBoundingClientRect();
+    const item = row.getBoundingClientRect();
+    if (item.top < bounds.top) box.scrollTop -= bounds.top - item.top;
+    else if (item.bottom > bounds.bottom)
+      box.scrollTop += item.bottom - bounds.bottom;
+  }, [current, index, mode, term]);
+
+  const changeMode = (next: Mode) => {
+    setView({ ...INITIAL, query, mode: next });
+    focus();
+  };
+  const choose = (option: Option, mouse = false) => {
+    if (option.kind === "more") {
+      setView({ query, mode, expanded: true, active: option.next });
+      focus();
+    } else {
+      show(false);
+      option.open(mouse);
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const ime = composition.current;
+    // WebKit may send the confirming Enter immediately after compositionend.
+    const confirming = event.timeStamp - ime.endedAt < 100;
+    ime.endedAt = Number.NEGATIVE_INFINITY;
+    if (ime.active || composes(event.nativeEvent)) {
+      ime.confirmed = event.key === "Enter";
+      return;
+    }
+    if (
+      !shown ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey
+    )
+      return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      focus();
+      show(false);
+      return;
+    }
+    const inList = event.target === list.current;
+    if (!inList && !(event.target instanceof HTMLInputElement)) return;
+    if (event.key === "Enter" || (inList && event.key === " ")) {
+      event.preventDefault();
+      if (chosen && !confirming && !event.repeat) choose(chosen);
+      return;
+    }
+    const last = options.length - 1;
+    let next: number;
+    if (event.key === "ArrowDown") next = index === last ? 0 : index + 1;
+    else if (event.key === "ArrowUp") next = index === 0 ? last : index - 1;
+    else if (inList && event.key === "Home") next = 0;
+    else if (inList && event.key === "End") next = last;
+    else return;
+    event.preventDefault();
+    const row = options[next];
+    if (row) setView({ query, mode, expanded, active: row.key });
+  };
+
+  return (
+    <div
+      className="
+        relative h-10 min-w-0 flex-1 workspace-search-anchor
+        pointer-coarse:h-11
+        in-titlebar:frame-control
+      "
+    >
+      <div
+        className={cn(
+          shown && `pointer-events-none workspace-search-bounds z-modal`,
+        )}
+      >
+        <div
+          ref={root}
+          role={shown ? "region" : undefined}
+          aria-label={shown ? "Chat search" : undefined}
+          onKeyDown={onKeyDown}
+          onBlur={onBlur}
+          onMouseDown={(event) => {
+            // WebKit blurs the input before a button's click unless we keep focus here.
+            if (
+              !(event.target instanceof HTMLInputElement) &&
+              event.target !== list.current
+            )
+              event.preventDefault();
+          }}
+          className={cn(
+            shown &&
+              `
+                pointer-events-auto flex max-h-full flex-col overflow-hidden
+                rounded-xl border border-foreground/15 bg-popover
+                text-foreground shadow-md
+              `,
+          )}
+        >
+          <div
+            className={cn(
+              "relative flex min-w-0 shrink-0 items-center",
+              shown && `gap-1 border-b border-foreground/10 py-1 pr-2`,
+            )}
+          >
+            <Search
+              aria-hidden="true"
+              className={cn(
+                `
+                  pointer-events-none absolute left-3 size-5
+                  text-muted-foreground
+                `,
+                !shown && "in-titlebar:left-2 in-titlebar:size-4",
+              )}
+            />
+            <Input
+              ref={searchRef}
+              type="search"
+              aria-label="Search chats"
+              aria-keyshortcuts={shortcutAria("searchChats")}
+              aria-autocomplete="list"
+              aria-controls={chosen ? id : undefined}
+              aria-activedescendant={current}
+              data-workspace-shortcuts=""
+              placeholder={history ? "Search recent places" : "Search chats"}
+              autoComplete="off"
+              value={query}
+              onFocus={() => {
+                show(true);
+              }}
+              onClick={() => {
+                show(true);
+              }}
+              onChange={(event) => {
+                setView({ ...INITIAL, mode, query: event.target.value });
+              }}
+              onCompositionStart={() => {
+                composition.current.active = true;
+                composition.current.confirmed = false;
+              }}
+              onCompositionEnd={(event) => {
+                const ime = composition.current;
+                ime.active = false;
+                ime.endedAt = ime.confirmed
+                  ? Number.NEGATIVE_INFINITY
+                  : event.timeStamp;
+              }}
+              className={cn(
+                shown
+                  ? `
+                    flex-1 bg-transparent pl-10 text-lg
+                    hover:bg-transparent
+                    focus-visible:bg-transparent focus-visible:outline-none
+                  `
+                  : `
+                    bg-sidebar-raised pr-16 pl-10 shadow-sm
+                    pointer-coarse:pr-3
+                    in-titlebar:frame-control in-titlebar:rounded-md
+                    in-titlebar:py-0 in-titlebar:pl-8 in-titlebar:text-sm
+                  `,
+              )}
+            />
+            {shown ? (
+              <>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="
+                    rounded-md
+                    hover:bg-popover-active
+                  "
+                  aria-label="Search filters"
+                  title="Search filters"
+                  aria-expanded={filters}
+                  aria-controls={filters ? `${id}-filters` : undefined}
+                  onClick={() => {
+                    changeMode(filters ? null : "All");
+                  }}
+                >
+                  <SlidersHorizontal aria-hidden="true" className="size-5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="
+                    rounded-md
+                    hover:bg-popover-active
+                  "
+                  aria-label="Recent places"
+                  title="Recent places"
+                  aria-pressed={history}
+                  onClick={() => {
+                    changeMode(history ? null : "Recent places");
+                  }}
+                >
+                  <Clock aria-hidden="true" className="size-5" />
+                </Button>
+              </>
+            ) : (
+              <kbd
+                aria-hidden="true"
+                className="
+                  pointer-events-none absolute right-4 font-sans text-xs
+                  text-muted-foreground
+                  pointer-coarse:hidden
+                "
+              >
+                {shortcutLabel("searchChats")}
+              </kbd>
+            )}
+          </div>
+          {filters ? (
+            <div
+              id={`${id}-filters`}
+              role="group"
+              aria-label="Filter chats"
+              className="
+                flex shrink-0 gap-1 border-b border-foreground/10 px-3 py-2
+              "
+            >
+              {FILTERS.map((filter) => (
+                <Button
+                  key={filter}
+                  variant="ghost"
+                  size="sm"
+                  aria-pressed={mode === filter}
+                  className="rounded-full"
+                  onClick={() => {
+                    changeMode(filter);
+                  }}
+                >
+                  {filter}
+                </Button>
+              ))}
+            </div>
+          ) : null}
+          {shown && chosen ? (
+            <div
+              ref={list}
+              id={id}
+              role="listbox"
+              aria-label="Search results"
+              aria-activedescendant={current}
+              tabIndex={0}
+              className="
+                min-h-0 overflow-y-auto overscroll-contain px-2 pt-1 pb-2
+                focus-visible:inset-ring-2 focus-visible:inset-ring-ring
+                focus-visible:outline-none
+              "
+            >
+              {groups.map(({ heading, options: rows }) => (
+                <div
+                  key={heading}
+                  role="group"
+                  aria-label={heading}
+                  className="
+                    not-first:mt-2 not-first:border-t
+                    not-first:border-foreground/10
+                  "
+                >
+                  <h3
+                    className="
+                      px-3 pt-3 pb-1 text-sm font-medium text-muted-foreground
+                    "
+                  >
+                    {heading}
+                  </h3>
+                  {rows.map((option) => (
+                    <div
+                      key={option.key}
+                      id={`${id}-${option.key}`}
+                      role="option"
+                      aria-label={optionLabel(option)}
+                      aria-selected={option === chosen}
+                      title={option.title}
+                      className="
+                        flex min-h-8 cursor-pointer items-center gap-2
+                        rounded-md px-3 py-2 text-base whitespace-nowrap
+                        select-none
+                        aria-selected:bg-popover-active
+                        pointer-coarse:min-h-11
+                      "
+                      onPointerMove={(event) => {
+                        if (event.pointerType === "mouse" && option !== chosen)
+                          setView({
+                            query,
+                            mode,
+                            expanded,
+                            active: option.key,
+                          });
+                      }}
+                      onPointerDown={(event) => {
+                        mousePress.current =
+                          event.pointerType === "mouse" && event.button === 0;
+                      }}
+                      onClick={(event) => {
+                        choose(option, mousePress.current && event.detail > 0);
+                      }}
+                    >
+                      <Result option={option} active={option === chosen} />
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          ) : shown ? (
+            <p
+              role="status"
+              className="
+                overflow-y-auto px-5 py-8 text-center text-sm
+                text-muted-foreground
+              "
+            >
+              {emptyMessage(mode, term, recent.length > 0)}
+            </p>
+          ) : null}
+          {chosen ? (
+            <div
+              aria-hidden="true"
+              className="
+                flex shrink-0 items-center justify-end gap-4 border-t
+                border-foreground/10 px-4 py-2 text-xs text-muted-foreground
+              "
+            >
+              <span className="flex items-center gap-1">
+                <ArrowUp className="size-4" />
+                <ArrowDown className="size-4" /> Navigate
+              </span>
+              <span className="flex items-center gap-1">
+                <CornerDownLeft className="size-4" /> Select
+              </span>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

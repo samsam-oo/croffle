@@ -9,7 +9,6 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Search,
   X,
 } from "lucide-react";
 import {
@@ -25,19 +24,22 @@ import {
 
 import type { AiView } from "../ai/ChatAi";
 import { useLocalAction } from "../chat/manageLocal";
-import type {
-  BotModel,
-  ChatFolder,
-  ChatRoom,
-  ChatRoot,
-  ChatTree,
-  Engine,
-  TreeChange,
+import { namesOf, type Recipients } from "../chat/recipients";
+import {
+  NEW_CHAT_TITLE,
+  type BotModel,
+  type ChatFolder,
+  type ChatRoom,
+  type ChatRoot,
+  type ChatTree,
+  type Engine,
+  type TreeChange,
 } from "../connection";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
 import { ProfileAvatar } from "../people/ProfileAvatar";
 import type { SharedThread } from "../people/threads";
 import { CroffleMark } from "../shell/CroffleMark";
+import { newChatPage } from "../shell/navigation";
 import {
   Button,
   cn,
@@ -77,11 +79,20 @@ import { useCompactChats } from "./useCompactChats";
 import { useTreeDrag } from "./useTreeDrag";
 import { useUnread, useUnreadBadge } from "./useUnread";
 import { WorkspaceHistory } from "./WorkspaceHistory";
+import type { SearchPlace } from "./WorkspaceSearch";
 
 /** How long a notice stays that leaves nothing to do. */
 const BRIEF_MS = 3000;
 
 const NO_CHATS: ReadonlySet<number> = new Set();
+
+function matchingThreads(threads: readonly SharedThread[], query: string) {
+  if (query.trim() === "") return threads;
+  const words = searchKey(query).split(/\s+/u);
+  return threads.filter((thread) =>
+    words.every((word) => thread.search.includes(word)),
+  );
+}
 
 /** What the last change did, and how to take it back. */
 interface Outcome {
@@ -197,6 +208,7 @@ export function Roster({
   selectedRef,
   searchRef,
   navigationBar,
+  drafts,
   onSelect,
   onNewChat,
   onCreateBot,
@@ -229,6 +241,11 @@ export function Roster({
   readonly searchRef: Ref<HTMLInputElement>;
   /** Absent on narrow screens; null until the desktop bar has mounted. */
   readonly navigationBar?: HTMLDivElement | null | undefined;
+  /** Read at search time, without exposing unsent messages to the list. */
+  readonly drafts?: {
+    readonly has: (id: number) => boolean;
+    readonly newChat: () => Recipients | null;
+  };
   readonly onSelect: (id: number, focusComposer?: boolean) => void;
   /** Opens the draft of a new chat. */
   readonly onNewChat: () => void;
@@ -255,6 +272,11 @@ export function Roster({
   const { compact, setCompact } = useCompactChats();
   const unread = useUnread(engine, readingId);
   const [query, setQuery] = useState("");
+  const [request, setRequest] = useState<{ readonly query: string }>();
+  // The two search surfaces do not inherit one another's query on resize.
+  if (navigationBar === undefined && request !== undefined)
+    setRequest(undefined);
+  if (navigationBar !== undefined && query !== "") setQuery("");
   const scroller = useRef<HTMLDivElement>(null);
   const scrollEnd = useRef<HTMLDivElement>(null);
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
@@ -371,7 +393,8 @@ export function Roster({
     setCompact(action.compact);
   });
   useLocalAction("search_chats", (action) => {
-    searchFor(action.query);
+    if (navigationBar === undefined) searchFor(action.query);
+    else setRequest({ query: action.query });
     onReveal?.();
   });
   useLocalAction("folder", (action) => {
@@ -748,48 +771,115 @@ export function Roster({
       return chat === undefined ? null : chatRow(chat, section);
     });
 
+  // The desktop panel owns its query. Opening it reads the latest drafts,
+  // including edits that did not need to render the workspace or this list.
+  const find = (text: string): readonly SearchPlace[] => {
+    const places: SearchPlace[] = [];
+    const to = drafts?.newChat() ?? null;
+    if (to !== null) {
+      const detail = namesOf(to, names);
+      const label = searchKey(`${NEW_CHAT_TITLE}\n${detail}`);
+      if (
+        searchKey(text)
+          .split(/\s+/u)
+          .every((word) => label.includes(word))
+      ) {
+        places.push({
+          key: `chat:${newChatPage(to)}`,
+          kind: "draft",
+          title: NEW_CHAT_TITLE,
+          detail,
+          unread: 0,
+          draft: true,
+          open: onNewChat,
+        });
+      }
+    }
+    if (shared !== undefined) {
+      for (const thread of matchingThreads(shared.threads, text)) {
+        places.push({
+          key: `chat:shared/${thread.id}`,
+          title: thread.title,
+          kind: "shared",
+          unread: thread.unread,
+          draft: false,
+          open: (mouseClick) => {
+            shared.open(thread.id, mouseClick);
+          },
+        });
+      }
+    }
+    for (const chat of search(
+      explorer,
+      names,
+      text.trim() === "" ? null : text,
+    )) {
+      const owner = recipients(chat, names).join(", ");
+      const folder =
+        chat.folderId === null
+          ? undefined
+          : explorer.folders.get(chat.folderId);
+      places.push({
+        key: `chat:${String(chat.id)}`,
+        kind: chat.members.length === 0 ? "chat" : "group",
+        title: chat.title,
+        detail: folder === undefined ? owner : `${owner} · ${folder.title}`,
+        unread: unread.get(chat.id) ?? 0,
+        draft: drafts?.has(chat.id) ?? false,
+        open: (mouseClick) => {
+          if (chat.id === selectedId && folder !== undefined && !chat.pinned)
+            toggle(folder.id, true);
+          onSelect(chat.id, mouseClick);
+        },
+      });
+    }
+    return places;
+  };
+
   const results = query.trim() === "" ? null : search(explorer, names, query);
-  const words = results === null ? [] : searchKey(query).split(/\s+/u);
-  const sharedRows = shared?.threads
-    .filter((thread) => words.every((word) => thread.search.includes(word)))
-    .map(({ id, title, avatar, summary, unread, pending }) => {
-      const open = () => {
-        shared.open(id);
-      };
-      return (
-        <TreeRow
-          key={id}
-          rowKey={`shared:${id}`}
-          title={title}
-          owner={compact ? summary : undefined}
-          current={shared.selected === id}
-          selectedRef={selectedRef}
-          unread={unread}
-          state={pending ? "asking" : "idle"}
-          description={summary}
-          details={
-            compact
-              ? undefined
-              : { state: "idle", preview: summary, createdAtMs: 0 }
-          }
-          icon={
-            <ProfileAvatar
-              name={title}
-              avatar={avatar}
-              size={compact ? "sm" : "lg"}
-            />
-          }
-          onActivate={(mouseClick) => {
-            if (mouseClick) shared.open(id, true);
-            else open();
-          }}
-          onQuick={openQuick}
-          actions={() => [
-            { label: "Open chat", icon: MessageSquare, onSelect: open },
-          ]}
-        />
-      );
-    });
+  const sharedRows =
+    shared === undefined
+      ? undefined
+      : matchingThreads(shared.threads, query).map(
+          ({ id, title, avatar, summary, unread, pending }) => {
+            const open = () => {
+              shared.open(id);
+            };
+            return (
+              <TreeRow
+                key={id}
+                rowKey={`shared:${id}`}
+                title={title}
+                owner={compact ? summary : undefined}
+                current={shared.selected === id}
+                selectedRef={selectedRef}
+                unread={unread}
+                state={pending ? "asking" : "idle"}
+                description={summary}
+                details={
+                  compact
+                    ? undefined
+                    : { state: "idle", preview: summary, createdAtMs: 0 }
+                }
+                icon={
+                  <ProfileAvatar
+                    name={title}
+                    avatar={avatar}
+                    size={compact ? "sm" : "lg"}
+                  />
+                }
+                onActivate={(mouseClick) => {
+                  if (mouseClick) shared.open(id, true);
+                  else open();
+                }}
+                onQuick={openQuick}
+                actions={() => [
+                  { label: "Open chat", icon: MessageSquare, onSelect: open },
+                ]}
+              />
+            );
+          },
+        );
   const hasShared = sharedRows !== undefined && sharedRows.length > 0;
   const pinned = rowsOf("pinned");
   const loose = rowsOf("loose");
@@ -948,68 +1038,57 @@ export function Roster({
           chats={explorer.chats}
           threads={shared?.threads}
           names={names}
+          searchRef={searchRef}
+          find={find}
+          request={request}
         >
-          <div
-            className="
-              relative flex min-w-0 items-center
-              lg:flex-1
-              sm:max-lg:pointer-coarse:phone-stage:flex-1
-            "
-          >
-            {navigationBar === undefined ? null : (
-              <Search
-                aria-hidden="true"
-                className="
-                  pointer-events-none absolute left-3 size-5
-                  text-muted-foreground
-                  in-titlebar:left-2 in-titlebar:size-4
-                "
+          {navigationBar === undefined ? (
+            <div
+              className="
+                relative flex min-w-0 items-center
+                lg:flex-1
+                sm:max-lg:pointer-coarse:phone-stage:flex-1
+              "
+            >
+              <Input
+                ref={searchRef}
+                type="search"
+                aria-label="Search chats"
+                aria-keyshortcuts={shortcutAria("searchChats")}
+                data-workspace-shortcuts=""
+                placeholder="Search chats"
+                autoComplete="off"
+                value={query}
+                onChange={(event) => {
+                  searchFor(event.target.value);
+                }}
+                // In the narrowest list the hint still clears the placeholder.
+                className={cn(
+                  query === "" &&
+                    `
+                      pr-12
+                      lg:pointer-none:pr-16
+                      pointer-coarse:pr-3
+                      lg:pointer-fine:pr-16
+                    `,
+                )}
               />
-            )}
-            <Input
-              ref={searchRef}
-              type="search"
-              aria-label="Search chats"
-              aria-keyshortcuts={shortcutAria("searchChats")}
-              data-workspace-shortcuts=""
-              placeholder="Search chats"
-              autoComplete="off"
-              value={query}
-              onChange={(event) => {
-                searchFor(event.target.value);
-              }}
-              // In the narrowest list the hint still clears the placeholder.
-              className={cn(
-                navigationBar !== undefined &&
-                  `
-                    bg-sidebar-raised pl-10 shadow-sm
-                    in-titlebar:frame-control in-titlebar:rounded-md
-                    in-titlebar:py-0 in-titlebar:pl-8 in-titlebar:text-sm
-                  `,
-                query === "" &&
-                  `
-                    pr-12
-                    lg:pointer-none:pr-16
-                    pointer-coarse:pr-3
-                    lg:pointer-fine:pr-16
-                  `,
-              )}
-            />
-            {query === "" ? (
-              <kbd
-                aria-hidden="true"
-                className="
-                  pointer-events-none absolute right-2 font-sans text-xs
-                  text-muted-foreground
-                  lg:right-4
-                  pointer-coarse:hidden
-                "
-              >
-                {shortcutLabel("searchChats")}
-              </kbd>
-            ) : null}
-            {navigationBar === undefined ? pinDrop : null}
-          </div>
+              {query === "" ? (
+                <kbd
+                  aria-hidden="true"
+                  className="
+                    pointer-events-none absolute right-2 font-sans text-xs
+                    text-muted-foreground
+                    lg:right-4
+                    pointer-coarse:hidden
+                  "
+                >
+                  {shortcutLabel("searchChats")}
+                </kbd>
+              ) : null}
+              {pinDrop}
+            </div>
+          ) : null}
         </WorkspaceHistory>
         {problem === null ? null : (
           <div

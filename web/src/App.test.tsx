@@ -222,6 +222,10 @@ function chatSearch() {
   return screen.getByRole("searchbox", { name: "Search chats" });
 }
 
+function chatResults() {
+  return within(screen.getByRole("region", { name: "Chat search" }));
+}
+
 /** The row of the chat `title` with `owner`, its bots' names, lead first. */
 function chatRow(owner: string, title: string) {
   return within(explorer()).getByRole("button", {
@@ -2484,21 +2488,115 @@ describe("workspace shortcuts", () => {
     render(<App />);
     expect(chatSearch()).toHaveAttribute("aria-keyshortcuts", "Control+K");
 
+    await user.click(chatRow("Research", "Plans"));
+    await user.click(chatRow("Inbox", "General"));
     await user.type(messageField(), "for later");
     await user.keyboard("{Control>}k{/Control}");
     expect(chatSearch()).toHaveFocus();
+    expect(
+      chatResults().getByRole("option", { name: /^General.*Inbox.*Draft/u }),
+    ).toBeVisible();
+    expect(
+      chatResults().getByRole("option", { name: /^Plans/u }),
+    ).toBeVisible();
+
     await user.keyboard("plans");
     expect(chatSearch()).toHaveValue("plans");
-    expect(chatRow("Research", "Plans")).toBeInTheDocument();
     expect(
-      within(explorer()).queryByRole("button", { name: /^General,/u }),
+      chatResults().getByRole("option", { name: /^Plans/u }),
+    ).toBeVisible();
+    expect(
+      chatResults().queryByRole("option", { name: /^General/u }),
     ).toBeNull();
-
-    await user.click(messageField());
+    expect(openRows()).toEqual([chatRow("Inbox", "General")]);
     await user.keyboard("{Control>}k{/Control}inbox");
     expect(chatSearch()).toHaveValue("inbox");
-    expect(chatRow("Inbox", "General")).toBeInTheDocument();
+    expect(chatResults().queryByRole("option", { name: /^Plans/u })).toBeNull();
+    expect(chatRow("Research", "Plans")).toBeVisible();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("region", { name: "Chat search" })).toBeNull();
     expect(messageField()).toHaveValue("for later");
+    await user.click(chatSearch());
+    await user.click(screen.getByRole("button", { name: "Recent places" }));
+    expect(
+      chatResults().getByRole("option", { name: /^Plans/u }),
+    ).toBeVisible();
+    expect(chatResults().queryByRole("option", { name: /Draft/u })).toBeNull();
+    await user.click(messageField());
+    expect(screen.queryByRole("region", { name: "Chat search" })).toBeNull();
+  });
+
+  it("lets the input method finish before navigating to a search result", async () => {
+    const user = userEvent.setup();
+    fake.set(
+      makeEngine({
+        tree: {
+          ...TREE,
+          chats: [
+            ...TREE.chats,
+            room(31, 1, "회의 일정", { activity: 2 }),
+            room(32, 1, "회의 기록", { activity: 1 }),
+          ],
+        },
+      }),
+    );
+    render(<App />);
+    const search = chatSearch();
+    await user.click(search);
+    fireEvent.compositionStart(search);
+    fireEvent.change(search, { target: { value: "회의" } });
+    fireEvent.keyDown(search, { key: "ArrowDown", isComposing: true });
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    fireEvent.compositionEnd(search, { data: "회의" });
+    expect(window.location.pathname).toBe("/chats/11");
+    expect(
+      chatResults().getByRole("option", {
+        name: /^회의 일정/u,
+        selected: true,
+      }),
+    ).toBeVisible();
+
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(openRows()).toEqual([chatRow("Research", "회의 기록")]);
+    expect(screen.queryByRole("region", { name: "Chat search" })).toBeNull();
+  });
+
+  it("expands unread chats and filters them separately from drafts", async () => {
+    const user = userEvent.setup();
+    const chats = Array.from({ length: 16 }, (_, index) =>
+      room(31 + index, 1, `Review ${String(index)}`, { activity: 1 }),
+    );
+    fake.set(
+      makeEngine({ tree: { ...TREE, chats: [...TREE.chats, ...chats] } }),
+    );
+    render(<App />);
+    update({
+      events: chats.map(({ id }) =>
+        create(EventSchema, {
+          kind: "assistant",
+          cursor: BigInt(id),
+          sessionId: BigInt(id),
+          botId: 1n,
+          text: "Reply",
+        }),
+      ),
+    });
+    await user.click(chatSearch());
+    const unread = () =>
+      chatResults().getAllByRole("option", { name: /^Review \d+.*1 unread/u });
+    const hidden = chats.length - unread().length;
+    await user.click(
+      chatResults().getByRole("option", {
+        name: `Show ${String(hidden)} more`,
+      }),
+    );
+    expect(unread()).toHaveLength(chats.length);
+
+    await user.click(screen.getByRole("button", { name: "Search filters" }));
+    await user.click(screen.getByRole("button", { name: "Drafts" }));
+    expect(chatResults().getByText("No matching chats")).toBeVisible();
+    expect(chatResults().queryByRole("option")).toBeNull();
   });
 
   it("shows the list to search it on a phone", async () => {
@@ -4383,6 +4481,24 @@ describe("what a bot was allowed to do on this page", () => {
     await expectRefused({ op: "new_chat", bot_ids: [1, 99] }, "is gone");
     expect(engine.changeTree).not.toHaveBeenCalled();
     expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("finds a chat in a closed folder without changing the sidebar on a requested search", async () => {
+    fake.set(makeEngine({ tree: TEAM_TREE }));
+    render(<App />);
+    await allow({ op: "folder", folder_id: 7, open: false });
+    await allow({ op: "search_chats", query: "retro" });
+    expect(chatSearch()).toHaveValue("retro");
+    expect(
+      chatResults().getByRole("option", { name: /^Retro/u }),
+    ).toBeVisible();
+    expect(
+      within(explorer()).queryByRole("button", { name: /^Retro,/u }),
+    ).toBeNull();
+    expect(
+      chatResults().queryByRole("option", { name: /^General/u }),
+    ).toBeNull();
+    expect(openRows()).toEqual([chatRow("Research", "General")]);
   });
 
   it("filters the list and folds a folder, showing the list on a phone", async () => {

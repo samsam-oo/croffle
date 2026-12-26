@@ -1504,8 +1504,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   Back, Forward, Recent pages, and "Search chats". In the Mac app, this
   toolbar sits in the title bar alongside the window buttons. Empty space
   there remains draggable. Navigation stays within the current workspace
-  in this tab. On narrow screens, search stays in
-  the chat list (proposed [0182](docs/adr/0182-workspace-navigation.md)).
+  in this tab (proposed [0182](docs/adr/0182-workspace-navigation.md)).
+  Focusing search expands a panel below the field with unread chats,
+  drafts and recent places. Typing narrows the results without changing
+  the sidebar. Narrow screens keep search in the chat list and filter it
+  in place (proposed [0185](docs/adr/0185-chat-search-panel.md)).
 - Compact Mode for the chat list (approved as a feature by the user,
   2026-12-22; storage, tree field, and counting drafted in the proposed
   [0103](docs/adr/0103-compact-mode-for-the-chat-list.md)): "Chat list
