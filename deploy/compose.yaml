@@ -216,7 +216,8 @@ services:
     #   docker compose ... exec engine croffle-engine devices
     #   docker compose ... exec engine croffle-engine revoke <ID>
     # The pairing link carries a single-use token in its #fragment; give it
-    # only to the device being paired.
+    # only to the device being paired. On a fresh install, the latest link
+    # lets its holder choose the owner's username and display name.
     volumes:
       # CLI logins of every AI account, one 0700 directory per account,
       # owned by the engine user (uid 65532; a fresh volume takes owner and

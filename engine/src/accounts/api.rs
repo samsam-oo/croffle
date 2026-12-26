@@ -172,10 +172,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             .bind(avatar)
             .execute(&mut **tx.control())
             .await
-            .map_err(|err| match err.as_database_error() {
-                Some(error) if error.is_unique_violation() => Fault::Conflict,
-                _ => Fault::from(err),
-            })?;
+            .map_err(directory::profile_error)?;
             if updated.rows_affected() == 0 {
                 return Err(Fault::Forbidden);
             }

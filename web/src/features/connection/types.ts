@@ -263,7 +263,7 @@ export interface JoinProfile {
   readonly name: string;
 }
 
-/** Available only after the server recognizes a member invitation. */
+/** Available only when the server requests a profile for a sign-up link. */
 export interface Invitation {
   readonly busy: boolean;
   readonly problem: "username" | "profile" | "limited" | null;

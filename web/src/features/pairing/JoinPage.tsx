@@ -5,7 +5,7 @@ import { byteLength } from "../chat/text";
 import type { Invitation, JoinProfile } from "../connection/types";
 import { CroffleMark } from "../shell/CroffleMark";
 
-/** Only the engine can turn a pairing attempt into a member invitation. */
+/** The engine requests the same profile for the first owner and invited members. */
 export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
   const [displayName, setDisplayName] = useState("");
   const [handle, setHandle] = useState("");

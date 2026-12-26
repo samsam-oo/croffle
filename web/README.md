@@ -8,13 +8,15 @@ the [README](../README.md#development-with-pnpm-dev)).
 chat there.
 
 [Local accounts](../README.md#local-accounts) share an origin but not
-a workspace. `pnpm dev:pair` pairs the original account. To create a second
-account, as owner or admin choose **Settings → Administration → Members →
-Invite member**. Copy the link and open it in another browser profile,
-not another tab. The recipient chooses **Username** and **Display name**
-and submits them within five minutes of issue. Only then is a member
-account created and the device paired. The link works once: keep it out
-of chat, screenshots and logs. Request friendship separately by exact
+a workspace. On a fresh engine, `pnpm dev:pair` issues the first owner's
+setup link. Only the latest one works. After signup this command pairs
+another device to the original account, not a new person. To create a
+second account, as owner or admin choose **Settings → Administration →
+Members → Invite member**. Open that link in another browser profile,
+not another tab. Both signup links ask for **Username** and **Display
+name**. Submit within five minutes of issue to finish the account and
+pair the first device. Each link works once: keep it out of chat,
+screenshots and logs. Request friendship separately by exact
 `@username`. Use the [database upgrade](../README.md#local-accounts)
 first for a pre-existing development volume. A pairing change replaces the
 stored key for that origin; device preferences such as the theme can
@@ -207,11 +209,13 @@ proposed [ADR 0152](../docs/adr/0152-pair-with-the-server-address.md) and
 this page with that link. The page removes the fragment before rendering
 and asks before replacing a stored key.
 
-For a [member invitation](../docs/security.md#member-invitations), the
-initial `POST /api/pair` with `kind: "device"` and `token` returns `422`,
+For [first owner setup](../docs/security.md#first-owner-setup) and
+[member invitations](../docs/security.md#member-invitations), the initial
+`POST /api/pair` with `kind: "device"` and `token` returns `422`,
 not a refusal. Stay on the page, keep the token in memory and ask for
 both profile fields. Submit `username` and `name` with the same token
-and kind. Let the recipient correct invalid fields (`400`) or a taken
+and kind. The token alone determines the role and workspace; never ask
+for either. Let the recipient correct invalid fields (`400`) or a taken
 username (`409`) without another paste. Only a successful pairing
 replaces the key. Ordinary device links skip the profile step.
 

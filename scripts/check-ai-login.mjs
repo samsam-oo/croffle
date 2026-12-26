@@ -30,8 +30,9 @@
  *   container is created, and no existing one is touched.
  *
  * The run checks that the engine generated its encryption key as a 0600 file
- * in a 0700 directory next to the AI home, pairs a device, creates one
- * Claude Code and one Codex account, and for each: starts the sign-in with
+ * in a 0700 directory next to the AI home. It sets up the owner, pairs two
+ * devices, creates one Claude Code and one Codex account, and for each:
+ * starts the sign-in with
  * POST /api/ai/login (passing the default bot), polls until the prompt is
  * complete, checks the link (https,
  * a known vendor sign-in page, no user info, port, or fragment) and, for
@@ -45,7 +46,7 @@
  * engine starts with an empty `CROFFLE_AI`) and that there is no
  * `settings_changed` event, and scans the database dump, the engine's
  * output, the PostgreSQL log, and the AI home for every link and code that
- * was shown, the pairing token, the device keys, the generated encryption
+ * was shown, the pairing tokens, the device keys, the generated encryption
  * key, and credential-shaped text.
  *
  * Nothing is signed in: no link is opened and no code is submitted.
@@ -506,7 +507,7 @@ async function expectOk(state, path, options, what) {
   return answer.body;
 }
 
-async function pairDevice(state) {
+async function pairDevice(state, ownerProfile) {
   const pair = await run(
     "docker",
     [
@@ -523,12 +524,14 @@ async function pairDevice(state) {
   if (!match) fail("`croffle-engine pair device` printed no pairing link");
   const token = match[1];
   state.secrets.push(token);
-  const paired = await expectOk(
-    state,
-    "/api/pair",
-    { body: { token, kind: "device" } },
-    "pairing",
-  );
+  const body = { token, kind: "device" };
+  if (ownerProfile) {
+    const probe = await api(state, "/api/pair", { body });
+    if (probe.status !== 422)
+      fail(`owner setup: expected HTTP 422, got HTTP ${probe.status}`);
+    Object.assign(body, ownerProfile);
+  }
+  const paired = await expectOk(state, "/api/pair", { body }, "pairing");
   if (typeof paired.key !== "string" || !/^[0-9a-f]{64}$/.test(paired.key))
     fail("pairing answered no device key");
   state.secrets.push(paired.key);
@@ -823,7 +826,10 @@ async function check(state, options) {
   ok("engine healthy on a loopback-only port");
   await checkGeneratedKey(state);
 
-  const key = await pairDevice(state);
+  const key = await pairDevice(state, {
+    username: "login_check",
+    name: "Login Check",
+  });
   const other = await pairDevice(state);
   ok("two devices paired (keys kept in memory only)");
   const bots = await expectOk(state, "/api/bots", { key }, "list bots");

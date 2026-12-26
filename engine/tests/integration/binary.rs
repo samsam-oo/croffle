@@ -2,16 +2,17 @@
 //! log hygiene, the `healthcheck` subcommand, and graceful shutdown.
 
 use std::io::{BufRead, BufReader};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::notifications::{GATEWAY_URL, WEB_PUSH_SUBJECT};
 use croffle_engine::{ai, config, db};
+use serde_json::Value;
 use tokio::sync::mpsc;
 
+use crate::accounts::{ACCOUNTS, Device, onboard, parsed, redeem};
 use crate::support::{self, FAKE_PASSWORD, TestDb, TestServer};
 
 pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_croffle-engine");
@@ -135,6 +136,32 @@ async fn pairing_links_are_never_built_on_untrusted_urls() {
     }
 }
 
+fn operator_token(output: &Output, prefix: &str) -> Value {
+    assert!(output.status.success(), "{output:?}");
+    let token = stdout(output)
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .expect("one pairing link on stdout");
+    assert_eq!(token.len(), 64);
+    assert!(
+        token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(token));
+    Value::String(token.to_owned())
+}
+
+pub(super) async fn device_token(db: &TestDb) -> Value {
+    let (url, _) = db.url_with_password();
+    let output = run(
+        &["pair", "device", "https://engine.example.com"],
+        &[("DATABASE_URL", &url)],
+    )
+    .await;
+    operator_token(&output, "https://engine.example.com/#pair=")
+}
+
 /// The operator commands migrate a fresh database themselves, print a
 /// pairing link only on stdout (on `http://localhost:8080` unless another
 /// origin is given) with the next step on stderr, and manage devices
@@ -154,64 +181,52 @@ async fn operator_commands_pair_list_and_revoke() {
     );
 
     let output = run(&["pair", "device"], &env).await;
-    assert!(output.status.success(), "{output:?}");
+    let token = operator_token(&output, "http://localhost:8080/#pair=");
     let hint = String::from_utf8_lossy(&output.stderr);
-    assert!(hint.contains("within 5 minutes"), "{hint}");
-    assert!(
-        !hint.contains("#pair="),
-        "the link is only on stdout: {hint}"
-    );
-    let link = stdout(&output);
-    let token = link
-        .strip_prefix("http://localhost:8080/#pair=")
-        .and_then(|rest| rest.strip_suffix('\n'))
-        .expect("one pairing link on stdout");
-    assert!(
-        token.len() == 64
-            && token
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
-        "{link}"
-    );
-    assert!(!link.contains(&password), "{link}");
+    for phrase in ["owner", "username", "display name", "5 minutes"] {
+        assert!(hint.contains(phrase), "{hint}");
+    }
+    assert!(!hint.contains("#pair="), "the link is only on stdout");
+    assert!(!stdout(&output).contains(&password));
 
     let pool = test_db.pool().await;
     support::assert_migrated(&pool).await;
-    let paired = Auth::new(pool.clone())
-        .redeem(token, Kind::Device, IpAddr::V4(Ipv4Addr::LOCALHOST))
-        .await
-        .expect("the printed token pairs a device");
+    let server = TestServer::start(pool.clone()).await;
+    let addr = server.addr();
+    assert_eq!(redeem(addr, &token, "device").await.status, 422);
+    let response = onboard(addr, &token, "alice", "Alice Kim").await;
+    let paired = Device::from_pairing(addr, response).await;
+    let profile = paired.get(ACCOUNTS).await;
+    assert_eq!(profile["me"]["username"], "alice");
+    assert_eq!(profile["me"]["name"], "Alice Kim");
+    assert_eq!(profile["me"]["role"], "owner");
+
     let node = run(&["pair", "node", "https://engine.example.com"], &env).await;
-    assert!(node.status.success(), "{node:?}");
-    let node_token = stdout(&node)
-        .strip_prefix("https://engine.example.com/#pair=")
-        .and_then(|rest| rest.strip_suffix('\n'))
-        .map(str::to_owned)
-        .expect("one node pairing link on stdout");
-    let paired_node = Auth::new(pool.clone())
-        .redeem(&node_token, Kind::Node, IpAddr::V4(Ipv4Addr::LOCALHOST))
-        .await
-        .expect("the printed token pairs a node");
+    let node_token = operator_token(&node, "https://engine.example.com/#pair=");
+    let paired_node = parsed(redeem(addr, &node_token, "node").await, 200);
+    assert_eq!(paired_node["kind"], "node");
+    let node_number = paired_node["id"].as_i64().expect("node ID");
 
     let listed = run(&["devices"], &env).await;
     assert!(listed.status.success(), "{listed:?}");
     assert_eq!(
         stdout(&listed),
         format!(
-            "{} device active\n{} node active\n",
-            paired.id, paired_node.id
+            "{} device active\n{node_number} node active\n",
+            paired.number
         )
     );
     assert!(!combined(&listed).contains(&paired.key));
 
     // Scopes are granted to nodes only, and withdrawn with `none`.
-    let node_id = paired_node.id.to_string();
+    let node_id = node_number.to_string();
     for scopes in ["shell,files,screen,browser,mcp", "files", "none"] {
         let granted = run(&["grant", &node_id, scopes], &env).await;
         assert!(granted.status.success(), "{scopes}: {granted:?}");
         assert!(granted.stdout.is_empty(), "{granted:?}");
     }
-    let refused = run(&["grant", &paired.id.to_string(), "shell"], &env).await;
+    let id = paired.number.to_string();
+    let refused = run(&["grant", &id, "shell"], &env).await;
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     assert!(
         combined(&refused).contains("failed: invalid"),
@@ -224,19 +239,15 @@ async fn operator_commands_pair_list_and_revoke() {
 
     // A revoked device is removed from the list; revoking it again
     // succeeds, while an ID that was never paired is refused.
-    let id = paired.id.to_string();
     for _ in 0..2 {
         let revoked = run(&["revoke", &id], &env).await;
         assert!(revoked.status.success(), "{revoked:?}");
         assert!(revoked.stdout.is_empty(), "{revoked:?}");
     }
     let listed = run(&["devices"], &env).await;
-    assert_eq!(stdout(&listed), format!("{} node active\n", paired_node.id));
-    assert!(
-        Auth::new(pool.clone()).verify(&paired.key).await.is_err(),
-        "a revoked key no longer verifies"
-    );
-    let unknown = (paired_node.id + 1).to_string();
+    assert_eq!(stdout(&listed), format!("{node_number} node active\n"));
+    assert_eq!(paired.read(ACCOUNTS).await.status, 401);
+    let unknown = (node_number + 1).to_string();
     let refused = run(&["revoke", &unknown], &env).await;
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     assert!(
@@ -244,6 +255,14 @@ async fn operator_commands_pair_list_and_revoke() {
         "{refused:?}"
     );
 
+    // Losing the last device never reopens owner setup.
+    let recovery = device_token(&test_db).await;
+    let reset = onboard(addr, &recovery, "eve", "Eve").await;
+    assert_eq!(reset.status, 401);
+    let recovered = Device::from_pairing(addr, redeem(addr, &recovery, "device").await).await;
+    assert_eq!(recovered.get(ACCOUNTS).await["me"], profile["me"]);
+
+    server.stop().await;
     pool.close().await;
     test_db.drop_database().await;
 }

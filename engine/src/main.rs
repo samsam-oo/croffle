@@ -21,8 +21,9 @@
 //!   it reports ready;
 //! - operator commands, which work on the database named by `DATABASE_URL`
 //!   (applying pending migrations first) and never go through HTTP:
-//!   - `pair <device|node> <base-url>`: issue a single-use pairing token and
-//!     print the pairing link `<origin>/#pair=<token>` on stdout. The token
+//!   - `pair <device|node> [ORIGIN]`: issue a single-use pairing token and
+//!     print the pairing link `<origin>/#pair=<token>` on stdout. The first
+//!     device link also sets up the owner's profile. The token
 //!     sits in the URL fragment, which browsers never send to a server.
 //!     Plain `http` is accepted only for `localhost` and loopback, private,
 //!     or link-local IP addresses; any other host needs `https`;
@@ -291,6 +292,10 @@ fn failure_hint(operation: &Operation, fault: Fault) -> Option<&'static str> {
         (_, Fault::Unavailable) => {
             Some("the database did not answer in time; check that it is running, then retry")
         }
+        (Operation::Pair { .. }, Fault::Conflict) => Some(
+            "owner setup ended while issuing the link; check `croffle-engine devices` before \
+             pairing another device",
+        ),
         (Operation::Pair { .. }, Fault::Limited) => Some(
             "too many unused pairing links are waiting; use one, or wait up to 5 minutes for \
              them to expire",
@@ -310,20 +315,34 @@ async fn execute(pool: &PgPool, operation: &Operation) -> Result<(), Option<Faul
     let auth = Auth::new(pool.clone());
     match operation {
         Operation::Pair { kind, origin } => {
-            let token = auth.issue(*kind).await?;
+            let token = match kind {
+                Kind::Device => {
+                    let (token, action) = match auth.issue_owner_setup().await? {
+                        Some(token) => (
+                            token,
+                            "choose the owner's username and display name and pair this device. \
+                             This replaces any previous owner setup link.",
+                        ),
+                        None => (auth.issue(*kind).await?, "pair it."),
+                    };
+                    eprintln!(
+                        "Open this link once, within 5 minutes, in the browser or app to {action} \
+                         It works only if the app opens at {origin}; otherwise run \
+                         `croffle-engine pair device <ORIGIN>` with that address."
+                    );
+                    token
+                }
+                Kind::Node => {
+                    let token = auth.issue(*kind).await?;
+                    eprintln!(
+                        "On the node computer, run `croffle-node pair` and paste this link when \
+                         asked, within 5 minutes; it works once."
+                    );
+                    token
+                }
+            };
             // Only the link goes to stdout, so scripts can capture it.
             println!("{origin}/#pair={token}");
-            match kind {
-                Kind::Device => eprintln!(
-                    "Open this link once, within 5 minutes, in the browser or app to pair it. \
-                     It works only if the app opens at {origin}; otherwise run \
-                     `croffle-engine pair device <ORIGIN>` with that address."
-                ),
-                Kind::Node => eprintln!(
-                    "On the node computer, run `croffle-node pair` and paste this link when \
-                     asked, within 5 minutes; it works once."
-                ),
-            }
         }
         Operation::Devices => {
             let devices = auth.devices().await?;

@@ -190,6 +190,18 @@ built `web/dist`; without it the engine runs without the app. The app
 talks only to the origin that served it: open it from the engine or from
 `pnpm dev` (below), not from the standalone Vite dev server.
 
+**First owner:** while the engine is running, [create a setup
+link](#pairing-and-operator-commands) in a second terminal. Choose your
+username and display name to finish signup and pair your first device.
+The server address alone can't create an account.
+For the local Rust command above, use the same `DATABASE_URL` and the
+engine's own origin instead of the Compose default:
+
+```sh
+DATABASE_URL='postgres://<USER>:<PASSWORD>@localhost/<DB>' \
+  cargo run -p croffle-engine -- pair device http://127.0.0.1:3000
+```
+
 Local Docker Compose stack (engine, PostgreSQL, Caddy). Fill a local `.env`,
 which is never committed, with a fresh `openssl rand -hex 32` value for
 each of `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, and `CROFFLE_PROXY_KEY`:
@@ -519,6 +531,12 @@ pnpm dev:pair                          # link for http://127.0.0.1:5173
 pnpm dev:pair http://<LAN_IP>:5173     # link for another device on the LAN
 ```
 
+On a fresh database run **one** of these commands. Open the link and
+submit your **Username** and **Display name** within five minutes.
+Running it again before signup replaces the first owner's link. After
+signup it pairs another device to the original account; [invite a
+member](#local-accounts) instead for another person.
+
 Open the app at exactly the origin you paired with. Ctrl-C stops the web
 server and the engine and browser containers but leaves the database
 running; stop every container with:
@@ -581,12 +599,22 @@ For a loopback-only web server without the engine, use
 
 ### Local accounts
 
-You already have an account. On a fresh engine, [pair the first
-device](#pairing-and-operator-commands) for the owner. On upgrade the
-first account keeps the original database, devices, nodes, AI logins,
-chats and existing rooms. It keeps the earlier People ID and name if
-present, otherwise starts as **Owner**. Its initial handle is `@owner`.
-You don't have to create a profile or set a password.
+**Setting up the first owner?** Use the [operator's setup
+link](#pairing-and-operator-commands) in the browser or app you want to
+pair. As with a member invitation, choose **Username** and **Display
+name** and submit them within five minutes. This finishes your owner
+account and pairs this device in the original workspace. No password
+or role selection. Keep the link private: **whoever finishes first
+gets owner access**.
+
+**Already paired before upgrading?** No signup is needed. The first
+account keeps its identity, original database, devices, nodes, AI logins,
+chats and existing rooms. An upgrade from before local accounts keeps
+the earlier People name if present (otherwise **Owner**) and starts
+with `@owner`. Even revoking every device won't restart owner setup.
+If an older installation has a [revocation of unknown kind](docs/security.md#first-owner-setup),
+the operator link pairs without signup too. Edit your profile in Friends
+after pairing.
 
 Open **Friends** with the friends icon beside **Settings** at the foot of
 Chats. Choose **My profile** to change your name, local `@username`, picture
@@ -595,7 +623,7 @@ is 3–32 letters (`a`–`z`), digits or underscores, stored in lowercase.
 It's how friends find you here, not a way to sign in. Your profile is
 separate from what your bots remember about you in [USER](docs/documents.md#user).
 
-**Choose the right invitation.** Both kinds of pairing link below grant
+**Choose the right link.** All device pairing links grant
 access to a whole account. Send them privately only to the intended
 device. Each works once, for five minutes. Use an engine address the
 recipient can reach; `localhost` is their computer, not yours.
@@ -697,7 +725,7 @@ Existing accounts keep their devices; old device links still work until
 used or expired. A new invitation cannot recover an existing account.
 If database setup fails before the new account is created, correct any
 database access issue and have the recipient try again before expiry or
-request another invitation. An interruption during first pairing can
+request another invitation. An interruption during member signup can
 leave an unused database on disk. Check the
 [recovery notes](docs/security.md#member-invitations) before cleanup.
 
@@ -726,6 +754,17 @@ add a `next:` line that says what to do. `croffle-engine
 import` no longer exists: AI accounts sign in from the app (see
 [AI engines](#ai-engines-codex-and-claude-code)).
 
+- **Before the first device pairs**, `croffle-engine pair device [origin]`
+  prints the owner's setup link. Pairing a node first doesn't change
+  that. Open the link and submit your username and display name to finish
+  pairing. If it expires, run the command again. **Only the latest setup
+  link works**, even if you already opened an earlier one.
+- **After a device has paired**, the same command pairs another device
+  to the original account without asking for names. It does not reset
+  the profile or restore ownership after a transfer. If you lost the
+  first device key after signup, use this command for a new link and
+  revoke the unused device. Never send this link to a new member.
+
 The link `http://localhost:8080/#pair=<PAIRING_TOKEN>` is valid once for 5
 minutes and works only on the machine running the stack. To pair a
 browser, phone, or node on another machine of a trusted LAN (with
@@ -733,7 +772,7 @@ browser, phone, or node on another machine of a trusted LAN (with
 origin instead of `localhost`, for example `croffle-engine pair device
 http://<LAN_IP>:8080`, and open the app at exactly that origin
 afterwards. Open the link in a browser: the app removes the token from
-the address bar, redeems it, and stores the device key it receives. You
+the address bar and stores the device key once pairing succeeds. You
 can also paste the link or the 64-character token into the page's
 "Pairing link or token" field. On iPhone, Mac, and Windows, paste the whole
 link into ["Server address"](#choose-the-server-iphone-and-mac) instead;
@@ -1337,8 +1376,9 @@ addresses. An invalid value stops the shell.
 The shell is a device of its own. On iPhone, Mac, and Windows, pair it by pasting
 the whole device link into ["Server address"](#choose-the-server-iphone-and-mac);
 on Android and Linux, by pasting the link or its token into the field on the
-pairing page. A node link is refused and stays unused. Every address is paired
-separately.
+pairing page. For first owner setup or a member invitation, choose your
+username and display name there to finish pairing. A node link is refused
+and stays unused. Every address is paired separately.
 On Linux it needs a running, unlocked Secret Service keyring (for example
 GNOME Keyring or KWallet).
 On Android the device key is encrypted using Android Keystore. If the store
@@ -1680,8 +1720,9 @@ and not yet verified on real hardware.
    and paste it into "Server address". Don't open it in a browser if you
    mean to pair the app. It works once, within 5 minutes.
 3. Choose "Connect". The app checks that a croffle engine with its web app
-   answers there and opens it. For a member invitation, choose your username
-   and display name there to finish pairing. Don't paste the link again.
+   answers there and opens it. For first owner setup or a member invitation,
+   choose your username and display name there to finish pairing. Don't
+   paste the link again.
 
 Treat the pairing link like a password until it is used, and paste only one
 from your own engine. Once paired, the app remembers the address without the

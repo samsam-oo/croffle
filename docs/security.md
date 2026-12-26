@@ -26,7 +26,7 @@ built. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | AI sign-in URLs and codes | Let whoever completes them attach a vendor account to the engine; shown only to the device that started the login, never stored. |
 | AI account metadata | Provider, labels, status, and an optional account label that may be an e-mail address. |
 | Local directory and contacts | Names, handles, avatars, status, membership and roles identify people. Relationships, blocks, bot permissions and instructions can reveal private facts. |
-| Pairing tokens | Grant a device or node access to one account. For an invitation the first person to redeem it claims that new account. |
+| Pairing tokens | Grant a device or node access to one account. Whoever completes first owner setup gets owner access. A member invitation grants a new member account instead. |
 | Room invitations and guest keys | An unused invitation admits a member, not a device. A copied guest key lets someone act as that member in one room. |
 | Shared rooms and private inbox | Every participant can keep the roster and posts. Local rules and private drafts can contain sensitive details even when the public answer does not. |
 | Device keys | Long-lived credentials of paired devices and nodes. |
@@ -214,9 +214,9 @@ account's workspace**. They do not grant access across local accounts.
 | Native app updates | `GET /api/app-versions` is public after ingress, with the usual origin and query restrictions and `Cache-Control: no-store`. Only two minimum versions, no account or installation data. See [Native app updates](#native-app-updates). |
 | Shared rooms | [ADR 0159](adr/0159-independent-accounts.md) (proposed). `GET`/`POST /api/people` and `GET /api/people/pending` require a paired device. `POST /api/people/exchange` is a separate engine route with an invitation or room credential, no browser `Origin`. Both POST bodies: JSON up to 64 KiB; owner POST up to 120 s, exchange 10 s, exceptions to the general HTTP limits below. See [Shared rooms](#shared-rooms). |
 | Engine ingress | Before routing, the client address must be loopback, private IPv4 (the three RFC 1918 ranges), link-local (IPv4 RFC 3927, IPv6 `fe80::/10`), or IPv6 ULA (`fc00::/7`); IPv4-mapped IPv6 is checked as IPv4. Unspecified, multicast, and broadcast addresses are always rejected. With `CROFFLE_PROXY_KEY`, non-loopback peers must send exactly one matching `X-Croffle-Proxy-Key` (constant-time compare) and exactly one `X-Forwarded-For` holding one bare IP; peer and client both pass the policy. Without a key, any `X-Croffle-Proxy-Key` or `X-Forwarded-For` is rejected. `Forwarded` and `X-Real-IP` are always rejected. A loopback request without proof or `X-Forwarded-For` is allowed (health check). Every rejection is the same `403` `{"error":"forbidden"}`. Proxy headers are stripped after admission. |
-| Engine HTTP | `GET`/`HEAD /healthz`: `200` when a database check succeeds within 2 s, otherwise `503` without error details. `POST /api/pair`, `GET`/`POST /api/bots`, `POST /api/bots/profile`, `GET /ws`, `GET /api/nodes`, `POST /api/nodes/pair`, `GET`/`POST /api/nodes/linked` (see Linked node), `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/name`, `GET /api/nodes/{id}/screen`, `GET /api/nodes/{id}/browser/{bot}`, `GET /api/browser/{bot}`, `GET /api/sessions/{id}/screenshots`, `GET /api/devices`, `POST /api/devices/{id}/revoke`, `GET`/`POST /api/telemetry`, `POST /api/telemetry/report`, `GET`/`POST /api/notifications`, `GET`/`POST /api/notifications/web`, `GET /api/notifications/binding`, `POST /api/notifications/preview`, `GET /api/ai`, `POST /api/ai/accounts`, `POST /api/ai/settings`, `GET`/`POST /api/ai/learning` and `GET`/`POST /api/ai/dreams` (see Learning settings and Dream ideas), `GET`/`POST /api/ai/permissions` (see Bot permissions), `GET`/`POST /api/ai/helper`, `POST /api/ai/models`, `POST /api/ai/login`, `POST /api/ai/rename`, `POST /api/ai/remove`, `POST /api/ai/cancel`, `POST /api/documents`, `GET`/`POST /api/chat/tree`, `POST /api/chat/images` and `GET /api/chat/images/{cursor}/{index}` (see Images in chat), `GET`/`POST /api/mcp`, `GET /api/mcp/nodes/{id}`, and `GET`/`POST /api/mcp/oauth` (see MCP servers, MCP through a node, and MCP OAuth sign-in), `GET /api/mcp/oauth/callback` and the fixed pages `GET /mcp/oauth/connected` and `/mcp/oauth/failed` (no device key; see MCP OAuth sign-in), `POST /api/mcp/oauth/callback` (device key; see MCP sign-in from the app window), the node link `GET /node`, and, when the web UI is loaded, `GET`/`HEAD` of `/`, the app's page paths, and `/assets/{name}` (see Engine web UI) are described below. Only the `POST` routes accept a body: `application/json` (else `415`; `POST /api/chat/images` takes `image/png` or `image/jpeg` instead), at most 1 KiB (else `413`; `POST /api/nodes/{id}/scopes` and both notification registration routes up to 8 KiB, `POST /api/chat/images` up to 4 MiB, `POST /api/ai/settings`, `POST /api/documents` and `POST /api/bots/profile` up to 128 KiB, `POST /api/ai/dreams` up to 64 KiB, and `POST /api/chat/tree` up to 4 KiB, see Chat tree), unknown fields rejected. On `POST /api/*`, `GET /ws`, `GET /api/nodes/{id}/screen`, `GET /api/nodes/{id}/browser/{bot}`, `GET /api/browser/{bot}`, and `GET /api/sessions/{id}/screenshots`, an `Origin`, when present, must equal the request origin (scheme `http`, or `https` when Caddy with a valid proxy key sends `X-Forwarded-Proto: https`; `Host` authority, default ports normalized), else `403`; an absent `Origin` (non-browser client) is allowed. API errors are `{"error":"<code>"}` with `400`, `401`, `403`, `409`, `429`, or `503`. `POST /api/pair` also uses `422` to request a [member profile](#member-invitations). Everything else gets a fixed JSON error (`400` query string, except on a page path (see Engine web UI), `404`, `405`, `413` body, `414` URI over 2 KiB, `431` over 64 headers or 16 KiB head, `503` after 10 s, 60 s for `POST /api/chat/images` and `POST /api/pair`, 90 s for `POST /api/chat/tree`). HTTP/1.1 only, 10 s header-read timeout, at most 512 connections. No CORS headers; `nosniff` and `no-referrer` on every response, and `no-store` plus a `default-src 'none'; frame-ancestors 'none'` CSP on every response except where the web UI sets its own (see Engine web UI). No debug endpoints. |
+| Engine HTTP | `GET`/`HEAD /healthz`: `200` when a database check succeeds within 2 s, otherwise `503` without error details. `POST /api/pair`, `GET`/`POST /api/bots`, `POST /api/bots/profile`, `GET /ws`, `GET /api/nodes`, `POST /api/nodes/pair`, `GET`/`POST /api/nodes/linked` (see Linked node), `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/name`, `GET /api/nodes/{id}/screen`, `GET /api/nodes/{id}/browser/{bot}`, `GET /api/browser/{bot}`, `GET /api/sessions/{id}/screenshots`, `GET /api/devices`, `POST /api/devices/{id}/revoke`, `GET`/`POST /api/telemetry`, `POST /api/telemetry/report`, `GET`/`POST /api/notifications`, `GET`/`POST /api/notifications/web`, `GET /api/notifications/binding`, `POST /api/notifications/preview`, `GET /api/ai`, `POST /api/ai/accounts`, `POST /api/ai/settings`, `GET`/`POST /api/ai/learning` and `GET`/`POST /api/ai/dreams` (see Learning settings and Dream ideas), `GET`/`POST /api/ai/permissions` (see Bot permissions), `GET`/`POST /api/ai/helper`, `POST /api/ai/models`, `POST /api/ai/login`, `POST /api/ai/rename`, `POST /api/ai/remove`, `POST /api/ai/cancel`, `POST /api/documents`, `GET`/`POST /api/chat/tree`, `POST /api/chat/images` and `GET /api/chat/images/{cursor}/{index}` (see Images in chat), `GET`/`POST /api/mcp`, `GET /api/mcp/nodes/{id}`, and `GET`/`POST /api/mcp/oauth` (see MCP servers, MCP through a node, and MCP OAuth sign-in), `GET /api/mcp/oauth/callback` and the fixed pages `GET /mcp/oauth/connected` and `/mcp/oauth/failed` (no device key; see MCP OAuth sign-in), `POST /api/mcp/oauth/callback` (device key; see MCP sign-in from the app window), the node link `GET /node`, and, when the web UI is loaded, `GET`/`HEAD` of `/`, the app's page paths, and `/assets/{name}` (see Engine web UI) are described below. Only the `POST` routes accept a body: `application/json` (else `415`; `POST /api/chat/images` takes `image/png` or `image/jpeg` instead), at most 1 KiB (else `413`; `POST /api/nodes/{id}/scopes` and both notification registration routes up to 8 KiB, `POST /api/chat/images` up to 4 MiB, `POST /api/ai/settings`, `POST /api/documents` and `POST /api/bots/profile` up to 128 KiB, `POST /api/ai/dreams` up to 64 KiB, and `POST /api/chat/tree` up to 4 KiB, see Chat tree), unknown fields rejected. On `POST /api/*`, `GET /ws`, `GET /api/nodes/{id}/screen`, `GET /api/nodes/{id}/browser/{bot}`, `GET /api/browser/{bot}`, and `GET /api/sessions/{id}/screenshots`, an `Origin`, when present, must equal the request origin (scheme `http`, or `https` when Caddy with a valid proxy key sends `X-Forwarded-Proto: https`; `Host` authority, default ports normalized), else `403`; an absent `Origin` (non-browser client) is allowed. API errors are `{"error":"<code>"}` with `400`, `401`, `403`, `409`, `429`, or `503`. `POST /api/pair` also uses `422` to request a [profile for first owner setup or a member invitation](#pairing-with-a-profile). Everything else gets a fixed JSON error (`400` query string, except on a page path (see Engine web UI), `404`, `405`, `413` body, `414` URI over 2 KiB, `431` over 64 headers or 16 KiB head, `503` after 10 s, 60 s for `POST /api/chat/images` and `POST /api/pair`, 90 s for `POST /api/chat/tree`). HTTP/1.1 only, 10 s header-read timeout, at most 512 connections. No CORS headers; `nosniff` and `no-referrer` on every response, and `no-store` plus a `default-src 'none'; frame-ancestors 'none'` CSP on every response except where the web UI sets its own (see Engine web UI). No debug endpoints. |
 | Engine web UI | `CROFFLE_WEB_ROOT` (at most 4096 bytes) names the built UI; unset means `web/dist` relative to the working directory, and the engine runs without UI when that directory does not exist, while a configured root that cannot be loaded stops startup. At startup the engine reads `index.html` and the regular files directly inside `assets/` into memory: names of ASCII letters, digits, `_`, `-`, and `.` (not leading, no `..`, at most 128 bytes) with a known media type (JavaScript, CSS, WOFF/WOFF2, SVG, PNG, JPEG, WebP, AVIF, GIF, ICO); directories, symbolic links, hidden and other files are skipped; at most 16 MiB per file, 64 MiB in total, and 1024 assets. Requests never touch the file system: `GET`/`HEAD` serves the same document at `/` and at the app's page paths only (`/chats`, `/chats/new`, `/chats/people`, `/chats/people/other`, `/chats/shared/<hex>`, `/chats/<id>`, `/chats/<id>/messages/<cursor>`, `/chats/<id>/screen/<node>`, `/chats/<id>/browser/<node\|default>[/bots/<id>]`, `/settings`, `/settings/<page>`, `/settings/bot-settings/<id>[/model-order\|approvals\|permissions\|learning\|connected-apps\|app-inbox]`, `/settings/<page>/items/<item>` for a fixed list of pairs, and the details listed next; IDs and cursors are positive decimals without leading zeros, IDs up to 9007199254740991 and cursors up to 9223372036854775807, a page name is lowercase ASCII words joined by single hyphens, at most 32 bytes; details under `/settings/` are `nodes/<id>[/scopes]`, `devices/<id>`, `ai-accounts/<id>[/edit]`, `ai-accounts/new`, `channels/<hex>[/answers\|access\|bots\|setup\|events]`, `channels/new[/discord\|slack\|incoming\|outgoing]`, `mcp/<hex>[/access\|signin]`, `mcp/new`, and `integrations/app_<hex>[/access\|edit]`, where `<hex>` is 32 lowercase hex digits), and `/assets/{name}` an exact loaded name without a query string (else `400`). The only query served with a page is `bots` on `/chats/new`, as in `/chats/new?bots=7,3`: 1 to 64 different IDs separated by literal commas, the lead first. A page path with any other query gets `303` with `no-store` and a relative `Location` of only that checked path, on `/chats/new` with the checked IDs of a single valid `bots` field in their order (its commas may arrive as `%2C`); all other fields, and an invalid or repeated `bots`, are dropped and never echoed. Every other path, including other shapes such as `/chats/0` or a trailing slash and unknown `/api/` routes, stays a JSON `404`, with no general fallback document. Only the shape is checked: the answer never tells whether a chat, message, bot, page, or Settings entry exists. The document has the CSP `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'` (no inline script or style, no third-party origin; `ipc:` and `http://ipc.localhost` are the Tauri IPC endpoints), `no-store`, and `Cross-Origin-Opener-Policy: same-origin`; assets get `Cache-Control: public, max-age=31536000, immutable` except for the Web Push worker `/assets/notifications.js` (`no-store`); both get `Cross-Origin-Resource-Policy: same-origin`. Load errors name neither paths nor contents. The app declares the visible viewport's height and offset as CSS lengths in one style sheet it constructs (`document.adoptedStyleSheets`; proposed [ADR 0059](adr/0059-phone-chat-in-the-visible-screen.md)), not as inline style, and the CSP is unchanged; that every browser engine allows this under `style-src 'self'` is not verified, and without adoptable sheets the layout falls back to `100dvh`. |
-| Pairing and device keys | `croffle-engine pair <device\|node> <base-url>` prints `<origin>/#pair=<token>` on stdout only. The base URL must be `http(s)://host[:port]` without credentials, path, query, or fragment; plain `http` only for `localhost` or loopback, private, link-local, or ULA IP literals. Tokens: 32 bytes (64 lowercase hex, see [routing](#local-accounts)), single-use, 5-minute TTL by the database clock, bound to account and kind, stored only as SHA-256. For these existing-account links (not [member invitations](#member-invitations)), `POST /api/pair` takes exactly `{"token","kind":"device"\|"node"}`, with `kind` mandatory and no other value accepted (proposed [ADR 0020](adr/0020-pairing-request-expected-kind.md)), and returns `{"id","key","kind"}`; the key (32 bytes, hex) is shown once and stored only as SHA-256. The token is redeemed only when its kind equals the requested one, in the same statement that deletes it and creates the credential; a token of the other kind gets the same `401` `unauthorized` as an unknown, used, or expired one, stays unused, and creates nothing. Every redemption attempt, including malformed and wrong-kind tokens, counts against fixed 60 s windows in PostgreSQL: 10 per source (IPv4 address or IPv6 /64) and 100 in total, then `limited` without touching the token. Keys are checked against the database on every use: unknown or revoked → `unauthorized`, wrong kind → `forbidden`. A node starts pending, with no scopes, until it is granted some (see Node grants). `POST /api/nodes/pair` with exactly `{}` from an active device (node keys `403`) returns `{"token"}` (no-store), a node-kind token with the same format, lifetime, and hashing; at most 5 unexpired node tokens may exist when the app asks (tokens from the CLI count but are not limited), else `429` `limited`; the token is neither logged nor put into an event ([ADR 0022](adr/0022-node-onboarding.md), proposed). |
+| Pairing and device keys | `croffle-engine pair <device\|node> [origin]` prints `<origin>/#pair=<token>` on stdout only. The base URL must be `http(s)://host[:port]` without credentials, path, query, or fragment; plain `http` only for `localhost` or loopback, private, link-local, or ULA IP literals. Tokens: 32 bytes (64 lowercase hex, see [routing](#local-accounts)), single-use, 5-minute TTL by the database clock, bound to account and kind, stored only as SHA-256. For ordinary device and node links (not [first owner setup or member invitations](#pairing-with-a-profile)), `POST /api/pair` takes exactly `{"token","kind":"device"\|"node"}`, with `kind` mandatory and no other value accepted (proposed [ADR 0020](adr/0020-pairing-request-expected-kind.md)), and returns `{"id","key","kind"}`; the key (32 bytes, hex) is shown once and stored only as SHA-256. The token is redeemed only when its kind equals the requested one, in the same statement that deletes it and creates the credential; a token of the other kind gets the same `401` `unauthorized` as an unknown, used, or expired one, stays unused, and creates nothing. Every redemption attempt, including malformed and wrong-kind tokens, counts against fixed 60 s windows in PostgreSQL: 10 per source (IPv4 address or IPv6 /64) and 100 in total, then `limited` without touching the token. Keys are checked against the database on every use: unknown or revoked → `unauthorized`, wrong kind → `forbidden`. A node starts pending, with no scopes, until it is granted some (see Node grants). `POST /api/nodes/pair` with exactly `{}` from an active device (node keys `403`) returns `{"token"}` (no-store), a node-kind token with the same format, lifetime, and hashing; at most 5 unexpired node tokens may exist when the app asks (tokens from the CLI count but are not limited), else `429` `limited`; the token is neither logged nor put into an event ([ADR 0022](adr/0022-node-onboarding.md), proposed). |
 | Linked node | [ADR 0138](adr/0138-desktop-menu-and-linked-node.md) (proposed; risks in [Node in the desktop app](#node-in-the-desktop-app)). A device may have one linked node, the node of its own computer. `GET /api/nodes/linked` answers `{"device_id","node_id":n\|null}` for the calling device. `POST /api/nodes/linked` with exactly `{}` answers `{"token"}`, single-use, valid for 5 minutes, stored only as SHA-256, and good only for a new node linked to that device; a new one replaces the earlier one, and while the device has a linked node it is `409` `conflict`. Both need an active device key (a node key gets `403`). `POST /api/pair` with kind `node` redeems it under the limits above; the node starts pending like any other. The device is taken from the key alone, never from a name or address, and no existing node can be linked. `croffle.devices.linked_device_id` (migration `0077`) is unique and refers to the device, so deleting the device deletes its linked node and its grant with it; deleting the node leaves the device. The tokens are in their own table, `croffle.linked_node_invites`, so an older engine refuses them instead of pairing an unlinked node. The link gives neither side any rights. |
 | Operator CLI | `croffle-engine devices` prints `id kind active` per active device or node, oldest first, no keys; revoked ones no longer exist and are never listed. `croffle-engine revoke <id>` deletes that device or node (idempotent: a number already removed succeeds again; a number never issued fails) ([ADR 0042](adr/0042-device-list-details.md), proposed); `croffle-engine grant <id> <shell,files,screen,browser\|none>` sets the scopes of an active node (distinct lowercase names, comma-separated; `none` withdraws all; any other ID fails with `invalid`); it leaves the node's bots as they are. There is no credential import (removed in M6); AI accounts log in through the app. Every command needs `DATABASE_URL`, applies migrations first, and exits `0`, `1` (failure), or `2` (usage). The CLI talks to the original database directly and is trusted. Its device commands apply to the original workspace, even after ownership transfer. Devices list and revoke through the app routes below (Device management). |
 | Device management | `GET /api/devices` returns the active devices and nodes only, oldest first, as `[{"id","kind":"device"\|"node","paired_at","last_ip","client","last_connected_at","name","hostname"}]`, never with key material ([ADR 0042](adr/0042-device-list-details.md), proposed; `name` and `hostname` are a node's names, `null` for devices, see Node names; a linked node also has `linked_device_id`, see Linked node): times are Unix epoch milliseconds (`paired_at` always set, `last_connected_at` `null` until a connection is recorded), `last_ip` a full address string or `null`, `client` a fixed label or `null`. Active means the key is accepted, not that the device or node is connected now. A successful pairing stores the ingress-admitted client address (the forwarded one in trusted-proxy mode, IPv4-mapped IPv6 as IPv4, not the rate limit's `/64`) and, for a device, the label; a successful authenticated `/ws` device connection or `/node` node connection replaces both and sets `last_connected_at`. Refused or failed authentication, the screen relay, other API calls, and socket messages write nothing; rows from before migration `0022` stay `null` until their next such connection. The label comes from the `User-Agent` header through a fixed allowlist, "<Browser> on <OS>" (Edge, Opera, Samsung Internet, Firefox, Chrome, Safari; iPhone, iPad, Android, ChromeOS, Windows, macOS, Linux), or one of the two alone; otherwise, and for nodes, `null`. The raw header is never stored, logged, or returned. Each value is overwritten in place and deleted with the row; there is no history, event, or log line for it. `POST /api/devices/{id}/revoke` with exactly the body `{}` deletes that device or node (the caller itself included) from `croffle.devices`, with its key hash, details, a node's grant, and a device's linked node, and answers `200` `{"id"}`; repeating it, or revoking a number removed earlier, gives the same answer, and a malformed ID or a number never issued is `invalid`. History keeps the removed number in `croffle.actors` (see Engine database); nothing else about the device, nor when or by whom it was revoked, is kept. Both need `Authorization: Bearer <key>` of an active device (a node key gets `403`) and follow the JSON and `Origin` rules above. Live connections of a revoked key close at their next check (about 2 s), and the key is then refused like any unknown key. Any active device may revoke any device or node, the same trust as approvals and grants. |
@@ -1351,8 +1351,8 @@ Known risks:
   installers are unsigned and their checksums are not signatures.
 - **Pairing link as the server address** on iPhone, Mac, and Windows
   ([ADR 0152](adr/0152-pair-with-the-server-address.md), proposed). One paste
-  chooses the server. A [member invitation](#member-invitations) also
-  needs a profile on the engine's page before pairing. Treat the link as
+  chooses the server. [First owner setup and member invitations](#pairing-with-a-profile)
+  also need a profile on the engine's page before pairing. Treat the link as
   a secret until used or expired, including in clipboard history. Verify
   the address independently: pasting a link trusts that server.
   Whatever answers at that origin gets the token,
@@ -2776,11 +2776,12 @@ only with people who trust its operator and can share its resources.
 
 ### Identity and authority
 
-- **A pairing link grants an account, not a conversation.** A local
-  invitation (`invite`) gives the recipient a new member's first device.
-  An extra-device link (`pair`) gives the recipient the issuer's account,
-  including its approval and management rights. Both use `#pair=` and
-  the same five-minute, single-use redemption. Treat either as a secret,
+- **A pairing link grants an account, not a conversation.** The operator's
+  [setup link](#first-owner-setup) grants the original owner's first device.
+  A local invitation (`invite`) gives the recipient a new member's first
+  device. An extra-device link (`pair`) gives the recipient the issuer's
+  account, including its approval and management rights. All use `#pair=`
+  and the same five-minute, single-use redemption. Treat each as a secret,
   including in clipboard history, app links, screenshots and proxy logs.
   Check the address and the recipient independently. The first person
   to redeem the invitation wins; there is no proof of the intended
@@ -2789,7 +2790,7 @@ only with people who trust its operator and can share its resources.
   [member invitation](#member-invitations). The page and its search
   results are hidden from ordinary members. Knowing `/settings/members`
   grants nothing. **Friends → Add friend** only sends a friend request.
-  Neither kind of pairing grants friendship. Do not share your own link.
+  No pairing grants friendship. Do not share your own link.
   A [room invite](#invitations-reach-and-storage) is different.
 - **Credential routing.** The original account keeps its existing
   keys and uses 32 random bytes per credential. For additional workspaces, device and node
@@ -2823,41 +2824,30 @@ only with people who trust its operator and can share its resources.
   a pairing. Do not share a browser profile or OS login as an isolation
   boundary. Use [HTTPS](#local-network-transport) on untrusted networks.
 
-### Member invitations
+### Pairing with a profile
 
-[ADR 0180](adr/0180-member-invitations-in-settings.md) (proposed).
-An invitation authorizes one **new member** and that member's first
-device. It cannot grant an admin role, recover an existing workspace,
-make anyone friends or share a bot.
+Only [first owner setup](#first-owner-setup) and [member invitations](#member-invitations)
+ask for a profile. Both use `<origin>/#pair=<PAIRING_TOKEN>` with 32
+random bytes (64 lowercase hex digits, no routing prefix). Store only the
+SHA-256 hash. The five minutes start at issue, not on opening the link.
 
-1. **Issue.** From an active device of the owner or an admin,
-   `POST /api/accounts` with exactly `{"op":"invite"}` returns `200`
-   `{"token":"<PAIRING_TOKEN>"}`. No profile or role fields. The token
-   is 32 random bytes (64 lowercase hex digits, no routing prefix).
-   Store only its SHA-256 hash, not the secret. Use the current engine
-   origin and `/#pair=<PAIRING_TOKEN>`. Issue reserves neither a username
-   nor an account. The five-minute lifetime starts now.
-2. **Open.** Send `{"kind":"device","token":"<PAIRING_TOKEN>"}` to
-   `POST /api/pair`. Only a valid unused invitation returns `422`:
-   a profile is required. Use the status alone, not the response body.
-   This does not spend the link, create a device or account, or extend
+1. **Open.** Send `{"kind":"device","token":"<PAIRING_TOKEN>"}` to
+   `POST /api/pair`. A valid signup link returns `422`: a profile is
+   required. Use the status alone, not the response body. This does not
+   spend the link, write a profile, create a device or account, or extend
    expiry. Ordinary device links still pair immediately.
-3. **Join.** The recipient submits the same request with both `username`
-   and `name` (display name), following the [profile limits](#what-other-people-learn).
-   Recheck the link, the inviter's current authority and available space.
-   Success spends the link once, creates the member's private workspace
-   and returns the usual `200` device credentials (`id`, `key`, `kind`).
-   No request with profile fields can redeem an ordinary device or node
-   token. There is no registration without an invitation.
-4. **Refusals.** Invalid profile (`400`) and username in use (`409`)
+2. **Submit.** Send the same request with both `username` and `name`
+   (display name), following the [profile limits](#what-other-people-learn).
+   The engine rechecks the link. Success spends it once and returns the
+   usual `200` device credentials (`id`, `key`, `kind`). No client-supplied
+   role or account ID, no signup by address alone. Profile fields cannot
+   redeem an ordinary device or node token.
+3. **Refusals.** Invalid profile (`400`) and username in use (`409`)
    allow correction with the same unexpired link. A holder can thus
-   learn whether a handle is taken. Invalid, expired, spent or wrong-kind
-   tokens get `401`; using the wrong kind does not spend a valid link.
-   Initial checks and submissions share the installation's pairing rate
-   limits (`429`). A full installation also gets `429` on issue or join.
-   The 16 accounts include the original user, suspended users and
-   reservations left by an older engine. Outstanding links are not places
-   held for their recipients.
+   learn whether a handle is taken. Invalid, expired, superseded, spent
+   or wrong-kind tokens get `401`; using the wrong kind does not spend a
+   valid link. Initial checks and submissions share the installation's
+   pairing rate limits (`429`).
 
 The page removes the fragment before rendering. Keep the token in memory
 only while joining, never in logs, events, form URLs or saved preferences.
@@ -2865,6 +2855,51 @@ In native setup the shell hands the link to the engine page once. A `422`
 keeps the page open for profile entry; it is not a reason to return to
 server setup. The usual key-store checks and consent before replacing an
 existing pairing still apply.
+
+### First owner setup
+
+[ADR 0183](adr/0183-first-owner-setup.md) (proposed). On an unclaimed
+installation only the trusted operator can issue this link, with
+`croffle-engine pair device [origin]` (also `pnpm dev:pair`). A new
+setup link invalidates the earlier one, even during profile entry.
+**Anyone who finishes first has owner access.** Verify the recipient
+and server independently. Reissuing a link cannot revoke a device.
+
+The [profile submission](#pairing-with-a-profile) sets both names,
+pairs the first device and closes setup in one transaction in the
+original database. Concurrent submissions cannot both succeed. The
+original ID, role and workspace stay in place; no member database or
+additional account is created. Any successful first device pairing,
+including with an outstanding ordinary device link from before upgrade,
+closes setup permanently. A lost response, failed key save, revocation
+of every device or transfer of ownership cannot reopen it. Subsequent
+operator links pair the original account without changing its profile
+or role. Pairing or revoking a node does not close setup.
+
+**Upgrade (migration `0098`).** Offer setup only for a sole, default
+primary owner (`@owner`, **Owner**) with no history of a paired device.
+Every existing actor must still be identifiable as a node. Older
+[revocations](adr/0042-device-list-details.md) left only an actor number,
+so even a revoked node of unknown kind counts as possible device history.
+Use ordinary pairing and edit the profile in Friends in that case.
+
+### Member invitations
+
+[ADR 0180](adr/0180-member-invitations-in-settings.md) (proposed).
+An invitation authorizes one **new member** and that member's first
+device. It cannot grant an admin role, recover an existing workspace,
+make anyone friends or share a bot.
+
+From an active device of the owner or an admin, `POST /api/accounts`
+with exactly `{"op":"invite"}` returns `200` `{"token":"<PAIRING_TOKEN>"}`.
+No profile or role fields. Use the current engine origin for the link.
+Issue reserves neither a username nor an account. At
+[profile submission](#pairing-with-a-profile), recheck the inviter's
+current authority and available space before admitting the new member
+to a private workspace. A full installation gets `429` on issue or join.
+The 16 accounts include the original user, suspended users and
+reservations left by an older engine. Outstanding links are not places
+held for their recipients.
 
 **Interrupted setup (migration `0097`).** Before the account appears in
 the directory, a retry can resume setup in the unpublished database.
@@ -4220,7 +4255,8 @@ only, never for real use. Known risks:
   over plain HTTP and `ws://`. On a LAN `http://` origin
   the device key is stored in clear in `localStorage`
   ([M4 app and device keys](#m4-app-and-device-keys)). `pnpm dev:pair`
-  prints a one-time pairing link: treat it as a secret.
+  prints a one-time pairing link, including for [first owner setup](#first-owner-setup):
+  treat it as a secret.
 - **Development secrets.** `.env.hot` holds the development database
   passwords, generated on the first run with mode `0600` and ignored by
   git. The database publishes no host port; it is reachable only from the

@@ -110,8 +110,9 @@ export function PairingPage({
         </div>
         <div className="flex flex-col gap-3">
           <p className="text-sm font-medium text-foreground">
-            Paste the invitation for your account or a pairing link from another
-            device. For the original owner account, run this on the engine host:
+            Paste your invitation or a pairing link from another device. To set
+            up the owner account or pair another device for that account, run
+            this on the engine host:
           </p>
           <code
             className="
@@ -143,7 +144,10 @@ export function PairingPage({
               : inApp
                 ? // Opened, it would pair the web browser instead.
                   "paste the printed link below."
-                : "open the printed link on this device, or paste it below."}
+                : "open the printed link on this device, or paste it below."}{" "}
+            On a new server, the link lets you sign up as the owner. Choose a
+            username and display name to create your account and pair this
+            device.
           </p>
         </div>
         <form noValidate onSubmit={submit} className="flex flex-col gap-4">

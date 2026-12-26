@@ -33,6 +33,13 @@ pub(super) fn display_name(input: &str) -> Result<&str, Fault> {
     Ok(name)
 }
 
+pub(super) fn profile_error(err: sqlx::Error) -> Fault {
+    match err.as_database_error() {
+        Some(error) if error.is_unique_violation() => Fault::Conflict,
+        _ => Fault::from(err),
+    }
+}
+
 /// Keep the authenticating device locked through a control-plane change. On
 /// the primary workspace use one connection; elsewhere the workspace side is
 /// read-only and serves only to hold locks. Never split writes between them.
@@ -141,16 +148,62 @@ pub(super) async fn invite(state: &AppState, device: i64, me: &str) -> Result<St
     Ok(hex::encode(token))
 }
 
-pub(super) async fn pending(db: impl PgExecutor<'_>, hash: &[u8; 32]) -> Result<bool, Fault> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM croffle.member_invites i \
+pub(super) enum Invitation {
+    Owner,
+    Member,
+}
+
+/// Only the stored digest determines which account the link can set up.
+pub(super) async fn pending(
+    db: impl PgExecutor<'_>,
+    hash: &[u8; 32],
+) -> Result<Option<Invitation>, Fault> {
+    let owner: Option<bool> = sqlx::query_scalar(
+        "SELECT true FROM croffle.owner_setup WHERE hash = $1 AND expires_at > clock_timestamp() \
+         UNION ALL \
+         SELECT false FROM croffle.member_invites i \
          JOIN croffle.users u ON u.id = i.invited_by \
          WHERE i.hash = $1 AND i.expires_at > clock_timestamp() \
-         AND u.provisioned AND NOT u.suspended AND u.role IN ('owner', 'admin'))",
+         AND u.provisioned AND NOT u.suspended AND u.role IN ('owner', 'admin')",
     )
     .bind(hash.as_slice())
-    .fetch_one(db)
-    .await?)
+    .fetch_optional(db)
+    .await?;
+    Ok(owner.map(|owner| {
+        if owner {
+            Invitation::Owner
+        } else {
+            Invitation::Member
+        }
+    }))
+}
+
+/// The original workspace and its directory share a database. Lock the
+/// setup row before checking the deadline, so a concurrent replacement,
+/// first pairing or expiry while waiting cannot authorize this update.
+async fn claim_owner(
+    tx: &mut Tx,
+    hash: &[u8; 32],
+    username: &str,
+    name: &str,
+    from: Contact,
+) -> Result<Credentials, Fault> {
+    lock_users(tx).await?;
+    sqlx::query(
+        "WITH setup AS (SELECT owner_id, expires_at FROM croffle.owner_setup \
+                        WHERE hash = $1 FOR UPDATE) \
+         UPDATE croffle.users u SET username = $2, name = $3 FROM setup \
+         WHERE u.id = setup.owner_id AND u.is_primary AND u.role = 'owner' \
+         AND setup.expires_at > clock_timestamp() RETURNING u.id",
+    )
+    .bind(hash.as_slice())
+    .bind(username)
+    .bind(name)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(profile_error)?
+    .ok_or(Fault::Unauthorized)?;
+    Auth::first_device(tx, None, from).await
 }
 
 /// Lock the single unpublished workspace across creation and migration, not
@@ -160,7 +213,7 @@ async fn stage(tx: &mut Tx, hash: &[u8; 32], username: &str) -> Result<String, F
     let id: String = sqlx::query_scalar("SELECT id FROM croffle.member_setup FOR UPDATE")
         .fetch_one(&mut **tx)
         .await?;
-    if !pending(&mut **tx, hash).await? {
+    if !matches!(pending(&mut **tx, hash).await?, Some(Invitation::Member)) {
         return Err(Fault::Unauthorized);
     }
     let taken: bool = sqlx::query_scalar(
@@ -179,6 +232,7 @@ async fn stage(tx: &mut Tx, hash: &[u8; 32], username: &str) -> Result<String, F
 
 pub(super) async fn join(
     state: &AppState,
+    invitation: Invitation,
     hash: &[u8; 32],
     handle: &str,
     name: &str,
@@ -188,6 +242,12 @@ pub(super) async fn join(
     let name = display_name(name)?;
     let pass = state.drain().interactive()?;
     let accounts = &state.accounts;
+    if let Invitation::Owner = invitation {
+        let mut tx = accounts.control().begin().await?;
+        let credentials = claim_owner(&mut tx, hash, &username, name, from).await?;
+        tx.commit().await?;
+        return Ok(credentials);
+    }
     let registry = accounts.registry()?;
     let _setup = registry.provisioning.lock().await;
     let mut tx = accounts.control().begin().await?;
@@ -237,7 +297,7 @@ pub(super) async fn join(
 
     // Only the directory commit publishes this route. An interrupted local
     // commit cannot leave a reachable device or an account without a key.
-    let credentials = Auth::first_device(&mut local, &route, from).await?;
+    let credentials = Auth::first_device(&mut local, Some(&route), from).await?;
     local.commit().await?;
     let accounts = accounts.clone();
     tokio::spawn(async move {

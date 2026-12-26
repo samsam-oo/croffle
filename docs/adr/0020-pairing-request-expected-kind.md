@@ -6,6 +6,8 @@
 - Item 1 amended by [0180](0180-member-invitations-in-settings.md)
   (proposed): only a member invitation accepts profile fields. Ordinary
   device and node links keep the exact request shape below.
+- Item 1 further amended by [0183](0183-first-owner-setup.md)
+  (proposed): the first owner's setup link also accepts profile fields.
 
 ## Context
 

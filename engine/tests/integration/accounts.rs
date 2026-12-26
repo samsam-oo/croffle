@@ -1,5 +1,5 @@
-//! Account management over one listener. Only the first pairing link comes
-//! from the operator. Members and additional devices join through the app.
+//! Account management over one listener, including operator-issued links
+//! for the original workspace and invitations issued in the app.
 
 use std::net::SocketAddr;
 
@@ -11,10 +11,12 @@ use croffle_engine::ingress::IngressPolicy;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 
+use crate::binary::device_token;
 use crate::fakes::Fakes;
 use crate::mcp::pair;
 use crate::support::{self, Harness, RawResponse, TestDb, TestServer};
 
+mod owner;
 mod social;
 
 pub(super) const ACCOUNTS: &str = "/api/accounts";
@@ -58,7 +60,7 @@ pub(super) async fn finish(harness: Harness) {
     harness.db.drop_database().await;
 }
 
-fn parsed(response: RawResponse, expected: u16) -> Value {
+pub(super) fn parsed(response: RawResponse, expected: u16) -> Value {
     assert_eq!(response.status, expected);
     response.assert_security_headers();
     serde_json::from_str(&response.body).expect("JSON response")
@@ -68,11 +70,16 @@ async fn pairing(addr: SocketAddr, body: &Value) -> RawResponse {
     support::request_with_body(addr, "POST", "/api/pair", &[JSON], &body.to_string()).await
 }
 
-async fn redeem(addr: SocketAddr, token: &Value, kind: &str) -> RawResponse {
+pub(super) async fn redeem(addr: SocketAddr, token: &Value, kind: &str) -> RawResponse {
     pairing(addr, &json!({"kind":kind, "token":token})).await
 }
 
-async fn onboard(addr: SocketAddr, token: &Value, username: &str, name: &str) -> RawResponse {
+pub(super) async fn onboard(
+    addr: SocketAddr,
+    token: &Value,
+    username: &str,
+    name: &str,
+) -> RawResponse {
     pairing(
         addr,
         &json!({"kind":"device", "token":token, "username":username, "name":name}),
@@ -111,7 +118,7 @@ impl Device {
         Self::authenticated(harness.addr(), number, key).await
     }
 
-    async fn from_pairing(addr: SocketAddr, response: RawResponse) -> Self {
+    pub(super) async fn from_pairing(addr: SocketAddr, response: RawResponse) -> Self {
         let body = parsed(response, 200);
         assert_eq!(body["kind"], "device");
         let number = body["id"].as_i64().expect("device ID");
@@ -207,6 +214,10 @@ async fn an_existing_profile_and_room_belong_to_the_already_paired_owner() {
     let people = alice.get(PEOPLE).await;
     assert_eq!(people["profile"]["id"], user);
     assert_eq!(people["rooms"][0]["room"], timeline);
+    let token = device_token(&db).await;
+    let extra = Device::from_pairing(alice.addr, redeem(alice.addr, &token, "device").await).await;
+    assert_ne!(extra.number, alice.number);
+    assert_eq!(extra.get(ACCOUNTS).await["me"], snapshot["me"]);
     Harness { db, pool, server }.finish().await;
 }
 
@@ -280,6 +291,10 @@ async fn invitations_are_single_use_and_authority_follows_the_role_not_the_datab
     owner.post(ACCOUNTS, &transfer).await;
     assert_eq!(eve.get(ACCOUNTS).await["me"]["role"], "owner");
     assert_eq!(owner.get(ACCOUNTS).await["me"]["role"], "admin");
+    let token = device_token(&harness.db).await;
+    let extra = Device::from_pairing(owner.addr, redeem(owner.addr, &token, "device").await).await;
+    assert_eq!(extra.user, owner.user);
+    assert_eq!(extra.get(ACCOUNTS).await["me"]["role"], "admin");
     let outstanding = bob.invitation().await;
     let demote = json!({"op":"role", "user":bob.user, "role":"member"});
     owner.deny(ACCOUNTS, &demote).await;

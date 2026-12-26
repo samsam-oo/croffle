@@ -315,8 +315,9 @@ prints a summary of the gates that passed. Gates, in order:
   consent when a key is stored, and the return to the app's setup. No gate runs
   the setup page with the app. By hand on iPhone, Mac, and Windows, with a throwaway
   link that is never put into a report: pasting an ordinary device link pairs
-  in one step; a [member invitation](#shared-room-checks) opens the profile
-  form on the engine's page without asking for the link again; the address
+  in one step; [first owner setup and member invitations](#shared-room-checks)
+  open the same profile form on the engine's page without asking for the
+  link again; the address
   alone opens a paired server, and otherwise asks for
   the full one on the same screen; a used link, "Disconnect", and a revoked
   device lead back there with the origin alone in the field; a second link for
@@ -419,8 +420,9 @@ prints a summary of the gates that passed. Gates, in order:
   authentication, one small raw frame) on another; every child process
   gets an empty `HOME` inside the run directory and no XDG or state
   variables. The demo pastes a node link from `croffle-engine pair node`
-  into the device pairing form and checks that it is refused, pairs a
-  device through that form, opens "Add node", checks its install and
+  into the device pairing form and checks that it is refused, pairs the
+  first device by entering the owner's username and display name through
+  that form, opens "Add node", checks its install and
   pair lines for every OS (no link, token, or origin in them), copies the
   one-time node link with the dialog's button, checks that an unpaired
   browser refuses it as a device link without spending it, pairs the
@@ -991,12 +993,30 @@ data. Report the device, Android version and which steps actually ran.
 
 For [ADR 0159](adr/0159-independent-accounts.md),
 [ADR 0163](adr/0163-local-accounts-and-friends.md),
-[ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md) and
-[ADR 0180](adr/0180-member-invitations-in-settings.md) (proposed), distinguish
+[ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md),
+[ADR 0180](adr/0180-member-invitations-in-settings.md) and
+[ADR 0183](adr/0183-first-owner-setup.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
 
+- Try [first owner setup](security.md#first-owner-setup) on a fresh
+  installation, also after pairing and revoking a node first. Use the
+  operator command twice. The older link must fail even if already open.
+  Check the latest link as a node, then as a device: `401`, then `422`,
+  no profile change or device. Exercise invalid names, an extra role
+  field, expiry during entry and shared pairing limits.
+- Race two valid submissions with different profiles. Only one may
+  succeed. Check the winning names, one working device, no replay and
+  the same owner ID, role, original database and workspace contents.
+  Check that a failed device write cannot leave a changed profile.
+  Compare the form with a member invitation in browser and native setup:
+  no role field, second token prompt or separate sign-in.
+- Check ordinary operator and self-pairing links after setup. No profile
+  step or ability to rename the account. Restart, revoke all devices and
+  try the operator command again. Repeat after upgrading an installation
+  with only revoked device history and after transferring ownership:
+  still the original account, no return to setup.
 - Upgrade an installation with devices, private history and a shared room.
   Check that the first owner keeps them. Check restart, ownership transfer
   without data transfer, and suspension and resumption with paired devices
