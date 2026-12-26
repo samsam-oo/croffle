@@ -48,6 +48,21 @@
   and model choice and the Connect AI card again, for the bot the draft
   addresses, and a choice made for one member is never sent to
   another.
+- Amended in part by:
+  [0085](0085-lead-answers-and-may-bring-in-others.md) item 10
+  (proposed; the owner directed on 2026-12-22 that a group chat offer no
+  model choice and every bot there answer with its own saved default
+  model): this choice, effort and Fast mode included, exists only in
+  direct chats, for no member of a group, and a group message carrying a
+  `ChatModel` is refused with `invalid`. What 0063 brought back above no
+  longer applies. Direct chats are unchanged.
+- Superseded in part by:
+  [0092](0092-default-model-in-settings-and-for-a-new-bot.md) (proposed):
+  the Connect AI card and its "More accounts" (items 1 and 6) are removed.
+  While nothing can answer, a button in this control's place opens
+  Settings, or, with an account signed in, a dialog that saves the bot's
+  default ([0137](0137-select-a-bots-default-model-in-chat.md), proposed).
+  The rest of this ADR stands.
 
 ## Context
 

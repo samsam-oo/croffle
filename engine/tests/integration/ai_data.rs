@@ -6,7 +6,9 @@
 //! directory before the metadata and drops every step of the account,
 //! leaving the unbound Auto step when nothing else remains. Also the
 //! engine-wide helper: its stored choice, and its one-shot runs, which use
-//! exactly the chosen account or, on Automatic, Luna first.
+//! exactly the chosen account or, on Automatic, Luna first. And bots
+//! created with an account and model, stored together or not at all.
+//! Setting a default model from a chat is in `ai_data/default_model.rs`.
 
 use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
@@ -24,6 +26,8 @@ use sqlx::PgPool;
 
 use crate::fakes::{Fakes, Model, TOKEN_A, TOKEN_B};
 use crate::support::{self, RawResponse, TestDb, TestServer};
+
+mod default_model;
 
 const JSON: &str = "Content-Type: application/json";
 
@@ -752,6 +756,167 @@ async fn accounts_and_choices_are_validated_metadata() {
         Some(3)
     );
     assert_eq!(attempts(&engine.pool, bot).await, chosen);
+
+    engine.finish().await;
+}
+
+/// Rows a bot creation adds to: bots, sessions, settings, and events.
+async fn roster_rows(pool: &PgPool) -> (i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM croffle.bots), \
+                (SELECT count(*) FROM croffle.sessions), \
+                (SELECT count(*) FROM croffle.settings), \
+                (SELECT count(*) FROM croffle.events)",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("count roster rows")
+}
+
+#[tokio::test]
+async fn a_new_bot_keeps_the_model_it_was_created_with() {
+    let engine = Engine::start().await;
+    engine.default_bot().await;
+    data::seed(&engine.pool, "codex").await.expect("seed");
+    let codex = engine.add_account("codex", "Codex").await;
+    let claude = engine.add_account("claude", "Claude").await;
+    engine.sign_in(codex, "codex", TOKEN_A).await;
+    engine.sign_in(claude, "claude", TOKEN_B).await;
+
+    for (name, account, provider, kind, model) in [
+        ("Named", claude, "claude", Provider::Claude, "opus"),
+        ("Auto", codex, "codex", Provider::Codex, ""),
+    ] {
+        let response = engine
+            .post(
+                "/api/bots",
+                &json!({ "name": name, "ai": { "account_id": account, "model": model } })
+                    .to_string(),
+            )
+            .await;
+        assert_eq!(response.status, 201, "{response:?}");
+        let created = body(&response);
+        assert_eq!(created.as_object().map(|fields| fields.len()), Some(1));
+        let session = created["session_id"].as_i64().expect("session id");
+        let bot: i64 = sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
+            .bind(session)
+            .fetch_one(&engine.pool)
+            .await
+            .expect("bot of the new session");
+        assert_eq!(
+            bot_entry(&engine.get().await, bot)["steps"],
+            json!([step(provider, Some(account), model)])
+        );
+        assert_eq!(
+            attempts(&engine.pool, bot).await,
+            [(account, kind, model.to_owned(), 0)]
+        );
+        // The bot is announced before the choice that names it.
+        let events: Vec<(String, String)> = sqlx::query_as(
+            "SELECT kind, text FROM croffle.events WHERE bot_id = $1 ORDER BY cursor",
+        )
+        .bind(bot)
+        .fetch_all(&engine.pool)
+        .await
+        .expect("events of the new bot");
+        assert_eq!(
+            events,
+            [
+                ("bot".to_owned(), name.to_owned()),
+                ("session".to_owned(), String::new()),
+                ("settings_changed".to_owned(), format!("bot.{bot}.ai")),
+            ]
+        );
+    }
+
+    // A bot created by name alone stores no choice and follows the default.
+    let plain = engine.add_bot("Plain").await;
+    assert_eq!(engine.changes(Some(plain)).await, 0);
+    let stored: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.settings WHERE key = $1)")
+            .bind(format!("bot.{plain}.ai"))
+            .fetch_one(&engine.pool)
+            .await
+            .expect("stored choice");
+    assert!(!stored);
+    assert_eq!(
+        bot_entry(&engine.get().await, plain)["steps"],
+        json!([step("codex", None, "")])
+    );
+
+    engine.finish().await;
+}
+
+#[tokio::test]
+async fn a_refused_model_creates_no_bot() {
+    let engine = Engine::start().await;
+    engine.default_bot().await;
+    let account = engine.add_account("claude", "Claude").await;
+    let unchecked = engine.add_account("claude", "Unchecked").await;
+    let signed_out = engine.add_account("codex", "Signed out").await;
+    engine.sign_in(account, "claude", TOKEN_A).await;
+    data::checked(&engine.pool, signed_out, false, None)
+        .await
+        .expect("signed out");
+    let before = roster_rows(&engine.pool).await;
+
+    let fake_key = format!("sk-{}-{}", "proj", "Ab1".repeat(14));
+    for ai in [
+        Value::Null,
+        json!({}),
+        json!([]),
+        json!([account, "opus"]),
+        json!({ "account_id": account }),
+        json!({ "model": "opus" }),
+        json!({ "account_id": null, "model": "" }),
+        json!({ "account_id": account.to_string(), "model": "" }),
+        json!({ "account_id": account, "model": null }),
+        json!({ "account_id": account, "model": "a b" }),
+        json!({ "account_id": account, "model": "-opus" }),
+        json!({ "account_id": account, "model": "a".repeat(97) }),
+        json!({ "account_id": account, "model": fake_key }),
+        json!({ "account_id": account, "model": "", "provider": "claude" }),
+        json!({ "account_id": 0, "model": "" }),
+        json!({ "account_id": -account, "model": "" }),
+        json!({ "account_id": signed_out + 1, "model": "" }),
+    ] {
+        let response = engine
+            .post(
+                "/api/bots",
+                &json!({ "name": "Refused", "ai": ai }).to_string(),
+            )
+            .await;
+        assert_eq!(response.status, 400, "{ai}: {response:?}");
+        assert_eq!(body(&response), json!({ "error": "invalid" }), "{ai}");
+    }
+    for id in [unchecked, signed_out] {
+        let response = engine
+            .post(
+                "/api/bots",
+                &json!({ "name": "Refused", "ai": { "account_id": id, "model": "" } }).to_string(),
+            )
+            .await;
+        assert_eq!(response.status, 409, "{response:?}");
+        assert_eq!(body(&response), json!({ "error": "conflict" }));
+    }
+    assert_eq!(roster_rows(&engine.pool).await, before);
+
+    // An account removed while the bot is being created takes the bot's
+    // creation with it, never leaving a bot that names no account.
+    let mut removal = engine.pool.begin().await.expect("begin");
+    sqlx::query("DELETE FROM croffle.ai_accounts WHERE id = $1")
+        .bind(account)
+        .execute(&mut *removal)
+        .await
+        .expect("remove the account");
+    let request = json!({ "name": "Late", "ai": { "account_id": account, "model": "" } });
+    let request = request.to_string();
+    let (response, ()) = tokio::join!(engine.post("/api/bots", &request), async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        removal.commit().await.expect("commit the removal");
+    });
+    assert_eq!(response.status, 400, "{response:?}");
+    assert_eq!(roster_rows(&engine.pool).await, before);
 
     engine.finish().await;
 }

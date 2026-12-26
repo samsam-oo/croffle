@@ -263,7 +263,7 @@ impl Ai {
         let mut command = self.command(profile)?;
         match profile.provider {
             Provider::Codex => {
-                command.args(codex::ARGS);
+                command.args(codex::ARGS).args(codex::NO_IMAGES);
             }
             Provider::Claude => {
                 command

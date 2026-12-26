@@ -56,6 +56,11 @@
   same permissions as in a direct chat): a group chat has the choice
   for this chat again, for the bot the draft addresses (the lead or a
   leading mention), with the same rules as a direct chat.
+- Amended in part by:
+  [0085](0085-lead-answers-and-may-bring-in-others.md) item 10
+  (proposed; owner-directed on 2026-12-22), which ends what 0063 brought
+  back: a group chat has no choice for this chat, and a group message
+  carrying one is refused with `invalid`. Direct chats are unchanged.
 
 ## Context
 

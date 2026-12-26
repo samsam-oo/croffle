@@ -60,6 +60,17 @@
   from the Connect AI card's "More accounts", and saves as described
   there; and the chat's model is no longer a native select but part of
   one "<account> · <model>" button. The text below is unchanged.
+- Superseded in part by:
+  [0092](0092-default-model-in-settings-and-for-a-new-bot.md) (proposed):
+  the quick switch of item 10 and the Connect AI card are removed; the
+  order is changed only in Settings.
+- Amended in part by: [0105](0105-custom-select-menus.md) (proposed): the
+  model select of item 14 is no longer native but opens croffle's own
+  menu.
+- Amended in part by:
+  [0147](0147-one-model-list-and-a-guarded-default.md) (proposed): besides
+  the body of item 5, `POST /api/ai/settings` takes one that sets the default
+  of a bot nothing can answer.
 
 ## Context
 
