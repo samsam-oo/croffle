@@ -420,7 +420,7 @@ async function dev() {
     'SIGINT',
   );
   startBrowser();
-  log('pair a device with: pnpm dev:pair http://<LAN-IP>:5173');
+  log('set up the owner or pair another device: pnpm dev:pair http://<LAN-IP>:5173');
   const result = await engine.exited;
   if (stopping) return;
   log(`the engine container stopped (${result})`);

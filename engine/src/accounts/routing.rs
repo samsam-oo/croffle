@@ -27,7 +27,7 @@ pub(crate) async fn select(
 
 /// The limiter is engine-wide, including malformed and wrong-kind tokens.
 /// Charge it before the first lookup, not again in the destination DB.
-/// Only an unspent member invitation can ask for a profile (`Ok(None)`).
+/// Only an unspent signup link can ask for a profile (`Ok(None)`).
 pub(crate) async fn pair(
     state: &AppState,
     token: &str,
@@ -37,16 +37,18 @@ pub(crate) async fn pair(
 ) -> Result<Option<Credentials>, Fault> {
     state.auth.admit(from.ip).await?;
     let hash = auth::decode(token).ok_or(Fault::Unauthorized)?;
-    if kind == Kind::Device && directory::pending(state.accounts.control(), &hash).await? {
+    if kind == Kind::Device
+        && let Some(invitation) = directory::pending(state.accounts.control(), &hash).await?
+    {
         let Some((username, name)) = profile else {
             return Ok(None);
         };
-        return directory::join(state, &hash, username, name, from)
+        return directory::join(state, invitation, &hash, username, name, from)
             .await
             .map(Some);
     }
-    // A submission from the onboarding form must never pair an existing
-    // account or a node, even when the supplied token is otherwise valid.
+    // A submission from the onboarding form must never redeem an ordinary
+    // device or node token, even when the supplied token is otherwise valid.
     if profile.is_some() {
         return Err(Fault::Unauthorized);
     }

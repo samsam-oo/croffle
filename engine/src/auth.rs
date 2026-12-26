@@ -272,6 +272,30 @@ impl Auth {
         Ok(bytes)
     }
 
+    /// Operator only. Replace the outstanding first-owner link, or return
+    /// `None` if setup was already complete when the command began. Never
+    /// put these secrets in `pairing_tokens`: they require a profile.
+    pub async fn issue_owner_setup(&self) -> Result<Option<String>, Fault> {
+        let pending: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.owner_setup)")
+            .fetch_one(&self.pool)
+            .await?;
+        if !pending {
+            return Ok(None);
+        }
+        // If a device paired since the check, fail instead of handing out
+        // an ordinary link to a now occupied workspace.
+        let token = secret()?;
+        sqlx::query(
+            "UPDATE croffle.owner_setup SET hash = $1, \
+             expires_at = clock_timestamp() + interval '5 minutes' RETURNING singleton",
+        )
+        .bind(digest(&token).as_slice())
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(Fault::Conflict)?;
+        Ok(Some(hex::encode(token)))
+    }
+
     /// Creates a single-use pairing token for `kind`, valid for five
     /// minutes. Expired tokens are pruned at the same time.
     pub async fn issue(&self, kind: Kind) -> Result<String, Fault> {
@@ -406,16 +430,17 @@ impl Auth {
         self.redeem_admitted(&hash, kind, from).await
     }
 
-    /// The control transaction holds the invitation and the new account's
-    /// route. Neither is visible in this workspace; there is no intermediate
-    /// pairing token that could admit another device.
+    /// Pair inside the signup transaction without an intermediate token.
+    /// Only additional workspaces need a routing prefix.
     pub(crate) async fn first_device(
         conn: &mut sqlx::PgConnection,
-        route: &[u8],
+        route: Option<&[u8]>,
         Contact { ip, client }: Contact,
     ) -> Result<Credentials, Fault> {
         let mut key = secret()?;
-        key[..ROUTE_BYTES].copy_from_slice(route);
+        if let Some(route) = route {
+            key[..ROUTE_BYTES].copy_from_slice(route);
+        }
         let id = sqlx::query_scalar(
             "INSERT INTO croffle.devices (kind, key_hash, last_ip, client) \
              VALUES ('device', $1, CAST($2::text AS inet), $3) RETURNING id",

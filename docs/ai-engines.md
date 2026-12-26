@@ -1594,7 +1594,9 @@ sign-in link.
    dc exec engine croffle-engine pair device
    ```
 
-   Open the printed link in a browser on the same machine.
+   Open the printed link in a browser on the same machine. On a fresh
+   engine, choose a username and display name to finish owner setup and
+   pair the browser within five minutes.
 2. On a fresh database, open the chat: expect "Sign in to AI in
    Settings" under the message field, and no AI switch in the chat header;
    sending `hello` should end in a failed reply, not an

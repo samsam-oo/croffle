@@ -4,9 +4,9 @@
 //!   redeems a pairing token issued for exactly that kind and answers
 //!   `{"id":n,"key":"<device key>","kind":"device"|"node"}`. A token of the
 //!   other kind is `unauthorized` like an unknown one, counts against the
-//!   limiter, and stays unused. A member invitation instead returns 422
-//!   until the recipient supplies both `username` and `name`. Only that
-//!   invitation accepts these two extra fields.
+//!   limiter, and stays unused. Owner setup and member invitations instead
+//!   return 422 until the recipient supplies both `username` and `name`.
+//!   Only those links accept these two extra fields.
 //! - `POST /api/nodes/pair` `{}` mints a single-use node pairing token,
 //!   valid for five minutes, and answers `{"token":"<pairing token>"}`. It
 //!   never mints device tokens; while

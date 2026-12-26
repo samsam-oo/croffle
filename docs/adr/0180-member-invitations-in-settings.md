@@ -11,6 +11,8 @@
   [0163](0163-local-accounts-and-friends.md) items 2 and 3 and
   [0168](0168-settings-navigation.md) item 2. Amends the request shape in
   [0020](0020-pairing-request-expected-kind.md) item 1 for invitations only.
+- Item 3 superseded in part by [0183](0183-first-owner-setup.md)
+  (proposed): first owner setup uses the same profile step.
 
 ## Context
 

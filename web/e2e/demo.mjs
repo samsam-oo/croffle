@@ -17,10 +17,10 @@
  * bot without a stored approval policy follows the Auto fallback, serving
  * web/dist; checks that a node link
  * from `croffle-engine pair node` pasted into the device pairing form is
- * refused without creating anything; pairs a device through the pairing
- * form; opens Add node in Settings → Nodes, checks its install and pair
- * commands for every OS (accessible, no link, token, or origin in them),
- * and copies the one-time
+ * refused without creating anything; signs up the owner and pairs the first
+ * device through the form; opens Add node in Settings → Nodes, checks its
+ * install and pair commands for every OS (accessible, no link, token, or
+ * origin in them), and copies the one-time
  * node link with the dialog's button; checks that an unpaired browser
  * refuses that link as a device link without spending it; pairs the node
  * with it through `croffle-node pair` on stdin with no state variable set,
@@ -7105,6 +7105,10 @@ async function demo(work) {
   const deviceLink = await pairingLink(engineEnv, origin, "device");
   await pairingField(page).fill(deviceLink);
   await pairButton.click();
+  await visible(page.getByRole("heading", { name: "Create your account" }));
+  await page.getByRole("textbox", { name: "Display name" }).fill("River");
+  await page.getByRole("textbox", { name: "Username" }).fill("river_demo");
+  await page.getByRole("button", { name: "Create account" }).click();
   await ready(page, { draft: true });
   await gone(pairingField(page));
   await assertNoKeyInDom(page, "after pairing");
@@ -7121,7 +7125,7 @@ async function demo(work) {
     firstDevices.length === 1 && firstDevices[0].kind === "device",
     "pairing did not create exactly one device",
   );
-  log("device 1 paired through the form");
+  log("the owner signed up and paired device 1 through the form");
   await checkFirstRun(page, shots);
 
   await axe(page, "the paired app (light)");
