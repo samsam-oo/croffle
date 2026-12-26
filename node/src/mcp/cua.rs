@@ -22,10 +22,20 @@
 //!   the driver's error code (see [`window_reply`]).
 //! - Observations ([`Driver::observe`]) run `<driver> mcp --legacy-mcp` and
 //!   return the text plus, for a successful capture, exactly one PNG or JPEG
-//!   of at most [`MAX_IMAGE`] bytes. `zoom` crops the screenshot of a
-//!   `get_window_state` taken first on the same connection, as the driver
-//!   requires. A window read loses only the driver's element-token hint line
-//!   (see [`drop_token_hint`]).
+//!   of at most [`MAX_IMAGE`] bytes, [`MAX_EDGE`] and [`MAX_PIXELS`]. `zoom`
+//!   crops the screenshot of a `get_window_state` taken first on the same
+//!   connection, as the driver requires. A window read loses only the
+//!   driver's element-token hint line (see [`drop_token_hint`]).
+//! - A capture that fails is answered with a fixed text for what the driver
+//!   reports: missing macOS permissions, the direct capture macOS has not
+//!   allowed yet, a display that is off (see [`obstacle`]). An input whose
+//!   capture fails is not sent.
+//! - A driver from before 0.30 cannot cap a desktop capture: it refuses the
+//!   request, so desktop pictures and desktop pointer inputs answer
+//!   [`OUTDATED`]. It ignores the cap for a window, whose picture then has
+//!   the size the driver is set to; its pointer inputs use that same frame.
+//!   A zoom of such a picture would show another region, so it also answers
+//!   [`OUTDATED`]. Nothing is tried again without the cap.
 //! - The signed app also shows Cua's agent cursor, a pointer of its own drawn
 //!   over the screen, where the AI acts. The driver removes that cursor the
 //!   moment its session closes, so inputs through the signed app share one
@@ -61,7 +71,7 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use super::PROTOCOL_VERSION;
-use super::driver::App;
+use super::driver::{App, NEEDS_PERMISSIONS};
 use crate::wire::{MAX_IMAGE, SCREEN, image_mime};
 
 /// Operator setting: absolute path of the cua-driver executable. Unset,
@@ -75,8 +85,15 @@ pub const NOT_MACOS: &str = "--computer-use is only available on macOS; elsewher
 const SIGNED_NEEDS_SCREEN: &str = "--computer-use needs the screen scope; leave \
                                    CROFFLE_NODE_SCOPES unset or add screen to it";
 
-/// Longest edge, in pixels, of every capture; desktop inputs use the same frame.
+/// Longest edge, in pixels, asked of every capture; desktop inputs use the
+/// same frame.
 const MAX_DIMENSION: u32 = 1280;
+/// Longest edge, in pixels, of an accepted image: AI providers refuse larger
+/// ones, and an image stays in their conversation.
+const MAX_EDGE: u32 = 8000;
+/// Most pixels of an accepted image: the square of the edge a driver that
+/// ignores [`MAX_DIMENSION`] for a window delivers by default.
+const MAX_PIXELS: u64 = 1568 * 1568;
 
 /// Time a request waits for the bundled app's daemon. With [`LIMIT`] and
 /// [`SHOW`] or [`REAP`] it stays below the 30 s after which the engine gives
@@ -110,6 +127,21 @@ const STARTING: &str = "computer use backend is still starting; nothing was sent
 const TIMED_OUT: &str = "computer use backend timed out";
 const INVALID: &str = "computer use backend sent an invalid response";
 const INVALID_IMAGE: &str = "computer use backend sent an invalid image";
+const NO_IMAGE: &str = "computer use backend sent no image";
+const LARGE_IMAGE: &str = "computer use backend sent an image that is too large";
+const LOST_IMAGE: &str = "Cua Driver took the picture but could not hand it over; look again";
+
+/// The driver does not know a request of this node.
+const OUTDATED: &str = "Cua Driver on this node does not support this, most likely because it is \
+                        too old: update it to 0.78.0 or later \
+                        (https://cua.ai/docs/cua-driver/quickstart), then quit and open it again";
+const NEEDS_CONSENT: &str = "macOS has not yet allowed Cua Driver to capture the screen directly: \
+                             on the Mac, run `cua-driver permissions grant` and allow the \
+                             capture macOS asks about";
+const CONSENT_UNKNOWN: &str = "Cua Driver could not find out whether macOS lets it capture the \
+                               screen directly; try again later";
+const DISPLAY_OFF: &str = "the display is off, so there is nothing to capture; wake the Mac, \
+                           then try again";
 
 /// One desktop has one pointer and keyboard: requests run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
@@ -189,6 +221,20 @@ impl Computer {
         }
         let (program, app) = super::driver::find()?;
         Ok(Self(Ok(Driver::signed(program, app))))
+    }
+
+    /// Computer Use for the desktop app's node: [`DRIVER_ENV`], or, when that
+    /// is unset on macOS, the signed app if it is there and passes its
+    /// checks. Without either it is off and the node works without it.
+    pub(crate) fn available(scopes: u32) -> Self {
+        let computer = Self::from_env(scopes);
+        if cfg!(target_os = "macos")
+            && matches!(computer.0, Err(Off::Unset))
+            && let Ok(signed) = Self::signed_app(scopes)
+        {
+            return signed;
+        }
+        computer
     }
 
     /// The app beside `croffle-node`, when it is the driver: its service
@@ -282,8 +328,10 @@ fn check(value: Option<OsString>) -> Result<Driver, Off> {
 enum Image {
     /// None: image blocks are dropped.
     Never,
-    /// Exactly one.
-    Required,
+    /// Exactly one, of the desktop, at most [`MAX_DIMENSION`] on its long edge.
+    Desktop,
+    /// Exactly one, of a window or a region of it.
+    Window,
 }
 
 /// Whether the successful observation `tool` with `arguments` carries an
@@ -395,15 +443,15 @@ impl Driver {
         if !arguments.is_object() {
             return Err("observation arguments must be an object");
         }
-        let image = if imaged(tool, &arguments) {
-            Image::Required
-        } else {
-            Image::Never
+        let image = match tool {
+            _ if !imaged(tool, &arguments) => Image::Never,
+            "get_desktop_state" => Image::Desktop,
+            _ => Image::Window,
         };
         let first = match tool {
             "list_windows" => None,
             "get_desktop_state" | "get_window_state" => {
-                if image == Image::Required {
+                if image != Image::Never {
                     arguments["max_image_dimension"] = json!(MAX_DIMENSION);
                 }
                 None
@@ -645,18 +693,13 @@ impl Connection {
     }
 
     /// Runs the calls of `plan` and reads their answer.
-    async fn exchange(&mut self, plan: Plan<'_>) -> Result<Outcome, &'static str> {
+    async fn exchange(&mut self, mut plan: Plan<'_>) -> Result<Outcome, &'static str> {
         let mut point = None;
-        if let Some((tool, arguments)) = plan.first {
+        if let Some((tool, arguments)) = plan.first.take() {
             let response = self.tool_call(tool, arguments).await?;
-            let first = if plan.window {
-                window_reply(&response)?
-            } else {
-                reply(&response)?
-            };
-            if first.error {
+            if let Some(text) = frame_failure(&response, &plan)? {
                 return Ok(Outcome {
-                    reply: first,
+                    reply: Reply { text, error: true },
                     image: Vec::new(),
                     point: None,
                 });
@@ -786,8 +829,17 @@ async fn receive(
 
 /// The content blocks of a `tools/call` response and its `isError` flag.
 fn content(response: &Value) -> Result<(&[Value], bool), &'static str> {
-    if response.get("error").is_some() {
-        return Err("computer use backend rejected the action");
+    if let Some(error) = response.get("error") {
+        // Since 0.79 the driver passes images between its processes apart
+        // from their answer, and refuses the whole answer without them.
+        let lost = error["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Frame unavailable"));
+        return Err(if lost {
+            LOST_IMAGE
+        } else {
+            "computer use backend rejected the action"
+        });
     }
     let result = &response["result"];
     let content: &[Value] = result["content"].as_array().ok_or(INVALID)?;
@@ -820,6 +872,99 @@ fn reply(response: &Value) -> Result<Reply, &'static str> {
     Ok(Reply { text, error })
 }
 
+/// The driver's error code in `state`, the structured content of a failed
+/// call or the report of a failed capture.
+fn error_code(state: &Value) -> &str {
+    ["/code", "/refusal/code", "/error/code"]
+        .into_iter()
+        .find_map(|path| state.pointer(path)?.as_str())
+        .filter(|code| {
+            (1..=MAX_CODE).contains(&code.len())
+                && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .unwrap_or("no code")
+}
+
+/// What the user has to do before the driver can do what failed with
+/// `state` and the driver's own `detail`; `None` for any other failure. The
+/// driver names some reasons only at the start of its message.
+fn obstacle(state: &Value, detail: &str) -> Option<&'static str> {
+    let code = error_code(state);
+    [
+        ("invalid_arguments", OUTDATED),
+        ("permissions_pending", NEEDS_PERMISSIONS),
+        ("direct_capture_consent_required", NEEDS_CONSENT),
+        ("direct_capture_consent_unreadable", CONSENT_UNKNOWN),
+        ("display_asleep", DISPLAY_OFF),
+    ]
+    .into_iter()
+    .find(|(reason, _)| code == *reason || detail.contains(&format!("{reason}: ")))
+    .map(|(_, text)| text)
+}
+
+/// Why a window read has no picture, from the driver's report beside its
+/// tree; `None` when it reports no failed capture.
+fn screenshot_error(state: &Value) -> Option<String> {
+    let report = state.get("screenshot_error").filter(|r| !r.is_null())?;
+    let detail = report["reason"].as_str().unwrap_or_default();
+    Some(obstacle(report, detail).map_or_else(
+        || {
+            format!(
+                "Cua Driver could not capture the window ({}); list the windows again, or read \
+                 this one with \"screenshot\": false",
+                error_code(report)
+            )
+        },
+        str::to_owned,
+    ))
+}
+
+/// Whether the capture `state` reports is larger than asked for, so the
+/// driver ignored the cap.
+fn uncapped(state: &Value) -> bool {
+    ["screenshot_width", "screenshot_height"]
+        .into_iter()
+        .any(|edge| state[edge].as_u64() > Some(MAX_DIMENSION.into()))
+}
+
+/// Why the main call of `plan` must not run after `response` to its first
+/// one, the capture its pixels refer to; `None` when it may.
+fn frame_failure(response: &Value, plan: &Plan<'_>) -> Result<Option<String>, &'static str> {
+    let (content, error) = content(response)?;
+    let state = &response["result"]["structuredContent"];
+    let input = plan.image.is_none();
+    if plan.window && state["effect"] == "refused" {
+        return window_reply(response).map(|reply| Some(reply.text));
+    }
+    let problem = if error {
+        let detail = joined(content);
+        match obstacle(state, &detail) {
+            Some(text) => text.to_owned(),
+            None if input => {
+                let target = if plan.window { "window" } else { "screen" };
+                format!(
+                    "Cua Driver could not capture the {target} ({})",
+                    error_code(state)
+                )
+            }
+            None => observed_text(detail, true),
+        }
+    } else if let Some(problem) = screenshot_error(state) {
+        problem
+    } else if !plan.window && uncapped(state) {
+        // An input to a window maps its pixels with whatever frame the
+        // driver took; the desktop and a zoom rely on the cap.
+        OUTDATED.to_owned()
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(if input {
+        format!("{problem}; nothing was sent")
+    } else {
+        problem
+    }))
+}
+
 /// The answer to an input to one window, without any of the driver's text:
 /// that can hold app names and window titles, and the engine stores the
 /// answers to inputs. Of a failure it keeps the driver's error code.
@@ -828,14 +973,7 @@ fn window_reply(response: &Value) -> Result<Reply, &'static str> {
     let state = &response["result"]["structuredContent"];
     let effect = state["effect"].as_str();
     if error || effect == Some("refused") {
-        let code = ["/code", "/refusal/code", "/error/code"]
-            .into_iter()
-            .find_map(|path| state.pointer(path)?.as_str())
-            .filter(|code| {
-                (1..=MAX_CODE).contains(&code.len())
-                    && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            })
-            .unwrap_or("no code");
+        let code = error_code(state);
         let text = if effect == Some("refused") {
             format!("the window input was refused ({code}); nothing was sent")
         } else {
@@ -890,36 +1028,112 @@ fn drop_token_hint(text: &mut String) {
 }
 
 /// Extracts the text and the checked image of an observation response.
-/// A failed observation and one that needs none never carry an image.
+/// A failed observation and one that needs none never carry an image. A
+/// window read whose capture failed is a failure, although the driver
+/// answers it as a success with the tree alone.
 fn observation(response: &Value, image: Image) -> Result<(Reply, Vec<u8>), &'static str> {
     let (content, error) = content(response)?;
+    let state = &response["result"]["structuredContent"];
+    let text = joined(content);
+    if error {
+        let text = match obstacle(state, &text) {
+            Some(obstacle) => obstacle.to_owned(),
+            None if image == Image::Desktop => {
+                format!(
+                    "Cua Driver could not capture the screen ({}); on the Mac, check that Screen \
+                     Recording is on for CuaDriver in System Settings",
+                    error_code(state)
+                )
+            }
+            None => observed_text(text, true),
+        };
+        return Ok((Reply { text, error }, Vec::new()));
+    }
     let reply = Reply {
-        text: observed_text(joined(content), error),
+        text: observed_text(text, false),
         error,
     };
-    if error || image == Image::Never {
+    if image == Image::Never {
         return Ok((reply, Vec::new()));
     }
     let mut images = content.iter().filter(|block| block["type"] == "image");
-    let (Some(block), None) = (images.next(), images.next()) else {
-        return Err(INVALID_IMAGE);
+    let block = match (images.next(), images.next()) {
+        (Some(block), None) => block,
+        (Some(_), Some(_)) => return Err(INVALID_IMAGE),
+        (None, _) => {
+            let text = screenshot_error(state).ok_or(NO_IMAGE)?;
+            return Ok((Reply { text, error: true }, Vec::new()));
+        }
     };
-    Ok((reply, decode(block)?))
+    let (bytes, (width, height)) = decode(block)?;
+    if image == Image::Desktop && width.max(height) > MAX_DIMENSION {
+        return Err(OUTDATED);
+    }
+    Ok((reply, bytes))
 }
 
-/// The bytes of an MCP image block: standard base64 of a PNG or JPEG of at
-/// most [`MAX_IMAGE`] bytes whose declared type matches its bytes.
-fn decode(block: &Value) -> Result<Vec<u8>, &'static str> {
+/// The bytes and the size in pixels of an MCP image block: standard base64
+/// of a PNG or JPEG of at most [`MAX_IMAGE`] bytes, [`MAX_EDGE`], and
+/// [`MAX_PIXELS`], whose declared type matches its bytes.
+fn decode(block: &Value) -> Result<(Vec<u8>, (u32, u32)), &'static str> {
     let data = block["data"].as_str().ok_or(INVALID_IMAGE)?;
     if data.len() > MAX_IMAGE_BASE64 {
-        return Err(INVALID_IMAGE);
+        return Err(LARGE_IMAGE);
     }
     let bytes = STANDARD.decode(data).map_err(|_| INVALID_IMAGE)?;
+    if bytes.len() > MAX_IMAGE {
+        return Err(LARGE_IMAGE);
+    }
     let mime = image_mime(&bytes).ok_or(INVALID_IMAGE)?;
     if block["mimeType"].as_str() != Some(mime) {
         return Err(INVALID_IMAGE);
     }
-    Ok(bytes)
+    let (width, height) = dimensions(&bytes).ok_or(INVALID_IMAGE)?;
+    if width.max(height) > MAX_EDGE || u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(LARGE_IMAGE);
+    }
+    Ok((bytes, (width, height)))
+}
+
+/// The width and height a PNG or JPEG that [`image_mime`] accepts declares,
+/// neither of them zero. Decodes no pixels.
+fn dimensions(image: &[u8]) -> Option<(u32, u32)> {
+    let (width, height) = if image.starts_with(b"\x89PNG") {
+        // Signature, then length and type of the `IHDR` chunk.
+        let edge = |at: usize| Some(u32::from_be_bytes(image.get(at..at + 4)?.try_into().ok()?));
+        (edge(16)?, edge(20)?)
+    } else {
+        let mut rest = image.get(2..)?;
+        loop {
+            // Any number of fill bytes may precede a marker code.
+            let marker = rest.iter().position(|byte| *byte != 0xff)?;
+            let code = *rest.get(marker)?;
+            rest = rest.get(marker + 1..)?;
+            if marker == 0 {
+                return None;
+            }
+            match code {
+                // Markers without a segment.
+                0x01 | 0xd0..=0xd7 => continue,
+                // The scan starts or the image ends without a frame header.
+                0xd8..=0xda => return None,
+                _ => {}
+            }
+            let length = usize::from(u16::from_be_bytes(rest.get(..2)?.try_into().ok()?));
+            let segment = rest.get(2..length)?;
+            // Start of frame; the other codes in its range are tables.
+            if matches!(code, 0xc0..=0xcf) && !matches!(code, 0xc4 | 0xc8 | 0xcc) {
+                let edge = |at: usize| {
+                    let edge = segment.get(at..at + 2)?.try_into().ok()?;
+                    Some(u32::from(u16::from_be_bytes(edge)))
+                };
+                // Sample precision, then height and width.
+                break (edge(3)?, edge(1)?);
+            }
+            rest = rest.get(length..)?;
+        }
+    };
+    (width > 0 && height > 0).then_some((width, height))
 }
 
 #[cfg(test)]
@@ -935,8 +1149,28 @@ pub(super) mod tests {
         bytes
     }
 
+    /// A PNG header and end of a `width` by `height` image.
+    fn sized_png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = png(64);
+        bytes[16..20].copy_from_slice(&width.to_be_bytes());
+        bytes[20..24].copy_from_slice(&height.to_be_bytes());
+        bytes
+    }
+
+    /// The segments of a `width` by `height` JPEG up to its frame header.
+    fn sized_jpeg(width: u16, height: u16) -> Vec<u8> {
+        // Application data and a Huffman table that hold a frame header's
+        // marker, a fill byte, then the baseline frame header.
+        let mut bytes = b"\xff\xd8\xff\xe0\0\x06\xff\xc0\0\x01\xff\xc4\0\x04\xff\xc0".to_vec();
+        bytes.extend_from_slice(b"\xff\xff\xc0\0\x0b\x08");
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(b"\x01\x01\x11\0\xff\xd9");
+        bytes
+    }
+
     fn jpeg() -> Vec<u8> {
-        vec![0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0xff, 0xd9]
+        sized_jpeg(500, 300)
     }
 
     fn image(mime: &str, bytes: &[u8]) -> Value {
@@ -1041,7 +1275,7 @@ pub(super) mod tests {
         let shot = png(64);
         let response = result(vec![text("desktop"), image("image/png", &shot)], false);
         assert_eq!(
-            observation(&response, Image::Required),
+            observation(&response, Image::Desktop),
             Ok((
                 Reply {
                     text: "desktop".to_owned(),
@@ -1053,7 +1287,7 @@ pub(super) mod tests {
         let crop = jpeg();
         let response = result(vec![image("image/jpeg", &crop)], false);
         assert_eq!(
-            observation(&response, Image::Required).map(|(reply, bytes)| (reply.text, bytes)),
+            observation(&response, Image::Window).map(|(reply, bytes)| (reply.text, bytes)),
             Ok(("observation completed".to_owned(), crop))
         );
     }
@@ -1063,7 +1297,7 @@ pub(super) mod tests {
         let shot = png(64);
         let failed = result(vec![text("capture error"), image("image/png", &shot)], true);
         assert_eq!(
-            observation(&failed, Image::Required),
+            observation(&failed, Image::Window),
             Ok((
                 Reply {
                     text: "capture error".to_owned(),
@@ -1086,38 +1320,184 @@ pub(super) mod tests {
         assert_eq!(
             observation(
                 &result(vec![image("image/png", &at_limit)], false),
-                Image::Required
+                Image::Window
             )
             .map(|(_, bytes)| bytes.len()),
             Ok(MAX_IMAGE)
         );
         let base64 = |data: &str| json!({"type": "image", "mimeType": "image/png", "data": data});
+        let refused = |content| observation(&result(content, false), Image::Window);
+        assert_eq!(refused(vec![text("no image")]), Err(NO_IMAGE));
+        for large in [
+            image("image/png", &png(MAX_IMAGE + 1)),
+            base64(&"A".repeat(MAX_IMAGE_BASE64 + 4)),
+        ] {
+            assert_eq!(refused(vec![large]), Err(LARGE_IMAGE));
+        }
         for content in [
-            vec![text("no image")],
             vec![image("image/png", &shot), image("image/png", &shot)],
             vec![image("image/jpeg", &shot)],
             vec![image("image/PNG", &shot)],
             vec![json!({"type": "image", "data": STANDARD.encode(&shot)})],
             vec![image("image/gif", b"GIF89a;")],
             vec![image("image/png", b"\x89PNG\r\n\x1a\n")],
-            vec![image("image/png", &png(MAX_IMAGE + 1))],
             vec![base64("not base64!")],
             vec![base64(&STANDARD.encode(&shot).replace('=', ""))],
-            vec![base64(&"A".repeat(MAX_IMAGE_BASE64 + 4))],
             vec![json!({"type": "image", "mimeType": "image/png", "data": 7})],
         ] {
-            assert_eq!(
-                observation(&result(content, false), Image::Required),
-                Err(INVALID_IMAGE)
-            );
+            assert_eq!(refused(content), Err(INVALID_IMAGE));
         }
         assert_eq!(
             observation(
                 &json!({"error": {"code": -32602, "message": "x"}}),
-                Image::Required
+                Image::Window
             ),
             Err("computer use backend rejected the action")
         );
+        // Cua Driver 0.79.3, when it lost the picture on its way.
+        let lost = "Frame unavailable. Earlier actions may have run. Do not replay.";
+        assert_eq!(
+            observation(
+                &json!({"error": {"code": -32603, "message": lost}}),
+                Image::Desktop
+            ),
+            Err(LOST_IMAGE)
+        );
+    }
+
+    #[test]
+    fn images_are_bounded_in_pixels_before_they_are_decoded() {
+        let seen = |mime, bytes: &[u8], image_of| {
+            observation(&result(vec![image(mime, bytes)], false), image_of)
+                .map(|(_, bytes)| bytes.len())
+        };
+        // Only the desktop must keep the cap: its pixels are input pixels.
+        for (width, height, desktop, window) in [
+            (1280, 800, true, true),
+            (800, 1280, true, true),
+            (1281, 800, false, true),
+            (1568, 1568, false, true),
+            (1569, 1568, false, false),
+            (MAX_EDGE, 1, false, true),
+            (MAX_EDGE + 1, 1, false, false),
+            (u32::MAX, u32::MAX, false, false),
+        ] {
+            let shot = sized_png(width, height);
+            let fits = |fits, otherwise| if fits { Ok(shot.len()) } else { Err(otherwise) };
+            let refusal = if window { OUTDATED } else { LARGE_IMAGE };
+            assert_eq!(
+                seen("image/png", &shot, Image::Desktop),
+                fits(desktop, refusal),
+                "{width}x{height}"
+            );
+            assert_eq!(
+                seen("image/png", &shot, Image::Window),
+                fits(window, LARGE_IMAGE),
+                "{width}x{height}"
+            );
+        }
+        assert_eq!(dimensions(&sized_jpeg(500, 2880)), Some((500, 2880)));
+        assert_eq!(
+            seen("image/jpeg", &sized_jpeg(500, 8001), Image::Window),
+            Err(LARGE_IMAGE)
+        );
+        // No frame header, one of a zero height, and segments cut short.
+        let whole = jpeg();
+        for broken in [
+            b"\xff\xd8\xff\xe0\0\x02\xff\xd9".to_vec(),
+            b"\xff\xd8\xff\xe0\0\x10\xff\xd9".to_vec(),
+            b"\xff\xd8\xff\xe0\0\0\xff\xd9".to_vec(),
+            sized_jpeg(500, 0),
+            [&whole[..24], b"\xff\xd9"].concat(),
+        ] {
+            assert_eq!(
+                seen("image/jpeg", &broken, Image::Window),
+                Err(INVALID_IMAGE),
+                "{broken:x?}"
+            );
+        }
+    }
+
+    /// A failed answer as cua-driver sends it over MCP.
+    fn failure(state: Value, message: &str) -> Value {
+        let mut response = result(vec![text(message)], true);
+        response["result"]["structuredContent"] = state;
+        response
+    }
+
+    #[test]
+    fn a_failed_desktop_capture_says_what_to_do_without_the_drivers_text() {
+        let unknown = "Cua Driver could not capture the screen (tool_invocation_failed); on the \
+                       Mac, check that Screen Recording is on for CuaDriver in System Settings";
+        for (state, message, expected) in [
+            // Cua Driver 0.28.1, asked for a capped picture.
+            (
+                json!({"code": "invalid_arguments", "tool": "get_desktop_state"}),
+                "get_desktop_state: invalid arguments: unknown field `max_image_dimension`, \
+                 expected `session` or `screenshot_out_file`",
+                OUTDATED,
+            ),
+            // From 0.78.0 to 0.85.1, with both permissions granted.
+            (
+                json!({"code": "tool_invocation_failed"}),
+                "Desktop screenshot failed: direct_capture_consent_required: screen capture \
+                 skipped. macOS has not yet asked",
+                NEEDS_CONSENT,
+            ),
+            (
+                json!({"code": "tool_invocation_failed"}),
+                "Desktop screenshot failed: direct_capture_consent_unreadable: screen capture \
+                 skipped.",
+                CONSENT_UNKNOWN,
+            ),
+            (
+                json!({"status": "refused", "code": "display_asleep"}),
+                "Desktop screenshot failed: display_asleep: the display is off",
+                DISPLAY_OFF,
+            ),
+            (
+                json!({"refusal": {"code": "permissions_pending"}}),
+                "waiting",
+                NEEDS_PERMISSIONS,
+            ),
+            (
+                json!({"code": "tool_invocation_failed"}),
+                "Desktop screenshot failed: /Users/me/private",
+                unknown,
+            ),
+        ] {
+            assert_eq!(
+                observation(&failure(state, message), Image::Desktop),
+                Ok((
+                    Reply {
+                        text: expected.to_owned(),
+                        error: true
+                    },
+                    Vec::new()
+                ))
+            );
+        }
+    }
+
+    /// The driver answers a window read whose capture failed as a success
+    /// with the tree alone. What the window shows never explains it.
+    #[test]
+    fn a_window_read_without_its_picture_names_the_reason() {
+        let read = |report: Value| {
+            let mut response = result(vec![text("[1] text \"display_asleep: \"")], false);
+            response["result"]["structuredContent"] = json!({"screenshot_error": report});
+            observation(&response, Image::Window).map(|(reply, _)| (reply.error, reply.text))
+        };
+        assert_eq!(
+            read(json!({
+                "code": "px_capture_unavailable",
+                "reason": "direct_capture_consent_required: screen capture skipped.",
+            })),
+            Ok((true, NEEDS_CONSENT.to_owned()))
+        );
+        let (error, other) = read(json!({"code": "px_frame_mismatch"})).expect("a reason");
+        assert!(error && other.contains("(px_frame_mismatch)"), "{other}");
+        assert_eq!(read(Value::Null), Err(NO_IMAGE));
     }
 
     #[test]
@@ -1831,21 +2211,84 @@ printf 'x' >> "$dir/ends""#;
             }
         }
 
+        /// The engine stores the answers to desktop inputs, so they carry
+        /// none of the driver's text.
         #[tokio::test]
-        async fn a_failed_frame_capture_stops_the_input() {
-            let fake = Fake::replying(&[&answer(vec![text("Capture error: denied")], true)]);
-            assert_eq!(
-                driver(&fake)
-                    .call("move_cursor", json!({"scope": "desktop", "x": 1, "y": 2}))
-                    .await,
-                Ok(Reply {
-                    text: "Capture error: denied".to_owned(),
-                    error: true
-                })
+        async fn an_input_without_its_frame_is_never_sent() {
+            let state = |state: Value, error: bool| {
+                let mut response = failure(state, "Capture error: Mail (\"Salary\")");
+                response["result"]["isError"] = json!(error);
+                response.to_string()
+            };
+            let unsent = |problem: &str| format!("{problem}; nothing was sent");
+            let old = state(json!({"code": "invalid_arguments"}), true);
+            let native = state(
+                json!({"screenshot_width": 2560, "screenshot_height": 1600}),
+                false,
             );
-            let received = fake.received();
-            assert_eq!(received.len(), 3);
-            assert_eq!(received[2]["params"]["name"], "get_desktop_state");
+            let blank = state(
+                json!({"screenshot_error": {"code": "px_capture_unavailable",
+                    "reason": "display_asleep: the display is off"}}),
+                false,
+            );
+            let denied = state(json!({"code": "denied"}), true);
+            for (frame, arguments, expected) in [
+                (&old, at(1, 2), unsent(OUTDATED)),
+                (&native, at(1, 2), unsent(OUTDATED)),
+                (
+                    &denied,
+                    at(1, 2),
+                    unsent("Cua Driver could not capture the screen (denied)"),
+                ),
+                (
+                    &denied,
+                    in_window(json!({"x": 1, "y": 2})),
+                    unsent("Cua Driver could not capture the window (denied)"),
+                ),
+                (
+                    &blank,
+                    in_window(json!({"x": 1, "y": 2})),
+                    unsent(DISPLAY_OFF),
+                ),
+            ] {
+                let fake = Fake::replying(&[frame]);
+                assert_eq!(
+                    driver(&fake).call("click", arguments).await,
+                    Ok(Reply {
+                        text: expected,
+                        error: true
+                    })
+                );
+                assert_eq!(fake.received().len(), 3);
+                assert!(sent(&fake, "click").is_empty());
+            }
+        }
+
+        /// Cua Driver 0.28.1 ignores the cap for a window: its own size is
+        /// the frame of a look and of an input, but not of its `zoom`.
+        #[tokio::test]
+        async fn a_window_larger_than_the_cap_takes_inputs_but_no_zoom() {
+            let mut frame = result(vec![image("image/png", &sized_png(1568, 980))], false);
+            frame["result"]["structuredContent"] =
+                json!({"screenshot_width": 1568, "screenshot_height": 980});
+            let fake = Fake::answering(&frame.to_string());
+            let driver = driver(&fake);
+            let click = in_window(json!({"x": 1500, "y": 4}));
+            let reply = driver.call("click", click).await;
+            assert_eq!(reply.map(|reply| reply.error), Ok(false));
+            assert_eq!(sent(&fake, "click").len(), 1);
+            let zoom = json!({"pid": 9, "window_id": 7, "x1": 0, "y1": 0, "x2": 5, "y2": 5});
+            assert_eq!(
+                driver.observe("zoom", zoom).await,
+                Ok((
+                    Reply {
+                        text: OUTDATED.to_owned(),
+                        error: true
+                    },
+                    Vec::new()
+                ))
+            );
+            assert!(sent(&fake, "zoom").is_empty());
         }
 
         #[tokio::test]
@@ -1963,7 +2406,7 @@ printf 'x' >> "$dir/ends""#;
                 driver(&fake)
                     .observe("get_window_state", json!({"pid": 9, "window_id": 7}))
                     .await,
-                Err(INVALID_IMAGE)
+                Err(NO_IMAGE)
             );
         }
 
