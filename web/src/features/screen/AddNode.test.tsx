@@ -36,6 +36,7 @@ function fakeEngine(nodes: readonly NodeInfo[] = []): Engine {
     key: KEY,
     bots: [],
     nodes,
+    defaultBrowser: false,
     devices: [],
     events: [],
     pair: vi.fn(),

@@ -1,65 +1,77 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef, type Dispatch, type SetStateAction } from "react";
 
 import type { Engine, NodeInfo } from "../connection";
 import { MESSAGES } from "../connection/client";
 import { Input } from "../../ui";
 import { Problem } from "../settings/Problem";
 
-/** Whether `field` is on screen, not unmounted or in a pane out of view. */
-function isShown(field: HTMLInputElement | null): boolean {
+/**
+ * Whether `element` is on screen, not unmounted or in a pane out of view,
+ * which a phone's Settings only makes invisible.
+ */
+export function isShown(element: HTMLElement | null): boolean {
   return (
-    field !== null && (!("checkVisibility" in field) || field.checkVisibility())
+    element !== null &&
+    (!("checkVisibility" in element) ||
+      element.checkVisibility({ visibilityProperty: true }))
   );
 }
+
+/** What was typed in a name field and is not saved yet. */
+export interface NameEdit {
+  /** The unsaved text; null while the field shows the saved name. */
+  readonly text: string | null;
+  readonly saving: boolean;
+  readonly failure: string | null;
+}
+
+export const NO_NAME_EDIT: NameEdit = {
+  text: null,
+  saving: false,
+  failure: null,
+};
 
 /**
  * A node's name as a field. Enter or leaving the field saves it, Escape
  * keeps the old name. While it is empty the node goes by the placeholder,
  * its host name or "Unnamed node", so clearing it goes back to that. A name
  * that could not be saved stays in the field, with the reason below it, until
- * it is sent again or changed; leaving the field does not send it again.
+ * it is sent again or changed; leaving the field does not send it again. The
+ * parent keeps the edit, so it outlives a field that is moved or closed.
  */
 export function NodeNameField({
   node,
   disabled,
+  edit,
+  onEdit,
   onRename,
-  onUnsaved,
 }: {
   readonly node: Pick<NodeInfo, "id" | "name" | "hostname">;
   readonly disabled: boolean;
+  readonly edit: NameEdit;
+  readonly onEdit: Dispatch<SetStateAction<NameEdit>>;
   readonly onRename: NonNullable<Engine["renameNode"]>;
-  /** Told whether the field holds text that is not saved yet. */
-  readonly onUnsaved: (unsaved: boolean) => void;
 }) {
   const { id, name = "", hostname } = node;
   const problemId = useId();
   const field = useRef<HTMLInputElement>(null);
-  /** The unsaved text; null while the field shows the saved name. */
-  const [draft, setDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-
-  const edit = (text: string | null) => {
-    setDraft(text);
-    setFailure(null);
-    onUnsaved(text !== null);
-  };
+  const { text, saving, failure } = edit;
 
   const save = () => {
-    if (draft === null || saving) return;
-    const next = draft.trim();
+    if (text === null || saving) return;
+    const next = text.trim();
     if (next === name) {
-      edit(null);
+      onEdit(NO_NAME_EDIT);
       return;
     }
-    setSaving(true);
-    setFailure(null);
+    onEdit({ text, saving: true, failure: null });
     void onRename(id, next === "" ? null : next, (message) => {
-      setFailure(message);
+      onEdit({ text, saving: true, failure: message });
       return isShown(field.current);
     }).then((saved) => {
-      setSaving(false);
-      if (saved) edit(null);
+      onEdit((current) =>
+        saved ? NO_NAME_EDIT : { ...current, saving: false },
+      );
     });
   };
 
@@ -71,24 +83,24 @@ export function NodeNameField({
         aria-busy={saving}
         aria-invalid={failure === null ? undefined : true}
         aria-describedby={failure === null ? undefined : problemId}
-        data-settings-escape={draft === null ? undefined : ""}
-        value={draft ?? name}
+        data-settings-escape={text === null ? undefined : ""}
+        value={text ?? name}
         placeholder={hostname ?? "Unnamed node"}
         autoComplete="off"
         enterKeyHint="done"
         disabled={disabled}
         readOnly={saving}
         onChange={(event) => {
-          edit(event.target.value);
+          onEdit({ ...NO_NAME_EDIT, text: event.target.value });
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Enter") {
             event.preventDefault();
             save();
-          } else if (event.key === "Escape" && draft !== null && !saving) {
+          } else if (event.key === "Escape" && text !== null && !saving) {
             event.preventDefault();
-            edit(null);
+            onEdit(NO_NAME_EDIT);
           }
         }}
         onBlur={() => {
