@@ -9,31 +9,55 @@ chat there.
 
 Nodes are managed in Settings → Connections → Nodes, and one live screen
 floats over the open chat, showing a node's desktop or a bot's browser
-with a switch between them
+(the default one, which is not a node, or one on a node, chosen with
+"Browser to view" or, once live, behind its title) with a switch between them
 ([ADR 0071](../docs/adr/0071-nodes-in-settings-and-a-floating-screen.md)
 and [ADR 0082](../docs/adr/0082-one-screen-for-computer-and-browser.md),
 proposed). `src/features/screen/` holds the floating screen and the "Add
-node" dialog, `src/features/settings/` the Nodes page. In the former,
-`ScreenPanel.tsx` is the "Screen" button, the idle popup, and the choice
-of what to show, `lifecycle.ts` when it opens, follows, and closes on its
-own, and `ViewerFrame.tsx` the frame shared by `ScreenViewer.tsx` (the
+node" dialog, `src/features/settings/` the Nodes page, a list of short rows
+whose details and access open one at a time in a dialog, on a phone in a
+sheet. In the former,
+`ScreenPanel.tsx` is the "Screen" button, the view on standby before
+"Preview", and the choice of what to show, `lifecycle.ts` when it opens,
+follows, and closes on its own, and `ViewerFrame.tsx` the frame shared by
+that view, `ScreenViewer.tsx` (the
 desktop) and `src/features/browser/` (a bot's browser). The floating
 screen opens on its own only from an `ai_screen` event that arrives live,
 never from replayed events or from the text of a tool call.
 
-"Step screenshots in chat" under the live screen, off by default, shows in
-the conversation what that screen showed at the ends of a bot's steps.
-`src/features/screen/shots.ts` copies them from the picture already on this
-page and keeps the newest 12 in page memory until the choice is cleared or
-the chat is left; `src/features/chat/ShotStrip.tsx` shows them.
+The screenshots the AI itself gets show in the open chat only inside the
+opened tool call that asked for them, or under a line in the approval card
+that is closed at first, whether or not the live screen is open
+([ADR 0086](../docs/adr/0086-continue-work-in-the-same-window-and-tab.md)
+item 10 and
+[ADR 0154](../docs/adr/0154-ai-screenshots-inside-their-tool-call.md),
+proposed). `useScreenshots` in `src/features/screen/shots.ts`
+receives them over a socket of their own while the page is visible and keeps
+the newest 12 in page memory; `src/features/chat/ShotStrip.tsx` shows them.
 
 The chat list is `src/features/roster/`, and the new-chat draft with its
 "To" picker is in `src/features/chat/` (`NewChat.tsx`, `useNewChat.ts`,
 `RecipientPicker.tsx`). A chat is created only when its first message is
 sent; until then the draft lives in page memory. The "Helper model" page
-is `src/features/ai/HelperPage.tsx` and "Archived chats"
+is `src/features/ai/HelperPage.tsx`, which also tells the user what the
+helper model is sent
+([ADR 0155](../docs/adr/0155-organize-with-bounded-chat-context.md),
+proposed), and "Archived chats"
 `src/features/settings/ArchivePage.tsx`
 ([ADR 0074](../docs/adr/0074-flat-chats-folders-and-a-helper-model.md),
+proposed).
+
+While no signed-in account answers a bot, `src/features/ai/ChatAi.tsx`
+shows another button in place of the account and model button: to Settings
+while no account is signed in, else "Select model", whose dialog
+(`SelectModel.tsx`) lists the models of every signed-in account and saves
+the bot's default for all its chats
+([ADR 0137](../docs/adr/0137-select-a-bots-default-model-in-chat.md) and
+[ADR 0147](../docs/adr/0147-one-model-list-and-a-guarded-default.md),
+proposed). It sends the order it shows, and the engine refuses the choice if
+that order changed meanwhile. The "New bot" dialog in `src/features/bots/`
+has its own, optional account and model fields
+([ADR 0092](../docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md),
 proposed).
 
 What is already loaded stays on screen while it is loaded again. A new
@@ -53,6 +77,125 @@ stay in place. "Jump to latest" keeps the messages shown until the latest
 ones have loaded. An open chat holds up to 240 events; the pieces of a
 streaming reply do not count, so a long reply never pushes the messages
 above it out.
+
+Settings → Notifications → Replies and questions turns on alerts for this
+paired device: when a bot finishes a reply, asks a question, or needs an
+approval. Only turning them on asks for permission. If denied, allow
+notifications in the system or site settings and choose "Try again".
+Alerts automatically show the bot and, in groups, the chat, with up to
+120 plain-text characters of the reply or question. These can appear on
+the lock screen and in notification history. Click an alert to open its
+chat on the same pairing.
+
+An approval alert says "Approval needed" and names the bot, not the action.
+Its only button is "Review", with "Dismiss" in Web Push where supported; it
+never approves, denies, or takes a reply. An alert with session `0`, for a
+request from Discord or Slack, opens the "Channel approvals" panel instead of
+a chat (proposed
+[ADR 0140](../docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)).
+
+Mac alerts and the notice in an HTTP tab also take a reply, or the answer
+to a simple question (text or Yes / No; in the tab also one choice). Web
+Push alerts offer "Open chat" and "Dismiss" where the browser supports
+actions, never a reply. `src/features/settings/notificationReply.ts` sends
+both kinds of response: it checks the current pairing, answers only the
+exact question that is still open, never turns an answer into a message,
+refuses `/` commands, and does not retry (proposed
+[ADR 0139](../docs/adr/0139-notification-quick-actions.md)). In the tab a
+failed send keeps the draft, and a newer notice waits while one is being
+answered. A failed response from a Mac alert shows as "Reply not sent" or
+"Answer not sent" in the app window.
+
+- On iPhone, and on Mac when the app is closed, the engine sends through
+  the configured notification gateway and Apple. The app registers with
+  the gateway and gives the engine a send token. With a signed app and
+  extension on HTTPS or trusted loopback, it also passes the paired engine
+  a key to encrypt the preview and chat destination end to end. The page
+  never stores or logs this key. Without it, including on remote plain HTTP,
+  Apple push is generic and opens only the app. If the extension cannot
+  decrypt a preview, the alert stays generic. The iPhone app disconnects
+  its live socket in the background and resumes on return.
+- While running, the Mac app shows local alerts from the live connection.
+  These also work without a gateway.
+- On HTTPS, a supported browser gets Web Push directly from the engine
+  through the browser's push service, even with the tab closed.
+- On HTTP (including localhost), only an open tab shows a dismissible
+  banner, with no system permission. The opt-in is kept in localStorage as
+  `croffle.tab-notifications` (`true` only while enabled), or just for
+  this page load if storage is unavailable.
+
+Disconnecting or unpairing ends alerts for the device.
+
+`src/preferences.ts` keeps the theme, Compact Mode, and the chat list's width
+in the Mac and Windows apps, whose private webview forgets `localStorage` when
+the app ends. It works only where the app sets `data-croffle-preferences` on
+`<html>`: it loads the three values with `load_preferences` before the first
+render and hands over changes with `save_preferences`. Browsers, the iPhone
+app, and older apps keep them in `localStorage` as before (proposed
+[ADR 0150](../docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md)).
+
+In an app that lets its user choose the server, Settings → Connections →
+Server shows the current one, and "Change server…" there and in the chat list
+once the server has been out of reach for ten seconds opens the app's own
+server setup. `src/server.ts` holds this; the app
+marks the page with `data-croffle-server`, and browsers and older apps show
+none of it.
+
+The current iPhone and Mac apps also set `data-croffle-pairing-address`
+(proposed [ADR 0152](../docs/adr/0152-pair-with-the-server-address.md)). There
+the user pastes the full pairing link, `<origin>/#pair=<PAIRING_TOKEN>`,
+into the app's own setup, and the app opens this page with that link. The page
+removes the fragment before it renders and redeems it once, or asks first if a
+key is stored. Without a key it returns to the app's setup through
+`show_server_setup`, with `{"pairing":"required"}` when it has no link and
+`{"pairing":"failed"}` when the engine refused the link, never with an address,
+link, or message. After any other failure it stays, shows the exact message, and
+offers a button to the setup. The page's own form with "Pairing link
+or token" stays for browsers, the Linux and Windows apps, older iPhone and Mac
+apps, and while an app's connection request waits for a decision.
+
+A node that the macOS or Windows app set up on its own computer is linked
+with that device
+([ADR 0138](../docs/adr/0138-desktop-menu-and-linked-node.md),
+[ADR 0146](../docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md)).
+On every
+client, Settings → Devices leads from the device to its node and Settings →
+Nodes back, and revoking the device removes both. In that app, which marks
+the page with `data-croffle-desktop`, a button beside the theme at the foot of
+the chat list shows the node's state as a colored dot, green while it runs.
+Its name and tooltip say it in words, such as "Node: Running". It opens the
+dialog "Node on this computer", made of the shared UI parts and the bot access
+list of Settings, to set up, start, change, and stop the node. The node entry
+in the app's menu opens the same dialog through the event `croffle-show-node`,
+also before the page is paired. The app gives the page four commands:
+`computer_info`, `computer_start`, `computer_stop`, and `computer_cancel`.
+Starting and cancelling wait for a confirmation of the operating system, which
+the page can neither answer nor word; `cancelled` means that the user declined
+and is no error. The page never learns the home folder's path, only
+`home_available` and `needs_review`, and sends only scopes and bots. The state
+comes as `data-croffle-node` with a `croffle-node` event on each change. The
+app also tells the page when its window is hidden and shown again
+(`croffle-hide` and `croffle-show`): hiding it ends any screen, also one that
+is pinned or under control. `src/desktop.ts` holds the events, and in
+`src/features/shell/`, `NodeStatus.tsx` the button, `ThisComputer.tsx` the
+dialog, and `computer.ts` the commands.
+
+A Mac app that marks the page with `data-croffle-screen-setup` also answers
+`computer_screen_setup`. While Screen is selected in that dialog, a section
+below the permissions shows whether croffle has Screen Recording (live view)
+and Accessibility (taking over), and whether Cua Driver, which has access of
+its own, is ready for the bots, each with one button for what is missing. A
+node that is set up shows only a line with "Set up screen", and only while
+something needs the user. The page asks with `status`, which never prompts,
+when Screen comes into view and each time the user comes back to the window,
+never on a timer. Nothing here holds up "Allow and start". An older Mac app,
+with `data-croffle-mac` alone, gets the same steps as text and no command.
+`macScreen.ts` holds the command and `ScreenSetup.tsx` the section.
+
+Navigation, menus, and interaction feedback use the short motion tokens in
+`src/tokens.css`, which also makes changes show at once when the device
+asks for reduced motion. Chat history and reopened chats do not replay the
+arrival of their messages.
 
 Design preview (dev only, fixture data, no engine): open `/#design-preview`
 on either server.

@@ -1,83 +1,36 @@
 import {
-  defaultRules,
+  closedConfig,
   isChat,
   newConfig,
+  secretsProblem,
   withOwner,
   type ChannelConfig,
 } from "../features/settings/channels";
-import type { ExistingAccount } from "../features/settings/integrations";
+import {
+  COMPOSIO_PERSONAL,
+  isUserKey,
+  type ExistingAccount,
+  type Organization,
+  type Profile,
+} from "../features/settings/integrations";
+import { aiState, saveBotAi } from "./ai";
 import { HELD } from "./fixtures";
+import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
 
 /**
  * Static stand-in for the engine's JSON API inside the DEV design preview
- * frame: Settings reads fixed AI, approval, MCP server, integration, and
- * OLLO answers, and each signed-in account's made-up model list; the Weekly
- * report chat reads and answers one Gmail account choice, and the helper
- * model and the existing app accounts added stay until the frame reloads;
- * every other request is refused with `503 {"error":"unavailable"}`. Never
- * calls the real `fetch`. The model names are synthetic: real ones only ever
- * come from the CLI.
+ * frame: Settings reads fixed AI account, approval, and integration
+ * answers, and each signed-in account's made-up model list; the Weekly
+ * report chat reads and answers one Gmail account choice, and the bots'
+ * model orders (see ai.ts), what they learn and may do, the helper model, the
+ * MCP servers with their changes, and the Composio For You profiles (see
+ * `USER_KEYS`) and existing app accounts added stay until the frame reloads,
+ * as do the changes the AI asked for (see manage.ts) once approved; every
+ * other request is refused with `503 {"error":"unavailable"}`. Never calls
+ * the real `fetch`.
+ * The model names are synthetic: real ones only ever come from the CLI.
  */
-const AI = {
-  accounts: [
-    {
-      id: 1,
-      provider: "codex",
-      label: "Work",
-      status: "signed_in",
-      last_check: 1_797_638_400,
-      account_label: "designer@example.com",
-    },
-    {
-      id: 2,
-      provider: "claude",
-      label: "Personal",
-      status: "signed_out",
-      last_check: null,
-      account_label: null,
-    },
-    {
-      id: 3,
-      provider: "claude",
-      label: "Studio",
-      status: "signed_in",
-      last_check: 1_797_638_400,
-      account_label: null,
-    },
-  ],
-  bots: [
-    // Mixed providers, and the same account again with a smaller model.
-    {
-      bot_id: 1,
-      steps: [
-        {
-          provider: "codex",
-          account_id: 1,
-          model: "sample-large",
-          effort: "high",
-          fast: true,
-        },
-        {
-          provider: "claude",
-          account_id: 3,
-          model: "sample-deep",
-          effort: "max",
-        },
-        { provider: "codex", account_id: 1, model: "sample-small" },
-      ],
-    },
-    // Its only account is signed out.
-    {
-      bot_id: 2,
-      steps: [{ provider: "claude", account_id: 2, model: "" }],
-    },
-    // No AI connected yet: the unbound Auto step.
-    ...[3, 4, 5, 6].map((id) => ({
-      bot_id: id,
-      steps: [{ provider: null, account_id: null, model: "" }],
-    })),
-  ],
-};
+
 /** What each signed-in account's CLI reports; others are unavailable. */
 const MODELS: Readonly<Record<number, unknown>> = {
   1: {
@@ -117,10 +70,12 @@ const MODELS: Readonly<Record<number, unknown>> = {
     ],
   },
 };
-/** Every approval of one policy on the same mode. */
+/** Every approval on the same mode, but MCP setup on Manual, its default. */
 function uniform(mode: "auto" | "manual") {
   return {
     commands: mode,
+    mcp: mode,
+    mcp_setup: "manual",
     computer: mode,
     channels: mode,
     soul: mode,
@@ -129,72 +84,281 @@ function uniform(mode: "auto" | "manual") {
     bots: mode,
   };
 }
-/** Each bot's approval policy: mixed, all manual, then the default Auto. */
-const APPROVALS = {
-  bots: [
+/**
+ * The approval policies that are not the default Auto, as last saved until
+ * the frame reloads: at first a mixed one and a manual one.
+ */
+const policies = new Map<number, unknown>([
+  [
+    1,
     {
-      bot_id: 1,
-      approvals: {
-        ...uniform("auto"),
-        commands: "manual",
-        computer: "manual",
-        soul: "manual",
-      },
+      ...uniform("auto"),
+      commands: "manual",
+      computer: "manual",
+      soul: "manual",
     },
-    { bot_id: 2, approvals: uniform("manual") },
-    ...[3, 4, 5, 6].map((id) => ({ bot_id: id, approvals: uniform("auto") })),
   ],
-};
+  [2, uniform("manual")],
+]);
+/** Every bot's approval policy, bots created here included. */
+function approvals() {
+  return {
+    bots: aiState().bots.map(({ bot_id: id }) => ({
+      bot_id: id,
+      approvals: policies.get(id) ?? uniform("auto"),
+    })),
+  };
+}
+function saveApprovals(body: BodyInit | null | undefined): unknown {
+  if (typeof body !== "string") {
+    return undefined;
+  }
+  const { bot_id: id, approvals: chosen } = JSON.parse(body) as {
+    bot_id: number;
+    approvals: unknown;
+  };
+  policies.set(id, chosen);
+  return { ok: true };
+}
+/** Each bot's asking mode, as last saved until the frame reloads. */
+const asking = new Map<number, unknown>([[2, "collaborative"]]);
+/** Every bot's asking mode; Balanced for one nobody changed. */
+function askingModes() {
+  return {
+    bots: aiState().bots.map(({ bot_id: id }) => ({
+      bot_id: id,
+      mode: asking.get(id) ?? "balanced",
+    })),
+  };
+}
+function saveAsking(body: BodyInit | null | undefined): unknown {
+  if (typeof body !== "string") {
+    return undefined;
+  }
+  const { bot_id: id, mode } = JSON.parse(body) as {
+    bot_id: number;
+    /** Left out when the bot's remembered answers are forgotten instead. */
+    mode?: unknown;
+  };
+  if (mode !== undefined) {
+    asking.set(id, mode);
+  }
+  return { ok: true };
+}
+/** What each bot learns, as last saved until the frame reloads. */
+const learning = new Map<number, unknown>();
+/** What every bot learns; one nobody changed learns everything. */
+function learningChoices() {
+  return {
+    bots: aiState().bots.map(({ bot_id: id }) => ({
+      bot_id: id,
+      learning: learning.get(id) ?? {
+        memory: true,
+        skills: true,
+        skill_steps: 10,
+        auto_enable: true,
+      },
+    })),
+  };
+}
+function saveLearning(body: BodyInit | null | undefined): unknown {
+  if (typeof body !== "string") {
+    return undefined;
+  }
+  const { bot_id: id, learning: chosen } = JSON.parse(body) as {
+    bot_id: number;
+    learning: unknown;
+  };
+  learning.set(id, chosen);
+  return { ok: true };
+}
+/**
+ * What each bot may do in the app, as last saved until the frame reloads.
+ * The bot whose requests wait in the chats of manage.ts was allowed to ask.
+ */
+const permissions = new Map<number, { manage: boolean }>([
+  [MANAGER, { manage: true }],
+]);
+/** Whether that bot lost it since: those requests then stay refused. */
+let revoked = false;
+/** Every bot's permissions; one nobody changed may not manage croffle. */
+function permissionChoices() {
+  return {
+    bots: aiState().bots.map(({ bot_id: id }) => ({
+      bot_id: id,
+      permissions: permissions.get(id) ?? { manage: false },
+    })),
+  };
+}
+function savePermissions(body: BodyInit | null | undefined): unknown {
+  if (typeof body !== "string") {
+    return undefined;
+  }
+  const { bot_id: id, permissions: chosen } = JSON.parse(body) as {
+    bot_id: number;
+    permissions: { manage: boolean };
+  };
+  permissions.set(id, chosen);
+  revoked ||= id === MANAGER && !chosen.manage;
+  return { ok: true };
+}
+interface PreviewMcpServer {
+  id: string;
+  name: string;
+  /** Left out when the node runs the command in `stdio` instead. */
+  url?: string;
+  stdio?: { command: string; args?: readonly string[] };
+  bot_ids: readonly number[] | null;
+  /** The node that calls it; left out when the engine does. */
+  node_id?: number;
+}
+
 /**
  * Registered MCP servers: one for a single bot, one for every bot, one for
- * none. The endpoints are reserved example names.
+ * none, then two called by the online node of fixtures.ts, the second with a
+ * command, one by its other node, and one by a node that was revoked. The
+ * engine's endpoints are reserved example names. Kept, with changes, until
+ * the frame reloads.
  */
-const MCP = {
-  servers: [
-    {
-      id: "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
-      name: "Docs search",
-      url: "https://mcp.example.com/mcp",
-      bot_ids: [1],
+let mcpServers: readonly PreviewMcpServer[] = [
+  {
+    id: "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+    name: "Docs search",
+    url: "https://mcp.example.com/mcp",
+    bot_ids: [1],
+  },
+  {
+    id: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    name: "Issue tracker",
+    url: "https://tools.example.org/v1/mcp",
+    bot_ids: null,
+  },
+  {
+    id: "5c4b3a2918f7e6d5c4b3a29180f7e6d5",
+    name: "Lab sensors",
+    url: "http://sensors.example.net:8080/mcp",
+    bot_ids: [],
+  },
+  {
+    id: "6d5c4b3a2918f7e6d5c4b3a29180f7e6",
+    name: "Figma",
+    url: "http://127.0.0.1:3845/mcp",
+    bot_ids: [1],
+    node_id: 2,
+  },
+  {
+    id: "9a8f7e6d5c4b3a2918f7e6d5c4b3a291",
+    name: "Design files",
+    stdio: {
+      command: "npx",
+      args: [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/Users/juniper/Design files",
+      ],
     },
-    {
-      id: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
-      name: "Issue tracker",
-      url: "https://tools.example.org/v1/mcp",
-      bot_ids: null,
+    bot_ids: [1, 2],
+    node_id: 2,
+  },
+  {
+    id: "7e6d5c4b3a2918f7e6d5c4b3a29180f7",
+    name: "Build logs",
+    stdio: { command: "/usr/local/bin/build-logs", args: ["--read-only"] },
+    bot_ids: null,
+    node_id: 7,
+  },
+  {
+    id: "8f7e6d5c4b3a2918f7e6d5c4b3a29180",
+    name: "Old laptop files",
+    stdio: {
+      command: "npx",
+      args: [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/Users/juniper/Documents",
+      ],
     },
-    {
-      id: "5c4b3a2918f7e6d5c4b3a29180f7e6d5",
-      name: "Lab sensors",
-      url: "http://sensors.example.net:8080/mcp",
-      bot_ids: [],
-    },
-  ],
+    bot_ids: [2],
+    node_id: 8,
+  },
+];
+/** How many servers were added, for the ID of the next one. */
+let mcpAdded = 0;
+
+/** The sign-ins that are not `none`, by server. */
+const MCP_SIGN_INS: Readonly<Record<string, string>> = {
+  "0f1e2d3c4b5a69788796a5b4c3d2e1f0": "connected",
+  a1b2c3d4e5f60718293a4b5c6d7e8f90: "reconnect",
 };
-const MCP_OAUTH = {
-  enabled: true,
-  redirect_uri: "https://engine.example.com/api/mcp/oauth/callback",
-  servers: [
-    {
-      id: "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
-      status: "connected",
-      pending: false,
-      outcome: null,
-    },
-    {
-      id: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
-      status: "reconnect",
-      pending: false,
-      outcome: null,
-    },
-    {
-      id: "5c4b3a2918f7e6d5c4b3a29180f7e6d5",
-      status: "none",
-      pending: false,
-      outcome: null,
-    },
-  ],
-};
+
+/** Answers the MCP server and sign-in routes as the engine does. */
+function mcp(
+  method: string,
+  path: string,
+  body: BodyInit | null | undefined,
+): unknown {
+  if (method === "GET") {
+    if (path === "/api/mcp") return { servers: mcpServers };
+    if (path === "/api/mcp/oauth") {
+      return {
+        enabled: true,
+        redirect_uri: "https://engine.example.com/api/mcp/oauth/callback",
+        servers: mcpServers.map(({ id }) => ({
+          id,
+          status: MCP_SIGN_INS[id] ?? "none",
+          pending: false,
+          outcome: null,
+        })),
+      };
+    }
+    return undefined;
+  }
+  if (method !== "POST" || path !== "/api/mcp" || typeof body !== "string") {
+    return undefined;
+  }
+  const change = JSON.parse(body) as { op: string } & PreviewMcpServer;
+  switch (change.op) {
+    case "add": {
+      const { name, url, stdio, bot_ids: botIds, node_id: nodeId } = change;
+      if (
+        (url === undefined) === (stdio === undefined) ||
+        (stdio !== undefined && nodeId === undefined)
+      ) {
+        return refusal(400, "invalid");
+      }
+      const lower = name.toLowerCase();
+      if (mcpServers.some((entry) => entry.name.toLowerCase() === lower)) {
+        return refusal(409, "conflict");
+      }
+      mcpAdded += 1;
+      mcpServers = [
+        ...mcpServers,
+        {
+          id: String(mcpAdded).padStart(32, "0"),
+          name,
+          ...(url === undefined ? {} : { url }),
+          ...(stdio === undefined
+            ? {}
+            : { stdio: { command: stdio.command, args: stdio.args ?? [] } }),
+          bot_ids: botIds,
+          ...(nodeId === undefined ? {} : { node_id: nodeId }),
+        },
+      ];
+      break;
+    }
+    case "assign":
+      mcpServers = mcpServers.map((entry) =>
+        entry.id === change.id ? { ...entry, bot_ids: change.bot_ids } : entry,
+      );
+      break;
+    case "remove":
+      mcpServers = mcpServers.filter(({ id }) => id !== change.id);
+      break;
+    default:
+      return undefined;
+  }
+  return { servers: mcpServers };
+}
 interface PreviewAccount {
   id: string;
   profile_id: string;
@@ -313,8 +477,8 @@ const CHOICE = {
 };
 /**
  * The sign-ins each project already has, by profile and page: Acme's on two
- * pages, one without an identity, and Home's one that asks for its user ID.
- * New project has none.
+ * pages, one without an identity, one in use here, and one turned off; Home's
+ * one that asks for its user ID and one that expired. New project has none.
  */
 const EXISTING: Readonly<
   Record<string, readonly (readonly ExistingAccount[])[]>
@@ -327,6 +491,14 @@ const EXISTING: Readonly<
         identity: "designer@example.com",
         alias: "team-slack",
         needs_user_id: false,
+      },
+      {
+        id: "ca_preview_work",
+        app: "gmail",
+        identity: "designer@example.com",
+        alias: null,
+        needs_user_id: false,
+        reason: "added",
       },
       {
         id: "ca_preview_notion",
@@ -344,6 +516,14 @@ const EXISTING: Readonly<
         alias: null,
         needs_user_id: false,
       },
+      {
+        id: "ca_preview_calendar",
+        app: "googlecalendar",
+        identity: "events@example.com",
+        alias: null,
+        needs_user_id: false,
+        reason: "disabled",
+      },
     ],
   ],
   "9f8e7d6c5b4a39281706f5e4d3c2b1a0": [
@@ -355,7 +535,54 @@ const EXISTING: Readonly<
         alias: "googledrive_quiet-harbor",
         needs_user_id: true,
       },
+      {
+        id: "ca_preview_github",
+        app: "github",
+        identity: null,
+        alias: "github_calm-fox",
+        needs_user_id: false,
+        reason: "expired",
+      },
     ],
+  ],
+};
+/** The person's own sign-ins in Composio For You, for every such profile. */
+const PERSONAL: readonly (readonly ExistingAccount[])[] = [
+  [
+    {
+      id: "ca_preview_my_gmail",
+      app: "gmail",
+      identity: "me@example.com",
+      alias: "gmail_sunny-lake",
+      needs_user_id: false,
+    },
+    {
+      id: "ca_preview_my_notion",
+      app: "notion",
+      identity: null,
+      alias: "notion_quick-heron",
+      needs_user_id: false,
+    },
+    {
+      id: "ca_preview_my_slack",
+      app: "slack",
+      identity: "me@example.com",
+      alias: null,
+      needs_user_id: false,
+      reason: "expired",
+    },
+  ],
+];
+/**
+ * The made-up user API keys that add a Composio For You profile, with their
+ * organizations: the first adds it at once, the second asks which one first.
+ * Any other `uak_` key is refused.
+ */
+const USER_KEYS: Readonly<Record<string, readonly Organization[]>> = {
+  uak_preview_one: [{ id: "org_preview_northwind", name: "Northwind" }],
+  uak_preview_many: [
+    { id: "org_preview_northwind", name: "Northwind" },
+    { id: "org_preview_studio", name: "Studio Pine" },
   ],
 };
 /** The apps every project can connect; the sign-in itself is refused. */
@@ -369,27 +596,62 @@ const APPS = [
 ];
 
 const INTEGRATIONS_PATH = "/api/integrations";
+/** The profiles, with the ones added until the frame reloads. */
+let profiles: readonly Profile[] = INTEGRATIONS.profiles;
 /** The accounts, with the existing ones added until the frame reloads. */
 let accounts: readonly PreviewAccount[] = INTEGRATIONS.accounts;
 /** The provider IDs of the existing ones added. */
 const added = new Set<string>();
 
+/** The engine's refusal of a request, with its error code. */
+function refusal(status: number, error: string): Response {
+  return new Response(JSON.stringify({ error }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** Adds a Composio For You profile, or asks which organization to use. */
+function addPersonal(name: string, key: string, orgId?: string): unknown {
+  const organizations = USER_KEYS[key];
+  if (
+    organizations === undefined ||
+    (orgId !== undefined && !organizations.some(({ id }) => id === orgId))
+  ) {
+    return refusal(400, "invalid");
+  }
+  const lower = name.toLowerCase();
+  if (profiles.some((profile) => profile.name.toLowerCase() === lower)) {
+    return refusal(409, "conflict");
+  }
+  if (orgId === undefined && organizations.length > 1) {
+    return { organizations };
+  }
+  const id = String(profiles.length + 1).padStart(32, "0");
+  profiles = [...profiles, { id, name, provider: COMPOSIO_PERSONAL }];
+  return { id };
+}
+
 /**
  * Answers the profiles and accounts, the apps and existing accounts of a
- * profile, and adds an existing account, as the engine does.
+ * profile, and adds a Composio For You profile or an existing account, as the
+ * engine does.
  */
 function integrations(
   method: string,
   body: BodyInit | null | undefined,
 ): unknown {
   if (method === "GET") {
-    return { ...INTEGRATIONS, accounts };
+    return { ...INTEGRATIONS, profiles, accounts };
   }
   if (method !== "POST" || typeof body !== "string") {
     return undefined;
   }
   const change = JSON.parse(body) as {
     op: string;
+    name?: string;
+    api_key?: string;
+    org_id?: string;
     profile_id?: string;
     search?: string;
     cursor?: string | null;
@@ -398,6 +660,12 @@ function integrations(
     label?: string;
     bot_ids?: readonly number[] | null;
   };
+  if (change.op === "add_profile") {
+    const key = change.api_key ?? "";
+    return isUserKey(key)
+      ? addPersonal(change.name ?? "", key, change.org_id)
+      : undefined;
+  }
   const profileId = change.profile_id ?? "";
   if (change.op === "apps") {
     const search = (change.search ?? "").toLowerCase();
@@ -406,11 +674,16 @@ function integrations(
       next_cursor: null,
     };
   }
-  const pages = EXISTING[profileId] ?? [];
+  const personal = profiles.some(
+    ({ id, provider }) => id === profileId && provider === COMPOSIO_PERSONAL,
+  );
+  const pages = personal ? PERSONAL : (EXISTING[profileId] ?? []);
   if (change.op === "existing") {
     const page = Number(change.cursor ?? 0);
     return {
-      accounts: (pages[page] ?? []).filter(({ id }) => !added.has(id)),
+      accounts: (pages[page] ?? []).map((account) =>
+        added.has(account.id) ? { ...account, reason: "added" } : account,
+      ),
       next_cursor: page + 1 < pages.length ? String(page + 1) : null,
     };
   }
@@ -420,6 +693,7 @@ function integrations(
   const found = pages.flat().find(({ id }) => id === change.id);
   if (
     found === undefined ||
+    found.reason !== undefined ||
     added.has(found.id) ||
     (found.needs_user_id && (change.user_id ?? "") === "") ||
     change.label === undefined ||
@@ -475,10 +749,13 @@ const connectionId = (index: number) =>
   CONNECTION.slice(0, -2) + String(index).padStart(2, "0");
 
 /**
- * Channel connections in every state: a Discord bot in use with rules of its
- * own in one channel, a refused Slack bot open to no one, a hook, and an
- * outgoing webhook turned off. Kept, with changes, until the frame reloads.
+ * Channel connections in every state: an open Discord bot with migrated
+ * settings and rules of its own in one channel, a refused Slack bot
+ * open to no one, a hook, an outgoing webhook turned off, and a Slack bot as
+ * they are added now. Kept, with changes, until the frame reloads.
  */
+const teamConfig = newConfig("discord", "Team server", 1);
+
 let connections: readonly PreviewConnection[] = [
   {
     id: connectionId(1),
@@ -487,25 +764,26 @@ let connections: readonly PreviewConnection[] = [
     identity: "100000000000000001",
     status: "connected",
     config: {
-      ...newConfig("discord", "Team server", 1),
+      ...teamConfig,
       rooms: ["200000000000000001", "200000000000000002"],
       users: ["300000000000000001"],
       roles: ["400000000000000001"],
       grants: [
-        { bot: 1, send: true, react: true, read: true },
-        { bot: 2, send: true, react: false, read: false },
+        { bot: 1, send: true, react: true, history: true },
+        { bot: 2, send: true, react: false, history: false },
       ],
+      permissions: {
+        "1": { "messages.delete": false },
+        "2": { "files.upload": true },
+      },
       rules: {
-        ...defaultRules(),
-        receive_only: false,
+        ...teamConfig.rules,
         reply: "thread",
         threads: "after_mention",
-        memory: true,
       },
       overrides: {
         "200000000000000002": {
-          ...defaultRules(),
-          receive_only: false,
+          ...teamConfig.rules,
           keywords: ["deploy", "incident"],
         },
       },
@@ -517,7 +795,7 @@ let connections: readonly PreviewConnection[] = [
     sponsor: 1,
     identity: "U0EXAMPLE1",
     status: "error",
-    config: newConfig("slack", "Design workspace", 2),
+    config: closedConfig("slack", "Design workspace", 2),
   },
   {
     id: connectionId(3),
@@ -537,6 +815,17 @@ let connections: readonly PreviewConnection[] = [
     identity: "",
     status: "disabled",
     config: { ...newConfig("outgoing", "Status page", 3), enabled: false },
+  },
+  {
+    id: connectionId(5),
+    revision: 3,
+    sponsor: 1,
+    identity: "U0EXAMPLE2",
+    status: "connected",
+    config: {
+      ...newConfig("slack", "Company workspace", 1),
+      blocked_rooms: ["C0EXAMPLE1"],
+    },
   },
 ];
 
@@ -590,13 +879,65 @@ function channels(method: string, body: BodyInit | null | undefined): unknown {
   return { enabled: true, connections };
 }
 
-const STATIC: Readonly<Record<string, unknown>> = {
-  "/api/ai": AI,
-  "/api/ai/approvals": APPROVALS,
-  "/api/mcp": MCP,
-  "/api/mcp/oauth": MCP_OAUTH,
-  "/api/hosted": { configured: false, logged_in: false },
-};
+/**
+ * Answers the exact request of an approval the AI waits on, or makes its
+ * change and only then logs how it went, as the engine does. Private values
+ * are only checked for their form, never kept, and the sample node token is
+ * in the answer alone, never in the chat.
+ */
+function manage(body: BodyInit | null | undefined): unknown {
+  if (typeof body !== "string") {
+    return undefined;
+  }
+  const {
+    approval_id: id,
+    action,
+    values = {},
+  } = JSON.parse(body) as {
+    approval_id: number;
+    action: string;
+    values?: Readonly<Record<string, string>>;
+  };
+  const change = MANAGED.find((known) => known.id === id);
+  const chats = managedChats();
+  if (revoked || change === undefined || chats?.waiting(id) !== true) {
+    return refusal(409, "conflict");
+  }
+  const { request, fields } = change;
+  if (action === "review") {
+    return { request, fields };
+  }
+  const given = Object.keys(values);
+  if (
+    action !== "approve" ||
+    given.length !== fields.length ||
+    !fields.every((field) => given.includes(field))
+  ) {
+    return refusal(400, "invalid");
+  }
+  if (request.op === "pair_node") {
+    chats.settle(id, null);
+    return { ok: true, private: { token: NODE_TOKEN } };
+  }
+  const post = JSON.stringify(request.body);
+  let made: unknown;
+  if (request.op === "change_mcp") {
+    made = mcp("POST", "/api/mcp", post);
+  } else {
+    const { token = "", app_token = "" } = values;
+    made =
+      secretsProblem(request.body.config.provider, { token, app_token }) ===
+      null
+        ? channels("POST", post)
+        : refusal(400, "invalid");
+  }
+  if (made instanceof Response) {
+    chats.settle(id, made.status === 409 ? "conflict" : "invalid");
+    return made;
+  }
+  chats.settle(id, null);
+  return { ok: true };
+}
 
 const HELPER = "/api/ai/helper";
 /** The helper model, as last saved until the frame reloads; Automatic. */
@@ -621,8 +962,58 @@ function modelsFor(body: BodyInit | null | undefined): unknown {
   return typeof accountId === "number" ? MODELS[accountId] : undefined;
 }
 
-/** Replaces `fetch` in this frame; call before any app UI. */
+/** Answers the AI routes; undefined for one the preview refuses. */
+function ai(
+  method: string,
+  path: string,
+  body: BodyInit | null | undefined,
+): unknown {
+  switch (`${method} ${path}`) {
+    case "GET /api/ai":
+      return aiState();
+    case "GET /api/ai/approvals":
+      return approvals();
+    case "POST /api/ai/approvals":
+      return saveApprovals(body);
+    case "GET /api/ai/asking":
+      return askingModes();
+    case "POST /api/ai/asking":
+      return saveAsking(body);
+    case "GET /api/ai/learning":
+      return learningChoices();
+    case "POST /api/ai/learning":
+      return saveLearning(body);
+    case "GET /api/ai/permissions":
+      return permissionChoices();
+    case "POST /api/ai/permissions":
+      return savePermissions(body);
+    case "POST /api/ai/models":
+      return modelsFor(body);
+    case "POST /api/ai/settings": {
+      const saved = saveBotAi(body);
+      return saved === null ? refusal(409, "conflict") : saved;
+    }
+    default:
+      return path === HELPER ? helperModel(method, body) : undefined;
+  }
+}
+
+/**
+ * Replaces `fetch` in this frame, and the socket of a chat's screenshots
+ * with one that never answers; call before any app UI.
+ */
 export function installFixtureApi(): void {
+  window.WebSocket = new Proxy(window.WebSocket, {
+    construct(
+      target,
+      args: [url: string | URL, protocols?: string | string[]],
+    ) {
+      const { pathname } = new URL(args[0], window.location.href);
+      return /^\/api\/sessions\/\d+\/screenshots$/.test(pathname)
+        ? { close: () => undefined }
+        : new target(...args);
+    },
+  });
   window.fetch = (input, init) => {
     const url = new URL(
       input instanceof Request ? input.url : input,
@@ -632,26 +1023,31 @@ export function installFixtureApi(): void {
     const found =
       url.origin !== window.location.origin
         ? undefined
-        : url.pathname === HELPER
-          ? helperModel(method, init?.body)
-          : url.pathname === "/api/channels"
-            ? channels(method, init?.body)
-            : url.pathname === INTEGRATIONS_PATH
-              ? integrations(method, init?.body)
-              : method === "GET"
-                ? url.pathname === CHOICES
-                  ? { choices: [choice] }
-                  : STATIC[url.pathname]
-                : method === "POST" && url.pathname === "/api/ai/models"
-                  ? modelsFor(init?.body)
+        : url.pathname.startsWith("/api/ai")
+          ? ai(method, url.pathname, init?.body)
+          : url.pathname.startsWith("/api/mcp")
+            ? mcp(method, url.pathname, init?.body)
+            : url.pathname === "/api/channels"
+              ? channels(method, init?.body)
+              : url.pathname === INTEGRATIONS_PATH
+                ? integrations(method, init?.body)
+                : method === "GET"
+                  ? url.pathname === CHOICES
+                    ? { choices: [choice] }
+                    : undefined
                   : method === "POST" && url.pathname === CHOICES
                     ? answer(init?.body)
-                    : undefined;
+                    : method === "POST" && url.pathname === "/api/manage"
+                      ? manage(init?.body)
+                      : undefined;
     return Promise.resolve(
-      new Response(JSON.stringify(found ?? { error: "unavailable" }), {
-        status: found === undefined ? 503 : 200,
-        headers: { "Content-Type": "application/json" },
-      }),
+      found === undefined
+        ? refusal(503, "unavailable")
+        : found instanceof Response
+          ? found
+          : new Response(JSON.stringify(found), {
+              headers: { "Content-Type": "application/json" },
+            }),
     );
   };
 }

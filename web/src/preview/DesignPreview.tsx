@@ -1,14 +1,18 @@
 import { Monitor, Smartphone } from "lucide-react";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 import { useAiState } from "../features/ai/ChatAi";
 import { usePairingOffer } from "../features/pairing/usePairingOffer";
 import type { TelemetryState } from "../features/settings/api";
+import type { Notifications } from "../features/settings/useNotifications";
 import type { Telemetry } from "../features/settings/useTelemetry";
 import { Controls } from "../features/shell/Controls";
+import { useCleanAddress } from "../features/shell/navigation";
+import { ThisComputer } from "../features/shell/ThisComputer";
 import { Workspace, useOpenChat } from "../features/shell/Workspace";
 import { useTheme } from "../features/theme/useTheme";
 import { Button, cn } from "../ui";
+import { aiRevision, subscribeAi } from "./ai";
 import { useFixtureEngine } from "./fixtures";
 import "./preview.css";
 
@@ -33,21 +37,46 @@ function useLocalTelemetry(): Telemetry {
 }
 
 /**
+ * The notifications setting as in the iOS app, kept in memory: this device
+ * is not registered anywhere.
+ */
+function useLocalNotifications(): Notifications {
+  const [on, setOn] = useState(false);
+  return {
+    platform: "ios",
+    online: true,
+    gateway: "https://gateway.example.com",
+    on,
+    banner: null,
+    dismiss: () => undefined,
+    hold: () => undefined,
+    switching: null,
+    problem: null,
+    choose: setOn,
+    refresh: () => undefined,
+  };
+}
+
+/**
  * The real app shell (rail, dialogs, workspace) on fixture data, rendered
- * inside the preview frame at `#design-preview-app`.
+ * inside the preview frame at `#design-preview-app`. As in the app, the node
+ * on this computer shows only where the page is marked as in the desktop app.
  */
 export function DesignPreviewApp() {
+  useCleanAddress();
   const engine = useFixtureEngine();
   const { theme, toggleTheme } = useTheme();
   const telemetry = useLocalTelemetry();
+  const notifications = useLocalNotifications();
   // No link: the preview never pairs, so no consent notice shows.
   const offer = usePairingOffer(engine, null);
   const chat = useOpenChat(engine);
-  // Fixture answers never change, so no cursor ever moves.
+  // Only a saved model order changes a fixture answer that others show.
+  const revision = useSyncExternalStore(subscribeAi, aiRevision);
   const ai = useAiState(
     engine.key,
     engine.status === "online",
-    0n,
+    revision,
     0n,
     engine.bots,
   );
@@ -65,24 +94,29 @@ export function DesignPreviewApp() {
         ai={ai}
         chat={chat}
         prompt={null}
-        controls={
+        controls={(botId) => (
           <Controls
             engine={engine}
             telemetry={telemetry}
-            aiRevision={0n}
+            notifications={notifications}
+            aiRevision={revision}
             approvalsRevision={0n}
+            askingRevision={0n}
+            learningRevision={0n}
+            permissionsRevision={0n}
             mcpRevision={0n}
             integrationsRevision={0n}
             channelsRevision={0n}
-            botId={chat.active?.bot.id}
+            botId={botId}
             onAccountsChanged={() => {
               void ai.reload();
             }}
             theme={theme}
             onToggleTheme={toggleTheme}
           />
-        }
+        )}
       />
+      <ThisComputer />
     </div>
   );
 }
@@ -98,7 +132,12 @@ type Width = "desktop" | "mobile";
 export function DesignPreview() {
   const [width, setWidth] = useState<Width>("desktop");
   return (
-    <div className="flex app-viewport flex-col bg-muted">
+    <div
+      className="
+        flex app-viewport flex-col edge-top edge-right edge-bottom edge-left
+        bg-muted
+      "
+    >
       <div className="flex shrink-0 items-center gap-2 px-3 py-1">
         <span className="text-xs font-medium text-muted-foreground">
           Design preview · fixture data
