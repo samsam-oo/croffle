@@ -1,0 +1,8 @@
+{
+  "identifier": "app.croffle.client",
+  "bundle": {
+    "macOS": {
+      "entitlements": "macos/Push.entitlements"
+    }
+  }
+}
