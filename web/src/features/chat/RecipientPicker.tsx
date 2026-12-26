@@ -5,6 +5,7 @@ import { moveInList, useFloatingList } from "../ai/floatingList";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot } from "../connection";
 import { MAX_MEMBERS } from "../connection/tree";
+import { ProfileAvatar } from "../people/ProfileAvatar";
 import { searchKey } from "../roster/TreeDialogModel";
 import {
   BottomSheetContent,
@@ -17,14 +18,26 @@ import {
   DialogTrigger,
   Input,
 } from "../../ui";
-import { namesOf, type Recipients } from "./recipients";
+import { PlainText } from "./PlainText";
+import {
+  MAX_FRIENDS,
+  namesOf,
+  type FriendRecipient,
+  type Recipients,
+} from "./recipients";
 
 /** Avatars the button shows at most; the names say the rest. */
 const SHOWN_AVATARS = 3;
 
+function recipientName({ friend, bot, label }: FriendRecipient): string {
+  return bot === null
+    ? `${label} (@${friend.username})`
+    : `${label} (bot of @${friend.username})`;
+}
+
 /**
- * One choice that alone becomes the recipient: media, a name, a detail. Its
- * visible text names it, detail included.
+ * The name picks just this recipient. The separate toggle keeps the list
+ * open to choose a group.
  */
 function Choice({
   label,
@@ -32,44 +45,110 @@ function Choice({
   media,
   pressed,
   onPick,
+  toggle,
+  disabled,
+  onToggle,
 }: {
   readonly label: string;
   readonly detail?: string | undefined;
   readonly media: ReactNode;
   readonly pressed: boolean;
   readonly onPick: () => void;
+  readonly toggle: string;
+  readonly disabled: boolean;
+  readonly onToggle: (() => void) | undefined;
 }) {
   return (
-    <Button
-      variant="ghost"
-      size="md"
-      aria-pressed={pressed}
-      onClick={onPick}
-      className="
-        min-w-0 flex-1 justify-start gap-3 px-2 py-1 text-left font-normal
-        whitespace-normal text-foreground
-        aria-pressed:bg-transparent aria-pressed:text-foreground
-        aria-pressed:hover:bg-muted aria-pressed:hover:text-foreground
-        aria-pressed:active:bg-secondary
-      "
-    >
-      {media}
-      <span
+    <li className="flex items-center gap-1">
+      <Button
+        variant="ghost"
+        size="md"
+        aria-pressed={pressed}
+        onClick={onPick}
         className="
-          flex min-w-0 flex-1 flex-col items-start
-          max-lg:flex-row max-lg:items-center max-lg:gap-2
+          min-w-0 flex-1 justify-start gap-3 px-2 py-1 text-left font-normal
+          whitespace-normal text-foreground
+          aria-pressed:bg-transparent aria-pressed:text-foreground
+          aria-pressed:hover:bg-muted aria-pressed:hover:text-foreground
+          aria-pressed:active:bg-secondary
         "
       >
-        <span
-          className={cn("min-w-0 wrap-break-word", pressed && "font-medium")}
-        >
-          {label}
+        {media}
+        <span className="flex min-w-0 flex-1 flex-col items-start wrap-anywhere">
+          <bdi className={cn(pressed && "font-medium")}>
+            <PlainText text={label} strict />
+          </bdi>
+          {detail === undefined ? null : (
+            <>
+              {" "}
+              <span className="text-xs text-muted-foreground">{detail}</span>
+            </>
+          )}
         </span>
-        {detail === undefined ? null : (
-          <span className="text-xs text-muted-foreground">{detail}</span>
-        )}
-      </span>
-    </Button>
+      </Button>
+      {onToggle === undefined ? null : (
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={toggle}
+          title={toggle}
+          disabled={disabled}
+          onClick={onToggle}
+        >
+          {pressed ? (
+            <Check aria-hidden="true" className="size-4 text-foreground" />
+          ) : (
+            <Plus aria-hidden="true" className="size-4" />
+          )}
+        </Button>
+      )}
+    </li>
+  );
+}
+
+function FriendChoice({
+  choice,
+  selected,
+  onPick,
+  onSelect,
+}: {
+  readonly choice: FriendRecipient;
+  readonly selected: readonly FriendRecipient[];
+  readonly onPick: () => void;
+  readonly onSelect: (next: readonly FriendRecipient[]) => void;
+}) {
+  const { friend, bot, label } = choice;
+  const current = selected.find((entry) => entry.friend.id === friend.id);
+  const on = current?.key === choice.key;
+  const action = on ? "Remove" : current ? "Switch to" : "Add";
+  return (
+    <Choice
+      label={label}
+      detail={
+        bot === null ? `@${friend.username}` : `Bot · @${friend.username}`
+      }
+      media={
+        bot === null ? (
+          <ProfileAvatar name={friend.name} avatar={friend.avatar} />
+        ) : (
+          <BotAvatar name={bot.name} />
+        )
+      }
+      pressed={on}
+      onPick={onPick}
+      toggle={`${action} ${recipientName(choice)}`}
+      disabled={current === undefined && selected.length >= MAX_FRIENDS}
+      onToggle={() => {
+        if (on) {
+          onSelect(selected.filter((item) => item !== current));
+        } else if (current === undefined) {
+          onSelect([...selected, choice]);
+        } else {
+          // A different bot from the same account replaces the old one.
+          onSelect(selected.map((item) => (item === current ? choice : item)));
+        }
+      }}
+    />
   );
 }
 
@@ -78,23 +157,29 @@ function Choice({
  * clear of the message field and its controls, while it fits there.
  * A press on a bot makes it the one recipient and closes the list; the
  * button at the end of its row adds it to the ones already chosen, or takes
- * it out, and keeps the list open. The first bot chosen leads. The search
- * narrows the list, and Enter in it picks the first match.
+ * it out, and keeps the list open. Local bots and friends are separate
+ * audiences: bringing your own bot into a shared chat takes another choice.
  */
 export function RecipientPicker({
   bots,
   labels,
   to,
+  friends,
+  selected,
   disabled,
   onChoose,
+  onSelect,
   wide,
 }: {
   readonly bots: readonly Bot[];
   /** Each bot's name, told apart from others of the same name. */
   readonly labels: ReadonlyMap<number, string>;
   readonly to: Recipients;
+  readonly friends: readonly FriendRecipient[];
+  readonly selected: readonly FriendRecipient[];
   readonly disabled: boolean;
   readonly onChoose: (to: Recipients) => void;
+  readonly onSelect: (next: readonly FriendRecipient[]) => void;
   readonly wide: boolean;
 }) {
   const listId = useId();
@@ -105,16 +190,29 @@ export function RecipientPicker({
   const { root, trigger, list, attributes, close, onKeyDown, onBlur } =
     useFloatingList<HTMLDivElement>(floatingShown, setOpen, "above");
 
-  const names = namesOf(to, labels);
+  const shared = selected.length > 0;
+  const names = shared
+    ? selected.map(recipientName).join(", ")
+    : to.length > 0
+      ? namesOf(to, labels)
+      : "Choose recipients";
   const several = to.length > 1;
   const full = to.length >= MAX_MEMBERS;
   const key = searchKey(query);
-  const matches = shown
-    ? bots.filter((bot) =>
-        searchKey(labels.get(bot.id) ?? bot.name).includes(key),
-      )
-    : [];
-
+  const matches =
+    !shown || key === ""
+      ? bots
+      : bots.filter((bot) =>
+          searchKey(labels.get(bot.id) ?? bot.name).includes(key),
+        );
+  const people =
+    !shown || key === ""
+      ? friends
+      : friends.filter(({ label, friend }) => {
+          const text = `${label} @${friend.username} ${friend.name}`;
+          return searchKey(text).includes(key);
+        });
+  const search = friends.length > 0 ? "Search friends and bots" : "Search bots";
   const closeList = () => {
     if (wide) close();
     else setOpen(false);
@@ -122,6 +220,10 @@ export function RecipientPicker({
   const pick = (id: number) => {
     closeList();
     onChoose([id]);
+  };
+  const pickFriend = (choice: FriendRecipient) => {
+    closeList();
+    onSelect([choice]);
   };
   const inSearch = (event: KeyboardEvent<HTMLInputElement>) => {
     // The caret's keys stay in the field; the arrows walk the list.
@@ -131,8 +233,9 @@ export function RecipientPicker({
     }
     if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    const first = matches[0];
-    if (key !== "" && first !== undefined) pick(first.id);
+    if (key === "") return;
+    if (matches[0] !== undefined) pick(matches[0].id);
+    else if (people[0] !== undefined) pickFriend(people[0]);
   };
 
   const triggerButton = (
@@ -161,6 +264,19 @@ export function RecipientPicker({
       <span className="shrink-0 font-normal text-muted-foreground">To</span>
       {/* Parts the words of the button's name; a flex row shows no space. */}{" "}
       <span className="flex shrink-0 -space-x-2">
+        {selected.slice(0, SHOWN_AVATARS).map(({ key, friend, bot }) => (
+          <span key={key} className="flex rounded-full ring-2 ring-background">
+            {bot === null ? (
+              <ProfileAvatar
+                name={friend.name}
+                avatar={friend.avatar}
+                size="sm"
+              />
+            ) : (
+              <BotAvatar name={bot.name} size="sm" />
+            )}
+          </span>
+        ))}
         {to.slice(0, SHOWN_AVATARS).map((id) => (
           <span key={id} className="flex rounded-full ring-2 ring-background">
             <BotAvatar
@@ -170,7 +286,9 @@ export function RecipientPicker({
           </span>
         ))}
       </span>
-      <span className="min-w-0 truncate">{names}</span>
+      <span className="min-w-0 truncate">
+        <PlainText text={names} strict />
+      </span>
       <ChevronDown
         aria-hidden="true"
         className={cn(
@@ -200,8 +318,8 @@ export function RecipientPicker({
         />
         <Input
           type="search"
-          aria-label="Search bots"
-          placeholder="Search bots"
+          aria-label={search}
+          placeholder={search}
           autoComplete="off"
           spellCheck={false}
           value={query}
@@ -218,21 +336,30 @@ export function RecipientPicker({
           !wide && "overflow-y-auto overscroll-contain",
         )}
       >
-        {matches.length === 0 ? (
+        {matches.length === 0 && people.length === 0 ? (
           <p
             role="status"
             className="px-2 py-4 text-center text-sm text-muted-foreground"
           >
-            No matching bots
+            {friends.length > 0
+              ? "No matching friends or bots"
+              : "No matching bots"}
           </p>
-        ) : (
-          <ul aria-label="Bots" className="flex flex-col">
-            {matches.map((bot) => {
-              const label = labels.get(bot.id) ?? bot.name;
-              const on = to.includes(bot.id);
-              return (
-                <li key={bot.id} className="flex items-center gap-1">
+        ) : null}
+        {matches.length > 0 ? (
+          <>
+            {friends.length > 0 ? (
+              <p className="px-2 py-1 text-xs text-muted-foreground">
+                My bots · Private chat
+              </p>
+            ) : null}
+            <ul aria-label="Bots" className="flex flex-col">
+              {matches.map((bot) => {
+                const label = labels.get(bot.id) ?? bot.name;
+                const on = to.includes(bot.id);
+                return (
                   <Choice
+                    key={bot.id}
                     label={label}
                     detail={several && bot.id === to[0] ? "Lead" : undefined}
                     media={<BotAvatar name={bot.name} />}
@@ -240,33 +367,45 @@ export function RecipientPicker({
                     onPick={() => {
                       pick(bot.id);
                     }}
-                  />
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`${on ? "Remove" : "Add"} ${label}`}
-                    title={`${on ? "Remove" : "Add"} ${label}`}
+                    toggle={`${on ? "Remove" : "Add"} ${label}`}
                     disabled={on ? !several : full}
-                    onClick={() => {
-                      onChoose(
-                        on ? to.filter((id) => id !== bot.id) : [...to, bot.id],
-                      );
-                    }}
-                  >
-                    {on ? (
-                      <Check
-                        aria-hidden="true"
-                        className="size-4 text-foreground"
-                      />
-                    ) : (
-                      <Plus aria-hidden="true" className="size-4" />
-                    )}
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                    onToggle={
+                      shared
+                        ? undefined
+                        : () => {
+                            onChoose(
+                              on
+                                ? to.filter((id) => id !== bot.id)
+                                : [...to, bot.id],
+                            );
+                          }
+                    }
+                  />
+                );
+              })}
+            </ul>
+          </>
+        ) : null}
+        {people.length > 0 ? (
+          <>
+            <p className="px-2 py-1 text-xs text-muted-foreground">
+              Friends and shared bots
+            </p>
+            <ul aria-label="Friends and shared bots" className="flex flex-col">
+              {people.map((choice) => (
+                <FriendChoice
+                  key={choice.key}
+                  choice={choice}
+                  selected={selected}
+                  onPick={() => {
+                    pickFriend(choice);
+                  }}
+                  onSelect={onSelect}
+                />
+              ))}
+            </ul>
+          </>
+        ) : null}
       </div>
     </>
   ) : null;
@@ -348,8 +487,8 @@ export function RecipientPicker({
             </DialogClose>
           </div>
           <DialogDescription className="sr-only">
-            Choose a bot name to make it this chat's only recipient, or use the
-            add and remove buttons to change multiple recipients.
+            Choose a name to make it this chat's only recipient, or use the add
+            and remove buttons to choose a group.
           </DialogDescription>
           <div
             ref={list}

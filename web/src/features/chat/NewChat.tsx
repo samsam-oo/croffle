@@ -4,55 +4,41 @@ import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
 import type { Bot, Engine } from "../connection";
 import { botLabels } from "../labels";
+import type { PeopleApi } from "../people/types";
 import { Composer } from "./Composer";
 import { participantsOf } from "./mention";
 import { RecipientPicker } from "./RecipientPicker";
-import { namesOf, type Recipients } from "./recipients";
+import { friendRecipients, namesOf, type Recipients } from "./recipients";
+import { SharedStart } from "./SharedStart";
 import { NEW_SESSION, type NewChatDraft } from "./useNewChat";
 
-/**
- * A chat before its first message: who it is to, the message, and the
- * account and model under it, together in the middle of the pane. On a short
- * narrow screen, as over a keyboard, the heading moves up into the header,
- * and what still does not fit scrolls, the message field in view. Sending
- * creates the chat (see `useNewChat`); leaving keeps the draft. In a chat
- * with several bots a leading mention chooses who answers, as it does in the
- * chat itself, and no model is chosen: the row for it stays, empty unless
- * the one bot asked has no account to answer with.
- */
-export function NewChat({
+interface BotDraft {
+  readonly engine: Engine;
+  readonly draft: NewChatDraft;
+  /** Only my own bots go in the private draft or the address. */
+  readonly to: Recipients;
+  readonly drafts: Map<bigint, string>;
+  readonly ai: AiView;
+  readonly models: ChatModels;
+  readonly autoFocus: boolean;
+}
+
+/** A leading mention in a group chooses who answers, as in an open chat. */
+function BotComposer({
   engine,
   draft,
   to,
   lead,
+  labels,
   drafts,
   ai,
   models,
-  navigation,
   autoFocus,
-  wide,
-  onChoose,
-}: {
-  readonly engine: Engine;
-  readonly draft: NewChatDraft;
-  /** Who it is to: at least one bot, the lead first. */
-  readonly to: Recipients;
-  /** The first bot of `to`. */
+}: BotDraft & {
   readonly lead: Bot;
-  readonly drafts: Map<bigint, string>;
-  readonly ai: AiView;
-  readonly models: ChatModels;
-  /** The way back to the list on a narrow screen. */
-  readonly navigation: ReactNode;
-  readonly autoFocus: boolean;
-  /** Whether the panes show side by side. */
-  readonly wide: boolean;
-  /** Who it is to was changed here. */
-  readonly onChoose: (to: Recipients) => void;
+  readonly labels: ReadonlyMap<number, string>;
 }) {
-  const headingId = useId();
   const { bots } = engine;
-  const labels = useMemo(() => botLabels(bots), [bots]);
   const participants = useMemo(
     () => (to.length > 1 ? participantsOf(lead.id, to, bots) : undefined),
     [to, lead.id, bots],
@@ -72,6 +58,71 @@ export function NewChat({
   });
 
   return (
+    <>
+      {chatAi.dialogs}
+      {draft.problem === null ? null : (
+        <p role="alert" className="px-1 text-sm text-destructive">
+          {draft.problem}
+        </p>
+      )}
+      <Composer
+        engine={engine}
+        bot={bot}
+        name={namesOf(to, labels)}
+        participants={participants}
+        drafts={drafts}
+        turn={0n}
+        model={chatAi.model}
+        modelRow
+        override={chatAi.override}
+        onRecipient={setAddressed}
+        autoFocus={autoFocus}
+        large
+        onSend={(text, override) => {
+          draft.send(to, text, override);
+        }}
+        sending={draft.sending}
+      />
+      <p role="status" className="sr-only">
+        {draft.sending ? "Starting the chat…" : null}
+      </p>
+    </>
+  );
+}
+
+/**
+ * A private draft creates a chat with its first message. Picking friends
+ * instead opens a separate start step, never carrying that text, its images
+ * or model into a shared chat. Only the room knows how to send a brief.
+ */
+export function NewChat({
+  lead,
+  people,
+  navigation,
+  wide,
+  onChoose,
+  ...local
+}: BotDraft & {
+  readonly lead: Bot | undefined;
+  readonly people: PeopleApi | null;
+  readonly navigation: ReactNode;
+  readonly wide: boolean;
+  readonly onChoose: (to: Recipients) => void;
+}) {
+  const headingId = useId();
+  const { engine, draft, to, drafts } = local;
+  const { bots } = engine;
+  const labels = useMemo(() => botLabels(bots), [bots]);
+  const contacts = people?.contacts;
+  const friends = useMemo(() => friendRecipients(contacts ?? []), [contacts]);
+  // Keep only the addresses: re-check availability and permissions on refresh.
+  const [keys, setKeys] = useState<readonly string[]>([]);
+  const selected = keys.flatMap(
+    (key) => friends.find((choice) => choice.key === key) ?? [],
+  );
+  const shared = keys.length > 0;
+
+  return (
     <section
       aria-labelledby={headingId}
       className="relative flex min-h-0 flex-1 flex-col bg-background chat-pane"
@@ -85,7 +136,6 @@ export function NewChat({
       >
         {navigation}
       </div>
-      {chatAi.dialogs}
       <div
         className="
           flex min-h-0 new-chat-offset flex-1 flex-col overflow-y-auto
@@ -124,12 +174,20 @@ export function NewChat({
             <RecipientPicker
               bots={bots}
               labels={labels}
-              to={to}
+              to={shared ? [] : to}
+              friends={friends}
+              selected={selected}
               wide={wide}
-              disabled={draft.sending}
-              onChoose={onChoose}
+              disabled={draft.sending || (shared && people?.busy === true)}
+              onChoose={(next) => {
+                if (shared) setKeys([]);
+                onChoose(next);
+              }}
+              onSelect={(next) => {
+                setKeys(next.map((choice) => choice.key));
+              }}
             />
-            {participants === undefined ? null : (
+            {shared || to.length < 2 ? null : (
               <p
                 className="
                   px-2 text-xs text-muted-foreground
@@ -141,32 +199,28 @@ export function NewChat({
               </p>
             )}
           </div>
-          {draft.problem === null ? null : (
-            <p role="alert" className="px-1 text-sm text-destructive">
-              {draft.problem}
+          {shared ? (
+            people === null || selected.length !== keys.length ? (
+              <p role="alert" className="px-2 text-sm text-destructive">
+                A friend or bot is no longer available. Choose recipients again.
+              </p>
+            ) : (
+              <SharedStart
+                key={keys.join(",")}
+                people={people}
+                selected={selected}
+                labels={labels}
+                online={engine.status === "online"}
+                privateDraft={drafts.has(NEW_SESSION)}
+              />
+            )
+          ) : lead === undefined ? (
+            <p className="px-2 text-sm text-muted-foreground">
+              Choose a friend or a shared bot to start a chat.
             </p>
+          ) : (
+            <BotComposer {...local} lead={lead} labels={labels} />
           )}
-          <Composer
-            engine={engine}
-            bot={bot}
-            name={namesOf(to, labels)}
-            participants={participants}
-            drafts={drafts}
-            turn={0n}
-            model={chatAi.model}
-            modelRow
-            override={chatAi.override}
-            onRecipient={setAddressed}
-            autoFocus={autoFocus}
-            large
-            onSend={(text, override) => {
-              draft.send(to, text, override);
-            }}
-            sending={draft.sending}
-          />
-          <p role="status" className="sr-only">
-            {draft.sending ? "Starting the chat…" : null}
-          </p>
         </div>
       </div>
     </section>

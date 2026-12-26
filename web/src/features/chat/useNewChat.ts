@@ -25,7 +25,7 @@ function createProblem(error: unknown): string {
   return "Not sent. Check the connection and try again.";
 }
 
-/** The one unsent new chat of this page. */
+/** The unsent private chat. A shared chat never takes over this draft. */
 export interface NewChatDraft {
   /** Who it is to, or was last; null before it was first opened. */
   readonly to: Recipients | null;
