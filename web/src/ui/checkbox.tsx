@@ -102,6 +102,7 @@ export function CheckboxRow({
           hover:bg-muted
           focus-visible:outline-2 focus-visible:outline-offset-2
           focus-visible:outline-ring
+          enabled:active:bg-secondary
           disabled:cursor-not-allowed disabled:opacity-50
           disabled:hover:bg-transparent
           aria-checked:bg-selected
@@ -132,7 +133,7 @@ export function CheckboxRow({
 }
 
 /** The box of a checkbox; it answers the hover and press of its `group`. */
-function CheckboxBox({ checked }: { readonly checked: boolean }) {
+export function CheckboxBox({ checked }: { readonly checked: boolean }) {
   return (
     <span
       aria-hidden="true"
@@ -144,8 +145,9 @@ function CheckboxBox({ checked }: { readonly checked: boolean }) {
         `,
         checked
           ? `
-            border-primary bg-primary text-primary-foreground
+            border-primary bg-primary
             group-hover:border-primary/88 group-hover:bg-primary/88
+            group-active:border-primary/80 group-active:bg-primary/80
           `
           : `
             border-muted-foreground bg-surface-raised
@@ -154,7 +156,16 @@ function CheckboxBox({ checked }: { readonly checked: boolean }) {
           `,
       )}
     >
-      {checked ? <CheckIcon className="size-4" /> : null}
+      {/* Always there, so it grows in and out only when the state changes. */}
+      <CheckIcon
+        className={cn(
+          `
+            size-4 text-primary-foreground transition-transform duration-150
+            ease-standard
+          `,
+          checked ? "scale-100" : "scale-0",
+        )}
+      />
     </span>
   );
 }

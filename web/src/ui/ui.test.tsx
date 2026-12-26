@@ -270,6 +270,23 @@ describe("Dialog", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("stays open on a press on the window's drag strip", async () => {
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    render(<AboutDialog />);
+    await user.click(screen.getByRole("button", { name: "About" }));
+    const dialog = screen.getByRole("dialog");
+
+    const strip = dialog.parentElement?.querySelector(
+      "[data-tauri-drag-region]",
+    );
+    if (!strip) throw new Error("the dialog's scrim has no drag strip");
+    await user.click(strip);
+
+    expect(dialog).toBeInTheDocument();
+  });
+
   it("closes from the labelled close button", async () => {
     const user = userEvent.setup();
     render(<AboutDialog />);
@@ -395,6 +412,32 @@ describe("useQuickActions", () => {
     await user.tab();
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(bubble).toHaveFocus();
+  });
+
+  it("opens at the pointer on a right click, wherever the trigger is", () => {
+    vi.stubGlobal("visualViewport", undefined);
+    vi.stubGlobal("innerWidth", 1000);
+    vi.stubGlobal("innerHeight", 700);
+    render(<Thread />);
+    const bubble = screen.getByText(MESSAGE);
+    vi.spyOn(bubble, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(20, 30, 600, 40),
+    );
+    const offsets = () => {
+      const { style } = screen.getByRole("menu");
+      return [
+        style.getPropertyValue("--popup-x"),
+        style.getPropertyValue("--popup-y"),
+      ];
+    };
+
+    fireEvent.contextMenu(bubble, { clientX: 320, clientY: 45 });
+    expect(offsets()).toEqual(["320px", "45px"]);
+
+    // A second right click moves the menu along.
+    fireEvent.pointerDown(bubble, { button: 2 });
+    fireEvent.contextMenu(bubble, { clientX: 140, clientY: 60 });
+    expect(offsets()).toEqual(["140px", "60px"]);
   });
 
   it("lets an action move focus after the menu closes", async () => {

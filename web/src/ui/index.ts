@@ -14,40 +14,63 @@ export {
   type CheckboxProps,
   type CheckboxRowProps,
 } from "./checkbox";
+export { Choice, type ChoiceProps } from "./choice";
 export { cn } from "./cn";
+export { DetailSheet, detailContentProps } from "./detail-sheet";
 export {
+  BottomSheetContent,
   Dialog,
   DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
+  ImageDialogContent,
   DialogTitle,
   DialogTrigger,
+  type BottomSheetContentProps,
   type DialogContentProps,
 } from "./dialog";
 export { Input, type InputProps } from "./input";
 export { place, type Anchor } from "./place";
-export { useQuickActions, type QuickAction } from "./quick-actions";
+export {
+  useLongPress,
+  useQuickActions,
+  type QuickAction,
+} from "./quick-actions";
 export {
   SettingsGroup,
   SettingsPage,
   SettingsRow,
   SettingsSection,
 } from "./settings";
-export {
-  SettingsSelect,
-  Switch,
-  ThemeScope,
-  type SettingsSelectProps,
-} from "./settings-controls";
+export { Switch, ThemeScope } from "./settings-controls";
+export { SettingsSelect, type SettingsSelectProps } from "./settings-select";
 export {
   SettingsShell,
+  usePhoneLayout,
   type SettingsShellItem,
   type SettingsShellPlace,
   type SettingsShellSection,
   type SettingsShellSubpage,
   type SettingsShellSubpages,
 } from "./settings-shell";
+export {
+  SettingsJumpContext,
+  useSettingsTarget,
+  type SettingsTarget,
+} from "./settings-target";
+export {
+  composes,
+  matchesShortcut,
+  modalOpen,
+  shortcutAria,
+  shortcutLabel,
+  useWorkspaceShortcut,
+  type Shortcut,
+} from "./shortcuts";
+export { Slider, type SliderProps } from "./slider";
 export { Textarea, type TextareaProps } from "./textarea";
 export { Tooltip, type TooltipTriggerProps } from "./tooltip";
+export { useEdgeBack } from "./useEdgeBack";
+export { WindowDragStrip } from "./window-drag-strip";

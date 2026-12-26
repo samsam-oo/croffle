@@ -17,7 +17,16 @@ const twMerge = extendTailwindMerge({
       radius: ["sm", "md", "lg", "xl", "2xl"],
       shadow: ["sm", "md"],
       ease: ["standard", "enter", "exit"],
-      animate: ["fade-in", "fade-out", "dialog-in", "dialog-out"],
+      animate: [
+        "fade-in",
+        "fade-out",
+        "dialog-in",
+        "dialog-out",
+        "pop-in",
+        "rise-in",
+        "pane-in",
+        "pane-back",
+      ],
       breakpoint: ["sm", "md", "lg", "xl"],
     },
     classGroups: {
