@@ -21,6 +21,13 @@
   internal IDs), only in items 1 and 3: a node without a name or host
   name is an "Unnamed node", and no number stands beside a name. The
   number still selects a node in commands, grants, and the API.
+- Note (2026-12-24, drafted with the dialogs of
+  [0071](0071-nodes-in-settings-and-a-floating-screen.md)): in Settings →
+  Nodes the field of item 6 is in the node's "Details" dialog, on a phone a
+  sheet. The dialog can be closed while a name is being saved; if that then
+  fails, the app's general error shows the reason, and the name and the
+  reason are in the field when "Details" is opened again. How the field
+  saves and Settings → Devices are unchanged. The text below is unchanged.
 
 ## Context
 

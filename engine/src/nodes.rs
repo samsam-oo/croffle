@@ -3,13 +3,17 @@
 //!
 //! A node pairs like a device (see [`crate::auth`]) and starts pending: it
 //! may use nothing until a device approves it in the app
-//! (`POST /api/nodes/{id}/scopes`) or the operator runs `grant`. Scopes
-//! are the bits [`SHELL`], [`FILES`], [`SCREEN`], and
-//! [`BROWSER`](node_wire::BROWSER); 0 withdraws them.
+//! (`POST /api/nodes/{id}/scopes`) or the operator runs `grant`. A node
+//! linked to a device (see [`crate::auth`]) is no exception. Scopes
+//! are the bits [`SHELL`], [`FILES`], [`SCREEN`], [`BROWSER`], and
+//! [`MCP`]; 0 withdraws them. A grant also says which bots may use the
+//! node: every bot, including bots created later (`bot_ids` `null`, the
+//! default), or the listed ones (none when empty). That limits what runs
+//! for a bot, never what a device does itself, such as viewing the screen.
 //!
 //! - `GET /node` is the node link; its upgrade response carries
-//!   [`HOSTNAME_HEADER`]. The first binary frame must be `auth`
-//!   with an active node key and the scopes the node offers, within
+//!   [`HOSTNAME_HEADER`] and [`MCP_HEADER`]. The first binary frame must be
+//!   `auth` with an active node key and the scopes the node offers, within
 //!   [`AUTH_TIMEOUT`]. The engine answers `ready` with the effective scopes:
 //!   granted ∩ offered, 0 while pending, after recording the connection's
 //!   admitted address and time and the host name in `auth` for the device
@@ -22,22 +26,36 @@
 //!   link silent for [`IDLE_TIMEOUT`].
 //! - `GET /api/nodes` answers every active node, pending ones included, as
 //!   `[{"id":n,"scopes":n,"effective":n,"online":bool,"name":"…"|null,
-//!   "hostname":"…"|null}]` with the granted scopes and those the node's
-//!   link may use now (0 while offline). `name` is the user's
+//!   "hostname":"…"|null,"bot_ids":[n]|null}]` with the granted scopes and
+//!   those the node's link may use now (0 while offline). `bot_ids` are the
+//!   node's bots in ascending order. `name` is the user's
 //!   name for the node and `hostname` what the node last reported; the app
 //!   shows the first of them that is set, else the ID. Neither is unique or
-//!   selects a node anywhere.
-//! - `POST /api/nodes/{id}/scopes` `{"scopes":n}` (0..=15) stores the grant
-//!   and answers the node in the same form.
+//!   selects a node anywhere. The answer carries [`BROWSER_HEADER`] only
+//!   while the engine's default browser is available.
+//! - `POST /api/nodes/{id}/scopes` `{"scopes":n,"bot_ids"?:[n]|null}`
+//!   (scopes 0..=31) stores the grant and answers the node in the same form.
+//!   Without `bot_ids` the node keeps its bots, also when 0 withdraws the
+//!   scopes; a list is checked as for an MCP server ([`crate::mcp`]), and a
+//!   refused one stores nothing. A change of the bots alone leaves the link
+//!   open.
 //! - `POST /api/nodes/{id}/name` `{"name":"…"|null}` names the node, or with
 //!   `null` goes back to its host name, and answers the node in the same
 //!   form. A name is trimmed and must be 1 to [`MAX_NAME_CHARS`] characters
 //!   without control characters. The link stays open.
 //!
+//! Apps from before [`MCP`] refuse a node list with a bit they do not know,
+//! so these three routes show it only to a request whose [`SCOPES_HEADER`]
+//! has that bit; each node then also ends with `"supported":31`, the scopes
+//! this engine knows. For any other request the bit is left out of `scopes`
+//! and `effective`, and a new grant that is not 0 keeps a stored one, which
+//! such an app could not show.
+//!
 //! [`Hub::execute`] turns a chat action into an MCP `tools/call` request
 //! for one node and waits for its reply; [`Hub::open`] tunnels one screen
 //! stream to a node. Both check the database first, so revocation and
-//! withdrawn scopes apply to the next call even before the link closes.
+//! withdrawn scopes apply to the next call even before the link closes. A
+//! chat action runs for the bot of its chat and only on a node open to it.
 //! [`Hub::execute_for_agent`] does the same for the agent and also routes
 //! the screen observations of [`observe`] to the node's `computer_observe`
 //! tool; [`Hub::execute`] refuses them before dispatch, so only the agent
@@ -45,15 +63,21 @@
 //! names the node that runs it as soon as the `task` frame is on that
 //! node's socket, never for a call refused or lost before.
 //! An observation's result is released only after the device, the node's
-//! [`SCREEN`] grant, and the very link that answered are confirmed again;
+//! [`SCREEN`] grant for the bot, and the very link that answered are
+//! confirmed again;
 //! a successful screenshot, window state, or zoom must carry one PNG or
 //! JPEG image in the `result` frame's `data`, and every
 //! other reply, including a tool error, `list_windows`, and a window state
 //! asked for without its screenshot, must carry none.
 //! [`browser`] runs the agent's and the viewers' actions in the bots'
-//! browsers, one side at a time.
+//! browsers, one side at a time, on a named node or in the engine's own
+//! browser service. That default browser is not a node: it is never listed,
+//! paired, or granted anything.
+//! [`mcp`] has a node call the MCP servers registered for it. Only the
+//! final answer of such a call may be an `mcp_result` frame; one for any
+//! other task ends the link.
 //! [`Hub::approved`] and [`Hub::tools`] tell the agent which approved
-//! nodes it can reach and which known [`TOOLS`] they offer, the latter by
+//! nodes its bot can reach and which known [`TOOLS`] they offer, the latter by
 //! an MCP `tools/list` task with the same checks and bounds as a
 //! `tools/call`; nothing else of the node's answer is kept.
 //! Every queue and wait is bounded. The hub lives in one engine process: a
@@ -87,12 +111,14 @@ use crate::auth::{Auth, Kind};
 use crate::http::{self, AppState};
 use crate::ingress::ClientAddr;
 use crate::node_wire::{
-    self, ALL, BROWSER, FILES, Frame, HOSTNAME_HEADER, MAX_DATA, MAX_FRAME, MAX_IMAGE, MAX_TEXT,
-    SCREEN, SHELL,
+    self, ALL, BROWSER, FILES, Frame, HOSTNAME_HEADER, MAX_DATA, MAX_FRAME, MAX_IMAGE,
+    MAX_MCP_RESULT, MAX_TEXT, MCP, MCP_HEADER, SCREEN, SHELL,
 };
 use crate::risk::{self, Op};
+use crate::settings;
 
-pub(crate) mod browser;
+pub mod browser;
+pub(crate) mod mcp;
 pub(crate) mod observe;
 
 use observe::{Action, Observation};
@@ -111,12 +137,21 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TASK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time a node has to answer `open` with `opened`.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
-/// Tasks in flight per node; more are `Limited`.
+/// Tasks in flight per node; more are `Limited`. Those of [`mcp`], which
+/// may take minutes, count apart, up to [`MAX_MCP_TASKS`].
 pub const MAX_TASKS: usize = 4;
+/// Tasks of [`mcp`] in flight per node; more are `Limited`. The node itself
+/// allows fewer sessions, so its aliases can be read while all are in use.
+const MAX_MCP_TASKS: usize = 8;
 /// Longest name a user can give a node, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
 /// Longest result text kept from a node reply, in bytes.
 pub const MAX_RESULT_TEXT: usize = 12 * 1024;
+/// Header of `GET /api/nodes`, with the value `1`, that says the engine's
+/// default browser is available; left out otherwise.
+pub const BROWSER_HEADER: &str = "x-croffle-browser";
+/// Header of a device's request with the scope bits it knows, in decimal.
+pub const SCOPES_HEADER: &str = "x-croffle-scopes";
 
 /// The MCP tools a node may offer, with the scopes each needs, in the
 /// order [`Hub::tools`] answers them. Other tool names are ignored.
@@ -136,35 +171,56 @@ const MAX_SENT_FRAME: usize = 131_072;
 /// Screen chunks queued towards one viewer.
 const STREAM_QUEUE: usize = 32;
 
-/// Stores `scopes` (0 withdraws, at most [`ALL`]) as the grant of `node`.
-/// `Invalid` when `node` is not an active node.
+/// Stores `scopes` (0 withdraws, at most [`ALL`]) as the grant of `node`,
+/// which keeps its bots. `Invalid` when `node` is not an active node.
 pub async fn grant(pool: &PgPool, node: i64, scopes: u32) -> Result<(), Fault> {
-    store(pool, node, scopes, None).await
+    store(pool, node, scopes, 0, None, None).await
 }
 
-async fn store(pool: &PgPool, node: i64, scopes: u32, by: Option<i64>) -> Result<(), Fault> {
+/// Stores `scopes` and those of the bits `kept` that the grant already has,
+/// together with `bot_ids`, or with `None` keeping the grant's bots.
+async fn store(
+    pool: &PgPool,
+    node: i64,
+    scopes: u32,
+    kept: u32,
+    by: Option<i64>,
+    bot_ids: Option<Option<Vec<i64>>>,
+) -> Result<(), Fault> {
     if scopes & !ALL != 0 {
         return Err(Fault::Invalid);
     }
     let scopes = i32::try_from(scopes).map_err(|_| Fault::Invalid)?;
+    let kept = i32::try_from(kept).map_err(|_| Fault::Invalid)?;
+    let mut tx = pool.begin().await?;
+    let replaced = bot_ids.is_some();
+    let bot_ids = match bot_ids {
+        Some(bot_ids) => crate::mcp::bots(&mut tx, bot_ids).await?,
+        None => None,
+    };
     let stored = sqlx::query(
-        "INSERT INTO croffle.node_grants (node_id, scopes, granted_by) \
-         SELECT id, $2, $3 FROM croffle.devices \
+        "INSERT INTO croffle.node_grants (node_id, scopes, granted_by, bot_ids) \
+         SELECT id, $2, $3, $5 FROM croffle.devices \
          WHERE id = $1 AND kind = 'node' FOR KEY SHARE \
          ON CONFLICT (node_id) DO UPDATE \
-         SET scopes = EXCLUDED.scopes, granted_by = EXCLUDED.granted_by, granted_at = now()",
+         SET scopes = EXCLUDED.scopes | (node_grants.scopes & $4), \
+             bot_ids = CASE WHEN $6 THEN EXCLUDED.bot_ids ELSE node_grants.bot_ids END, \
+             granted_by = EXCLUDED.granted_by, granted_at = now()",
     )
     .bind(node)
     .bind(scopes)
     .bind(by)
-    .execute(pool)
+    .bind(kept)
+    .bind(bot_ids)
+    .bind(replaced)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if stored == 0 {
-        Err(Fault::Invalid)
-    } else {
-        Ok(())
+        return Err(Fault::Invalid);
     }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// What an agent tool call answered: the tool's text (prefixed with
@@ -175,8 +231,10 @@ async fn store(pool: &PgPool, node: i64, scopes: u32, by: Option<i64>) -> Result
 pub struct ToolOutput {
     pub text: String,
     pub image: Option<Image>,
-    /// Whether this answers a screen observation or a browser action; its
-    /// text and image are for the agent only.
+    /// Whether this answers a screen observation or a browser action. Its
+    /// text is for the agent only. An image the agent gets is also shown to
+    /// the devices that have the chat open at that moment, never stored
+    /// (see `screenshots.rs`).
     pub observation: bool,
 }
 
@@ -220,28 +278,49 @@ impl fmt::Debug for Image {
     }
 }
 
-/// Granted scopes of an active node; `Invalid` for anything else.
-async fn granted(pool: &PgPool, node: i64) -> Result<u32, Fault> {
+/// Granted scopes of an active node, or with `bot` those it may use there:
+/// 0 when the node is not open to it. `Invalid` for anything but an active
+/// node.
+async fn granted(pool: &PgPool, node: i64, bot: Option<i64>) -> Result<u32, Fault> {
     let scopes: i32 = sqlx::query_scalar(
-        "SELECT coalesce(g.scopes, 0) FROM croffle.devices d \
+        "SELECT CASE WHEN $2::bigint IS NULL OR g.bot_ids IS NULL OR $2 = ANY(g.bot_ids) \
+                THEN coalesce(g.scopes, 0) ELSE 0 END \
+         FROM croffle.devices d \
          LEFT JOIN croffle.node_grants g ON g.node_id = d.id \
          WHERE d.id = $1 AND d.kind = 'node'",
     )
     .bind(node)
+    .bind(bot)
     .fetch_optional(pool)
     .await?
     .ok_or(Fault::Invalid)?;
     u32::try_from(scopes).map_err(|_| Fault::Unavailable)
 }
 
-/// ID, granted scopes (0 while pending), name, and host name of a node.
-type NodeRow = (i64, i32, Option<String>, Option<String>);
+/// `Ok` when `node` is an active node whose grant includes every bit of
+/// `scope`, for `bot` if there is one; faults as for [`Hub::allowed`] and
+/// [`Hub::allowed_for`].
+async fn permitted(pool: &PgPool, node: i64, scope: u32, bot: Option<i64>) -> Result<(), Fault> {
+    if scope == 0 || scope & !ALL != 0 {
+        return Err(Fault::Invalid);
+    }
+    if granted(pool, node, bot).await? & scope == scope {
+        Ok(())
+    } else {
+        Err(Fault::Forbidden)
+    }
+}
+
+/// ID, granted scopes (0 while pending), name, host name, and bots of a
+/// node.
+type NodeRow = (i64, i32, Option<String>, Option<String>, Option<Vec<i64>>);
 
 /// Every active node, oldest first, or only `node`; empty when that is not
 /// an active node.
 async fn rows(pool: &PgPool, node: Option<i64>) -> Result<Vec<NodeRow>, Fault> {
     Ok(sqlx::query_as(
-        "SELECT d.id, coalesce(g.scopes, 0), d.name, d.hostname FROM croffle.devices d \
+        "SELECT d.id, coalesce(g.scopes, 0), d.name, d.hostname, g.bot_ids \
+         FROM croffle.devices d \
          LEFT JOIN croffle.node_grants g ON g.node_id = d.id \
          WHERE d.kind = 'node' AND ($1::bigint IS NULL OR d.id = $1) ORDER BY d.id",
     )
@@ -264,10 +343,13 @@ pub struct NodeInfo {
     pub name: Option<String>,
     /// Host name the node reported on its last connection.
     pub hostname: Option<String>,
+    /// Bots that may use the node, in ascending order; `None` for every
+    /// bot.
+    pub bot_ids: Option<Vec<i64>>,
 }
 
 impl NodeInfo {
-    fn of(table: &Table, (id, scopes, name, hostname): NodeRow) -> Result<Self, Fault> {
+    fn of(table: &Table, (id, scopes, name, hostname, bot_ids): NodeRow) -> Result<Self, Fault> {
         let scopes = u32::try_from(scopes).map_err(|_| Fault::Unavailable)?;
         let reach = Reach::of(table, id, scopes);
         Ok(Self {
@@ -277,8 +359,40 @@ impl NodeInfo {
             online: reach.online,
             name,
             hostname,
+            bot_ids,
         })
     }
+}
+
+/// A node as a device's request may see it.
+#[derive(Serialize)]
+struct Shown {
+    #[serde(flatten)]
+    node: NodeInfo,
+    /// Every scope this engine knows, only for a request that knows [`MCP`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supported: Option<u32>,
+}
+
+impl Shown {
+    fn new(mut node: NodeInfo, knows_mcp: bool) -> Self {
+        if !knows_mcp {
+            node.scopes &= !MCP;
+            node.effective &= !MCP;
+        }
+        Self {
+            node,
+            supported: knows_mcp.then_some(ALL),
+        }
+    }
+}
+
+/// Whether the app that sent `headers` knows the scope [`MCP`].
+fn knows_mcp(headers: &HeaderMap) -> bool {
+    headers
+        .get(SCOPES_HEADER)
+        .and_then(|value| value.to_str().ok()?.parse::<u32>().ok())
+        .is_some_and(|scopes| scopes & MCP != 0)
 }
 
 /// An approved node as the agent sees it.
@@ -311,6 +425,9 @@ impl Reach {
 #[serde(deny_unknown_fields)]
 struct SetScopes {
     scopes: u32,
+    /// `None` when left out, which keeps the node's bots.
+    #[serde(default, deserialize_with = "settings::present")]
+    bot_ids: Option<Option<Vec<i64>>>,
 }
 
 #[derive(Deserialize)]
@@ -323,14 +440,29 @@ struct SetName {
 
 /// `GET /api/nodes`.
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let listed = async {
-        api::device(&state, &headers).await?;
-        state.nodes.nodes(&state.pool).await
-    };
-    match listed.await {
-        Ok(nodes) => api::respond(StatusCode::OK, &nodes),
-        Err(fault) => http::fault(fault),
+    if let Err(fault) = api::device(&state, &headers).await {
+        return http::fault(fault);
     }
+    let (nodes, browser) = tokio::join!(
+        state.nodes.nodes(&state.pool),
+        state.nodes.default_browser()
+    );
+    let nodes = match nodes {
+        Ok(nodes) => nodes,
+        Err(fault) => return http::fault(fault),
+    };
+    let knows_mcp = knows_mcp(&headers);
+    let nodes: Vec<Shown> = nodes
+        .into_iter()
+        .map(|node| Shown::new(node, knows_mcp))
+        .collect();
+    let mut response = api::respond(StatusCode::OK, &nodes);
+    if browser {
+        response
+            .headers_mut()
+            .insert(BROWSER_HEADER, HeaderValue::from_static("1"));
+    }
+    response
 }
 
 /// `POST /api/nodes/{id}/scopes`.
@@ -346,16 +478,18 @@ pub async fn set_scopes(
     let Ok(Path(node)) = node else {
         return http::fault(Fault::Invalid);
     };
-    let body: SetScopes = match api::read_json(request).await {
+    let knows_mcp = knows_mcp(request.headers());
+    let SetScopes { scopes, bot_ids } = match api::read_json(request).await {
         Ok(body) => body,
         Err(response) => return response,
     };
+    let kept = if knows_mcp || scopes == 0 { 0 } else { MCP };
     match state
         .nodes
-        .set_scopes(&state.pool, device, node, body.scopes)
+        .set_scopes(&state.pool, device, node, scopes, kept, bot_ids)
         .await
     {
-        Ok(info) => api::respond(StatusCode::OK, &info),
+        Ok(info) => api::respond(StatusCode::OK, &Shown::new(info, knows_mcp)),
         Err(fault) => http::fault(fault),
     }
 }
@@ -372,6 +506,7 @@ pub async fn set_name(
     let Ok(Path(node)) = node else {
         return http::fault(Fault::Invalid);
     };
+    let knows_mcp = knows_mcp(request.headers());
     let body: SetName = match api::read_json(request).await {
         Ok(body) => body,
         Err(response) => return response,
@@ -381,7 +516,7 @@ pub async fn set_name(
         .set_name(&state.pool, node, body.name.as_deref())
         .await
     {
-        Ok(info) => api::respond(StatusCode::OK, &info),
+        Ok(info) => api::respond(StatusCode::OK, &Shown::new(info, knows_mcp)),
         Err(fault) => http::fault(fault),
     }
 }
@@ -398,6 +533,8 @@ struct Shared {
     /// Last issued link, task, or stream ID.
     next: AtomicU64,
     table: Mutex<Table>,
+    /// The default browser.
+    service: browser::Service,
 }
 
 #[derive(Default)]
@@ -405,10 +542,10 @@ struct Table {
     links: HashMap<i64, Link>,
     tasks: HashMap<u64, Task>,
     streams: HashMap<u64, Channel>,
-    /// The browser session of each node and bot used so far.
-    browsers: HashMap<(i64, i64), Arc<browser::Session>>,
-    /// Browser frames that viewers await, by node.
-    watching: HashMap<i64, usize>,
+    /// The browser session of each target and bot used so far.
+    browsers: HashMap<(browser::Target, i64), Arc<browser::Session>>,
+    /// Browser frames that viewers await, by target.
+    watching: HashMap<browser::Target, usize>,
 }
 
 /// The current link of one node.
@@ -426,6 +563,12 @@ struct Link {
 struct Task {
     node: i64,
     conn: u64,
+    /// Scopes the task needs.
+    scope: u32,
+    /// Whether an `mcp_result` may answer it too.
+    mcp_result: bool,
+    /// Whether this task is the dedicated raw file-read operation.
+    file_result: bool,
     /// Told once the link wrote the `task` frame to the node's socket.
     written: Option<oneshot::Sender<()>>,
     reply: oneshot::Sender<(String, Vec<u8>)>,
@@ -437,21 +580,24 @@ struct Sent<'a> {
     pending: Pending<'a>,
     node: i64,
     conn: u64,
+    /// Longest text of its answer, in bytes.
+    max_text: usize,
     reply: oneshot::Receiver<(String, Vec<u8>)>,
 }
 
 impl Sent<'_> {
     /// Waits up to `limit` for the node's raw `result`; `Unavailable`
-    /// without one.
+    /// without one whose text is within the task's bound.
     async fn answer(self, limit: Duration) -> Result<Answer, Fault> {
         let Self {
             pending,
             node,
             conn,
+            max_text,
             reply,
         } = self;
         match time::timeout(limit, reply).await {
-            Ok(Ok((text, data))) => Ok(Answer {
+            Ok(Ok((text, data))) if text.len() <= max_text => Ok(Answer {
                 id: pending.id,
                 node,
                 conn,
@@ -505,11 +651,22 @@ impl Answer {
             Err(Fault::Unavailable)
         }
     }
+
+    /// The text and data of a file result; the JSON-RPC tool must have
+    /// succeeded, though empty file data is valid.
+    fn file(self) -> Result<(u64, Vec<u8>, u64), Fault> {
+        let (text, failed) = tool_text(self.id, &self.text)?;
+        if failed {
+            return Err(Fault::Unavailable);
+        }
+        let size = text.parse().map_err(|_| Fault::Unavailable)?;
+        Ok((self.id, self.data, size))
+    }
 }
 
 /// Where a node action goes.
 enum Call {
-    /// A `tools/call` of `tool` with `arguments`, needing `scope`.
+    /// A call of `tool` with `arguments`, needing `scope`.
     Tool {
         scope: u32,
         tool: &'static str,
@@ -609,12 +766,13 @@ impl Hub {
         NodeInfo::of(&self.table(), row)
     }
 
-    /// Approved nodes (active, with a non-zero grant) by ID, skipping
-    /// `offset` and answering at most `limit`. Pending and revoked nodes
-    /// are left out.
+    /// Approved nodes (active, with a non-zero grant) open to `bot` by ID,
+    /// skipping `offset` of them and answering at most `limit`. Pending and
+    /// revoked nodes are left out.
     pub async fn approved(
         &self,
         pool: &PgPool,
+        bot: i64,
         offset: i64,
         limit: i64,
     ) -> Result<Vec<Reach>, Fault> {
@@ -622,8 +780,10 @@ impl Hub {
             "SELECT d.id, g.scopes FROM croffle.devices d \
              JOIN croffle.node_grants g ON g.node_id = d.id \
              WHERE d.kind = 'node' AND g.scopes <> 0 \
-             ORDER BY d.id OFFSET $1 LIMIT $2",
+               AND (g.bot_ids IS NULL OR $1 = ANY(g.bot_ids)) \
+             ORDER BY d.id OFFSET $2 LIMIT $3",
         )
+        .bind(bot)
         .bind(offset)
         .bind(limit)
         .fetch_all(pool)
@@ -637,10 +797,10 @@ impl Hub {
             .collect()
     }
 
-    /// One approved node; `Invalid` for an unknown, revoked, pending, or
-    /// non-node ID.
-    async fn reach(&self, pool: &PgPool, node: i64) -> Result<Reach, Fault> {
-        match granted(pool, node).await? {
+    /// One approved node open to `bot`; `Invalid` for an unknown, revoked,
+    /// pending, or non-node ID and for a node not open to it.
+    async fn reach(&self, pool: &PgPool, node: i64, bot: i64) -> Result<Reach, Fault> {
+        match granted(pool, node, Some(bot)).await? {
             0 => Err(Fault::Invalid),
             scopes => Ok(Reach::of(&self.table(), node, scopes)),
         }
@@ -651,16 +811,17 @@ impl Hub {
     /// task is sent while the node is offline or has no effective scope.
     /// Tool schemas, descriptions, and unknown names are dropped.
     ///
-    /// Faults: `Invalid` for an unknown, revoked, pending, or non-node ID,
-    /// `Limited` at [`MAX_TASKS`], and
+    /// Faults: `Invalid` for an unknown, revoked, pending, or non-node ID
+    /// or a node not open to `bot`, `Limited` at [`MAX_TASKS`], and
     /// `Unavailable` when the node disconnects, times out after
     /// [`TASK_TIMEOUT`], or answers malformed or with a JSON-RPC error.
     pub async fn tools(
         &self,
         pool: &PgPool,
         node: i64,
+        bot: i64,
     ) -> Result<(Reach, Vec<&'static str>), Fault> {
-        let reach = self.reach(pool, node).await?;
+        let reach = self.reach(pool, node, bot).await?;
         if reach.effective == 0 {
             return Ok((reach, Vec::new()));
         }
@@ -669,22 +830,27 @@ impl Hub {
     }
 
     /// Grant from an approving `device` (already authenticated): stores
-    /// it and, when it differs from what the node's link holds, closes the
-    /// link so the node re-authenticates.
+    /// `scopes` and those of the bits `kept` that the node already has,
+    /// together with `bot_ids` (`None` keeps the node's bots), and, when the
+    /// scopes differ from what the node's link holds, closes the link so the
+    /// node re-authenticates. `Invalid`, storing nothing, for bots that
+    /// [`crate::mcp::bots`] refuses.
     pub async fn set_scopes(
         &self,
         pool: &PgPool,
         device: i64,
         node: i64,
         scopes: u32,
+        kept: u32,
+        bot_ids: Option<Option<Vec<i64>>>,
     ) -> Result<NodeInfo, Fault> {
-        store(pool, node, scopes, Some(device)).await?;
+        store(pool, node, scopes, kept, Some(device), bot_ids).await?;
         // Read before the link closes, which would show the node offline.
         let row = rows(pool, Some(node)).await?.pop().ok_or(Fault::Invalid)?;
         let mut table = self.table();
         let info = NodeInfo::of(&table, row)?;
         if let Some(link) = table.links.get_mut(&node)
-            && link.granted != scopes
+            && link.granted != info.scopes
             && let Some(kick) = link.kick.take()
         {
             let _ = kick.send(Kick::Rescope);
@@ -695,33 +861,112 @@ impl Hub {
     /// `Ok` when `node` is an active node whose grant includes every bit of
     /// `scope` (non-zero): `Invalid` for an unknown, revoked, or non-node
     /// ID, `Forbidden` when the grant lacks the scope. Reads the database
-    /// only; the node may be offline.
+    /// only; the node may be offline. For what a device does itself;
+    /// anything that runs for a bot needs [`Hub::allowed_for`].
     pub async fn allowed(&self, pool: &PgPool, node: i64, scope: u32) -> Result<(), Fault> {
-        if scope == 0 || scope & !ALL != 0 {
-            return Err(Fault::Invalid);
+        permitted(pool, node, scope, None).await
+    }
+
+    /// [`Hub::allowed`] for what runs for `bot`: `Forbidden` also when the
+    /// node is not open to it.
+    pub(crate) async fn allowed_for(
+        &self,
+        pool: &PgPool,
+        node: i64,
+        scope: u32,
+        bot: i64,
+    ) -> Result<(), Fault> {
+        permitted(pool, node, scope, Some(bot)).await
+    }
+
+    /// Reads raw bytes from a node root in bounded chunks. The node must
+    /// remain active, approved for `FILES`, and connected for the full read.
+    pub(crate) async fn channel_file(
+        &self,
+        pool: &PgPool,
+        device: i64,
+        node: i64,
+        path: &str,
+    ) -> Result<Vec<u8>, Fault> {
+        Auth::new(pool.clone()).check(device, Kind::Device).await?;
+        self.allowed(pool, node, FILES).await?;
+        let conn = self
+            .table()
+            .links
+            .get(&node)
+            .filter(|link| link.scopes & FILES != 0)
+            .map(|link| link.conn)
+            .ok_or(Fault::Unavailable)?;
+        let bytes = self.file_chunks(node, conn, path).await?;
+        self.allowed(pool, node, FILES).await?;
+        self.current(node, conn, FILES)?;
+        Ok(bytes)
+    }
+
+    /// Reassembles a node file from bounded binary `file_result` frames.
+    async fn file_chunks(&self, node: i64, conn: u64, path: &str) -> Result<Vec<u8>, Fault> {
+        const LIMIT: usize = 10 * 1024 * 1024;
+        const CHUNK: usize = 512 * 1024;
+        let mut bytes = Vec::new();
+        let mut file_size = None;
+        loop {
+            if bytes.len() > LIMIT {
+                return Err(Fault::Invalid);
+            }
+            let length = CHUNK.min(LIMIT + 1 - bytes.len());
+            let params = json!({
+                "name": "read_file_chunk",
+                "arguments": {"path": path, "offset": bytes.len(), "length": length},
+            });
+            let (sent, _) = self
+                .send_on(node, Some(conn), FILES, "tools/call", Some(params))
+                .await?;
+            let (_, chunk, size) = sent.answer(TASK_TIMEOUT).await?.file()?;
+            if size > LIMIT as u64 || file_size.is_some_and(|previous| previous != size) {
+                return Err(Fault::Invalid);
+            }
+            file_size = Some(size);
+            let remaining = usize::try_from(size)
+                .map_err(|_| Fault::Invalid)?
+                .checked_sub(bytes.len())
+                .ok_or(Fault::Invalid)?;
+            if chunk.len() > length || chunk.len() > remaining {
+                return Err(Fault::Invalid);
+            }
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() == size as usize {
+                break;
+            }
+            if chunk.len() != length {
+                return Err(Fault::Unavailable);
+            }
         }
-        if granted(pool, node).await? & scope == scope {
-            Ok(())
-        } else {
-            Err(Fault::Forbidden)
-        }
+        Ok(bytes)
     }
 
     /// Runs the chat action `text` (`/run`, `/read`, `/write`, or
-    /// `/computer`, optionally `@<node-id>`) for the active `device` on one
-    /// node as an MCP `tools/call`, and answers the tool's text, prefixed
-    /// with `error: ` when the tool failed. Without `@<node-id>` the only
-    /// linked node with the needed scope runs it. Screen observations are
-    /// for the agent only ([`Hub::execute_for_agent`]) and refused here.
+    /// `/computer`, optionally `@<node-id>`) of a chat with `bot` for the
+    /// active `device` on one node as an MCP `tools/call`, and answers the
+    /// tool's text, prefixed with `error: ` when the tool failed. Without
+    /// `@<node-id>` the only linked node with the needed scope that is open
+    /// to `bot` runs it. Screen observations are for the agent only
+    /// ([`Hub::execute_for_agent`]) and refused here.
     ///
     /// Faults: `Invalid` for a malformed action, an observation, a channel
     /// command, or an oversized request, `Unauthorized` for an inactive
     /// device, `Forbidden` when the named node's grant or link lacks the
-    /// scope, `Conflict` when several nodes qualify, `Limited` at
-    /// [`MAX_TASKS`], and `Unavailable` when no node qualifies or the node
-    /// is offline, disconnects, times out after [`TASK_TIMEOUT`], or
-    /// answers malformed, with a JSON-RPC error, or with data.
-    pub async fn execute(&self, pool: &PgPool, device: i64, text: &str) -> Result<String, Fault> {
+    /// scope or it is not open to `bot`, `Conflict` when several nodes
+    /// qualify, `Limited` at [`MAX_TASKS`], and `Unavailable` when no node
+    /// qualifies or the node is offline, disconnects, times out after
+    /// [`TASK_TIMEOUT`], or answers malformed, with a JSON-RPC error, or
+    /// with data.
+    pub async fn execute(
+        &self,
+        pool: &PgPool,
+        device: i64,
+        bot: i64,
+        text: &str,
+    ) -> Result<String, Fault> {
         let request = risk::parse(text)?.ok_or(Fault::Invalid)?;
         let Call::Tool {
             scope,
@@ -731,8 +976,9 @@ impl Hub {
         else {
             return Err(Fault::Invalid);
         };
+        let params = json!({ "name": tool, "arguments": arguments });
         let (sent, _) = self
-            .call(pool, device, request.node, scope, tool, arguments)
+            .call(pool, device, bot, request.node, scope, params)
             .await?;
         let (id, text) = sent.answer(TASK_TIMEOUT).await?.plain()?;
         outcome(id, &text)
@@ -741,11 +987,11 @@ impl Hub {
     /// [`Hub::execute`] for the agent: also runs the screen observations of
     /// [`observe`] on the node's `computer_observe` tool, needing
     /// [`SCREEN`]. An observation's output is released only once the
-    /// device is still active, the node's grant still holds [`SCREEN`],
-    /// and the link that answered is still the node's link with
-    /// [`SCREEN`]. A successful screenshot, window state, or zoom carries
-    /// its image; a tool error, `list_windows`, or a window state asked for
-    /// without its screenshot carries none.
+    /// device is still active, the node's grant still holds [`SCREEN`] and
+    /// is open to `bot`, and the link that answered is still the node's
+    /// link with [`SCREEN`]. A successful screenshot, window state, or zoom
+    /// carries its image; a tool error, `list_windows`, or a window state
+    /// asked for without its screenshot carries none.
     ///
     /// `used` runs once for a `/computer` action, input or observation,
     /// with the ID of the node that runs it, right after that node's link
@@ -760,6 +1006,7 @@ impl Hub {
         &self,
         pool: &PgPool,
         device: i64,
+        bot: i64,
         text: &str,
         used: F,
     ) -> Result<ToolOutput, Fault>
@@ -774,8 +1021,9 @@ impl Hub {
                 tool,
                 arguments,
             } => {
+                let params = json!({ "name": tool, "arguments": arguments });
                 let (sent, written) = self
-                    .call(pool, device, request.node, scope, tool, arguments)
+                    .call(pool, device, bot, request.node, scope, params)
                     .await?;
                 let answer = if scope == SCREEN {
                     sent.announced(written, used).await?
@@ -786,24 +1034,20 @@ impl Hub {
                 outcome(id, &text).map(ToolOutput::from)
             }
             Call::Observe(observation) => {
-                let arguments = json!({ "action": observation.action() });
+                let params = json!({
+                    "name": "computer_observe",
+                    "arguments": { "action": observation.action() },
+                });
                 let (sent, written) = self
-                    .call(
-                        pool,
-                        device,
-                        request.node,
-                        SCREEN,
-                        "computer_observe",
-                        arguments,
-                    )
+                    .call(pool, device, bot, request.node, SCREEN, params)
                     .await?;
                 let answer = sent.announced(written, used).await?;
                 let (node, conn) = (answer.node, answer.conn);
                 let output = observed(answer.id, &answer.text, answer.data, observation.imaged())?;
-                // Release the observation only to a device and through a
-                // link that may still see the screen.
+                // Release the observation only to a device and a bot and
+                // through a link that may still see the screen.
                 Auth::new(pool.clone()).check(device, Kind::Device).await?;
-                self.allowed(pool, node, SCREEN).await?;
+                self.allowed_for(pool, node, SCREEN, bot).await?;
                 self.current(node, conn, SCREEN)?;
                 Ok(output)
             }
@@ -811,26 +1055,23 @@ impl Hub {
     }
 
     /// Checks `device` and the node (`node`, or the only linked one with
-    /// `scope`), then sends it a call of `tool` with `arguments` as
+    /// `scope` open to `bot`), then sends it a `tools/call` with `params` as
     /// [`Hub::send`] does.
     async fn call(
         &self,
         pool: &PgPool,
         device: i64,
+        bot: i64,
         node: Option<i64>,
         scope: u32,
-        tool: &str,
-        arguments: Value,
+        params: Value,
     ) -> Result<(Sent<'_>, oneshot::Receiver<()>), Fault> {
         Auth::new(pool.clone()).check(device, Kind::Device).await?;
         let node = match node {
-            Some(node) => {
-                self.allowed(pool, node, scope).await?;
-                node
-            }
-            None => self.choose(pool, scope).await?,
+            Some(node) => node,
+            None => self.only(pool, scope, bot).await?,
         };
-        let params = json!({ "name": tool, "arguments": arguments });
+        self.allowed_for(pool, node, scope, bot).await?;
         self.send(node, scope, "tools/call", Some(params)).await
     }
 
@@ -867,7 +1108,27 @@ impl Hub {
         method: &str,
         params: Option<Value>,
     ) -> Result<(Sent<'_>, oneshot::Receiver<()>), Fault> {
+        self.send_on(node, None, scope, method, params).await
+    }
+
+    /// [`Hub::send`]; with the link `session` that opened an MCP session,
+    /// the request that uses it up: `Unavailable` once that is no longer the
+    /// node's link, and answered by a `result` or an `mcp_result`.
+    async fn send_on(
+        &self,
+        node: i64,
+        session: Option<u64>,
+        scope: u32,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<(Sent<'_>, oneshot::Receiver<()>), Fault> {
         let id = self.next_id();
+        let file_result = method == "tools/call"
+            && params
+                .as_ref()
+                .and_then(|value| value.get("name"))
+                .and_then(Value::as_str)
+                == Some("read_file_chunk");
         let mut call = json!({ "jsonrpc": "2.0", "id": id, "method": method });
         if let Some(params) = params {
             call["params"] = params;
@@ -880,17 +1141,23 @@ impl Hub {
         let (write, written) = oneshot::channel();
         let (conn, frames) = {
             let mut table = self.table();
-            let link = table.links.get(&node).ok_or(Fault::Unavailable)?;
+            let link = table
+                .links
+                .get(&node)
+                .filter(|link| session.is_none_or(|conn| link.conn == conn))
+                .ok_or(Fault::Unavailable)?;
             if link.scopes & scope != scope {
                 return Err(Fault::Forbidden);
             }
             let (conn, frames) = (link.conn, link.frames.clone());
+            let mcp = scope & MCP != 0;
+            let limit = if mcp { MAX_MCP_TASKS } else { MAX_TASKS };
             if table
                 .tasks
                 .values()
-                .filter(|task| task.node == node)
+                .filter(|task| task.node == node && (task.scope & MCP != 0) == mcp)
                 .count()
-                >= MAX_TASKS
+                >= limit
             {
                 return Err(Fault::Limited);
             }
@@ -899,6 +1166,9 @@ impl Hub {
                 Task {
                     node,
                     conn,
+                    scope,
+                    mcp_result: session.is_some(),
+                    file_result,
                     written: Some(write),
                     reply,
                 },
@@ -909,6 +1179,11 @@ impl Hub {
             pending: Pending { hub: self, id },
             node,
             conn,
+            max_text: if session.is_some() {
+                MAX_MCP_RESULT
+            } else {
+                MAX_TEXT
+            },
             reply: replied,
         };
         let frame = Frame {
@@ -932,27 +1207,35 @@ impl Hub {
         }
     }
 
-    /// The only linked node whose link has every bit of `scope`;
-    /// `Unavailable` for none, `Conflict` for several. Reads no grant.
-    pub(crate) fn only(&self, scope: u32) -> Result<i64, Fault> {
-        let table = self.table();
-        let mut eligible = table
+    /// The only linked node open to `bot` whose link has every bit of
+    /// `scope`; `Unavailable` for none, `Conflict` for several. The node's
+    /// current scopes are not checked: that is left to
+    /// [`Hub::allowed_for`].
+    pub(crate) async fn only(&self, pool: &PgPool, scope: u32, bot: i64) -> Result<i64, Fault> {
+        let mut nodes: Vec<i64> = self
+            .table()
             .links
             .iter()
             .filter(|(_, link)| link.scopes & scope == scope)
-            .map(|(node, _)| *node);
-        match (eligible.next(), eligible.next()) {
-            (Some(node), None) => Ok(node),
-            (None, _) => Err(Fault::Unavailable),
-            (Some(_), Some(_)) => Err(Fault::Conflict),
+            .map(|(node, _)| *node)
+            .collect();
+        if nodes.is_empty() {
+            return Err(Fault::Unavailable);
         }
-    }
-
-    /// [`Hub::only`], checked against the node's current grant.
-    async fn choose(&self, pool: &PgPool, scope: u32) -> Result<i64, Fault> {
-        let node = self.only(scope)?;
-        self.allowed(pool, node, scope).await?;
-        Ok(node)
+        let closed: Vec<i64> = sqlx::query_scalar(
+            "SELECT node_id FROM croffle.node_grants \
+             WHERE node_id = ANY($1) AND $2 <> ALL(bot_ids)",
+        )
+        .bind(&nodes[..])
+        .bind(bot)
+        .fetch_all(pool)
+        .await?;
+        nodes.retain(|node| !closed.contains(node));
+        match nodes[..] {
+            [node] => Ok(node),
+            [] => Err(Fault::Unavailable),
+            _ => Err(Fault::Conflict),
+        }
     }
 
     /// Opens a screen stream to `node`, which must be active, granted and
@@ -1041,21 +1324,30 @@ impl Hub {
     }
 
     /// Routes one frame a node sent after `ready`. Answers a frame to send
-    /// back, if any; `Invalid` for a kind a node may not send.
+    /// back, if any; `Invalid` for a kind a node may not send, also as the
+    /// answer to this task.
     async fn inbound(&self, node: i64, conn: u64, frame: Frame) -> Result<Option<Frame>, Fault> {
         let mine = |owner: i64, link: u64| owner == node && link == conn;
         match frame.kind.as_str() {
-            "result" => {
+            kind @ ("result" | "mcp_result" | "file_result") => {
                 let mut table = self.table();
-                if table
+                let mcp_result = table
                     .tasks
                     .get(&frame.id)
-                    .is_some_and(|task| mine(task.node, task.conn))
-                    && let Some(task) = table.tasks.remove(&frame.id)
-                {
+                    .filter(|task| mine(task.node, task.conn))
+                    .map(|task| (task.mcp_result, task.file_result));
+                match mcp_result {
+                    // A late result of a task that timed out is dropped.
+                    None => return Ok(None),
+                    Some((false, _)) if kind == "mcp_result" => return Err(Fault::Invalid),
+                    Some((_, false)) if kind == "file_result" => return Err(Fault::Invalid),
+                    Some((_, false)) if kind == "result" => {}
+                    Some((_, true)) if kind == "result" => return Err(Fault::Invalid),
+                    Some(_) => {}
+                }
+                if let Some(task) = table.tasks.remove(&frame.id) {
                     let _ = task.reply.send((frame.text, frame.data));
                 }
-                // A late result of a task that timed out is dropped.
                 Ok(None)
             }
             "opened" => {
@@ -1282,12 +1574,10 @@ fn shown(mut text: String, failed: bool) -> String {
     }
 }
 
-/// The tool text of the MCP response `text` to request `id` and whether
-/// the tool failed. Faults as for [`outcome`].
+/// The tool text of the MCP response `text` to request `id`, whose length
+/// whoever received it has bounded, and whether the tool failed. Faults as
+/// for [`outcome`].
 fn tool_text(id: u64, text: &str) -> Result<(String, bool), Fault> {
-    if text.len() > MAX_TEXT {
-        return Err(Fault::Unavailable);
-    }
     let reply: Reply<ToolResult> = serde_json::from_str(text).map_err(|_| Fault::Unavailable)?;
     if reply.jsonrpc != "2.0" || reply.id != id {
         return Err(Fault::Unavailable);
@@ -1331,8 +1621,8 @@ impl From<Captured> for ToolOutput {
     }
 }
 
-/// The MCP response `text` to request `id` with the `result` frame's
-/// `data`. A successful answer that is `imaged` must carry one PNG or JPEG
+/// The MCP response `text` to request `id` with the `data` sent beside
+/// it. A successful answer that is `imaged` must carry one PNG or JPEG
 /// of at most [`MAX_IMAGE`] bytes; a tool error, a JSON-RPC error, and an
 /// answer that is not `imaged` must carry none. Anything else is
 /// `Unavailable`; other faults as for [`outcome`].
@@ -1414,7 +1704,7 @@ pub async fn upgrade(
                     tracing::debug!(fault = fault.code(), "node link closed");
                     match fault {
                         Fault::Invalid => close_code::INVALID,
-                        Fault::Limited => close_code::AGAIN,
+                        Fault::Limited | Fault::Runaway => close_code::AGAIN,
                         Fault::Unavailable => close_code::ERROR,
                         Fault::Unauthorized | Fault::Forbidden | Fault::Conflict => {
                             close_code::POLICY
@@ -1427,6 +1717,9 @@ pub async fn upgrade(
     response
         .headers_mut()
         .insert(HOSTNAME_HEADER, HeaderValue::from_static("1"));
+    response
+        .headers_mut()
+        .insert(MCP_HEADER, HeaderValue::from_static("1"));
     response
 }
 
@@ -1474,11 +1767,13 @@ impl Connection {
             return Err(Fault::Forbidden.into());
         }
         let node = principal.id;
-        let grant = granted(pool, node).await.map_err(|fault| match fault {
-            // Revoked between the two reads.
-            Fault::Invalid => Fault::Unauthorized,
-            other => other,
-        })?;
+        let grant = granted(pool, node, None)
+            .await
+            .map_err(|fault| match fault {
+                // Revoked between the two reads.
+                Fault::Invalid => Fault::Unauthorized,
+                other => other,
+            })?;
         let hostname = Some(auth.hostname.as_str()).filter(|name| !name.is_empty());
         keys.connected(node, self.address.ip(), hostname).await?;
         let scopes = grant & auth.scopes;
@@ -1514,7 +1809,7 @@ impl Connection {
                     Ok(Kick::Rescope) => Stop::Rescope,
                     Ok(Kick::Replaced) | Err(_) => Fault::Conflict.into(),
                 }),
-                _ = poll.tick() => match granted(pool, node).await {
+                _ = poll.tick() => match granted(pool, node, None).await {
                     Ok(now) if now == grant => {}
                     Ok(_) => return Err(Stop::Rescope),
                     Err(Fault::Invalid) => return Err(Fault::Unauthorized.into()),
@@ -1867,13 +2162,81 @@ mod tests {
                 format!("/computer {action}"),
             ] {
                 assert_eq!(
-                    hub.execute(&pool, 1, &text).await,
+                    hub.execute(&pool, 1, 1, &text).await,
                     Err(Fault::Invalid),
                     "{text}"
                 );
             }
         }
         assert!(sent.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn reassembles_binary_file_results_across_chunks() {
+        const CHUNK: usize = 512 * 1024;
+        let hub = Hub::default();
+        let (frames, mut queue) = mpsc::channel(FRAME_QUEUE);
+        let link = hub.attach(1, FILES, FILES, frames);
+        let conn = link.conn;
+        let bytes: Vec<u8> = (0..CHUNK + 23).map(|index| (index % 251) as u8).collect();
+        let wanted = bytes.clone();
+        let reading = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.file_chunks(1, conn, "folder/blob").await }
+        });
+
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let task = queue.recv().await.expect("file task");
+            let request: Value = serde_json::from_str(&task.text).expect("task JSON");
+            assert_eq!(request["params"]["name"], "read_file_chunk");
+            assert_eq!(request["params"]["arguments"]["path"], "folder/blob");
+            assert_eq!(request["params"]["arguments"]["offset"], offset);
+            let length = request["params"]["arguments"]["length"]
+                .as_u64()
+                .expect("length") as usize;
+            assert_eq!(length, CHUNK);
+            let end = (offset + length).min(bytes.len());
+            let reply = Frame {
+                kind: "file_result".to_owned(),
+                id: task.id,
+                text: json!({
+                    "jsonrpc": "2.0",
+                    "id": task.id,
+                    "result": {
+                        "content": [{"type": "text", "text": (CHUNK + 23).to_string()}],
+                        "isError": false
+                    }
+                })
+                .to_string(),
+                data: bytes[offset..end].to_vec(),
+                ..Frame::default()
+            };
+            assert_eq!(hub.inbound(1, conn, reply).await, Ok(None));
+            offset = end;
+        }
+        assert_eq!(reading.await.expect("joined"), Ok(wanted));
+    }
+
+    #[tokio::test]
+    async fn file_result_is_rejected_for_a_non_file_task() {
+        let hub = Hub::default();
+        let (frames, mut queue) = mpsc::channel(FRAME_QUEUE);
+        let link = hub.attach(1, FILES, FILES, frames);
+        let task = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.task(1, FILES, "tools/list", None).await }
+        });
+        let sent = queue.recv().await.expect("tools/list task");
+        let reply = Frame {
+            kind: "file_result".to_owned(),
+            id: sent.id,
+            text: r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_owned(),
+            data: b"binary".to_vec(),
+            ..Frame::default()
+        };
+        assert_eq!(hub.inbound(1, link.conn, reply).await, Err(Fault::Invalid));
+        task.abort();
     }
 
     #[tokio::test]
@@ -1931,6 +2294,76 @@ mod tests {
             Ok(None)
         );
         assert!(hub.table().tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_mcp_session_stays_on_its_link_and_alone_takes_an_mcp_result() {
+        let hub = Hub::default();
+        let (frames, mut queue) = mpsc::channel(FRAME_QUEUE);
+        let first = hub.attach(1, MCP, MCP, frames.clone());
+        let large = "x".repeat(MAX_TEXT + 1);
+        let reply = |id: u64| Frame {
+            kind: "mcp_result".to_owned(),
+            id,
+            text: large.clone(),
+            ..Frame::default()
+        };
+
+        // Any other task refuses it, which ends the link.
+        let (plain, _) = hub.send(1, MCP, "tools/call", None).await.expect("queued");
+        let task = queue.recv().await.expect("task frame");
+        assert_eq!(
+            hub.inbound(1, first.conn, reply(task.id)).await,
+            Err(Fault::Invalid)
+        );
+        drop(plain);
+        // One for a task that is gone is dropped like a late result.
+        assert_eq!(hub.inbound(1, first.conn, reply(task.id)).await, Ok(None));
+
+        let (sent, _) = hub
+            .send_on(1, Some(first.conn), MCP, "croffle/mcp.request", None)
+            .await
+            .expect("queued");
+        let task = queue.recv().await.expect("task frame");
+        assert_eq!(hub.inbound(1, first.conn, reply(task.id)).await, Ok(None));
+        let answer = sent.answer(TASK_TIMEOUT).await.map(|answer| answer.text);
+        assert_eq!(answer.map(|text| text.len()), Ok(large.len()));
+
+        // A newer link of the node never gets the older one's session.
+        let _newer = hub.attach(1, MCP, MCP, frames);
+        let lost = hub
+            .send_on(1, Some(first.conn), MCP, "croffle/mcp.request", None)
+            .await;
+        assert_eq!(lost.map(drop), Err(Fault::Unavailable));
+        assert!(queue.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn mcp_tasks_that_also_need_shell_count_as_mcp_tasks() {
+        let hub = Hub::default();
+        let (frames, _queue) = mpsc::channel(FRAME_QUEUE);
+        let both = MCP | SHELL;
+        let _link = hub.attach(1, both, both, frames.clone());
+        let send = |scope| hub.send(1, scope, "tools/call", None);
+        let mut held = Vec::new();
+        for _ in 0..MAX_TASKS {
+            held.push(send(SHELL).await.expect("queued"));
+        }
+        // Neither kind takes the room of the other.
+        for index in 0..MAX_MCP_TASKS {
+            let scope = if index % 2 == 0 { both } else { MCP };
+            held.push(send(scope).await.expect("queued"));
+        }
+        for scope in [SHELL, MCP, both] {
+            assert_eq!(send(scope).await.map(drop), Err(Fault::Limited), "{scope}");
+        }
+        drop(held);
+
+        // One of the two scopes is not enough.
+        for scopes in [MCP, SHELL] {
+            let _link = hub.attach(1, both, scopes, frames.clone());
+            assert_eq!(send(both).await.map(drop), Err(Fault::Forbidden));
+        }
     }
 
     #[tokio::test]

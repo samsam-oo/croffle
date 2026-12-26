@@ -36,6 +36,22 @@
   (proposed): item 2 gains the MCP tool `browser`; in items 3 and 4 a
   fourth scope, 8 `browser`, never offered by default, and an image in a
   `result` that answers it. The rest of this ADR stands.
+- Amended in part by: [0099](0099-mcp-servers-called-from-a-node.md)
+  (proposed): in items 3 and 4 a fifth scope, 16 `mcp`, never offered or
+  preselected by default, the task methods `croffle/mcp.list`, `.open`, and
+  `.request` with their own time limits, and the kind `mcp_result` of at
+  most 1 MiB + 1024 bytes for the last one's answer. The rest of this ADR
+  stands.
+- Amended in part by: [0102](0102-stdio-commands-entered-in-the-app.md)
+  (proposed): in item 4 an unset `CROFFLE_NODE_SCOPES` also offers `mcp`,
+  which is still never preselected.
+- Amended in part by: [0117](0117-choose-which-bots-may-use-a-node.md)
+  (proposed): in items 3 and 4 a grant also says which bots may use the
+  node, every bot unless chosen otherwise.
+- Amended in part by:
+  [0143](0143-nodes-with-everything-on-by-default.md) (accepted): "every
+  scope preselected" in item 4 covers `browser` and `mcp` too. What an unset
+  `CROFFLE_NODE_SCOPES` offers is unchanged.
 - Superseded in part by: [0058](0058-ai-screen-observation-through-cua-driver.md)
   (proposed; the owner asked on 2026-12-20 for the agent to see the
   screen through Cua Driver): item 2's "no screen capture", dropped

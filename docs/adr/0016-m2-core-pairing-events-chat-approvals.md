@@ -33,6 +33,9 @@
   item 5. The owner's 2026-12-19 approval of sealed storage and the
   opt-in build is withdrawn by that direction. The text below is
   unchanged.
+- Note (2026-12-22): `POST /api/bots` in item 5 also takes an optional
+  `ai`, the new bot's account and model, by the proposed
+  [0092](0092-default-model-in-settings-and-for-a-new-bot.md).
 - Note: item 3 describes M2. Since M4
   ([0018](0018-m4-app-client-shell-and-device-credentials.md)), any active
   device can also list and revoke devices in the app; the operator CLI
