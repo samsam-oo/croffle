@@ -1,4 +1,4 @@
-# 0079 — A browser for each bot on a dedicated node
+# 0079 — A browser for each bot, in a service of the stack or on a node
 
 - Status: proposed
 - Date: 2026-12-22
@@ -16,11 +16,20 @@
   - the app shows the page live, the user can take control and give it
     back, and the bot does not act meanwhile;
   - Docker Compose provides it.
+- Revised on 2026-12-22, while this draft was neither committed nor
+  accepted. The first draft ran the Compose browser as a paired and
+  approved node. Seeing it listed as "Approved" under Nodes, the owner
+  said that the default browser is not a node, and that a node may still
+  have a browser of its own, which then needs Chrome installed there
+  (summarized from Korean). Of the points above, the scope, the session per
+  node, and the node link therefore hold for a browser on a node only.
+  Items 1, 2, 4, 6 to 8, and 10 and the parts after the decision were
+  rewritten for this.
 - Drafted for this change and not approved by the owner: everything else
-  below, namely a node of its own instead of the engine container, the
-  action and message shapes, limits, waiting and `conflict` rules, the
-  approval category, what is logged, the container's settings, and the
-  labels.
+  below, namely a container of its own instead of the engine's, the socket
+  between them, the rules for choosing between the two browsers, the action
+  and message shapes, limits, waiting and `conflict` rules, the approval
+  category, what is logged, the container's settings, and the labels.
 - Amends, in part:
   - [0017](0017-m3-self-hosted-nodes-and-computer-use-licensing.md) items
     2 to 4: a node MCP tool `browser`, a fourth scope, and an image in the
@@ -43,7 +52,20 @@
   [0086](0086-continue-work-in-the-same-window-and-tab.md) (proposed):
   items 4 and 8. The AI's `open` goes back to a tab that already shows
   that address instead of loading it again, and after the user had
-  control `open` and `new_tab` also need a new look first.
+  control `open` and `new_tab` also need a new look first. Its item 10
+  adds to item 6 here that a screenshot the AI got also shows in the open
+  chat, live and not recorded.
+- Superseded in part by:
+  [0100](0100-safe-details-and-elapsed-time-of-tool-steps.md) (proposed),
+  only that `ai_tool` holds nothing but the action's type and the node
+  (item 6): for `open` and `new_tab` it may also hold the host name of a
+  public address without a subdomain but `www`, never the rest of it.
+- Amended in part by: [0117](0117-choose-which-bots-may-use-a-node.md)
+  (proposed), only for a browser on a node: the bot must be allowed on that
+  node, for its actions and for the view. The default browser is unchanged.
+- Superseded in part by:
+  [0143](0143-nodes-with-everything-on-by-default.md) (accepted), only that
+  Browser is not preselected when a node is approved: it is.
 - Builds on: [0001](0001-product-scope-and-architecture.md) (nodes
   provide the browser and per-bot sessions),
   [0008](0008-screen-control-and-viewing.md) and
@@ -65,27 +87,57 @@ scopes, and images in a `result` frame.
 A browser runs hostile pages. It should not share a container with the
 engine, which holds the AI logins, or with the database.
 
+A node is a computer the user adds and approves. A browser that comes with
+croffle is part of croffle: pairing and approving it is a step without a
+decision, and listing it as a device misleads.
+
 ## Decision
 
-1. **Scope.** `browser` is scope bit 8, so grants go up to 15 (migration
-   `0041`). No node offers it unless `CROFFLE_NODE_SCOPES` lists it, no
-   existing grant gains it, and the app leaves it unchecked when a node
-   is approved. `GET /api/nodes` adds `effective`, the scopes the node can
-   use right now (0 offline), beside the granted `scopes`.
-2. **The node.** With an absolute `CROFFLE_AGENT_BROWSER` (the program)
-   and `CROFFLE_BROWSER_PROFILES` (the directory), on Linux and macOS, the
-   node offers the MCP tool `browser` `{bot_id, action}`. Only the engine
-   chooses `bot_id`. Each bot has its own Chromium and profile; its
-   actions run one after another, and the browser closes after 10 minutes
-   without one while the profile stays. Actions map onto a fixed list of
-   agent-browser commands, passed on stdin. Nobody can choose a script, a
-   file, a launch option, or a profile. Failures are fixed messages.
+1. **Two places, one of them the default.**
+   - The **default browser** is the service `browser` of the Compose stack
+     (item 10). It is not a node or a device: no key, pairing, scope, or
+     grant, and it appears in no list of either. `GET /api/nodes` still
+     returns only nodes, and adds the header `X-Croffle-Browser: 1` while
+     the service answers; the agent's `/nodes` `list` then has
+     `"default_browser":true` beside the nodes.
+   - A **browser on a node** is a capability of a real, paired node, with
+     the scope `browser`, bit 8, so grants go up to 15 (migration `0041`).
+     It needs agent-browser and Chrome or Chromium installed there. No node
+     offers it unless `CROFFLE_NODE_SCOPES` lists it, no existing grant
+     gains it, and the app leaves it unchecked when a node is approved.
+     `GET /api/nodes` adds `effective`, the scopes the node can use right
+     now (0 offline), beside the granted `scopes`.
+
+   Neither stands in for the other. Without the default browser nothing
+   goes to a node, and the other way round: their profiles and sign-ins
+   differ.
+2. **One implementation.** The service runs `croffle-browser`, a program
+   of its own from the `node` crate, without the node link, shell, files,
+   or screen. A node with an absolute `CROFFLE_AGENT_BROWSER` (the program)
+   and `CROFFLE_BROWSER_PROFILES` (the directory), on Linux and macOS,
+   offers the same as the MCP tool `browser` `{bot_id, action}`. Only the
+   engine chooses `bot_id`. Each bot has its own Chromium and profile in
+   each place; its actions run one after another, and the browser closes
+   after 10 minutes without one while the profile stays. Actions map onto a
+   fixed list of agent-browser commands, passed on stdin. Nobody can choose
+   a script, a file, a launch option, or a profile. Failures are fixed
+   messages.
+
+   The engine reaches the service only through the Unix socket
+   `/cache/croffle-browser/control.sock`. Each connection carries one
+   JSON-RPC `tools/call` of that tool and its answer, each after its length
+   as four bytes and at most 131072 bytes, then the length of a picture,
+   which may be 0, and the picture. The socket has no authentication of its
+   own; who can open it is decided by the private volume or directory it
+   lies in. To learn whether the service is there, the engine connects and
+   closes again, which starts no browser.
 3. **Addresses.** Only `http` and `https` URLs without a user name or
-   password. The node refuses loopback, link-local, and unspecified
+   password. Service and node refuse loopback, link-local, and unspecified
    addresses, also in links and redirects. Other private addresses are
    allowed.
-4. **The AI.** During a turn the agent sends `/browser[@<node>]` with one
-   JSON object:
+4. **The AI.** During a turn the agent sends `/browser` with one JSON
+   object, which always uses the default browser, or `/browser@<node>`,
+   which uses that node's:
 
    | `type` | Fields |
    |---|---|
@@ -98,21 +150,24 @@ engine, which holds the AI logins, or with the database.
    | `tab` | `index` from `tabs` |
    | `close_tab`, `back`, `forward`, `reload` | |
 
-   Without `@<node>` the only online node with the scope is used. The
-   browser is always that of the bot running the turn, also in a group
-   chat. `/browser` typed by a person is ordinary chat.
+   A browser that is not there, or a node that is offline or lacks the
+   scope, answers `unavailable`; no other one is tried. The browser is
+   always that of the bot running the turn, also in a group chat.
+   `/browser` typed by a person is ordinary chat.
 5. **Approval.** Every action, looking included, falls under the bot's
    "Computer use" category: at once by default, one approval each in
-   Manual, bound to the node chosen before asking.
-6. **What is recorded.** `ai_tool` holds the node and the action's type
-   only (`/browser@3 open`), and the outcome is `Browser action done`,
-   `Browser action failed`, or a fault code. An approval shows the action
+   Manual, bound to the browser chosen before asking.
+6. **What is recorded.** `ai_tool` holds the action's type and, for a node,
+   its number only (`/browser open`, `/browser@3 open`), and the outcome is
+   `Browser action done`, `Browser action failed`, or a fault code. An
+   approval shows the action
    without typed text, URL queries and fragments, and path parts that look
    secret. Page text reaches the model with credential-shaped lines
    withheld; a screenshot reaches it unfiltered. No `ai_screen` event is
    written, so the browser never opens on its own.
-7. **Live view.** `GET /api/nodes/{id}/browser/{bot}` is a WebSocket with
-   the authentication of the screen relay. After the binary `ready` the
+7. **Live view.** `GET /api/browser/{bot}` for the default browser and
+   `GET /api/nodes/{id}/browser/{bot}` for one on a node are WebSockets
+   with the authentication of the screen relay. After the binary `ready` the
    app sends one JSON text message at a time and waits for its answer:
 
    | Request | Answer |
@@ -130,18 +185,23 @@ engine, which holds the AI logins, or with the database.
    may watch. The bot's calls wait until control is returned. After that
    the bot must look at the page again before it may click, type, or
    navigate within it (`conflict` until then). Release, a lost
-   connection, a viewer silent for 20 s, a revoked device, and a
-   withdrawn grant all end control.
+   connection, a viewer silent for 20 s, a revoked device, and, on a node,
+   a withdrawn grant all end control. The default browser and each node
+   keep sides of their own.
 9. **The app.** A "Browser" button beside "Screen" in the chat header
    opens the view of the chat's bot, with a choice of bot in a group chat
    and of node when there are several. It starts view-only; "Take
    control" and "Return control" (or Shift+Esc) switch.
-10. **Compose.** `deploy/compose.browser.yaml` adds the service `browser`,
-    a `croffle-node` that offers only `browser`, with agent-browser 0.45.0
-    (pinned by SHA-256) and Debian's Chromium. It is off unless the file
-    is passed, and is paired and granted like any node, the link on stdin.
-    It publishes no port and reaches the engine only through Caddy.
-    It runs as UID 65532 on a read-only root without capabilities;
+10. **Compose.** `deploy/compose.browser.yaml` adds the service `browser`:
+    `croffle-browser` with agent-browser 0.45.0 (pinned by SHA-256) and
+    Debian's Chromium. The production stack has it when the file is passed;
+    `pnpm dev` starts it with the engine. There is nothing to pair or to
+    approve. It publishes no port, holds no key, and is alone on a network
+    of its own. The volume with the socket is writable for the service and
+    read-only for the engine; in development both use the subdirectory
+    `cache/croffle-browser` of the private `croffle-hot` directory, the only
+    part of it the service sees.
+    The service runs as UID 65532 on a read-only root without capabilities;
     Chromium keeps its own sandbox, for which `deploy/browser/seccomp.json`
     adds user namespaces to Docker's default profile.
 
@@ -149,6 +209,15 @@ engine, which holds the AI logins, or with the database.
 
 - Chrome in the engine container: not chosen; a compromised page would
   sit beside the AI logins and the database connection.
+- The Compose browser as a paired node, as in the first draft: not chosen
+  by the owner. It needed pairing and a grant, held a node key, and showed
+  among the user's computers.
+- The same node hidden from the list, or paired by itself: not chosen; it
+  would still be a node, with a key and exceptions wherever nodes are used.
+- A TCP port between engine and browser: not evaluated in depth; it would
+  need a secret, and pages could try to reach it.
+- A node's browser when the default one is missing, or the reverse: not
+  chosen; the bot would act with other sign-ins than expected.
 - A CDP engine of our own, as OpenMausBot is also building: not chosen by
   the owner's direction; agent-browser covers what is needed.
 - The browser on the desktop through Cua Driver and VNC: stays available,
@@ -167,9 +236,13 @@ engine, which holds the AI logins, or with the database.
   are not guaranteed to survive.
 - By default a bot acts on every site it is signed in to without asking,
   also in scheduled turns, and page text can try to steer it.
-- The separation of bots is by profile, not by user: all browsers of a
-  node run as one OS user. A page that escapes Chromium's sandbox could
-  read the node key and every bot's profile.
+- The default browser needs no device and no approval by scope: where the
+  service runs, every bot has a browser. The bot's "Computer use" approval
+  is what limits it. To have none, leave the service out.
+- The separation of bots is by profile, not by user: all browsers of the
+  service, or of a node, run as one OS user. A page that escapes Chromium's
+  sandbox could read every bot's profile there, and on a node also its key.
+- Whoever can open the socket controls every bot's default browser.
 - Profiles hold cookies in a Docker volume, not encrypted by croffle.
   Nothing deletes a bot's profile automatically.
 - Outbound traffic of the container is not filtered, private addresses
@@ -178,15 +251,22 @@ engine, which holds the AI logins, or with the database.
   security updates.
 - The view is a series of pictures, a few per second: no video, sound, or
   smooth scrolling.
-- Engine and node must both have this change. An older node never gets
-  the scope; an older engine refuses a node that offers it.
-- The automated tests use mock nodes. The Compose browser node with
-  Debian's Chromium and agent-browser 0.45.0 was tried by hand on
-  `linux/amd64` only, through Caddy with a locally built engine binary and
-  web UI: stored site data was still there after the container was
-  recreated, two bots' profiles were separate, and taking control worked.
+- Engine and service, or engine and node, must both have this change. An
+  older node never gets the scope; an older engine refuses a node that
+  offers it.
+- A browser node set up from the first draft is no longer used by the
+  Compose files. Its profiles stay, because the volume `browser-profiles`
+  is the same one; the user revokes the leftover node, and its volume
+  `browser-state` is unused.
+- The automated tests use mock nodes and a mock service. Outside them, the
+  service was run from the production overlay with a fresh database and
+  its real, sandboxed Chromium: without any node it was offered, opened a
+  public page in the app's live view, and gave and took back control, and
+  the view switched to a test node's screen and back, at desktop and phone
+  size. That site data survives a recreated container and that two bots'
+  profiles are separate was seen only in the first draft's form, as a node.
   Not tried: a real AI model using the browser, a sign-in to a third-party
-  site, `linux/arm64`, and a node outside the container.
+  site, `linux/arm64`, and a browser on a node outside a container.
 
 ## Open questions
 
@@ -197,4 +277,4 @@ engine, which holds the AI logins, or with the database.
 - Whether private addresses should be blocked by default.
 - Whether the user can clear a bot's profile in the app.
 - One OS user or container per bot, if bots need stronger separation.
-- Whether the OLLO VM image includes the browser node.
+- Whether the OLLO VM image includes the browser service.
