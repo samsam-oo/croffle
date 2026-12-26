@@ -215,7 +215,7 @@ pub(crate) async fn close(socket: &mut WebSocket, code: u16) {
 pub(crate) fn code(fault: Fault) -> u16 {
     match fault {
         Fault::Invalid => close_code::INVALID,
-        Fault::Limited => close_code::AGAIN,
+        Fault::Limited | Fault::Runaway => close_code::AGAIN,
         Fault::Unavailable => close_code::ERROR,
         Fault::Unauthorized | Fault::Forbidden | Fault::Conflict => close_code::POLICY,
     }

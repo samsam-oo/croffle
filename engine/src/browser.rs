@@ -1,9 +1,12 @@
-//! Live view and human control of a bot's browser at
-//! `GET /api/nodes/{id}/browser/{bot}`.
+//! Live view and human control of a bot's browser: the default one, the
+//! engine's own browser service, at `GET /api/browser/{bot}`, and the one on
+//! a node at `GET /api/nodes/{id}/browser/{bot}`. Neither route ever falls
+//! back to the other's browser.
 //!
 //! The handshake, the first frame, and refusals before [`READY`] are those
-//! of the screen viewer ([`crate::viewer`]). The node must be linked with
-//! the `browser` scope and the bot must exist.
+//! of the screen viewer ([`crate::viewer`]). The bot must exist, and the
+//! browser service must answer or the node be linked with the `browser`
+//! scope and open to the bot.
 //!
 //! After [`READY`] the viewer sends one JSON text message of at most
 //! [`MAX_REQUEST`] bytes at a time and waits for its answer:
@@ -23,15 +26,16 @@
 //! A request that fails answers `{"type":"error","code":"…"}` with a
 //! [`Fault`] code and changes neither the connection nor who has control:
 //! `invalid` for a malformed one, `conflict` without control or when
-//! another viewer has it, `limited` for a frame of a busy node, and
-//! `unavailable` when the node or its browser failed.
+//! another viewer has it, `limited` for a frame of a busy service or node,
+//! and `unavailable` when the service, the node, or its browser failed.
 //!
 //! Control ends with `release` and with the connection, however it ends; an
 //! action still running then keeps the bot out until it has ended. The
 //! engine pings the viewer every [`POLL_INTERVAL`] and drops one silent for
-//! [`IDLE_TIMEOUT`]. The device and the node's grant are checked at the
-//! same interval, before every action, and before a frame is shown. A
-//! revoked device, a withdrawn grant, or a second request before the first
+//! [`IDLE_TIMEOUT`]. The device and, on a node, the node's grant and whether
+//! it is open to the bot are checked at the same interval, before every
+//! action, and before a frame is shown. A revoked device, a withdrawn grant,
+//! a node closed to the bot, or a second request before the first
 //! was answered ends the connection with an `error` message and a close
 //! frame. Requests, URLs, and frames are never logged.
 
@@ -50,8 +54,8 @@ use tokio::time::{self, Instant, Interval, MissedTickBehavior};
 use crate::Fault;
 use crate::auth::Kind;
 use crate::http::{self, AppState};
-use crate::node_wire::{BROWSER, MAX_IMAGE};
-use crate::nodes::browser::{Action, Control, View};
+use crate::node_wire::MAX_IMAGE;
+use crate::nodes::browser::{Action, Control, Target, View};
 use crate::socket::{POLL_INTERVAL, PROTOCOL};
 use crate::viewer::{self, READY, Stop};
 
@@ -60,17 +64,42 @@ pub const MAX_REQUEST: usize = 16 * 1024;
 /// A viewer that sent nothing, not even a pong, for this long is dropped.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Upgrades `GET /api/browser/{bot}` to a view of the default browser of
+/// `bot`.
+pub async fn upgrade_default(
+    State(state): State<AppState>,
+    path: Result<Path<i64>, PathRejection>,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    match path {
+        Ok(Path(bot)) => view(state, Target::Default, bot, upgrade),
+        Err(_) => http::fault(Fault::Invalid),
+    }
+}
+
 /// Upgrades `GET /api/nodes/{id}/browser/{bot}` to a view of the browser of
 /// `bot` on node `id`.
-pub async fn upgrade(
+pub async fn upgrade_node(
     State(state): State<AppState>,
     path: Result<Path<(i64, i64)>, PathRejection>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    let (Ok(Path((node, bot))), Ok(upgrade)) = (path, upgrade) else {
+    match path {
+        Ok(Path((node, bot))) if node > 0 => view(state, Target::Node(node), bot, upgrade),
+        _ => http::fault(Fault::Invalid),
+    }
+}
+
+fn view(
+    state: AppState,
+    target: Target,
+    bot: i64,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    let Ok(upgrade) = upgrade else {
         return http::fault(Fault::Invalid);
     };
-    if node <= 0 || bot <= 0 {
+    if bot <= 0 {
         return http::fault(Fault::Invalid);
     }
     let upgrade = upgrade.protocols([PROTOCOL]);
@@ -82,7 +111,7 @@ pub async fn upgrade(
         .max_frame_size(MAX_REQUEST)
         .max_write_buffer_size(2 * MAX_IMAGE)
         .on_upgrade(move |mut socket| async move {
-            let session = match open(&mut socket, state, node, bot).await {
+            let session = match open(&mut socket, state, target, bot).await {
                 Ok(session) => session,
                 Err(Stop::Close(fault)) => return viewer::refuse(&mut socket, fault).await,
                 Err(Stop::Gone) => return,
@@ -98,12 +127,12 @@ pub async fn upgrade(
         })
 }
 
-/// Authenticates the device and checks the node and the bot; answers once
+/// Authenticates the device and checks the bot and `target`; answers once
 /// [`READY`] was sent.
 async fn open(
     socket: &mut WebSocket,
     state: AppState,
-    node: i64,
+    target: Target,
     bot: i64,
 ) -> Result<Session, Stop> {
     let device = viewer::authenticate(socket, &state.auth).await?;
@@ -117,12 +146,12 @@ async fn open(
     if !known {
         return Err(Fault::Invalid.into());
     }
-    state.nodes.browser_node(&state.pool, Some(node)).await?;
+    state.nodes.check_browser(&state.pool, target, bot).await?;
     viewer::send(socket, Message::Binary(READY.into())).await?;
     Ok(Session {
         state,
         device,
-        node,
+        target,
         bot,
     })
 }
@@ -158,22 +187,24 @@ enum Done {
     Acted,
 }
 
-/// The browser of `bot` on `node`, as `device` may use it.
+/// The browser of `bot` at `target`, as `device` may use it.
 struct Session {
     state: AppState,
     device: i64,
-    node: i64,
+    target: Target,
     bot: i64,
 }
 
 impl Session {
-    /// `Ok` while the device is active and the node's grant holds
-    /// [`BROWSER`].
+    /// `Ok` while the device is active and [`Hub::browser_granted`] is.
+    /// Whether the browser answers shows with the next request.
+    ///
+    /// [`Hub::browser_granted`]: crate::nodes::Hub::browser_granted
     async fn check(&self) -> Result<(), Fault> {
         self.state.auth.check(self.device, Kind::Device).await?;
         self.state
             .nodes
-            .allowed(&self.state.pool, self.node, BROWSER)
+            .browser_granted(&self.state.pool, self.target, self.bot)
             .await
     }
 
@@ -188,7 +219,7 @@ impl Session {
         let nodes = &self.state.nodes;
         let done = match (request, control) {
             (Request::Frame, _) => {
-                let view = nodes.watch_browser(self.node, self.bot).await;
+                let view = nodes.watch_browser(self.target, self.bot).await;
                 self.check().await?;
                 view.map(Done::Seen)
             }
@@ -197,7 +228,7 @@ impl Session {
             (Request::Take, None) => {
                 self.check().await?;
                 nodes
-                    .take_browser(self.node, self.bot)
+                    .take_browser(self.target, self.bot)
                     .await
                     .map(Done::Taken)
             }
