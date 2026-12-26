@@ -1,9 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { showNode } from "../../desktop";
 import type { Computer } from "./computer";
 import { ThisComputer } from "./ThisComputer";
 
@@ -54,13 +53,18 @@ function report(state: string) {
   });
 }
 
-/** Opens the dialog for a node the app describes as `info`. */
+/** Opens the panel for a node the app describes as `info`. */
 function open(info: Computer) {
   app.info.mockResolvedValue(info);
   root.dataset["croffleNode"] = info.state;
   render(<ThisComputer />);
-  act(showNode);
-  return within(screen.getByRole("dialog", { name: "Node on this computer" }));
+  return within(screen.getByRole("region", { name: "This computer" }));
+}
+
+async function openSetup(user: UserEvent, info = FRESH) {
+  const panel = open(info);
+  await user.click(await panel.findByRole("button", { name: "Set up node" }));
+  return panel;
 }
 
 beforeEach(() => {
@@ -79,45 +83,61 @@ afterEach(() => {
   root.removeAttribute("data-croffle-node");
 });
 
+it("cancels setup inline and discards unsubmitted changes", async () => {
+  const user = userEvent.setup();
+  const panel = open(FRESH);
+  const setup = await panel.findByRole("button", { name: "Set up node" });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(panel.queryByRole("checkbox")).not.toBeInTheDocument();
+
+  await user.click(setup);
+  await user.click(panel.getByRole("checkbox", { name: "Shell" }));
+  await user.click(panel.getByRole("button", { name: "Cancel" }));
+  expect(panel.queryByRole("checkbox")).not.toBeInTheDocument();
+  const again = panel.getByRole("button", { name: "Set up node" });
+  expect(again).toHaveFocus();
+  await user.click(again);
+  expect(panel.getByRole("checkbox", { name: "Shell" })).toBeChecked();
+  expect(app.run).not.toHaveBeenCalled();
+});
+
 it("sets up a new node with exactly what is left checked", async () => {
   const user = userEvent.setup();
-  const dialog = open(FRESH);
-  expect(await dialog.findByRole("checkbox", { name: "Shell" })).toBeChecked();
-  expect(dialog.getByRole("checkbox", { name: "All" })).toBeChecked();
+  const panel = await openSetup(user);
+  expect(await panel.findByRole("checkbox", { name: "Shell" })).toBeChecked();
+  expect(panel.getByRole("checkbox", { name: "All" })).toBeChecked();
 
   for (const name of ["Shell", "Screen", "MCP", "Browser", "Helper"]) {
-    await user.click(dialog.getByRole("checkbox", { name }));
+    await user.click(panel.getByRole("checkbox", { name }));
   }
-  expect(dialog.getByRole("checkbox", { name: "All" })).not.toBeChecked();
+  expect(panel.getByRole("checkbox", { name: "All" })).not.toBeChecked();
 
   app.run.mockImplementation(() => {
     app.info.mockResolvedValue({ ...STOPPED, state: "connecting", scopes: 2 });
     report("connecting");
     return Promise.resolve();
   });
-  await user.click(dialog.getByRole("button", { name: "Allow and start" }));
+  await user.click(panel.getByRole("button", { name: "Allow and start" }));
   expect(app.run.mock.calls).toEqual([
     ["computer_start", { setup: { scopes: 2, bot_ids: [2] } }],
   ]);
-  expect(
-    await dialog.findByRole("button", { name: "Stop node" }),
-  ).toBeVisible();
-  expect(dialog.queryByRole("checkbox")).not.toBeInTheDocument();
+  expect(await panel.findByRole("button", { name: "Stop node" })).toBeVisible();
+  expect(panel.queryByRole("checkbox")).not.toBeInTheDocument();
 });
 
 it("tells who can do what with the choices", async () => {
   const user = userEvent.setup();
-  const dialog = open(FRESH);
+  const panel = await openSetup(user);
   expect(
-    await dialog.findByText(
+    await panel.findByText(
       "All bots and your paired devices can act as you on this computer.",
     ),
   ).toBeVisible();
   for (const name of ["Shell", "Screen", "MCP", "Browser", "Helper"]) {
-    await user.click(dialog.getByRole("checkbox", { name }));
+    await user.click(panel.getByRole("checkbox", { name }));
   }
   expect(
-    dialog.getByText(
+    panel.getByText(
       "The selected bot and your paired devices can read and change files in your home folder.",
     ),
   ).toBeVisible();
@@ -125,60 +145,90 @@ it("tells who can do what with the choices", async () => {
 
 it("needs a permission and a bot", async () => {
   const user = userEvent.setup();
-  const dialog = open(FRESH);
-  await user.click(await dialog.findByRole("checkbox", { name: "All" }));
-  expect(dialog.getByText("Select at least one bot.")).toBeVisible();
-  expect(
-    dialog.getByRole("button", { name: "Allow and start" }),
-  ).toBeDisabled();
+  const panel = await openSetup(user);
+  await user.click(await panel.findByRole("checkbox", { name: "All" }));
+  expect(panel.getByText("Select at least one bot.")).toBeVisible();
+  expect(panel.getByRole("button", { name: "Allow and start" })).toBeDisabled();
 });
 
 it("starts a node that is set up without changing its access", async () => {
   const user = userEvent.setup();
-  const dialog = open(STOPPED);
-  await user.click(await dialog.findByRole("button", { name: "Start node" }));
+  const panel = open(STOPPED);
+  await user.click(await panel.findByRole("button", { name: "Start node" }));
   expect(app.run.mock.calls).toEqual([["computer_start", { setup: null }]]);
 });
 
 it("distinguishes live access from a wider local or server grant", async () => {
-  const dialog = open({
+  const panel = open({
     ...STOPPED,
     state: "ready",
     scopes: 7,
     granted_scopes: 14,
     effective_scopes: 10,
   });
-  const available = await dialog.findByText("Available now");
+  const available = await panel.findByText("Current access");
   expect(available.parentElement).toHaveTextContent("Files");
   expect(available.parentElement).not.toHaveTextContent(
     /Shell|Screen|Browser/u,
   );
-  expect(dialog.getByText("Unavailable now").parentElement).toHaveTextContent(
+  expect(panel.getByText("Unavailable now").parentElement).toHaveTextContent(
     "Screen",
   );
-  expect(dialog.getByText("Off on the server").parentElement).toHaveTextContent(
+  expect(panel.getByText("Off on the server").parentElement).toHaveTextContent(
     "Shell",
   );
   expect(
-    dialog.getByText("Off on this computer").parentElement,
+    panel.getByText("Off on this computer").parentElement,
   ).toHaveTextContent("Browser");
-  expect(dialog.getByRole("list", { name: "Allowed bots" })).toHaveTextContent(
+  expect(panel.getByRole("list", { name: "Allowed bots" })).toHaveTextContent(
     "Writer",
   );
 });
 
+it("distinguishes equal names and an unknown bot without showing IDs", async () => {
+  const user = userEvent.setup();
+  const panel = open({
+    ...STOPPED,
+    node_id: 79001,
+    bots: [
+      { id: 81001, name: "Helper" },
+      { id: 81002, name: "Helper" },
+    ],
+    bot_ids: [81002, 81003],
+  });
+  const allowed = await panel.findByRole("list", { name: "Allowed bots" });
+  expect(allowed).toHaveTextContent("Helper (2)");
+  expect(allowed).toHaveTextContent("Unknown bot");
+
+  function expectNoIds() {
+    const ids = /79001|8100[123]/u;
+    const region = screen.getByRole("region", { name: "This computer" });
+    expect(region).not.toHaveTextContent(ids);
+    expect(region).not.toHaveAccessibleDescription(ids);
+    expect(panel.queryByTitle(ids)).not.toBeInTheDocument();
+    expect(panel.queryByLabelText(ids)).not.toBeInTheDocument();
+  }
+
+  expectNoIds();
+  await user.click(panel.getByRole("button", { name: "Change access" }));
+  const first = panel.getByRole("checkbox", { name: "Helper (1)" });
+  expect(first).not.toBeChecked();
+  expect(panel.getByRole("checkbox", { name: "Helper (2)" })).toBeChecked();
+  expectNoIds();
+});
+
 it("has a node with another folder allowed anew, with no more than before", async () => {
   const user = userEvent.setup();
-  const dialog = open({ ...STOPPED, needs_review: true });
+  const panel = open({ ...STOPPED, needs_review: true });
   expect(
-    await dialog.findByText(/now works in your home folder/u),
+    await panel.findByText(/now works in your home folder/u),
   ).toBeVisible();
   expect(
-    dialog.queryByRole("button", { name: "Start node" }),
+    panel.queryByRole("button", { name: "Start node" }),
   ).not.toBeInTheDocument();
   // Withdrawn on the server, so not suggested again.
-  expect(dialog.getByRole("checkbox", { name: "Shell" })).not.toBeChecked();
-  await user.click(dialog.getByRole("button", { name: "Allow and start" }));
+  expect(panel.getByRole("checkbox", { name: "Shell" })).not.toBeChecked();
+  await user.click(panel.getByRole("button", { name: "Allow and start" }));
   expect(app.run.mock.calls).toEqual([
     ["computer_start", { setup: { scopes: 2, bot_ids: [2] } }],
   ]);
@@ -186,92 +236,88 @@ it("has a node with another folder allowed anew, with no more than before", asyn
 
 it("keeps the choices without an error when the user declines in the app", async () => {
   const user = userEvent.setup();
-  const dialog = open(FRESH);
-  await user.click(await dialog.findByRole("checkbox", { name: "Shell" }));
+  const panel = await openSetup(user);
+  await user.click(await panel.findByRole("checkbox", { name: "Shell" }));
   app.run.mockRejectedValue("cancelled");
-  await user.click(dialog.getByRole("button", { name: "Allow and start" }));
+  await user.click(panel.getByRole("button", { name: "Allow and start" }));
   await waitFor(() => {
     expect(
-      dialog.getByRole("button", { name: "Allow and start" }),
+      panel.getByRole("button", { name: "Allow and start" }),
     ).toHaveAttribute("aria-busy", "false");
   });
-  expect(dialog.getByRole("checkbox", { name: "Shell" })).not.toBeChecked();
-  expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+  expect(panel.getByRole("checkbox", { name: "Shell" })).not.toBeChecked();
+  expect(panel.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("keeps the choices of a setup that stopped halfway, and can cancel it", async () => {
   const user = userEvent.setup();
-  const dialog = open(FRESH);
-  await user.click(await dialog.findByRole("checkbox", { name: "Shell" }));
+  const panel = await openSetup(user);
+  await user.click(await panel.findByRole("checkbox", { name: "Shell" }));
   app.run.mockRejectedValueOnce("unavailable");
   app.info.mockResolvedValue({ ...FRESH, state: "orphan", node_id: 9 });
-  await user.click(dialog.getByRole("button", { name: "Allow and start" }));
+  await user.click(panel.getByRole("button", { name: "Allow and start" }));
   report("orphan");
-  expect(await dialog.findByRole("alert")).toHaveTextContent(
+  expect(await panel.findByRole("alert")).toHaveTextContent(
     "No answer from the server.",
   );
-  expect(dialog.getByRole("checkbox", { name: "Shell" })).not.toBeChecked();
+  expect(panel.getByRole("checkbox", { name: "Shell" })).not.toBeChecked();
 
-  await user.click(await dialog.findByRole("button", { name: "Cancel setup" }));
+  await user.click(await panel.findByRole("button", { name: "Cancel setup" }));
   expect(app.run.mock.lastCall).toEqual(["computer_cancel", undefined]);
 });
 
 it("shows the access of now when the app refuses an outdated one", async () => {
   const user = userEvent.setup();
-  const dialog = open(STOPPED);
-  await user.click(
-    await dialog.findByRole("button", { name: "Change access" }),
-  );
-  await user.click(dialog.getByRole("checkbox", { name: "Shell" }));
+  const panel = open(STOPPED);
+  await user.click(await panel.findByRole("button", { name: "Change access" }));
+  await user.click(panel.getByRole("checkbox", { name: "Shell" }));
   app.run.mockRejectedValue("forbidden");
-  await user.click(dialog.getByRole("button", { name: "Allow and start" }));
-  expect(await dialog.findByRole("alert")).toHaveTextContent(
+  await user.click(panel.getByRole("button", { name: "Allow and start" }));
+  expect(await panel.findByRole("alert")).toHaveTextContent(
     "Check what is shown now, then try again.",
   );
-  expect(dialog.getByRole("button", { name: "Start node" })).toBeEnabled();
-  expect(dialog.getByText("Off on the server").parentElement).toHaveTextContent(
+  expect(panel.getByRole("button", { name: "Start node" })).toBeEnabled();
+  expect(panel.getByText("Off on the server").parentElement).toHaveTextContent(
     "Shell",
   );
 });
 
 it("starts nothing without the home folder, until it is back", async () => {
   const user = userEvent.setup();
-  const dialog = open({ ...FRESH, home_available: false });
-  expect(await dialog.findByRole("alert")).toHaveTextContent(
+  const panel = await openSetup(user, { ...FRESH, home_available: false });
+  expect(await panel.findByRole("alert")).toHaveTextContent(
     "Your home folder cannot be used right now.",
   );
-  expect(
-    dialog.getByRole("button", { name: "Allow and start" }),
-  ).toBeDisabled();
-  expect(dialog.getByRole("button", { name: "Cancel" })).toBeEnabled();
+  expect(panel.getByRole("button", { name: "Allow and start" })).toBeDisabled();
+  expect(panel.getByRole("button", { name: "Cancel" })).toBeEnabled();
 
   app.info.mockResolvedValue(FRESH);
-  await user.click(dialog.getByRole("button", { name: "Try again" }));
+  await user.click(panel.getByRole("button", { name: "Try again" }));
   await waitFor(() => {
     expect(
-      dialog.getByRole("button", { name: "Allow and start" }),
+      panel.getByRole("button", { name: "Allow and start" }),
     ).toBeEnabled();
   });
-  expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+  expect(panel.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("offers one recovery if the home folder disappears during start", async () => {
   const user = userEvent.setup();
-  const dialog = open(STOPPED);
-  const start = await dialog.findByRole("button", { name: "Start node" });
+  const panel = open(STOPPED);
+  const start = await panel.findByRole("button", { name: "Start node" });
   app.info.mockResolvedValue({ ...STOPPED, home_available: false });
   app.run.mockRejectedValue("folder");
   await user.click(start);
-  expect(await dialog.findByRole("alert")).toHaveTextContent(
+  expect(await panel.findByRole("alert")).toHaveTextContent(
     "Your home folder cannot be used right now.",
   );
   expect(start).toBeDisabled();
   app.info.mockResolvedValue(STOPPED);
-  await user.click(dialog.getByRole("button", { name: "Try again" }));
+  await user.click(panel.getByRole("button", { name: "Try again" }));
   await waitFor(() => {
     expect(start).toBeEnabled();
   });
-  expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+  expect(panel.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it.each([
@@ -279,16 +325,16 @@ it.each([
   ["unavailable", "The node did not stop. Quit croffle to stop it."],
 ])("tells what a Stop that failed with %s left", async (code, problem) => {
   const user = userEvent.setup();
-  const dialog = open({ ...STOPPED, state: "ready" });
+  const panel = open({ ...STOPPED, state: "ready" });
   app.run.mockRejectedValue(code);
-  await user.click(await dialog.findByRole("button", { name: "Stop node" }));
-  expect(await dialog.findByRole("alert")).toHaveTextContent(problem);
+  await user.click(await panel.findByRole("button", { name: "Stop node" }));
+  expect(await panel.findByRole("alert")).toHaveTextContent(problem);
 });
 
 it("still warns once the node shows as stopped", async () => {
   const user = userEvent.setup();
-  const dialog = open({ ...STOPPED, state: "ready" });
-  await dialog.findByRole("button", { name: "Change access" });
+  const panel = open({ ...STOPPED, state: "ready" });
+  await panel.findByRole("button", { name: "Change access" });
   const refuse = vi.fn<() => Promise<void>>().mockRejectedValue("store");
   app.run.mockImplementation(() => {
     app.info.mockResolvedValue(STOPPED);
@@ -296,19 +342,28 @@ it("still warns once the node shows as stopped", async () => {
     return refuse();
   });
   const asked = app.info.mock.calls.length;
-  await user.click(dialog.getByRole("button", { name: "Stop node" }));
+  await user.click(panel.getByRole("button", { name: "Stop node" }));
 
   expect(
-    await dialog.findByRole("button", { name: "Start node" }),
+    await panel.findByRole("button", { name: "Start node" }),
   ).toBeEnabled();
   // Also after the app was asked again.
   await waitFor(() => {
     expect(app.info.mock.calls.length).toBeGreaterThan(asked);
   });
-  expect(dialog.getByRole("status")).toHaveTextContent("Stopped");
-  expect(dialog.getByRole("alert")).toHaveTextContent(
+  expect(panel.getByRole("status")).toHaveTextContent("Stopped");
+  expect(panel.getByRole("alert")).toHaveTextContent(
     "Node stopped, but it may start again when you reopen croffle.",
   );
+});
+
+it("can stop while editing access without submitting the changes", async () => {
+  const user = userEvent.setup();
+  const panel = open({ ...STOPPED, state: "ready" });
+  await user.click(await panel.findByRole("button", { name: "Change access" }));
+  await user.click(panel.getByRole("checkbox", { name: "Shell" }));
+  await user.click(panel.getByRole("button", { name: "Stop node" }));
+  expect(app.run.mock.calls).toEqual([["computer_stop", undefined]]);
 });
 
 it("leaves Stop in place when the first answer comes in", async () => {
@@ -321,7 +376,6 @@ it("leaves Stop in place when the first answer comes in", async () => {
   );
   root.dataset["croffleNode"] = "ready";
   render(<ThisComputer />);
-  act(showNode);
   const stop = screen.getByRole("button", { name: "Stop node" });
 
   tell({ ...STOPPED, state: "ready" });
@@ -336,7 +390,6 @@ it("can stop a running node while the server does not answer", async () => {
   app.info.mockRejectedValue("unavailable");
   root.dataset["croffleNode"] = "connecting";
   render(<ThisComputer />);
-  act(showNode);
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "No answer from the server.",
   );

@@ -1,4 +1,3 @@
-import { inDesktopApp } from "../../desktop";
 import type { Engine } from "../connection";
 import { displayLabels } from "../labels";
 import { SettingsDialog } from "../settings/SettingsDialog";
@@ -7,13 +6,11 @@ import type { Telemetry } from "../settings/useTelemetry";
 import type { Theme } from "../theme/theme";
 import { deviceName } from "./DevicesList";
 import { DisconnectDialog } from "./DisconnectDialog";
-import { NodeStatus } from "./NodeStatus";
 import { ThemeToggle } from "./ThemeToggle";
 
 /**
  * The rail footer beside People. Keep the pending node count together with
  * Settings as the controls spread out. The count opens Nodes directly.
- * Only the macOS and Windows apps show the node on this computer.
  */
 export function Controls({
   engine,
@@ -89,7 +86,6 @@ export function Controls({
         />
       </span>
       <ThemeToggle theme={theme} onToggle={onToggleTheme} />
-      {inDesktopApp() ? <NodeStatus /> : null}
       <DisconnectDialog
         node={
           linked === undefined

@@ -101,7 +101,7 @@ interface View {
   /** Whether the last check failed. */
   readonly failed: boolean;
   readonly pending: SetupAction | null;
-  /** What was opened for the user since the dialog did. */
+  /** What was opened for the user since visiting Nodes. */
   readonly opened: readonly SetupAction[];
   /** The last press, if the app could not do it. */
   readonly refused: SetupAction | null;

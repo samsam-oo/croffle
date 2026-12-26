@@ -51,7 +51,8 @@ use crate::{FORBIDDEN, INVALID, UNAVAILABLE};
 use child::{Child, Report};
 #[cfg(any(target_os = "macos", test))]
 pub(crate) use child::{Driver, DriverStep};
-use engine::{ALL, Bot, Engine, Grant, Link};
+pub(crate) use engine::Bot;
+use engine::{ALL, Engine, Grant, Link};
 use record::Record;
 
 /// This app has no device key, or the engine no longer accepts it.

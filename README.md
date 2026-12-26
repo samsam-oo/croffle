@@ -948,7 +948,10 @@ screen, and there is no way yet to delete it (proposed
 Nodes themselves are managed in Settings → Connections → Nodes, where you
 can also choose [which bots may use each](#which-bots-may-use-a-node); a
 badge beside Settings means that a node waits for your approval, and opens
-that page.
+that page. In the desktop app, [This computer](#share-this-computer-from-the-desktop-app)
+appears above the list. The app uses names rather than internal node or bot
+numbers. Numbers in parentheses distinguish equal names in a list; they
+are not the numbers to use in commands.
 
 On a phone the app keeps to the part of the screen the keyboard leaves
 visible, so the message field stays above it (proposed
@@ -1315,7 +1318,7 @@ with Homebrew's Rust. Without a signing identity the Mac node is signed ad hoc
 only. Nothing is notarized or published, so macOS and Windows may warn about
 the app or block it. An earlier Mac build, whose node had Files only, predates
 the current
-[node dialog and defaults](#share-this-computer-from-the-desktop-app). The
+[node settings and defaults](#share-this-computer-from-the-desktop-app). The
 current version has not been verified on real macOS or Windows.
 
 To run the desktop app from a checkout with a node beside it:
@@ -1333,7 +1336,7 @@ croffle" in the icon's menu brings the window back, "Quit croffle" ends the
 app. The app does not start at login. If the system gives it no icon, closing
 the window quits. Between the two is the state of the
 [node on this computer](#share-this-computer-from-the-desktop-app), such as
-"Node: Running"; choosing it opens the app with the node's dialog. Proposed
+"Node: Running"; choosing it opens Settings → Connections → Nodes. Proposed
 ([ADR 0138](docs/adr/0138-desktop-menu-and-linked-node.md)); the current
 version has not been verified on real macOS or Windows.
 
@@ -2631,7 +2634,7 @@ Plain `http` links are for a trusted LAN only; elsewhere use `https`.
 
 A node is shown by its computer's host name once `croffle-node run` has
 connected, and as "Unnamed node" before that. To give it another name, open
-Settings → Nodes or Settings → Devices, open the node's details, and
+Settings → Connections → Nodes or Devices, open the node's details, and
 type in its name field; Enter saves it, and an empty name goes back to
 the host name. Commands still take the number, as in `/run@2 ls`, which
 the app does not show: `croffle-node pair` prints it, and
@@ -2658,14 +2661,14 @@ same version, and on a Mac macOS 14 or later. Everything being on by default is
 decided ([ADR 0143](docs/adr/0143-nodes-with-everything-on-by-default.md));
 other parts are proposed
 ([ADR 0138](docs/adr/0138-desktop-menu-and-linked-node.md),
-[ADR 0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md)).
-The current
-version has not been verified on real macOS or Windows.
+[ADR 0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md),
+[ADR 0171](docs/adr/0171-this-computer-in-nodes-settings.md)).
+The current version has not been verified on real macOS or Windows.
 
 1. [Pair the app](#pairing-and-operator-commands) with your engine as usual.
-2. Choose **Node** at the foot of the chat list or in the croffle icon's
-   menu. Both open the same dashboard for this computer, with its current
-   state and the next action above the access settings.
+2. Open **Settings → Connections → Nodes**. Under **This computer**, above
+   the server's list of nodes, choose **Set up node**. The Node entry in the
+   croffle icon's menu opens the same page.
 3. Turn off what you do not want. Shell, Files, Screen, Browser, and MCP are
    on, and so is "All", which stands for every bot including future ones.
    There is no folder to choose: the node uses your home folder.
@@ -2680,7 +2683,7 @@ version has not been verified on real macOS or Windows.
 > through MCP are not limited to the home folder. To let bots only work with
 > files, leave just Files on.
 
-Allowed does not always mean available. For Screen on a Mac, the dashboard shows
+Allowed does not always mean available. For Screen on a Mac, "This computer" shows
 [what is still missing](#allow-the-screen-on-a-mac):
 
 | | Works when |
@@ -2703,14 +2706,13 @@ Downloads, is not. The app has no setting for another folder. To share only a
 smaller one, run
 [`croffle-node` on its own](#self-hosted-nodes) with `CROFFLE_NODE_ROOT`, or
 turn Files off here; neither helps while Shell is on. If your home folder
-cannot be used, the node does not start and the dialog offers "Try again".
+cannot be used, the node does not start and "This computer" offers "Try again".
 
-**Later** the Node button shows the state, such as "Node: Running".
-Open it for "Start node" or "Stop node". Starting it there asks for confirmation
+**Later**, return to "This computer" for the current state, "Start node"
+or "Stop node". Starting it there asks for confirmation
 again; stopping never does, and works while the server is out of reach. No
 other device and no bot can start it. "Quit croffle" stops it too, also when
-the page does not load. Closing the dialog, or "Cancel" after changing the
-choices, changes nothing.
+the page does not load. "Cancel" discards edits to your choices.
 
 **It stays as you left it** (proposed
 [ADR 0149](docs/adr/0149-desktop-node-starts-again-with-the-app.md)). Once you
@@ -2732,14 +2734,14 @@ you start it again. "Quit croffle" alone does not turn it off for next time.
 
 | To | Do this |
 |---|---|
-| Change permissions or bots | "Change access" in the dialog, or "Review access" when the server shares nothing. Then "Allow and start", or "Allow and restart" while the node runs, and the confirmation |
+| Change permissions or bots | "Change access" under "This computer", or "Review access" when the server shares nothing. Then "Allow and start", or "Allow and restart" while the node runs, and the confirmation |
 | Take something away from another device | "Edit access" of the node in Settings → Connections → Nodes. What you did not allow on this computer stays off, whatever is granted there. |
 | Stop sharing for good | Revoke the node in Settings → Connections → Nodes. The app stays paired. |
 | Remove the computer and its node | Revoke the device in Settings → Connections → Devices, from any paired device |
 | Finish or cancel a setup that stopped halfway | Choose "Allow and start" or "Cancel setup". Review the start or removal of the unfinished node in the desktop app. |
 
 A node set up in an earlier version with another folder, such as
-`croffle-work`, needs one review before it runs again. The dialog shows its
+`croffle-work`, needs one review before it runs again. "This computer" shows its
 permissions and bots as they were and says that it will use your home folder;
 that happens only after "Allow and start" and the confirmation. A permission
 that was withdrawn on the server is not silently turned on again. Your files
@@ -2753,7 +2755,7 @@ can run on one computer. What to watch out for is in
 
 ##### Allow the screen on a Mac
 
-While Screen is ticked, the dialog shows "Screen on this Mac" (proposed
+While Screen is ticked, "This computer" shows "Screen on this Mac" (proposed
 [ADR 0153](docs/adr/0153-set-up-the-screen-with-the-node-on-a-mac.md); not
 verified on a real Mac). macOS allows two apps separately, and allowing one
 does nothing for the other:

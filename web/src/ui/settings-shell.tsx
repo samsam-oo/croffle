@@ -98,6 +98,8 @@ export interface SettingsShellSection {
   readonly icon: LucideIcon;
   /** A small count beside the title, such as the number of accounts. */
   readonly count?: number | undefined;
+  /** Describes the page without changing the button's accessible name. */
+  readonly status?: ReactNode;
   readonly items: readonly SettingsShellItem[];
   readonly subpages?: SettingsShellSubpages | undefined;
 }
@@ -391,12 +393,13 @@ function RailEntry({
   const Icon = entry.section.icon;
   const count = result ? undefined : entry.section.count;
   const described = result || count !== undefined;
+  const status = result ? null : (entry.section.status ?? null);
   return (
     <button
       type="button"
       data-settings-entry={entry.key}
       aria-current={current ? (result ? "true" : "page") : undefined}
-      aria-describedby={described ? detailId : undefined}
+      aria-describedby={described || status !== null ? detailId : undefined}
       onClick={() => {
         onOpen(entry);
       }}
@@ -431,14 +434,16 @@ function RailEntry({
       ) : (
         <span className="min-w-0 flex-1 truncate">{entry.title}</span>
       )}
-      {count === undefined ? null : (
+      {count === undefined && status === null ? null : (
         <span
           id={detailId}
           aria-hidden="true"
           className="
-            shrink-0 text-xs font-medium text-muted-foreground tabular-nums
+            flex shrink-0 items-center gap-2 text-xs font-medium
+            text-muted-foreground tabular-nums
           "
         >
+          {status}
           {count}
         </span>
       )}

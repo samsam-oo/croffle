@@ -1836,7 +1836,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   that announces it takes one, so it is known from the first
   `croffle-node run`, not from pairing. Migration `0034` keeps both; a
   reconnect replaces the host name and never the user's name, which
-  Settings → Nodes and Settings → Devices change
+  Nodes and Devices under Settings → Connections change
   (`POST /api/nodes/{id}/name`) and an empty field clears. Commands and
   grants still use the number, and the agent's
   `/nodes` shows no names. Not run on a real Mac.
@@ -2532,8 +2532,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   node preselects the same scopes and bots. All of it can be turned off before
   or after. Existing nodes, updates, and restarts gain nothing, and a scope
   still needs what the system asks for. Setup, start, and stop are in one
-  place inside the app's window, opened by one button that shows the node's
-  state; the icon's menu has one entry for the same. File actions in the home
+  place in Settings, also reached from the icon's menu. File actions in the home
   folder leave out known places of keys, settings, and programs, while Shell
   reaches everything the user can. An earlier Mac build with files only
   predates this version, which has not been verified on real macOS or Windows.
@@ -2541,10 +2540,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   setting for a working folder, and a screen that matches the design system;
   everything else drafted in the proposed
   [0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md)):
-  the desktop app's node always uses the home folder. Its screen, "Node on this
-  computer", is a dialog of the web app, no longer a separate page of the app,
-  opened by the Node button and the icon's menu alike. The desktop app asks
-  for confirmation before every start chosen there, change, and cancelled
+  the desktop app's node always uses the home folder. The desktop app asks
+  for confirmation before every manual start, change, and cancelled
   setup, never for stopping; the page learns no path; a node set up with
   another folder, or whose home folder changed, is reviewed once, and no
   permission the engine had denied is silently turned on; without a usable home
@@ -2554,11 +2551,18 @@ tied to a single bot: one node holds separate sessions for several bots.
 - People and Node controls (proposed
   [0165](docs/adr/0165-people-and-node-controls.md)): the friends icon
   beside Settings opens People instead of a separate row above the controls.
-  The local Node dashboard and Settings → Connections → Nodes put state and
-  actions first. A separate window bundled with the desktop app handles
+  A separate window bundled with the desktop app handles
   local reviews, including Mac screen setup, and the still-open notice.
   The engine page cannot approve requests. macOS still controls privacy
   permissions.
+- This computer in Settings (proposed
+  [0171](docs/adr/0171-this-computer-in-nodes-settings.md)): on desktop,
+  Settings → Connections → Nodes shows "This computer" above the server's
+  nodes, with a status dot on the Nodes entry. The icon's menu opens this
+  page even after a lost connection; before pairing, the app explains how
+  to pair. There is no Node button in Chats or separate setup dialog.
+  Names, not internal IDs, identify nodes and bots, including in errors
+  and accessible labels ([0083](docs/adr/0083-names-instead-of-internal-ids.md)).
 - Desktop node remembered as on or off (user direction, 2026-12-24; details
   drafted in the proposed
   [0149](docs/adr/0149-desktop-node-starts-again-with-the-app.md)): a node that
@@ -2568,12 +2572,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   attempt per start of the app, with the stored permissions and the checks of
   any start; a node set up before this stays off until started once. No setting
   for it, no start of the app at login, and no explanations of the single
-  permissions in the dialog. `croffle-node` on its own is unchanged. Being
+  permissions in setup. `croffle-node` on its own is unchanged. Being
   built; not verified on real macOS or Windows.
 - Screen set up together with the node on a Mac (user direction, 2026-12-24;
   details drafted in the proposed
   [0153](docs/adr/0153-set-up-the-screen-with-the-node-on-a-mac.md)): while
-  Screen is selected, the dialog "Node on this computer" shows what macOS still
+  Screen is selected, "This computer" shows what macOS still
   has to allow, apart for croffle (Screen Recording for the live view,
   Accessibility for taking over) and for Cua Driver (both, for bots). Checking
   asks for nothing and takes no picture; every step starts with the user and a

@@ -7,8 +7,11 @@
 //! cleaned and quoted.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use serde::Serialize;
+
+use crate::managed::Bot;
 
 /// Every scope and its name on the page.
 const SCOPES: [(u32, &str); 5] = [
@@ -56,21 +59,18 @@ pub(super) struct Question {
 }
 
 /// Who may use this computer for what.
-pub(super) struct Access<'a, N> {
+pub(super) struct Access<'a> {
     pub origin: &'a str,
     pub scopes: u32,
     /// `None` for every bot, also later ones.
     pub bot_ids: Option<&'a [i64]>,
-    /// The name of a bot of the engine.
-    pub name: N,
+    /// The app's own snapshot, in the order shown in Settings.
+    pub bots: &'a [Bot],
 }
 
 /// Asks to share this computer as `access` says. `running` when that
 /// restarts the node.
-pub(super) fn allow<'a>(
-    access: &Access<'a, impl Fn(i64) -> Option<&'a str>>,
-    running: bool,
-) -> Question {
+pub(super) fn allow(access: &Access<'_>, running: bool) -> Question {
     let mut paragraphs = vec![warning(access.scopes)];
     if running {
         paragraphs.push("The node restarts, which ends its current work.".into());
@@ -91,7 +91,7 @@ pub(super) fn allow<'a>(
 /// Asks to share again what was allowed before. The scopes of `access` are
 /// those allowed on this computer, whatever the engine grants of them now: it
 /// can grant the rest while the node runs.
-pub(super) fn start<'a>(access: &Access<'a, impl Fn(i64) -> Option<&'a str>>) -> Question {
+pub(super) fn start(access: &Access<'_>) -> Question {
     Question {
         title: "Start the node on this computer?",
         accept: Some("Start node"),
@@ -120,25 +120,12 @@ pub(super) fn remove(origin: &str) -> Question {
     }
 }
 
-fn details<'a>(
-    label: &'static str,
-    access: &Access<'a, impl Fn(i64) -> Option<&'a str>>,
-) -> Vec<Detail> {
-    let Access {
-        origin,
-        scopes,
-        bot_ids,
-        name,
-    } = access;
-    let bots = match bot_ids {
+fn details(label: &'static str, access: &Access<'_>) -> Vec<Detail> {
+    let bots = match access.bot_ids {
         None => "All bots, including new ones".to_owned(),
         Some([]) => "None right now".to_owned(),
         Some(ids) => {
-            let mut bots: Vec<String> = ids
-                .iter()
-                .take(NAMED_BOTS)
-                .map(|id| clean(name(*id).unwrap_or_default()))
-                .collect();
+            let mut bots = bot_labels(access.bots, &ids[..ids.len().min(NAMED_BOTS)]);
             if ids.len() > NAMED_BOTS {
                 bots.push(format!("and {} more", ids.len() - NAMED_BOTS));
             }
@@ -146,10 +133,10 @@ fn details<'a>(
         }
     };
     vec![
-        Detail::server(origin),
+        Detail::server(access.origin),
         Detail {
             label,
-            value: names(*scopes),
+            value: names(access.scopes),
         },
         Detail {
             label: "Bots",
@@ -187,6 +174,35 @@ fn names(scopes: u32) -> String {
         .map(|(_, name)| *name)
         .collect();
     names.join(", ")
+}
+
+/// Match Settings' numbering across the whole roster, including unselected
+/// bots. Keep the app's numbers outside the quoted, shortened names.
+fn bot_labels(bots: &[Bot], ids: &[i64]) -> Vec<String> {
+    let mut counts = HashMap::new();
+    for bot in bots {
+        *counts.entry(bot.name.as_str()).or_insert(0) += 1;
+    }
+    ids.iter()
+        .map(|id| {
+            let Some((index, bot)) = bots.iter().enumerate().find(|(_, bot)| bot.id == *id) else {
+                return "Unknown bot".to_owned();
+            };
+            let name = bot.name.as_str();
+            let label = clean(name);
+            if counts[name] == 1 {
+                return label;
+            }
+            let mut number = 0;
+            for _ in bots[..=index].iter().filter(|other| other.name == name) {
+                number += 1;
+                while counts.contains_key(format!("{name} ({number})").as_str()) {
+                    number += 1;
+                }
+            }
+            format!("{label} ({number})")
+        })
+        .collect()
 }
 
 /// A bot's name in quotes, on one line and without anything that hides or
@@ -239,11 +255,19 @@ mod tests {
     const ORIGIN: &str = "https://engine.example.com";
 
     fn question(scopes: u32, bot_ids: Option<&[i64]>, name: &'static str) -> Question {
+        let bots: Vec<_> = bot_ids
+            .unwrap_or_default()
+            .iter()
+            .map(|&id| Bot {
+                id,
+                name: name.to_owned(),
+            })
+            .collect();
         let access = Access {
             origin: ORIGIN,
             scopes,
             bot_ids,
-            name: |_| Some(name),
+            bots: &bots,
         };
         allow(&access, false)
     }
@@ -273,7 +297,7 @@ mod tests {
             origin: ORIGIN,
             scopes: 3,
             bot_ids: Some(&[]),
-            name: |_| None,
+            bots: &[],
         };
         let question = start(&access);
         assert_eq!(question.details[1].label, "Allowed on this computer");
@@ -288,7 +312,7 @@ mod tests {
             origin: ORIGIN,
             scopes: 2,
             bot_ids: None,
-            name: |_| None,
+            bots: &[],
         };
         for question in [allow(&access, false), allow(&access, true), start(&access)] {
             assert_eq!(
@@ -304,7 +328,31 @@ mod tests {
         let question = question(2, Some(&ids), "Ada");
         let bots = &question.details[2].value;
         assert_eq!(bots.matches("“Ada”").count(), NAMED_BOTS);
-        assert!(bots.ends_with("”, and 2 more"));
+        assert!(bots.ends_with("“Ada” (8), and 2 more"));
+    }
+
+    #[test]
+    fn review_uses_roster_numbers_even_for_a_subset_and_never_falls_back_to_ids() {
+        let bots = [(8192, "Ada"), (47, "Ada (1)"), (328, "Ada")].map(|(id, name)| Bot {
+            id,
+            name: name.to_owned(),
+        });
+        let access = Access {
+            origin: ORIGIN,
+            scopes: 2,
+            bot_ids: Some(&[328, 9421]),
+            bots: &bots,
+        };
+        assert_eq!(start(&access).details[2].value, "“Ada” (3), Unknown bot");
+    }
+
+    #[test]
+    fn duplicate_names_are_numbered_in_roster_not_grant_order() {
+        let bots = [815, 503].map(|id| Bot {
+            id,
+            name: "Ada".to_owned(),
+        });
+        assert_eq!(bot_labels(&bots, &[503, 815]), ["“Ada” (2)", "“Ada” (1)"]);
     }
 
     #[test]
