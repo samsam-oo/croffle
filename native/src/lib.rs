@@ -1,4 +1,4 @@
-//! croffle app shell: one Tauri window showing the engine-served web UI of
+//! croffle app shell: a main Tauri window showing the engine-served web UI of
 //! a single trusted engine origin.
 //!
 //! The page never leads the window away from that origin: other navigations,
@@ -18,7 +18,7 @@
 //!
 //! On macOS and Windows the app stays in the menu bar or tray, and the page
 //! shows, stops, and proposes to start or change the node on this computer,
-//! which the user confirms in a dialog of the system; see `desktop`. There
+//! which the user confirms in a separate, local-only window; see `desktop`. There
 //! the shell also keeps how the page looks; see `preferences`.
 //!
 //! On macOS and iOS the user chooses the engine on the launcher, a page
@@ -67,7 +67,7 @@ type AppleNotifications = notifications::Notifications<ios::IosPlugin>;
 #[cfg(target_os = "macos")]
 type AppleNotifications = notifications::Notifications<macos::MacPlugin>;
 
-/// Label of the only window, and of its webview that shows the engine.
+/// Label of the main window and its webview that shows the engine.
 pub const MAIN: &str = "main";
 
 /// The variable that names the engine origin. Read at build time for the
@@ -594,11 +594,13 @@ fn expect_start(app: AppHandle, session: Session) {
 /// save memory. Falls back to the launcher like a first load.
 #[cfg(target_vendor = "apple")]
 fn recover(webview: &Webview) {
+    let app = webview.app_handle();
+    // Losing either page ends a pending question; only main can be restored.
+    #[cfg(target_os = "macos")]
+    desktop::prompt::dismiss(app, webview.label());
     if webview.label() != MAIN {
-        let _ = webview.reload();
         return;
     }
-    let app = webview.app_handle();
     match app.state::<Arc<Shell>>().restart() {
         shell::Restart::Launcher => {
             show(app, shell::LAUNCHER);
@@ -896,6 +898,10 @@ fn start() -> Result<(), String> {
             #[cfg(any(target_os = "macos", windows, test))]
             desktop::computer_cancel,
             #[cfg(any(target_os = "macos", windows, test))]
+            desktop::prompt::node_prompt,
+            #[cfg(any(target_os = "macos", windows, test))]
+            desktop::prompt::node_answer,
+            #[cfg(any(target_os = "macos", windows, test))]
             preferences::load_preferences,
             #[cfg(any(target_os = "macos", windows, test))]
             preferences::save_preferences
@@ -929,6 +935,7 @@ fn start() -> Result<(), String> {
             app.manage(mcp::SignIns::default());
             #[cfg(any(target_os = "macos", windows, test))]
             {
+                app.add_capability(desktop::prompt::capability())?;
                 app.manage(desktop::Desktop::new());
                 app.manage(preferences::Turns::default());
             }

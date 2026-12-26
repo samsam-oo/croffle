@@ -1,0 +1,127 @@
+/* Share the launcher's system theme, type, controls and focus rings. */
+[role="dialog"] {
+  --gutter: clamp(1rem, 5vw, 1.5rem);
+
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  max-width: 36rem;
+  height: 100vh;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+
+/* Only the review scrolls, even with long bot names or a short window. */
+main {
+  overflow-y: auto;
+  padding: var(--gutter) var(--gutter) 0;
+}
+
+main:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.symbol {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 0.75rem;
+  background: var(--muted);
+}
+
+.symbol svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.notice .computer,
+body:not(.notice) .brand {
+  display: none;
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.25rem;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: fit-content(32%) minmax(0, 1fr);
+  gap: 0.5rem 1rem;
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 1rem;
+  background: var(--surface-raised);
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+}
+
+dl:empty {
+  display: none;
+}
+
+dt {
+  color: var(--muted-foreground);
+}
+
+dd {
+  margin: 0;
+  font-weight: 500;
+  unicode-bidi: isolate;
+}
+
+p + p {
+  margin-top: 0.75rem;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+}
+
+footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  padding: 1rem var(--gutter) 1.25rem;
+}
+
+button {
+  width: auto;
+  min-width: 5rem;
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+#accept {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+@media (hover: hover) {
+  #cancel:enabled:hover {
+    background: var(--secondary);
+  }
+
+  #accept:enabled:hover {
+    background: color-mix(in oklab, var(--primary) 88%, transparent);
+  }
+}
+
+button:enabled:active {
+  transform: translateY(1px);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

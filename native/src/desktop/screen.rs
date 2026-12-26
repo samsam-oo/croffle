@@ -15,11 +15,11 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use url::Url;
 
-use super::confirm::Question;
+use super::confirm::{Detail, Question};
 use super::{Desktop, UNSUPPORTED};
 use crate::macos::Permission;
 use crate::managed::{Driver, DriverStep};
-use crate::{EngineCaller, UNAVAILABLE, open_page};
+use crate::{EngineCaller, FORBIDDEN, UNAVAILABLE, open_page};
 
 /// Marks the page as shown in an app that has the command here.
 pub(crate) const MARKER: &str = "document.documentElement.dataset.croffleScreenSetup = 'true';";
@@ -76,9 +76,12 @@ pub(crate) async fn computer_screen_setup(
             allow(&caller, &app, &desktop, Permission::Accessibility).await?;
         }
         Action::Driver => {
+            let epoch = desktop.consent.epoch();
             let mut state = desktop.manager.driver(DriverStep::Status).await;
             if matches!(state, Driver::Available | Driver::NeedsPermissions) {
-                desktop.ask(&app, driver_question()).await?;
+                let question = driver_question(caller.0.engine().origin.as_str());
+                desktop.ask(&app, &caller, epoch, question).await?;
+                let _held = desktop.consent.hold(epoch).await.ok_or(FORBIDDEN)?;
                 caller.answer(Ok::<_, &'static str>(()))?;
                 state = desktop.manager.driver(DriverStep::Driver).await;
             }
@@ -112,19 +115,26 @@ async fn allow(
     desktop: &Desktop,
     permission: Permission,
 ) -> Result<(), &'static str> {
+    let epoch = desktop.consent.epoch();
     if granted(permission, false).await? {
         return Ok(());
     }
+    let origin = caller.0.engine().origin.as_str();
     let (question, settings) = match permission {
-        Permission::ScreenRecording => (recording_question(), RECORDING_SETTINGS),
-        Permission::Accessibility => (accessibility_question(), ACCESSIBILITY_SETTINGS),
+        Permission::ScreenRecording => (recording_question(origin), RECORDING_SETTINGS),
+        Permission::Accessibility => (accessibility_question(origin), ACCESSIBILITY_SETTINGS),
     };
-    desktop.ask(app, question).await?;
+    desktop.ask(app, caller, epoch, question).await?;
+    let _held = desktop.consent.hold(epoch).await.ok_or(FORBIDDEN)?;
     caller.answer(Ok::<_, &'static str>(()))?;
     // Also puts croffle on the list in System Settings.
     if granted(permission, true).await? {
         return Ok(());
     }
+    if desktop.consent.epoch() != epoch {
+        return Err(FORBIDDEN);
+    }
+    caller.answer(Ok::<_, &'static str>(()))?;
     open(app, settings).await
 }
 
@@ -146,36 +156,45 @@ async fn open(app: &AppHandle, page: &str) -> Result<(), &'static str> {
     }
 }
 
-fn recording_question() -> Question {
+fn recording_question(origin: &str) -> Question {
     Question {
         title: "Let croffle show this screen?",
-        text: "System Settings opens. Turn on croffle under Screen & System Audio Recording.\n\n\
-               While the node runs, whoever may use Screen can then watch this screen live, and \
-               commands that bots run through Shell can capture it."
-            .into(),
-        accept: "Continue",
+        accept: Some("Continue"),
+        details: vec![Detail::server(origin)],
+        paragraphs: vec![
+            "System Settings opens. Turn on croffle under Screen & System Audio Recording.".into(),
+            "While the node runs, whoever may use Screen can then watch this screen live, and \
+             commands that bots run through Shell can capture it."
+                .into(),
+        ],
     }
 }
 
-fn accessibility_question() -> Question {
+fn accessibility_question(origin: &str) -> Question {
     Question {
         title: "Let croffle control this computer?",
-        text: "System Settings opens. Turn on croffle under Accessibility.\n\n\
-               While the node runs, whoever may use Screen can then take over the pointer and \
-               keyboard, and commands that bots run through Shell can control other apps."
-            .into(),
-        accept: "Continue",
+        accept: Some("Continue"),
+        details: vec![Detail::server(origin)],
+        paragraphs: vec![
+            "System Settings opens. Turn on croffle under Accessibility.".into(),
+            "While the node runs, whoever may use Screen can then take over the pointer and \
+             keyboard, and commands that bots run through Shell can control other apps."
+                .into(),
+        ],
     }
 }
 
-fn driver_question() -> Question {
+fn driver_question(origin: &str) -> Question {
     Question {
         title: "Open Cua Driver to allow Computer Use?",
-        text: "Cua Driver, a separate app by Cua AI, opens and asks for Accessibility and Screen \
-               Recording. Turn on CuaDriver for both in System Settings. It then takes one test \
-               screenshot, which croffle does not get, and stays open in the background.\n\n\
-               Bots that may use Screen can then see and control this computer through it."
-            .into(),
-        accept: "Open Cua Driver",
+        accept: Some("Open Cua Driver"),
+        details: vec![Detail::server(origin)],
+        paragraphs: vec![
+            "Cua Driver, a separate app by Cua AI, opens and asks for Accessibility and Screen \
+             Recording. Turn on CuaDriver for both in System Settings. It then takes one test \
+             screenshot, which croffle does not get, and stays open in the background."
+                .into(),
+            "Bots that may use Screen can then see and control this computer through it.".into(),
+        ],
     }
 }

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <title>croffle</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/node.css" />
+    <script type="module" src="/node.js"></script>
+  </head>
+  <body>
+    <div role="dialog" aria-labelledby="title" aria-describedby="review">
+      <main tabindex="0">
+        <header>
+          <div class="symbol" aria-hidden="true">
+            <svg
+              class="computer"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M10 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v3M9 17v4m-3 0h6" />
+              <path d="M18 10c1 .9 2.5 1.6 4 2v3.5c0 2.5-1.7 4.3-4 5.5-2.3-1.2-4-3-4-5.5V12c1.5-.4 3-1.1 4-2Z" />
+            </svg>
+            <svg
+              class="brand"
+              viewBox="0 0 32 32"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="3.5"
+              stroke-linecap="round"
+            >
+              <path
+                transform="rotate(45 16 16)"
+                d="M3 11H16.25M25.75 11H29M3 21H6.25M15.75 21H29M11 3V6.25M11 15.75V29M21 3V16.25M21 25.75V29"
+              />
+            </svg>
+          </div>
+          <h1 id="title">croffle</h1>
+        </header>
+        <div id="review">
+          <dl id="details"></dl>
+          <div id="paragraphs"></div>
+        </div>
+        <p id="error" role="alert"></p>
+      </main>
+      <footer id="actions" hidden>
+        <button id="cancel" type="button">Cancel</button>
+        <button id="accept" type="button" hidden></button>
+      </footer>
+    </div>
+  </body>
+</html>

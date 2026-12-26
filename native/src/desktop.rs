@@ -4,8 +4,8 @@
 //! Closing the main window hides it while there is an icon to bring it back.
 //!
 //! The page is not trusted with the node. It can stop it, but what it asks
-//! to start, change, or remove happens only once the user agrees in a dialog
-//! of the system that says what it is; see [`confirm`]. An agreement holds
+//! to start, change, or remove happens only once the user agrees in the
+//! app's own window; see [`confirm`] and [`prompt`]. An agreement holds
 //! for one engine and one device key; see [`consent`]. The menu only opens
 //! the page's own view of the node.
 //!
@@ -17,6 +17,7 @@ mod confirm;
 mod consent;
 mod icon;
 mod menu;
+pub(crate) mod prompt;
 #[cfg(target_os = "macos")]
 pub(crate) mod screen;
 
@@ -28,12 +29,12 @@ use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{PageLoadEvent, PageLoadPayload};
-use tauri::{AppHandle, Manager as _, RunEvent, State, Webview, WebviewWindow, WindowEvent, Wry};
-use tokio::sync::{Notify, oneshot};
+use tauri::{AppHandle, Manager as _, RunEvent, State, Webview, WindowEvent, Wry};
+use tokio::sync::Notify;
 
 use crate::managed::{Manager, Setup, Snapshot};
 use crate::shell::{Session, Shell};
-use crate::{EngineCaller, FORBIDDEN, INVALID, MAIN, UNAVAILABLE};
+use crate::{EngineCaller, FORBIDDEN, INVALID, MAIN};
 use confirm::{Access, Question};
 use consent::Consent;
 use menu::{Action, Item};
@@ -85,8 +86,8 @@ pub(crate) struct Desktop {
     /// Absent when the system refused it; closing the window then quits.
     tray: OnceLock<TrayIcon>,
     shown: Mutex<Option<Shown>>,
-    /// Held while the user is asked, so that questions never pile up.
-    asking: tokio::sync::Mutex<()>,
+    /// Only the current window can answer. A second question is never queued.
+    prompt: Mutex<Option<prompt::Pending>>,
     /// Asks the engine about the node again.
     refresh: Notify,
 }
@@ -100,7 +101,7 @@ impl Desktop {
             hidden: AtomicBool::new(false),
             tray: OnceLock::new(),
             shown: Mutex::default(),
-            asking: tokio::sync::Mutex::default(),
+            prompt: Mutex::default(),
             refresh: Notify::new(),
         }
     }
@@ -149,41 +150,6 @@ impl Desktop {
         }
     }
 
-    /// Asks the user in a dialog on the main window; [`CANCELLED`] unless
-    /// they agree. Also without asking while another question is open.
-    async fn ask(&self, app: &AppHandle, question: Question) -> Result<(), &'static str> {
-        let _asking = self.asking.try_lock().map_err(|_| CANCELLED)?;
-        let window = app.get_webview_window(MAIN).ok_or(UNAVAILABLE)?;
-        let (sender, receiver) = oneshot::channel();
-        let Question {
-            title,
-            text,
-            accept,
-        } = question;
-        app.run_on_main_thread(move || {
-            if !can_attach(&window) {
-                return;
-            }
-            // The first button is the default one, so it is the one that
-            // changes nothing. Closing the dialog is no button's answer, and
-            // Escape is that or, by its title on macOS, "Cancel".
-            let buttons = rfd::MessageButtons::OkCancelCustom("Cancel".into(), accept.into());
-            let answer = rfd::AsyncMessageDialog::new()
-                .set_level(rfd::MessageLevel::Warning)
-                .set_title(title)
-                .set_description(text)
-                .set_buttons(buttons)
-                .set_parent(&window)
-                .show();
-            let _ = sender.send(answer);
-        })
-        .map_err(|_| UNAVAILABLE)?;
-        match receiver.await.map_err(|_| UNAVAILABLE)?.await {
-            rfd::MessageDialogResult::Custom(button) if button == accept => Ok(()),
-            _ => Err(CANCELLED),
-        }
-    }
-
     /// Does what the user agreed to in `epoch`, unless that has ended.
     async fn run<T>(
         &self,
@@ -196,21 +162,8 @@ impl Desktop {
     }
 }
 
-/// Whether a dialog can be attached to `window`. For one that is not, macOS
-/// has another kind, where Escape could stand for the second button.
-fn can_attach(window: &WebviewWindow) -> bool {
-    #[cfg(target_os = "macos")]
-    let handle = window.ns_window();
-    #[cfg(windows)]
-    let handle = window.hwnd();
-    // Only tests are built here.
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let handle = window.gtk_window();
-    handle.is_ok()
-}
-
-fn lock<T>(shown: &Mutex<T>) -> MutexGuard<'_, T> {
-    shown.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn session(app: &AppHandle) -> Option<Session> {
@@ -374,8 +327,15 @@ fn act(app: &AppHandle, action: Action) {
 }
 
 fn quit(app: &AppHandle) {
-    app.state::<Desktop>().manager.stop();
+    shutdown(app);
     app.exit(0);
+}
+
+fn shutdown(app: &AppHandle) {
+    let desktop = app.state::<Desktop>();
+    desktop.consent.revoke();
+    lock(&desktop.prompt).take();
+    desktop.manager.stop();
 }
 
 /// Stops the node and ends everything allowed so far, because the window
@@ -383,6 +343,7 @@ fn quit(app: &AppHandle) {
 pub(crate) fn revoke(app: &AppHandle) {
     let desktop = app.state::<Desktop>();
     desktop.consent.revoke();
+    desktop.cancel_question();
     desktop.manager.reset();
     desktop.refresh.notify_one();
 }
@@ -403,7 +364,11 @@ pub(crate) fn show(app: &AppHandle) {
     let Some(window) = app.get_webview_window(MAIN) else {
         return;
     };
-    let hidden = app.state::<Desktop>().hidden.swap(false, Ordering::Relaxed);
+    let desktop = app.state::<Desktop>();
+    let hidden = desktop.hidden.swap(false, Ordering::Relaxed);
+    if hidden {
+        desktop.dismiss_notice();
+    }
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
@@ -415,6 +380,9 @@ pub(crate) fn show(app: &AppHandle) {
 /// Tells a page that loads in the main webview what it missed. The state of
 /// the node goes there early as well, for the page's first view.
 pub(crate) fn loaded(main: &Webview, page: &PageLoadPayload<'_>) {
+    if page.event() == PageLoadEvent::Started {
+        main.state::<Desktop>().cancel_question();
+    }
     report(main);
     if page.event() == PageLoadEvent::Finished
         && main.state::<Desktop>().hidden.load(Ordering::Relaxed)
@@ -437,6 +405,11 @@ pub(crate) fn on_event(app: &AppHandle, event: &RunEvent) {
                 quit(app);
             }
         }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed,
+            ..
+        } => prompt::dismiss(app, label),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
             has_visible_windows,
@@ -448,7 +421,7 @@ pub(crate) fn on_event(app: &AppHandle, event: &RunEvent) {
         }
         // Also for Command-Q and the end of the login session. The node ends
         // with the pipe to it at the latest.
-        RunEvent::Exit => app.state::<Desktop>().manager.stop(),
+        RunEvent::Exit => shutdown(app),
         _ => {}
     }
 }
@@ -459,6 +432,7 @@ fn hide(app: &AppHandle) {
     };
     let desktop = app.state::<Desktop>();
     desktop.hidden.store(true, Ordering::Relaxed);
+    desktop.cancel_question();
     // First, so that the page can still end what is open in it.
     let _ = window.eval(HIDE_EVENT);
     if cfg!(target_os = "macos") && window.is_fullscreen().unwrap_or(false) {
@@ -494,12 +468,18 @@ fn explain(app: &AppHandle) {
     {
         return;
     }
-    let _ = app.run_on_main_thread(|| {
-        let notice = rfd::AsyncMessageDialog::new()
-            .set_title("croffle is still open")
-            .set_description(format!("{PLACE} To end it, choose “Quit croffle” there."))
-            .show();
-        tauri::async_runtime::spawn(notice);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let notice = Question {
+            title: "croffle is still open",
+            accept: None,
+            details: Vec::new(),
+            paragraphs: vec![
+                PLACE.into(),
+                "To end it, choose “Quit croffle” there.".into(),
+            ],
+        };
+        app.state::<Desktop>().notice(&app, notice).await;
     });
 }
 
@@ -600,7 +580,7 @@ pub(crate) async fn computer_start(
             name,
         }),
     };
-    desktop.ask(&app, question).await?;
+    desktop.ask(&app, &caller, epoch, question).await?;
     let start = desktop.manager.start(&caller.0, &shown, setup);
     desktop.run(epoch, start).await
 }
@@ -613,6 +593,7 @@ pub(crate) async fn computer_stop(
     caller: EngineCaller,
     desktop: State<'_, Desktop>,
 ) -> Result<(), &'static str> {
+    desktop.cancel_question();
     desktop.manager.stop_by_user(&caller.0).await
 }
 
@@ -625,7 +606,9 @@ pub(crate) async fn computer_cancel(
     desktop: State<'_, Desktop>,
 ) -> Result<(), &'static str> {
     let (epoch, shown) = desktop.proposed(&caller)?;
-    desktop.ask(&app, confirm::remove(&shown.origin)).await?;
+    desktop
+        .ask(&app, &caller, epoch, confirm::remove(&shown.origin))
+        .await?;
     let cancel = desktop.manager.cancel(&caller.0, &shown);
     desktop.run(epoch, cancel).await
 }
