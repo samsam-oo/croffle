@@ -1,0 +1,230 @@
+/**
+ * What a Settings page has open, kept in the address below the page's own,
+ * such as `/settings/channels/<ID>/access`: an entry by its ID, or `new` for
+ * the form that adds one, and the tab or panel of it. Anything not saved, and
+ * a confirmation that waits, stays out of it.
+ */
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+
+import {
+  currentRoute,
+  navigate,
+  parseRouteId,
+  useRouteParam,
+} from "../shell/navigation";
+
+/** The ID that stands for the form adding an entry. */
+const NEW = "new";
+
+/** What the addresses below one section may name. */
+interface DetailShape {
+  readonly isId: (id: string) => boolean;
+  readonly views: readonly string[];
+  /** The view of an entry whose address names none. */
+  readonly defaultView?: string;
+  /** The views of the form adding an entry; absent without such a form. */
+  readonly newViews?: readonly string[];
+}
+
+const isNumber = (id: string) => parseRouteId(id) !== null;
+const isHex = (id: string) => /^[0-9a-f]{32}$/.test(id);
+
+/**
+ * By section ID, which comes from the address and so may be any text. The
+ * engine serves the same addresses; see `web.rs`.
+ */
+const SHAPES: ReadonlyMap<string, DetailShape> = new Map<string, DetailShape>([
+  [
+    "channels",
+    {
+      isId: isHex,
+      views: ["answers", "access", "bots", "setup", "events"],
+      newViews: ["discord", "slack", "incoming", "outgoing"],
+    },
+  ],
+  ["nodes", { isId: isNumber, views: ["scopes"] }],
+  ["devices", { isId: isNumber, views: [] }],
+  ["ai-accounts", { isId: isNumber, views: ["edit"], newViews: [] }],
+  [
+    "mcp",
+    {
+      isId: isHex,
+      views: ["access", "signin"],
+      defaultView: "access",
+      newViews: [],
+    },
+  ],
+  [
+    "integrations",
+    {
+      isId: (id) => /^app_[0-9a-f]{32}$/.test(id),
+      views: ["access", "edit"],
+      defaultView: "access",
+    },
+  ],
+]);
+
+/**
+ * What a `settings` route such as `mcp/new` names below its section, or null
+ * when it names nothing there or is malformed.
+ */
+export function parseSettingsDetail(route: string): {
+  readonly section: string;
+  readonly id: string;
+  readonly view: string | null;
+} | null {
+  const [section = "", id, view, ...rest] = route.split("/");
+  const shape = SHAPES.get(section);
+  if (shape === undefined || id === undefined || rest.length > 0) {
+    return null;
+  }
+  const adding = id === NEW;
+  const views = adding
+    ? shape.newViews
+    : shape.isId(id)
+      ? shape.views
+      : undefined;
+  if (views === undefined || (view !== undefined && !views.includes(view))) {
+    return null;
+  }
+  return {
+    section,
+    id,
+    view: view ?? (adding ? null : (shape.defaultView ?? null)),
+  };
+}
+
+export interface SettingsDetail {
+  /** The entry open, `new` for the form adding one, or null for neither. */
+  readonly id: string | null;
+  /** The tab or panel of it, or null when the address names none. */
+  readonly view: string | null;
+  /**
+   * Opens an entry, or the section's own page with null: `push` for what the
+   * user opens, `replace` when an entry turned out to be gone. It acts only
+   * while the address is still the one it was rendered with, so work that
+   * ends late never takes the user away from where they went since.
+   */
+  readonly show: (
+    id: string | null,
+    view?: string | null,
+    mode?: "push" | "replace",
+  ) => void;
+}
+
+/** What the address opens on the page of `section`, also after Back. */
+export function useSettingsDetail(section: string): SettingsDetail {
+  const route = useRouteParam("settings");
+  const parsed = route === null ? null : parseSettingsDetail(route);
+  const detail = parsed?.section === section ? parsed : null;
+  const show = useCallback<SettingsDetail["show"]>(
+    (id, view = null, mode = "push") => {
+      if (currentRoute().settings !== route) {
+        return;
+      }
+      let value = section;
+      if (id !== null) {
+        value += view === null ? `/${id}` : `/${id}/${view}`;
+      }
+      navigate("settings", value, mode);
+    },
+    [section, route],
+  );
+  return { id: detail?.id ?? null, view: detail?.view ?? null, show };
+}
+
+/** What a history entry holds here, beside what `navigation.ts` keeps. */
+interface MarkedState {
+  /**
+   * Set on an entry that a page opened from its section's list, which is thus
+   * the entry before it: the page's mount and the address, since `navigate`
+   * copies the state to entries that follow another one.
+   */
+  readonly openedFromList?: unknown;
+}
+
+function markOf(mount: string): string {
+  return `${mount} ${currentRoute().settings ?? ""}`;
+}
+
+function isMarked(mount: string): boolean {
+  const state = window.history.state as MarkedState | null;
+  return state?.openedFromList === markOf(mount);
+}
+
+/** Marks the current entry for the page `mount`, or takes its mark with null. */
+function markEntry(mount: string | null): void {
+  const state = window.history.state as MarkedState | null;
+  const openedFromList = mount === null ? undefined : markOf(mount);
+  if (state?.openedFromList !== openedFromList) {
+    window.history.replaceState({ ...state, openedFromList }, "");
+  }
+}
+
+export interface SettingsSheet extends SettingsDetail {
+  /**
+   * Closes what is open: one step back if this page opened it from the list,
+   * so Back does not open it again, else the list replaces it, as after a
+   * link or a reload. Like `show` it acts only while the address is still the
+   * one it was rendered with, and only once. The step back ends later; `after`
+   * runs once nothing is left to wait for, also when there was nothing to do.
+   */
+  readonly close: (after?: () => void) => void;
+}
+
+/** `useSettingsDetail` for a page that shows its details in dialogs. */
+export function useSettingsSheet(section: string): SettingsSheet {
+  const route = useRouteParam("settings");
+  const { id, view, show: showDetail } = useSettingsDetail(section);
+  /** Tells this mount from others, also from one before a reload. */
+  const [mount] = useState(() =>
+    crypto.getRandomValues(new Uint32Array(4)).join("-"),
+  );
+  /** What waits for the step back that is under way, or null without one. */
+  const leaving = useRef<(() => void) | null>(null);
+
+  useLayoutEffect(() => {
+    const after = leaving.current;
+    leaving.current = null;
+    // A mark copied from another entry must not be copied on from here.
+    if (!isMarked(mount)) {
+      markEntry(null);
+    }
+    after?.();
+  }, [mount, route]);
+
+  const show = useCallback<SettingsDetail["show"]>(
+    (nextId, nextView = null, mode = "push") => {
+      const from = currentRoute().settings;
+      // An entry added now would be the one the step back leaves.
+      if (leaving.current !== null || from !== route) {
+        return;
+      }
+      const fromList = mode === "push" ? from === section : isMarked(mount);
+      showDetail(nextId, nextView, mode);
+      if (currentRoute().settings !== from) {
+        markEntry(fromList && nextId !== null ? mount : null);
+      }
+    },
+    [mount, route, section, showDetail],
+  );
+
+  const close = useCallback<SettingsSheet["close"]>(
+    (after) => {
+      if (
+        leaving.current === null &&
+        currentRoute().settings === route &&
+        isMarked(mount)
+      ) {
+        leaving.current = after ?? (() => undefined);
+        window.history.back();
+        return;
+      }
+      show(null, null, "replace");
+      after?.();
+    },
+    [mount, route, show],
+  );
+
+  return { id, view, show, close };
+}

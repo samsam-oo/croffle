@@ -5,6 +5,8 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { openOptions, pickOption } from "../../test/select";
+import type { ApprovalMode, ApprovalPolicy } from "../ai/approvalPolicy";
 import type {
   Bot,
   ChatRoom,
@@ -15,14 +17,21 @@ import type {
 } from "../connection";
 import { RequestError } from "../connection/http";
 import { useTheme } from "../theme/useTheme";
+import {
+  closedConfig,
+  isChat,
+  noGrant,
+  type ChannelConfig,
+  type Connection,
+} from "./channels";
 import { settingsRevisions } from "./revisions";
 import { SettingsDialog } from "./SettingsDialog";
 import { TelemetryNotice } from "./TelemetryNotice";
+import { useNotifications } from "./useNotifications";
 import { useTelemetry } from "./useTelemetry";
 
 /** Not a real key; only proves which device the requests belong to. */
 const KEY = "fake-device-key-for-tests-only";
-const GOOD_CODE = "fake-one-use-code";
 
 interface Call {
   method: string;
@@ -30,14 +39,13 @@ interface Call {
   body: unknown;
 }
 
-/** An in-memory engine for the telemetry and OLLO routes. */
+/** An in-memory engine for the telemetry routes and what the pages read. */
 const server = {
   telemetry: null as {
     enabled: boolean;
     asked: boolean;
     configured: boolean;
   } | null,
-  hosted: null as { configured: boolean; logged_in: boolean } | null,
   /** Settled before a telemetry choice is answered, when set. */
   hold: null as Promise<void> | null,
   /** Telemetry choices still to refuse with a server error. */
@@ -45,7 +53,19 @@ const server = {
   /** What GET /api/ai answers: accounts and each bot's model order. */
   ai: { accounts: [] as unknown[], bots: [] as unknown[] },
   /** What GET /api/ai/approvals answers: each bot's approval policy. */
-  approvals: { bots: [] as unknown[] },
+  approvals: { bots: [] as { bot_id: number; approvals: unknown }[] },
+  /** What GET /api/ai/asking answers: each bot's asking mode. */
+  asking: { bots: [] as unknown[] },
+  /** What GET /api/ai/learning answers: what each bot learns. */
+  learning: { bots: [] as unknown[] },
+  /** What GET /api/ai/permissions answers: what each bot may do in the app. */
+  permissions: { bots: [] as unknown[] },
+  /** The apps POST /api/connect answers, by bot. */
+  grants: new Map<number, unknown[]>(),
+  /** What GET /api/channels answers; a save replaces a config. */
+  channels: [] as Connection[],
+  /** Refuses every channel change while set. */
+  refuseChannels: false,
   calls: [] as Call[],
 };
 
@@ -72,15 +92,11 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   if (route.includes("/api/telemetry") && server.telemetry === null) {
     return new Response("Not Found", { status: 404 });
   }
-  if (route.includes("/api/hosted") && server.hosted === null) {
-    return new Response("Not Found", { status: 404 });
-  }
   const telemetry = server.telemetry ?? {
     enabled: false,
     asked: false,
     configured: false,
   };
-  const hosted = server.hosted ?? { configured: false, logged_in: false };
   switch (route) {
     case "GET /api/telemetry":
       return json(200, telemetry);
@@ -105,36 +121,64 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       return json(200, server.ai);
     case "GET /api/ai/approvals":
       return json(200, server.approvals);
+    case "POST /api/ai/approvals":
+      // Kept, as the app reads the policies again after each write.
+      server.approvals = {
+        bots: server.approvals.bots.map((entry) =>
+          entry.bot_id === body?.["bot_id"]
+            ? { bot_id: entry.bot_id, approvals: body["approvals"] }
+            : entry,
+        ),
+      };
+      return json(200, { ok: true });
+    case "GET /api/channels":
+      return json(200, { enabled: true, connections: server.channels });
+    case "POST /api/channels":
+      return saveChannel(body);
+    case "GET /api/ai/asking":
+      return json(200, server.asking);
+    case "GET /api/ai/learning":
+      return json(200, server.learning);
+    case "GET /api/ai/permissions":
+      return json(200, server.permissions);
     case "GET /api/ai/helper":
       return json(200, { account_id: null, model: "" });
-    case "GET /api/hosted":
-      return json(200, hosted);
-    case "POST /api/hosted/login":
-      if (body?.["code"] !== GOOD_CODE) {
-        return json(403, { error: "forbidden" });
-      }
-      server.hosted = { ...hosted, logged_in: true };
-      return json(200, server.hosted);
-    case "POST /api/hosted/logout":
-      server.hosted = { ...hosted, logged_in: false };
-      return json(200, server.hosted);
     case "POST /api/connect":
       return isConnectRead(body)
         ? json(200, {
             url: "https://engine.example.com/mcp",
-            profile: {
-              name: `App profile ${String(body.bot_id)}`,
-              description: "",
-              capabilities: [],
-            },
-            grants: [],
-            notes: [],
+            grants: server.grants.get(body.bot_id) ?? [],
             items: [],
           })
         : json(400, { error: "invalid" });
     default:
       return json(404, { error: "not_found" });
   }
+}
+
+/** Stores a changed config, unless another change came first. */
+function saveChannel(body: Record<string, unknown> | null): Response {
+  const stored = server.channels.find(({ id }) => id === body?.["id"]);
+  if (
+    server.refuseChannels ||
+    body?.["op"] !== "save" ||
+    stored === undefined
+  ) {
+    return json(400, { error: "invalid" });
+  }
+  if (stored.revision !== body["revision"]) {
+    return json(409, { error: "conflict" });
+  }
+  server.channels = server.channels.map((entry) =>
+    entry === stored
+      ? {
+          ...entry,
+          config: body["config"] as ChannelConfig,
+          revision: entry.revision + 1,
+        }
+      : entry,
+  );
+  return json(200, { enabled: true, connections: server.channels });
 }
 
 function reports(): unknown[] {
@@ -222,11 +266,13 @@ function Harness({
   online = true,
   nodes = [],
   engineKey = KEY,
+  channelsRevision = 0n,
 }: {
   readonly nodes?: readonly NodeInfo[];
   /** Empty until the device's stored key is read. */
   readonly engineKey?: string;
   readonly revision?: bigint;
+  readonly channelsRevision?: bigint;
   readonly bots?: readonly Bot[];
   /** The bot the chat shows. */
   readonly botId?: number;
@@ -235,19 +281,24 @@ function Harness({
   readonly online?: boolean;
 }) {
   const telemetry = useTelemetry(KEY, true, revision);
+  const notifications = useNotifications(KEY, true);
   const { theme, toggleTheme } = useTheme();
   return (
     <>
       <TelemetryNotice telemetry={telemetry} />
       <SettingsDialog
         telemetry={telemetry}
+        notifications={notifications}
         engineKey={engineKey}
         bots={bots}
         aiRevision={0n}
         approvalsRevision={0n}
+        askingRevision={0n}
+        learningRevision={0n}
+        permissionsRevision={0n}
         mcpRevision={0n}
         integrationsRevision={0n}
-        channelsRevision={0n}
+        channelsRevision={channelsRevision}
         botId={botId}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -292,6 +343,30 @@ async function openSettings(user: UserEvent, page?: string) {
   return dialog;
 }
 
+/** Every approval on `mode`, but MCP setup on Manual, as it is at first. */
+function uniform(mode: ApprovalMode): ApprovalPolicy {
+  return {
+    commands: mode,
+    mcp: mode,
+    mcp_setup: "manual",
+    computer: mode,
+    channels: mode,
+    soul: mode,
+    skills: mode,
+    schedules: mode,
+    bots: mode,
+  };
+}
+
+/** Searches Settings for `words` in place of what was searched before. */
+async function searchFor(user: UserEvent, dialog: HTMLElement, words: string) {
+  const search = within(dialog).getByRole("searchbox", {
+    name: "Search settings",
+  });
+  await user.clear(search);
+  await user.paste(words);
+}
+
 /** The sidebar's sections, where Bot settings lists its bots. */
 function sections(dialog: HTMLElement) {
   return within(dialog).getByRole("navigation", { name: "Settings sections" });
@@ -319,6 +394,20 @@ async function openBot(user: UserEvent, name: string) {
   return dialog;
 }
 
+/** A tab of the bot's page, by its whole name. */
+function botTab(dialog: HTMLElement, name: string) {
+  return within(
+    within(dialog).getByRole("tablist", { name: "Bot settings" }),
+  ).getByRole("tab", { name });
+}
+
+/** Chooses a tab of the bot's page; returns what it shows. */
+async function openTab(user: UserEvent, dialog: HTMLElement, name: string) {
+  await user.click(botTab(dialog, name));
+  expect(botTab(dialog, name)).toHaveAttribute("aria-selected", "true");
+  return within(dialog).getByRole("tabpanel", { name });
+}
+
 /** One unbound step: the model order of a bot not yet connected. */
 const UNBOUND = { provider: null, account_id: null, model: "" };
 
@@ -333,11 +422,15 @@ function reportsSwitch() {
 
 beforeEach(() => {
   server.telemetry = { enabled: true, asked: false, configured: true };
-  server.hosted = { configured: false, logged_in: false };
   server.hold = null;
   server.failures = 0;
   server.ai = { accounts: [], bots: [] };
   server.approvals = { bots: [] };
+  server.learning = { bots: [] };
+  server.permissions = { bots: [] };
+  server.grants.clear();
+  server.channels = [];
+  server.refuseChannels = false;
   server.calls = [];
   revoked.length = 0;
   localStorage.clear();
@@ -440,7 +533,6 @@ describe("first-use question", () => {
 
   it("stays out of the way when the engine has no telemetry routes", async () => {
     server.telemetry = null;
-    server.hosted = null;
     const user = userEvent.setup();
     render(<Harness />);
 
@@ -451,10 +543,6 @@ describe("first-use question", () => {
       ),
     ).toBeInTheDocument();
     expect(await reportsSwitch()).toBeDisabled();
-    await user.click(within(dialog).getByRole("button", { name: "OLLO" }));
-    expect(
-      await within(dialog).findByText("Not available from this engine."),
-    ).toBeInTheDocument();
     expect(
       screen.queryByRole("region", { name: "Share usage and crash reports?" }),
     ).not.toBeInTheDocument();
@@ -534,45 +622,7 @@ describe("settings", () => {
     expect(reports()).toEqual([{ kind: "app_open" }]);
   });
 
-  it("logs in to OLLO with a masked one-use code and logs out", async () => {
-    server.hosted = { configured: true, logged_in: false };
-    const user = userEvent.setup();
-    render(<Harness />);
-    await openSettings(user, "OLLO");
-
-    const field = await screen.findByLabelText("One-time code");
-    expect(field).toHaveAttribute("type", "password");
-    expect(field).toHaveAttribute("autocomplete", "off");
-
-    await user.type(field, "not a code");
-    await user.click(screen.getByRole("button", { name: "Log in" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Enter the code exactly as shown",
-    );
-    expect(field).toHaveValue("");
-
-    await user.type(field, "fake-rejected-code");
-    await user.click(screen.getByRole("button", { name: "Log in" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The code was rejected.",
-    );
-    expect(field).toHaveValue("");
-
-    await user.type(field, GOOD_CODE);
-    await user.click(screen.getByRole("button", { name: "Log in" }));
-    expect(await screen.findByText(/^Logged in\./u)).toBeInTheDocument();
-    expect(document.body).not.toHaveTextContent(GOOD_CODE);
-
-    await user.click(screen.getByRole("button", { name: "Log out" }));
-    expect(await screen.findByLabelText("One-time code")).toHaveValue("");
-    expect(
-      server.calls
-        .filter((call) => call.path.startsWith("/api/hosted/"))
-        .map((call) => call.body),
-    ).toEqual([{ code: "fake-rejected-code" }, { code: GOOD_CODE }, {}]);
-  });
-
-  it("tracks the newest telemetry, AI setting, approval policy, and AI run changes", () => {
+  it("tracks the newest telemetry, AI setting, approval policy, asking mode, learning, permission, and AI run changes", () => {
     const event = (cursor: bigint, kind: string, text: string) =>
       create(EventSchema, { cursor, kind, text, actorId: 1n });
 
@@ -591,12 +641,27 @@ describe("settings", () => {
         event(11n, "settings_changed", "bot.x.approvals"),
         event(12n, "settings_changed", "bot.4.approvals.extra"),
         event(13n, "user", "bot.5.approvals"),
+        event(14n, "settings_changed", "bot.4.learning"),
+        event(15n, "settings_changed", "bot.x.learning"),
+        event(16n, "settings_changed", "bot.4.learning.extra"),
+        event(17n, "user", "bot.5.learning"),
+        event(18n, "settings_changed", "bot.4.asking"),
+        event(19n, "settings_changed", "bot.x.asking"),
+        event(20n, "settings_changed", "bot.4.asking.extra"),
+        event(21n, "user", "bot.5.asking"),
+        event(22n, "settings_changed", "bot.4.permissions"),
+        event(23n, "settings_changed", "bot.x.permissions"),
+        event(24n, "settings_changed", "bot.4.permissions.extra"),
+        event(25n, "user", "bot.5.permissions"),
       ]),
     ).toEqual({
       telemetry: 1n,
       ai: 5n,
       aiRuns: 8n,
       approvals: 10n,
+      asking: 18n,
+      learning: 14n,
+      permissions: 22n,
       mcp: 0n,
       integrations: 0n,
       channels: 0n,
@@ -612,6 +677,9 @@ describe("settings", () => {
       ai: 2n,
       aiRuns: 0n,
       approvals: 1n,
+      asking: 0n,
+      learning: 0n,
+      permissions: 0n,
       mcp: 0n,
       integrations: 0n,
       channels: 0n,
@@ -621,23 +689,29 @@ describe("settings", () => {
       ai: 0n,
       aiRuns: 0n,
       approvals: 0n,
+      asking: 0n,
+      learning: 0n,
+      permissions: 0n,
       mcp: 0n,
       integrations: 0n,
       channels: 0n,
     });
   });
 
-  it("explains an engine without OLLO", async () => {
+  it("offers tab alerts over HTTP without registering for push", async () => {
     const user = userEvent.setup();
     render(<Harness />);
-    await openSettings(user, "OLLO");
-
+    const dialog = await openSettings(user, "Notifications");
+    expect(within(dialog).getByText(/while this tab is open/)).toBeVisible();
     expect(
-      await screen.findByText(
-        "Not set up on this engine. croffle works fully without it.",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.queryByLabelText("One-time code")).not.toBeInTheDocument();
+      within(dialog).getByRole("switch", {
+        name: "Notify about finished replies and questions",
+      }),
+    ).not.toBeChecked();
+    expect(within(dialog).getAllByRole("switch")).toHaveLength(1);
+    expect(
+      server.calls.filter((call) => call.path.startsWith("/api/notifications")),
+    ).toEqual([]);
   });
 
   it("retries a failed report choice from the setting", async () => {
@@ -764,6 +838,29 @@ describe("settings pages", () => {
   });
 
   it.each([
+    "provider",
+    "model",
+    "default model",
+    "fallback",
+    "model order",
+    "effort",
+    "reasoning",
+    "fast",
+  ])("finds only the whole model order by “%s”", async (words) => {
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} />);
+    const dialog = await openSettings(user);
+    await searchFor(user, dialog, words);
+
+    // One entry for the whole order: no separate provider or default model.
+    expect(
+      within(dialog).getAllByRole("button", {
+        name: /^(?:Model order|Provider|Default model|Account order)$/u,
+      }),
+    ).toEqual([within(dialog).getByRole("button", { name: "Model order" })]);
+  });
+
+  it.each([
     [
       "the first account",
       [{ provider: "codex", account_id: 3, model: "fake-codex-alpha" }],
@@ -775,7 +872,7 @@ describe("settings pages", () => {
       "Account 1: Choose an account",
     ],
   ] as const)(
-    "finds the model order by provider, model, effort, or fallback and focuses %s",
+    "opens the model order from a search and focuses %s",
     async (_case, steps, name) => {
       server.ai = {
         accounts: [
@@ -793,32 +890,7 @@ describe("settings pages", () => {
       const user = userEvent.setup();
       render(<Harness bots={[{ id: 1, name: "Helper", sessionId: 11n }]} />);
       const dialog = await openSettings(user);
-      const search = within(dialog).getByRole("searchbox", {
-        name: "Search settings",
-      });
-
-      // One entry for the whole order: no separate provider or default model.
-      for (const words of [
-        "provider",
-        "model",
-        "default model",
-        "fallback",
-        "model order",
-        "effort",
-        "reasoning",
-        "fast",
-      ]) {
-        await user.clear(search);
-        await user.type(search, words);
-        expect(
-          within(dialog).getByRole("button", { name: "Model order" }),
-        ).toBeInTheDocument();
-        for (const gone of ["Provider", "Default model", "Account order"]) {
-          expect(
-            within(dialog).queryByRole("button", { name: gone }),
-          ).not.toBeInTheDocument();
-        }
-      }
+      await searchFor(user, dialog, "model order");
       await user.keyboard("{Enter}");
 
       // The page opens on the chat's bot, here the only one.
@@ -836,25 +908,14 @@ describe("settings pages", () => {
   );
 
   it("opens the chat's bot, or else the first, from a search for approvals or the model order", async () => {
-    const auto = Object.fromEntries(
-      [
-        "commands",
-        "computer",
-        "channels",
-        "soul",
-        "skills",
-        "schedules",
-        "bots",
-      ].map((kind) => [kind, "auto"]),
-    );
     server.ai = {
       accounts: [],
       bots: [1, 2].map((id) => ({ bot_id: id, steps: [UNBOUND] })),
     };
     server.approvals = {
       bots: [
-        { bot_id: 1, approvals: auto },
-        { bot_id: 2, approvals: { ...auto, bots: "manual" } },
+        { bot_id: 1, approvals: uniform("auto") },
+        { bot_id: 2, approvals: { ...uniform("auto"), bots: "manual" } },
       ],
     };
     const user = userEvent.setup();
@@ -872,10 +933,11 @@ describe("settings pages", () => {
     const mode = await within(dialog).findByRole("combobox", {
       name: "Approval mode",
     });
-    expect(mode).toHaveDisplayValue("Custom");
+    expect(mode.textContent).toBe("Custom");
     await waitFor(() => {
       expect(mode).toHaveFocus();
     });
+    expect(botTab(dialog, "Access")).toHaveAttribute("aria-selected", "true");
     expect(document.getElementById("approvals")).toHaveAttribute(
       "data-settings-highlight",
     );
@@ -892,10 +954,13 @@ describe("settings pages", () => {
     expect(
       await within(dialog).findByRole("region", { name: "Helper" }),
     ).toBeInTheDocument();
+    expect(botTab(dialog, "General")).toHaveAttribute("aria-selected", "true");
+    await openTab(user, dialog, "Access");
     await waitFor(() => {
       expect(
-        within(dialog).getByRole("combobox", { name: "Approval mode" }),
-      ).toHaveDisplayValue("Auto");
+        within(dialog).getByRole("combobox", { name: "Approval mode" })
+          .textContent,
+      ).toBe("Auto");
     });
 
     // A chat whose bot is gone opens the first bot instead.
@@ -920,11 +985,91 @@ describe("settings pages", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("opens what the chat's bot learns from a search, on its first switch", async () => {
+    server.learning = {
+      bots: [1, 2].map((id) => ({
+        bot_id: id,
+        learning: {
+          memory: id === 1,
+          skills: true,
+          skill_steps: 10,
+          auto_enable: true,
+        },
+      })),
+    };
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={2} />);
+    const dialog = await openSettings(user);
+    for (const words of ["memories", "learn skills", "tool steps"]) {
+      await searchFor(user, dialog, words);
+      expect(
+        within(dialog).getByRole("button", { name: "Automatic learning" }),
+      ).toBeInTheDocument();
+    }
+    await user.click(
+      within(dialog).getByRole("button", { name: "Automatic learning" }),
+    );
+
+    const page = await within(dialog).findByRole("region", { name: "Second" });
+    const memories = await within(page).findByRole("switch", {
+      name: "Learn memories",
+    });
+    await waitFor(() => {
+      expect(memories).toHaveFocus();
+    });
+    expect(memories).not.toBeChecked();
+    expect(window.location.pathname).toBe("/settings/bot-settings/2/learning");
+    expect(writes()).toEqual([]);
+  });
+
+  it("opens whether the chat's bot may manage croffle from a search, on its switch", async () => {
+    server.permissions = {
+      bots: [1, 2].map((id) => ({
+        bot_id: id,
+        permissions: { manage: id === 1 },
+      })),
+    };
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={2} />);
+    const dialog = await openSettings(user);
+    await user.type(
+      within(dialog).getByRole("searchbox", { name: "Search settings" }),
+      "manage croffle",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Permissions" }),
+    );
+
+    const page = await within(dialog).findByRole("region", { name: "Second" });
+    const manage = await within(page).findByRole("switch", {
+      name: "Manage croffle",
+    });
+    await waitFor(() => {
+      expect(manage).toHaveFocus();
+    });
+    expect(manage).not.toBeChecked();
+    expect(window.location.pathname).toBe(
+      "/settings/bot-settings/2/permissions",
+    );
+    expect(writes()).toEqual([]);
+  });
+
   it("opens the connected apps of the chat's bot from a search, and each other bot's own", async () => {
     server.ai = {
       accounts: [],
       bots: [1, 2].map((id) => ({ bot_id: id, steps: [UNBOUND] })),
     };
+    for (const id of [1, 2]) {
+      server.grants.set(id, [
+        {
+          id,
+          client_name: `App of bot ${String(id)}`,
+          scopes: [],
+          allowed_scopes: [],
+          last_used_ms: null,
+        },
+      ]);
+    }
     const user = userEvent.setup();
     render(<Harness bots={BOTS} botId={2} />);
     const dialog = await openSettings(user);
@@ -940,25 +1085,20 @@ describe("settings pages", () => {
     expect(
       await within(page).findByText("https://engine.example.com/mcp"),
     ).toBeInTheDocument();
-    expect(
-      within(page).getByText("Profile: App profile 2"),
-    ).toBeInTheDocument();
     const apps = within(page).getByRole("region", { name: "Connected apps" });
     await waitFor(() => {
       expect(apps).toHaveAttribute("data-settings-highlight");
     });
     expect(apps).toContainElement(document.activeElement as HTMLElement);
+    expect(within(apps).getByText("App of bot 2")).toBeInTheDocument();
 
     await user.clear(search);
     await user.click(
       within(sections(dialog)).getByRole("button", { name: "Helper" }),
     );
-    expect(
-      await within(dialog).findByText("Profile: App profile 1"),
-    ).toBeInTheDocument();
-    expect(
-      within(dialog).queryByText("Profile: App profile 2"),
-    ).not.toBeInTheDocument();
+    await openTab(user, dialog, "Apps");
+    expect(await within(dialog).findByText("App of bot 1")).toBeInTheDocument();
+    expect(within(dialog).queryByText("App of bot 2")).not.toBeInTheDocument();
     expect(
       server.calls
         .filter((call) => call.path === "/api/connect")
@@ -1004,18 +1144,35 @@ describe("settings pages", () => {
       within(dialog).queryByRole("region", { name: "Bot settings" }),
     ).not.toBeInTheDocument();
 
-    // A bot opens its settings straight beside the sidebar, which stays open:
-    // its model order, then its approvals, on one page.
+    // A bot opens its settings straight beside the sidebar, which stays open,
+    // in four tabs that each show only their own parts, in order.
     await user.click(second);
     const page = await within(dialog).findByRole("region", { name: "Second" });
-    const parts = ["Model order", "Approvals"].map((name) =>
-      within(page).getByRole("region", { name }),
-    );
     expect(
-      within(page)
-        .getAllByRole("region")
-        .filter((region) => parts.includes(region)),
-    ).toEqual(parts);
+      within(
+        within(page).getByRole("tablist", { name: "Bot settings" }),
+      ).getAllByRole("tab"),
+    ).toEqual(
+      ["General", "Access", "Channels", "Apps"].map((name) =>
+        botTab(dialog, name),
+      ),
+    );
+    expect(botTab(dialog, "General")).toHaveAttribute("aria-selected", "true");
+    const general = within(page).getByRole("tabpanel", { name: "General" });
+    const shown: readonly (readonly [string, readonly string[]])[] = [
+      ["Access", ["Approvals", "Permissions"]],
+      ["Channels", ["Channel permissions"]],
+      ["Apps", ["Connected apps"]],
+      ["General", ["Model order", "Asking", "Automatic learning"]],
+    ];
+    for (const [name, parts] of shown) {
+      const panel = await openTab(user, dialog, name);
+      expect(within(page).getAllByRole("tabpanel")).toEqual([panel]);
+      expect(within(panel).getAllByRole("region")).toEqual(
+        parts.map((part) => within(panel).getByRole("region", { name: part })),
+      );
+    }
+    expect(general).toBeVisible();
     expect(dialog.querySelectorAll('[data-slot="settings-page"]')).toHaveLength(
       1,
     );
@@ -1078,17 +1235,20 @@ describe("settings pages", () => {
     ).toBeInTheDocument();
 
     // No search leads to a bot's settings either.
-    const search = within(dialog).getByRole("searchbox", {
-      name: "Search settings",
-    });
-    for (const words of ["model order", "approval mode"]) {
-      await user.clear(search);
-      await user.type(search, words);
-      for (const gone of ["Model order", "Approvals"]) {
-        expect(
-          within(dialog).queryByRole("button", { name: gone }),
-        ).not.toBeInTheDocument();
-      }
+    for (const words of [
+      "model order",
+      "approval mode",
+      "asking mode",
+      "learning",
+      "manage croffle",
+      "channel permissions",
+    ]) {
+      await searchFor(user, dialog, words);
+      expect(
+        within(dialog).queryByRole("button", {
+          name: /^(?:Model order|Approvals|Permissions|Channel permissions|Asking|Automatic learning)$/u,
+        }),
+      ).not.toBeInTheDocument();
     }
   });
 
@@ -1108,6 +1268,7 @@ describe("settings pages", () => {
 
     await user.click(second);
     await within(dialog).findByRole("region", { name: "Helper (2)" });
+    await openTab(user, dialog, "Apps");
     // The page is that of the chosen bot, not of its twin.
     await waitFor(() => {
       expect(
@@ -1334,6 +1495,23 @@ describe("settings pages", () => {
     ).toEqual([]);
   });
 
+  it("opens the list with the shortcut, which leaves an open page alone", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    expect(
+      screen.getByRole("button", { name: "Settings" }),
+    ).toHaveAccessibleDescription("Ctrl+,");
+
+    await user.keyboard("{Control>},{/Control}");
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getByRole("button", { name: "Devices" }));
+    expect(window.location.pathname).toBe("/settings/devices");
+
+    await user.keyboard("{Control>},{/Control}");
+    expect(dialog).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/devices");
+  });
+
   it("revokes a device only after confirming", async () => {
     const user = userEvent.setup();
     render(<Harness />);
@@ -1421,9 +1599,29 @@ describe("settings pages", () => {
     expect(
       within(dialog).getByRole("heading", { name: "Nodes" }),
     ).toHaveFocus();
+    const reviews = within(dialog).getAllByRole("button", { name: "Review" });
+    expect(reviews).toHaveLength(2);
+    // The list itself approves nothing: that waits in the review.
     expect(
-      within(dialog).getAllByRole("button", { name: "Approve node" }),
-    ).toHaveLength(2);
+      screen.queryByRole("button", { name: "Approve node" }),
+    ).not.toBeInTheDocument();
+    const [opener] = reviews;
+    if (opener === undefined) throw new Error("no Review button");
+    await user.click(opener);
+    const review = await screen.findByRole("dialog", {
+      name: /^Review access · /,
+    });
+    expect(window.location.pathname).toBe("/settings/nodes/8/scopes");
+    expect(
+      within(review).getByRole("button", { name: "Approve node" }),
+    ).toBeEnabled();
+    await user.click(within(review).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(review).not.toBeInTheDocument();
+      expect(opener).toHaveFocus();
+    });
+    expect(window.location.pathname).toBe("/settings/nodes");
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
 
     await user.click(
       within(dialog).getByRole("button", { name: "Back to settings" }),
@@ -1438,6 +1636,491 @@ describe("settings pages", () => {
     expect(
       within(dialog).queryByRole("region", { name: "Nodes" }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("a bot's channel permissions", () => {
+  function connection(
+    index: number,
+    provider: ChannelConfig["provider"],
+    name: string,
+    change: Partial<ChannelConfig> = {},
+  ): Connection {
+    return {
+      id: index.toString(16).padStart(32, "0"),
+      revision: 1,
+      sponsor: 1,
+      identity: isChat(provider) ? "100000000000000001" : "",
+      status: "connected",
+      config: { ...closedConfig(provider, name, 1), ...change },
+    };
+  }
+
+  function configOf(name: string): ChannelConfig | undefined {
+    return server.channels.find(({ config }) => config.name === name)?.config;
+  }
+
+  function channelCalls(): string[] {
+    return server.calls
+      .filter(({ path }) => path === "/api/channels")
+      .map(({ method }) => method);
+  }
+
+  /** Opens the Channels tab of the shown bot, once it loaded. */
+  async function openChannels(user: UserEvent, dialog: HTMLElement) {
+    const tab = await openTab(user, dialog, "Channels");
+    const section = within(tab).getByRole("region", {
+      name: "Channel permissions",
+    });
+    await waitFor(() => {
+      expect(section).not.toHaveAttribute("aria-busy", "true");
+    });
+    return within(section);
+  }
+
+  /** Goes to Channels → the Discord connection "Team server" → Bots. */
+  async function openInChannels(user: UserEvent, dialog: HTMLElement) {
+    await user.click(
+      within(sections(dialog)).getByRole("button", { name: "Channels" }),
+    );
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Open Team server, Discord",
+      }),
+    );
+    await user.click(within(dialog).getByRole("tab", { name: "Bots" }));
+    return within(
+      within(dialog).getByRole("region", { name: "Bot permissions" }),
+    );
+  }
+
+  it("denies actions on Discord and Slack for the shown bot only, whatever its approval mode", async () => {
+    server.approvals = {
+      bots: [1, 2].map((id) => ({ bot_id: id, approvals: uniform("manual") })),
+    };
+    const helper = { "messages.*": true, "api.*": true };
+    const helperGrant = { ...noGrant(1), send: true };
+    server.channels = [
+      connection(1, "discord", "Team server", {
+        permissions: { "1": helper, "2": { "messages.delete": true } },
+        grants: [helperGrant],
+      }),
+      connection(2, "slack", "Design", { owner: 2 }),
+      connection(3, "incoming", "Issues"),
+      connection(4, "outgoing", "Alerts"),
+    ];
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={1} />);
+    const dialog = await openBot(user, "Second");
+    const access = await openTab(user, dialog, "Access");
+    const mode = await within(access).findByRole("combobox", {
+      name: "Approval mode",
+    });
+    // The page asks for no channels until their tab is chosen.
+    expect(channelCalls()).toEqual([]);
+
+    // It answers on Design, which shows first with everything allowed.
+    const second = await openChannels(user, dialog);
+    const choice = second.getByRole("combobox", { name: "Connection" });
+    expect(choice).toHaveTextContent("Design · Slack");
+    expect(second.getByText("Answers here")).toBeVisible();
+    const design = second.getByRole("switch", { name: "Edit messages" });
+    expect(design).toBeChecked();
+    await user.click(design);
+    expect(design).not.toBeChecked();
+
+    // Webhooks have no such permissions.
+    const options = await openOptions(user, choice);
+    expect(options.map(({ textContent }) => textContent)).toEqual([
+      "Team server · Discord",
+      "Design · Slack",
+    ]);
+    await pickOption(user, choice, "Team server · Discord");
+    expect(second.getByText("Another bot answers here")).toBeVisible();
+    // Only the chosen connection shows, with its own state.
+    expect(
+      second.getByRole("switch", { name: "Edit messages" }),
+    ).not.toBeChecked();
+    const remove = second.getByRole("switch", { name: "Delete messages" });
+    expect(remove).toBeChecked();
+    await user.click(remove);
+    expect(remove).not.toBeChecked();
+
+    // A denial can be written down even where nothing allows the action.
+    const api = second.getByRole("switch", { name: "Platform API" });
+    expect(api).not.toBeChecked();
+    await user.click(second.getByRole("button", { name: "Advanced rules" }));
+    await pickOption(
+      user,
+      second.getByRole("combobox", { name: "Rule" }),
+      "Deny",
+    );
+    await user.type(
+      second.getByRole("textbox", { name: "Permission key" }),
+      "api.*",
+    );
+    await user.click(second.getByRole("button", { name: "Add rule" }));
+    expect(
+      second.getByRole("combobox", { name: "Rule for api.*" }),
+    ).toHaveTextContent("Deny");
+    expect(api).not.toBeChecked();
+
+    // What follows from reading the history does so at once.
+    const links = second.getByRole("switch", { name: "Get message links" });
+    expect(links).not.toBeChecked();
+    await user.click(second.getByRole("switch", { name: "Read history" }));
+    expect(links).toBeChecked();
+
+    const permissions = {
+      "1": helper,
+      "2": { "messages.delete": false, "api.*": false },
+    };
+    await waitFor(() => {
+      expect(configOf("Team server")).toMatchObject({
+        permissions,
+        grants: [helperGrant, { ...noGrant(2), history: true }],
+      });
+      expect(configOf("Design")?.permissions).toEqual({
+        "2": { "messages.edit": false },
+      });
+    });
+    expect(configOf("Team server")?.permissions).toEqual(permissions);
+    expect(configOf("Design")?.grants).toEqual([]);
+    expect(new Set(writes().map(({ path }) => path))).toEqual(
+      new Set(["/api/channels"]),
+    );
+
+    // Running actions without asking lifts no denial.
+    const saved = server.channels;
+    await openTab(user, dialog, "Access");
+    expect(mode).toHaveTextContent("Manual");
+    await pickOption(user, mode, "Auto");
+    await waitFor(() => {
+      expect(writes().at(-1)).toMatchObject({
+        path: "/api/ai/approvals",
+        body: { bot_id: 2, approvals: uniform("auto") },
+      });
+    });
+    expect(server.channels).toBe(saved);
+    await openTab(user, dialog, "Channels");
+    // Still on the connection chosen before.
+    expect(choice).toHaveTextContent("Team server · Discord");
+    expect(remove).not.toBeChecked();
+  });
+
+  it("shows each bot's own permissions, the same ones in Channels", async () => {
+    server.channels = [
+      connection(1, "discord", "Team server", {
+        permissions: {
+          "1": { "messages.*": true },
+          "2": { "messages.delete": false, "api.*": false },
+        },
+      }),
+    ];
+    const saved = server.channels;
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={1} />);
+    const dialog = await openBot(user, "Second");
+    const second = await openChannels(user, dialog);
+    expect(
+      second.getByRole("switch", { name: "Delete messages" }),
+    ).not.toBeChecked();
+    expect(
+      second.getByRole("button", { name: "Reset Delete messages" }),
+    ).toBeVisible();
+
+    await user.click(
+      within(sections(dialog)).getByRole("button", { name: "Helper" }),
+    );
+    await within(dialog).findByRole("region", { name: "Helper" });
+    const theirs = await openChannels(user, dialog);
+    expect(
+      theirs.getByRole("switch", { name: "Delete messages" }),
+    ).toBeChecked();
+    // Its prefix rule allows that; the action has none of its own to reset.
+    expect(
+      theirs.queryByRole("button", { name: "Reset Delete messages" }),
+    ).not.toBeInTheDocument();
+
+    // Channels edits the same permissions, from the answering bot on.
+    const inverse = await openInChannels(user, dialog);
+    const who = inverse.getByRole("combobox", { name: "Bot" });
+    expect(who).toHaveTextContent("Helper");
+    expect(
+      inverse.getByRole("switch", { name: "Delete messages" }),
+    ).toBeChecked();
+    await pickOption(user, who, "Second");
+    expect(
+      inverse.getByRole("switch", { name: "Delete messages" }),
+    ).not.toBeChecked();
+    await user.click(inverse.getByRole("button", { name: "Advanced rules" }));
+    expect(
+      inverse.getByRole("combobox", { name: "Rule for api.*" }),
+    ).toHaveTextContent("Deny");
+    expect(
+      inverse.queryByRole("combobox", { name: "Rule for messages.*" }),
+    ).not.toBeInTheDocument();
+    expect(server.channels).toBe(saved);
+  });
+
+  it("resets one action to its default and keeps every other rule", async () => {
+    server.channels = [
+      connection(1, "slack", "Design", {
+        permissions: {
+          "1": { "messages.delete": false },
+          "2": { "messages.delete": true, "messages.pin": true },
+        },
+      }),
+    ];
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={1} />);
+    const dialog = await openBot(user, "Second");
+    const channels = await openChannels(user, dialog);
+    // The one connection there is needs no choice.
+    expect(channels.getByText("Design · Slack")).toBeVisible();
+    expect(
+      channels.queryByRole("combobox", { name: "Connection" }),
+    ).not.toBeInTheDocument();
+    expect(
+      channels.queryByRole("button", { name: "Reset Edit messages" }),
+    ).not.toBeInTheDocument();
+
+    const remove = channels.getByRole("switch", { name: "Delete messages" });
+    expect(remove).toBeChecked();
+    await user.click(
+      channels.getByRole("button", { name: "Reset Delete messages" }),
+    );
+    expect(remove).not.toBeChecked();
+    await waitFor(() => {
+      expect(configOf("Design")?.permissions).toEqual({
+        "1": { "messages.delete": false },
+        "2": { "messages.pin": true },
+      });
+    });
+
+    await user.click(
+      channels.getByRole("button", { name: "Reset Pin messages" }),
+    );
+    await waitFor(() => {
+      expect(configOf("Design")?.permissions).toEqual({
+        "1": { "messages.delete": false },
+      });
+    });
+    expect(
+      channels.queryByRole("button", { name: /^Reset /u }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers the file sources only while files may be uploaded", async () => {
+    server.channels = [connection(1, "discord", "Team server")];
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={1} />);
+    const dialog = await openBot(user, "Second");
+    const channels = await openChannels(user, dialog);
+    const sources = [
+      "Read files from nodes",
+      "Use chat images and screenshots",
+      "Fetch public HTTPS files",
+      "Upload text or base64 files",
+    ].map((name) => channels.getByRole("switch", { name }));
+    for (const source of sources) {
+      expect(source).toBeDisabled();
+      expect(source).not.toBeChecked();
+    }
+
+    await user.click(channels.getByRole("switch", { name: "Upload files" }));
+    for (const source of sources) {
+      expect(source).toBeEnabled();
+      expect(source).toBeChecked();
+    }
+    await waitFor(() => {
+      expect(configOf("Team server")?.permissions).toEqual({
+        "2": { "files.upload": true },
+      });
+    });
+  });
+
+  it("carries a refused change over to Channels, where it can be undone", async () => {
+    server.channels = [connection(1, "discord", "Team server")];
+    server.refuseChannels = true;
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={1} />);
+    const dialog = await openBot(user, "Second");
+    // The engine named no approvals for the bot; its channels still open.
+    const channels = await openChannels(user, dialog);
+    await user.click(channels.getByRole("switch", { name: "Upload files" }));
+    const failure = await channels.findByRole("group", {
+      name: "Team server · Discord",
+    });
+    expect(within(failure).getByRole("alert")).toHaveTextContent(/^Not saved/u);
+
+    // The other tabs say so too.
+    await openTab(user, dialog, "General");
+    expect(botTab(dialog, "Channels, not saved")).toBeVisible();
+    expect(within(dialog).getByText("Not saved: Channels.")).toBeVisible();
+
+    const inverse = await openInChannels(user, dialog);
+    await pickOption(
+      user,
+      inverse.getByRole("combobox", { name: "Bot" }),
+      "Second",
+    );
+    const upload = inverse.getByRole("switch", { name: "Upload files" });
+    expect(upload).toBeChecked();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Undo change" }),
+    );
+    expect(upload).not.toBeChecked();
+    expect(configOf("Team server")?.permissions).toBeUndefined();
+
+    await user.click(
+      within(sections(dialog)).getByRole("button", { name: "Second" }),
+    );
+    await within(dialog).findByRole("region", { name: "Second" });
+    expect(botTab(dialog, "Channels")).toBeVisible();
+  });
+
+  it("keeps a refused change in view beside another connection, to try again", async () => {
+    server.channels = [
+      connection(1, "discord", "Team server"),
+      connection(2, "slack", "Design"),
+    ];
+    server.refuseChannels = true;
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={1} />);
+    const dialog = await openBot(user, "Second");
+    const channels = await openChannels(user, dialog);
+    const choice = channels.getByRole("combobox", { name: "Connection" });
+    expect(choice).toHaveTextContent("Team server · Discord");
+    await user.click(channels.getByRole("switch", { name: "Pin messages" }));
+    await channels.findByRole("alert");
+
+    await pickOption(user, choice, "Design · Slack");
+    expect(
+      channels.getByRole("switch", { name: "Pin messages" }),
+    ).not.toBeChecked();
+    const failure = channels.getByRole("group", {
+      name: "Team server · Discord",
+    });
+    expect(within(failure).getByRole("alert")).toHaveTextContent(/^Not saved/u);
+
+    server.refuseChannels = false;
+    await user.click(
+      within(failure).getByRole("button", { name: "Try again" }),
+    );
+    await waitFor(() => {
+      expect(configOf("Team server")?.permissions).toEqual({
+        "2": { "messages.pin": true },
+      });
+    });
+    await waitFor(() => {
+      expect(channels.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(configOf("Design")?.permissions).toBeUndefined();
+  });
+
+  it("follows other devices only once shown, and builds on their change", async () => {
+    const stored = connection(1, "slack", "Design");
+    server.channels = [stored];
+    const user = userEvent.setup();
+    const view = render(<Harness bots={BOTS} botId={1} />);
+    const dialog = await openBot(user, "Second");
+    view.rerender(<Harness bots={BOTS} botId={1} channelsRevision={1n} />);
+
+    const channels = await openChannels(user, dialog);
+    const pin = channels.getByRole("switch", { name: "Pin messages" });
+    expect(pin).not.toBeChecked();
+    // Only choosing the tab read the channels, not the change before it.
+    expect(channelCalls()).toEqual(["GET"]);
+
+    server.channels = [
+      {
+        ...stored,
+        revision: 2,
+        config: {
+          ...stored.config,
+          permissions: { "2": { "messages.pin": true } },
+        },
+      },
+    ];
+    view.rerender(<Harness bots={BOTS} botId={1} channelsRevision={2n} />);
+    await waitFor(() => {
+      expect(pin).toBeChecked();
+    });
+    await user.click(channels.getByRole("switch", { name: "Unpin messages" }));
+    await waitFor(() => {
+      expect(configOf("Design")?.permissions).toEqual({
+        "2": { "messages.pin": true, "messages.unpin": true },
+      });
+    });
+  });
+
+  it("shows what another device changed first instead of the change it replaced", async () => {
+    const stored = connection(1, "slack", "Design");
+    server.channels = [stored];
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={1} />);
+    const dialog = await openBot(user, "Second");
+    const channels = await openChannels(user, dialog);
+
+    // Nothing told this device yet.
+    const theirs = { "2": { "messages.pin": true } };
+    server.channels = [
+      {
+        ...stored,
+        revision: 2,
+        config: { ...stored.config, permissions: theirs },
+      },
+    ];
+    const edit = channels.getByRole("switch", { name: "Edit messages" });
+    await user.click(edit);
+    const notice = await channels.findByRole("group", {
+      name: "Design · Slack",
+    });
+    expect(notice).toHaveTextContent(/changed on another device first/u);
+    expect(edit).not.toBeChecked();
+    expect(
+      channels.getByRole("switch", { name: "Pin messages" }),
+    ).toBeChecked();
+    expect(configOf("Design")?.permissions).toEqual(theirs);
+
+    await user.click(edit);
+    await waitFor(() => {
+      expect(configOf("Design")?.permissions).toEqual({
+        "2": { "messages.pin": true, "messages.edit": true },
+      });
+    });
+  });
+
+  it("keeps a rule being typed while another tab shows", async () => {
+    server.channels = [connection(1, "discord", "Team server")];
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={1} />);
+    const dialog = await openBot(user, "Second");
+    const channels = await openChannels(user, dialog);
+    await user.click(channels.getByRole("button", { name: "Advanced rules" }));
+    const key = channels.getByRole("textbox", { name: "Permission key" });
+    await user.type(key, "api.chat");
+
+    await openTab(user, dialog, "General");
+    expect(key).not.toBeVisible();
+    await openTab(user, dialog, "Channels");
+    expect(key).toBeVisible();
+    expect(key).toHaveValue("api.chat");
+    expect(writes()).toEqual([]);
+  });
+
+  it("says when only webhooks are connected", async () => {
+    server.channels = [connection(1, "incoming", "Issues")];
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={1} />);
+    const dialog = await openBot(user, "Second");
+    const channels = await openChannels(user, dialog);
+    expect(
+      channels.getByText("No Discord or Slack connections yet."),
+    ).toBeVisible();
+    expect(channels.queryByText(/Issues/u)).not.toBeInTheDocument();
+    expect(channels.queryByRole("switch")).not.toBeInTheDocument();
   });
 });
 
@@ -1513,12 +2196,40 @@ describe("settings links", () => {
     "unknown",
     "Appearance",
     "appearance/1",
+    "appearance/theme",
+    "appearance/items",
+    "appearance/items/",
+    "appearance/items/reports",
+    "appearance/items/theme/1",
     "list",
     "list/1",
     "bot-settings/",
     "bot-settings/02",
+    "bot-settings/1/",
     "bot-settings/1/2",
+    "bot-settings/1/order",
+    "bot-settings/1/access",
+    "bot-settings/1/channel-permissions",
+    "bot-settings/1/channels/1",
+    "bot-settings/1/profile",
+    "bot-settings/1/approvals/1",
+    "bot-settings/items/order",
     "bot-settings/9007199254740993",
+    "nodes/",
+    "nodes/08",
+    "nodes/8/details",
+    "devices/9007199254740993",
+    "devices/new",
+    "ai-accounts/3/edit/1",
+    "mcp/new/signin",
+    `mcp/${"A".repeat(32)}`,
+    `integrations/${"a".repeat(32)}`,
+    `channels/${"a".repeat(31)}`,
+    `channels/${"a".repeat(32)}/other`,
+    "channels/new/other",
+    // Only in an app that can change its server.
+    "server",
+    "server/items/server",
   ])("opens nothing for /settings/%s and drops it from the address", (page) => {
     window.history.replaceState(null, "", `/settings/${page}#kept`);
     const entries = window.history.length;
@@ -1528,6 +2239,339 @@ describe("settings links", () => {
     expect(window.location.pathname).toBe("/");
     expect(window.location.hash).toBe("#kept");
     expect(window.history.length).toBe(entries);
+  });
+
+  it.each([
+    ["appearance", "theme"],
+    ["notifications", "reply-finished"],
+    ["privacy", "reports"],
+    ["ai-accounts", "accounts"],
+    ["nodes", "nodes"],
+    ["devices", "devices"],
+    ["mcp", "mcp"],
+    ["integrations", "integrations"],
+    ["channels", "channels"],
+    ["helper-model", "helper-model"],
+    ["archived-chats", "archived-chats"],
+  ])("shows the setting that /settings/%s/items/%s names", async (page, id) => {
+    const link = `/settings/${page}/items/${id}`;
+    window.history.replaceState(null, "", link);
+    const entries = window.history.length;
+    render(
+      <Harness
+        bots={BOTS}
+        nodes={[{ id: 8, hostname: "studio.local", scopes: 7, online: true }]}
+        tree={{ folders: [], chats: [] }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(document.getElementById(id)).toHaveAttribute(
+        "data-settings-highlight",
+      );
+    });
+    expect(document.getElementById(id)).toContainElement(
+      document.activeElement as HTMLElement,
+    );
+    expect(window.location.pathname).toBe(link);
+    expect(window.history.length).toBe(entries);
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([
+    ["model-order", "order", "General"],
+    ["asking", "asking", "General"],
+    ["learning", "learning", "General"],
+    ["approvals", "approvals", "Access"],
+    ["permissions", "permissions", "Access"],
+    ["channels", "channel-permissions", "Channels"],
+    ["connected-apps", "connected-apps", "Apps"],
+    ["app-inbox", "app-inbox", "Apps"],
+  ])(
+    "shows the %s of a linked bot on its tab once the bots arrive",
+    async (panel, id, tab) => {
+      server.ai = {
+        accounts: [],
+        bots: [1, 2].map((bot) => ({ bot_id: bot, steps: [UNBOUND] })),
+      };
+      const link = `/settings/bot-settings/2/${panel}`;
+      window.history.replaceState(null, "", link);
+      const entries = window.history.length;
+      const view = render(<Harness changeTree={changeTree} />);
+      const dialog = await screen.findByRole("dialog", { name: "Settings" });
+      expect(window.location.pathname).toBe(link);
+
+      view.rerender(
+        <Harness
+          bots={BOTS}
+          botId={1}
+          changeTree={changeTree}
+          tree={{ folders: [], chats: [] }}
+        />,
+      );
+      expect(await shownRegion("Second")).toBeVisible();
+      await waitFor(() => {
+        expect(document.getElementById(id)).toHaveAttribute(
+          "data-settings-highlight",
+        );
+      });
+      expect(botTab(dialog, tab)).toHaveAttribute("aria-selected", "true");
+      expect(document.getElementById(id)).toBeVisible();
+      expect(document.getElementById(id)).toContainElement(
+        document.activeElement as HTMLElement,
+      );
+      expect(window.location.pathname).toBe(link);
+      expect(window.history.length).toBe(entries);
+      expect(writes()).toEqual([]);
+    },
+  );
+
+  it("shows the approvals and permissions of a linked bot without its AI settings", async () => {
+    server.approvals = {
+      bots: [{ bot_id: 2, approvals: uniform("manual") }],
+    };
+    server.permissions = {
+      bots: [{ bot_id: 2, permissions: { manage: true } }],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init: RequestInit) =>
+        path === "/api/ai"
+          ? Promise.resolve(json(500, { error: "internal" }))
+          : handle(path, init),
+      ),
+    );
+    window.history.replaceState(
+      null,
+      "",
+      "/settings/bot-settings/2/permissions",
+    );
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const manage = await within(dialog).findByRole("switch", {
+      name: "Manage croffle",
+    });
+    expect(manage).toBeChecked();
+    await waitFor(() => {
+      expect(manage).toHaveFocus();
+    });
+
+    // Each kind of action stands right under the mode of all of them.
+    const mode = await within(dialog).findByRole("combobox", {
+      name: "Approval mode",
+    });
+    await pickOption(
+      user,
+      within(dialog).getByRole("combobox", { name: "Skills" }),
+      "Auto",
+    );
+    expect(mode).toHaveTextContent("Custom");
+    await waitFor(() => {
+      expect(writes()).toEqual([
+        {
+          method: "POST",
+          path: "/api/ai/approvals",
+          body: {
+            bot_id: 2,
+            approvals: { ...uniform("manual"), skills: "auto" },
+          },
+        },
+      ]);
+    });
+
+    const general = await openTab(user, dialog, "General");
+    expect(
+      await within(general).findByText(
+        "AI settings are not available right now.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("names a setting opened from a search until its page is chosen, also through Back", async () => {
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} />);
+    const dialog = await openSettings(user);
+    const search = within(dialog).getByRole("searchbox", {
+      name: "Search settings",
+    });
+    await user.type(search, "dark mode{Enter}");
+    expect(window.location.pathname).toBe("/settings/appearance/items/theme");
+    const theme = document.getElementById("theme");
+    expect(theme).toHaveAttribute("data-settings-highlight");
+
+    await user.clear(search);
+    await user.click(
+      within(sections(dialog)).getByRole("button", { name: "Appearance" }),
+    );
+    expect(window.location.pathname).toBe("/settings/appearance");
+    expect(theme).not.toHaveAttribute("data-settings-highlight");
+
+    window.history.back();
+    await waitFor(() => {
+      expect(theme).toHaveAttribute("data-settings-highlight");
+    });
+    expect(window.location.pathname).toBe("/settings/appearance/items/theme");
+
+    // The same result again shows it again, without another entry.
+    const entries = window.history.length;
+    await user.type(search, "dark mode");
+    expect(search).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(theme).toContainElement(document.activeElement as HTMLElement);
+    expect(window.location.pathname).toBe("/settings/appearance/items/theme");
+    expect(window.history.length).toBe(entries);
+  });
+
+  it.each([
+    ["model order", "model-order", "General"],
+    ["how often questions", "asking", "General"],
+    ["automatic learning", "learning", "General"],
+    ["approval mode", "approvals", "Access"],
+    ["mcp setup", "approvals", "Access"],
+    ["manage croffle", "permissions", "Access"],
+    ["channel permissions", "channels", "Channels"],
+    ["oauth external agents", "connected-apps", "Apps"],
+  ])(
+    "names the part of the bot's page a search for “%s” opens",
+    async (words, panel, tab) => {
+      const user = userEvent.setup();
+      render(<Harness bots={BOTS} botId={2} />);
+      const dialog = await openSettings(user);
+      await searchFor(user, dialog, words);
+      await user.keyboard("{Enter}");
+      expect(window.location.pathname).toBe(
+        `/settings/bot-settings/2/${panel}`,
+      );
+      expect(botTab(dialog, tab)).toHaveAttribute("aria-selected", "true");
+    },
+  );
+
+  it("leaves the part a search opened when another search or the bot is chosen", async () => {
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={2} />);
+    const dialog = await openSettings(user);
+    await searchFor(user, dialog, "manage croffle");
+    await user.keyboard("{Enter}");
+    await searchFor(user, dialog, "oauth external agents");
+    await user.keyboard("{Enter}");
+    expect(botTab(dialog, "Apps")).toHaveAttribute("aria-selected", "true");
+
+    await user.clear(
+      within(dialog).getByRole("searchbox", { name: "Search settings" }),
+    );
+    await user.click(
+      within(sections(dialog)).getByRole("button", { name: "Second" }),
+    );
+    expect(window.location.pathname).toBe("/settings/bot-settings/2");
+    expect(botTab(dialog, "General")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("names the chosen tab of a bot's page, and follows Back and Forward", async () => {
+    server.ai = { accounts: [], bots: [{ bot_id: 2, steps: [UNBOUND] }] };
+    server.approvals = {
+      bots: [{ bot_id: 2, approvals: uniform("auto") }],
+    };
+    server.permissions = {
+      bots: [{ bot_id: 2, permissions: { manage: false } }],
+    };
+    const page = "/settings/bot-settings/2";
+    window.history.replaceState(null, "", page);
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await shownRegion("Second");
+    const entries = window.history.length;
+    const shows = async (tab: string, path: string) => {
+      await waitFor(() => {
+        expect(botTab(dialog, tab)).toHaveAttribute("aria-selected", "true");
+      });
+      expect(within(dialog).getByRole("tabpanel", { name: tab })).toBeVisible();
+      expect(window.location.pathname).toBe(path);
+    };
+    await shows("General", page);
+
+    // Choosing a tab moves nothing on it.
+    await openTab(user, dialog, "Access");
+    await shows("Access", `${page}/approvals`);
+    expect(botTab(dialog, "Access")).toHaveFocus();
+    expect(document.getElementById("approvals")).not.toHaveAttribute(
+      "data-settings-highlight",
+    );
+    // Neither does choosing it again, nor is that another entry.
+    await user.click(botTab(dialog, "Access"));
+    expect(window.history.length).toBe(entries + 1);
+
+    // Another part of the same tab has an address of its own.
+    await user.click(
+      within(dialog).getByRole("link", { name: "Link to Permissions" }),
+    );
+    await shows("Access", `${page}/permissions`);
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("switch", { name: "Manage croffle" }),
+      ).toHaveFocus();
+    });
+
+    // The arrow keys choose a tab at once.
+    act(() => {
+      botTab(dialog, "Access").focus();
+    });
+    await user.keyboard("{ArrowRight}");
+    await shows("Channels", `${page}/channels`);
+    expect(botTab(dialog, "Channels")).toHaveFocus();
+    await user.keyboard("{End}");
+    await shows("Apps", `${page}/connected-apps`);
+    expect(window.history.length).toBe(entries + 4);
+
+    // Another bot starts on its first tab.
+    await user.click(
+      within(sections(dialog)).getByRole("button", { name: "Helper" }),
+    );
+    await shownRegion("Helper");
+    await shows("General", "/settings/bot-settings/1");
+
+    for (const [tab, path] of [
+      ["Apps", `${page}/connected-apps`],
+      ["Channels", `${page}/channels`],
+      ["Access", `${page}/permissions`],
+      ["Access", `${page}/approvals`],
+      ["General", page],
+    ] as const) {
+      window.history.back();
+      await waitFor(() => {
+        expect(window.location.pathname).toBe(path);
+      });
+      await shows(tab, path);
+      expect(await shownRegion("Second")).toBeVisible();
+    }
+
+    window.history.forward();
+    await waitFor(() => {
+      expect(window.location.pathname).toBe(`${page}/approvals`);
+    });
+    await shows("Access", `${page}/approvals`);
+    expect(writes()).toEqual([]);
+  });
+
+  it("goes from a linked setting to its page in the list on phones", async () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: false,
+      media,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    window.history.replaceState(null, "", "/settings/privacy/items/reports");
+    const user = userEvent.setup();
+    render(<Harness />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Back to settings" }),
+    );
+    expect(window.location.pathname).toBe("/settings");
+    expect(
+      within(dialog).getByRole("button", { name: "Privacy" }),
+    ).toHaveFocus();
   });
 
   it("returns to the chat it was opened over, also after a reload", async () => {
@@ -1612,12 +2656,8 @@ describe("helper model", () => {
     const user = userEvent.setup();
     render(<Harness bots={BOTS} />);
     const dialog = await openSettings(user);
-    const search = within(dialog).getByRole("searchbox", {
-      name: "Search settings",
-    });
     for (const words of ["chat titles", "organize", "luna"]) {
-      await user.clear(search);
-      await user.type(search, words);
+      await searchFor(user, dialog, words);
       expect(
         within(dialog).getByRole("button", { name: "Helper model" }),
       ).toBeInTheDocument();
@@ -1633,7 +2673,7 @@ describe("helper model", () => {
     await waitFor(() => {
       expect(account).toHaveFocus();
     });
-    expect(account).toHaveDisplayValue("Automatic");
+    expect(account.textContent).toBe("Automatic");
   });
 
   it("stays shown across Settings pages, and loads anew each time Settings opens", async () => {
@@ -1658,8 +2698,8 @@ describe("helper model", () => {
       within(dialog).getByRole("button", { name: "Helper model" }),
     );
     expect(
-      within(dialog).getByRole("combobox", { name: "Account" }),
-    ).toHaveDisplayValue("Automatic");
+      within(dialog).getByRole("combobox", { name: "Account" }).textContent,
+    ).toBe("Automatic");
 
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     const again = await openSettings(user, "Helper model");
