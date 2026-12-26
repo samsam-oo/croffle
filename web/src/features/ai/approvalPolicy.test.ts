@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   type ApprovalPolicy,
-  getApprovals,
-  saveApprovals,
+  APPROVALS,
+  sharedMode,
+  withMode,
 } from "./approvalPolicy";
+import { loadPolicies, savePolicy } from "./policyAutosave";
 
 const KEY = "cd".repeat(32);
 
@@ -40,6 +42,8 @@ function serve(reply: unknown, status = 200): Sent[] {
 
 const AUTO: ApprovalPolicy = {
   commands: "auto",
+  mcp: "auto",
+  mcp_setup: "auto",
   computer: "auto",
   channels: "auto",
   soul: "auto",
@@ -49,6 +53,8 @@ const AUTO: ApprovalPolicy = {
 };
 const MANUAL: ApprovalPolicy = {
   commands: "manual",
+  mcp: "manual",
+  mcp_setup: "manual",
   computer: "manual",
   channels: "manual",
   soul: "manual",
@@ -72,11 +78,13 @@ describe("approval policies", () => {
       ],
     });
 
-    await expect(getApprovals(KEY)).resolves.toEqual([
-      { botId: 1, approvals: AUTO },
-      { botId: 2, approvals: MANUAL },
-      { botId: 7, approvals: mixed },
-    ]);
+    await expect(loadPolicies(KEY, APPROVALS)).resolves.toEqual(
+      new Map([
+        [1, AUTO],
+        [2, MANUAL],
+        [7, mixed],
+      ]),
+    );
     expect(sent).toEqual([
       {
         path: "/api/ai/approvals",
@@ -89,16 +97,18 @@ describe("approval policies", () => {
 
   it("reads an engine without bots as no policies", async () => {
     serve({ bots: [] });
-    await expect(getApprovals(KEY)).resolves.toEqual([]);
+    await expect(loadPolicies(KEY, APPROVALS)).resolves.toEqual(new Map());
   });
 
-  const sixKinds = {
+  /** What an engine answered before MCP had approvals of its own. */
+  const sevenKinds = {
     commands: "auto",
     computer: "auto",
     channels: "auto",
     soul: "auto",
     skills: "auto",
     schedules: "auto",
+    bots: "auto",
   };
   it.each([
     ["a list instead of an object", []],
@@ -106,7 +116,10 @@ describe("approval policies", () => {
     ["bots that are not a list", { bots: { bot_id: 1, approvals: AUTO } }],
     ["a bot without a policy", { bots: [{ bot_id: 1 }] }],
     ["a bot without an ID", { bots: [{ approvals: AUTO }] }],
-    ["a policy missing a kind", { bots: [{ bot_id: 1, approvals: sixKinds }] }],
+    [
+      "a policy without the MCP kinds",
+      { bots: [{ bot_id: 1, approvals: sevenKinds }] },
+    ],
     [
       "a policy with an unknown kind",
       { bots: [{ bot_id: 1, approvals: { ...AUTO, network: "auto" } }] },
@@ -148,20 +161,35 @@ describe("approval policies", () => {
     ],
   ])("refuses a reply with %s", async (_case, reply) => {
     serve(reply);
-    await expect(getApprovals(KEY)).rejects.toMatchObject({ code: "invalid" });
+    await expect(loadPolicies(KEY, APPROVALS)).rejects.toMatchObject({
+      code: "invalid",
+    });
   });
 
   it("passes on the engine's refusal of a load", async () => {
     serve({ error: "unauthorized" }, 401);
-    await expect(getApprovals(KEY)).rejects.toMatchObject({
+    await expect(loadPolicies(KEY, APPROVALS)).rejects.toMatchObject({
       status: 401,
       code: "unauthorized",
     });
   });
 
-  it("writes one bot's whole policy, all seven kinds", async () => {
+  it("sets up MCP servers without asking only by its own choice", () => {
+    const usual: ApprovalPolicy = { ...AUTO, mcp_setup: "manual" };
+    expect(withMode(MANUAL, "auto")).toEqual(usual);
+    expect(withMode({ ...MANUAL, mcp_setup: "auto" }, "auto")).toEqual(AUTO);
+    expect(withMode(AUTO, "manual")).toEqual(MANUAL);
+
+    expect(sharedMode(usual)).toBe("auto");
+    expect(sharedMode(AUTO)).toBe("auto");
+    expect(sharedMode(MANUAL)).toBe("manual");
+    expect(sharedMode({ ...MANUAL, mcp_setup: "auto" })).toBeNull();
+    expect(sharedMode({ ...usual, mcp: "manual" })).toBeNull();
+  });
+
+  it("writes one bot's whole policy, all nine kinds", async () => {
     const sent = serve({ ok: true });
-    await saveApprovals(KEY, 3, { ...AUTO, channels: "manual" });
+    await savePolicy(KEY, APPROVALS, 3, { ...AUTO, channels: "manual" });
 
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
@@ -182,7 +210,7 @@ describe("approval policies", () => {
     ["an extra field", { ok: true, approvals: AUTO }],
   ])("refuses a write answered with %s", async (_case, reply) => {
     serve(reply);
-    await expect(saveApprovals(KEY, 1, MANUAL)).rejects.toMatchObject({
+    await expect(savePolicy(KEY, APPROVALS, 1, MANUAL)).rejects.toMatchObject({
       code: "invalid",
     });
   });
@@ -195,10 +223,9 @@ describe("approval policies", () => {
     "passes on the engine's refusal of a write (%i %s)",
     async (status, code) => {
       serve({ error: code }, status);
-      await expect(saveApprovals(KEY, 1, MANUAL)).rejects.toMatchObject({
-        status,
-        code,
-      });
+      await expect(savePolicy(KEY, APPROVALS, 1, MANUAL)).rejects.toMatchObject(
+        { status, code },
+      );
     },
   );
 });

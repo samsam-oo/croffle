@@ -1,297 +1,137 @@
-import { ChevronDownIcon } from "lucide-react";
 import {
-  useEffect,
-  useId,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
-
-import {
-  Button,
   SettingsGroup,
   SettingsRow,
   SettingsSection,
   SettingsSelect,
-  cn,
 } from "../../ui";
-import type { Bot } from "../connection";
+import { APPROVALS_ID, botPanelHref } from "../settings/botPanels";
 import {
   APPROVAL_KINDS,
-  type ApprovalAutosave,
+  APPROVAL_LABELS,
   type ApprovalKind,
   type ApprovalMode,
-  type ApprovalsSnapshot,
-  type SaveState,
+  type ApprovalPolicy,
   sharedMode,
-  shownPolicy,
-  uniform,
+  withMode,
 } from "./approvalPolicy";
+import { shownPolicy } from "./policyAutosave";
+import { PolicyNotices, PolicyStatus, type PolicyTexts } from "./PolicyNotices";
+import type { PolicySettings } from "./usePolicies";
 
-/** The approval policies of one engine's bots and their autosave. */
-export interface ApprovalSettings {
-  readonly snapshot: ApprovalsSnapshot;
-  readonly store: ApprovalAutosave;
-}
+/** What each kind of action covers. */
+const DESCRIPTIONS: Readonly<Record<ApprovalKind, string>> = {
+  commands: "Risky commands, and files on nodes.",
+  mcp: "Using tools of MCP servers and app accounts, and listing the tools of a server run by a command.",
+  mcp_setup:
+    "Adding MCP servers by address, also when someone asks from Discord or Slack, and choosing which bots use them. Works only with “Manage croffle” on. Auto never signs in for you, and servers on nodes and removals still ask.",
+  computer: "Mouse and keyboard on a node, and all browser use.",
+  channels:
+    "Risky messages and reactions, uploads, edits, deletions, pins, and platform API calls.",
+  soul: "Editing or linking the bot's SOUL.",
+  skills: "Enabling a skill. On Manual, learned skills stay drafts.",
+  schedules: "Creating or upgrading a schedule.",
+  bots: "Messaging another bot or handing it a task.",
+};
 
-/**
- * Loads every bot's approval policy into `store` when mounted, when another
- * device changes one (`revision`), and when the bots change. The store
- * outlives the page, so switching bots mid-save still finishes the write,
- * and coming back shows the last policies while they load again.
- */
-export function useApprovals(
-  store: ApprovalAutosave,
-  revision: bigint,
-  bots: readonly Bot[],
-): ApprovalSettings {
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const ids = bots.map((bot) => bot.id).join(",");
-
-  useEffect(() => {
-    store.load();
-  }, [store, revision, ids]);
-
-  return useMemo(() => ({ store, snapshot }), [store, snapshot]);
-}
-
-/** How the page names a kind of action and what it covers. */
-interface KindText {
+const MODE_OPTIONS: readonly {
+  readonly value: ApprovalMode;
   readonly label: string;
-  readonly description: string;
-}
+}[] = [
+  { value: "auto", label: "Auto" },
+  { value: "manual", label: "Manual" },
+];
 
-const KINDS: Readonly<Record<ApprovalKind, KindText>> = {
-  commands: {
-    label: "Commands and files",
-    description:
-      "Risky commands, file reads and writes on nodes, and MCP tool calls.",
-  },
-  computer: {
-    label: "Computer use",
-    description: "Mouse and keyboard input on a node, and all browser use.",
-  },
-  channels: {
-    label: "Channel messages",
-    description: "Risky messages and reactions in channels.",
-  },
-  soul: {
-    label: "SOUL changes",
-    description: "Editing or linking the bot's SOUL.",
-  },
-  skills: {
-    label: "Skills",
-    description: "Enabling a skill.",
-  },
-  schedules: {
-    label: "Schedules",
-    description: "Creating or upgrading a schedule.",
-  },
-  bots: {
-    label: "Bot handoffs",
-    description: "Messaging another bot or handing it a task.",
-  },
-};
+/** The modes of a policy whose kinds differ: Custom is shown, never offered. */
+const MIXED_OPTIONS = [
+  ...MODE_OPTIONS,
+  { value: "custom", label: "Custom", disabled: true },
+];
 
-const MODES: Readonly<Record<ApprovalMode, string>> = {
-  auto: "Auto",
-  manual: "Manual",
-};
-
-const STATUS: Readonly<Record<SaveState["kind"], string>> = {
-  idle: "",
-  saving: "Saving…",
-  saved: "Saved.",
-  replaced: "Changed on another device.",
-  failed: "",
+const TEXTS: PolicyTexts = {
+  name: "approvals",
+  unavailable: "Approval settings are not available right now.",
+  stale:
+    "Could not refresh the approval settings. Showing the last loaded ones.",
+  missing: "This bot's approvals are not available yet.",
 };
 
 function isMode(value: string): value is ApprovalMode {
   return value === "auto" || value === "manual";
 }
 
-function ModeOptions() {
-  return (
-    <>
-      <option value="auto">{MODES.auto}</option>
-      <option value="manual">{MODES.manual}</option>
-    </>
-  );
-}
-
 /**
- * The Approvals section of a bot's settings: one mode for every kind of
- * action, or each kind on its own under "Customize approvals". Every change
- * is saved at once; there is no Save button.
+ * The Approvals section of a bot's settings: whether it asks before an action
+ * it may take, with one mode for every kind of action above each kind on its
+ * own. Every change is saved at once; there is no Save button.
  */
 export function Approvals({
   settings,
   botId,
 }: {
-  readonly settings: ApprovalSettings;
+  readonly settings: PolicySettings<ApprovalPolicy>;
   readonly botId: number;
 }) {
   const { snapshot, store } = settings;
-  const [expanded, setExpanded] = useState(false);
-  const kindsId = useId();
   const approvals = shownPolicy(snapshot, botId);
-  const edit = snapshot.edits.get(botId);
-  const failed = edit?.state.kind === "failed" ? edit.state.message : null;
-  const loadRetry = (
-    <Button
-      size="sm"
-      variant="secondary"
-      aria-label="Retry loading approvals"
-      onClick={store.load}
-    >
-      Retry
-    </Button>
-  );
+  const shared = approvals === null ? null : sharedMode(approvals);
 
   return (
     <SettingsSection
-      id="approvals"
+      id={APPROVALS_ID}
+      href={botPanelHref(botId, APPROVALS_ID)}
       title="Approvals"
       busy={snapshot.stored === null && snapshot.load === "loading"}
       description={
         <>
-          Auto runs an action without asking; Manual waits for an approval in
-          the chat. Changes apply from the bot&apos;s next action.{" "}
-          <span role="status">{STATUS[edit?.state.kind ?? "idle"]}</span>
+          Auto runs an allowed action without asking; Manual asks you in the
+          chat first. Neither allows more. Changes apply from the bot&apos;s
+          next action. <PolicyStatus settings={settings} botId={botId} />
         </>
       }
     >
-      {snapshot.stored === null ? (
-        <SettingsGroup>
-          <SettingsRow
-            label={
-              snapshot.load === "failed" ? (
-                <span role="alert">
-                  Approval settings are not available right now.
-                </span>
-              ) : (
-                "Loading…"
-              )
-            }
-            control={snapshot.load === "failed" ? loadRetry : null}
-          />
-        </SettingsGroup>
-      ) : null}
-      {snapshot.stored !== null &&
-      (snapshot.load === "failed" || failed !== null) ? (
-        <SettingsGroup>
-          {snapshot.load === "failed" ? (
-            <SettingsRow
-              label={
-                <span role="alert">
-                  Could not refresh the approval settings. Showing the last
-                  loaded ones.
-                </span>
-              }
-              control={loadRetry}
-            />
-          ) : null}
-          {failed === null ? null : (
-            <SettingsRow
-              label={<span role="alert">{failed}</span>}
-              control={
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  aria-label="Retry saving approvals"
-                  onClick={() => {
-                    store.retry(botId);
-                  }}
-                >
-                  Retry
-                </Button>
-              }
-            />
-          )}
-        </SettingsGroup>
-      ) : null}
-      {snapshot.stored !== null && approvals === null ? (
-        <SettingsGroup>
-          <SettingsRow
-            label="This bot's approvals are not available yet."
-            control={null}
-          />
-        </SettingsGroup>
-      ) : null}
+      <PolicyNotices settings={settings} botId={botId} texts={TEXTS} />
       {approvals === null ? null : (
         <SettingsGroup>
           <SettingsRow
             label="Approval mode"
-            description="Sets every kind of action at once."
+            description={
+              shared === "auto" && approvals.mcp_setup === "manual"
+                ? "Sets every action below at once, except that Auto never turns on MCP setup: it is on Manual and still asks."
+                : "Sets every action below at once, except that Auto leaves MCP setup as it is."
+            }
             control={
               <SettingsSelect
                 aria-label="Approval mode"
-                value={sharedMode(approvals) ?? "custom"}
-                onChange={(event) => {
-                  const value = event.target.value;
+                value={shared ?? "custom"}
+                options={shared === null ? MIXED_OPTIONS : MODE_OPTIONS}
+                onValueChange={(value) => {
                   if (isMode(value)) {
-                    store.change(botId, uniform(value));
+                    store.change(botId, withMode(approvals, value));
                   }
                 }}
-              >
-                <ModeOptions />
-                {sharedMode(approvals) === null ? (
-                  <option value="custom" disabled>
-                    Custom
-                  </option>
-                ) : null}
-              </SettingsSelect>
-            }
-          />
-          <SettingsRow
-            label="Each action"
-            description="Choose Auto or Manual for each kind of action."
-            control={
-              <Button
-                size="sm"
-                variant="secondary"
-                aria-expanded={expanded}
-                aria-controls={expanded ? kindsId : undefined}
-                onClick={() => {
-                  setExpanded((shown) => !shown);
-                }}
-              >
-                Customize approvals
-                <ChevronDownIcon
-                  aria-hidden="true"
-                  className={cn(
-                    `
-                      size-4 shrink-0 transition-transform duration-150
-                      ease-standard
-                    `,
-                    expanded && "rotate-180",
-                  )}
-                />
-              </Button>
+              />
             }
           />
         </SettingsGroup>
       )}
-      {approvals === null || !expanded ? null : (
-        <SettingsGroup id={kindsId}>
+      {approvals === null ? null : (
+        <SettingsGroup>
           {APPROVAL_KINDS.map((kind) => (
             <SettingsRow
               key={kind}
-              label={KINDS[kind].label}
-              description={KINDS[kind].description}
+              label={APPROVAL_LABELS[kind]}
+              description={DESCRIPTIONS[kind]}
               control={
                 <SettingsSelect
-                  aria-label={KINDS[kind].label}
+                  aria-label={APPROVAL_LABELS[kind]}
                   value={approvals[kind]}
-                  onChange={(event) => {
-                    const value = event.target.value;
+                  options={MODE_OPTIONS}
+                  onValueChange={(value) => {
                     if (isMode(value)) {
                       store.change(botId, { ...approvals, [kind]: value });
                     }
                   }}
-                >
-                  <ModeOptions />
-                </SettingsSelect>
+                />
               }
             />
           ))}
