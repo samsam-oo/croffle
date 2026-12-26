@@ -138,6 +138,10 @@ const SECRET_PARAMS: [&str; 17] = [
     "xgoogcredential",
 ];
 
+/// Program options, normalized like [`SECRET_NAMES`], that take a secret
+/// besides those and [`SECRET_PARAMS`].
+const SECRET_FLAGS: [&str; 3] = ["bearer", "pat", "pwd"];
+
 /// Labels a sign-in code follows.
 const CODE_LABELS: [&str; 8] = [
     "one-time code",
@@ -170,6 +174,27 @@ pub fn check(text: &str) -> Result<(), Fault> {
     } else {
         Ok(())
     }
+}
+
+/// Refuses the arguments of a program that carry a secret with
+/// [`Fault::Invalid`]. Beyond [`check`] of them all, in order, any value
+/// counts, also a short one or a placeholder: after a secret option
+/// (`--token x`, `--api-key=x`), assigned to a secret name (`API_KEY=x`,
+/// `"password":"x"`, `X-Api-Key: x`), or as the password of a URL. Options
+/// such as `--token-file` pass, and so does a secret option followed by
+/// another option or nothing.
+pub(crate) fn check_args(args: &[String]) -> Result<(), Fault> {
+    let valued = args.iter().enumerate().any(|(index, arg)| {
+        secret_value(arg)
+            || (secret_flag(arg)
+                && args
+                    .get(index + 1)
+                    .is_some_and(|next| !next.is_empty() && !next.starts_with('-')))
+    });
+    if valued {
+        return Err(Fault::Invalid);
+    }
+    check(&args.join(" "))
 }
 
 /// `text` unchanged when [`check`] passes, else [`WITHHELD`]: for untrusted
@@ -690,6 +715,54 @@ fn secret_name(key: &str) -> bool {
     SECRET_NAMES.iter().any(|name| key.ends_with(name))
 }
 
+/// An option, such as `--api-key`, that takes a secret.
+fn secret_flag(option: &str) -> bool {
+    let name = option.trim_start_matches('-');
+    if name.len() == option.len()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return false;
+    }
+    let key = normalized(name);
+    secret_name(&key)
+        || SECRET_PARAMS.contains(&key.as_str())
+        || SECRET_FLAGS.contains(&key.as_str())
+}
+
+/// Whether `arg` itself gives a secret option or name, or the user info of
+/// a URL, any value.
+fn secret_value(arg: &str) -> bool {
+    let quote = |c: char| matches!(c, '"' | '\'' | '`');
+    let assigned = arg.match_indices(['=', ':']).any(|(at, mark)| {
+        let (before, after) = (&arg[..at], &arg[at + 1..]);
+        let name = name_before(before);
+        if !secret_name(&normalized(name)) && !secret_flag(before) {
+            return false;
+        }
+        // `name==1.0` and `image/name:tag` are versions, not values.
+        let assigns = if mark == "=" {
+            !after.starts_with('=')
+        } else {
+            name.len() == before.len()
+                || before.ends_with(quote)
+                || after.starts_with(|c: char| c.is_whitespace() || quote(c))
+        };
+        let value = after.trim_start_matches(|c: char| c.is_whitespace() || quote(c));
+        assigns && !value.is_empty() && !value.starts_with([',', '}'])
+    });
+    assigned
+        || arg.match_indices("://").any(|(at, _)| {
+            arg[at + 3..]
+                .split(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace() || quote(c))
+                .next()
+                .and_then(|authority| authority.rsplit_once('@'))
+                .and_then(|(user, _)| user.split_once(':'))
+                .is_some_and(|(_, password)| !password.is_empty())
+        })
+}
+
 /// A value long enough to be a credential and not a placeholder.
 fn literal(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
@@ -713,6 +786,79 @@ fn literal(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_arguments_never_give_a_secret_a_value() {
+        let of = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            check_args(&args)
+        };
+        // Short values and placeholders count too; option and value are
+        // built apart so no credential-shaped literal sits in the source.
+        let value = "ab";
+        for option in [
+            "--token",
+            "-token",
+            "--api-key",
+            "--API_KEY",
+            "--github-token",
+            "--client.secret",
+            "--password",
+            "--pass",
+            "--pwd",
+            "--pat",
+            "--bearer",
+            "--key",
+        ] {
+            assert_eq!(of(&["-y", option, value]), Err(Fault::Invalid), "{option}");
+            let joined = format!("{option}={value}");
+            assert_eq!(of(&[&joined]), Err(Fault::Invalid), "{joined}");
+            for open in [&[option][..], &[option, ""], &[option, "--verbose"]] {
+                assert_eq!(of(open), Ok(()), "{open:?}");
+            }
+        }
+        for arg in [
+            format!("API_KEY={value}"),
+            format!("--env=GITHUB_TOKEN={value}"),
+            format!("GITHUB_TOKEN=${{{value}}}"),
+            format!("X-Api-Key: {value}"),
+            format!("Authorization:{value}"),
+            format!("{{\"apiKey\":\"{value}\"}}"),
+            format!("Server=db;User=u;Password={value}"),
+            format!("postgres://user:{value}@localhost/db"),
+            format!("--db=postgres://user:{value}@localhost/db"),
+            format!("https://mcp.example.com/?key={}", "a1b2c3d4e5"),
+            format!("sk-{}-{}", "proj", "Ab1".repeat(14)),
+        ] {
+            assert_eq!(of(&["-y", &arg]), Err(Fault::Invalid), "{arg}");
+        }
+        // A value split from its name or scheme is still seen.
+        let bearer = "Ab1".repeat(14);
+        assert_eq!(
+            of(&["--header", "Authorization:", "Bearer", &bearer]),
+            Err(Fault::Invalid)
+        );
+        for args in [
+            &[][..],
+            &[
+                "-y",
+                "@modelcontextprotocol/server-filesystem",
+                "/home/me/My Files",
+            ],
+            &["--token-file", "/run/secrets/token"],
+            &["--max-tokens", "4096"],
+            &["--from", "git-secret==1.2", "git-secret"],
+            &["run", "-i", "--rm", "ghcr.io/example/get-token:latest"],
+            &["--api-key=", "{\"token\":\"\"}"],
+            &[
+                "https://user@mcp.example.com/mcp",
+                "http://127.0.0.1:3845/mcp",
+            ],
+            &["--port", "8080", "--name=key", "--sort", "key=asc"],
+        ] {
+            assert_eq!(of(args), Ok(()), "{args:?}");
+        }
+    }
 
     /// Constructed fakes, never real values, built at run time so no
     /// credential-shaped literal sits in the source.

@@ -29,7 +29,8 @@ pub const AI: &str = "CROFFLE_AI";
 /// Name of the variable choosing how actions the risk classifier gates are
 /// decided for a bot without stored approvals (optional): `auto` (the
 /// default) or `manual`. A bot's own approvals
-/// ([`Approvals`](crate::settings::Approvals)) always win. See
+/// ([`Approvals`](crate::settings::Approvals)) always win, and MCP server
+/// setup by a bot without them is manual whatever this says. See
 /// [`ApprovalMode`].
 pub const APPROVAL_MODE: &str = "CROFFLE_APPROVAL_MODE";
 

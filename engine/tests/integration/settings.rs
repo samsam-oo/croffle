@@ -8,7 +8,12 @@
 //! step, since a bot always has at least one step, and each bot's
 //! approvals over `GET`/`POST /api/ai/approvals`: the engine's fallback
 //! mode until a bot stores its own, strict writes, and a damaged stored
-//! value failing closed.
+//! value failing closed; and what each bot learns on its own over
+//! `GET`/`POST /api/ai/learning`, with the review positions that a change
+//! and the upgrade move; and what each bot may ask for over
+//! `GET`/`POST /api/ai/permissions`: nothing until a device grants it.
+
+use std::time::Duration;
 
 use croffle_engine::Fault;
 use croffle_engine::ai::data;
@@ -16,7 +21,10 @@ use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::config::ApprovalMode;
 use croffle_engine::db;
 use croffle_engine::events::Events;
-use croffle_engine::settings::{self, Approvals, EVENT_KIND, approvals_key, bot_key};
+use croffle_engine::settings::{
+    self, Approvals, EVENT_KIND, Learning, Permissions, approvals_key, bot_key, learning_key,
+    permissions_key,
+};
 use croffle_proto::v1;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -25,9 +33,11 @@ use crate::support::{self, Harness, RawResponse, TestDb};
 
 const JSON: &str = "Content-Type: application/json";
 const APPROVALS: &str = "/api/ai/approvals";
-/// The seven kinds of action a bot's approvals decide, as the API names
+const LEARNING: &str = "/api/ai/learning";
+const PERMISSIONS: &str = "/api/ai/permissions";
+/// The nine kinds of action a bot's approvals decide, as the API names
 /// them.
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 9] = [
     "commands",
     "computer",
     "channels",
@@ -35,6 +45,8 @@ const KINDS: [&str; 7] = [
     "skills",
     "schedules",
     "bots",
+    "mcp",
+    "mcp_setup",
 ];
 
 /// Last migration before the settings table.
@@ -45,6 +57,8 @@ const BEFORE_NO_ECHO: i64 = 12;
 const BEFORE_STEPS: i64 = 17;
 /// Last migration while a stored order could be empty.
 const BEFORE_AUTO: i64 = 18;
+/// Last migration before what a bot learns became its own setting.
+const BEFORE_LEARNING: i64 = 62;
 /// Fixed answer time, so the upgrade check compares exact values.
 const ANSWERED_AT: &str = "2026-01-02 03:04:05+00";
 /// Shaped like a provider API key, which must never be stored. Built at run
@@ -1137,6 +1151,29 @@ fn uniform(mode: &str) -> Value {
         .collect()
 }
 
+/// The approvals of a bot without stored ones under the fallback `mode`.
+fn unset(mode: &str) -> Value {
+    let mut approvals = uniform(mode);
+    approvals["mcp_setup"] = json!("manual");
+    approvals
+}
+
+/// `approvals` as stored before both MCP kinds existed.
+fn legacy(mut approvals: Value) -> Value {
+    let fields = approvals.as_object_mut().expect("object");
+    fields.remove("mcp");
+    fields.remove("mcp_setup");
+    approvals
+}
+
+/// What a device stored as all automatic.
+fn all_auto() -> Approvals {
+    Approvals {
+        mcp_setup: ApprovalMode::Auto,
+        ..Approvals::fallback(ApprovalMode::Auto)
+    }
+}
+
 /// Issues a pairing token of `kind` and pairs it over HTTP; answers the
 /// device ID and its key.
 async fn pair(harness: &Harness, kind: Kind) -> (i64, String) {
@@ -1210,18 +1247,18 @@ async fn setting_changes(pool: &PgPool) -> Vec<(i64, String, i64, i64, String)> 
         .collect()
 }
 
-/// Stores `value` as bot `bot`'s approvals directly, bypassing every
-/// check, as a damaged or hand-edited row would hold it.
-async fn store_raw_approvals(pool: &PgPool, bot: i64, value: &Value) {
+/// Stores `value` under `key` directly, bypassing every check, as a damaged
+/// or hand-edited row would hold it.
+async fn store_raw(pool: &PgPool, key: &str, value: &Value) {
     sqlx::query(
         "INSERT INTO croffle.settings (key, value) VALUES ($1, $2::jsonb) \
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
     )
-    .bind(approvals_key(bot))
+    .bind(key)
     .bind(value.to_string())
     .execute(pool)
     .await
-    .expect("store raw approvals");
+    .expect("store a raw value");
 }
 
 #[tokio::test]
@@ -1233,7 +1270,7 @@ async fn each_bot_keeps_its_own_approvals_over_the_fallback() {
 
     let first = bot(&pool, device).await;
     let second = bot(&pool, device).await;
-    let auto = uniform("auto");
+    let auto = unset("auto");
     let manual = uniform("manual");
     assert_eq!(
         listed(&harness, &key).await,
@@ -1255,7 +1292,7 @@ async fn each_bot_keeps_its_own_approvals_over_the_fallback() {
     let expected = Approvals {
         computer: ApprovalMode::Manual,
         bots: ApprovalMode::Manual,
-        ..Approvals::uniform(ApprovalMode::Auto)
+        ..all_auto()
     };
     for fallback in [ApprovalMode::Auto, ApprovalMode::Manual] {
         assert_eq!(
@@ -1264,7 +1301,7 @@ async fn each_bot_keeps_its_own_approvals_over_the_fallback() {
         );
         assert_eq!(
             settings::approvals(&pool, first, fallback).await,
-            Ok(Approvals::uniform(fallback))
+            Ok(Approvals::fallback(fallback))
         );
     }
     // Approvals and the AI choice are separate settings: neither write
@@ -1306,7 +1343,7 @@ async fn each_bot_keeps_its_own_approvals_over_the_fallback() {
     );
     assert_eq!(
         settings::approvals(&pool, first, ApprovalMode::Auto).await,
-        Ok(Approvals::uniform(ApprovalMode::Manual))
+        Ok(Approvals::fallback(ApprovalMode::Manual))
     );
     assert_eq!(
         setting_changes(&pool).await,
@@ -1355,12 +1392,53 @@ async fn a_manual_fallback_holds_only_bots_without_their_own_approvals() {
     );
     assert_eq!(
         settings::approvals(&pool, second, ApprovalMode::Manual).await,
-        Ok(Approvals::uniform(ApprovalMode::Auto))
+        Ok(all_auto())
     );
     assert_eq!(
         settings::approvals(&pool, first, ApprovalMode::Manual).await,
-        Ok(Approvals::uniform(ApprovalMode::Manual))
+        Ok(Approvals::fallback(ApprovalMode::Manual))
     );
+
+    harness.finish().await;
+}
+
+/// A policy from before both MCP kinds keeps deciding MCP use by its
+/// `commands`, allows no setup, and is not touched by an older client.
+#[tokio::test]
+async fn approvals_stored_before_the_mcp_kinds_widen_nothing() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let bot = bot(&pool, device).await;
+    for (commands, others) in [("manual", "auto"), ("auto", "manual")] {
+        let mut old = legacy(uniform(others));
+        old["commands"] = json!(commands);
+        store_raw(&pool, &approvals_key(bot), &old).await;
+        let mut shown = old.clone();
+        shown["mcp"] = json!(commands);
+        shown["mcp_setup"] = json!("manual");
+        let read: Approvals = serde_json::from_value(shown.clone()).expect("approvals");
+        for fallback in [ApprovalMode::Auto, ApprovalMode::Manual] {
+            assert_eq!(settings::approvals(&pool, bot, fallback).await, Ok(read));
+        }
+        assert_eq!(listed(&harness, &key).await, listing(&[(bot, &shown)]));
+
+        set_approvals(&harness, &key, bot, &old)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+        assert_eq!(listed(&harness, &key).await, listing(&[(bot, &shown)]));
+    }
+
+    // Only a device's own choice makes setup automatic, and an older client
+    // does not take it back.
+    let auto = uniform("auto");
+    set_approvals(&harness, &key, bot, &auto)
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    set_approvals(&harness, &key, bot, &legacy(uniform("manual")))
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    assert_eq!(listed(&harness, &key).await, listing(&[(bot, &auto)]));
 
     harness.finish().await;
 }
@@ -1373,7 +1451,7 @@ async fn approval_writes_are_strict_and_refusals_leave_no_trace() {
     let (device, key) = pair(&harness, Kind::Device).await;
     let (_, node_key) = pair(&harness, Kind::Node).await;
     let bot = bot(&pool, device).await;
-    let auto = uniform("auto");
+    let auto = unset("auto");
     let manual = uniform("manual");
     let valid = json!({ "bot_id": bot, "approvals": manual }).to_string();
 
@@ -1402,7 +1480,7 @@ async fn approval_writes_are_strict_and_refusals_leave_no_trace() {
         .await
         .assert_json(405, r#"{"error":"method_not_allowed"}"#);
 
-    // Every policy names all seven kinds, each exactly `auto` or `manual`.
+    // Every policy names all nine kinds, each exactly `auto` or `manual`.
     let mut bodies = Vec::new();
     for kind in KINDS {
         let mut missing = manual.clone();
@@ -1427,6 +1505,7 @@ async fn approval_writes_are_strict_and_refusals_leave_no_trace() {
     let unknown = bot + 1000;
     bodies.extend([
         json!({ "bot_id": bot, "approvals": extra }).to_string(),
+        json!({ "bot_id": bot, "approvals": legacy(manual.clone()) }).to_string(),
         json!({ "bot_id": bot, "approvals": null }).to_string(),
         json!({ "bot_id": bot, "approvals": "manual" }).to_string(),
         json!({ "bot_id": bot, "approvals": {} }).to_string(),
@@ -1440,7 +1519,7 @@ async fn approval_writes_are_strict_and_refusals_leave_no_trace() {
         json!({ "bot_id": unknown, "approvals": manual }).to_string(),
         format!(r#"{{"bot_id":{bot},"bot_id":{bot},"approvals":{manual}}}"#),
         format!(
-            r#"{{"bot_id":{bot},"approvals":{{"commands":"auto","commands":"manual","computer":"manual","channels":"manual","soul":"manual","skills":"manual","schedules":"manual","bots":"manual"}}}}"#
+            r#"{{"bot_id":{bot},"approvals":{{"commands":"auto","commands":"manual","computer":"manual","channels":"manual","soul":"manual","skills":"manual","schedules":"manual","bots":"manual","mcp":"manual","mcp_setup":"manual"}}}}"#
         ),
         format!("{valid} {valid}"),
         "[]".to_owned(),
@@ -1500,21 +1579,27 @@ async fn damaged_stored_approvals_fail_closed() {
     let (device, key) = pair(&harness, Kind::Device).await;
     let damaged = bot(&pool, device).await;
     let intact = bot(&pool, device).await;
-    let auto = uniform("auto");
+    let auto = unset("auto");
     let manual = uniform("manual");
     let mut extra = manual.clone();
     extra["documents"] = json!("auto");
     let mut unknown_mode = manual.clone();
     unknown_mode["soul"] = json!("ask");
+    let mut old_extra = legacy(manual.clone());
+    old_extra["documents"] = json!("auto");
+    let mut half = legacy(manual.clone());
+    half["mcp"] = json!("auto");
     for value in [
         json!({ "commands": "manual" }),
+        old_extra,
+        half,
         extra,
         unknown_mode,
         json!("manual"),
         json!([]),
         json!(false),
     ] {
-        store_raw_approvals(&pool, damaged, &value).await;
+        store_raw(&pool, &approvals_key(damaged), &value).await;
         // Neither fallback stands in for the damaged row; other bots are
         // unaffected.
         for fallback in [ApprovalMode::Auto, ApprovalMode::Manual] {
@@ -1526,7 +1611,7 @@ async fn damaged_stored_approvals_fail_closed() {
         }
         assert_eq!(
             settings::approvals(&pool, intact, ApprovalMode::Auto).await,
-            Ok(Approvals::uniform(ApprovalMode::Auto))
+            Ok(Approvals::fallback(ApprovalMode::Auto))
         );
         get_approvals(&harness, &key)
             .await
@@ -1543,4 +1628,719 @@ async fn damaged_stored_approvals_fail_closed() {
     );
 
     harness.finish().await;
+}
+
+fn learned(memory: bool, skills: bool, steps: i64, enable: bool) -> Value {
+    json!({ "memory": memory, "skills": skills, "skill_steps": steps, "auto_enable": enable })
+}
+
+async fn get_learning(harness: &Harness, key: &str) -> RawResponse {
+    support::request(harness.addr(), "GET", LEARNING, &[&bearer(key)]).await
+}
+
+async fn set_learning(harness: &Harness, key: &str, bot: i64, learning: &Value) -> RawResponse {
+    let body = json!({ "bot_id": bot, "learning": learning }).to_string();
+    post(harness, LEARNING, key, &body).await
+}
+
+/// The answer of `GET /api/ai/learning` for `bots`, in the order given.
+fn learning_listing(bots: &[(i64, &Value)]) -> Value {
+    let bots: Vec<Value> = bots
+        .iter()
+        .map(|(bot, learning)| json!({ "bot_id": bot, "learning": learning }))
+        .collect();
+    json!({ "bots": bots })
+}
+
+#[tokio::test]
+async fn every_bot_learns_by_default_and_keeps_its_own_choice() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let first = bot(&pool, device).await;
+    let second = bot(&pool, device).await;
+    let default = learned(true, true, 10, true);
+    assert_eq!(
+        parsed(&get_learning(&harness, &key).await, 200),
+        learning_listing(&[(first, &default), (second, &default)])
+    );
+
+    let custom = learned(true, false, 3, false);
+    set_learning(&harness, &key, second, &custom)
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    assert_eq!(
+        parsed(&get_learning(&harness, &key).await, 200),
+        learning_listing(&[(first, &default), (second, &custom)])
+    );
+    assert_eq!(
+        settings::learning(&pool, first).await,
+        Ok(Learning::default())
+    );
+    assert_eq!(
+        settings::learning(&pool, second).await,
+        Ok(Learning {
+            memory: true,
+            skills: false,
+            skill_steps: 3,
+            auto_enable: false,
+        })
+    );
+    assert_eq!(
+        setting_changes(&pool).await,
+        [changed(device, second, &learning_key(second))]
+    );
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn learning_writes_are_strict_and_refusals_leave_no_trace() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let addr = harness.addr();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let (_, node_key) = pair(&harness, Kind::Node).await;
+    let bot = bot(&pool, device).await;
+    let off = learned(false, false, 10, false);
+    let valid = json!({ "bot_id": bot, "learning": off }).to_string();
+
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+    support::request(addr, "GET", LEARNING, &[])
+        .await
+        .assert_json(401, unauthorized);
+    support::request_with_body(addr, "POST", LEARNING, &[JSON], &valid)
+        .await
+        .assert_json(401, unauthorized);
+    get_learning(&harness, &node_key)
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+    post(&harness, LEARNING, &node_key, &valid)
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+    support::request(addr, "PUT", LEARNING, &[&bearer(&key)])
+        .await
+        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+
+    let mut learnings = vec![json!(null), json!(true), json!({})];
+    for field in ["memory", "skills", "skill_steps", "auto_enable"] {
+        let mut missing = off.clone();
+        missing.as_object_mut().expect("object").remove(field);
+        learnings.push(missing);
+        for value in [json!(null), json!("true"), json!(2), json!([])] {
+            let mut wrong = off.clone();
+            wrong[field] = value;
+            learnings.push(wrong);
+        }
+    }
+    for steps in [json!(0), json!(-3), json!(101), json!(10.0), json!(10.5)] {
+        let mut wrong = off.clone();
+        wrong["skill_steps"] = steps;
+        learnings.push(wrong);
+    }
+    let mut extra = off.clone();
+    extra["model"] = json!("");
+    learnings.push(extra);
+    let mut bodies: Vec<String> = learnings
+        .into_iter()
+        .map(|learning| json!({ "bot_id": bot, "learning": learning }).to_string())
+        .collect();
+    bodies.extend([
+        json!({ "bot_id": bot }).to_string(),
+        json!({ "learning": off }).to_string(),
+        json!({ "bot_id": 0, "learning": off }).to_string(),
+        json!({ "bot_id": -1, "learning": off }).to_string(),
+        json!({ "bot_id": bot.to_string(), "learning": off }).to_string(),
+        json!({ "bot_id": bot + 1000, "learning": off }).to_string(),
+        json!({ "bot_id": bot, "learning": off, "memory": true }).to_string(),
+        format!(
+            r#"{{"bot_id":{bot},"learning":{{"memory":true,"memory":false,"skills":false,"skill_steps":10,"auto_enable":false}}}}"#
+        ),
+    ]);
+    for body in &bodies {
+        let response = post(&harness, LEARNING, &key, body).await;
+        assert_eq!(response.status, 400, "{body}: {response:?}");
+        response.assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    assert!(rows(&pool).await.is_empty(), "nothing was stored");
+    assert!(
+        setting_changes(&pool).await.is_empty(),
+        "nothing was announced"
+    );
+    for steps in [3, 100] {
+        set_learning(&harness, &key, bot, &learned(true, true, steps, true))
+            .await
+            .assert_json(200, r#"{"ok":true}"#);
+    }
+    harness.finish().await;
+}
+
+/// Where a review stands: its chat (0 for the memory of a bot), `cursor`,
+/// `seen`, `since`, counted steps, attempts, and whether a review runs or
+/// waits to retry.
+type Position = (i64, i64, i64, i64, i64, i32, bool, bool);
+
+/// The position right after event `cursor`.
+fn fresh(chat: i64, cursor: i64) -> Position {
+    (chat, cursor, cursor, cursor, 0, 0, false, false)
+}
+
+async fn memory_position(pool: &PgPool, bot: i64) -> Option<Position> {
+    sqlx::query_as(
+        "SELECT 0::bigint, cursor, seen, since, 0::bigint, attempts, \
+                claim IS NOT NULL OR claim_expires IS NOT NULL, retry_at IS NOT NULL \
+         FROM croffle.idle_reviews WHERE bot_id = $1",
+    )
+    .bind(bot)
+    .fetch_optional(pool)
+    .await
+    .expect("read the memory position")
+}
+
+async fn skill_positions(pool: &PgPool, bot: i64) -> Vec<Position> {
+    sqlx::query_as(
+        "SELECT r.session_id, r.cursor, r.seen, r.since, r.steps, r.attempts, \
+                r.claim IS NOT NULL OR r.claim_expires IS NOT NULL, r.retry_at IS NOT NULL \
+         FROM croffle.skill_reviews r JOIN croffle.sessions s ON s.id = r.session_id \
+         WHERE s.bot_id = $1 ORDER BY r.session_id",
+    )
+    .bind(bot)
+    .fetch_all(pool)
+    .await
+    .expect("read the skill positions")
+}
+
+async fn chat(pool: &PgPool, bot: i64, members: &[i64], channel_only: bool) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, members, title, channel_only) \
+         VALUES ($1, false, $2, 'Chat', $3) RETURNING id",
+    )
+    .bind(bot)
+    .bind(members)
+    .bind(channel_only)
+    .fetch_one(pool)
+    .await
+    .expect("insert a chat")
+}
+
+/// Puts a claimed review that failed before on the memory of `bot` and on
+/// `chat`, with seven steps counted.
+async fn start_reviews(pool: &PgPool, bot: i64, chat: i64) {
+    sqlx::query(
+        "INSERT INTO croffle.idle_reviews \
+             (bot_id, cursor, seen, attempts, retry_at, claim, claim_expires) \
+         VALUES ($1, 1, 2, 2, now(), nextval('croffle.idle_claims'), now() + interval '1 hour')",
+    )
+    .bind(bot)
+    .execute(pool)
+    .await
+    .expect("start a memory review");
+    sqlx::query(
+        "INSERT INTO croffle.skill_reviews \
+             (session_id, cursor, seen, steps, attempts, retry_at, claim, claim_expires) \
+         VALUES ($1, 1, 2, 7, 2, now(), nextval('croffle.idle_claims'), now() + interval '1 hour')",
+    )
+    .bind(chat)
+    .execute(pool)
+    .await
+    .expect("start a skill review");
+}
+
+/// Stores `learning` and answers the cursor of its event.
+async fn store_learning(pool: &PgPool, device: i64, bot: i64, learning: Value) -> i64 {
+    let stored = put(pool, device, &learning_key(bot), learning, false).await;
+    assert_eq!(stored, Ok(true));
+    let last = events(pool).await.pop().expect("an event");
+    assert_eq!(last.text, learning_key(bot));
+    last.cursor
+}
+
+/// Turning a switch either way moves only its own reviews to that change,
+/// in every direct chat of the bot, also one no review has seen yet, and
+/// takes them from a running review. Any other edit keeps the progress.
+#[tokio::test]
+async fn turning_learning_restarts_only_its_own_reviews() {
+    let (test_db, pool) = migrated().await;
+    let device = device(&pool, "device", 1).await;
+    let owner = bot(&pool, device).await;
+    let other = bot(&pool, device).await;
+    let known = chat(&pool, owner, &[], false).await;
+    let unseen = chat(&pool, owner, &[], false).await;
+    chat(&pool, owner, &[owner, other], false).await;
+    chat(&pool, owner, &[], true).await;
+    let others = chat(&pool, other, &[], false).await;
+    start_reviews(&pool, owner, known).await;
+    start_reviews(&pool, other, others).await;
+    let running = Some((0, 1, 2, 0, 0, 2, true, true));
+    let reviewed = [(known, 1, 2, 0, 7, 2, true, true)];
+    assert_eq!(memory_position(&pool, owner).await, running);
+    assert_eq!(skill_positions(&pool, owner).await, reviewed);
+
+    store_learning(&pool, device, owner, learned(true, true, 3, false)).await;
+    assert_eq!(memory_position(&pool, owner).await, running);
+    assert_eq!(skill_positions(&pool, owner).await, reviewed);
+
+    let memory_off = store_learning(&pool, device, owner, learned(false, true, 3, false)).await;
+    assert_eq!(
+        memory_position(&pool, owner).await,
+        Some(fresh(0, memory_off))
+    );
+    assert_eq!(skill_positions(&pool, owner).await, reviewed);
+
+    let skills_off = store_learning(&pool, device, owner, learned(false, false, 3, false)).await;
+    assert_eq!(
+        memory_position(&pool, owner).await,
+        Some(fresh(0, memory_off))
+    );
+    assert_eq!(
+        skill_positions(&pool, owner).await,
+        [fresh(known, skills_off), fresh(unseen, skills_off)]
+    );
+
+    // A chat made while skills were off starts at the change that turns
+    // them on again, not before it.
+    let meanwhile = chat(&pool, owner, &[], false).await;
+    let both_on = store_learning(&pool, device, owner, learned(true, true, 3, false)).await;
+    assert!(both_on > skills_off);
+    let restarted = [
+        fresh(known, both_on),
+        fresh(unseen, both_on),
+        fresh(meanwhile, both_on),
+    ];
+    assert_eq!(memory_position(&pool, owner).await, Some(fresh(0, both_on)));
+    assert_eq!(skill_positions(&pool, owner).await, restarted);
+    store_learning(&pool, device, owner, learned(true, true, 3, false)).await;
+    assert_eq!(memory_position(&pool, owner).await, Some(fresh(0, both_on)));
+    assert_eq!(skill_positions(&pool, owner).await, restarted);
+
+    assert_eq!(memory_position(&pool, other).await, running);
+    assert_eq!(
+        skill_positions(&pool, other).await,
+        [(others, 1, 2, 0, 7, 2, true, true)]
+    );
+
+    // A bot whose memory was never looked at gets its position as well.
+    let new = bot(&pool, device).await;
+    let off = store_learning(&pool, device, new, learned(false, true, 10, true)).await;
+    assert_eq!(memory_position(&pool, new).await, Some(fresh(0, off)));
+
+    teardown(test_db, pool).await;
+}
+
+#[tokio::test]
+async fn damaged_stored_learning_fails_closed_and_starts_over_when_saved() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let damaged = bot(&pool, device).await;
+    let intact = bot(&pool, device).await;
+    let mut extra = learned(true, true, 10, true);
+    extra["model"] = json!("");
+    for value in [
+        json!({ "memory": true }),
+        extra,
+        learned(true, true, 2, true),
+        learned(true, true, 101, true),
+        json!(true),
+    ] {
+        store_raw(&pool, &learning_key(damaged), &value).await;
+        assert_eq!(
+            settings::learning(&pool, damaged).await,
+            Err(Fault::Unavailable),
+            "{value}"
+        );
+        get_learning(&harness, &key)
+            .await
+            .assert_json(503, r#"{"error":"unavailable"}"#);
+    }
+    assert_eq!(
+        settings::learning(&pool, intact).await,
+        Ok(Learning::default())
+    );
+
+    // Nothing was learned meanwhile, so the default starts over too.
+    let chat = chat(&pool, damaged, &[], false).await;
+    let default = learned(true, true, 10, true);
+    set_learning(&harness, &key, damaged, &default)
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    let saved = events(&pool).await.pop().expect("an event").cursor;
+    assert_eq!(memory_position(&pool, damaged).await, Some(fresh(0, saved)));
+    assert_eq!(skill_positions(&pool, damaged).await, [fresh(chat, saved)]);
+    assert_eq!(
+        parsed(&get_learning(&harness, &key).await, 200),
+        learning_listing(&[(damaged, &default), (intact, &default)])
+    );
+    harness.finish().await;
+}
+
+/// While a review commits a skill, neither what the bot learns nor its
+/// approvals change; other bots' settings do.
+#[tokio::test]
+async fn a_committing_review_holds_off_changes_it_depends_on() {
+    let (test_db, pool) = migrated().await;
+    let device = device(&pool, "device", 1).await;
+    let reviewed = bot(&pool, device).await;
+    let other = bot(&pool, device).await;
+    let off = learned(false, false, 10, false);
+    let manual = uniform("manual");
+    let auto = Ok(Approvals::fallback(ApprovalMode::Auto));
+
+    let mut review = pool.begin().await.expect("begin");
+    settings::lock_learning(&mut review, reviewed)
+        .await
+        .expect("lock");
+    let mut changes = Vec::new();
+    for (key, value) in [
+        (learning_key(reviewed), off.clone()),
+        (approvals_key(reviewed), manual.clone()),
+    ] {
+        let pool = pool.clone();
+        changes.push(tokio::spawn(async move {
+            put(&pool, device, &key, value, false).await
+        }));
+    }
+    for (key, value) in [(learning_key(other), off), (approvals_key(other), manual)] {
+        assert_eq!(put(&pool, device, &key, value, false).await, Ok(true));
+    }
+    // Both changes wait for the review.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
+                 WHERE d.datname = current_database() AND l.locktype = 'advisory' \
+                   AND NOT l.granted",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("read locks");
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both changes wait");
+    assert_eq!(
+        settings::learning(&mut *review, reviewed).await,
+        Ok(Learning::default())
+    );
+    assert_eq!(
+        settings::approvals_in(&mut review, reviewed, ApprovalMode::Auto).await,
+        auto
+    );
+    review.commit().await.expect("commit");
+    for change in changes {
+        assert_eq!(change.await.expect("join"), Ok(true));
+    }
+    assert!(
+        !settings::learning(&pool, reviewed)
+            .await
+            .expect("learning")
+            .skills
+    );
+    assert_eq!(
+        settings::approvals(&pool, reviewed, ApprovalMode::Auto).await,
+        Ok(Approvals::fallback(ApprovalMode::Manual))
+    );
+    teardown(test_db, pool).await;
+}
+
+async fn get_permissions(harness: &Harness, key: &str) -> RawResponse {
+    support::request(harness.addr(), "GET", PERMISSIONS, &[&bearer(key)]).await
+}
+
+async fn set_manage(harness: &Harness, key: &str, bot: i64, manage: bool) -> RawResponse {
+    let body = json!({ "bot_id": bot, "permissions": { "manage": manage } }).to_string();
+    post(harness, PERMISSIONS, key, &body).await
+}
+
+/// The answer of `GET /api/ai/permissions` for `bots`, in the order given.
+fn permission_listing(bots: &[(i64, bool)]) -> Value {
+    let bots: Vec<Value> = bots
+        .iter()
+        .map(|(bot, manage)| json!({ "bot_id": bot, "permissions": { "manage": manage } }))
+        .collect();
+    json!({ "bots": bots })
+}
+
+/// Automatic approvals grant nothing, a grant is one bot's only, and a bot
+/// created later has none.
+#[tokio::test]
+async fn no_bot_manages_croffle_until_a_device_grants_it() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let first = bot(&pool, device).await;
+    let second = bot(&pool, device).await;
+    set_approvals(&harness, &key, first, &uniform("auto"))
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    assert_eq!(
+        parsed(&get_permissions(&harness, &key).await, 200),
+        permission_listing(&[(first, false), (second, false)])
+    );
+
+    set_manage(&harness, &key, second, true)
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    let third = bot(&pool, device).await;
+    assert_eq!(
+        parsed(&get_permissions(&harness, &key).await, 200),
+        permission_listing(&[(first, false), (second, true), (third, false)])
+    );
+    for (bot, manage) in [(first, false), (second, true), (third, false)] {
+        assert_eq!(
+            settings::permissions(&pool, bot).await,
+            Ok(Permissions { manage })
+        );
+    }
+
+    set_manage(&harness, &key, second, false)
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    assert_eq!(
+        settings::permissions(&pool, second).await,
+        Ok(Permissions { manage: false })
+    );
+    assert_eq!(
+        setting_changes(&pool).await,
+        [
+            changed(device, first, &approvals_key(first)),
+            changed(device, second, &permissions_key(second)),
+            changed(device, second, &permissions_key(second)),
+        ]
+    );
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn permission_writes_are_strict_and_refusals_leave_no_trace() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let addr = harness.addr();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let (gone, gone_key) = pair(&harness, Kind::Device).await;
+    let (node, node_key) = pair(&harness, Kind::Node).await;
+    let bot = bot(&pool, device).await;
+    let on = json!({ "manage": true });
+    let valid = json!({ "bot_id": bot, "permissions": on }).to_string();
+    sqlx::query("DELETE FROM croffle.devices WHERE id = $1")
+        .bind(gone)
+        .execute(&pool)
+        .await
+        .expect("revoke a device");
+
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+    support::request(addr, "GET", PERMISSIONS, &[])
+        .await
+        .assert_json(401, unauthorized);
+    support::request_with_body(addr, "POST", PERMISSIONS, &[JSON], &valid)
+        .await
+        .assert_json(401, unauthorized);
+    get_permissions(&harness, &gone_key)
+        .await
+        .assert_json(401, unauthorized);
+    post(&harness, PERMISSIONS, &gone_key, &valid)
+        .await
+        .assert_json(401, unauthorized);
+    get_permissions(&harness, &node_key)
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+    post(&harness, PERMISSIONS, &node_key, &valid)
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+    support::request(addr, "PUT", PERMISSIONS, &[&bearer(&key)])
+        .await
+        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+    // Nor past the route's own check.
+    for (writer, fault) in [(gone, Fault::Unauthorized), (node, Fault::Forbidden)] {
+        let refused = put(&pool, writer, &permissions_key(bot), on.clone(), false).await;
+        assert_eq!(refused, Err(fault));
+    }
+
+    let mut bodies: Vec<String> = [
+        json!(null),
+        json!(true),
+        json!([true]),
+        json!({}),
+        json!({ "manage": null }),
+        json!({ "manage": "true" }),
+        json!({ "manage": 1 }),
+        json!({ "manage": [true] }),
+        json!({ "Manage": true }),
+        json!({ "manage": true, "commands": true }),
+    ]
+    .into_iter()
+    .map(|permissions| json!({ "bot_id": bot, "permissions": permissions }).to_string())
+    .collect();
+    bodies.extend([
+        json!({ "bot_id": bot }).to_string(),
+        json!({ "permissions": on }).to_string(),
+        json!({ "bot_id": bot, "manage": true }).to_string(),
+        json!({ "bot_id": 0, "permissions": on }).to_string(),
+        json!({ "bot_id": -1, "permissions": on }).to_string(),
+        json!({ "bot_id": bot.to_string(), "permissions": on }).to_string(),
+        json!({ "bot_id": bot + 1000, "permissions": on }).to_string(),
+        json!({ "bot_id": bot, "permissions": on, "manage": true }).to_string(),
+        format!(r#"{{"bot_id":{bot},"permissions":{{"manage":false,"manage":true}}}}"#),
+    ]);
+    for body in &bodies {
+        let response = post(&harness, PERMISSIONS, &key, body).await;
+        assert_eq!(response.status, 400, "{body}: {response:?}");
+        response.assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    assert!(rows(&pool).await.is_empty(), "nothing was stored");
+    assert!(
+        setting_changes(&pool).await.is_empty(),
+        "nothing was announced"
+    );
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn damaged_stored_permissions_grant_nothing() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let damaged = bot(&pool, device).await;
+    let intact = bot(&pool, device).await;
+    for value in [
+        json!(true),
+        json!([true]),
+        json!({}),
+        json!({ "manage": "true" }),
+        json!({ "manage": true, "commands": true }),
+    ] {
+        store_raw(&pool, &permissions_key(damaged), &value).await;
+        assert_eq!(
+            settings::permissions(&pool, damaged).await,
+            Err(Fault::Unavailable),
+            "{value}"
+        );
+        let mut tx = pool.begin().await.expect("begin");
+        assert_eq!(
+            settings::permissions_in(&mut tx, damaged).await,
+            Err(Fault::Unavailable),
+            "{value}"
+        );
+        tx.rollback().await.expect("rollback");
+        get_permissions(&harness, &key)
+            .await
+            .assert_json(503, r#"{"error":"unavailable"}"#);
+    }
+    assert_eq!(
+        settings::permissions(&pool, intact).await,
+        Ok(Permissions { manage: false })
+    );
+
+    // Saving a valid choice replaces the damaged one.
+    set_manage(&harness, &key, damaged, false)
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    assert_eq!(
+        parsed(&get_permissions(&harness, &key).await, 200),
+        permission_listing(&[(damaged, false), (intact, false)])
+    );
+    harness.finish().await;
+}
+
+/// A grant that a request is being registered or approved under is not
+/// taken back before that transaction ends; other bots' grants are.
+#[tokio::test]
+async fn a_grant_in_use_holds_off_its_own_revocation_only() {
+    let (test_db, pool) = migrated().await;
+    let device = device(&pool, "device", 1).await;
+    let used = bot(&pool, device).await;
+    let other = bot(&pool, device).await;
+    let (on, off) = (json!({ "manage": true }), json!({ "manage": false }));
+    for bot in [used, other] {
+        let stored = put(&pool, device, &permissions_key(bot), on.clone(), false).await;
+        assert_eq!(stored, Ok(true));
+    }
+
+    let mut request = pool.begin().await.expect("begin");
+    assert_eq!(
+        settings::permissions_in(&mut request, used).await,
+        Ok(Permissions { manage: true })
+    );
+    let revocation = tokio::spawn({
+        let (pool, off) = (pool.clone(), off.clone());
+        async move { put(&pool, device, &permissions_key(used), off, false).await }
+    });
+    let stored = put(&pool, device, &permissions_key(other), off, false).await;
+    assert_eq!(stored, Ok(true));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("read waiting sessions");
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the revocation waits");
+    assert_eq!(
+        settings::permissions(&mut *request, used).await,
+        Ok(Permissions { manage: true })
+    );
+    request.commit().await.expect("commit");
+    assert_eq!(revocation.await.expect("join"), Ok(true));
+    assert_eq!(
+        settings::permissions(&pool, used).await,
+        Ok(Permissions { manage: false })
+    );
+    teardown(test_db, pool).await;
+}
+
+/// An engine may have run without the memory review, which nothing
+/// recorded: no bot's earlier chat is ever sent, whether it had a position
+/// or not. Skill learning that was on goes on where it was.
+#[tokio::test]
+async fn chat_from_before_the_learning_settings_is_never_reviewed_for_memory() {
+    let test_db = TestDb::create().await;
+    let pool = test_db.pool().await;
+    db::migrator()
+        .run_to(BEFORE_LEARNING, &pool)
+        .await
+        .expect("migrate to the release before the learning settings");
+    let device = device(&pool, "device", 1).await;
+    let stale = bot(&pool, device).await;
+    let missing = bot(&pool, device).await;
+    let chat = chat(&pool, stale, &[], false).await;
+    start_reviews(&pool, stale, chat).await;
+    sqlx::query("INSERT INTO croffle.skill_learning (since) VALUES (1)")
+        .execute(&pool)
+        .await
+        .expect("turn skill learning on");
+    let newest: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
+         SELECT $1, 'user', $2, $3, 0, 'Hello' FROM generate_series(1, 5) RETURNING cursor",
+    )
+    .bind(device)
+    .bind(stale)
+    .bind(chat)
+    .fetch_all(&pool)
+    .await
+    .expect("insert chat")
+    .into_iter()
+    .max()
+    .expect("a message");
+
+    db::migrate(&pool).await.expect("upgrade");
+    for bot in [stale, missing] {
+        assert_eq!(memory_position(&pool, bot).await, Some(fresh(0, newest)));
+    }
+    assert_eq!(
+        skill_positions(&pool, stale).await,
+        [(chat, 1, 2, 1, 7, 2, true, true)]
+    );
+    teardown(test_db, pool).await;
 }

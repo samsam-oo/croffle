@@ -8,6 +8,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::notifications::{GATEWAY_URL, WEB_PUSH_SUBJECT};
 use croffle_engine::{ai, config, db};
 use tokio::sync::mpsc;
 
@@ -205,7 +206,7 @@ async fn operator_commands_pair_list_and_revoke() {
 
     // Scopes are granted to nodes only, and withdrawn with `none`.
     let node_id = paired_node.id.to_string();
-    for scopes in ["shell,files,screen,browser", "files", "none"] {
+    for scopes in ["shell,files,screen,browser,mcp", "files", "none"] {
         let granted = run(&["grant", &node_id, scopes], &env).await;
         assert!(granted.status.success(), "{scopes}: {granted:?}");
         assert!(granted.stdout.is_empty(), "{granted:?}");
@@ -254,10 +255,11 @@ async fn invalid_integrations_fail_startup_without_echoing_values() {
     let test_db = TestDb::create().await;
     let (url, _) = test_db.url_with_password();
     let plain = |host: &str| format!("http://{host}.example.com/{FAKE_PASSWORD}");
-    let (ollo, report) = (plain("hosted"), plain("reports"));
+    let (gateway, report) = (plain("gateway"), plain("reports"));
     for (variable, value, integration) in [
         ("CROFFLE_TELEGRAM_TOKEN", FAKE_PASSWORD, "channels"),
-        ("CROFFLE_OLLO_URL", ollo.as_str(), "hosted"),
+        (GATEWAY_URL, gateway.as_str(), "notifications"),
+        (WEB_PUSH_SUBJECT, plain("contact").as_str(), "notifications"),
         ("CROFFLE_REPORT_URL", report.as_str(), "telemetry"),
     ] {
         let env = [
@@ -707,8 +709,8 @@ async fn concurrent_and_repeated_startup_migrate_once_and_serve() {
 }
 
 /// The engine environment of `deploy/compose.yaml` with every optional
-/// value at its default: the opt-in channels, hosted push, telemetry, and
-/// the initial AI provider are present but empty, which means off, so the
+/// value at its default: the opt-in channels, phone notifications, telemetry,
+/// and the initial AI provider are present but empty, which means off, so the
 /// engine starts and serves without creating anything in the AI profile
 /// volume and stores no provider as the default. The empty secret key means
 /// a generated one, kept outside that volume and never logged.
@@ -745,7 +747,8 @@ async fn compose_defaults_leave_optional_integrations_off() {
             "CROFFLE_DISCORD_ROOM",
             "CROFFLE_TELEGRAM_TOKEN",
             "CROFFLE_TELEGRAM_ROOM",
-            "CROFFLE_OLLO_URL",
+            GATEWAY_URL,
+            WEB_PUSH_SUBJECT,
             "CROFFLE_REPORT_URL",
         ]
         .map(|variable| (variable, "")),
@@ -775,6 +778,11 @@ async fn compose_defaults_leave_optional_integrations_off() {
             .await
             .expect("read the stored default");
     assert_eq!(stored, (serde_json::Value::Null, None), "no provider");
+    let learning: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.skill_learning")
+        .fetch_one(&pool)
+        .await
+        .expect("read the start of skill learning");
+    assert_eq!(learning, 1, "skill learning needs no variable");
     pool.close().await;
     test_db.drop_database().await;
 }

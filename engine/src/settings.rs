@@ -6,7 +6,10 @@
 //! | `telemetry`    | `bool`; absent means the question was never answered         | any active device      |
 //! | `ai.default`   | provider name (`"codex"`, `"claude"`), or `null` for none     | any active device¹     |
 //! | `bot.<id>.ai`  | [`BotAi`] steps, never none; absent means the bot follows `ai.default` | any active device |
-//! | `bot.<id>.approvals` | [`Approvals`]: all seven modes; absent means the bot follows `CROFFLE_APPROVAL_MODE` | any active device |
+//! | `bot.<id>.approvals` | [`Approvals`]: all nine modes; absent means the bot follows `CROFFLE_APPROVAL_MODE`, except `mcp_setup`, which is manual | any active device |
+//! | `bot.<id>.learning` | [`Learning`]: what the bot learns on its own; absent means [`Learning::default`] | any active device |
+//! | `bot.<id>.asking` | [`Asking`]: how often the bot asks the user; absent means [`Asking::Balanced`] | any active device |
+//! | `bot.<id>.permissions` | [`Permissions`]: what the bot may ask for at all; absent means nothing | any active device |
 //! | `ai.helper`    | [`Helper`]: the account and model of helper runs; absent means Automatic | any active device |
 //! | `ai.first_sign_in` | `true` once an AI account was first signed in; else absent | the engine only²   |
 //! | `channels`     | [`Rooms`]: the sponsoring device and the linked room IDs      | the sponsor itself     |
@@ -21,15 +24,15 @@
 //! ² Inserted once by [`mark_first_sign_in`], like a seed: no device and no
 //! event, and never changed or removed afterwards. [`put`] refuses it.
 //!
-//! ³ Written only by `crate::mcp`, which checks the new endpoint and the
-//! bots it names; absent means no server is registered. Its writers
-//! serialize on [`lock_mcp`], also when no row exists yet.
+//! ³ Written only by `crate::mcp`, which checks the new endpoint or program,
+//! the node, and the bots it names; absent means no server is registered. Its
+//! writers serialize on [`lock_mcp`], also when no row exists yet.
 //!
 //! Unknown keys, values of the wrong shape, oversized values, and values that
 //! [`guard::check`] flags as credential-shaped are refused before anything is
 //! stored. The table holds plain configuration only: operator secrets
 //! (channel tokens, database passwords) and trust-boundary deployment
-//! settings (allowed origins, network policy, paths, collector or hosted
+//! settings (allowed origins, network policy, paths, collector or gateway
 //! URLs) stay in the environment and never reach it.
 //!
 //! Every write through [`put`] runs in the caller's transaction, checks the
@@ -40,11 +43,37 @@
 //! setting is written by the module that owns it, which adds its own
 //! cross-row checks (for example that AI accounts exist).
 //!
-//! A bot's approvals are independent of its AI choice: their writes take
-//! no lock beyond their own row, and [`approvals`] reads them fresh for
-//! every gated action, so a change applies from the next action on, also
-//! within a running turn. A stored value that no longer parses fails
-//! closed (`Unavailable`), never falling back to a laxer mode.
+//! A bot's approvals are independent of its AI choice: [`approvals`] reads
+//! them fresh for every gated action, so a change applies from the next
+//! action on, also within a running turn. A stored value that no longer
+//! parses fails closed (`Unavailable`), never falling back to a laxer mode.
+//! One stored before `mcp` and `mcp_setup` existed is read as it worked
+//! then: `mcp` as its `commands`, and `mcp_setup` manual. A write always
+//! names all nine modes, so an older client is refused instead of resetting
+//! the two it does not know.
+//!
+//! What a bot learns on its own is read fresh too. Writers of a bot's
+//! `bot.<id>.learning` and `bot.<id>.approvals` serialize on
+//! [`lock_learning`], which a review holds while it commits a skill, so
+//! neither changes under that commit. Turning `memory` or `skills` either
+//! way also restarts the reviews it switches at the `settings_changed` event
+//! of the change, in the same transaction: a running review can no longer
+//! commit, and what was said until then is never reviewed.
+//!
+//! How often a bot asks ([`Asking`]) is read when a turn starts, so a change
+//! applies from the bot's next turn on. It only guides the model and never
+//! decides an approval.
+//!
+//! What a bot may ask for ([`Permissions`]) is apart from how its requests
+//! are decided: a grant approves nothing, and no approval mode grants
+//! anything. Only a device's own request writes it; `/manage` has no
+//! operation for it. A stored value that is not valid grants nothing
+//! (`Unavailable`). Every write but one that keeps `manage` on also closes
+//! the bot's pending `/manage` requests in the same transaction, so none
+//! outlives the grant it was made under. Lock order: the session row, the
+//! writing device's row, the permissions row, the approval rows, and the
+//! event log; so nobody waits for a session or device under
+//! [`permissions_in`].
 //!
 //! Writers of the AI choices (`ai.default` and `bot.<id>.ai`) serialize on
 //! a transaction-scoped lock, taken by [`put`] before it stores one. A
@@ -57,15 +86,21 @@
 //! that row's `updated_by` stays `NULL`.
 
 use std::collections::HashSet;
+use std::fmt;
+use std::ops::RangeInclusive;
 
 use croffle_proto::{is_effort, is_model, v1};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use url::Url;
 
 use crate::Fault;
+use crate::ai::catalog::invisible;
 use crate::ai::data::Provider;
+use crate::ai::tools::manage;
 use crate::config::ApprovalMode;
+use crate::documents::idle::learning::learnable;
 use crate::events;
 use crate::guard;
 
@@ -86,9 +121,15 @@ const MAX_ROOMS_BYTES: usize = 2 * 1024;
 /// Largest stored `ai.helper`, in bytes: the longest account ID and model
 /// fit.
 const MAX_HELPER_BYTES: usize = 256;
-/// Largest stored `bot.<id>.approvals`, in bytes: seven fields of the
+/// Largest stored `bot.<id>.approvals`, in bytes: nine fields of the
 /// longest mode fit with room to spare.
 const MAX_APPROVALS_BYTES: usize = 256;
+/// Largest stored `bot.<id>.learning`, in bytes.
+const MAX_LEARNING_BYTES: usize = 128;
+/// Largest stored `bot.<id>.permissions`, in bytes.
+const MAX_PERMISSIONS_BYTES: usize = 64;
+/// The [`Learning::skill_steps`] that may be set.
+pub const SKILL_STEPS: RangeInclusive<i64> = 3..=100;
 const MAX_ROOM_BYTES: usize = 256;
 /// Digits of the largest `i64`.
 const MAX_ID_DIGITS: usize = 19;
@@ -100,12 +141,22 @@ pub const MAX_MCP_BOTS: usize = 128;
 pub const MAX_MCP_NAME_BYTES: usize = 64;
 /// Longest MCP server URL, in bytes.
 pub const MAX_MCP_URL_BYTES: usize = 1024;
+/// Start of the URL of an MCP server that a node runs over stdio; the
+/// alias the node's operator gave it follows.
+const MCP_STDIO: &str = "stdio://";
+/// Longest alias of a stdio MCP server, in bytes.
+const MAX_MCP_ALIAS_BYTES: usize = 64;
+/// Longest [`McpStdio`], in bytes of its compact JSON.
+const MAX_MCP_STDIO_BYTES: usize = 2048;
+/// Most arguments of an [`McpStdio`].
+const MAX_MCP_ARGS: usize = 64;
 /// Hex digits of an MCP server ID.
 pub const MCP_ID_DIGITS: usize = 32;
 /// Largest stored `mcp`, in bytes: [`MAX_MCP_SERVERS`] servers with the
-/// longest names and URLs, even fully escaped, each assigned to
-/// [`MAX_MCP_BOTS`] bots of the longest IDs, fit, also as `jsonb` text,
-/// which the table checks against the same bound (migration `0030`).
+/// longest names, URLs or programs, and node IDs, even fully escaped, each
+/// assigned to [`MAX_MCP_BOTS`] bots of the longest IDs, fit, also as
+/// `jsonb` text, which the table checks against the same bound (migration
+/// `0030`).
 const MAX_MCP_BYTES: usize = 192 * 1024;
 /// Advisory lock key of the AI choice write lock.
 const AI_LOCK: i64 = i64::from_be_bytes(*b"crofaich");
@@ -295,6 +346,65 @@ pub struct Approvals {
     pub schedules: ApprovalMode,
     /// Sending to and delegating to other bots.
     pub bots: ApprovalMode,
+    /// Using MCP servers and connected accounts: every `/mcp call`, and
+    /// every `/mcp tools` that starts a program on a node.
+    pub mcp: ApprovalMode,
+    /// The agent setting up MCP servers. Automatic only where a device
+    /// stored it so.
+    pub mcp_setup: ApprovalMode,
+}
+
+/// What one bot learns on its own from its direct chats and from what people
+/// ask it on Discord, stored under [`learning_key`]. Every field is required.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Learning {
+    /// Whether it files confirmed facts in MEMORY and topic documents and
+    /// tidies them (module `documents::idle`).
+    pub memory: bool,
+    /// Whether it drafts skills (module `documents::idle::learning`).
+    pub skills: bool,
+    /// Successful tool steps in a chat after which it is reviewed for a
+    /// skill, one of [`SKILL_STEPS`].
+    pub skill_steps: i64,
+    /// Whether a new learned skill is enabled at once, provided the bot's
+    /// `skills` approvals are automatic.
+    pub auto_enable: bool,
+}
+
+impl Default for Learning {
+    fn default() -> Self {
+        Self {
+            memory: true,
+            skills: true,
+            skill_steps: 10,
+            auto_enable: true,
+        }
+    }
+}
+
+/// How often a bot asks the user while it works, stored under
+/// [`asking_key`]. It guides the model and has no part in [`Approvals`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Asking {
+    /// Only where the work cannot go on without the user.
+    Autonomous,
+    /// Where the answer changes the result.
+    #[default]
+    Balanced,
+    /// Also for choices of taste and direction, before the work.
+    Collaborative,
+}
+
+/// What one bot may ask for, stored under [`permissions_key`]. Every field
+/// is required and off by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Permissions {
+    /// Whether it may ask to manage croffle itself with `/manage`. Each
+    /// request still waits for a device's approval.
+    pub manage: bool,
 }
 
 /// The registered MCP servers, stored under `mcp`, in registration order.
@@ -304,7 +414,8 @@ pub struct McpServers {
     pub servers: Vec<McpServer>,
 }
 
-/// One registered remote MCP server. Its ID, name, and URL never change;
+/// One registered MCP server, at either a `url` or, for a node only, a
+/// `stdio` program. Its ID, name, URL or program, and caller never change;
 /// only its bots do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -313,8 +424,32 @@ pub struct McpServer {
     pub id: String,
     /// Display name, trimmed, unique without regard to case.
     pub name: String,
-    /// The Streamable HTTP endpoint, without credentials.
-    pub url: String,
+    /// The Streamable HTTP endpoint, without credentials, or, for a node,
+    /// also `stdio://<alias>` (see [`mcp_node_url`]); `None` (absent, never
+    /// JSON `null`) exactly when `stdio` is set.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub url: Option<String>,
+    /// The program the node starts for it; `None` (absent, never JSON
+    /// `null`) for a server with a URL.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub stdio: Option<McpStdio>,
+    /// The paired node that calls it; `None` (absent, never JSON `null`)
+    /// when the engine does. Registrations from before nodes could call
+    /// have none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub node_id: Option<i64>,
     /// The bots that may use it, in ascending order; `None` (JSON `null`,
     /// never absent) for every bot, including bots created later. Empty
     /// for none.
@@ -322,12 +457,72 @@ pub struct McpServer {
     pub bot_ids: Option<Vec<i64>>,
 }
 
+/// The program of a stdio MCP server, as a device entered it. The node
+/// starts it without a shell; the engine never does.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpStdio {
+    /// A bare name the node looks up, or an absolute path on the node.
+    pub command: String,
+    /// The arguments, each passed literally.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Without the program, so that no log line or panic shows it.
+impl fmt::Debug for McpStdio {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpStdio").finish_non_exhaustive()
+    }
+}
+
+impl McpStdio {
+    /// `Ok` when a node may be asked to start it: at most
+    /// [`MAX_MCP_STDIO_BYTES`] of compact JSON and [`MAX_MCP_ARGS`]
+    /// arguments; no [`invisible`] character anywhere, so an approval shows
+    /// exactly what runs; a command as [`mcp_command`] allows; and nothing
+    /// that [`guard::check`] or [`guard::check_args`] takes for a secret.
+    /// `Invalid` otherwise.
+    pub fn validate(&self) -> Result<(), Fault> {
+        let hidden = |text: &String| text.chars().any(invisible);
+        if self.args.len() > MAX_MCP_ARGS
+            || hidden(&self.command)
+            || self.args.iter().any(hidden)
+            || !mcp_command(&self.command)
+            || serde_json::to_vec(self).map_err(|_| Fault::Invalid)?.len() > MAX_MCP_STDIO_BYTES
+        {
+            return Err(Fault::Invalid);
+        }
+        guard::check(&self.command)?;
+        guard::check_args(&self.args)
+    }
+}
+
+/// Whether `command` is a bare program name (ASCII letters, digits, `_`,
+/// `.`, `+`, and `-`, starting with a letter, digit, or `_`) or an absolute
+/// POSIX or Windows drive path, without surrounding whitespace.
+fn mcp_command(command: &str) -> bool {
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    command.trim() == command
+        && match command.as_bytes() {
+            [b'/', ..] => true,
+            [drive, b':', b'\\' | b'/', ..] => drive.is_ascii_alphabetic(),
+            [first, rest @ ..] => {
+                word(*first)
+                    && rest
+                        .iter()
+                        .all(|&byte| word(byte) || matches!(byte, b'.' | b'+' | b'-'))
+            }
+            [] => false,
+        }
+}
+
 impl McpServers {
     /// Checks the shape: at most [`MAX_MCP_SERVERS`] servers, each as
     /// [`McpServer::validate`] requires, with distinct IDs and names
-    /// distinct as [`same_mcp_name`] compares them. Whether the URLs are
-    /// allowed endpoints and the bots exist is the writer's to check.
-    /// `Invalid` otherwise.
+    /// distinct as [`same_mcp_name`] compares them. Whether the engine may
+    /// contact its URLs and the nodes and bots exist is the writer's to
+    /// check. `Invalid` otherwise.
     pub fn validate(&self) -> Result<(), Fault> {
         if self.servers.len() > MAX_MCP_SERVERS {
             return Err(Fault::Invalid);
@@ -357,32 +552,70 @@ impl McpServers {
 
 impl McpServer {
     /// Checks the shape: an ID of [`MCP_ID_DIGITS`] lowercase hex digits; a
-    /// name as [`mcp_name`] leaves it; a URL of 1 to [`MAX_MCP_URL_BYTES`]
-    /// bytes without whitespace or control characters; and no bot list, or
-    /// at most [`MAX_MCP_BOTS`] positive IDs in strictly ascending order.
-    /// `Invalid` otherwise.
+    /// name as [`mcp_name`] leaves it; no node or a positive node ID; either
+    /// a URL of 1 to [`MAX_MCP_URL_BYTES`] bytes without whitespace or
+    /// control characters, with a node one that [`mcp_node_url`] allows, or,
+    /// only with a node, a program that [`McpStdio::validate`] allows; and
+    /// no bot list, or at most [`MAX_MCP_BOTS`] positive IDs in strictly
+    /// ascending order. `Invalid` otherwise.
     pub fn validate(&self) -> Result<(), Fault> {
         let id_ok = self.id.len() == MCP_ID_DIGITS
             && self
                 .id
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-        let url_ok = !self.url.is_empty()
-            && self.url.len() <= MAX_MCP_URL_BYTES
-            && !self
-                .url
-                .chars()
-                .any(|c| c.is_control() || c.is_whitespace());
         let bots_ok = self.bot_ids.as_deref().is_none_or(|bots| {
             bots.len() <= MAX_MCP_BOTS
                 && bots.first().is_none_or(|first| *first > 0)
                 && bots.windows(2).all(|pair| pair[0] < pair[1])
         });
-        if !id_ok || !url_ok || !bots_ok || mcp_name(&self.name)? != self.name {
+        let node_ok = self.node_id.is_none_or(|node| node > 0);
+        if !id_ok || !node_ok || !bots_ok || mcp_name(&self.name)? != self.name {
             return Err(Fault::Invalid);
         }
-        Ok(())
+        match (&self.url, &self.stdio, self.node_id) {
+            (Some(url), None, node) => {
+                if url.is_empty()
+                    || url.len() > MAX_MCP_URL_BYTES
+                    || url.chars().any(|c| c.is_control() || c.is_whitespace())
+                {
+                    return Err(Fault::Invalid);
+                }
+                match node {
+                    Some(_) => mcp_node_url(url),
+                    None => Ok(()),
+                }
+            }
+            (None, Some(stdio), Some(_)) => stdio.validate(),
+            _ => Err(Fault::Invalid),
+        }
     }
+}
+
+/// `Ok` when `url` is one a node may be asked to call: `stdio://<alias>`
+/// with an alias of 1 to 64 lowercase letters, digits, `_`, and `-` that
+/// starts with a letter or digit, or an `http(s)` URL in canonical spelling
+/// without user info, query, or fragment. `Invalid` otherwise. Which of
+/// them the node really calls is its own operator's decision, checked by
+/// the node.
+pub fn mcp_node_url(url: &str) -> Result<(), Fault> {
+    let allowed = if let Some(alias) = url.strip_prefix(MCP_STDIO) {
+        let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        alias.len() <= MAX_MCP_ALIAS_BYTES
+            && alias.bytes().next().is_some_and(plain)
+            && alias
+                .bytes()
+                .all(|byte| plain(byte) || matches!(byte, b'_' | b'-'))
+    } else {
+        let parsed = Url::parse(url).map_err(|_| Fault::Invalid)?;
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+            && parsed.as_str() == url
+    };
+    if allowed { Ok(()) } else { Err(Fault::Invalid) }
 }
 
 /// `name` trimmed, when it is 1 to [`MAX_MCP_NAME_BYTES`] bytes without
@@ -405,9 +638,10 @@ pub fn same_mcp_name(a: &str, b: &str) -> bool {
 }
 
 impl Approvals {
-    /// Every kind of action decided by `mode`: the effective approvals of
-    /// a bot without stored ones, under the engine's fallback mode.
-    pub fn uniform(mode: ApprovalMode) -> Self {
+    /// The effective approvals of a bot without stored ones, under the
+    /// engine's fallback `mode`: every kind of action by it, but
+    /// `mcp_setup` always manual.
+    pub fn fallback(mode: ApprovalMode) -> Self {
         Self {
             commands: mode,
             computer: mode,
@@ -416,6 +650,8 @@ impl Approvals {
             skills: mode,
             schedules: mode,
             bots: mode,
+            mcp: mode,
+            mcp_setup: ApprovalMode::Manual,
         }
     }
 }
@@ -431,7 +667,7 @@ where
 
 /// Makes an `Option` field reject `null`; absence (with `default`) is the
 /// only way to leave it out.
-fn present<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+pub(crate) fn present<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -458,6 +694,21 @@ pub fn approvals_key(bot: i64) -> String {
     format!("bot.{bot}.approvals")
 }
 
+/// Key of what bot `bot` learns on its own.
+pub fn learning_key(bot: i64) -> String {
+    format!("bot.{bot}.learning")
+}
+
+/// Key of how often bot `bot` asks the user.
+pub fn asking_key(bot: i64) -> String {
+    format!("bot.{bot}.asking")
+}
+
+/// Key of what bot `bot` may ask for.
+pub fn permissions_key(bot: i64) -> String {
+    format!("bot.{bot}.permissions")
+}
+
 /// A registered key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Key {
@@ -467,6 +718,9 @@ enum Key {
     FirstSignIn,
     BotAi(i64),
     BotApprovals(i64),
+    BotLearning(i64),
+    BotAsking(i64),
+    BotPermissions(i64),
     Channels,
     Mcp,
 }
@@ -487,6 +741,12 @@ impl Key {
                     positive_id(id).map(Self::BotAi)
                 } else if let Some(id) = rest.strip_suffix(".approvals") {
                     positive_id(id).map(Self::BotApprovals)
+                } else if let Some(id) = rest.strip_suffix(".learning") {
+                    positive_id(id).map(Self::BotLearning)
+                } else if let Some(id) = rest.strip_suffix(".asking") {
+                    positive_id(id).map(Self::BotAsking)
+                } else if let Some(id) = rest.strip_suffix(".permissions") {
+                    positive_id(id).map(Self::BotPermissions)
                 } else {
                     None
                 };
@@ -498,17 +758,25 @@ impl Key {
     /// Bot the key belongs to, 0 for engine-wide keys.
     fn bot(self) -> i64 {
         match self {
-            Self::BotAi(bot) | Self::BotApprovals(bot) => bot,
+            Self::BotAi(bot)
+            | Self::BotApprovals(bot)
+            | Self::BotLearning(bot)
+            | Self::BotAsking(bot)
+            | Self::BotPermissions(bot) => bot,
             _ => 0,
         }
     }
 
     fn max_bytes(self) -> usize {
         match self {
-            Self::Telemetry | Self::AiDefault | Self::FirstSignIn => MAX_SMALL_BYTES,
+            Self::Telemetry | Self::AiDefault | Self::FirstSignIn | Self::BotAsking(_) => {
+                MAX_SMALL_BYTES
+            }
             Self::AiHelper => MAX_HELPER_BYTES,
             Self::BotAi(_) => MAX_BOT_AI_BYTES,
             Self::BotApprovals(_) => MAX_APPROVALS_BYTES,
+            Self::BotLearning(_) => MAX_LEARNING_BYTES,
+            Self::BotPermissions(_) => MAX_PERMISSIONS_BYTES,
             Self::Channels => MAX_ROOMS_BYTES,
             Self::Mcp => MAX_MCP_BYTES,
         }
@@ -537,6 +805,15 @@ impl Key {
                 canonical(&ai)?
             }
             Self::BotApprovals(_) => canonical(&typed::<Approvals>(value)?)?,
+            Self::BotLearning(_) => {
+                let learning: Learning = typed(value)?;
+                if !SKILL_STEPS.contains(&learning.skill_steps) {
+                    return Err(Fault::Invalid);
+                }
+                canonical(&learning)?
+            }
+            Self::BotAsking(_) => canonical(&typed::<Asking>(value)?)?,
+            Self::BotPermissions(_) => canonical(&typed_permissions(value)?)?,
             Self::Channels => {
                 let rooms: Rooms = typed(value)?;
                 let rooms_ok = [&rooms.slack, &rooms.discord, &rooms.telegram]
@@ -560,6 +837,14 @@ impl Key {
 
 fn typed<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, Fault> {
     T::deserialize(value).map_err(|_| Fault::Invalid)
+}
+
+/// Only an object: a derived struct would also read `[true]` as a grant.
+fn typed_permissions(value: &Value) -> Result<Permissions, Fault> {
+    if !value.is_object() {
+        return Err(Fault::Invalid);
+    }
+    typed(value)
 }
 
 fn canonical(value: &impl Serialize) -> Result<Value, Fault> {
@@ -594,9 +879,15 @@ fn valid_room(room: &str) -> bool {
 /// `bot.<id>.ai` without steps among them), or a
 /// credential-shaped value; `Unauthorized` unless `device` is an active
 /// paired device (`Forbidden` for a node). `channels` may be written only
-/// by the sponsor it names (`Forbidden` otherwise), and `bot.<id>.ai` and
-/// `bot.<id>.approvals` only for an existing bot. `ai.first_sign_in` is
-/// the engine's own and `Invalid` here.
+/// by the sponsor it names (`Forbidden` otherwise), and `bot.<id>.ai`,
+/// `bot.<id>.approvals`, `bot.<id>.learning`, `bot.<id>.asking`, and
+/// `bot.<id>.permissions` only for an existing bot.
+/// `ai.first_sign_in` is the engine's own and `Invalid` here.
+///
+/// A `bot.<id>.learning` that turns `memory` or `skills` restarts the
+/// reviews it switches, and a `bot.<id>.permissions` that does not keep
+/// `manage` on closes the bot's pending `/manage` requests (see the module
+/// docs).
 pub async fn put(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
@@ -615,21 +906,19 @@ pub async fn put(
     if parsed == Key::Mcp {
         lock_mcp(tx).await?;
     }
-    // The share lock holds off a revocation until `tx` ends.
-    let node: bool =
-        sqlx::query_scalar("SELECT kind = 'node' FROM croffle.devices WHERE id = $1 FOR SHARE")
-            .bind(device)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(Fault::Unauthorized)?;
-    if node {
-        return Err(Fault::Forbidden);
+    if let Key::BotApprovals(bot) | Key::BotLearning(bot) = parsed {
+        lock_learning(tx, bot).await?;
     }
+    lock_writer(tx, device).await?;
     match parsed {
         Key::Channels if value["sponsor"].as_i64() != Some(device) => {
             return Err(Fault::Forbidden);
         }
-        Key::BotAi(bot) | Key::BotApprovals(bot) => {
+        Key::BotAi(bot)
+        | Key::BotApprovals(bot)
+        | Key::BotLearning(bot)
+        | Key::BotAsking(bot)
+        | Key::BotPermissions(bot) => {
             let exists: bool =
                 sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.bots WHERE id = $1)")
                     .bind(bot)
@@ -641,6 +930,21 @@ pub async fn put(
         }
         _ => {}
     }
+    let restart = match parsed {
+        Key::BotLearning(bot) => Some(Restart::between(tx, bot, &value).await?),
+        _ => None,
+    };
+    // Requests stay open only from a valid grant to another. The row stays
+    // locked, so none is registered between this read and the write.
+    let revoked = match parsed {
+        Key::BotPermissions(bot) => {
+            let kept = effective_permissions(read_in(tx, key).await?).is_ok_and(|old| {
+                old.manage && typed_permissions(&value).is_ok_and(|new| new.manage)
+            });
+            (!kept).then_some(bot)
+        }
+        _ => None,
+    };
     let sql = if first_only {
         "INSERT INTO croffle.settings (key, value, updated_by) VALUES ($1, $2, $3) \
          ON CONFLICT (key) DO NOTHING"
@@ -664,9 +968,118 @@ pub async fn put(
             text: key.to_owned(),
             ..v1::Event::default()
         };
-        events::append_in(tx, device, event).await?;
+        if let Some(restart) = &restart {
+            restart.hold(tx).await?;
+        }
+        if let Some(bot) = revoked {
+            manage::revoke(tx, bot).await?;
+        }
+        let event = events::append_in(tx, device, event).await?;
+        if let Some(restart) = &restart {
+            restart.at(tx, event.cursor).await?;
+        }
     }
     Ok(written)
+}
+
+/// The reviews of `bot` that a change of its [`Learning`] switches, on or
+/// off, and that therefore start over.
+struct Restart {
+    bot: i64,
+    memory: bool,
+    skills: bool,
+}
+
+impl Restart {
+    /// What storing the valid `new` for `bot` switches. A stored value that
+    /// does not parse switched everything off, so any new one restarts all.
+    async fn between(
+        tx: &mut Transaction<'_, Postgres>,
+        bot: i64,
+        new: &Value,
+    ) -> Result<Self, Fault> {
+        let new: Learning = typed(new)?;
+        let stored = current(tx, &learning_key(bot)).await?;
+        let old = effective_learning(stored.map(|(value, _)| value)).ok();
+        Ok(Self {
+            bot,
+            memory: old.is_none_or(|old| old.memory != new.memory),
+            skills: old.is_none_or(|old| old.skills != new.skills),
+        })
+    }
+
+    /// Creates the missing positions and locks all of them until `tx` ends.
+    /// Comes before the event log's lock: the memory cleanup waits for that
+    /// lock while it holds its bot's position, and a chat turn does while it
+    /// holds the session a new position refers to.
+    async fn hold(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+        if self.memory {
+            sqlx::query(
+                "INSERT INTO croffle.idle_reviews (bot_id) VALUES ($1) \
+                 ON CONFLICT (bot_id) DO UPDATE SET attempts = 0",
+            )
+            .bind(self.bot)
+            .execute(&mut **tx)
+            .await?;
+        }
+        if self.skills {
+            sqlx::query(concat!(
+                "INSERT INTO croffle.skill_reviews (session_id, cursor, seen) \
+                 SELECT s.id, 0, 0 FROM croffle.sessions s WHERE s.bot_id = $1 AND ",
+                learnable!("s"),
+                " ORDER BY s.id ON CONFLICT (session_id) DO UPDATE SET attempts = 0",
+            ))
+            .bind(self.bot)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Moves the positions to `cursor`, the event of the change, and takes
+    /// them from any running review.
+    async fn at(&self, tx: &mut Transaction<'_, Postgres>, cursor: i64) -> Result<(), Fault> {
+        if self.memory {
+            sqlx::query(
+                "UPDATE croffle.idle_reviews \
+                 SET cursor = $2, seen = $2, since = $2, seen_at = now(), attempts = 0, \
+                     retry_at = NULL, claim = NULL, claim_expires = NULL \
+                 WHERE bot_id = $1",
+            )
+            .bind(self.bot)
+            .bind(cursor)
+            .execute(&mut **tx)
+            .await?;
+        }
+        if self.skills {
+            sqlx::query(
+                "UPDATE croffle.skill_reviews r \
+                 SET cursor = $2, seen = $2, since = $2, steps = 0, attempts = 0, \
+                     retry_at = NULL, claim = NULL, claim_expires = NULL \
+                 FROM croffle.sessions s WHERE s.id = r.session_id AND s.bot_id = $1",
+            )
+            .bind(self.bot)
+            .bind(cursor)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+/// Holds off a revocation of `device` until `tx` ends. `Unauthorized`
+/// unless it is an active paired device, `Forbidden` for a node.
+pub(crate) async fn lock_writer(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+) -> Result<(), Fault> {
+    let node: bool =
+        sqlx::query_scalar("SELECT kind = 'node' FROM croffle.devices WHERE id = $1 FOR SHARE")
+            .bind(device)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(Fault::Unauthorized)?;
+    if node { Err(Fault::Forbidden) } else { Ok(()) }
 }
 
 /// Takes the AI choice lock until `tx` ends. Every [`put`] of `ai.default`
@@ -675,8 +1088,10 @@ pub async fn put(
 /// `tx` ends. Lock order: AI account rows (and the `ai.first_sign_in` row
 /// of [`mark_first_sign_in`], which no holder of this lock waits for),
 /// then this, then the writing device's row, the rows of these keys, and
-/// the event log. Under it, read these keys with [`current`]; never lock
-/// their rows before it (no [`read_in`] of them).
+/// the event log. Creating a bot holds the roster lock before all of these,
+/// so no holder of one of them may wait for the roster. Under it, read
+/// these keys with [`current`]; never lock their rows before it (no
+/// [`read_in`] of them).
 pub async fn lock_ai(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(AI_LOCK)
@@ -693,6 +1108,18 @@ pub async fn lock_ai(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
 pub async fn lock_mcp(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(MCP_LOCK)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Takes the learning lock of `bot` until `tx` ends. Every [`put`] of its
+/// [`Learning`] or [`Approvals`] takes it first, so what
+/// [`learning`] and [`approvals_in`] read under it stays true until `tx`
+/// ends. Lock order: this before every row and the event log.
+pub async fn lock_learning(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<(), Fault> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('learning ' || $1::bigint, 0))")
+        .bind(bot)
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -765,9 +1192,10 @@ pub async fn get(pool: &PgPool, key: &str) -> Result<Option<Value>, Fault> {
     )
 }
 
-/// The effective approvals of `bot`: its stored ones, else every kind of
-/// action under `fallback` (the engine's `CROFFLE_APPROVAL_MODE`). Read
-/// fresh on each call, so a change applies to the next gated action.
+/// The effective approvals of `bot`: its stored ones, else
+/// [`Approvals::fallback`] of `fallback` (the engine's
+/// `CROFFLE_APPROVAL_MODE`). Read fresh on each call, so a change applies
+/// to the next gated action.
 /// `Unavailable` for a stored value that does not parse, so a damaged row
 /// never decides an action.
 pub async fn approvals(
@@ -777,6 +1205,16 @@ pub async fn approvals(
 ) -> Result<Approvals, Fault> {
     let stored = get(pool, &approvals_key(bot)).await?;
     effective(stored, fallback)
+}
+
+/// [`approvals`] inside `tx`, stable until it ends under [`lock_learning`].
+pub async fn approvals_in(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    fallback: ApprovalMode,
+) -> Result<Approvals, Fault> {
+    let stored = current(tx, &approvals_key(bot)).await?;
+    effective(stored.map(|(value, _)| value), fallback)
 }
 
 /// The effective approvals of every bot in ID order, as [`approvals`]
@@ -797,13 +1235,141 @@ pub async fn every_approvals(
         .collect()
 }
 
-/// `stored` approvals, else `fallback` for every kind of action;
+/// What `bot` learns on its own: its stored choice, else the default.
+/// `Unavailable` for a stored value that is not valid, so a damaged row
+/// never turns learning on.
+pub async fn learning(db: impl PgExecutor<'_>, bot: i64) -> Result<Learning, Fault> {
+    let stored = sqlx::query_scalar("SELECT value FROM croffle.settings WHERE key = $1")
+        .bind(learning_key(bot))
+        .fetch_optional(db)
+        .await?;
+    effective_learning(stored)
+}
+
+/// What every bot learns on its own in ID order, as [`learning`] answers it
+/// for each, in one query.
+pub async fn every_learning(pool: &PgPool) -> Result<Vec<(i64, Learning)>, Fault> {
+    let rows: Vec<(i64, Option<Value>)> = sqlx::query_as(
+        "SELECT b.id, s.value FROM croffle.bots b \
+         LEFT JOIN croffle.settings s ON s.key = 'bot.' || b.id || '.learning' \
+         ORDER BY b.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|(bot, stored)| Ok((bot, effective_learning(stored)?)))
+        .collect()
+}
+
+/// The `stored` choice, else the default; `Unavailable` for a stored value
+/// that is not valid.
+fn effective_learning(stored: Option<Value>) -> Result<Learning, Fault> {
+    let Some(value) = stored else {
+        return Ok(Learning::default());
+    };
+    Learning::deserialize(value)
+        .ok()
+        .filter(|learning| SKILL_STEPS.contains(&learning.skill_steps))
+        .ok_or(Fault::Unavailable)
+}
+
+/// How often `bot` asks the user: its stored choice, else the default.
+/// `Unavailable` for a stored value that is not valid.
+pub async fn asking(db: impl PgExecutor<'_>, bot: i64) -> Result<Asking, Fault> {
+    let stored = sqlx::query_scalar("SELECT value FROM croffle.settings WHERE key = $1")
+        .bind(asking_key(bot))
+        .fetch_optional(db)
+        .await?;
+    effective_asking(stored)
+}
+
+/// How often every bot asks the user in ID order, as [`asking`] answers it
+/// for each, in one query.
+pub async fn every_asking(pool: &PgPool) -> Result<Vec<(i64, Asking)>, Fault> {
+    let rows: Vec<(i64, Option<Value>)> = sqlx::query_as(
+        "SELECT b.id, s.value FROM croffle.bots b \
+         LEFT JOIN croffle.settings s ON s.key = 'bot.' || b.id || '.asking' \
+         ORDER BY b.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|(bot, stored)| Ok((bot, effective_asking(stored)?)))
+        .collect()
+}
+
+/// The `stored` choice, else the default; `Unavailable` for a stored value
+/// that is not valid.
+fn effective_asking(stored: Option<Value>) -> Result<Asking, Fault> {
+    stored.map_or(Ok(Asking::default()), |value| {
+        Asking::deserialize(value).map_err(|_| Fault::Unavailable)
+    })
+}
+
+/// What `bot` may ask for: its stored choice, else nothing. `Unavailable`
+/// for a stored value that is not valid, so a damaged row grants nothing.
+pub async fn permissions(db: impl PgExecutor<'_>, bot: i64) -> Result<Permissions, Fault> {
+    let stored = sqlx::query_scalar("SELECT value FROM croffle.settings WHERE key = $1")
+        .bind(permissions_key(bot))
+        .fetch_optional(db)
+        .await?;
+    effective_permissions(stored)
+}
+
+/// [`permissions`] inside `tx`: whatever it grants stays granted until `tx`
+/// ends, since its row is locked against [`put`]. Without a row nothing is
+/// granted and nothing is locked. See the module docs for the lock order.
+pub async fn permissions_in(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+) -> Result<Permissions, Fault> {
+    let stored = sqlx::query_scalar("SELECT value FROM croffle.settings WHERE key = $1 FOR SHARE")
+        .bind(permissions_key(bot))
+        .fetch_optional(&mut **tx)
+        .await?;
+    effective_permissions(stored)
+}
+
+/// What every bot may ask for in ID order, as [`permissions`] answers it
+/// for each, in one query.
+pub async fn every_permissions(pool: &PgPool) -> Result<Vec<(i64, Permissions)>, Fault> {
+    let rows: Vec<(i64, Option<Value>)> = sqlx::query_as(
+        "SELECT b.id, s.value FROM croffle.bots b \
+         LEFT JOIN croffle.settings s ON s.key = 'bot.' || b.id || '.permissions' \
+         ORDER BY b.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|(bot, stored)| Ok((bot, effective_permissions(stored)?)))
+        .collect()
+}
+
+/// The `stored` choice, else nothing granted; `Unavailable` for a stored
+/// value that is not valid.
+fn effective_permissions(stored: Option<Value>) -> Result<Permissions, Fault> {
+    stored.map_or(Ok(Permissions::default()), |value| {
+        typed_permissions(&value).map_err(|_| Fault::Unavailable)
+    })
+}
+
+/// `stored` approvals, else [`Approvals::fallback`] of `fallback`;
 /// `Unavailable` for a stored value that does not parse.
 fn effective(stored: Option<Value>, fallback: ApprovalMode) -> Result<Approvals, Fault> {
-    match stored {
-        Some(value) => Approvals::deserialize(value).map_err(|_| Fault::Unavailable),
-        None => Ok(Approvals::uniform(fallback)),
+    let Some(mut stored) = stored else {
+        return Ok(Approvals::fallback(fallback));
+    };
+    // Stored before both MCP kinds existed, when `commands` decided MCP use.
+    // With only one of them the value is damaged, not old.
+    if let Value::Object(modes) = &mut stored
+        && !modes.contains_key("mcp")
+        && !modes.contains_key("mcp_setup")
+        && let Some(commands) = modes.get("commands").cloned()
+    {
+        modes.insert("mcp".to_owned(), commands);
+        modes.insert("mcp_setup".to_owned(), "manual".into());
     }
+    Approvals::deserialize(stored).map_err(|_| Fault::Unavailable)
 }
 
 /// The value stored under `key` inside `tx`, locking the row until `tx`
@@ -842,6 +1408,12 @@ mod tests {
             Key::parse(&approvals_key(i64::MAX)),
             Ok(Key::BotApprovals(i64::MAX))
         );
+        assert_eq!(Key::parse("bot.1.learning"), Ok(Key::BotLearning(1)));
+        assert_eq!(Key::parse(&asking_key(1)), Ok(Key::BotAsking(1)));
+        assert_eq!(
+            Key::parse(&permissions_key(i64::MAX)),
+            Ok(Key::BotPermissions(i64::MAX))
+        );
         for bad in [
             "",
             "Telemetry",
@@ -867,10 +1439,313 @@ mod tests {
             "bot.1.approval",
             "bot.1.approvals.ai",
             "bot.approvals",
+            "bot.0.learning",
+            "bot.01.learning",
+            "bot.1.learning.x",
+            "bot.learning",
+            "bot.0.asking",
+            "bot.01.asking",
+            "bot.1.asking.x",
+            "bot.asking",
+            "bot.0.permissions",
+            "bot.01.permissions",
+            "bot.1.permissions.x",
+            "bot.1.permission",
+            "bot.permissions",
             "unknown",
         ] {
             assert_eq!(Key::parse(bad), Err(Fault::Invalid), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn asking_is_one_of_three_modes() {
+        for mode in ["autonomous", "balanced", "collaborative"] {
+            let value = json!(mode);
+            assert_eq!(Key::BotAsking(1).validate(&value), Ok(value.clone()));
+        }
+        for bad in [
+            json!("Balanced"),
+            json!(""),
+            json!(null),
+            json!(true),
+            json!({"mode": "balanced"}),
+        ] {
+            let refused = Key::BotAsking(1).validate(&bad);
+            assert_eq!(refused, Err(Fault::Invalid), "{bad}");
+        }
+        assert_eq!(effective_asking(None), Ok(Asking::Balanced));
+        assert_eq!(
+            effective_asking(Some(json!("always"))),
+            Err(Fault::Unavailable)
+        );
+    }
+
+    #[test]
+    fn only_a_valid_object_grants_a_permission() {
+        assert_eq!(
+            effective_permissions(None),
+            Ok(Permissions { manage: false })
+        );
+        for manage in [false, true] {
+            let value = json!({ "manage": manage });
+            assert_eq!(Key::BotPermissions(1).validate(&value), Ok(value.clone()));
+            assert_eq!(
+                effective_permissions(Some(value)),
+                Ok(Permissions { manage })
+            );
+        }
+        for bad in [
+            json!(true),
+            json!(null),
+            json!([true]),
+            json!({}),
+            json!({"manage": null}),
+            json!({"manage": 1}),
+            json!({"manage": "true"}),
+            json!({"manage": true, "commands": true}),
+        ] {
+            let refused = Key::BotPermissions(1).validate(&bad);
+            assert_eq!(refused, Err(Fault::Invalid), "{bad}");
+            let damaged = effective_permissions(Some(bad.clone()));
+            assert_eq!(damaged, Err(Fault::Unavailable), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mcp_servers_name_the_engine_or_a_node_as_caller() {
+        let entry = |url: &str, node: Option<Value>| {
+            let mut server = json!({
+                "id": "0".repeat(MCP_ID_DIGITS), "name": "Docs", "url": url, "bot_ids": null,
+            });
+            if let Some(node) = node {
+                server["node_id"] = node;
+            }
+            json!({ "servers": [server] })
+        };
+        let ok = |value: Value| {
+            assert_eq!(Key::Mcp.validate(&value), Ok(value.clone()), "{value}");
+        };
+        let bad = |value: Value| {
+            assert_eq!(Key::Mcp.validate(&value), Err(Fault::Invalid), "{value}");
+        };
+        let longest = format!("stdio://{}", "a".repeat(MAX_MCP_ALIAS_BYTES));
+        let too_long = format!("{longest}a");
+        let figma = "http://127.0.0.1:3845/mcp";
+        // A registration stored before nodes could call reads and writes
+        // unchanged.
+        ok(entry("https://mcp.example.com/mcp", None));
+        for url in [
+            figma,
+            "http://localhost:3845/mcp",
+            "http://[::1]:3845/mcp",
+            "https://tools.internal/mcp",
+            "https://mcp.example.com/",
+            "stdio://a",
+            "stdio://0-files_2",
+            longest.as_str(),
+        ] {
+            ok(entry(url, Some(json!(7))));
+        }
+        for node in [json!(null), json!(0), json!(-1), json!("7"), json!(7.5)] {
+            bad(entry(figma, Some(node)));
+        }
+        for url in [
+            "stdio://",
+            "stdio://Files",
+            "stdio://-files",
+            "stdio://_files",
+            "stdio://files/x",
+            "stdio://files?x",
+            "stdio://f.s",
+            "stdio:files",
+            "STDIO://files",
+            too_long.as_str(),
+            "file:///usr/bin/files",
+            "ws://127.0.0.1:3845/mcp",
+            "127.0.0.1:3845/mcp",
+            "http://127.0.0.1:3845",
+            "http://127.0.0.1:80/mcp",
+            "http://127.1:3845/mcp",
+            "HTTP://localhost:3845/mcp",
+            "http://LOCALHOST:3845/mcp",
+            "http://localhost:3845/a/../mcp",
+            "http://user@localhost:3845/mcp",
+            "http://@localhost:3845/mcp",
+            "http://localhost:3845/mcp?",
+            "http://localhost:3845/mcp?a=b",
+            "http://localhost:3845/mcp#",
+            "http://localhost:3845/m cp",
+            "http://localhost:3845/mcp\n",
+        ] {
+            bad(entry(url, Some(json!(7))));
+        }
+    }
+
+    fn stdio_entry(stdio: &Value) -> Value {
+        json!({ "servers": [{
+            "id": "0".repeat(MCP_ID_DIGITS), "name": "Files", "stdio": stdio,
+            "node_id": 7, "bot_ids": null,
+        }]})
+    }
+
+    #[test]
+    fn an_mcp_server_has_a_url_or_a_program_on_a_node() {
+        let program = json!({ "command": "npx", "args": ["-y", "a b", ""] });
+        let valid = stdio_entry(&program);
+        assert_eq!(Key::Mcp.validate(&valid), Ok(valid.clone()));
+        // Missing arguments are none, and stored as such.
+        assert_eq!(
+            Key::Mcp.validate(&stdio_entry(&json!({ "command": "npx" }))),
+            Ok(stdio_entry(&json!({ "command": "npx", "args": [] })))
+        );
+        let with = |field: &str, value: Value| {
+            let mut changed = valid.clone();
+            changed["servers"][0][field] = value;
+            changed
+        };
+        let without = |field: &str| {
+            let mut changed = valid.clone();
+            changed["servers"][0]
+                .as_object_mut()
+                .expect("server")
+                .remove(field);
+            changed
+        };
+        for bad in [
+            without("node_id"),
+            without("stdio"),
+            with("stdio", json!(null)),
+            with("url", json!(null)),
+            with("url", json!("")),
+            with("url", json!("stdio://files")),
+            with("url", json!("http://127.0.0.1:3845/mcp")),
+            stdio_entry(&json!({ "args": [] })),
+            stdio_entry(&json!({ "command": "npx", "args": null })),
+            stdio_entry(&json!({ "command": "npx", "args": "-y" })),
+            stdio_entry(&json!({ "command": "npx", "args": [1] })),
+            stdio_entry(&json!({ "command": "npx", "env": {} })),
+        ] {
+            assert_eq!(Key::Mcp.validate(&bad), Err(Fault::Invalid), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mcp_programs_are_named_exactly() {
+        let of = |command: &str, args: &[&str]| {
+            McpStdio {
+                command: command.to_owned(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            }
+            .validate()
+        };
+        for command in [
+            "npx",
+            "uvx",
+            "_x",
+            "7z",
+            "python3.12",
+            "g++",
+            "a-b_c",
+            "/usr/bin/env",
+            "/Applications/My App/bin/server",
+            r"C:\Program Files\nodejs\node.exe",
+            "d:/tools/server.exe",
+        ] {
+            assert_eq!(of(command, &[]), Ok(()), "{command:?}");
+        }
+        for command in [
+            "",
+            " ",
+            " npx",
+            "npx ",
+            "/usr/bin/env ",
+            "npx -y",
+            "npx;id",
+            "$SHELL",
+            "~/server",
+            "./server",
+            "../server",
+            "bin/server",
+            r"bin\server",
+            r"\\host\share\server",
+            "C:server",
+            "1:/server",
+            "-y",
+            ".server",
+            "+x",
+            "n\u{f6}de",
+            "/usr/bin/a\nb",
+            "/usr/bin/a\0b",
+            "/usr/bin/a\u{202e}b",
+        ] {
+            assert_eq!(of(command, &[]), Err(Fault::Invalid), "{command:?}");
+        }
+        // Shell syntax and spaces are ordinary characters of an argument.
+        assert_eq!(
+            of("npx", &["", " a  b ", "$(id); `x` | *", "\"q\""]),
+            Ok(())
+        );
+        for arg in ["a\nb", "a\tb", "a\0", "\u{7f}", "\u{202e}a", "\u{2066}a"] {
+            assert_eq!(of("npx", &["ok", arg]), Err(Fault::Invalid), "{arg:?}");
+        }
+    }
+
+    #[test]
+    fn mcp_programs_are_bounded_and_the_largest_registry_fits() {
+        let empty = McpStdio {
+            command: "npx".to_owned(),
+            args: vec![String::new(); MAX_MCP_ARGS],
+        };
+        assert_eq!(empty.validate(), Ok(()));
+        let mut many = empty.clone();
+        many.args.push(String::new());
+        assert_eq!(many.validate(), Err(Fault::Invalid));
+
+        // The bound counts bytes of JSON, so escapes and multibyte
+        // characters count in full.
+        let used = serde_json::to_vec(&empty).expect("serializes").len();
+        let left = MAX_MCP_STDIO_BYTES - used;
+        for (text, bytes) in [("a", 1), ("\\", 2), ("é", 2)] {
+            let mut largest = empty.clone();
+            largest.args[0] = text.repeat(left / bytes) + &"a".repeat(left % bytes);
+            assert_eq!(largest.validate(), Ok(()), "{text}");
+            largest.args[0].push('a');
+            assert_eq!(largest.validate(), Err(Fault::Invalid), "{text}");
+        }
+
+        let mut largest = empty;
+        largest.args[0] = "a".repeat(left);
+        let bots: Vec<i64> = (0..MAX_MCP_BOTS as i64)
+            .map(|n| i64::MAX - MAX_MCP_BOTS as i64 + n)
+            .collect();
+        let servers: Vec<Value> = (0..MAX_MCP_SERVERS)
+            .map(|n| {
+                json!({
+                    "id": format!("{n:032x}"),
+                    "name": format!("{n:02}{}", "\\".repeat(MAX_MCP_NAME_BYTES - 2)),
+                    "stdio": largest,
+                    "node_id": i64::MAX,
+                    "bot_ids": bots,
+                })
+            })
+            .collect();
+        let registry = json!({ "servers": servers });
+        assert_eq!(Key::Mcp.validate(&registry), Ok(registry.clone()));
+        // `jsonb` adds a space after each `:` and `,`, none of which is
+        // inside a string here.
+        let text = registry.to_string();
+        let jsonb_text = text.len() + text.matches([':', ',']).count();
+        assert!(jsonb_text <= MAX_MCP_BYTES, "{jsonb_text}");
+    }
+
+    #[test]
+    fn debug_output_never_shows_an_mcp_program() {
+        let stdio = McpStdio {
+            command: "/opt/private-tool".to_owned(),
+            args: vec!["--root=/home/me".to_owned()],
+        };
+        assert_eq!(format!("{stdio:?}"), "McpStdio { .. }");
     }
 
     #[test]
@@ -1096,12 +1971,13 @@ mod tests {
             json!({
                 "commands": mode, "computer": mode, "channels": mode, "soul": mode,
                 "skills": mode, "schedules": mode, "bots": mode,
+                "mcp": mode, "mcp_setup": mode,
             })
         };
         ok(approvals, all("auto"));
         ok(approvals, all("manual"));
         assert_eq!(
-            canonical(&Approvals::uniform(ApprovalMode::Manual)).expect("serializes"),
+            canonical(&Approvals::fallback(ApprovalMode::Manual)).expect("serializes"),
             all("manual")
         );
         let mut mixed = all("auto");
@@ -1110,7 +1986,7 @@ mod tests {
         ok(approvals, mixed);
         let largest = serde_json::to_string(&all("manual")).expect("serializes");
         // `jsonb` adds a space after each `:` and `,`.
-        assert!(largest.len() + 13 <= MAX_APPROVALS_BYTES, "{largest}");
+        assert!(largest.len() + 17 <= MAX_APPROVALS_BYTES, "{largest}");
         for field in [
             "commands",
             "computer",
@@ -1119,6 +1995,8 @@ mod tests {
             "skills",
             "schedules",
             "bots",
+            "mcp",
+            "mcp_setup",
         ] {
             let mut missing = all("auto");
             missing.as_object_mut().expect("object").remove(field);
@@ -1140,8 +2018,14 @@ mod tests {
         }
         let mut extra = all("auto");
         extra["documents"] = json!("auto");
+        // What a client from before both MCP kinds sends is not completed.
+        let mut old = all("auto");
+        for field in ["mcp", "mcp_setup"] {
+            old.as_object_mut().expect("object").remove(field);
+        }
         for value in [
             extra,
+            old,
             json!({}),
             json!(null),
             json!("auto"),

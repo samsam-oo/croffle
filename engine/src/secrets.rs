@@ -32,7 +32,7 @@ use sqlx::PgPool;
 use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
-use crate::{Fault, ai, integrations, mcp};
+use crate::{Fault, ai, integrations, mcp, notifications};
 
 mod migration;
 
@@ -51,11 +51,16 @@ const KEY_DIGITS: usize = KEY_BYTES * 2;
 const SALT: &[u8] = b"croffle.engine.secrets.v2";
 /// The domain of the secrets of channel connections.
 pub(crate) const CHANNEL_DOMAIN: &[u8] = b"croffle.channels.secrets.v1";
+/// The domain from which guest engines derive room credentials.
+pub(crate) const PEOPLE_DOMAIN: &[u8] = b"croffle.people.guest.v1";
 /// The domain of every purpose that has a key.
-const DOMAINS: [&[u8]; 3] = [
+const DOMAINS: [&[u8]; 6] = [
     mcp::oauth::store::DOMAIN,
     integrations::vault::DOMAIN,
     CHANNEL_DOMAIN,
+    notifications::DOMAIN,
+    notifications::VAPID_DOMAIN,
+    PEOPLE_DOMAIN,
 ];
 
 type Key = Zeroizing<[u8; KEY_BYTES]>;
@@ -82,11 +87,14 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
             );
             return Err(fault);
         }
-        let [grants, integrations, channels] = DOMAINS;
+        let [grants, integrations, channels, notifications, vapid, people] = DOMAINS;
         Ok([
             derive(&root, grants)?,
             derive(&root, integrations)?,
             derive(&root, channels)?,
+            derive(&root, notifications)?,
+            derive(&root, vapid)?,
+            derive(&root, people)?,
         ])
     })
     .await?;
@@ -187,7 +195,8 @@ async fn sealed(pool: &PgPool) -> Result<bool, Fault> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.mcp_oauth_grants) \
          OR EXISTS (SELECT 1 FROM croffle.integration_profiles) \
-         OR EXISTS (SELECT 1 FROM croffle.channel_connections)",
+         OR EXISTS (SELECT 1 FROM croffle.channel_connections) \
+         OR EXISTS (SELECT 1 FROM croffle.notifications)",
     )
     .fetch_one(pool)
     .await?)
@@ -394,6 +403,10 @@ mod tests {
             (
                 &b"croffle.channels.secrets.v1"[..],
                 "5f1c092f0918f8597aa4411fd680ba3dff9bad3d8678171ca2d4129db8220b46",
+            ),
+            (
+                &b"croffle.notifications.token.v1"[..],
+                "fdfecc1d68b310674850b874945872407753be9a201198d981e1d3bc2ab9b665",
             ),
         ] {
             assert!(DOMAINS.contains(&domain));

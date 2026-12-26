@@ -1352,7 +1352,10 @@ mod tests {
 
     #[test]
     fn each_action_follows_its_own_category() {
-        let auto = Approvals::uniform(ApprovalMode::Auto);
+        let auto = Approvals {
+            mcp_setup: ApprovalMode::Auto,
+            ..Approvals::fallback(ApprovalMode::Auto)
+        };
         let manual = ApprovalMode::Manual;
         let policies = [
             (
@@ -1401,6 +1404,20 @@ mod tests {
                 "bots",
                 Approvals {
                     bots: manual,
+                    ..auto
+                },
+            ),
+            (
+                "mcp",
+                Approvals {
+                    mcp: manual,
+                    ..auto
+                },
+            ),
+            (
+                "mcp_setup",
+                Approvals {
+                    mcp_setup: manual,
                     ..auto
                 },
             ),
