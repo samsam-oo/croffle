@@ -179,7 +179,6 @@ export function TreeRow({
   description,
   details,
   unread = 0,
-  folderCount,
   busy,
   mark,
   source = false,
@@ -210,8 +209,6 @@ export function TreeRow({
   readonly details?: ChatSummary | undefined;
   /** How many messages came unseen. */
   readonly unread?: number | undefined;
-  /** How many chats are listed in this folder. */
-  readonly folderCount?: number | undefined;
   readonly busy?: Busy | undefined;
   /** Where a dragged item would land on this row. */
   readonly mark?: Mark | undefined;
@@ -237,15 +234,10 @@ export function TreeRow({
   const time =
     details === undefined ? null : chatTime(details.createdAtMs, today);
   const folder = expanded !== undefined;
-  const folderDescription =
-    folderCount === undefined
-      ? null
-      : `${String(folderCount)} ${folderCount === 1 ? "chat" : "chats"}`;
   const described = [
     unread > 0 ? `${String(unread)} unread` : null,
     time,
     description,
-    folderDescription,
   ]
     .filter((part) => part !== null && part !== undefined)
     .join(". ");
@@ -389,16 +381,6 @@ export function TreeRow({
                   </span>
                 )}
               </span>
-              {folderCount === undefined ? null : (
-                <span
-                  aria-hidden="true"
-                  className="
-                    shrink-0 text-xs text-muted-foreground tabular-nums
-                  "
-                >
-                  {folderCount}
-                </span>
-              )}
               {status}
             </>
           ) : (

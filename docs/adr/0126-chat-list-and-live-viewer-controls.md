@@ -22,6 +22,8 @@
   icon and the controls beside it stay in place; there is no separate prompt
   or cancel button. Escape, an outside press, or blur still cancels. The text
   below is unchanged.
+- Note (2026-12-26): proposed [0169](0169-unread-messages-on-folders.md)
+  replaces only the chat count in item 3 with an unread message count.
 
 ## Decision
 

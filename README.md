@@ -801,6 +801,9 @@ remembered on this browser or device only. In both views a badge counts
 the bots' new replies, and messages from your other devices, that came in
 since you opened the page; opening the chat clears it. Nothing is counted
 while the page is closed, and a reload starts again at none.
+An open or closed folder shows the total unread messages in the chats
+listed inside it, excluding pinned and archived chats. The badge disappears
+when there’s nothing left to read.
 
 Titles and Organize use the **helper model** in Settings → Other →
 Helper model. "Automatic" uses Luna when a signed-in ChatGPT account

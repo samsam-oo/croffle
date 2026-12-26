@@ -387,6 +387,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0164](adr/0164-dream-evidence-and-ideas.md) | Dream evidence and actions on ideas | proposed; local scheduling, retries, episodes, related topics, merging and retiring notes, and paired-device actions on ideas; supersedes 0160 in part and extends 0090, 0109 and the exception to 0104 item 1 |
 | [0165](adr/0165-people-and-node-controls.md) | People and Node controls | proposed; People beside Settings and a Node redesign including alerts requested 2026-12-26; separate app-owned review window drafted; supersedes 0146 item 3 in part |
 | [0166](adr/0166-bot-profile-and-memory-browser.md) | Bot profile and memory browser | proposed; private profile and memory browsing requested 2026-12-26; identity editing, map, sources, revisions, read-only skills and Forget drafted; supersedes 0031, 0039, 0060, 0090 and 0109 in part and extends 0164 |
+| [0169](adr/0169-unread-messages-on-folders.md) | Unread messages on folders | proposed; replaces the chat count in 0126 item 3 with the unread message total |
 
 
 ## Adding an ADR

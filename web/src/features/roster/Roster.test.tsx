@@ -99,6 +99,7 @@ function show(
     now: ChatTree,
     events: readonly ChatEvent[],
     status: Engine["status"] = "online",
+    selectedId = 41,
   ) => {
     const engine: Engine = {
       status,
@@ -131,7 +132,7 @@ function show(
           applyBot: vi.fn(),
         }}
         tree={now}
-        selectedId={41}
+        selectedId={selectedId}
         asking={asking}
         selectedRef={selectedRef}
         searchRef={createRef<HTMLInputElement>()}
@@ -145,13 +146,14 @@ function show(
   return {
     onSelect,
     onNewChat,
-    /** What a device sees once the engine's tree, log, or status changed. */
+    /** What a device sees after an engine update or a change of chat. */
     update: (
       next: ChatTree,
       events = logged,
       status: Engine["status"] = "online",
+      selectedId?: number,
     ) => {
-      rerender(view(next, events, status));
+      rerender(view(next, events, status, selectedId));
     },
   };
 }
@@ -198,7 +200,8 @@ describe("Roster", () => {
     expect(standup()).toHaveAccessibleName(/^Standup,\s*Scout, Ada$/u);
     expect(trip()).toHaveAccessibleName(/^Trip,\s*Ada$/u);
     expect(trip()).toHaveAttribute("aria-current", "true");
-    expect(work()).toHaveAccessibleDescription("1 chat");
+    expect(work()).not.toHaveTextContent(/\d/u);
+    expect(work()).not.toHaveAccessibleDescription();
     // Bots are no rows of their own, nor is a primary chat nobody used.
     expect(screen.queryByRole("button", { name: "Scout" })).toBeNull();
     expect(
@@ -232,28 +235,6 @@ describe("Roster", () => {
     await user.keyboard("{Control>}n{Shift>}O{/Shift}{/Control}");
     expect(without.onNewChat).not.toHaveBeenCalled();
     expect(onNewChat).toHaveBeenCalledTimes(2);
-  });
-
-  it("describes the number of visible chats in folders, excluding pinned and archived chats", async () => {
-    const user = userEvent.setup();
-    const shown: ChatTree = {
-      chats: [
-        chat(50, "Visible", { folderId: 5 }),
-        chat(51, "Pinned", { folderId: 5, pinned: true }),
-        chat(52, "Archived", { folderId: 5, archived: true }),
-        chat(53, "Also visible", { folderId: 5 }),
-      ],
-      folders: [{ id: 5, title: "Work", archived: false }],
-    };
-    show(undefined, shown);
-
-    expect(work()).toHaveAccessibleName("Work");
-    expect(work()).toHaveAccessibleDescription("2 chats");
-    const userFolder = work();
-    await user.click(userFolder);
-    expect(userFolder).toHaveAttribute("aria-expanded", "false");
-    expect(userFolder).toHaveAccessibleName("Work");
-    expect(userFolder).toHaveAccessibleDescription("2 chats");
   });
 
   it("collapses and expands a folder by click and arrow keys", async () => {
@@ -401,6 +382,55 @@ describe("Roster Compact Mode", () => {
     await user.click(compactMode());
     expect(standup()).toHaveAccessibleDescription(/^1 unread\./u);
     expect(within(standup()).getByText("1")).toBeInTheDocument();
+  });
+
+  it("totals unread messages only in chats listed in the folder, open or closed", async () => {
+    const user = userEvent.setup();
+    const shown: ChatTree = {
+      chats: [
+        chat(50, "Notes", { folderId: 5 }),
+        chat(51, "Pinned", { folderId: 5, pinned: true }),
+        chat(52, "Archived", { folderId: 5, archived: true }),
+        chat(53, "Plans", { folderId: 5 }),
+      ],
+      folders: tree.folders,
+    };
+    const { update } = show(undefined, shown);
+    const log = [
+      reply(1, "First", 50n),
+      reply(2, "Second", 50n),
+      reply(3, "Pinned separately", 51n),
+      reply(4, "Archived", 52n),
+      reply(5, "Tomorrow", 53n),
+    ];
+    update(shown, log);
+    expect(within(work()).getByText("3")).toBeVisible();
+    expect(work()).toHaveAccessibleDescription("3 unread");
+
+    await user.click(work());
+    expect(work()).toHaveAttribute("aria-expanded", "false");
+    const more = [
+      ...log,
+      ...Array.from({ length: 97 }, (_, i) => reply(i + 6, "Later", 53n)),
+    ];
+    update(shown, more);
+    expect(within(work()).getByText("99+")).toBeVisible();
+    expect(work()).toHaveAccessibleDescription("100 unread");
+
+    await user.click(options());
+    await user.click(compactMode());
+    await user.keyboard("{Escape}");
+    await user.click(work());
+    expect(work()).toHaveAttribute("aria-expanded", "true");
+    expect(within(work()).getByText("99+")).toBeVisible();
+    expect(work()).toHaveAccessibleDescription("100 unread");
+
+    update(shown, more, "online", 50);
+    expect(within(work()).getByText("98")).toBeVisible();
+    expect(work()).toHaveAccessibleDescription("98 unread");
+    update(shown, more, "online", 53);
+    expect(work()).not.toHaveTextContent(/\d/u);
+    expect(work()).not.toHaveAccessibleDescription();
   });
 
   it("keeps the search and its results while it is switched", async () => {
