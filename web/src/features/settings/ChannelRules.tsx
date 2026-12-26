@@ -1,18 +1,9 @@
 import { XIcon } from "lucide-react";
-import { useId, useRef, useState, type ReactNode, type Ref } from "react";
+import { useRef, useState } from "react";
 
-import {
-  Button,
-  Checkbox,
-  cn,
-  Input,
-  SettingsGroup,
-  SettingsRow,
-  SettingsSection,
-  SettingsSelect,
-  Switch,
-  Textarea,
-} from "../../ui";
+import { Button, SettingsGroup, SettingsSection } from "../../ui";
+import { ContextRows, contextSummary } from "./ChannelContext";
+import { MemoryRows, sharingSummary } from "./ChannelMemory";
 import {
   changed,
   duration,
@@ -24,22 +15,29 @@ import {
   PRESETS,
 } from "./channelPresets";
 import {
-  MAX_CONTEXT,
-  RequestError,
+  ChoiceRow,
+  numberChoices,
+  SwitchRow,
+  TextRow,
+  type Choices,
+} from "./ChannelRows";
+import {
+  allowsRoom,
+  isChat,
+  MAX_IDS,
+  PROVIDERS,
+  readIds,
   type ChannelConfig,
   type Decision,
   type Incoming,
   type MatchMode,
-  type Provider,
   type ReplyPlace,
   type Rules,
   type ThreadMode,
 } from "./channels";
+import { ChannelTester } from "./ChannelTester";
 import { Expander } from "./Expander";
 import { Problem } from "./Problem";
-
-/** The values a select offers, each with its text. */
-type Choices<T> = readonly (readonly [T, string])[];
 
 const MATCH_MODES: Choices<MatchMode> = [
   ["contains", "Contains a keyword"],
@@ -64,13 +62,12 @@ const THREAD_MODES: Choices<ThreadMode> = [
 
 /** Only what the choice itself does not say. */
 const THREAD_HELP: Readonly<Partial<Record<ThreadMode, string>>> = {
-  after_mention: "Replies and keywords do not start it.",
+  after_mention:
+    "Only a mention starts it. If replies are on, a reply to the bot gets one answer.",
   after_reply: "Mentions, replies, and keywords can start it.",
 };
 
 const FOLLOW_SECONDS = [0, 300, 900, 1800, 3600, 21_600, 86_400, 604_800];
-const RETENTION_SECONDS = [0, 3600, 86_400, 604_800, 2_592_000];
-const CONTEXT_COUNTS = [0, 5, 10, 20, 30, MAX_CONTEXT];
 
 const STATUSES = [
   ["processing", "Reaction while answering"],
@@ -80,192 +77,6 @@ const STATUSES = [
 
 const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 
-/** `values` and the current one, in order, each with its text. */
-function numberChoices(
-  values: readonly number[],
-  current: number,
-  text: (value: number) => string,
-): Choices<number> {
-  return [...new Set([...values, current])]
-    .sort((a, b) => a - b)
-    .map((value) => [value, text(value)]);
-}
-
-function SwitchRow({
-  label,
-  description,
-  checked,
-  disabled,
-  onChange,
-}: {
-  readonly label: string;
-  readonly description?: ReactNode;
-  readonly checked: boolean;
-  readonly disabled: boolean;
-  readonly onChange: (checked: boolean) => void;
-}) {
-  return (
-    <SettingsRow
-      label={label}
-      description={description}
-      control={
-        <Switch
-          label={label}
-          checked={checked}
-          disabled={disabled}
-          onCheckedChange={onChange}
-        />
-      }
-    />
-  );
-}
-
-/**
- * One choice of a few; `unset` names a current value none of them is, and
- * `action` goes beside it.
- */
-function ChoiceRow<T extends string | number>({
-  label,
-  description,
-  value,
-  choices,
-  unset,
-  action,
-  disabled,
-  onChange,
-}: {
-  readonly label: string;
-  readonly description?: ReactNode;
-  readonly value: T | null;
-  readonly choices: Choices<T>;
-  readonly unset?: string;
-  readonly action?: ReactNode;
-  readonly disabled: boolean;
-  readonly onChange: (value: T) => void;
-}) {
-  return (
-    <SettingsRow
-      label={label}
-      description={description}
-      control={
-        <>
-          <SettingsSelect
-            aria-label={label}
-            value={value ?? ""}
-            disabled={disabled}
-            onChange={(event) => {
-              const picked = choices.find(
-                ([choice]) => String(choice) === event.target.value,
-              );
-              if (picked !== undefined) onChange(picked[0]);
-            }}
-          >
-            {choices.map(([choice, text]) => (
-              <option key={choice} value={choice}>
-                {text}
-              </option>
-            ))}
-            {value === null ? (
-              <option value="" disabled>
-                {unset}
-              </option>
-            ) : null}
-          </SettingsSelect>
-          {action}
-        </>
-      }
-    />
-  );
-}
-
-/**
- * A short text, saved on Enter or when focus leaves it; Escape drops what
- * was typed. Refused text stays in the field with the reason under the label.
- */
-function TextRow({
-  ref,
-  label,
-  help,
-  value,
-  placeholder,
-  maxLength,
-  disabled,
-  onCommit,
-}: {
-  readonly ref?: Ref<HTMLInputElement>;
-  readonly label: string;
-  readonly help?: string;
-  readonly value: string;
-  readonly placeholder: string;
-  readonly maxLength: number;
-  readonly disabled: boolean;
-  /** Takes the text, or tells why not. */
-  readonly onCommit: (typed: string) => string | null;
-}) {
-  const noteId = useId();
-  /** The unsaved text; null while the field shows the saved one. */
-  const [draft, setDraft] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const edit = (text: string | null) => {
-    setDraft(text);
-    setProblem(null);
-  };
-  const save = () => {
-    if (draft === null || disabled) return;
-    const refused = draft.trim() === value ? null : onCommit(draft);
-    if (refused === null) edit(null);
-    else setProblem(refused);
-  };
-  return (
-    <SettingsRow
-      label={label}
-      description={
-        problem !== null ? (
-          <span id={noteId} role="alert" className="text-destructive">
-            {problem}
-          </span>
-        ) : help === undefined ? undefined : (
-          <span id={noteId}>{help}</span>
-        )
-      }
-      control={
-        <Input
-          ref={ref}
-          aria-label={label}
-          aria-invalid={problem !== null}
-          aria-describedby={
-            problem === null && help === undefined ? undefined : noteId
-          }
-          data-settings-escape={draft === null ? undefined : ""}
-          value={draft ?? value}
-          placeholder={placeholder}
-          maxLength={maxLength}
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          enterKeyHint="done"
-          disabled={disabled}
-          onChange={(event) => {
-            edit(event.target.value);
-          }}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return;
-            if (event.key === "Enter") {
-              event.preventDefault();
-              save();
-            } else if (event.key === "Escape" && draft !== null) {
-              event.preventDefault();
-              edit(null);
-            }
-          }}
-          onBlur={save}
-        />
-      }
-    />
-  );
-}
-
 interface EditorProps {
   readonly rules: Rules;
   readonly disabled: boolean;
@@ -273,7 +84,7 @@ interface EditorProps {
 }
 
 interface ScopeProps extends EditorProps {
-  readonly provider: Provider;
+  readonly provider: "discord" | "slack";
   /** The rules of every channel, which alone cover direct messages. */
   readonly base: boolean;
 }
@@ -321,6 +132,11 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
       {answers ? (
         <ChoiceRow
           label="Where to answer"
+          description={
+            provider === "discord" && rules.reply === "thread"
+              ? "A new thread opens right away, before the answer is ready, and stays even if the answer fails."
+              : undefined
+          }
           value={rules.reply}
           choices={REPLY_PLACES}
           disabled={disabled}
@@ -333,7 +149,8 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
         label="In threads"
         description={
           !rules.mention &&
-          (threads === "mention" || threads === "after_mention")
+          (threads === "mention" ||
+            (threads === "after_mention" && !rules.replied))
             ? "Nothing counts there while mentions are off."
             : !answers && follows
               ? "Only what starts a conversation is kept."
@@ -454,7 +271,7 @@ function ReplyRows({
   provider,
   disabled,
   onChange,
-}: EditorProps & { readonly provider: Provider }) {
+}: EditorProps & { readonly provider: "discord" | "slack" }) {
   return (
     <>
       {provider === "slack" && rules.reply !== "channel" ? (
@@ -471,7 +288,7 @@ function ReplyRows({
         label="Show the bot typing"
         description={
           provider === "slack"
-            ? "A status in threads. Elsewhere, a short message that the answer replaces."
+            ? "A status in threads, with steps for longer answers where Slack supports them. Elsewhere, a short message that the answer replaces."
             : undefined
         }
         checked={rules.typing}
@@ -507,67 +324,18 @@ function ReplyRows({
   );
 }
 
-/** What answers may use besides the conversation, and who then sees it. */
-function PrivateRows({
-  rules,
-  provider,
-  users,
-  disabled,
-  onChange,
-}: EditorProps & {
-  readonly provider: Provider;
-  /** How many people are allowed by their own ID. */
-  readonly users: number;
-}) {
-  const slack = provider === "slack";
-  const id = slack ? "member ID" : "user ID";
-  return (
-    <>
-      <p className="px-3 py-1 text-sm text-muted-foreground">
-        {`Answers may give this away to everyone in the conversation. It is used only for people listed by their ${id}.${slack ? "" : " A role is not enough."}`}
-      </p>
-      {users === 0 ? (
-        <p className="px-3 py-1 text-sm text-warning">
-          {`No one is listed by ${id} yet, so nothing is used. Add people on the Access tab.`}
-        </p>
-      ) : null}
-      <SwitchRow
-        label="Use the bot’s memory"
-        description="The bot’s own notes, only to read."
-        checked={rules.memory}
-        disabled={disabled}
-        onChange={(memory) => {
-          onChange({ memory });
-        }}
-      />
-      <SwitchRow
-        label="Use your profile"
-        description="What all your bots know about you, only to read."
-        checked={rules.user_profile}
-        disabled={disabled}
-        onChange={(checked) => {
-          onChange({ user_profile: checked });
-        }}
-      />
-    </>
-  );
-}
-
 /**
  * The details, each behind a row that sums it up. What picks messages also
  * decides what is kept without an answer, so it stays while answers are off.
  */
 function MoreGroup({
   rules,
+  config,
   provider,
   base,
-  users,
   disabled,
   onChange,
-}: ScopeProps & {
-  /** How many people are allowed by their own ID. */
-  readonly users: number;
-}) {
+}: ScopeProps & { readonly config: ChannelConfig }) {
   const answers = !rules.receive_only;
   const { keywords, threads } = rules;
   const follows =
@@ -578,9 +346,7 @@ function MoreGroup({
     rules.broadcast ||
     rules.typing ||
     STATUSES.some(([key]) => rules[key] !== "");
-  let shared = "Off";
-  if (rules.memory) shared = rules.user_profile ? "Both" : "Memory";
-  else if (rules.user_profile) shared = "Profile";
+
   return (
     <SettingsGroup>
       <Expander label="Triggers">
@@ -597,9 +363,9 @@ function MoreGroup({
           description={
             provider !== "slack"
               ? undefined
-              : threads === "after_reply" || threads === "all"
-                ? "Slack has these only in threads."
-                : "No effect on Slack with the current thread choice."
+              : threads === "mention" || threads === "never"
+                ? "No effect on Slack with the current thread choice."
+                : "Slack has these only in threads."
           }
           checked={rules.replied}
           disabled={disabled}
@@ -619,7 +385,7 @@ function MoreGroup({
           <SwitchRow
             label="Direct messages"
             description={
-              rules.dm && users === 0
+              rules.dm && !config.all_users && config.users.length === 0
                 ? "Add people by their user ID first. Roles do not count here."
                 : undefined
             }
@@ -638,6 +404,23 @@ function MoreGroup({
             onChange({ ignore_others: checked });
           }}
         />
+        {answers ? (
+          <SwitchRow
+            label="Mentions by other bots"
+            description={
+              !rules.mention
+                ? "No effect while mentions are off."
+                : rules.read_bots || rules.read_webhooks
+                  ? "Never your other bots connected here."
+                  : "No effect until other bots are read, under Context."
+            }
+            checked={rules.answer_bots}
+            disabled={disabled}
+            onChange={(checked) => {
+              onChange({ answer_bots: checked });
+            }}
+          />
+        ) : null}
       </Expander>
       <Expander
         label="Keywords"
@@ -696,50 +479,33 @@ function MoreGroup({
           />
         </Expander>
       ) : null}
-      <Expander
-        label="Context"
-        value={
-          answers
-            ? rules.context === 0
-              ? "None"
-              : `Up to ${String(rules.context)} messages`
-            : rules.retention === 0
-              ? "Others not kept"
-              : duration(rules.retention)
-        }
-      >
-        {answers ? (
-          <ChoiceRow
-            label="Messages the bot reads first"
-            value={rules.context}
-            choices={numberChoices(CONTEXT_COUNTS, rules.context, (value) =>
-              value === 0 ? "None" : `Up to ${String(value)}`,
-            )}
-            disabled={disabled}
-            onChange={(context) => {
-              onChange({ context });
-            }}
-          />
-        ) : null}
-        <ChoiceRow
-          label="Keep other messages for"
-          description="Messages that start nothing, stored on your engine as context."
-          value={rules.retention}
-          choices={numberChoices(RETENTION_SECONDS, rules.retention, (value) =>
-            value === 0 ? "Don’t keep" : duration(value),
-          )}
+      {answers ? (
+        <SwitchRow
+          label="Use app tools"
+          description="People with access can ask the bot to view screens and files or run commands, within connected tool scopes and subject to normal approvals."
+          checked={rules.app_tools}
           disabled={disabled}
-          onChange={(retention) => {
-            onChange({ retention });
+          onChange={(app_tools) => {
+            onChange({ app_tools });
           }}
+        />
+      ) : null}
+      <Expander label="Context" value={contextSummary(rules)}>
+        <ContextRows
+          rules={rules}
+          provider={provider}
+          everyone={config.all_users}
+          disabled={disabled}
+          onChange={onChange}
         />
       </Expander>
       {answers ? (
-        <Expander label="Memory and profile" value={shared}>
-          <PrivateRows
+        <Expander label="Memory and profile" value={sharingSummary(rules)}>
+          <MemoryRows
             rules={rules}
+            config={config}
             provider={provider}
-            users={users}
+            base={base}
             disabled={disabled}
             onChange={onChange}
           />
@@ -749,253 +515,67 @@ function MoreGroup({
   );
 }
 
-/** What the engine's decision codes mean. */
-const REASONS: Readonly<Record<string, string>> = {
-  dm: "It is a direct message.",
-  mention: "It mentions the bot.",
-  reply: "It replies to the bot.",
-  keyword: "It matches a keyword.",
-  all: "Every message here is answered.",
-  follow: "It goes on with a conversation.",
-  receive_only: "Automatic answers are off.",
-  disabled: "The connection is off.",
-  invalid: "The message is not complete.",
-  self: "The bot sent it.",
-  unauthorized: "This person or place is not allowed.",
-  threads_off: "Threads are never answered.",
-  other_mention: "It is meant for someone else.",
-  other_bot: "Another bot is in this conversation.",
-  unmatched: "Nothing in it starts an answer.",
-};
-
-/** The decision in words; a code unknown here is left out, never shown. */
-function outcome({ action, reason, thread }: Decision, sent: Incoming): string {
-  const known = REASONS[reason];
-  const why = known === undefined ? "" : ` ${known}`;
-  if (action === "ignore") return `No answer.${why}`;
-  if (action === "store") {
-    return `No answer, but the message is kept as context.${why}`;
-  }
-  const place =
-    thread === null
-      ? sent.dm
-        ? "in the direct message"
-        : "in the channel"
-      : thread === sent.id
-        ? "in a new thread"
-        : "in the same thread";
-  return `The bot answers ${place}.${why}`;
-}
-
-function testFailure(error: unknown): string {
-  switch (error instanceof RequestError ? error.code : "") {
-    case "unauthorized":
-      return "This device can no longer use this connection.";
-    case "conflict":
-      return "The connection just changed. Try again.";
-    case "limited":
-      return "Too many requests. Wait a moment and try again.";
-    default:
-      return "The message could not be checked. Try again.";
-  }
-}
-
-/** Made-up IDs in each platform's own form; none of them is ever used. */
-const SAMPLES = {
-  discord: {
-    id: "100000000000000002",
-    thread: "100000000000000001",
-    room: "100000000000000003",
-    sender: "100000000000000004",
-  },
-  slack: {
-    id: "1700000000.000200",
-    thread: "1700000000.000100",
-    room: "D00000000",
-    sender: "U00000000",
-  },
-} as const;
-
-/** Select values that no platform ID can be. */
-const DIRECT = "direct";
-const NOBODY = "nobody";
-
-/** What the bot would do with a made-up message, asked of the engine. */
-function Tester({
+/**
+ * Gives a channel rules of its own by its ID, where every channel but the
+ * blocked ones is open and so none is listed.
+ */
+function AddRoomRow({
   config,
   provider,
-  test,
+  disabled,
+  onAdd,
 }: {
   readonly config: ChannelConfig;
-  readonly provider: keyof typeof SAMPLES;
-  readonly test: ((message: Incoming) => Promise<Decision>) | undefined;
+  readonly provider: "discord" | "slack";
+  readonly disabled: boolean;
+  /** Told a channel that is open, with or without rules of its own. */
+  readonly onAdd: (room: string) => void;
 }) {
-  const textId = useId();
-  const { rooms, users, roles } = config;
-  const [text, setText] = useState("");
-  const [room, setRoom] = useState<string | null>(null);
-  const [user, setUser] = useState<string | null>(null);
-  const [role, setRole] = useState(NOBODY);
-  const [thread, setThread] = useState(false);
-  const [mentioned, setMentioned] = useState(true);
-  const [replied, setReplied] = useState(false);
-  const [other, setOther] = useState(false);
-  const [busy, setBusy] = useState(false);
-  /** The last answer, with all it depended on. */
-  const [answer, setAnswer] = useState<{
-    readonly asked: string;
-    readonly text: string;
-    readonly failed: boolean;
-  } | null>(null);
-
-  // A choice whose ID left the connection falls back to one still there.
-  const place =
-    room === DIRECT || (room !== null && rooms.includes(room))
-      ? room
-      : (rooms[0] ?? DIRECT);
-  const sender =
-    user === NOBODY || (user !== null && users.includes(user))
-      ? user
-      : (users[0] ?? NOBODY);
-  const held = roles.includes(role) ? role : NOBODY;
-  const dm = place === DIRECT;
-  const sample = SAMPLES[provider];
-  const message: Incoming = {
-    id: sample.id,
-    room: dm ? sample.room : place,
-    thread: thread && !dm ? sample.thread : null,
-    sender: sender === NOBODY ? sample.sender : sender,
-    roles: held === NOBODY || dm ? [] : [held],
-    text,
-    dm,
-    mentioned,
-    replied,
-    other_mention: other,
-  };
-  const asked = JSON.stringify([config, message]);
-  const shown = !busy && answer?.asked === asked ? answer : null;
-
-  const check = () => {
-    if (test === undefined || busy) return;
-    setBusy(true);
-    test(message).then(
-      (decision) => {
-        setBusy(false);
-        setAnswer({ asked, text: outcome(decision, message), failed: false });
-      },
-      (error: unknown) => {
-        setBusy(false);
-        setAnswer({ asked, text: testFailure(error), failed: true });
-      },
-    );
-  };
-
+  const [added, setAdded] = useState<string | null>(null);
   return (
     <>
-      <div className="flex flex-col gap-1 px-3 py-2">
-        <label
-          htmlFor={textId}
-          className="text-base font-medium text-foreground"
-        >
-          Message
-        </label>
-        <Textarea
-          id={textId}
-          value={text}
-          rows={2}
-          maxLength={2000}
-          placeholder="What someone writes"
-          onChange={(event) => {
-            setText(event.target.value);
-          }}
-        />
-      </div>
-      <ChoiceRow
-        label="Sent in"
-        value={place}
-        choices={[
-          ...rooms.map((id) => [id, id] as const),
-          [DIRECT, "Direct message"],
-        ]}
-        disabled={false}
-        onChange={setRoom}
+      <TextRow
+        label="Channel ID"
+        help="Press Enter. It starts with the rules for all channels."
+        value=""
+        placeholder={provider === "slack" ? "C0123456789" : "Channel ID"}
+        maxLength={200}
+        disabled={disabled}
+        onCommit={(typed) => {
+          const { ids, bad } = readIds(provider, "rooms", typed);
+          const [room] = ids;
+          setAdded(null);
+          if (bad !== null) {
+            return `“${bad}” is not a ${PROVIDERS[provider]} channel ID.`;
+          }
+          if (room === undefined || ids.length > 1) {
+            return "Enter one channel ID.";
+          }
+          if (!allowsRoom(config, room)) {
+            return "This channel is blocked on the Access tab.";
+          }
+          if (
+            config.overrides[room] === undefined &&
+            Object.keys(config.overrides).length >= MAX_IDS
+          ) {
+            return `Up to ${String(MAX_IDS)} channels can have their own rules.`;
+          }
+          setAdded(room);
+          onAdd(room);
+          return null;
+        }}
       />
-      <ChoiceRow
-        label="Sent by"
-        value={sender}
-        choices={[
-          ...users.map((id) => [id, id] as const),
-          [NOBODY, "Someone not listed"],
-        ]}
-        disabled={false}
-        onChange={setUser}
-      />
-      {roles.length === 0 || dm ? null : (
-        <ChoiceRow
-          label="Their role"
-          value={held}
-          choices={[
-            [NOBODY, "No listed role"],
-            ...roles.map((id) => [id, id] as const),
-          ]}
-          disabled={false}
-          onChange={setRole}
-        />
-      )}
-      <div className="flex flex-wrap gap-x-5 px-3 py-1">
-        <Checkbox
-          label="Mentions the bot"
-          checked={mentioned}
-          onCheckedChange={setMentioned}
-        />
-        <Checkbox
-          label="Replies to the bot"
-          checked={replied}
-          onCheckedChange={setReplied}
-        />
-        <Checkbox
-          label="Mentions someone else"
-          checked={other}
-          onCheckedChange={setOther}
-        />
-        {dm ? null : (
-          <Checkbox
-            label="In a new thread"
-            checked={thread}
-            onCheckedChange={setThread}
-          />
-        )}
-      </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={test === undefined}
-          aria-busy={busy}
-          onClick={check}
-        >
-          Check message
-        </Button>
-        {shown?.failed === true ? (
-          <Problem>{shown.text}</Problem>
-        ) : (
-          <p
-            role="status"
-            className={cn(
-              "min-w-0 flex-1 basis-1/2 text-sm",
-              shown === null
-                ? "text-muted-foreground"
-                : "font-medium text-foreground",
-            )}
-          >
-            {test === undefined
-              ? "Available once the channel is on and saved."
-              : busy
-                ? "Checking…"
-                : (shown?.text ?? "Nothing is sent or stored.")}
-          </p>
-        )}
-      </div>
+      <p
+        role="status"
+        className="
+          px-3 py-1 text-sm wrap-break-word text-muted-foreground
+          empty:py-0
+        "
+      >
+        {added !== null && config.overrides[added] !== undefined
+          ? `${added} has its own rules. Choose it above, under “Rules for”.`
+          : ""}
+      </p>
     </>
   );
 }
@@ -1022,8 +602,19 @@ export function ChannelRules({
 }) {
   /** The channel whose rules are shown; empty is all of them. */
   const [chosen, setChosen] = useState("");
-  const { provider, rooms, overrides } = config;
-  if (provider !== "discord" && provider !== "slack") return null;
+  const { provider, overrides } = config;
+  if (!isChat(provider)) return null;
+  // With every channel open, only those with their own rules are known. One
+  // that just lost them stays until another is chosen.
+  const rooms = config.all_rooms
+    ? [
+        ...new Set([
+          ...Object.keys(overrides),
+          ...(chosen === "" ? [] : [chosen]),
+        ]),
+      ].filter((id) => allowsRoom(config, id))
+    : config.rooms;
+  const ownCount = Object.keys(overrides).length;
 
   const room = rooms.includes(chosen) ? chosen : "";
   const own = room === "" ? undefined : overrides[room];
@@ -1105,16 +696,37 @@ export function ChannelRules({
           // Text typed for one channel never lands in another.
           key={room}
           rules={rules}
+          config={config}
           provider={provider}
           base={room === ""}
-          users={config.users.length}
           disabled={disabled}
           onChange={change}
         />
       )}
       <SettingsGroup>
+        {config.all_rooms ? (
+          <Expander
+            label="Own rules for a channel"
+            value={ownCount === 0 ? "None" : String(ownCount)}
+          >
+            <AddRoomRow
+              config={config}
+              provider={provider}
+              disabled={disabled}
+              onAdd={(id) => {
+                setChosen(id);
+                if (overrides[id] === undefined) {
+                  onChange({
+                    ...config,
+                    overrides: { ...overrides, [id]: config.rules },
+                  });
+                }
+              }}
+            />
+          </Expander>
+        ) : null}
         <Expander id="channel-tester" label="Try a message">
-          <Tester config={config} provider={provider} test={test} />
+          <ChannelTester config={config} provider={provider} test={test} />
         </Expander>
       </SettingsGroup>
     </SettingsSection>

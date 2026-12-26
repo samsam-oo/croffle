@@ -5,6 +5,8 @@ import { Button, cn } from "../../ui";
 export interface Tab<T extends string> {
   readonly id: T;
   readonly label: string;
+  /** Marks a tab that holds a change that was not saved. */
+  readonly unsaved?: boolean | undefined;
 }
 
 /** The DOM ID of a tab, to move the focus to it. */
@@ -13,8 +15,9 @@ export function tabId(base: string, id: string): string {
 }
 
 /**
- * The parts of one channel as a segmented bar of tabs. Arrow keys, Home, and
- * End move and choose at once; only the chosen tab takes Tab.
+ * The parts of one channel or bot as a segmented bar of tabs. Arrow keys,
+ * Home, and End move and choose at once; only the chosen tab takes Tab. On a
+ * phone each tab is as wide as its label needs, elsewhere all are the same.
  */
 export function ChannelTabs<T extends string>({
   base,
@@ -62,7 +65,7 @@ export function ChannelTabs<T extends string>({
       }}
       className="flex gap-0.5 rounded-lg bg-input p-0.5"
     >
-      {tabs.map(({ id, label: name }) => {
+      {tabs.map(({ id, label: name, unsaved = false }) => {
         const selected = id === active;
         return (
           <Button
@@ -78,7 +81,10 @@ export function ChannelTabs<T extends string>({
               onChange(id);
             }}
             className={cn(
-              "min-w-0 flex-1 px-2 text-sm",
+              `
+                min-w-0 flex-auto px-2 text-sm
+                sm:flex-1
+              `,
               selected &&
                 `
                   bg-surface-raised font-semibold text-foreground shadow-sm
@@ -86,7 +92,20 @@ export function ChannelTabs<T extends string>({
                 `,
             )}
           >
-            {name}
+            {unsaved ? (
+              <>
+                <span className="relative">
+                  {name}
+                  <span className="sr-only">, not saved</span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 shrink-0 rounded-full bg-destructive"
+                />
+              </>
+            ) : (
+              name
+            )}
           </Button>
         );
       })}

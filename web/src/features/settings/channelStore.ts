@@ -1,5 +1,6 @@
 /**
- * Autosave of the channel connections on the Channels page.
+ * Autosave of the channel connections, on the Channels page and in each bot's
+ * channel permissions.
  *
  * Every request goes out one at a time, in order, so an answer is never older
  * than the state it replaces. Changes made while a write runs go out as one
