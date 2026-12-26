@@ -1,5 +1,11 @@
-import { Check, Info, TriangleAlert } from "lucide-react";
-import { useId, type ReactNode } from "react";
+import {
+  CircleCheck,
+  CircleDashed,
+  Info,
+  MonitorCog,
+  TriangleAlert,
+} from "lucide-react";
+import { useId, type ReactNode, type Ref } from "react";
 
 import { Button, cn } from "../../ui";
 import { Problem } from "../settings/Problem";
@@ -18,8 +24,8 @@ const RESTART = "Restart the node so that bots can use Cua Driver.";
 const list = new Intl.ListFormat("en", { type: "conjunction" });
 
 const TONES = {
-  ready: { icon: Check, color: "text-success" },
-  missing: { icon: TriangleAlert, color: "text-warning" },
+  ready: { icon: CircleCheck, color: "text-success" },
+  missing: { icon: CircleDashed, color: "text-warning" },
   open: { icon: Info, color: "text-muted-foreground" },
 } as const;
 
@@ -47,31 +53,30 @@ interface DriverRow {
 const DRIVER_ROWS: Readonly<Record<DriverState, DriverRow>> = {
   missing: {
     tone: "missing",
-    detail: "Bots need Cua Driver, which is not installed",
+    detail: "Cua Driver isn’t installed",
     hint: "Put CuaDriver in Applications",
     button: { label: "Get Cua Driver", action: "install" },
   },
   invalid: {
     tone: "missing",
-    detail: "The installed Cua Driver could not be verified",
+    detail: "Cua Driver couldn’t be verified",
     hint: "Replace CuaDriver in Applications with the official app",
     button: { label: "Get Cua Driver", action: "install" },
   },
   outdated: {
     tone: "missing",
-    detail: "The installed Cua Driver is too old",
+    detail: "Cua Driver is out of date",
     hint: "Update it to 0.78.0 or later",
     button: { label: "Update Cua Driver", action: "install" },
   },
   custom: {
     tone: "open",
-    detail: "Your own driver, set with CROFFLE_CUA_DRIVER",
-    hint: "Check its macOS access yourself.",
+    detail: "Custom driver · CROFFLE_CUA_DRIVER",
+    hint: "Check its permissions in System Settings.",
   },
   available: {
     tone: "open",
-    detail:
-      "Installed · Needs Screen Recording and Accessibility for Cua Driver",
+    detail: "Cua Driver installed · Permissions not checked",
     button: { label: "Check access", action: "driver" },
   },
   needs_permissions: {
@@ -104,15 +109,22 @@ function Row({
 }) {
   const { icon: Icon, color } = TONES[tone];
   return (
-    <li className="flex min-w-0 items-center gap-3 text-sm">
-      <Icon aria-hidden="true" className={cn("size-4 shrink-0", color)} />
-      <div className="min-w-0 flex-1 wrap-break-word">
-        <p className="font-medium text-foreground">{name}</p>
-        <p className="text-muted-foreground">{detail}</p>
-        {hint === null ? null : <p className="text-foreground">{hint}</p>}
+    <li className="flex min-w-0 items-start gap-2 px-2 py-2 text-sm">
+      <Icon
+        aria-hidden="true"
+        className={cn("mt-0.5 size-4 shrink-0", color)}
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-1 wrap-anywhere">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <div className="min-w-0 grow basis-1/2">
+            <p className="font-medium">{name}</p>
+            <p className="text-xs text-muted-foreground">{detail}</p>
+          </div>
+          {button}
+        </div>
+        {hint === null ? null : <p className="text-xs">{hint}</p>}
         <Problem>{problem}</Problem>
       </div>
-      {button}
     </li>
   );
 }
@@ -120,15 +132,23 @@ function Row({
 /** What to do by hand, without an app that can tell or open anything. */
 function ManualSteps() {
   return (
-    <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm">
-      <li className="wrap-break-word">
-        For bots, put CuaDriver 0.78.0 or later in Applications. Get it at{" "}
-        <span className="select-all">{DRIVER_PAGE}</span>.
+    <ol
+      className="
+        flex list-decimal flex-col gap-2 rounded-lg bg-input py-3 pr-3 pl-8
+        text-sm
+        marker:text-muted-foreground
+      "
+    >
+      <li className="wrap-anywhere">
+        For bots, install CuaDriver 0.78.0 or later in Applications.
+        <span className="block text-xs text-muted-foreground select-all">
+          {DRIVER_PAGE}
+        </span>
       </li>
       <li>
         In System Settings → Privacy &amp; Security, turn on both croffle and
-        CuaDriver under Screen Recording and under Accessibility. Add a missing
-        one with +.
+        CuaDriver under Screen Recording and Accessibility. Use + to add a
+        missing app.
       </li>
       <li>Quit and reopen croffle.</li>
     </ol>
@@ -145,13 +165,19 @@ function Rows({
   readonly disabled: boolean;
 }) {
   const { status, pending, opened, refused, restart, act, check } = setup;
-  if (status === null) return null;
+  if (status === null) {
+    return (
+      <p className="rounded-lg bg-input p-3 text-sm text-muted-foreground">
+        Checking what macOS allows…
+      </p>
+    );
+  }
 
   const button = (name: string, label: string, action: SetupAction) => {
     const busy = pending === action;
     return (
       <Button
-        variant="outline"
+        variant="secondary"
         size="sm"
         aria-label={`${busy ? "Opening…" : label}: ${name}`}
         // Stays enabled meanwhile to keep the focus.
@@ -202,7 +228,7 @@ function Rows({
   } else if (status.driver === "unknown") {
     driverButton = (
       <Button
-        variant="outline"
+        variant="secondary"
         size="sm"
         aria-label="Check again: Computer Use"
         disabled={disabled || pending !== null}
@@ -217,7 +243,7 @@ function Rows({
     <ul
       aria-label="Screen on this Mac"
       aria-live="polite"
-      className="flex min-w-0 flex-col gap-3"
+      className="flex min-w-0 flex-col rounded-lg bg-input p-1"
     >
       {grant("Live view", status.recording, "Screen Recording", "recording")}
       {grant(
@@ -246,10 +272,13 @@ function Rows({
  * it, and so does each row without the others.
  */
 export function ScreenSetup({
+  ref,
   setup,
   running,
   disabled,
 }: {
+  /** Where "Set up screen" lands in the access form. */
+  readonly ref: Ref<HTMLElement>;
   readonly setup: ScreenSetupControl;
   /** Whether the node runs, so that it has to restart to find a new driver. */
   readonly running: boolean;
@@ -258,15 +287,41 @@ export function ScreenSetup({
   const titleId = useId();
   const { support, status, failed, check } = setup;
   if (support === null) return null;
+  const ready =
+    status !== null &&
+    status.recording &&
+    status.accessibility &&
+    status.driver === "ready" &&
+    !setup.restart;
   return (
     <section
+      ref={ref}
+      tabIndex={-1}
       aria-labelledby={titleId}
       data-slot="screen-setup"
-      className="flex min-w-0 flex-col gap-2 border-t border-border pt-4"
+      className="
+        flex min-w-0 flex-col gap-2 rounded-lg
+        focus-visible:outline-2 focus-visible:outline-offset-2
+        focus-visible:outline-ring
+      "
     >
-      <h3 id={titleId} className="text-sm font-medium text-foreground">
-        Screen on this Mac
-      </h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3
+          id={titleId}
+          className="flex items-center gap-2 text-sm font-semibold"
+        >
+          <MonitorCog
+            aria-hidden="true"
+            className="size-4 text-muted-foreground"
+          />
+          Screen on this Mac
+        </h3>
+        {ready ? null : (
+          <span className="text-xs text-muted-foreground">
+            Can finish later
+          </span>
+        )}
+      </div>
       {support === "manual" || failed ? (
         <>
           {failed ? (
@@ -277,14 +332,7 @@ export function ScreenSetup({
           <ManualSteps />
         </>
       ) : (
-        <>
-          <p className="text-sm text-muted-foreground">
-            {status === null
-              ? "Checking what macOS allows…"
-              : "macOS allows croffle and Cua Driver separately."}
-          </p>
-          <Rows setup={setup} running={running} disabled={disabled} />
-        </>
+        <Rows setup={setup} running={running} disabled={disabled} />
       )}
     </section>
   );
@@ -318,15 +366,20 @@ export function ScreenNotice({
   return (
     <div
       data-slot="screen-notice"
-      className="flex min-w-0 items-center gap-3 text-sm"
+      className="
+        flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-warning/10 px-3
+        py-2 text-sm
+      "
     >
-      <TriangleAlert
-        aria-hidden="true"
-        className="size-4 shrink-0 text-warning"
-      />
-      <p className="min-w-0 flex-1 text-foreground">{text}</p>
+      <div className="flex min-w-0 grow basis-1/2 items-start gap-2">
+        <TriangleAlert
+          aria-hidden="true"
+          className="mt-0.5 size-4 shrink-0 text-warning"
+        />
+        <p>{text}</p>
+      </div>
       <Button
-        variant="outline"
+        variant="secondary"
         size="sm"
         disabled={disabled}
         onClick={onReview}

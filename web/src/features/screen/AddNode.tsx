@@ -1,8 +1,11 @@
 import {
   Check,
   ClipboardCopy,
+  Clock,
   Copy,
   Eye,
+  EyeOff,
+  Monitor,
   Plus,
   RefreshCw,
   TriangleAlert,
@@ -84,20 +87,28 @@ function Choices<T extends string>({
   readonly onChange: (value: T) => void;
 }) {
   return (
-    <div role="group" aria-label={label} className="flex flex-wrap gap-2">
-      {options.map((option) => (
-        <Button
-          key={option.value}
-          variant={option.value === value ? "secondary" : "ghost"}
-          size="sm"
-          aria-pressed={option.value === value}
-          onClick={() => {
-            onChange(option.value);
-          }}
-        >
-          {option.label}
-        </Button>
-      ))}
+    <div
+      role="group"
+      aria-label={label}
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1"
+    >
+      <span className="text-sm font-medium">{label}</span>
+      <div className="flex max-w-full flex-wrap gap-1 rounded-lg bg-input p-1">
+        {options.map((option) => (
+          <Button
+            key={option.value}
+            variant="ghost"
+            size="sm"
+            className="max-w-full grow px-2 whitespace-normal"
+            aria-pressed={option.value === value}
+            onClick={() => {
+              onChange(option.value);
+            }}
+          >
+            {option.label}
+          </Button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -113,28 +124,32 @@ function Command({
 }) {
   const labelId = useId();
   return (
-    <div role="group" aria-labelledby={labelId} className="flex flex-col gap-1">
+    <div
+      role="group"
+      aria-labelledby={labelId}
+      className="flex min-w-0 flex-col gap-1 rounded-lg bg-input px-3 py-2"
+    >
       <div className="flex items-center justify-between gap-2">
-        <p id={labelId} className="min-w-0 text-xs font-medium text-foreground">
+        <p id={labelId} className="min-w-0 text-sm font-medium">
           {label}
         </p>
         {onCopy === null ? null : (
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
+            className="-my-1 -mr-2 px-2"
             onClick={() => {
               onCopy(command);
             }}
           >
             <Copy aria-hidden="true" className="size-4" />
-            Copy command
+            <span className="max-sm:sr-only">Copy command</span>
           </Button>
         )}
       </div>
       <pre
         className="
-          rounded-lg bg-surface-sunken px-3 py-2 font-mono text-sm
-          wrap-break-word whitespace-pre-wrap text-foreground
+          font-mono text-xs leading-normal wrap-anywhere whitespace-pre-wrap
         "
       >
         <code>{command}</code>
@@ -143,43 +158,45 @@ function Command({
   );
 }
 
-function Steps({
-  method,
-  bundle,
+function Step({
+  number,
+  title,
+  children,
 }: {
-  readonly method: Method;
-  /** Pairs from the expanded Mac bundle instead of building a checkout. */
-  readonly bundle: boolean;
+  readonly number: number;
+  readonly title: string;
+  readonly children: ReactNode;
 }) {
-  const open = bundle
-    ? "On the Mac, open Terminal in the expanded croffle bundle folder, the one with croffle-node and CuaDriver.app in it. It needs macOS 14 or later and nothing else to install or build."
-    : "Open a terminal in the folder of a croffle checkout you trust. It needs Rust’s cargo; there are no published binaries.";
-  const items =
-    method === "clipboard"
-      ? [
-          open,
-          "Copy the command and paste it into the terminal. Do not press Enter yet.",
-          "Click Copy link, then press Enter. The command reads the link from the clipboard when pairing starts, so copy nothing else until it finishes.",
-        ]
-      : [
-          open,
-          "Copy the command, paste it into the terminal, and press Enter.",
-          "When it asks for the link, click Copy link, paste the link at the prompt, and press Enter. The link shows on screen but stays out of the shell history.",
-        ];
   return (
-    <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm">
-      {items.map((item) => (
-        <li key={item}>{item}</li>
-      ))}
-    </ol>
+    <div className="flex min-w-0 flex-col gap-2">
+      <h3 className="flex items-center gap-2 text-base font-semibold">
+        <span
+          className="
+            flex h-6 w-6 shrink-0 items-center justify-center rounded-full
+            bg-secondary text-xs text-secondary-foreground
+          "
+        >
+          {number}
+        </span>
+        {title}
+      </h3>
+      {children}
+    </div>
   );
 }
 
 function Caution({ children }: { readonly children: ReactNode }) {
   return (
-    <p className="flex items-start gap-2 text-sm text-warning">
-      <TriangleAlert aria-hidden="true" className="size-4 shrink-0" />
-      <span>{children}</span>
+    <p
+      className="
+        flex items-start gap-2 rounded-lg bg-warning/10 px-3 py-2 text-sm
+      "
+    >
+      <TriangleAlert
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 text-warning"
+      />
+      <span className="min-w-0 wrap-anywhere">{children}</span>
     </p>
   );
 }
@@ -365,8 +382,14 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
       break;
     case "ready":
       linkStatus = (
-        <p className="text-sm text-muted-foreground">
-          {`Link works once and expires in ${remaining(invite.expires - invite.now)}.${aiControl ? "" : " If the install takes longer, get a new link and run the pairing line alone."}`}
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Clock aria-hidden="true" className="size-4 shrink-0" />
+          <span>
+            One-time link expires in{" "}
+            <span className="font-medium text-foreground tabular-nums">
+              {remaining(invite.expires - invite.now)}
+            </span>
+          </span>
         </p>
       );
       break;
@@ -383,8 +406,8 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
         <p className="flex items-start gap-2 text-sm text-foreground">
           <Check aria-hidden="true" className="size-4 shrink-0 text-success" />
           <span>
-            The node is paired and waits for approval. Approve what it may do
-            under Nodes, then start it with the line below.
+            The node is paired and waits for approval. Choose Done, then Review
+            under Nodes.
           </span>
         </p>
       );
@@ -393,90 +416,163 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
 
   return (
     <>
-      <DialogHeader>
-        <DialogTitle>Add node</DialogTitle>
-        <DialogDescription>
-          {aiControl
-            ? "Pair the croffle bundle on the Mac it should control with a one-time link. The commands never contain the link."
-            : "Install croffle-node on the computer it should control and pair it with a one-time link. The commands never contain the link."}
+      <DialogHeader
+        className="
+          shrink-0 pt-5 pb-3 pl-4
+          sm:pr-16 sm:pl-6
+        "
+      >
+        <DialogTitle className="flex items-center gap-2">
+          <Monitor aria-hidden="true" className="size-5" />
+          Add node
+        </DialogTitle>
+        <DialogDescription className="sr-only">
+          Pair a computer with a one-time link, then approve its access in
+          Nodes. The commands never contain the link.
         </DialogDescription>
       </DialogHeader>
-      <div className="flex flex-col gap-3">
+      <div
+        className="
+          flex min-h-0 flex-col gap-5 overflow-y-auto overscroll-contain px-4
+          pt-1 pb-4
+          sm:px-6
+        "
+      >
         {loopback ? (
           <Caution>
-            This app is open at a loopback address, so the link only works for a
-            node on this computer. To add another computer, open the app at an
-            address that computer can reach and add the node from there.
+            This link only works on this computer. To pair another computer,
+            open croffle at an address it can reach instead of a loopback
+            address.
           </Caution>
         ) : null}
-        <Choices
-          label="Operating system"
-          options={OPERATING_SYSTEMS}
-          value={os}
-          onChange={setOs}
-        />
-        {os === "macos" ? (
-          <div className="flex flex-col gap-1">
-            <p className="text-xs font-medium text-foreground">
-              AI screen control (off unless you turn it on)
-            </p>
+        <Step number={1} title="Computer setup">
+          <Choices
+            label="Operating system"
+            options={OPERATING_SYSTEMS}
+            value={os}
+            onChange={(next) => {
+              setOs(next);
+              setNotice("");
+            }}
+          />
+          {os === "macos" ? (
             <Choices
               label="AI screen control"
               options={AI_CONTROLS}
               value={ai}
-              onChange={setAi}
+              onChange={(next) => {
+                setAi(next);
+                setNotice("");
+              }}
             />
-          </div>
-        ) : null}
-        {aiControl ? <AiControlRisk /> : null}
-        <Choices
-          label="How the node reads the link"
-          options={METHODS}
-          value={method}
-          onChange={setMethod}
-        />
-        <Steps method={method} bundle={aiControl} />
-        {method === "clipboard" && os === "linux" ? (
-          <p className="text-xs text-muted-foreground">
-            Needs wl-paste, xclip, or xsel in bash or zsh. Over SSH or without a
-            desktop, use Terminal prompt.
-          </p>
-        ) : null}
-        {aiControl ? (
-          <>
-            <Command
-              label="Pair (first time only)"
-              command={MACOS_BUNDLE_PAIR[method]}
-              onCopy={copyPairCommand}
-            />
+          ) : null}
+          {aiControl ? <AiControlRisk /> : null}
+          <Choices
+            label="How the node reads the link"
+            options={METHODS}
+            value={method}
+            onChange={(next) => {
+              setMethod(next);
+              setNotice("");
+            }}
+          />
+          {method === "clipboard" && os === "linux" ? (
             <p className="text-xs text-muted-foreground">
-              Already paired this Mac? Skip the link and this command: the
-              bundle uses the pairing saved on this Mac. Stop the node if it is
-              running, then continue with the steps below.
+              Clipboard needs wl-paste, xclip, or xsel in bash or zsh. Over SSH
+              or without a desktop, use Terminal prompt.
             </p>
-          </>
-        ) : (
-          <>
-            <Command
-              label="Install and pair"
-              command={installAndPairCommand(os, method)}
-              onCopy={copyPairCommand}
-            />
-            <Command
-              label="Pair only (already installed)"
-              command={pairCommand(os, method)}
-              onCopy={copyPairCommand}
-            />
-          </>
-        )}
-        {canCopy ? null : (
-          <p className="text-xs text-muted-foreground">
-            This page is not on HTTPS or localhost, so the browser does not let
-            it copy. Select the text and copy it yourself, and use Show link for
-            the link.
+          ) : null}
+        </Step>
+        <Step number={2} title="Pair in the terminal">
+          <p className="text-sm text-muted-foreground">
+            {aiControl
+              ? "On macOS 14 or later, open Terminal in the expanded bundle folder with croffle-node and CuaDriver.app. Nothing to build or install."
+              : "Open a terminal in a trusted croffle checkout. Building the node requires Rust’s cargo; there are no published binaries."}
           </p>
-        )}
-        {linkStatus}
+          {canCopy ? null : (
+            <p className="text-sm text-muted-foreground">
+              Outside HTTPS or localhost, select and copy the text yourself. Use
+              Show link to copy the link.
+            </p>
+          )}
+          <p className="text-sm">
+            {method === "clipboard" ? (
+              <>
+                Paste the command.{" "}
+                <strong className="font-semibold">
+                  Before pressing Enter,
+                </strong>{" "}
+                {canCopy ? "choose Copy link" : "copy the one-time link"}. Press
+                Enter and leave the clipboard unchanged until pairing finishes.
+              </>
+            ) : (
+              <>
+                Paste the command and press Enter. When prompted, copy the link,
+                paste it and press Enter. The link appears on screen but stays
+                out of shell history.
+              </>
+            )}
+          </p>
+          {aiControl ? (
+            <>
+              <Command
+                label="Pair (first time only)"
+                command={MACOS_BUNDLE_PAIR[method]}
+                onCopy={copyPairCommand}
+              />
+              <p className="text-xs text-muted-foreground">
+                Already paired this Mac? Skip the link and this command. The
+                bundle uses the saved pairing. Stop the node if it’s running,
+                then continue below.
+              </p>
+            </>
+          ) : (
+            <>
+              <Command
+                label="Install and pair"
+                command={installAndPairCommand(os, method)}
+                onCopy={copyPairCommand}
+              />
+              <Command
+                label="Pair only (already installed)"
+                command={pairCommand(os, method)}
+                onCopy={copyPairCommand}
+              />
+              <p className="text-xs text-muted-foreground">
+                If the link expires during installation, get a new link and use
+                Pair only. Neither command contains the link.
+              </p>
+            </>
+          )}
+        </Step>
+        <Step number={3} title="Approve and start">
+          <p className="text-sm text-muted-foreground">
+            Choose Review under Nodes. The computer can’t act until you approve
+            its permissions. Files stay in the working folder; shell commands
+            {aiControl ? " and AI screen control" : ""} can go beyond it.
+          </p>
+          {aiControl ? <AiControlSetup /> : null}
+          <Command
+            label={
+              aiControl
+                ? "Start the node with AI screen control"
+                : "Start the node"
+            }
+            command={aiControl ? MACOS_BUNDLE_RUN : RUN_COMMAND[os]}
+            onCopy={copyRunCommand}
+          />
+        </Step>
+      </div>
+      <div
+        className="
+          flex max-h-1/2 shrink-0 flex-col gap-2 overflow-y-auto bg-input px-4
+          py-3
+          sm:px-6 sm:py-4
+        "
+      >
+        <div aria-live={invite.phase === "ready" ? "off" : "polite"}>
+          {linkStatus}
+        </div>
         {shown && link !== null ? (
           <Input
             readOnly
@@ -484,15 +580,22 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
             value={link}
             autoComplete="off"
             spellCheck={false}
-            className="font-mono"
+            className="bg-surface-raised font-mono"
             onFocus={(event) => {
               event.currentTarget.select();
             }}
           />
         ) : null}
-        <div className="flex flex-wrap gap-2">
+        <DialogFooter
+          className="
+            flex-row flex-wrap items-center
+            sm:justify-start
+          "
+        >
           {canCopy ? (
             <Button
+              size="sm"
+              className="max-sm:px-2"
               disabled={link === null}
               onClick={() => {
                 if (link !== null) {
@@ -510,43 +613,51 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
               Copy link
             </Button>
           ) : null}
-          {shown ? null : (
-            <Button
-              variant="outline"
-              disabled={link === null}
-              onClick={() => {
-                setShown(true);
-              }}
-            >
+          <Button
+            size="sm"
+            variant={canCopy ? "ghost" : "default"}
+            className="max-sm:px-2"
+            disabled={link === null}
+            aria-expanded={shown}
+            onClick={() => {
+              setShown(!shown);
+            }}
+          >
+            {shown ? (
+              <EyeOff aria-hidden="true" className="size-4" />
+            ) : (
               <Eye aria-hidden="true" className="size-4" />
-              Show link
-            </Button>
-          )}
+            )}
+            {shown ? "Hide link" : "Show link"}
+          </Button>
           {invite.phase === "loading" || invite.phase === "ready" ? null : (
-            <Button variant="outline" onClick={renew}>
+            <Button variant="secondary" size="sm" onClick={renew}>
               <RefreshCw aria-hidden="true" className="size-4" />
               New link
             </Button>
           )}
-        </div>
-        <p role="status" className="text-sm text-foreground">
+          <DialogClose asChild>
+            <Button
+              variant={invite.phase === "paired" ? "default" : "ghost"}
+              size="sm"
+              className="
+                ml-auto
+                max-sm:px-2
+              "
+            >
+              Done
+            </Button>
+          </DialogClose>
+        </DialogFooter>
+        <p
+          role="status"
+          className="
+            text-sm text-foreground
+            empty:hidden
+          "
+        >
           {notice}
         </p>
-        <p className="text-xs text-muted-foreground">
-          {aiControl
-            ? "After pairing, the node shows under Nodes as pending approval and does nothing until you approve it. Its commands and files stay inside the folder it is given; AI screen control does not."
-            : "After pairing, the node shows under Nodes as pending approval and does nothing until you approve it. Then start it; it works only inside the folder it is given."}
-        </p>
-        {aiControl ? <AiControlSetup /> : null}
-        <Command
-          label={
-            aiControl
-              ? "Start the node with AI screen control"
-              : "Start the node"
-          }
-          command={aiControl ? MACOS_BUNDLE_RUN : RUN_COMMAND[os]}
-          onCopy={copyRunCommand}
-        />
       </div>
     </>
   );
@@ -563,13 +674,14 @@ export function AddNode({ engine }: { readonly engine: AddNodeEngine }) {
           Add node
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent
+        className="max-h-full node-dialog-width gap-0 overflow-hidden p-0"
+        onKeyDown={(event) => {
+          // The Settings window underneath has its own keyboard shortcuts.
+          event.stopPropagation();
+        }}
+      >
         {open ? <AddNodeContent engine={engine} /> : null}
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="ghost">Done</Button>
-          </DialogClose>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

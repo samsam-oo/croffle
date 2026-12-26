@@ -252,6 +252,9 @@ it.each([
     await user.click(
       await dialog.findByRole("button", { name: "Set up screen" }),
     );
+    expect(
+      dialog.getByRole("region", { name: "Screen on this Mac" }),
+    ).toHaveFocus();
     await user.click(
       dialog.getByRole("button", { name: `${label}: Computer Use` }),
     );
@@ -343,7 +346,8 @@ it.each(["ready", "available", "custom"] as const)(
 
 it("does not check for a node whose screen the server withholds", async () => {
   const dialog = open({ ...RUNNING, granted_scopes: 27, effective_scopes: 27 });
-  expect(await dialog.findByText("Off on the server: Screen")).toBeVisible();
+  const withheld = await dialog.findByText("Off on the server");
+  expect(withheld.parentElement).toHaveTextContent("Screen");
   comeBack();
   expect(mac.status).not.toHaveBeenCalled();
 });

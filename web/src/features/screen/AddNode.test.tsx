@@ -372,6 +372,13 @@ describe("Add node", () => {
       `${ORIGIN}/#pair=${TOKEN}`,
     );
 
+    await user.click(within(dialog).getByRole("button", { name: "Hide link" }));
+    expect(document.body.innerHTML).not.toContain(TOKEN);
+    await user.click(within(dialog).getByRole("button", { name: "Show link" }));
+    expect(within(dialog).getByLabelText("Pairing link")).toHaveValue(
+      `${ORIGIN}/#pair=${TOKEN}`,
+    );
+
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(document.body.innerHTML).not.toContain(TOKEN);

@@ -879,8 +879,12 @@ describe("a node linked with the device that set it up", () => {
     expect(pending).toHaveTextContent(
       "Only what is also allowed on that computer works.",
     );
-    expect(pending).toHaveTextContent(/Browser lets bots use this node's own/);
-    expect(pending).toHaveTextContent(/MCP lets bots use the MCP servers/);
+    const review = within(pending);
+    await user.click(review.getByText("About Browser and MCP"));
+    expect(
+      review.getByText(/Browser lets bots use this node's own/),
+    ).toBeVisible();
+    expect(review.getByText(/MCP lets bots use the MCP servers/)).toBeVisible();
   });
 
   it("tells which granted scopes its computer does not offer", async () => {
