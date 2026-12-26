@@ -145,7 +145,7 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::api::{bot_model, device, read_json, read_json_within, respond};
+use crate::api::{device, optional_object, read_json, read_json_within, respond};
 use crate::documents::Unique;
 use crate::http::{self, AppState};
 use crate::settings::{self, Approvals, BotAi, Helper, Learning, Permissions, Step};
@@ -553,7 +553,7 @@ struct Choose {
     steps: Option<Vec<Step>>,
     #[serde(default, deserialize_with = "settings::present")]
     expected_steps: Option<Vec<Step>>,
-    #[serde(default, deserialize_with = "bot_model")]
+    #[serde(default, deserialize_with = "optional_object")]
     default_model: Option<BotModel>,
 }
 

@@ -395,6 +395,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0171](adr/0171-this-computer-in-nodes-settings.md) | This computer in Nodes settings | proposed; desktop node controls in Settings instead of a popup; supersedes 0143, 0146, 0153 and 0165 in part |
 | [0173](adr/0173-focus-when-switching-chats.md) | Focus when switching chats | proposed; a mouse click focuses the message box even on narrow screens; amends 0027 item 3 |
 | [0175](adr/0175-server-warning-above-both-panes.md) | Server warning above both panes | proposed; moves the lost connection notice from the chat list to the top of the workspace; amends 0114 item 10 |
+| [0177](adr/0177-apply-desktop-node-access.md) | Apply desktop node access without turning it on | proposed; preserve the start choice, change bots live and check for competing grant edits; amends 0171 and 0117 in part |
 
 
 ## Adding an ADR

@@ -60,6 +60,7 @@
 //! [`MAX_DOCUMENT_BYTES`], `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
 //! `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
 //! `/api/ai/dreams`, bounded by [`MAX_IDEA_BYTES`],
+//! `/api/nodes/{id}/scopes`, bounded by [`MAX_NODE_GRANT_BYTES`],
 //! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/notifications`
 //! and `/api/notifications/web`,
 //! bounded by [`MAX_NOTIFICATIONS_BYTES`], `/api/mcp`, bounded by
@@ -144,6 +145,9 @@ pub const MAX_IDEA_BYTES: usize = 64 * 1024;
 /// Largest accepted JSON request body of `POST /api/chat/tree`, in bytes:
 /// a group chat of the most members with the longest IDs and title fits.
 pub const MAX_TREE_BYTES: usize = 4 * 1024;
+/// Largest `POST /api/nodes/{id}/scopes` body, including two lists of up to
+/// 128 bot IDs each (the proposed grant and the one the device reviewed).
+pub const MAX_NODE_GRANT_BYTES: usize = 8 * 1024;
 /// Largest accepted notification registration body in bytes, for either
 /// a gateway send token or a Web Push subscription.
 pub const MAX_NOTIFICATIONS_BYTES: usize = 8 * 1024;
@@ -1050,8 +1054,9 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_OAUTH_BYTES)
     } else if ingress::is_hook(path) {
         Some(channels::webhook::MAX_BYTES)
+    } else if numbered("/api/nodes/", "/scopes") {
+        Some(MAX_NODE_GRANT_BYTES)
     } else if JSON_ROUTES.contains(&path)
-        || numbered("/api/nodes/", "/scopes")
         || numbered("/api/nodes/", "/name")
         || numbered("/api/devices/", "/revoke")
     {
@@ -1331,6 +1336,7 @@ mod tests {
         )));
         for (path, limit) in [
             ("/api/ai/dreams", MAX_IDEA_BYTES),
+            ("/api/nodes/12/scopes", MAX_NODE_GRANT_BYTES),
             ("/api/mcp/oauth/callback", MAX_MCP_OAUTH_BYTES),
             ("/api/manage", MAX_MANAGE_BYTES),
             ("/api/notifications", MAX_NOTIFICATIONS_BYTES),
@@ -1419,16 +1425,6 @@ mod tests {
         }
         assert!(accepts_body(&req(
             Method::POST,
-            "/api/nodes/12/scopes",
-            Some("1024")
-        )));
-        assert!(!accepts_body(&req(
-            Method::POST,
-            "/api/nodes/12/scopes",
-            Some("1025")
-        )));
-        assert!(accepts_body(&req(
-            Method::POST,
             "/api/nodes/12/name",
             Some("1024")
         )));
@@ -1449,11 +1445,6 @@ mod tests {
         ] {
             assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");
         }
-        assert!(!accepts_body(&req(
-            Method::GET,
-            "/api/nodes/12/scopes",
-            Some("1")
-        )));
         assert!(accepts_body(&req(
             Method::POST,
             "/api/devices/3/revoke",

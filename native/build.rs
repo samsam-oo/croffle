@@ -29,6 +29,7 @@ fn main() {
         commands.extend([
             "computer_info",
             "computer_start",
+            "computer_apply",
             "computer_stop",
             "computer_cancel",
             "node_prompt",

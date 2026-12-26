@@ -21,6 +21,8 @@ export interface Computer {
   readonly home_available: boolean;
   /** Whether it was set up with another folder and has to be allowed anew. */
   readonly needs_review: boolean;
+  /** Older apps can only change access by starting the node. */
+  readonly can_apply?: boolean;
   /** Every bot of the server. */
   readonly bots: readonly { readonly id: number; readonly name: string }[];
   /** The bots that may use the node; before any setup, a suggestion. */
@@ -36,7 +38,7 @@ export interface Computer {
   readonly problem: string | null;
 }
 
-/** What "Allow" asks for. */
+/** The permissions and bots selected in the form. */
 export interface Choices {
   readonly scopes: number;
   readonly access: Access;
@@ -112,14 +114,12 @@ const EMPTY: View = {
   choices: null,
 };
 
-/** What the form was filled in for, of a node that is set up. */
-function grantOf({
-  node_id,
-  scopes,
-  granted_scopes,
-  bot_ids,
-}: Computer): string {
-  return JSON.stringify([node_id, scopes, granted_scopes, bot_ids]);
+/** All includes future bots. Otherwise the order of selection doesn't matter. */
+function sameBots(a: Access, b: Access): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  if (a.length === b.length && a.every((id, at) => id === b[at])) return true;
+  return a.every((id) => b.includes(id)) && b.every((id) => a.includes(id));
 }
 
 /**
@@ -129,7 +129,14 @@ function grantOf({
  */
 function outdated(before: Computer, now: Computer): boolean {
   if (before.origin !== now.origin) return true;
-  if (!isFresh(now.state)) return grantOf(before) !== grantOf(now);
+  if (!isFresh(now.state)) {
+    return (
+      before.node_id !== now.node_id ||
+      before.scopes !== now.scopes ||
+      before.granted_scopes !== now.granted_scopes ||
+      !sameBots(before.bot_ids, now.bot_ids)
+    );
+  }
   return (
     !isFresh(before.state) ||
     (now.state === "removed" && before.state !== "removed")
@@ -148,19 +155,26 @@ function failed(view: View, failure: string): View {
     : { ...EMPTY, failure };
 }
 
-/** What an existing node is allowed now, or what a new one starts with. */
-function suggested({
-  state,
-  scopes,
-  granted_scopes: granted,
-  bot_ids: access,
-}: Computer): Choices {
-  // What was withdrawn on the server does not come back unnoticed.
-  return { scopes: isFresh(state) ? scopes : scopes & granted, access };
+/** Only setup and older apps couple a change of access to a start. */
+type Change = "setup" | "none" | "bots" | "server" | "local";
+
+function changeOf(computer: Computer, saved: Choices, draft: Choices): Change {
+  if (
+    computer.can_apply !== true ||
+    computer.needs_review ||
+    isFresh(computer.state)
+  ) {
+    return "setup";
+  }
+  // Keeping the intersection leaves both masks alone, even if they differ.
+  if (draft.scopes !== saved.scopes) {
+    return draft.scopes === computer.scopes ? "server" : "local";
+  }
+  return sameBots(saved.access, draft.access) ? "none" : "bots";
 }
 
 /** An action other than Stop, which works beside each of them. */
-type Action = "allow" | "start" | "cancel" | "retry";
+type Action = "allow" | "apply" | "start" | "cancel" | "retry";
 
 export interface ComputerControl {
   /** The state of now, undefined while it is not known. */
@@ -169,6 +183,7 @@ export interface ComputerControl {
   readonly computer: Computer | null;
   /** What the form shows, without bots that are gone. */
   readonly choices: Choices | null;
+  readonly change: Change;
   readonly editing: boolean;
   readonly pending: Action | null;
   readonly stopping: boolean;
@@ -181,7 +196,7 @@ export interface ComputerControl {
   readonly choose: (choices: Choices) => void;
   /** Opens or closes the access form, discarding unsaved choices. */
   readonly edit: (editing: boolean) => void;
-  readonly allow: (choices: Choices) => void;
+  readonly submit: () => void;
   readonly start: () => void;
   readonly cancel: () => void;
   readonly stop: () => void;
@@ -274,19 +289,32 @@ export function useComputer(linked: NodeInfo | undefined): ComputerControl {
 
   const { computer, failure, editing } = view;
   let choices: Choices | null = null;
+  let change: Change = "none";
   if (computer !== null) {
-    const { scopes, access } = view.choices ?? suggested(computer);
-    choices = {
-      scopes,
-      access:
-        access?.filter((id) => computer.bots.some((bot) => bot.id === id)) ??
-        null,
+    const { scopes, granted_scopes: granted, bots, bot_ids } = computer;
+    const available = (access: Access): Access => {
+      if (access === null) return null;
+      return access.filter((id) => bots.some((bot) => bot.id === id));
     };
+    const saved = {
+      // What was withdrawn on the server does not come back unnoticed.
+      scopes: isFresh(computer.state) ? scopes : scopes & granted,
+      access: available(bot_ids),
+    };
+    choices =
+      view.choices === null
+        ? saved
+        : {
+            scopes: view.choices.scopes,
+            access: available(view.choices.access),
+          };
+    change = changeOf(computer, saved, choices);
   }
   return {
     state: live ?? computer?.state,
     computer,
     choices,
+    change,
     editing,
     pending,
     stopping,
@@ -306,9 +334,14 @@ export function useComputer(linked: NodeInfo | undefined): ComputerControl {
       setProblem(null);
       setView((before) => ({ ...before, editing: next, choices: null }));
     },
-    allow: ({ scopes, access }) => {
-      const setup = { scopes, bot_ids: access };
-      void act("allow", () => invoke("computer_start", { setup }));
+    submit: () => {
+      if (choices === null || change === "none") return;
+      const setup = { scopes: choices.scopes, bot_ids: choices.access };
+      if (change === "setup") {
+        void act("allow", () => invoke("computer_start", { setup }));
+      } else {
+        void act("apply", () => invoke("computer_apply", { setup }));
+      }
     },
     start: () => {
       void act("start", () => invoke("computer_start", { setup: null }));

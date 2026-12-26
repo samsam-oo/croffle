@@ -957,6 +957,8 @@ fn start() -> Result<(), String> {
             #[cfg(any(target_os = "macos", windows, test))]
             desktop::computer_start,
             #[cfg(any(target_os = "macos", windows, test))]
+            desktop::computer_apply,
+            #[cfg(any(target_os = "macos", windows, test))]
             desktop::computer_stop,
             #[cfg(any(target_os = "macos", windows, test))]
             desktop::computer_cancel,

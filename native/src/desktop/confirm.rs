@@ -1,5 +1,5 @@
-//! What the app itself asks before the page can have it start or remove the
-//! node.
+//! What the app itself asks before the page can have it start, change or
+//! remove the node.
 //!
 //! The engine's page only proposes: over plain HTTP, someone on the network
 //! can change it. The question in the app's own window says all that is
@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::managed::Bot;
+use crate::managed::{Apply, Bot};
 
 /// Every scope and its name on the page.
 const SCOPES: [(u32, &str); 5] = [
@@ -29,6 +29,8 @@ const MCP: u32 = 16;
 /// More bots than these are only counted.
 const NAMED_BOTS: usize = 8;
 const MAX_NAME_CHARS: usize = 40;
+
+const RESTART: &str = "The node restarts, which ends its current work.";
 
 /// Ends every question about starting the node.
 const STARTS_WITH_APP: &str =
@@ -73,7 +75,7 @@ pub(super) struct Access<'a> {
 pub(super) fn allow(access: &Access<'_>, running: bool) -> Question {
     let mut paragraphs = vec![warning(access.scopes)];
     if running {
-        paragraphs.push("The node restarts, which ends its current work.".into());
+        paragraphs.push(RESTART.into());
     }
     paragraphs.push(STARTS_WITH_APP.into());
     Question {
@@ -83,7 +85,41 @@ pub(super) fn allow(access: &Access<'_>, running: bool) -> Question {
         } else {
             "Allow and start"
         }),
-        details: details("Permissions", access),
+        details: details("Permissions", access, None),
+        paragraphs,
+    }
+}
+
+/// `access` is the local limit after the edit. When it differs from the
+/// server grant, show both and warn about everything allowed locally.
+pub(super) fn apply(access: &Access<'_>, granted: u32, action: Apply, running: bool) -> Question {
+    let effect = match action {
+        Apply::Bots if running => "Only bot access changes. The node keeps running.",
+        Apply::Bots | Apply::Save => "This saves the changes without starting the node.",
+        Apply::Reconnect => "The node may reconnect to the server, briefly interrupting access.",
+        Apply::Restart => RESTART,
+    };
+    let (details, paragraphs) = if access.scopes == granted {
+        (
+            details("Permissions", access, None),
+            vec![effect.into(), warning(access.scopes)],
+        )
+    } else {
+        (
+            details("Allowed here", access, Some(granted)),
+            vec![
+                effect.into(),
+                "Only permissions allowed in both places apply. The server can change its grant \
+                 later without asking here."
+                    .into(),
+                warning(access.scopes),
+            ],
+        )
+    };
+    Question {
+        title: "Change access to this computer?",
+        accept: Some("Apply changes"),
+        details,
         paragraphs,
     }
 }
@@ -95,7 +131,7 @@ pub(super) fn start(access: &Access<'_>) -> Question {
     Question {
         title: "Start the node on this computer?",
         accept: Some("Start node"),
-        details: details("Allowed on this computer", access),
+        details: details("Allowed on this computer", access, None),
         paragraphs: vec![
             warning(access.scopes),
             "Not all of this may be available now. The server decides which of these permissions \
@@ -120,7 +156,7 @@ pub(super) fn remove(origin: &str) -> Question {
     }
 }
 
-fn details(label: &'static str, access: &Access<'_>) -> Vec<Detail> {
+fn details(label: &'static str, access: &Access<'_>, grant: Option<u32>) -> Vec<Detail> {
     let bots = match access.bot_ids {
         None => "All bots, including new ones".to_owned(),
         Some([]) => "None right now".to_owned(),
@@ -132,17 +168,25 @@ fn details(label: &'static str, access: &Access<'_>) -> Vec<Detail> {
             bots.join(", ")
         }
     };
-    vec![
-        Detail::server(access.origin),
-        Detail {
-            label,
-            value: names(access.scopes),
-        },
-        Detail {
-            label: "Bots",
-            value: bots,
-        },
-    ]
+    let server = Detail::server(access.origin);
+    let permissions = Detail {
+        label,
+        value: names(access.scopes),
+    };
+    let bots = Detail {
+        label: "Bots",
+        value: bots,
+    };
+    match grant {
+        None => vec![server, permissions, bots],
+        Some(scopes) => {
+            let grant = Detail {
+                label: "Granted by server",
+                value: names(scopes),
+            };
+            vec![server, permissions, grant, bots]
+        }
+    }
 }
 
 fn warning(scopes: u32) -> Cow<'static, str> {
@@ -150,18 +194,18 @@ fn warning(scopes: u32) -> Cow<'static, str> {
     let unlimited = scopes & (SHELL | SCREEN | MCP);
     if unlimited != 0 {
         format!(
-            "These bots and your paired devices can act as you on this computer. {} can reach \
-             everything your account can, not only your home folder. Bots do not ask first \
-             unless their approvals are Manual.",
+            "With these permissions, bots and your paired devices can act as you on this computer. \
+             {} can reach everything your account can, not only your home folder. Bots do not ask \
+             first unless their approvals are Manual.",
             names(unlimited)
         )
         .into()
     } else if scopes & FILES != 0 {
-        "These bots and your paired devices can read and change files in your home folder. \
+        "With Files, bots and your paired devices can read and change files in your home folder. \
          Bots do not ask first unless their approvals are Manual."
             .into()
     } else {
-        "These bots and your paired devices can use a browser on this computer. \
+        "With Browser, bots and your paired devices can use a browser on this computer. \
          Bots do not ask first unless their approvals are Manual."
             .into()
     }
@@ -318,6 +362,62 @@ mod tests {
             assert_eq!(
                 question.paragraphs.last().expect("warning"),
                 STARTS_WITH_APP
+            );
+        }
+    }
+
+    #[test]
+    fn changing_bots_shows_both_limits_but_warns_about_the_local_one() {
+        let bots = [Bot {
+            id: 8192,
+            name: "Ada\n\u{202e}”".to_owned(),
+        }];
+        let mut access = Access {
+            origin: ORIGIN,
+            scopes: SHELL | FILES,
+            bot_ids: Some(&[8192]),
+            bots: &bots,
+        };
+        let review = apply(&access, FILES, Apply::Bots, true);
+        assert_eq!(review.details[0], Detail::server(ORIGIN));
+        assert_eq!(review.details[1].value, "Shell, Files");
+        assert_eq!(review.details[2].value, "Files");
+        assert_eq!(review.details[3].value, "“Ada”");
+        let text = review.paragraphs.join(" ");
+        assert!(text.contains("keeps running"));
+        assert!(text.contains("Shell can reach everything"));
+        assert!(!text.contains("restart"));
+        assert!(!text.contains("reconnect"));
+
+        access.scopes = FILES;
+        let review = apply(&access, SHELL | FILES, Apply::Bots, false);
+        assert_eq!(review.details[1].value, "Files");
+        assert_eq!(review.details[2].value, "Shell, Files");
+        let text = review.paragraphs.join(" ");
+        assert!(text.contains("without starting"));
+        assert!(text.contains("home folder"));
+        assert!(!text.contains("act as you"));
+    }
+
+    #[test]
+    fn changing_access_warns_only_about_the_interruption_it_needs() {
+        let access = Access {
+            origin: ORIGIN,
+            scopes: FILES,
+            bot_ids: None,
+            bots: &[],
+        };
+        for action in [Apply::Save, Apply::Reconnect, Apply::Restart] {
+            let review = apply(&access, FILES, action, action != Apply::Save);
+            assert_eq!(review.accept, Some("Apply changes"));
+            let text = review.paragraphs.join(" ");
+            assert!(!text.contains(STARTS_WITH_APP));
+            assert_eq!(text.contains("without starting"), action == Apply::Save);
+            assert_eq!(text.contains("reconnect"), action == Apply::Reconnect);
+            assert_eq!(text.contains("restart"), action == Apply::Restart);
+            assert_eq!(
+                text.contains("ends its current work"),
+                action == Apply::Restart
             );
         }
     }
