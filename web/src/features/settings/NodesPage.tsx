@@ -1108,7 +1108,19 @@ export function NodesPage({
       description="Choose which bots can use each computer and what they can do."
       action={desktop ? undefined : add}
     >
-      {desktop ? <ThisComputer id={NODES_ID} linked={linked} /> : null}
+      {desktop ? (
+        <ThisComputer
+          id={NODES_ID}
+          linked={linked}
+          nameOf={(id) => {
+            const node =
+              linked?.id === id ? linked : nodes.find((item) => item.id === id);
+            return node?.name === undefined && node?.hostname === undefined
+              ? undefined
+              : labels.get(id);
+          }}
+        />
+      ) : null}
       <SettingsSection
         id={desktop ? undefined : NODES_ID}
         title={desktop ? "Paired nodes" : undefined}
@@ -1132,12 +1144,11 @@ export function NodesPage({
                 <div
                   role="status"
                   className="
-                    flex flex-col items-center gap-2 rounded-xl
-                    bg-surface-raised px-6 py-8 text-center text-sm
-                    text-muted-foreground
+                    flex flex-col items-center gap-2 px-6 py-8 text-center
+                    text-sm text-muted-foreground
                   "
                 >
-                  <Tile />
+                  <Monitor aria-hidden="true" className="size-6" />
                   {loaded && online ? (
                     <>
                       <p className="text-base font-semibold text-foreground">

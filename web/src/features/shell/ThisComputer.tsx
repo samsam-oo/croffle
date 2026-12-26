@@ -286,11 +286,8 @@ function AllowedBots({
 }) {
   if (access === null || access.length === 0) {
     return (
-      <span className="flex min-h-6 items-center gap-1 text-sm">
-        <BotIcon
-          aria-hidden="true"
-          className="size-4 shrink-0 text-muted-foreground"
-        />
+      <span className="flex items-center gap-1 text-xs text-muted-foreground">
+        <BotIcon aria-hidden="true" className="size-4 shrink-0" />
         {botCount(access?.length ?? null)}
       </span>
     );
@@ -307,16 +304,16 @@ function AllowedBots({
     ]);
   }
   return (
-    <ul className="flex flex-wrap gap-1" aria-label="Allowed bots">
+    <ul
+      className="
+        flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground
+      "
+      aria-label="Allowed bots"
+    >
       {access.map((id) => (
-        <li
-          key={id}
-          className="
-            min-w-0 rounded-sm bg-input px-2 py-1 text-xs font-medium
-            wrap-anywhere
-          "
-        >
-          <bdi>{labels.get(id)}</bdi>
+        <li key={id} className="flex min-w-0 items-start gap-1 py-0.5">
+          <BotIcon aria-hidden="true" className="size-4 shrink-0" />
+          <bdi className="min-w-0 wrap-anywhere">{labels.get(id)}</bdi>
         </li>
       ))}
     </ul>
@@ -325,11 +322,9 @@ function AllowedBots({
 
 function AccessGroup({
   label,
-  wide = false,
   children,
 }: {
   readonly label: string;
-  readonly wide?: boolean;
   readonly children: ReactNode;
 }) {
   const labelId = useId();
@@ -337,9 +332,18 @@ function AccessGroup({
     <div
       role="group"
       aria-labelledby={labelId}
-      className={cn("flex min-w-0 flex-col gap-1", wide && "sm:col-span-2")}
+      className="
+        flex min-w-0 flex-col gap-1
+        sm:flex-row sm:gap-3
+      "
     >
-      <span id={labelId} className="text-xs font-medium text-muted-foreground">
+      <span
+        id={labelId}
+        className="
+          shrink-0 text-sm font-medium
+          sm:min-w-24
+        "
+      >
         {label}
       </span>
       {children}
@@ -371,28 +375,22 @@ function Shared({
   const local = granted & ~scopes;
   const unavailable = allowed & ~usable;
   return (
-    <>
-      <div
-        className="
-          grid gap-3 text-sm
-          sm:grid-cols-3
-        "
-      >
-        <AccessGroup label={known ? "Current access" : "Saved access"} wide>
-          {usable === 0 ? "None" : <ScopeTags scopes={usable} />}
+    <div
+      className="
+        flex min-w-0 flex-col gap-2 text-sm
+        sm:ml-8
+      "
+    >
+      <AccessGroup label={known ? "Current access" : "Saved access"}>
+        {usable === 0 ? "None" : <ScopeTags scopes={usable} />}
+      </AccessGroup>
+      {allowed === 0 ? null : (
+        <AccessGroup label="Bot access">
+          <AllowedBots access={access} bots={bots} />
         </AccessGroup>
-        {allowed === 0 ? null : (
-          <AccessGroup label="Bot access">
-            <AllowedBots access={access} bots={bots} />
-          </AccessGroup>
-        )}
-      </div>
+      )}
       {unavailable === 0 && withheld === 0 && local === 0 ? null : (
-        <div
-          className="
-            flex min-w-0 flex-wrap gap-x-6 gap-y-2 rounded-lg bg-warning/10 p-3
-          "
-        >
+        <div className="flex min-w-0 flex-col gap-2 text-warning">
           {unavailable === 0 ? null : (
             <AccessGroup label="Unavailable now">
               <ScopeTags scopes={unavailable} />
@@ -410,7 +408,7 @@ function Shared({
           )}
         </div>
       )}
-    </>
+    </div>
   );
 }
 
@@ -418,9 +416,12 @@ function Shared({
 export function ThisComputer({
   id,
   linked,
+  nameOf,
 }: {
   readonly id?: string;
   readonly linked?: NodeInfo | undefined;
+  /** The same name as in Paired nodes, if the node has one. */
+  readonly nameOf?: (id: number) => string | undefined;
 }) {
   const node = useComputer(linked);
   const { state, computer, choices, editing, pending, stopping } = node;
@@ -460,6 +461,17 @@ export function ThisComputer({
     focusScreen.current = false;
   }, [form, editing]);
 
+  // The device link can identify this computer before the app answers.
+  // A snapshot that says there is no node supersedes even a cached link.
+  const nodeId = computer === null ? linked?.id : computer.node_id;
+  const name =
+    nodeId === undefined ||
+    nodeId === null ||
+    state === "off" ||
+    state === "removed" ||
+    state === "unsupported"
+      ? undefined
+      : nameOf?.(nodeId);
   const shown = NODE_STATES[state ?? ""];
   const checking =
     state !== "unsupported" && computer === null && node.failure === null;
@@ -508,42 +520,38 @@ export function ThisComputer({
   }
 
   return (
-    <SettingsSection id={id} title="This computer" busy={checking && !running}>
+    <SettingsSection id={id} busy={checking && !running}>
       <SettingsGroup layout="list">
         <div
-          className="
-            flex min-w-0 flex-col gap-3 rounded-xl bg-surface-raised p-4
-          "
+          role="region"
+          aria-label="This computer"
+          className="flex min-w-0 flex-col gap-3"
         >
           <div className="flex flex-wrap items-center gap-3">
-            <div className="flex min-w-0 flex-1 basis-1/2 items-center gap-3">
-              <span
-                aria-hidden="true"
-                className="
-                  flex h-10 w-10 shrink-0 items-center justify-center rounded-lg
-                  bg-input text-foreground
-                "
-              >
-                <Monitor className="size-5" />
-              </span>
+            <div className="flex min-w-0 flex-1 basis-1/2 items-start gap-2">
+              <Monitor aria-hidden="true" className="mt-3 size-6 shrink-0" />
               <div className="min-w-0 wrap-anywhere">
-                <span
-                  role="status"
+                <p className="text-xl font-semibold text-foreground">
+                  <bdi>{name ?? "This computer"}</bdi>
+                </p>
+                <div
                   className="
-                    flex items-center gap-2 text-base font-semibold
-                    text-foreground
+                    flex flex-wrap items-center gap-x-2 text-sm
+                    text-muted-foreground
                   "
                 >
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "h-2 w-2 shrink-0 rounded-full forced-color-adjust-none",
-                      shown?.dot ?? "bg-idle",
-                    )}
-                  />
-                  <span className="sr-only">Node: </span>
-                  {status}
-                </span>
+                  {name === undefined ? null : <span>This computer</span>}
+                  <span className="flex items-center gap-1">
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "h-2 w-2 shrink-0 rounded-full forced-color-adjust-none",
+                        shown?.dot ?? "bg-idle",
+                      )}
+                    />
+                    <span role="status">{status}</span>
+                  </span>
+                </div>
                 {text === "" ? null : (
                   <p className="text-sm text-muted-foreground">{text}</p>
                 )}

@@ -33,7 +33,7 @@ const scopeIcons = {
 
 export function ScopeTags({ scopes }: { readonly scopes: number }) {
   return (
-    <span className="block min-w-0 text-balance">
+    <span className="block min-w-0 text-xs text-balance text-muted-foreground">
       {SCOPES.map(({ bit, label }) => {
         if ((scopes & bit) === 0) return null;
         const Icon = scopeIcons[bit];
@@ -41,13 +41,12 @@ export function ScopeTags({ scopes }: { readonly scopes: number }) {
           <span
             key={bit}
             className="
-              my-0.5 mr-1 inline-flex items-center gap-1 rounded-sm bg-input
-              px-2 py-1 align-middle text-xs font-medium whitespace-nowrap
-              text-foreground
+              my-0.5 mr-3 inline-flex items-center gap-1 align-middle
+              whitespace-nowrap
               last:mr-0
             "
           >
-            <Icon aria-hidden="true" className="size-4 text-muted-foreground" />
+            <Icon aria-hidden="true" className="size-4" />
             {label}
           </span>
         );
