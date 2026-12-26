@@ -25,7 +25,8 @@
 //!
 //! `browser` drives the own, persistent browser of the bot `bot_id`, which
 //! the engine alone chooses. It is likewise advertised and run only when the
-//! operator configured it; see the `browser` module.
+//! operator configured it; see the `browser` module. [`handle_browser`]
+//! answers calls of this one tool without a node link or scopes.
 //!
 //! Tool text is limited to 12 KiB and the whole response to 32 KiB; error
 //! messages are fixed strings. Only a successful `computer_observe` capture
@@ -39,14 +40,13 @@ mod computer;
 mod cua;
 mod driver;
 
-use std::path::Path;
-
 use serde_json::{Map, Value, json};
 
 pub use cua::{Computer, DRIVER_ENV, NOT_MACOS};
 pub use driver::{App, NEEDS_PERMISSIONS, SIGNED_APP};
+pub(crate) use driver::{DriverState, Step, setup};
 
-use crate::ops::MAX_OUTPUT as MAX_TOOL_TEXT;
+use crate::ops::{MAX_OUTPUT as MAX_TOOL_TEXT, Root};
 use crate::wire::{BROWSER, FILES, MAX_IMAGE, MAX_TEXT as MAX_MESSAGE, SCREEN, SHELL, image_mime};
 use cua::{Driver, Reply};
 
@@ -55,7 +55,12 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Appended to text cut at [`MAX_TOOL_TEXT`].
 const TRUNCATED: &str = "\n[truncated]";
 const NOT_CONFIGURED: &str = "computer use is not configured on this node";
-const NO_BROWSER: &str = "the browser is not configured on this node";
+const NO_BROWSER: &str = "the browser is not configured";
+
+/// Whether the operator configured the bots' browsers.
+pub fn browser_configured() -> bool {
+    browser::configured()
+}
 
 /// The start-up line about the bots' browsers, when `scopes` offer them.
 pub fn browser_summary(scopes: u32) -> Option<&'static str> {
@@ -69,24 +74,25 @@ pub fn browser_summary(scopes: u32) -> Option<&'static str> {
     })
 }
 
-/// Closes the bots' browsers so they save their profiles. Call it once the
-/// link has ended, before the process exits.
+/// Closes the bots' browsers so they save their profiles. Call it once no
+/// more requests arrive, before the process exits.
 pub async fn close_browsers() {
     browser::close_all().await;
 }
 
-/// One JSON-RPC response and, for a successful screen or browser capture
-/// only, the image it returned. `image` is empty or a PNG or JPEG of at most
-/// [`MAX_IMAGE`] bytes.
+/// One JSON-RPC response and, for a successful screen or browser capture,
+/// its image; file-read calls instead carry raw bytes in `image` for the
+/// dedicated file-result frame.
 pub struct Response {
     pub text: String,
     pub image: Vec<u8>,
+    pub file: bool,
 }
 
 /// Answers one JSON-RPC request. `scopes` are the effective scopes;
 /// `computer` is the local Computer Use checked at start.
 pub async fn handle(
-    root: &Path,
+    root: &Root,
     scopes: u32,
     id: u64,
     request: &str,
@@ -95,18 +101,44 @@ pub async fn handle(
     respond(root, scopes, id, request, computer.driver()).await
 }
 
+/// Answers one JSON-RPC request with the `id` 1 for the default browser:
+/// only `tools/call` of the `browser` tool exists here, whatever else a node
+/// offers. The caller limits the length of `request`.
+pub async fn handle_browser(request: &[u8]) -> Response {
+    const ID: u64 = 1;
+    let answer = async {
+        let message = serde_json::from_slice(request).map_err(|_| Fault::Parse)?;
+        let (method, params) = envelope(ID, message)?;
+        if method != "tools/call" {
+            return Err(Fault::Method);
+        }
+        match tool(&params)? {
+            ("browser", arguments) => browse(arguments).await,
+            _ => Err(UNKNOWN_TOOL),
+        }
+    };
+    encode(ID, answer.await)
+}
+
 async fn respond(
-    root: &Path,
+    root: &Root,
     scopes: u32,
     id: u64,
     request: &str,
     driver: Option<&Driver>,
 ) -> Response {
-    let (text, image) = match dispatch(root, scopes, id, request, driver).await {
+    encode(id, dispatch(root, scopes, id, request, driver).await)
+}
+
+fn encode(id: u64, answer: Result<Answer, Fault>) -> Response {
+    let file = matches!(&answer, Ok(Answer::File(_)));
+    let (text, image) = match answer {
         Ok(Answer::Value(result)) => (
             json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
             Vec::new(),
         ),
+        Ok(Answer::File(Ok((data, size)))) => (tool_result(id, &size.to_string(), false), data),
+        Ok(Answer::File(Err(message))) => (tool_result(id, message, true), Vec::new()),
         Ok(Answer::Tool { text, error, image }) => (tool_result(id, &text, error), image),
         Err(fault) => {
             let (code, message) = fault.code();
@@ -117,11 +149,13 @@ async fn respond(
             )
         }
     };
-    Response { text, image }
+    Response { text, image, file }
 }
 
 enum Answer {
     Value(Value),
+    /// Raw file bytes and stable file size on the dedicated `file_result` frame.
+    File(Result<(Vec<u8>, u64), &'static str>),
     /// Tool text; `image` is non-empty only for a successful capture.
     Tool {
         text: String,
@@ -192,12 +226,14 @@ impl Answer {
 
 /// JSON-RPC protocol errors.
 #[derive(Debug, PartialEq)]
-enum Fault {
+pub(crate) enum Fault {
     Parse,
     Request(&'static str),
     Method,
     Params(&'static str),
 }
+
+const UNKNOWN_TOOL: Fault = Fault::Params("unknown tool");
 
 impl Fault {
     fn code(&self) -> (i64, &'static str) {
@@ -211,7 +247,7 @@ impl Fault {
 }
 
 async fn dispatch(
-    root: &Path,
+    root: &Root,
     scopes: u32,
     id: u64,
     request: &str,
@@ -220,8 +256,30 @@ async fn dispatch(
     if request.len() > MAX_MESSAGE {
         return Err(Fault::Request("request too large"));
     }
-    let message: Value = serde_json::from_str(request).map_err(|_| Fault::Parse)?;
-    let Value::Object(message) = message else {
+    let message = serde_json::from_str(request).map_err(|_| Fault::Parse)?;
+    let (method, params) = envelope(id, message)?;
+    match method.as_str() {
+        "initialize" => Ok(Answer::Value(json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"tools": {"listChanged": false}},
+            "serverInfo": {"name": "croffle-node", "version": env!("CARGO_PKG_VERSION")},
+        }))),
+        "ping" => Ok(Answer::Value(json!({}))),
+        "tools/list" => {
+            let browser = scopes & BROWSER != 0 && browser::configured();
+            Ok(Answer::Value(
+                json!({"tools": tools(scopes, driver.is_some(), browser)}),
+            ))
+        }
+        "tools/call" => call(root, scopes, &params, driver).await,
+        _ => Err(Fault::Method),
+    }
+}
+
+/// The method and parameters of the JSON-RPC request `message`, whose `id`
+/// must be `id`.
+pub(crate) fn envelope(id: u64, message: Value) -> Result<(String, Map<String, Value>), Fault> {
+    let Value::Object(mut message) = message else {
         return Err(Fault::Request("request must be an object"));
     };
     if message
@@ -236,32 +294,15 @@ async fn dispatch(
     if message.get("id").and_then(Value::as_u64) != Some(id) {
         return Err(Fault::Request("id must equal the task id"));
     }
-    let method = message
-        .get("method")
-        .and_then(Value::as_str)
-        .ok_or(Fault::Request("method must be a string"))?;
-    let empty = Map::new();
-    let params = match message.get("params") {
-        None => &empty,
+    let Some(Value::String(method)) = message.remove("method") else {
+        return Err(Fault::Request("method must be a string"));
+    };
+    let params = match message.remove("params") {
+        None => Map::new(),
         Some(Value::Object(params)) => params,
         Some(_) => return Err(Fault::Request("params must be an object")),
     };
-    match method {
-        "initialize" => Ok(Answer::Value(json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {"tools": {"listChanged": false}},
-            "serverInfo": {"name": "croffle-node", "version": env!("CARGO_PKG_VERSION")},
-        }))),
-        "ping" => Ok(Answer::Value(json!({}))),
-        "tools/list" => {
-            let browser = scopes & BROWSER != 0 && browser::configured();
-            Ok(Answer::Value(
-                json!({"tools": tools(scopes, driver.is_some(), browser)}),
-            ))
-        }
-        "tools/call" => call(root, scopes, params, driver).await,
-        _ => Err(Fault::Method),
-    }
+    Ok((method, params))
 }
 
 /// Tool definitions allowed by `scopes` and the local backends.
@@ -284,6 +325,15 @@ fn tools(scopes: u32, computer_configured: bool, browser_configured: bool) -> Ve
         }));
     }
     if scopes & FILES != 0 {
+        tools.push(json!({
+            "name": "read_file_chunk",
+            "description": "Read a bounded raw byte chunk from a file by relative path.",
+            "inputSchema": object(json!({
+                "path": text("Relative path"),
+                "offset": {"type": "integer", "minimum": 0},
+                "length": {"type": "integer", "minimum": 1, "maximum": 524288}
+            }), &["path", "offset", "length"]),
+        }));
         tools.push(json!({
             "name": "read_file",
             "description": "Read a UTF-8 file (up to 12 KiB) by path relative to the node's root directory.",
@@ -357,12 +407,8 @@ fn browser_schema() -> Value {
     })
 }
 
-async fn call(
-    root: &Path,
-    scopes: u32,
-    params: &Map<String, Value>,
-    driver: Option<&Driver>,
-) -> Result<Answer, Fault> {
+/// The name and arguments in the parameters of a `tools/call`.
+fn tool(params: &Map<String, Value>) -> Result<(&str, &Map<String, Value>), Fault> {
     if params
         .keys()
         .any(|key| !["name", "arguments", "_meta"].contains(&key.as_str()))
@@ -373,16 +419,27 @@ async fn call(
         .get("name")
         .and_then(Value::as_str)
         .ok_or(Fault::Params("params.name must be a string"))?;
-    let arguments = match params.get("arguments") {
-        Some(Value::Object(arguments)) => arguments,
-        _ => return Err(Fault::Params("params.arguments must be an object")),
-    };
+    match params.get("arguments") {
+        Some(Value::Object(arguments)) => Ok((name, arguments)),
+        _ => Err(Fault::Params("params.arguments must be an object")),
+    }
+}
+
+async fn call(
+    root: &Root,
+    scopes: u32,
+    params: &Map<String, Value>,
+    driver: Option<&Driver>,
+) -> Result<Answer, Fault> {
+    let (name, arguments) = tool(params)?;
     let (scope, denied) = match name {
         "shell" => (SHELL, "shell scope is not granted on this node"),
-        "read_file" | "write_file" => (FILES, "files scope is not granted on this node"),
+        "read_file" | "read_file_chunk" | "write_file" => {
+            (FILES, "files scope is not granted on this node")
+        }
         "computer" | "computer_observe" => (SCREEN, "screen scope is not granted on this node"),
         "browser" => (BROWSER, "browser scope is not granted on this node"),
-        _ => return Err(Fault::Params("unknown tool")),
+        _ => return Err(UNKNOWN_TOOL),
     };
     if scopes & scope == 0 {
         return Ok(Answer::failure(denied));
@@ -395,6 +452,31 @@ async fn call(
         "read_file" => {
             let [path] = strings(arguments, ["path"])?;
             Ok(Answer::tool(crate::ops::read(root, path).await))
+        }
+        "read_file_chunk" => {
+            if arguments.len() != 3
+                || arguments
+                    .keys()
+                    .any(|key| !["path", "offset", "length"].contains(&key.as_str()))
+            {
+                return Err(Fault::Params("invalid file range"));
+            }
+            let path = arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or(Fault::Params("invalid file path"))?;
+            let offset = arguments
+                .get("offset")
+                .and_then(Value::as_u64)
+                .ok_or(Fault::Params("invalid file offset"))?;
+            let length = arguments
+                .get("length")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| (1..=512 * 1024).contains(n))
+                .ok_or(Fault::Params("invalid file length"))?;
+            let bytes = crate::ops::read_bytes(root, path, offset, length).await;
+            Ok(Answer::File(bytes))
         }
         "write_file" => {
             let [path, content] = strings(arguments, ["path", "content"])?;
@@ -410,17 +492,7 @@ async fn call(
                 Err(message) => Answer::failure(message),
             })
         }
-        "browser" => {
-            let (bot_id, action) = browser_arguments(arguments)?;
-            let (kind, _) = computer::kind(action).map_err(Fault::Params)?;
-            if !browser::configured() {
-                return Ok(Answer::failure(NO_BROWSER));
-            }
-            Ok(match browser::run(bot_id, action).await {
-                Ok((text, image)) => Answer::browsed(kind, text, image),
-                Err(message) => Answer::failure(message),
-            })
-        }
+        "browser" => browse(arguments).await,
         _ => {
             let action = computer::parse_observation(action(arguments)?).map_err(Fault::Params)?;
             let Some(driver) = driver else {
@@ -433,6 +505,19 @@ async fn call(
             })
         }
     }
+}
+
+/// Runs one call of the browser tool.
+async fn browse(arguments: &Map<String, Value>) -> Result<Answer, Fault> {
+    let (bot_id, action) = browser_arguments(arguments)?;
+    let (kind, _) = computer::kind(action).map_err(Fault::Params)?;
+    if !browser::configured() {
+        return Ok(Answer::failure(NO_BROWSER));
+    }
+    Ok(match browser::run(bot_id, action).await {
+        Ok((text, image)) => Answer::browsed(kind, text, image),
+        Err(message) => Answer::failure(message),
+    })
 }
 
 /// The only argument of the computer tools: `action`.
@@ -518,13 +603,13 @@ mod tests {
 
     use crate::wire::ALL;
 
-    fn root() -> &'static Path {
-        Path::new(".")
+    fn root() -> Root {
+        Root::new(".")
     }
 
     async fn ask(scopes: u32, request: Value, driver: Option<&Driver>) -> Value {
         let id = request["id"].as_u64().unwrap_or(7);
-        let response = respond(root(), scopes, id, &request.to_string(), driver).await;
+        let response = respond(&root(), scopes, id, &request.to_string(), driver).await;
         assert!(response.image.is_empty());
         parse(&response.text)
     }
@@ -553,6 +638,7 @@ mod tests {
     fn tool_answer(answer: Answer) -> (String, bool, Vec<u8>) {
         match answer {
             Answer::Tool { text, error, image } => (text, error, image),
+            Answer::File(_) => panic!("not a tool answer"),
             Answer::Value(_) => panic!("not a tool answer"),
         }
     }
@@ -577,7 +663,7 @@ mod tests {
     #[test]
     fn handle_can_run_on_a_spawned_task() {
         fn send<T: Send>(_future: T) {}
-        send(handle(root(), 0, 1, "", &Computer::new(0, None)));
+        send(handle(&root(), 0, 1, "", &Computer::new(0, None)));
     }
 
     /// The computer tools are advertised exactly when the start-up check
@@ -589,7 +675,7 @@ mod tests {
         let request = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"}).to_string();
         let list = request.as_str();
         let advertised = |computer: Computer| async move {
-            let response = handle(root(), SCREEN, 7, list, &computer).await;
+            let response = handle(&root(), SCREEN, 7, list, &computer).await;
             names(&parse(&response.text))
                 .into_iter()
                 .map(str::to_owned)
@@ -652,20 +738,21 @@ mod tests {
         assert_eq!(names(&ask(SHELL, list.clone(), None).await), ["shell"]);
         assert_eq!(
             names(&ask(FILES, list.clone(), None).await),
-            ["read_file", "write_file"]
+            ["read_file_chunk", "read_file", "write_file"]
         );
         // Whether `browser` is listed depends on this machine's operator
         // settings; the next test covers it without them.
         let scopes = ALL & !BROWSER;
         assert_eq!(
             names(&ask(scopes, list.clone(), None).await),
-            ["shell", "read_file", "write_file"]
+            ["shell", "read_file_chunk", "read_file", "write_file"]
         );
         let driver = Driver::new("/nonexistent/cua-driver".into(), std::time::Duration::ZERO);
         assert_eq!(
             names(&ask(scopes, list.clone(), Some(&driver)).await),
             [
                 "shell",
+                "read_file_chunk",
                 "read_file",
                 "write_file",
                 "computer",
@@ -674,18 +761,24 @@ mod tests {
         );
         assert_eq!(
             names(&ask(SCREEN | FILES, list.clone(), Some(&driver)).await),
-            ["read_file", "write_file", "computer", "computer_observe"]
+            [
+                "read_file_chunk",
+                "read_file",
+                "write_file",
+                "computer",
+                "computer_observe"
+            ]
         );
         assert_eq!(
             names(&ask(SHELL | FILES, list.clone(), Some(&driver)).await),
-            ["shell", "read_file", "write_file"]
+            ["shell", "read_file_chunk", "read_file", "write_file"]
         );
         assert!(names(&ask(SCREEN, list, None).await).is_empty());
     }
 
     #[test]
     fn the_browser_needs_its_scope_and_backend() {
-        let files = ["shell", "read_file", "write_file"];
+        let files = ["shell", "read_file_chunk", "read_file", "write_file"];
         let screen = ["computer", "computer_observe"];
         for (scopes, computer, browser, expected) in [
             (BROWSER, false, true, vec!["browser"]),
@@ -761,13 +854,14 @@ mod tests {
     #[tokio::test]
     async fn file_tools_round_trip_through_ops() {
         let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
         let write = tools_call(
             "write_file",
             json!({"path": "note.txt", "content": "hello"}),
         );
-        let written = respond(dir.path(), FILES, 7, &write.to_string(), None).await;
+        let written = respond(&root, FILES, 7, &write.to_string(), None).await;
         let read = tools_call("read_file", json!({"path": "note.txt"}));
-        let read = respond(dir.path(), FILES, 7, &read.to_string(), None).await;
+        let read = respond(&root, FILES, 7, &read.to_string(), None).await;
         assert!(written.image.is_empty() && read.image.is_empty());
         let written = parse(&written.text);
         let read = parse(&read.text);
@@ -776,6 +870,40 @@ mod tests {
             read["result"],
             json!({"content": [{"type": "text", "text": "hello"}], "isError": false})
         );
+    }
+
+    #[tokio::test]
+    async fn file_chunk_tool_preserves_binary_and_rejects_malformed_ranges() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let bytes = [0, 0xff, 0x80, b'\n', 0, 0x7f];
+        std::fs::write(dir.path().join("binary"), bytes).expect("binary");
+        let root = Root::new(dir.path());
+        let request = tools_call(
+            "read_file_chunk",
+            json!({"path": "binary", "offset": 1, "length": 4}),
+        );
+        let answer = respond(&root, FILES, 7, &request.to_string(), None).await;
+        let parsed = parse(&answer.text);
+        assert!(answer.file);
+        assert_eq!(answer.image, bytes[1..5]);
+        assert_eq!(parsed["result"]["isError"], false);
+        let request = tools_call(
+            "read_file_chunk",
+            json!({"path": "../outside", "offset": 0, "length": 1}),
+        );
+        let failed_read = respond(&root, FILES, 7, &request.to_string(), None).await;
+        assert!(failed_read.file);
+        assert_eq!(parse(&failed_read.text)["result"]["isError"], true);
+
+        for args in [
+            json!({"path": "binary", "offset": 0, "length": 524289}),
+            json!({"path": "binary", "offset": 0, "length": 1, "extra": true}),
+        ] {
+            let request = tools_call("read_file_chunk", args);
+            let malformed = respond(&root, FILES, 7, &request.to_string(), None).await;
+            assert!(!malformed.file);
+            assert!(parse(&malformed.text)["error"].is_object());
+        }
     }
 
     #[tokio::test]
@@ -791,6 +919,12 @@ mod tests {
             (
                 "read_file",
                 json!({"path": "a.txt"}),
+                FILES,
+                "files scope is not granted on this node",
+            ),
+            (
+                "read_file_chunk",
+                json!({"path": "a.txt", "offset": 0, "length": 32}),
                 FILES,
                 "files scope is not granted on this node",
             ),
@@ -910,7 +1044,7 @@ mod tests {
     async fn malformed_requests_get_protocol_errors() {
         let code = |response: Value| response["error"]["code"].as_i64();
         let raw = |text: &'static str| async move {
-            parse(&respond(root(), ALL, 7, text, None).await.text)
+            parse(&respond(&root(), ALL, 7, text, None).await.text)
         };
         assert_eq!(code(raw("{").await), Some(-32700));
         assert_eq!(raw("{").await["id"], 7);
@@ -920,7 +1054,7 @@ mod tests {
             "a".repeat(MAX_MESSAGE)
         );
         assert_eq!(
-            code(parse(&respond(root(), ALL, 7, &large, None).await.text)),
+            code(parse(&respond(&root(), ALL, 7, &large, None).await.text)),
             Some(-32600)
         );
         for (request, expected) in [
@@ -1049,7 +1183,7 @@ mod tests {
                 -32602,
             ),
         ] {
-            let response = respond(root(), ALL, 7, &request.to_string(), None).await;
+            let response = respond(&root(), ALL, 7, &request.to_string(), None).await;
             assert!(response.image.is_empty());
             let response = parse(&response.text);
             assert_eq!(response["id"], 7, "{request}");
@@ -1200,7 +1334,7 @@ mod tests {
                 json!({"action": {"type": "get_window_state", "pid": 9, "window_id": 7,
                     "screenshot": screenshot}}),
             );
-            let response = respond(root(), SCREEN, 7, &request.to_string(), Some(&driver)).await;
+            let response = respond(&root(), SCREEN, 7, &request.to_string(), Some(&driver)).await;
             assert!(response.image.is_empty());
             assert_eq!(parse(&response.text)["result"]["isError"], error);
         }
@@ -1220,7 +1354,7 @@ mod tests {
             "computer_observe",
             json!({"action": {"type": "screenshot"}}),
         );
-        let response = respond(root(), SCREEN, 7, &request.to_string(), Some(&driver)).await;
+        let response = respond(&root(), SCREEN, 7, &request.to_string(), Some(&driver)).await;
         assert_eq!(response.image, png());
         assert_eq!(
             parse(&response.text),
