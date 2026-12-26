@@ -1,17 +1,38 @@
 import { createRef } from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Bot, Engine, ModelOverride } from "../connection";
+import type { Bot, Engine } from "../connection";
+import { RequestError } from "../connection/http";
+import { haptic } from "../../ios";
 import { Button } from "../../ui";
 import { Composer, type ComposerHandle } from "./Composer";
 import { participantsOf, type Participant } from "./mention";
+
+vi.mock(import("../../ios"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  haptic: vi.fn(),
+}));
 
 const bot: Bot = { id: 1, name: "Scout", sessionId: 10n };
 const scout: Participant = { id: 1, name: "Scout", label: "Scout" };
 const ada: Participant = { id: 2, name: "Ada", label: "Ada" };
 const ann: Participant = { id: 3, name: "Ann", label: "Ann" };
+
+function macUserAgent() {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)",
+  );
+}
 
 function engineWith(overrides: Partial<Engine> = {}): Engine {
   return {
@@ -21,6 +42,7 @@ function engineWith(overrides: Partial<Engine> = {}): Engine {
     key: "",
     bots: [bot],
     nodes: [],
+    defaultBrowser: false,
     devices: [],
     events: [],
     pair: vi.fn(),
@@ -94,7 +116,13 @@ describe("Composer formatting", () => {
     expect(tool("Bold")).toHaveAccessibleDescription("Ctrl+B");
     expect(tool("Bold")).toHaveAttribute("aria-keyshortcuts", "Control+B");
     expect(tool("Italic")).toHaveAccessibleDescription("Ctrl+I");
-    expect(tool("Quote")).not.toHaveAttribute("aria-describedby");
+    expect(tool("Strikethrough")).toHaveAccessibleDescription("Ctrl+Shift+X");
+    expect(tool("Inline code")).toHaveAccessibleDescription("Ctrl+Shift+E");
+    expect(tool("Quote")).toHaveAccessibleDescription("Ctrl+Shift+9");
+    expect(tool("Quote")).toHaveAttribute(
+      "aria-keyshortcuts",
+      "Control+Shift+9",
+    );
     expect(field).toHaveFocus();
     expect(
       screen.getByRole("button", { name: "Stop the reply" }),
@@ -172,6 +200,48 @@ describe("Composer formatting", () => {
     expect(toolbar()).toBeNull();
   });
 
+  it.each([
+    { key: "X", code: "KeyX", once: "say ~~|hello|~~ now" },
+    { key: "E", code: "KeyE", once: "say `|hello|` now" },
+    // Shift+9 types "(" on a US layout and ")" on a Korean or German one.
+    { key: "(", code: "Digit9", once: "> say |hello| now" },
+    { key: ")", code: "Digit9", once: "> say |hello| now" },
+  ])(
+    "toggles a format with Ctrl+Shift and $code typing $key, keeping the selection",
+    ({ key, code, once }) => {
+      const { field } = setup();
+      fireEvent.change(field, { target: { value: "say hello now" } });
+      field.focus();
+      field.setSelectionRange(4, 9);
+      const press = { key, code, ctrlKey: true, shiftKey: true };
+      // Handled, so the browser does not act on it too.
+      expect(fireEvent.keyDown(field, press)).toBe(false);
+      expect(marked(field)).toBe(once);
+      // Held down, it neither toggles back nor reaches the browser.
+      expect(fireEvent.keyDown(field, { ...press, repeat: true })).toBe(false);
+      expect(marked(field)).toBe(once);
+      fireEvent.keyDown(field, press);
+      expect(marked(field)).toBe("say |hello| now");
+      expect(field).toHaveFocus();
+    },
+  );
+
+  it("leaves cut, plain Ctrl+E and Ctrl+9, and Ctrl+Shift+B to the browser", () => {
+    const { field } = setup();
+    fireEvent.change(field, { target: { value: "keep" } });
+    field.setSelectionRange(0, 4);
+    for (const press of [
+      { key: "x", code: "KeyX", ctrlKey: true },
+      { key: "e", code: "KeyE", ctrlKey: true },
+      { key: "9", code: "Digit9", ctrlKey: true },
+      { key: "B", code: "KeyB", ctrlKey: true, shiftKey: true },
+      { key: "X", code: "KeyX", ctrlKey: true, shiftKey: true, altKey: true },
+    ]) {
+      expect(fireEvent.keyDown(field, press)).toBe(true);
+    }
+    expect(marked(field)).toBe("|keep|");
+  });
+
   it("uses Command on Apple systems and leaves Ctrl+B to the caret", () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)",
@@ -180,11 +250,22 @@ describe("Composer formatting", () => {
     fireEvent.contextMenu(field);
     expect(tool("Bold")).toHaveAccessibleDescription("⌘B");
     expect(tool("Bold")).toHaveAttribute("aria-keyshortcuts", "Meta+B");
+    expect(tool("Quote")).toHaveAccessibleDescription("⇧⌘9");
+    expect(tool("Quote")).toHaveAttribute("aria-keyshortcuts", "Meta+Shift+9");
     fireEvent.keyDown(field, { key: "Escape" });
     fireEvent.keyDown(field, { key: "b", code: "KeyB", ctrlKey: true });
     expect(field).toHaveValue("");
     fireEvent.keyDown(field, { key: "b", code: "KeyB", metaKey: true });
     expect(field).toHaveValue("****");
+    // Command keeps the letter small on macOS, even with Shift.
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.keyDown(field, {
+      key: "x",
+      code: "KeyX",
+      metaKey: true,
+      shiftKey: true,
+    });
+    expect(field).toHaveValue("~~~~");
   });
 
   it("ignores shortcuts while an input method composes", () => {
@@ -201,6 +282,14 @@ describe("Composer formatting", () => {
     field.focus();
     fireEvent.keyDown(field, { key: "ㅠ", code: "KeyB", ctrlKey: true });
     expect(field).toHaveValue("****");
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.keyDown(field, {
+      key: "ㄸ",
+      code: "KeyE",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(field).toHaveValue("``");
   });
 
   it("sends the Markdown as typed", async () => {
@@ -471,7 +560,6 @@ describe("Composer mentions", () => {
 
 describe("Composer to several participants", () => {
   const participants = [scout, ada];
-  const override: ModelOverride = { provider: "codex", model: "gpt-5" };
 
   function several(engine: Engine, replies = 0) {
     render(
@@ -481,38 +569,29 @@ describe("Composer to several participants", () => {
         participants={participants}
         turn={replies > 0 ? 7n : 0n}
         replies={replies}
-        model={<Button>Account and model for this chat: x</Button>}
-        override={override}
+        model={<Button>Sign in to AI in Settings</Button>}
       />,
     );
     return screen.getByRole("textbox", { name: "Message" });
   }
 
-  it("lets each bot keep its own model and never sends a shared one", async () => {
+  it("shows the way to set a model up only to the one bot asked", async () => {
     const user = userEvent.setup();
     const send = vi.fn(() => true);
     const field = several(engineWith({ send }));
+    const setup = () =>
+      screen.queryByRole("button", { name: "Sign in to AI in Settings" });
 
     await user.type(field, "@Ada ");
-    expect(
-      screen.getByRole("button", { name: /^Account and model for this chat/u }),
-    ).toBeInTheDocument();
+    expect(setup()).toBeInTheDocument();
     await user.clear(field);
     await user.type(field, "@all hi");
-    expect(
-      screen.queryByRole("button", {
-        name: /^Account and model for this chat/u,
-      }),
-    ).toBeNull();
+    expect(setup()).not.toBeInTheDocument();
     await user.keyboard("{Enter}");
     expect(send).toHaveBeenCalledExactlyOnceWith(bot.sessionId, "@all hi");
-
-    // One addressee keeps the chat's choice.
-    await user.type(field, "@Ada hi{Enter}");
-    expect(send).toHaveBeenLastCalledWith(bot.sessionId, "@Ada hi", override);
   });
 
-  it("sends a message that names no one to the lead, on the chat's choice", async () => {
+  it("sends a message that names no one to the lead", async () => {
     const user = userEvent.setup();
     const send = vi.fn(() => true);
     const field = several(engineWith({ send }));
@@ -521,14 +600,10 @@ describe("Composer to several participants", () => {
     expect(field).toHaveAccessibleDescription(
       /The lead answers and can bring in others\./u,
     );
-    expect(
-      screen.getByRole("button", { name: /^Account and model for this chat/u }),
-    ).toBeInTheDocument();
     await user.keyboard("{Enter}");
     expect(send).toHaveBeenCalledExactlyOnceWith(
       bot.sessionId,
       "who can check this?",
-      override,
     );
   });
 
@@ -549,7 +624,6 @@ describe("Composer to several participants", () => {
     expect(send).toHaveBeenCalledExactlyOnceWith(
       bot.sessionId,
       "@Ada /run printf x",
-      override,
     );
   });
 
@@ -561,9 +635,490 @@ describe("Composer to several participants", () => {
     await user.click(screen.getByRole("button", { name: "Stop all replies" }));
     expect(cancel).toHaveBeenCalledExactlyOnceWith(bot.sessionId, 7n);
   });
+
+  it("keeps Send, disabled, for a draft that cannot be sent while replies are open", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith();
+    const field = several(engine, 2);
+
+    await user.type(field, "@all /run printf x{Enter}");
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Stop all replies" }),
+    ).toBeNull();
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(engine.cancel).not.toHaveBeenCalled();
+  });
+});
+
+describe("Composer images", () => {
+  const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+  /** A file that is a PNG by its content; `last` tells it from others. */
+  function png(last: number, size = 9): File {
+    const bytes = new Uint8Array(size);
+    bytes.set(PNG);
+    bytes[size - 1] = last;
+    return new File([bytes], `${last.toString()}.png`, { type: "image/png" });
+  }
+
+  /** The ID `upload` answers for `png(last)`. */
+  const idOf = (last: number) => last.toString(16).padStart(32, "0");
+  const upload = async (image: Blob) =>
+    idOf(new Uint8Array(await image.arrayBuffer()).at(-1) ?? 0);
+
+  function show(overrides: Partial<Engine> = {}, turn = 0n) {
+    const drafts = new Map<bigint, string>();
+    const engine = engineWith({ uploadImage: upload, ...overrides });
+    const composer = (sessionId: bigint) => (
+      <Composer
+        key={sessionId.toString()}
+        engine={engine}
+        bot={{ ...bot, sessionId }}
+        drafts={drafts}
+        turn={turn}
+      />
+    );
+    const view = render(composer(10n));
+    return {
+      engine,
+      drafts,
+      open: (sessionId: bigint) => {
+        view.rerender(composer(sessionId));
+      },
+      user: userEvent.setup({ applyAccept: false }),
+    };
+  }
+
+  function chooser(): HTMLInputElement {
+    const input = document.querySelector<HTMLInputElement>("input[type=file]");
+    if (input === null) {
+      throw new Error("no file chooser");
+    }
+    return input;
+  }
+
+  /** What the app shows for `png(last)`. */
+  const sourceOf = (last: number) =>
+    `data:image/png;base64,${btoa(String.fromCharCode(...PNG, last))}`;
+  const field = () => screen.getByRole("textbox", { name: "Message" });
+  const sendButton = () => screen.getByRole("button", { name: "Send message" });
+  const preview = (position: number) =>
+    screen.getByRole("button", { name: `Preview image ${String(position)}` });
+  const removers = () =>
+    screen
+      .queryAllByRole("button", { name: /^Remove image \d$/u })
+      .map((button) => button.getAttribute("aria-label"));
+
+  it("sends the chosen images alone, in order, without a removed one", async () => {
+    const { engine, drafts, user } = show();
+    await user.upload(chooser(), [png(1), png(2), png(3)]);
+    await waitFor(() => {
+      expect(sendButton()).toBeEnabled();
+    });
+    expect(removers()).toEqual([
+      "Remove image 1",
+      "Remove image 2",
+      "Remove image 3",
+    ]);
+    // It counts as an unsent message, which nothing may write over.
+    expect(drafts.get(10n)).toBe("");
+
+    await user.click(screen.getByRole("button", { name: "Remove image 2" }));
+    expect(removers()).toEqual(["Remove image 1", "Remove image 2"]);
+    await user.click(sendButton());
+    await waitFor(() => {
+      expect(removers()).toEqual([]);
+    });
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "", undefined, [
+      idOf(1),
+      idOf(3),
+    ]);
+    expect(drafts.has(10n)).toBe(false);
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it("keeps the draft when an upload fails and uploads only the rest again", async () => {
+    const uploadImage = vi
+      .fn(upload)
+      .mockImplementationOnce(upload)
+      .mockRejectedValueOnce(new RequestError(429, "limited"));
+    const { engine, user } = show({ uploadImage });
+    await user.upload(chooser(), [png(1), png(2)]);
+    await user.type(field(), "look");
+    await waitFor(() => {
+      expect(sendButton()).toBeEnabled();
+    });
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Not sent. Too many requests at once.",
+    );
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(field()).toHaveValue("look");
+    expect(removers()).toHaveLength(2);
+
+    await user.click(sendButton());
+    await waitFor(() => {
+      expect(field()).toHaveValue("");
+    });
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      10n,
+      "look",
+      undefined,
+      [idOf(1), idOf(2)],
+    );
+    expect(uploadImage).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the draft when the connection is gone once uploaded", async () => {
+    const { user } = show({ send: vi.fn(() => false) });
+    await user.upload(chooser(), png(1));
+    await waitFor(() => {
+      expect(sendButton()).toBeEnabled();
+    });
+    await user.click(sendButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Not sent. Check the connection and try again.",
+    );
+    expect(removers()).toHaveLength(1);
+  });
+
+  it("goes on sending once in another chat, whose draft stays its own", async () => {
+    let finish: (id: string) => void = () => undefined;
+    const uploadImage = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { engine, drafts, open, user } = show({ uploadImage });
+    await user.upload(chooser(), png(1));
+    await user.type(field(), "mine");
+    await waitFor(() => {
+      expect(sendButton()).toBeEnabled();
+    });
+    await user.keyboard("{Enter}{Enter}");
+    expect(field()).toHaveAttribute("readonly");
+    expect(sendButton()).toBeDisabled();
+
+    open(11n);
+    expect(removers()).toEqual([]);
+    expect(field()).toHaveValue("");
+    await user.type(field(), "other");
+    // Back while it is still on its way, the draft is as it was, and fixed.
+    open(10n);
+    expect(field()).toHaveValue("mine");
+    expect(field()).toHaveAttribute("readonly");
+    expect(removers()).toHaveLength(1);
+
+    await act(async () => {
+      finish(idOf(1));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(field()).toHaveValue("");
+    });
+    expect(uploadImage).toHaveBeenCalledOnce();
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      10n,
+      "mine",
+      undefined,
+      [idOf(1)],
+    );
+    expect([...drafts]).toEqual([[11n, "other"]]);
+  });
+
+  it("judges a file by its content and size and keeps the ones that fit", async () => {
+    const { user } = show();
+    await user.upload(
+      chooser(),
+      new File(["not a picture"], "cat.png", { type: "image/png" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Only JPEG and PNG images can be attached.",
+    );
+    expect(removers()).toEqual([]);
+
+    await user.upload(chooser(), png(1, 4 * 1024 * 1024 + 1));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "An image can be up to 4 MiB.",
+      );
+    });
+
+    await user.upload(
+      chooser(),
+      [1, 2, 3, 4, 5, 6, 7].map((n) => png(n)),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "A message can hold up to 6 images, 8 MiB in total.",
+      );
+    });
+    expect(removers()).toHaveLength(6);
+    // An edit answers the problem.
+    await user.type(field(), "x");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes pasted pictures, but the text of a copied document", async () => {
+    show();
+    const files = [png(1)];
+    // `fireEvent` returns false when the browser's own paste is prevented.
+    expect(
+      fireEvent.paste(field(), {
+        clipboardData: { files, types: ["text/plain", "text/html", "Files"] },
+      }),
+    ).toBe(true);
+    expect(
+      fireEvent.paste(field(), {
+        clipboardData: { files, types: ["text/html", "Files"] },
+      }),
+    ).toBe(false);
+    await waitFor(() => {
+      expect(removers()).toHaveLength(1);
+    });
+  });
+  it("previews a pasted image without uploading or changing the draft", async () => {
+    const uploadImage = vi.fn(upload);
+    const { engine, drafts, user } = show({ uploadImage });
+    const files = [png(1), png(2)];
+    await user.type(field(), "keep this draft");
+    expect(
+      fireEvent.paste(field(), {
+        clipboardData: { files, types: ["Files"] },
+      }),
+    ).toBe(false);
+    await waitFor(() => {
+      expect(removers()).toHaveLength(2);
+    });
+    expect(drafts.get(10n)).toBe("keep this draft");
+
+    const trigger = preview(2);
+    await user.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: "Image 2 of 2" });
+    expect(
+      within(dialog).getByRole("img", { name: "Image 2 of 2" }),
+    ).toHaveAttribute("src", sourceOf(2));
+    expect(uploadImage).not.toHaveBeenCalled();
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(drafts.get(10n)).toBe("keep this draft");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
+
+    await user.click(trigger);
+    await user.click(screen.getByRole("img", { name: "Image 2 of 2" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
+    expect(field()).toHaveValue("keep this draft");
+
+    await user.click(screen.getByRole("button", { name: "Remove image 1" }));
+    expect(removers()).toEqual(["Remove image 1"]);
+    expect(field()).toHaveValue("keep this draft");
+    expect(drafts.get(10n)).toBe("keep this draft");
+    expect(uploadImage).not.toHaveBeenCalled();
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("goes through the images of a draft by arrow, which stays as it was", async () => {
+    const uploadImage = vi.fn(upload);
+    const { engine, drafts, user } = show({ uploadImage });
+    await user.upload(chooser(), [png(1), png(2), png(3)]);
+    await user.type(field(), "keep this draft");
+    await waitFor(() => {
+      expect(sendButton()).toBeEnabled();
+    });
+    const expectShown = (position: number) => {
+      const name = `Image ${String(position)} of 3`;
+      expect(
+        within(screen.getByRole("dialog", { name })).getByRole("img", { name }),
+      ).toHaveAttribute("src", sourceOf(position));
+    };
+
+    await user.click(preview(2));
+    expectShown(2);
+    // On the viewer itself, not on one of its buttons.
+    expect(screen.getByRole("dialog")).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expectShown(3);
+    await user.keyboard("{ArrowRight}");
+    expectShown(1);
+    await user.keyboard("{ArrowLeft}");
+    expectShown(3);
+    await user.keyboard("{ArrowLeft}");
+    expectShown(2);
+    // With a modifier the key is the browser's, such as to go back.
+    await user.keyboard("{Alt>}{ArrowLeft}{/Alt}");
+    expectShown(2);
+    await user.click(screen.getByRole("button", { name: "Previous image" }));
+    expectShown(1);
+    await user.click(screen.getByRole("button", { name: "Next image" }));
+    await user.click(screen.getByRole("button", { name: "Next image" }));
+    expectShown(3);
+    // The keys work from the close button too.
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expectShown(1);
+    await user.keyboard("{ArrowLeft}");
+    expectShown(3);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      expect(preview(3)).toHaveFocus();
+    });
+    expect(field()).toHaveValue("keep this draft");
+    expect(drafts.get(10n)).toBe("keep this draft");
+    expect(uploadImage).not.toHaveBeenCalled();
+    expect(engine.send).not.toHaveBeenCalled();
+
+    // Looking at them changed neither which images go nor their order.
+    await user.click(sendButton());
+    await waitFor(() => {
+      expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+        10n,
+        "keep this draft",
+        undefined,
+        [idOf(1), idOf(2), idOf(3)],
+      );
+    });
+  });
+
+  it("offers no way to others for the only image of a draft", async () => {
+    const { user } = show();
+    await user.upload(chooser(), png(1));
+    await waitFor(() => {
+      expect(removers()).toHaveLength(1);
+    });
+    await user.click(preview(1));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveFocus();
+    expect(
+      within(dialog).queryByRole("button", { name: /previous|next/iu }),
+    ).toBeNull();
+    await user.keyboard("{ArrowRight}");
+    expect(within(dialog).getByRole("img")).toHaveAttribute("src", sourceOf(1));
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(preview(1)).toHaveFocus();
+    });
+  });
+
+  it("takes files dropped on it and keeps the app open for a miss", async () => {
+    show();
+    const dataTransfer = {
+      files: [png(1), png(2)],
+      types: ["Files"],
+      dropEffect: "copy",
+    };
+    const miss = createEvent.drop(document.body, { dataTransfer });
+    fireEvent(document.body, miss);
+    expect(miss.defaultPrevented).toBe(true);
+    expect(removers()).toEqual([]);
+
+    fireEvent.dragOver(field(), { dataTransfer });
+    fireEvent.drop(field(), { dataTransfer });
+    await waitFor(() => {
+      expect(removers()).toHaveLength(2);
+    });
+    // Dragged text is the field's own.
+    expect(
+      fireEvent.drop(field(), {
+        dataTransfer: { files: [], types: ["text/plain"] },
+      }),
+    ).toBe(true);
+  });
+
+  it("holds back a command with images", async () => {
+    const { engine, user } = show();
+    await user.upload(chooser(), png(1));
+    await user.type(field(), "/run printf x{Enter}");
+    expect(
+      await screen.findByText(
+        "A command takes no images. Remove them or the command.",
+      ),
+    ).not.toHaveClass("sr-only");
+    expect(sendButton()).toBeDisabled();
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("offers Send instead of Stop for images without text, until they are removed", async () => {
+    const { engine, user } = show({}, 7n);
+    const stop = () => screen.queryByRole("button", { name: "Stop the reply" });
+    expect(stop()).toBeEnabled();
+
+    // Also while the image is still being read.
+    fireEvent.paste(field(), {
+      clipboardData: { files: [png(1)], types: ["Files"] },
+    });
+    expect(sendButton()).toBeDisabled();
+    expect(stop()).toBeNull();
+    await waitFor(() => {
+      expect(sendButton()).toBeEnabled();
+    });
+    expect(stop()).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Remove image 1" }));
+    expect(stop()).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
+
+    await user.upload(chooser(), png(2));
+    await waitFor(() => {
+      expect(sendButton()).toBeEnabled();
+    });
+    await user.click(sendButton());
+    await waitFor(() => {
+      expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "", undefined, [
+        idOf(2),
+      ]);
+    });
+    expect(engine.cancel).not.toHaveBeenCalled();
+  });
+
+  it("offers no images to an engine that takes none", () => {
+    setup();
+    expect(screen.queryByRole("button", { name: "Attach images" })).toBeNull();
+    expect(document.querySelector("input[type=file]")).toBeNull();
+  });
 });
 
 describe("Composer sending", () => {
+  it("taps once for a message the engine took, never for one refused or handed on", async () => {
+    vi.mocked(haptic).mockClear();
+    const send = vi.fn(() => false);
+    const onSend = vi.fn();
+    const engine = engineWith({ send });
+    const { rerender } = render(
+      <Composer engine={engine} bot={bot} turn={0n} />,
+    );
+    const user = userEvent.setup();
+    const field = screen.getByRole("textbox", { name: "Message" });
+
+    await user.type(field, "hello{Enter}");
+    expect(send).toHaveBeenCalledOnce();
+    expect(haptic).not.toHaveBeenCalled();
+
+    send.mockReturnValue(true);
+    // The second Enter finds the field empty.
+    await user.type(field, "{Enter}{Enter}");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(haptic).toHaveBeenCalledExactlyOnceWith("impact");
+
+    // A new chat's message is not sent until its chat exists.
+    rerender(<Composer engine={engine} bot={bot} turn={0n} onSend={onSend} />);
+    await user.type(field, "first{Enter}");
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(haptic).toHaveBeenCalledOnce();
+  });
+
   it("sends on Enter, adds a line on Shift+Enter, and labels the key Send", async () => {
     const { engine, field, user } = setup();
     expect(field).toHaveAttribute("enterkeyhint", "send");
@@ -572,18 +1127,40 @@ describe("Composer sending", () => {
     expect(field).toHaveValue("");
   });
 
-  it("leaves a composing Enter to the input method and sends on the real one after it", () => {
+  it("leaves Chromium's composing Enter to the input method, then sends on the real Enter", () => {
     const { engine, field } = setup();
     field.focus();
     fireEvent.compositionStart(field);
     fireEvent.change(field, { target: { value: "안녕" } });
-    // Chrome: the Enter that ends the composition is composing…
     expect(fireEvent.keyDown(field, { key: "Enter", isComposing: true })).toBe(
       true,
     );
-    fireEvent.compositionEnd(field);
+    fireEvent.compositionEnd(field, { data: "안녕" });
     expect(engine.send).not.toHaveBeenCalled();
-    // …and for Korean a real Enter follows at once.
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.keyUp(field, { key: "Enter" });
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "안녕");
+  });
+
+  it("sends once when Mac Chromium commits Hangul on Enter without a second keydown", () => {
+    macUserAgent();
+    const { engine, field } = setup();
+    field.focus();
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "안녕" } });
+    fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+    fireEvent.compositionEnd(field, { data: "안녕" });
+    fireEvent.keyUp(field, { key: "Enter" });
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "안녕");
+  });
+
+  it("sends once when Mac WebKit ends committed Hangul before Enter keydown", () => {
+    macUserAgent();
+    const { engine, field } = setup();
+    field.focus();
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "안녕" } });
+    fireEvent.compositionEnd(field, { data: "안녕" });
     fireEvent.keyDown(field, { key: "Enter" });
     fireEvent.keyUp(field, { key: "Enter" });
     expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "안녕");
@@ -604,6 +1181,76 @@ describe("Composer sending", () => {
     expect(field).toHaveValue("안녕");
     fireEvent.keyDown(field, { key: "Enter" });
     expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "안녕");
+  });
+
+  it("sends a follow-on Enter exactly once even when the engine refuses it", () => {
+    macUserAgent();
+    const send = vi.fn(() => false);
+    const engine = engineWith({ send });
+    render(<Composer engine={engine} bot={bot} turn={0n} />);
+    const field = screen.getByRole("textbox", { name: "Message" });
+    field.focus();
+    fireEvent.change(field, { target: { value: "안녕" } });
+    fireEvent.compositionStart(field);
+    fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+    fireEvent.compositionEnd(field, { data: "안녕" });
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.keyUp(field, { key: "Enter" });
+    expect(send).toHaveBeenCalledExactlyOnceWith(10n, "안녕");
+  });
+
+  it("does not send a non-Korean candidate commit followed by Enter on desktop Mac", () => {
+    macUserAgent();
+    const { engine, field } = setup();
+    field.focus();
+    fireEvent.change(field, { target: { value: "かな" } });
+    fireEvent.compositionStart(field);
+    fireEvent.compositionEnd(field, { data: "かな" });
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.keyUp(field, { key: "Enter" });
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(field).toHaveValue("かな");
+  });
+
+  it("does not send on Shift+Enter or blur", () => {
+    macUserAgent();
+    const { engine, field } = setup();
+    field.focus();
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "안녕" } });
+    fireEvent.compositionEnd(field, { data: "안녕" });
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    fireEvent.keyUp(field, { key: "Enter", shiftKey: true });
+    expect(engine.send).not.toHaveBeenCalled();
+
+    fireEvent.compositionStart(field);
+    fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+    fireEvent.compositionEnd(field, { data: "안녕" });
+    fireEvent.blur(field);
+    fireEvent.keyUp(field, { key: "Enter" });
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("uses Enter after committed Hangul to select an active mention, not send", () => {
+    macUserAgent();
+    const send = vi.fn(() => true);
+    render(
+      <Composer
+        engine={engineWith({ send })}
+        bot={bot}
+        participants={[scout, ada, { id: 4, name: "안녕", label: "안녕" }]}
+        turn={0n}
+      />,
+    );
+    const field = screen.getByRole("textbox", { name: "Message" });
+    field.focus();
+    fireEvent.change(field, { target: { value: "@안" } });
+    fireEvent.compositionStart(field);
+    fireEvent.compositionEnd(field, { data: "안" });
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.keyUp(field, { key: "Enter" });
+    expect(send).not.toHaveBeenCalled();
+    expect(field).toHaveValue("@안녕 ");
   });
 
   it("sends on a later Enter after a tap ended the composition", () => {
@@ -632,6 +1279,44 @@ describe("Composer sending", () => {
     expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "안녕 ");
   });
 
+  it("offers Stop only while a reply is open and nothing is written", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith();
+    const { rerender } = render(
+      <Composer engine={engine} bot={bot} turn={0n} />,
+    );
+    const field = screen.getByRole("textbox", { name: "Message" });
+    const send = () => screen.queryByRole("button", { name: "Send message" });
+    const stop = () => screen.queryByRole("button", { name: "Stop the reply" });
+    expect(send()).toBeDisabled();
+    expect(stop()).toBeNull();
+
+    rerender(<Composer engine={engine} bot={bot} turn={7n} />);
+    expect(stop()).toBeEnabled();
+    expect(send()).toBeNull();
+
+    // Blank text is no message, and Enter never stops a reply.
+    await user.type(field, "  {Shift>}{Enter}{/Shift} {Enter}");
+    expect(field).toHaveValue("  \n ");
+    expect(stop()).toBeEnabled();
+    expect(send()).toBeNull();
+
+    await user.type(field, "x");
+    expect(send()).toBeEnabled();
+    expect(stop()).toBeNull();
+
+    await user.clear(field);
+    await user.keyboard("{Enter}");
+    expect(stop()).toBeEnabled();
+    expect(send()).toBeNull();
+
+    rerender(<Composer engine={engine} bot={bot} turn={0n} />);
+    expect(send()).toBeDisabled();
+    expect(stop()).toBeNull();
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(engine.cancel).not.toHaveBeenCalled();
+  });
+
   it("keeps focus in the field on Send and Stop, and never takes it there", async () => {
     const { engine, field, user } = setup(7n);
     await user.type(field, "first");
@@ -646,6 +1331,17 @@ describe("Composer sending", () => {
     await user.click(screen.getByRole("button", { name: "Send message" }));
     expect(engine.send).toHaveBeenLastCalledWith(10n, "second");
     expect(field).not.toHaveFocus();
+  });
+
+  it("does not stop the reply on a double click on Send", async () => {
+    const { engine, field, user } = setup(7n);
+    await user.type(field, "first");
+    await user.dblClick(screen.getByRole("button", { name: "Send message" }));
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "first");
+    expect(engine.cancel).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Stop the reply" }),
+    ).toBeInTheDocument();
   });
 
   it("sends a draft still composing from Send and keeps the field ready", async () => {

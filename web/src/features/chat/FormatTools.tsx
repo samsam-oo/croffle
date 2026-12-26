@@ -17,52 +17,42 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { Button, place, Tooltip, type Anchor } from "../../ui";
+import {
+  Button,
+  matchesShortcut,
+  place,
+  shortcutAria,
+  shortcutLabel,
+  Tooltip,
+  type Anchor,
+} from "../../ui";
 import type { Format } from "./format";
 
 interface Tool {
+  /** The format, which is also the name of its shortcut. */
   readonly format: Format;
   readonly label: string;
   readonly icon: LucideIcon;
-  /** The letter that formats with Ctrl, or Command on Apple systems. */
-  readonly key?: "B" | "I";
+  /** The end of the toolbar its tooltip lines up with; centered without. */
+  readonly align?: "start" | "end";
 }
 
 const TOOLS: readonly Tool[] = [
-  { format: "bold", label: "Bold", icon: Bold, key: "B" },
-  { format: "italic", label: "Italic", icon: Italic, key: "I" },
+  { format: "bold", label: "Bold", icon: Bold, align: "start" },
+  { format: "italic", label: "Italic", icon: Italic, align: "start" },
   { format: "strikethrough", label: "Strikethrough", icon: Strikethrough },
-  { format: "code", label: "Inline code", icon: Code },
-  { format: "quote", label: "Quote", icon: TextQuote },
+  { format: "code", label: "Inline code", icon: Code, align: "end" },
+  { format: "quote", label: "Quote", icon: TextQuote, align: "end" },
 ];
 
-/** Whether shortcuts use Command instead of Ctrl, as on Apple systems. */
-function apple(): boolean {
-  return /Mac|iPhone|iPad|iPod/u.test(navigator.userAgent);
-}
-
-/**
- * The format a key press in the message field asks for: Ctrl+B or Ctrl+I,
- * Command on Apple systems, where Ctrl+B moves the caret. Presses that an
- * input method is composing are left alone. The letter comes from the
- * layout, or from the key's position where the layout has no Latin letter.
- */
+/** The format a key press in the message field asks for, if any. */
 export function shortcutFormat(
   event: KeyboardEvent<HTMLElement>,
 ): Format | null {
-  if (event.nativeEvent.isComposing || event.key === "Process") {
-    return null;
-  }
-  const mac = apple();
-  const command = mac ? event.metaKey : event.ctrlKey;
-  const other = mac ? event.ctrlKey : event.metaKey;
-  if (!command || other || event.altKey || event.shiftKey) {
-    return null;
-  }
-  const letter = /^[a-z]$/iu.test(event.key)
-    ? event.key.toUpperCase()
-    : event.code.replace(/^Key/u, "");
-  return TOOLS.find((tool) => tool.key === letter)?.format ?? null;
+  return (
+    TOOLS.find((tool) => matchesShortcut(event.nativeEvent, tool.format))
+      ?.format ?? null
+  );
 }
 
 /**
@@ -96,7 +86,6 @@ export function FormatTools({
   const [active, setActive] = useState(0);
   const toolbar = useRef<HTMLDivElement>(null);
   const tools = useRef<(HTMLButtonElement | null)[]>([]);
-  const mac = apple();
 
   const dismiss = useCallback(() => {
     if (toolbar.current?.contains(document.activeElement) === true) {
@@ -176,8 +165,8 @@ export function FormatTools({
       aria-controls={controls}
       data-slot="format-tools"
       className="
-        fixed z-modal flex w-max animate-fade-in gap-1 rounded-xl
-        bg-surface-raised p-1 text-foreground shadow-md
+        fixed z-modal flex w-max animate-pop-in gap-1 rounded-xl
+        bg-surface-raised px-1 text-foreground shadow-md
       "
       onKeyDown={onKeyDown}
       onBlur={onBlur}
@@ -187,14 +176,17 @@ export function FormatTools({
     >
       {TOOLS.map((tool, index) => {
         const Icon = tool.icon;
-        const key = tool.key;
+        // Static, so the tooltip lines up with the toolbar, which stays
+        // within the viewport and is wider than any tooltip, and not with a
+        // tool at its end. The vertical padding is here, not on the toolbar,
+        // so the pointer can move from the tool onto its tooltip.
         return (
           <Tooltip
             key={tool.format}
             label={tool.label}
-            shortcut={
-              key === undefined ? undefined : mac ? `⌘${key}` : `Ctrl+${key}`
-            }
+            shortcut={shortcutLabel(tool.format)}
+            align={tool.align}
+            className="static py-1"
           >
             {(trigger) => (
               <Button
@@ -204,13 +196,7 @@ export function FormatTools({
                 {...trigger}
                 size="icon"
                 variant="ghost"
-                aria-keyshortcuts={
-                  key === undefined
-                    ? undefined
-                    : mac
-                      ? `Meta+${key}`
-                      : `Control+${key}`
-                }
+                aria-keyshortcuts={shortcutAria(tool.format)}
                 tabIndex={index === active ? 0 : -1}
                 onMouseDown={(event) => {
                   // Keep focus, and with it the selection, in the field.
