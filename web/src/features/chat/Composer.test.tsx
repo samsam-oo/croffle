@@ -607,6 +607,40 @@ describe("Composer to several participants", () => {
     );
   });
 
+  it("completes a node command for the participant picked with @", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith();
+    const field = several(engine);
+
+    await user.type(field, "@Ad{Enter}/");
+    const list = screen.getByRole("listbox", { name: "Commands" });
+    const options = within(list).getAllByRole("option");
+    expect(options).toHaveLength(4);
+    expect(options[0]).toHaveAccessibleName(/\/run/u);
+    expect(options[1]).toHaveAccessibleName(/\/read/u);
+    expect(options[2]).toHaveAccessibleName(/\/write/u);
+    expect(options[3]).toHaveAccessibleName(/\/computer/u);
+    await user.click(within(list).getByRole("option", { name: /\/read/u }));
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("@Ada /read ");
+    expect(engine.send).not.toHaveBeenCalled();
+    await user.keyboard("notes.txt{Enter}");
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      bot.sessionId,
+      "@Ada /read notes.txt",
+    );
+  });
+
+  it("offers no commands for multiple or unknown participants", async () => {
+    const user = userEvent.setup();
+    const field = several(engineWith());
+    for (const draft of ["@all /", "@Ada @Scout /r", "@Unknown /"]) {
+      await user.clear(field);
+      await user.type(field, draft);
+      expect(screen.queryByRole("listbox", { name: "Commands" })).toBeNull();
+    }
+  });
+
   it("holds back a command that would run once per bot", async () => {
     const user = userEvent.setup();
     const send = vi.fn(() => true);
@@ -1044,7 +1078,9 @@ describe("Composer images", () => {
       <Composer engine={engine} bot={bot} turn={0n} contextAccounts={null} />,
     );
     await user.upload(chooser(), png(1));
-    await user.type(field(), "/compact{Enter}");
+    await user.type(field(), "/");
+    expect(screen.queryByRole("listbox", { name: "Commands" })).toBeNull();
+    await user.keyboard("compact{Enter}");
     expect(
       await screen.findByText(
         "A command takes no images. Remove them or the command.",
@@ -1109,6 +1145,92 @@ describe("Composer images", () => {
   });
 });
 
+describe("Composer command suggestions", () => {
+  const commands = () => screen.queryByRole("listbox", { name: "Commands" });
+
+  it("completes a node command with Tab before starting a new chat", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    render(
+      <Composer
+        engine={engineWith()}
+        bot={bot}
+        turn={0n}
+        onSend={onSend}
+        large
+      />,
+    );
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message",
+    });
+
+    await user.type(field, "/co");
+    const list = screen.getByRole("listbox", { name: "Commands" });
+    expect(within(list).getByRole("option")).toHaveAccessibleName(
+      /\/computer/u,
+    );
+    await user.clear(field);
+    await user.type(field, "/w{Tab}");
+    expect(marked(field)).toBe("/write |");
+    expect(field).toHaveFocus();
+    expect(commands()).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+    await user.keyboard("notes.txt hi{Enter}");
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(
+      "/write notes.txt hi",
+      undefined,
+    );
+  });
+
+  it("dismisses with Escape without stopping a reply and leaves Shift+Enter alone", async () => {
+    const { engine, field, user } = setup(7n);
+    await user.type(field, "/");
+    expect(commands()).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(commands()).toBeNull();
+    expect(field).toHaveValue("/");
+    expect(engine.cancel).not.toHaveBeenCalled();
+    await user.keyboard("r");
+    expect(commands()).toBeVisible();
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(field).toHaveValue("/r\n");
+    expect(commands()).toBeNull();
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("does not replace text while editing a prefix or typing prose, paths or arguments", async () => {
+    const { engine, field, user } = setup();
+    await user.type(field, "/re");
+    expect(commands()).toBeVisible();
+    await user.keyboard("{ArrowLeft}");
+    expect(commands()).toBeNull();
+    await user.clear(field);
+    await user.type(field, "/read /r");
+    expect(commands()).toBeNull();
+    await user.clear(field);
+    await user.type(field, "/usr/bin");
+    expect(commands()).toBeNull();
+    await user.clear(field);
+    await user.type(field, "what is /r");
+    expect(commands()).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "what is /r");
+  });
+
+  it("leaves candidate navigation and confirmation to the input method", async () => {
+    const { engine, field, user } = setup();
+    await user.type(field, "/r");
+    expect(commands()).toBeVisible();
+    fireEvent.compositionStart(field);
+    for (const key of ["ArrowDown", "Enter"]) {
+      expect(fireEvent.keyDown(field, { key, isComposing: true })).toBe(true);
+    }
+    fireEvent.compositionEnd(field);
+    expect(field).toHaveValue("/r");
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+});
+
 describe("Composer context commands", () => {
   it("inspects and compacts only the pinned account, without posting either command", async () => {
     const user = userEvent.setup();
@@ -1158,7 +1280,27 @@ describe("Composer context commands", () => {
     expect(await screen.findByText("Claude Code account Home")).toBeVisible();
     expect(compactions).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Close" }));
-    await user.type(field, "/compact{Enter}");
+
+    await user.type(field, " /co");
+    const list = screen.getByRole("listbox", { name: "Commands" });
+    const [context, compact, computer] = within(list).getAllByRole("option");
+    expect(context).toHaveAccessibleName(/\/context/u);
+    expect(compact).toHaveAccessibleName(/\/compact/u);
+    expect(computer).toHaveAccessibleName(/\/computer/u);
+    expect(field).toHaveAttribute("aria-controls", list.id);
+    expect(field).toHaveAttribute("aria-activedescendant", context?.id);
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveAttribute("aria-activedescendant", computer?.id);
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(field).toHaveAttribute("aria-activedescendant", compact?.id);
+    await user.keyboard("{Enter}");
+    expect(field).toHaveValue(" /compact");
+    expect(screen.queryByRole("listbox", { name: "Commands" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(compactions).toEqual([]);
+    expect(engine.send).not.toHaveBeenCalled();
+
+    await user.keyboard("{Enter}");
     expect(
       await screen.findByText(/ready for your next message/u),
     ).toBeVisible();

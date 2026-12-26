@@ -1,24 +1,85 @@
 import { Users } from "lucide-react";
-import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
+import { cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { MentionTarget } from "./mention";
 
+interface SuggestionProps<T> {
+  readonly id: string;
+  /** ID of the message field. */
+  readonly controls: string;
+  readonly options: readonly T[];
+  /** Index of the active option. */
+  readonly active: number;
+  readonly optionId: (target: T) => string;
+  readonly labelOf: (target: T) => string;
+  readonly onActive: (index: number) => void;
+  readonly onPick: (target: T) => void;
+  /** Escape in the list: close it until the next edit. */
+  readonly onDismiss: () => void;
+  /** Focus left the list for somewhere other than the field. */
+  readonly onClose: () => void;
+}
+
+/** The participants a leading `@` can mention, each with its avatar. */
+export function MentionSuggestions(props: SuggestionProps<MentionTarget>) {
+  if (props.options.length === 0) {
+    return (
+      <p
+        role="status"
+        className="
+          mb-2 max-w-full shrink-0 animate-fade-in rounded-xl bg-surface-raised
+          px-3 py-1 text-xs text-muted-foreground shadow-sm
+        "
+      >
+        No matching participants
+      </p>
+    );
+  }
+  return (
+    <Suggestions
+      {...props}
+      name="Participants"
+      iconOf={(target) =>
+        target === "all" ? (
+          <span
+            aria-hidden="true"
+            className="
+              flex h-8 w-8 shrink-0 items-center justify-center rounded-full
+              bg-muted text-muted-foreground
+            "
+          >
+            <Users className="size-4" />
+          </span>
+        ) : (
+          <BotAvatar name={target.name} />
+        )
+      }
+    />
+  );
+}
+
 /**
- * The participants a leading `@` in the message field `controls` can
- * mention, as a list floating just above the field, each with its avatar,
- * and everyone (`@all`) with the group's.
+ * Suggestions floating just above the message field `controls`.
  * Focus stays in the field while typing, which points at the active option
  * (`aria-activedescendant`, the option ID `optionId` gives); a press picks
  * an option without taking focus from it, and the list scrolls itself,
  * never the page, to keep the active option in view. The list can also
  * take focus itself, so a long list can be scrolled from the keyboard: the
  * arrow keys, Home, and End then choose, Enter or Space picks, and Escape
- * closes it and returns to the field; focus leaving both closes it. With no
- * participant to list it says so, without an error.
+ * closes it and returns to the field; focus leaving both closes it.
  */
-export function MentionSuggestions({
+export function Suggestions<T>({
   id,
+  name,
+  iconOf,
+  descriptionOf,
   controls,
   options,
   active,
@@ -28,21 +89,10 @@ export function MentionSuggestions({
   onPick,
   onDismiss,
   onClose,
-}: {
-  readonly id: string;
-  /** ID of the message field. */
-  readonly controls: string;
-  readonly options: readonly MentionTarget[];
-  /** Index of the active option. */
-  readonly active: number;
-  readonly optionId: (target: MentionTarget) => string;
-  readonly labelOf: (target: MentionTarget) => string;
-  readonly onActive: (index: number) => void;
-  readonly onPick: (target: MentionTarget) => void;
-  /** Escape in the list: close it until the next edit. */
-  readonly onDismiss: () => void;
-  /** Focus left the list for somewhere other than the field. */
-  readonly onClose: () => void;
+}: SuggestionProps<T> & {
+  readonly name: string;
+  readonly iconOf?: (target: T) => ReactNode;
+  readonly descriptionOf?: (target: T) => string;
 }) {
   const list = useRef<HTMLDivElement>(null);
 
@@ -61,20 +111,6 @@ export function MentionSuggestions({
     }
   }, [active, options]);
 
-  if (options.length === 0) {
-    return (
-      <p
-        role="status"
-        className="
-          mb-2 max-w-full shrink-0 animate-fade-in rounded-xl bg-surface-raised
-          px-3 py-1 text-xs text-muted-foreground shadow-sm
-        "
-      >
-        No matching participants
-      </p>
-    );
-  }
-
   const chosen = options[active];
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
@@ -86,7 +122,9 @@ export function MentionSuggestions({
     }
     if ((event.key === "Enter" || event.key === " ") && chosen !== undefined) {
       event.preventDefault();
-      onPick(chosen);
+      if (!event.repeat) {
+        onPick(chosen);
+      }
       return;
     }
     const last = options.length - 1;
@@ -109,7 +147,8 @@ export function MentionSuggestions({
       ref={list}
       id={id}
       role="listbox"
-      aria-label="Participants"
+      data-commands={descriptionOf === undefined ? undefined : ""}
+      aria-label={name}
       aria-activedescendant={
         chosen === undefined ? undefined : optionId(chosen)
       }
@@ -134,7 +173,7 @@ export function MentionSuggestions({
     >
       {options.map((target, index) => (
         <div
-          key={target === "all" ? target : target.id}
+          key={optionId(target)}
           id={optionId(target)}
           role="option"
           aria-selected={index === active}
@@ -150,20 +189,19 @@ export function MentionSuggestions({
             onPick(target);
           }}
         >
-          {target === "all" ? (
-            <span
-              aria-hidden="true"
-              className="
-                flex h-8 w-8 shrink-0 items-center justify-center rounded-full
-                bg-muted text-muted-foreground
-              "
-            >
-              <Users className="size-4" />
+          {iconOf?.(target)}
+          <span
+            className={cn(
+              descriptionOf === undefined ? "truncate" : "w-20 shrink-0",
+            )}
+          >
+            {labelOf(target)}
+          </span>
+          {descriptionOf === undefined ? null : (
+            <span className="truncate text-xs text-muted-foreground">
+              {descriptionOf(target)}
             </span>
-          ) : (
-            <BotAvatar name={target.name} />
           )}
-          <span className="truncate">{labelOf(target)}</span>
         </div>
       ))}
     </div>

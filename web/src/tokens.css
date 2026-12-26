@@ -784,8 +784,8 @@
 }
 
 /*
- * The chat's participant suggestions, floating over the thread just above
- * the composer box. At most 12rem tall, and on a very short visible
+ * The chat's suggestions float over the thread just above the composer box.
+ * At most 12rem tall (17rem for all six commands), and on a short visible
  * viewport (a phone over its keyboard) never taller than what is left above
  * the composer: the chat header (3.5rem), the composer's padding and model
  * row (4.5rem), a one-line field (2.75rem) and the gap (0.5rem), or
@@ -797,8 +797,12 @@
     2.75rem,
     var(--mention-room, var(--viewport-height) - 11.25rem) -
       var(--composer-row, 0rem) - var(--composer-images, 0rem),
-    12rem
+    var(--mention-max, 12rem)
   );
+
+  &[data-commands] {
+    --mention-max: 17rem;
+  }
 }
 
 /*

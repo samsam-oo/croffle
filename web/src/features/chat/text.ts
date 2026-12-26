@@ -89,7 +89,7 @@ export interface Action {
   readonly contents: string | null;
 }
 
-const VERBS: readonly TypedVerb[] = ["run", "read", "write", "computer"];
+export const VERBS: readonly TypedVerb[] = ["run", "read", "write", "computer"];
 
 function isVerb(value: string): value is TypedVerb {
   return (VERBS as readonly string[]).includes(value);
