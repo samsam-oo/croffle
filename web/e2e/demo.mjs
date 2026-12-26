@@ -2434,7 +2434,7 @@ async function checkBusyScreen(page, secondPage, rfb) {
 
 /**
  * Screen on a narrow screen, from the chat list and back to it: the open
- * chat's row opens it with focus on Back to chats; the chat header holds
+ * chat's row opens it by keyboard with focus on Back to chats; the header holds
  * Screen beside Back to chats, both in view on one row, and no AI switch.
  * Screen floats its idle window over the chat, which stays shown, and Close
  * screen returns the focus. Moved up over the header before Preview, it
@@ -2462,7 +2462,7 @@ async function checkScreenNav(
   };
   await countIs(`${stage}: a viewer`, screenViewer(page).mounted, 0);
   const row = chatList(page).locator('button[aria-current="true"]');
-  await row.click();
+  await row.press("Enter");
   const chat = await visible(conversation(page));
   const label = (await chat.getAttribute("aria-label")) ?? "";
   const bot = label.replace(/^Conversation with /, "");
@@ -2575,6 +2575,9 @@ async function checkScreenNav(
     (await (await visible(conversation(page))).getAttribute("aria-label")) ===
       label && (await field.inputValue()) === draft,
     `${stage}: the chat or its draft was lost on the way to Screen and back`,
+  );
+  await until(`${stage}: focus on the draft after a click`, () =>
+    focused(field),
   );
   await countIs(
     `${stage}: viewers in the chat opened again`,

@@ -557,6 +557,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   Since the proposed
   [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) only
   the bot list has a divider, and a stored `screen` width is ignored.
+- Clicking another chat with a mouse puts the cursor at the end of its
+  draft without scrolling the page. Keyboard and touch still focus
+  "Back to chats" on narrow screens (proposed exception to 0027 item 3:
+  [0173](docs/adr/0173-focus-when-switching-chats.md)).
 - When the chat list and chat appear side by side, one subtle rounded
   border frames the whole chat, including "New chat". A chat shown alone
   stays edge to edge (proposed exception to 0024 items 1 and 3:

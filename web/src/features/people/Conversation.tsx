@@ -355,6 +355,7 @@ function Composer({ local, run, busy }: Controls) {
       )}
       <MessageField
         key={viaBot ? `brief:${target}` : "public"}
+        chatComposer
         busy={busy}
         label={field}
         confirmation={

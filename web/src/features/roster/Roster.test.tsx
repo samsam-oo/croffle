@@ -215,7 +215,7 @@ describe("Roster", () => {
     const { onSelect, onNewChat } = show(changeTree);
 
     await user.click(standup());
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith(30);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(30, true);
     await user.click(row("New chat"));
     expect(onNewChat).toHaveBeenCalledOnce();
     expect(changeTree).not.toHaveBeenCalled();
