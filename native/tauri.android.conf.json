@@ -1,0 +1,8 @@
+{
+  "identifier": "app.croffle.client",
+  "bundle": {
+    "android": {
+      "minSdkVersion": 24
+    }
+  }
+}
