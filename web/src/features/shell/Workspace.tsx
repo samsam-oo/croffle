@@ -58,6 +58,7 @@ import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
 import { Roster } from "../roster/Roster";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
+import { inMacApp } from "../../nativeNotifications";
 import { canChangeServer } from "../../server";
 import { Button, cn, useEdgeBack, useWorkspaceShortcut } from "../../ui";
 import { ConnectionStatus } from "./ConnectionStatus";
@@ -1068,34 +1069,38 @@ export function Workspace({
   );
 
   const showServer = status === "offline" && canChangeServer();
+  const titlebar = wide && inMacApp();
+  const dragRegion = titlebar ? "" : undefined;
+  const navigation = wide ? (
+    <div
+      role="group"
+      aria-label="Workspace navigation"
+      data-slot={titlebar ? "workspace-titlebar" : undefined}
+      data-tauri-drag-region={dragRegion}
+      className={cn(
+        "flex shrink-0 justify-center edge-right edge-left bg-sidebar px-4",
+        titlebar ? "titlebar-height" : "pt-2 pb-1",
+        !titlebar && !showServer && problem === null && "edge-top",
+      )}
+    >
+      <div
+        ref={setNavigationBar}
+        data-tauri-drag-region={dragRegion}
+        className="relative container flex w-4/5 items-center gap-2"
+      />
+    </div>
+  ) : null;
   const content = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ConnectionStatus status={status} />
+      {titlebar ? navigation : null}
       {showServer ? <OfflineServer /> : null}
       {problem === null ? null : (
         <Problem tone={status === "offline" ? "warning" : "destructive"}>
           {problem}
         </Problem>
       )}
-      {wide ? (
-        <div
-          role="group"
-          aria-label="Workspace navigation"
-          className={cn(
-            `
-              flex shrink-0 justify-center edge-right edge-left bg-sidebar px-4
-              pt-2 pb-1
-            `,
-            // A connection banner above us already clears the title bar.
-            !showServer && problem === null && "edge-top",
-          )}
-        >
-          <div
-            ref={setNavigationBar}
-            className="relative container flex w-4/5 items-center gap-2"
-          />
-        </div>
-      ) : null}
+      {titlebar ? null : navigation}
       <PaneColumns wide={wide} rosterId={rosterId}>
         <div
           ref={rail}

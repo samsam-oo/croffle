@@ -334,6 +334,12 @@
  */
 @utility app-viewport {
   height: 100%;
+
+  /* The workspace supplies its own drag surface around the controls.
+   * Only retire the app's strip, never a dialog's. */
+  & > :has(> [data-slot="workspace-titlebar"]) ~ [data-tauri-drag-region] {
+    display: none;
+  }
 }
 
 /*
@@ -408,6 +414,19 @@
 /* The height of the window's drag strip (WindowDragStrip). */
 @utility titlebar-height {
   height: var(--titlebar-height);
+}
+
+@custom-variant in-titlebar ([data-slot="workspace-titlebar"] &);
+
+/* Only the native window frame needs targets shorter than ordinary buttons.
+ * Leave room on both sides of the row for the keyboard focus outline. */
+@utility frame-control {
+  height: calc(var(--spacing) * 6);
+  min-height: calc(var(--spacing) * 6);
+
+  &:focus-visible {
+    outline-offset: 0;
+  }
 }
 
 /*
@@ -1955,7 +1974,8 @@
     --safe-top: var(--titlebar-height);
   }
 
-  /* An error over the panes meets the top edge in their place. */
+  /* Only the first title bar or connection banner clears the top edge. */
+  [data-slot="workspace-titlebar"] ~ *,
   [data-slot="workspace-problem"] ~ * {
     --titlebar-height: 0px;
     --edge-top: 0px;

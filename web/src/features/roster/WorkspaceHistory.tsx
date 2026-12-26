@@ -110,31 +110,52 @@ export function WorkspaceHistory({
         <Button
           variant="ghost"
           size="icon"
-          className="rounded-md"
+          className="
+            rounded-md
+            in-titlebar:frame-control
+          "
           aria-label="Go back"
           title="Go back"
           disabled={back === null}
           onClick={back ?? undefined}
         >
-          <ArrowLeft aria-hidden="true" className="size-5" />
+          <ArrowLeft
+            aria-hidden="true"
+            className="
+              size-5
+              in-titlebar:size-4
+            "
+          />
         </Button>
         <Button
           variant="ghost"
           size="icon"
-          className="rounded-md"
+          className="
+            rounded-md
+            in-titlebar:frame-control
+          "
           aria-label="Go forward"
           title="Go forward"
           disabled={forward === null}
           onClick={forward ?? undefined}
         >
-          <ArrowRight aria-hidden="true" className="size-5" />
+          <ArrowRight
+            aria-hidden="true"
+            className="
+              size-5
+              in-titlebar:size-4
+            "
+          />
         </Button>
         <div ref={root} className="flex" onKeyDown={onKeyDown} onBlur={onBlur}>
           <Button
             ref={trigger}
             variant="ghost"
             size="icon"
-            className="rounded-md"
+            className="
+              rounded-md
+              in-titlebar:frame-control
+            "
             aria-label="Recent pages"
             title="Recent pages"
             disabled={recent.length === 0}
@@ -152,7 +173,13 @@ export function WorkspaceHistory({
               }
             }}
           >
-            <Clock aria-hidden="true" className="size-5" />
+            <Clock
+              aria-hidden="true"
+              className="
+                size-5
+                in-titlebar:size-4
+              "
+            />
           </Button>
           {shown ? (
             <div
