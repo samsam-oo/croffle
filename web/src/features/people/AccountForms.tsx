@@ -68,36 +68,45 @@ export function PairingLink({
   }, [token]);
   const field = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const instructions = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    heading.current?.focus();
+    (heading.current ?? instructions.current)?.focus();
   }, []);
   const [notice, setNotice] = useState("");
   const url = token === null ? "" : `${window.location.origin}/#pair=${token}`;
   const manual = () => {
     field.current?.select();
-    setNotice("Copy the selected link manually.");
+    setNotice("Automatic copy failed. Copy the selected link.");
   };
   return (
     <div className="flex flex-col items-start gap-3 wrap-anywhere">
-      <h3
-        ref={heading}
-        tabIndex={-1}
-        className="
-          text-lg font-semibold
-          focus:outline-none
-        "
-      >
-        {invitation ? "Invitation link" : `Your pairing link for @${username}`}
-      </h3>
+      {!invitation && (
+        <h3
+          ref={heading}
+          tabIndex={-1}
+          className="
+            text-lg font-semibold
+            focus:outline-none
+          "
+        >
+          Your pairing link for @{username}
+        </h3>
+      )}
       {token === null ? (
         <p role="status">This link has expired. Create a new one if needed.</p>
       ) : (
         <>
-          <p>
-            {invitation
-              ? "Share this link privately. Anyone with it can join as a member and choose their own username and display name."
-              : "Open only on your other device. Anyone with this link can access your account."}
-          </p>
+          {invitation ? (
+            <p ref={instructions} tabIndex={-1} className="focus:outline-none">
+              Share privately. Anyone with the link can join and choose their
+              own username and display name.
+            </p>
+          ) : (
+            <p>
+              Open only on your other device. Anyone with this link can access
+              your account.
+            </p>
+          )}
           <p className="text-sm text-muted-foreground">
             One use · Expires in 5 minutes
           </p>
@@ -116,14 +125,20 @@ export function PairingLink({
             onClick={() => {
               if ("clipboard" in navigator) {
                 navigator.clipboard.writeText(url).then(() => {
-                  setNotice("Link copied.");
+                  setNotice("Copied.");
                 }, manual);
               } else manual();
             }}
           >
             <Copy aria-hidden="true" className="size-4" /> Copy link
           </Button>
-          <p role="status" className="text-sm text-muted-foreground">
+          <p
+            role="status"
+            className="
+              text-sm text-muted-foreground
+              empty:sr-only
+            "
+          >
             {notice}
           </p>
         </>
