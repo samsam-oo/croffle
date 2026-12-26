@@ -88,6 +88,29 @@ function timedEvent(createdAtMs: bigint): Envelope {
   });
 }
 
+// An event with images in bot 1, session 2, by device 9.
+function imagesEvent(
+  cursor: bigint,
+  kind: string,
+  text: string,
+  imageCount: number,
+): Envelope {
+  return create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor,
+        kind,
+        botId: 1n,
+        sessionId: 2n,
+        text,
+        actorId: 9n,
+        imageCount,
+      },
+    },
+  });
+}
+
 // A SendChat of "hi" in session 7 with `modelOverride` as its model override.
 function sendHi(modelOverride: MessageInitShape<typeof ChatModelSchema>) {
   return create(EnvelopeSchema, {
@@ -181,6 +204,22 @@ const expected: Record<string, Envelope> = {
     model: "",
     accountId: 9007199254740991n,
   }),
+  "send-chat-images": create(EnvelopeSchema, {
+    payload: {
+      case: "sendChat",
+      value: {
+        sessionId: 7n,
+        text: "hi",
+        imageIds: ["0123456789abcdef".repeat(2), "f".repeat(32)],
+      },
+    },
+  }),
+  "send-chat-image-only": create(EnvelopeSchema, {
+    payload: {
+      case: "sendChat",
+      value: { sessionId: 7n, imageIds: ["0123456789abcdef".repeat(2)] },
+    },
+  }),
   "decide-approve": create(EnvelopeSchema, {
     payload: { case: "decide", value: { approvalId: 3n, approve: true } },
   }),
@@ -238,6 +277,8 @@ const expected: Record<string, Envelope> = {
   // 2026-12-20T09:30:00Z.
   "event-created-at": timedEvent(1797759000000n),
   "event-created-at-max": timedEvent(8640000000000000n),
+  "event-user-images": imagesEvent(309n, "user", "", 6),
+  "event-assistant-images": imagesEvent(310n, "assistant_images", "hi", 2),
   error: create(EnvelopeSchema, {
     payload: { case: "error", value: { code: "unauthorized" } },
   }),
@@ -251,6 +292,17 @@ const expected: Record<string, Envelope> = {
     payload: {
       case: "ready",
       value: { deviceId: 5n, cursor: 300n, chatAccountOverride: true },
+    },
+  }),
+  "ready-chat-images": create(EnvelopeSchema, {
+    payload: {
+      case: "ready",
+      value: {
+        deviceId: 5n,
+        cursor: 300n,
+        chatAccountOverride: true,
+        chatImages: true,
+      },
     },
   }),
 };
@@ -277,7 +329,7 @@ describe("croffle.v1.Envelope wire interop", () => {
     expect(malformed).toHaveLength(2);
     expect(noncanonical).toHaveLength(2);
     expect(retired).toHaveLength(1);
-    expect(invalid).toHaveLength(12);
+    expect(invalid).toHaveLength(15);
     expect(
       valid.length +
         malformed.length +

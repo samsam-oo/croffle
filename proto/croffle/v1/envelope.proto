@@ -77,7 +77,8 @@ message Authenticate {
 message SendChat {
   // Target session. Must be positive.
   int64 session_id = 1;
-  // Message text. Must be non-empty and at most 16384 bytes of UTF-8.
+  // Message text, at most 16384 bytes of UTF-8. Must be non-empty unless
+  // image_ids is not empty.
   string text = 2;
   // AI model, effort, and fast mode for this message only, chosen by the
   // sending device. Absent uses the bot's saved AI choice. Without
@@ -85,8 +86,15 @@ message SendChat {
   // bot's order, and only while that step's provider equals
   // model_override.provider; otherwise the saved choice is used unchanged.
   // With account_id the message runs on that account alone, as described
-  // there. Never changes settings and never affects fallback steps.
+  // there. Never changes settings and never affects fallback steps. Must
+  // be absent in a group chat, where every bot answers with its own saved
+  // AI choice; otherwise the message is refused as invalid.
   ChatModel model_override = 3;
+  // Images sent with the message, in order: at most 6 distinct IDs that
+  // POST /api/chat/images answered to this device, each 32 lowercase
+  // hexadecimal characters. An ID works once and expires. Send them only
+  // after a Ready with chat_images set.
+  repeated string image_ids = 4;
 }
 
 // An AI provider, model, effort, fast mode, and optionally the account.
@@ -147,18 +155,23 @@ message Event {
   // where the reply stood: its text is the decimal count of UTF-16 code
   // units of the whole streamed reply before the call, including text still
   // held back, written only when the reply grew since the last one. A
-  // client splits the reply there only when a tool event follows before
-  // the next "ai_boundary" or the ending.
+  // client splits the reply there only when a tool event or
+  // "assistant_images" follows before the next "ai_boundary" or the ending.
+  // "assistant_images" is a gallery the AI shows during its turn: it has
+  // image_count images and an optional caption as its text, and is no part
+  // of the reply's text.
   // "ai_steered" marks where a running turn took in a later "user" message
   // of its session: its text is "<user cursor>:<offset>", both decimal, the
   // offset counted like "ai_boundary"'s. The turn goes on without a second
   // "ai_started", and a client shows that message at the offset.
   // "ai_screen" follows right after a running turn's Computer Use action,
-  // input or observation, or browser action was sent to a node: its text is
+  // input or observation, or browser action was sent to a node or to the
+  // engine's default browser: its text is
   // "<ai_started cursor>:<node id>", both decimal, for the node's desktop,
-  // and "<ai_started cursor>:<node id>:browser" for the browser of the
-  // event's bot on that node. A client may show that screen live and ignores
-  // a replayed one.
+  // "<ai_started cursor>:<node id>:browser" for the browser of the event's
+  // bot on that node, and "<ai_started cursor>:browser" for that bot's
+  // default browser, which is no node. A client may show that screen live
+  // and ignores a replayed one.
   // "ai_fallback" names the next account as "<provider>:<account id>".
   // "settings_changed" carries the changed setting key as its text.
   string kind = 2;
@@ -177,6 +190,11 @@ message Event {
   // holds). Zero means unknown: events logged before the engine recorded
   // times carry it, and engines that predate this field never send it.
   int64 created_at_ms = 8;
+  // Images stored with the event, read from
+  // GET /api/chat/images/{cursor}/{index} with index 0 to image_count - 1:
+  // 0 to 6 for "user", 1 to 6 for "assistant_images", and 0 for every other
+  // kind.
+  uint32 image_count = 9;
 }
 
 // Reports a failed request.
@@ -197,4 +215,8 @@ message Ready {
   // not would ignore the pinned account and answer with another one, so
   // clients send account_id only after a Ready with this set.
   bool chat_account_override = 3;
+  // True when this engine takes SendChat.image_ids. An engine that does not
+  // refuses such a message, so clients send images only after a Ready with
+  // this set.
+  bool chat_images = 4;
 }
