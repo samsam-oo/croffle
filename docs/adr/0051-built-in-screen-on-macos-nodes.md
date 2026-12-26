@@ -19,6 +19,13 @@
   relay, the scope checks, and the noVNC viewer of
   [0018](0018-m4-app-client-shell-and-device-credentials.md) item 5 do not
   change.
+- Amended in part by: [0102](0102-stdio-commands-entered-in-the-app.md)
+  (proposed), only item 4: the default scopes also include `mcp`, on macOS
+  and elsewhere.
+- Amended in part by:
+  [0153](0153-set-up-the-screen-with-the-node-on-a-mac.md) (proposed), only
+  item 9: in the desktop app the user can allow both permissions before the
+  first use.
 - Superseded in part by: [0058](0058-ai-screen-observation-through-cua-driver.md)
   (proposed): item 3's "the AI agent gets no screenshots", which was a
   drafted carry-over from 0017, not part of the owner's direction
