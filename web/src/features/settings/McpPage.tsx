@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { ChevronDown, ExternalLink, Plus, Server, Trash2 } from "lucide-react";
+import { ChevronDown, ExternalLink, Plus, Trash2 } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -9,6 +9,8 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type Ref,
+  type RefObject,
 } from "react";
 
 import {
@@ -22,10 +24,21 @@ import {
   SettingsPage,
   SettingsSection,
 } from "../../ui";
-import type { Bot } from "../connection";
-import { botLabels } from "../labels";
+import type { Bot, NodeInfo } from "../connection";
+import { botLabels, displayLabels } from "../labels";
+import { nodeLabel } from "../screen/nodeLabel";
+import { ConnectionDialog } from "./ConnectionDialog";
+import {
+  ConnectionActions,
+  ConnectionRow,
+  ConnectionSections,
+} from "./ConnectionRow";
+import { useSettingsSheet } from "./detailRoute";
+import { HttpNote } from "./HttpNote";
 import * as api from "./mcp";
-import { AccessFields, AddServer, toggled } from "./McpServerForm";
+import { MISSING_NODE, nodeTrouble, shellTrouble } from "./mcpNodes";
+import { AccessFields, AddServer } from "./McpServerForm";
+import { nativeMcp } from "./nativeMcp";
 import { Problem } from "./Problem";
 
 /** The search target of the page (the settings item `mcp`). */
@@ -37,14 +50,42 @@ type Step = "add" | "assign" | "remove";
 /** A sign-in request of one server. */
 type SignInStep = "start" | "cancel" | "disconnect";
 
+/** What the address opens of a server: its access or its sign-in. */
+type Detail = "access" | "signin";
+
 /**
- * What a server shows besides itself: its access, a confirmation, or its
- * sign-in (with the disconnect question).
+ * A question in a server's dialog that waits for an answer, never in the
+ * address: about the removal (below what is open), or about disconnecting (in
+ * the sign-in).
  */
-type View = "access" | "all" | "confirm" | "signin" | "disconnect";
+type Question = "remove" | "disconnect";
+
+/** What is typed for a sign-in, kept while the sign-in is open. */
+interface SignInDraft {
+  readonly clientId: string;
+  readonly scope: string;
+  /** The form was asked for again while a sign-in works or runs. */
+  readonly again: boolean;
+  /** The optional fields show. */
+  readonly advanced: boolean;
+}
+
+const NO_DRAFT: SignInDraft = {
+  clientId: "",
+  scope: "",
+  again: false,
+  advanced: false,
+};
 
 /** How often a sign-in started on this device is checked while it runs. */
 export const POLL_MS = 2000;
+
+/**
+ * Where the provider sends the browser back when the app signs in itself, as
+ * shown: the app takes a free port each time, which providers must allow
+ * (RFC 8252 section 7.3).
+ */
+const APP_CALLBACK = "http://127.0.0.1:<port>/api/mcp/oauth/callback";
 
 function failureText(step: Step, error: unknown): string {
   switch (error instanceof api.RequestError ? error.code : "") {
@@ -75,8 +116,29 @@ function failureText(step: Step, error: unknown): string {
   }
 }
 
+/**
+ * Why a server that a node should call, or run with a `command`, was not
+ * added.
+ */
+function nodeFailureText(error: unknown, command: boolean): string {
+  switch (error instanceof api.RequestError ? error.code : "") {
+    case "forbidden":
+      return command
+        ? "This node needs both MCP and Shell for a command. Allow them in Nodes."
+        : "MCP is not allowed on this node. Allow it in Nodes.";
+    case "invalid":
+      return command
+        ? "The engine refused this command. Leave out passwords, tokens, and keys. If there are none, the engine may need an update, or the node or a bot may have changed."
+        : "The engine refused this server. The node may have been revoked, or a bot may have changed.";
+    default:
+      return failureText("add", error);
+  }
+}
+
 function signInFailureText(step: SignInStep, error: unknown): string {
   switch (error instanceof api.RequestError ? error.code : "") {
+    case "open_failed":
+      return "This app could not open your web browser. Try again.";
     case "unavailable":
       return step === "start"
         ? "Could not reach the server's sign-in. It may not support signing in, or it is down. Try again later."
@@ -112,6 +174,8 @@ function unavailableText(oauth: api.OauthState): string | null {
   if (!oauth.enabled) {
     return "Signing in is off. Ask the operator to check the engine's encryption key.";
   }
+  // The provider returns to the app, not to the address of this page.
+  if (nativeMcp()) return null;
   if (oauth.redirectUri === null) {
     return "Signing in needs this app opened over https://, or over http:// on this computer (localhost), so the provider can return to it.";
   }
@@ -122,8 +186,8 @@ function unavailableText(oauth: api.OauthState): string | null {
 }
 
 /**
- * A server's sign-in in its row: `state` on the sign-in button while one
- * runs or works, `problem` under the endpoint when it needs attention.
+ * A server's sign-in in its row: `state` while one runs or works, `problem`
+ * when it needs attention.
  */
 function signInSummary(
   entry: api.OauthServer | undefined,
@@ -144,15 +208,60 @@ function signInSummary(
 }
 
 /** "No bots", "1 bot", "3 bots", or every bot; only bots that exist count. */
-export function summary(access: api.Access, bots: readonly Bot[]): string {
-  if (access === null) {
+function summary(access: api.Access, bots: readonly Bot[]): string {
+  return botCount(
+    access === null
+      ? null
+      : bots.filter((bot) => access.includes(bot.id)).length,
+  );
+}
+
+/** `summary` for a known number of bots; null for every bot. */
+export function botCount(count: number | null): string {
+  if (count === null) {
     return "All bots, including new ones";
   }
-  const count = bots.filter((bot) => access.includes(bot.id)).length;
   if (count === 0) {
     return "No bots";
   }
   return count === 1 ? "1 bot" : `${String(count)} bots`;
+}
+
+/** Who a server's sign-in acts for. */
+function sharedText(access: api.Access, bots: readonly Bot[]): string {
+  if (access === null) {
+    return "All bots, including new ones, share this account.";
+  }
+  const users = summary(access, bots);
+  return users === "No bots"
+    ? "No bots can use this server yet."
+    : `Shared with ${users}.`;
+}
+
+/** The state of a sign-in in its dialog, with what to do about it. */
+function signInState(
+  entry: api.OauthServer | undefined,
+  waiting: boolean,
+  link: api.SignInLink | undefined,
+): string {
+  if (waiting) {
+    if (nativeMcp()) {
+      return "Finish signing in in your web browser. Keep this app open.";
+    }
+    return link === undefined
+      ? "Waiting for the sign-in to finish. If its page is gone, start again."
+      : "Finish signing in on the provider's page. This updates by itself.";
+  }
+  const connected = entry?.status === "connected";
+  if (entry?.outcome === "failed") {
+    return connected
+      ? "Sign-in did not finish. The previous sign-in is still used."
+      : "Sign-in did not finish. Try again.";
+  }
+  if (connected) return "Signed in.";
+  return entry?.status === "reconnect"
+    ? "Sign-in expired. Sign in again to reconnect."
+    : "Sign in if this server requires an account.";
 }
 
 /** Announces what an action did; the list shows the result itself. */
@@ -162,6 +271,26 @@ export function Announcer({ note }: { readonly note: string | null }) {
       {note}
     </p>
   );
+}
+
+/**
+ * For the root of a row: scrolls it into view when `open` becomes true and
+ * the user is not in it, such as when a link or Back opened its details.
+ */
+export function useReveal(open: boolean) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = row.current;
+    if (
+      open &&
+      element !== null &&
+      !element.contains(document.activeElement) &&
+      typeof element.scrollIntoView === "function"
+    ) {
+      element.scrollIntoView({ block: "nearest" });
+    }
+  }, [open]);
+  return row;
 }
 
 /**
@@ -226,34 +355,87 @@ export function Confirm({
 }
 
 /**
+ * Shows who may use `name` and opens its bots, the element `panelId`. The
+ * accessible name starts with the text shown.
+ */
+export function AccessButton({
+  ref,
+  name,
+  access,
+  bots,
+  open,
+  panelId,
+  onClick,
+}: {
+  readonly ref: Ref<HTMLButtonElement>;
+  readonly name: string;
+  readonly access: api.Access;
+  readonly bots: readonly Bot[];
+  readonly open: boolean;
+  readonly panelId: string;
+  readonly onClick: () => void;
+}) {
+  const users = summary(access, bots);
+  return (
+    <Button
+      ref={ref}
+      variant="outline"
+      size="sm"
+      aria-label={`${users}, Access for ${name}`}
+      aria-expanded={open}
+      aria-controls={open ? panelId : undefined}
+      onClick={onClick}
+    >
+      {access === null ? "All bots" : users}
+      <ChevronDown
+        aria-hidden="true"
+        className={cn(
+          `
+            size-4 shrink-0 text-muted-foreground transition-transform
+            duration-150 ease-standard
+          `,
+          open && "rotate-180",
+        )}
+      />
+    </Button>
+  );
+}
+
+/**
  * A server's optional OAuth sign-in, shared by every bot with access: its
- * state, a form for a public client ID and scopes (with the callback URL to
- * register), the provider's page as a link to a new tab once started, and
- * cancel, start again, sign in again, and disconnect (asked first). The
- * provider's page address is never shown as text, and nothing is kept in
- * the browser beyond this page.
+ * state, the provider's page as a link to a new tab once started, and cancel,
+ * start again, sign in again, and disconnect (asked first). An app that signs
+ * in itself opens that page in the system's browser instead. The provider's
+ * page address is never shown as text, and nothing is kept in the browser
+ * beyond this page. Under Advanced are a public client ID, scopes, the
+ * callback URL to register, and how it works; it opens by itself when a field
+ * is wrong, and typed values show while it is closed.
  */
 function SignInPanel({
-  id,
   name,
   shared,
+  draft,
+  onDraft,
   oauth,
   loadFailed,
   entry,
   link,
   busy,
   locked,
-  view,
-  onView,
+  asking,
+  disconnectButton,
+  onAsk,
+  onKeep,
   onReload,
   onStart,
   onCancel,
   onDisconnect,
 }: {
-  readonly id: string;
   readonly name: string;
-  /** Who uses the sign-in, as the row's access summary says. */
+  /** Says which bots use the sign-in. */
   readonly shared: string;
+  readonly draft: SignInDraft;
+  readonly onDraft: (change: Partial<SignInDraft>) => void;
   readonly oauth: api.OauthState | null;
   readonly loadFailed: boolean;
   readonly entry: api.OauthServer | undefined;
@@ -263,8 +445,13 @@ function SignInPanel({
   readonly busy: boolean;
   /** Another sign-in request runs. */
   readonly locked: boolean;
-  readonly view: "signin" | "disconnect";
-  readonly onView: (view: View | null) => void;
+  /** Whether to disconnect is being asked. */
+  readonly asking: boolean;
+  /** The button that asks whether to disconnect. */
+  readonly disconnectButton: Ref<HTMLButtonElement>;
+  readonly onAsk: () => void;
+  /** Takes the question back. */
+  readonly onKeep: () => void;
   readonly onReload: () => void;
   readonly onStart: (clientId: string, scope: string) => void;
   readonly onCancel: () => void;
@@ -272,22 +459,24 @@ function SignInPanel({
 }) {
   const clientField = useId();
   const scopeField = useId();
-  const [again, setAgain] = useState(false);
-  const [clientId, setClientId] = useState("");
-  const [scope, setScope] = useState("");
+  const advancedId = useId();
+  const clientInput = useRef<HTMLInputElement>(null);
+  const scopeInput = useRef<HTMLInputElement>(null);
+  const { clientId, scope, again, advanced } = draft;
   const [problem, setProblem] = useState<{
     field: "client" | "scope";
     text: string;
   } | null>(null);
 
+  // The wrong field may just have been revealed below the start.
+  useEffect(() => {
+    if (problem === null) return;
+    (problem.field === "client" ? clientInput : scopeInput).current?.focus();
+  }, [problem]);
+
   if (oauth === null) {
     return (
-      <div
-        id={id}
-        className="
-          mx-3 mb-2 flex flex-col gap-2 rounded-lg bg-surface-sunken p-3
-        "
-      >
+      <div className="flex flex-col gap-2">
         <p className="text-sm text-muted-foreground">
           {loadFailed ? "Could not load the sign-in." : "Loading the sign-in…"}
         </p>
@@ -304,47 +493,29 @@ function SignInPanel({
 
   const status = entry?.status ?? "none";
   const waiting = entry?.pending === true || link !== undefined;
+  const native = nativeMcp();
   const unavailable = unavailableText(oauth);
   const showForm = again || (!waiting && status !== "connected");
-
-  let state: string;
-  if (waiting) {
-    state =
-      link === undefined
-        ? "Waiting for the sign-in started on this device to finish."
-        : `Waiting for you to finish signing in on ${link.host}.`;
-  } else if (entry?.outcome === "failed") {
-    state =
-      status === "connected"
-        ? "The sign-in did not finish. The previous sign-in is still used."
-        : "The sign-in did not finish. Try again.";
-  } else if (status === "connected") {
-    state = "Signed in.";
-  } else if (status === "reconnect") {
-    state =
-      "The provider ended or refused the sign-in. Sign in again, or disconnect to call the server without signing in.";
-  } else {
-    state =
-      "Not signed in. Bots call this server without signing in; sign in only if it asks for it.";
-  }
 
   const start = () => {
     if (busy || locked) return;
     const client = clientId.trim();
     const clientText = api.clientIdProblem(client);
     if (clientText !== null) {
+      onDraft({ advanced: true });
       setProblem({ field: "client", text: clientText });
       return;
     }
     const scopes = api.scopeText(scope);
     if (scopes === null) {
+      onDraft({ advanced: true });
       setProblem({
         field: "scope",
         text: "Separate scopes with spaces; quotes and backslashes are not allowed.",
       });
       return;
     }
-    setAgain(false);
+    onDraft({ again: false });
     onStart(client, scopes);
   };
 
@@ -364,39 +535,122 @@ function SignInPanel({
       help
     );
 
-  return (
-    <div
-      id={id}
-      className="mx-3 mb-2 flex flex-col gap-2 rounded-lg bg-surface-sunken p-3"
-    >
-      <p role="status" className="text-sm wrap-break-word text-foreground">
-        {state}
-      </p>
+  const options = (
+    <>
       <p className="text-xs text-muted-foreground">
-        {`One sign-in for every bot with access: ${shared}.`}
+        {native
+          ? "Sign in with OAuth on the provider's page, which opens in your web browser and then returns to this app on this device. The engine keeps the sign-in; this app never sees its tokens."
+          : "Sign in with OAuth on the provider's page in a new tab. The engine keeps the sign-in; this browser never sees its tokens."}
       </p>
+      <div className="flex flex-col gap-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <label
+            htmlFor={clientField}
+            className="text-sm font-medium text-foreground"
+          >
+            Client ID (optional)
+          </label>
+          <Input
+            ref={clientInput}
+            id={clientField}
+            aria-invalid={problem?.field === "client"}
+            aria-describedby={`${clientField}-help`}
+            value={clientId}
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            disabled={busy}
+            onKeyDown={enter}
+            onChange={(event) => {
+              onDraft({ clientId: event.target.value });
+              setProblem(null);
+            }}
+          />
+          <p
+            id={`${clientField}-help`}
+            className="text-xs text-muted-foreground"
+          >
+            {describe(
+              "client",
+              "Leave empty to register croffle with the provider by itself. Only public clients: no client secret.",
+            )}
+          </p>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <label
+            htmlFor={scopeField}
+            className="text-sm font-medium text-foreground"
+          >
+            Scopes (optional)
+          </label>
+          <Input
+            ref={scopeInput}
+            id={scopeField}
+            aria-invalid={problem?.field === "scope"}
+            aria-describedby={`${scopeField}-help`}
+            value={scope}
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            disabled={busy}
+            onKeyDown={enter}
+            onChange={(event) => {
+              onDraft({ scope: event.target.value });
+              setProblem(null);
+            }}
+          />
+          <p
+            id={`${scopeField}-help`}
+            className="text-xs text-muted-foreground"
+          >
+            {describe(
+              "scope",
+              "Separated by spaces. Leave empty for what the server asks for.",
+            )}
+          </p>
+        </div>
+      </div>
+      <div className="flex flex-col">
+        <span className="text-sm font-medium text-foreground">
+          Callback URL
+        </span>
+        <code className="text-xs break-all text-foreground">
+          {native ? APP_CALLBACK : oauth.redirectUri}
+        </code>
+        <p className="text-xs text-muted-foreground">
+          {native
+            ? "The app picks a new <port> for every sign-in. With your own client ID, the provider must allow this callback URL with any port."
+            : "With your own client ID, allow this callback URL at the provider."}
+        </p>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p role="status" className="text-sm wrap-break-word text-foreground">
+        {signInState(entry, waiting, link)}
+      </p>
+      <p className="text-xs text-muted-foreground">{shared}</p>
       {waiting ? (
         <>
           {link === undefined ? null : (
-            <>
-              <a
-                href={link.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                referrerPolicy="no-referrer"
-                className={cn(
-                  buttonVariants({ variant: "default", size: "sm" }),
-                  "self-start",
-                )}
-              >
-                <ExternalLink aria-hidden="true" className="size-4" />
-                {`Continue to ${link.host}`}
-              </a>
-              <p className="text-xs text-muted-foreground">
-                The provider's page opens in a new tab in this browser. When you
-                finish there, this page updates by itself.
-              </p>
-            </>
+            <a
+              href={link.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              referrerPolicy="no-referrer"
+              className={cn(
+                buttonVariants(),
+                // A long host wraps in full: it says where this leads.
+                "min-w-0 py-2 text-center wrap-anywhere whitespace-normal",
+              )}
+            >
+              <ExternalLink aria-hidden="true" className="size-4 shrink-0" />
+              <span className="min-w-0">{`Continue to ${link.host}`}</span>
+            </a>
           )}
           <div className="flex flex-wrap gap-2">
             <Button
@@ -413,7 +667,7 @@ function SignInPanel({
                 size="sm"
                 disabled={busy || locked}
                 onClick={() => {
-                  setAgain(true);
+                  onDraft({ again: true });
                 }}
               >
                 Start again
@@ -429,104 +683,20 @@ function SignInPanel({
       ) : null}
       {showForm && unavailable === null ? (
         <div className="flex flex-col gap-2">
-          <p className="text-xs text-muted-foreground">
-            Sign in with OAuth on the provider's page in a new tab. The engine
-            keeps the sign-in; this browser never sees its tokens.
-          </p>
-          <div
-            className="
-              grid gap-x-3 gap-y-2
-              lg:grid-cols-2
-            "
-          >
-            <div className="flex min-w-0 flex-col gap-1">
-              <label
-                htmlFor={clientField}
-                className="text-sm font-medium text-foreground"
-              >
-                Client ID (optional)
-              </label>
-              <Input
-                id={clientField}
-                aria-invalid={problem?.field === "client"}
-                aria-describedby={`${clientField}-help`}
-                value={clientId}
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                disabled={busy}
-                onKeyDown={enter}
-                onChange={(event) => {
-                  setClientId(event.target.value);
-                  setProblem(null);
-                }}
-              />
-              <p
-                id={`${clientField}-help`}
-                className="text-xs text-muted-foreground"
-              >
-                {describe(
-                  "client",
-                  "Leave empty to register croffle with the provider by itself. Only public clients: no client secret.",
-                )}
-              </p>
-            </div>
-            <div className="flex min-w-0 flex-col gap-1">
-              <label
-                htmlFor={scopeField}
-                className="text-sm font-medium text-foreground"
-              >
-                Scopes (optional)
-              </label>
-              <Input
-                id={scopeField}
-                aria-invalid={problem?.field === "scope"}
-                aria-describedby={`${scopeField}-help`}
-                value={scope}
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                disabled={busy}
-                onKeyDown={enter}
-                onChange={(event) => {
-                  setScope(event.target.value);
-                  setProblem(null);
-                }}
-              />
-              <p
-                id={`${scopeField}-help`}
-                className="text-xs text-muted-foreground"
-              >
-                {describe(
-                  "scope",
-                  "Separated by spaces. Leave empty for what the server asks for.",
-                )}
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-col">
-            <span className="text-sm font-medium text-foreground">
-              Callback URL
-            </span>
-            <code className="text-xs break-all text-foreground">
-              {oauth.redirectUri}
-            </code>
-            <p className="text-xs text-muted-foreground">
-              With your own client ID, allow this callback URL at the provider.
-            </p>
-          </div>
+          {native ? <HttpNote /> : null}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={busy || locked} onClick={start}>
+            <Button
+              disabled={busy || locked}
+              onClick={start}
+              className="flex-1"
+            >
               Start sign-in
             </Button>
             {again ? (
               <Button
                 variant="outline"
-                size="sm"
                 onClick={() => {
-                  setAgain(false);
+                  onDraft({ again: false });
                   setProblem(null);
                 }}
               >
@@ -534,6 +704,47 @@ function SignInPanel({
               </Button>
             ) : null}
           </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-expanded={advanced}
+            aria-controls={advanced ? advancedId : undefined}
+            onClick={() => {
+              onDraft({ advanced: !advanced });
+            }}
+            className="self-start"
+          >
+            Advanced
+            <ChevronDown
+              aria-hidden="true"
+              className={cn(
+                `
+                  size-4 shrink-0 transition-transform duration-150
+                  ease-standard
+                `,
+                advanced && "rotate-180",
+              )}
+            />
+          </Button>
+          {advanced ? (
+            <div id={advancedId} className="flex flex-col gap-2">
+              {options}
+            </div>
+          ) : (
+            <>
+              {/* What a start would send is never out of sight. */}
+              {clientId.trim() === "" ? null : (
+                <p className="text-xs break-all text-muted-foreground">
+                  {`Client ID: ${clientId.trim()}`}
+                </p>
+              )}
+              {scope.trim() === "" ? null : (
+                <p className="text-xs break-all text-muted-foreground">
+                  {`Scopes: ${scope.trim()}`}
+                </p>
+              )}
+            </>
+          )}
         </div>
       ) : null}
       {!waiting && !showForm ? (
@@ -543,40 +754,38 @@ function SignInPanel({
             size="sm"
             disabled={locked}
             onClick={() => {
-              setAgain(true);
+              onDraft({ again: true });
             }}
           >
             Sign in again
           </Button>
-          {view === "disconnect" ? null : (
+          {asking ? null : (
             <Button
+              ref={disconnectButton}
               variant="ghost"
               size="sm"
               disabled={locked}
-              onClick={() => {
-                onView("disconnect");
-              }}
+              onClick={onAsk}
             >
               Disconnect
             </Button>
           )}
         </div>
       ) : null}
-      {!waiting && showForm && status !== "none" && view !== "disconnect" ? (
+      {!waiting && showForm && status !== "none" && !asking ? (
         <div>
           <Button
+            ref={disconnectButton}
             variant="ghost"
             size="sm"
             disabled={locked}
-            onClick={() => {
-              onView("disconnect");
-            }}
+            onClick={onAsk}
           >
             Disconnect
           </Button>
         </div>
       ) : null}
-      {view === "disconnect" ? (
+      {asking ? (
         <Confirm
           question={`Disconnect ${name}? The engine forgets its sign-in, and every bot with access calls it without signing in.`}
           confirm="Disconnect"
@@ -584,9 +793,7 @@ function SignInPanel({
           destructive
           busy={busy || locked}
           onConfirm={onDisconnect}
-          onKeep={() => {
-            onView("signin");
-          }}
+          onKeep={onKeep}
         />
       ) : null}
     </div>
@@ -594,20 +801,27 @@ function SignInPanel({
 }
 
 /**
- * One server: its name and endpoint, and a sign-in that needs attention.
- * "Access for <name>" shows who may use it and opens its bots, where every
- * change saves at once; "Sign-in for <name>" opens its optional sign-in,
- * and "Remove <name>" asks first. Escape closes whatever the row opened.
- * The endpoint is cut to one line until the row is open.
+ * One server: a single button that says what it is, who may use it, and its
+ * state, and opens a dialog with the rest. The dialog names who calls the
+ * server and its endpoint or command in full, and has two sections: its bots,
+ * where every change saves at once, and its optional sign-in, which a server
+ * called by a node never has. The removal is in the dialog's menu and is
+ * asked at its end, so what is open above it stays. Escape takes back a
+ * question before it closes the dialog. A failure also shows under the
+ * button, for a dialog closed before the answer.
  */
 function ServerRow({
+  addButton,
   server,
+  caller,
+  trouble,
   access,
   saving,
   saved,
   bots,
   labels,
-  view,
+  detail,
+  question,
   locked,
   removing,
   failure,
@@ -617,7 +831,9 @@ function ServerRow({
   link,
   signInBusy,
   signInLocked,
-  onView,
+  onShow,
+  onAsk,
+  onClose,
   onAssign,
   onRemove,
   onReloadSignIn,
@@ -625,14 +841,23 @@ function ServerRow({
   onCancelSignIn,
   onDisconnect,
 }: {
+  /** Gets the focus when the dialog closes because the server is gone. */
+  readonly addButton: RefObject<HTMLButtonElement | null>;
   readonly server: api.McpServer;
+  /** What the engine or node that calls it is called. */
+  readonly caller: string;
+  /** Why its node cannot call it now, or null. */
+  readonly trouble: string | null;
   /** Who may use it as shown: the saved access or the one being saved. */
   readonly access: api.Access;
   readonly saving: boolean;
   readonly saved: boolean;
   readonly bots: readonly Bot[];
   readonly labels: ReadonlyMap<number, string>;
-  readonly view: View | null;
+  /** The section its dialog shows, or null while that is closed. */
+  readonly detail: Detail | null;
+  /** What its dialog asks. */
+  readonly question: Question | null;
   /** Another request runs: no removal now. */
   readonly locked: boolean;
   readonly removing: boolean;
@@ -646,7 +871,12 @@ function ServerRow({
   readonly signInBusy: boolean;
   /** Any sign-in request runs. */
   readonly signInLocked: boolean;
-  readonly onView: (view: View | null) => void;
+  /** Opens the dialog, or another section of it. */
+  readonly onShow: (detail: Detail) => void;
+  /** Asks a question, or takes it back with null. */
+  readonly onAsk: (question: Question | null) => void;
+  /** Closes the dialog, with any question in it. */
+  readonly onClose: () => void;
   readonly onAssign: (access: api.Access) => void;
   readonly onRemove: () => void;
   readonly onReloadSignIn: () => void;
@@ -654,299 +884,278 @@ function ServerRow({
   readonly onCancelSignIn: () => void;
   readonly onDisconnect: () => void;
 }) {
-  const panelId = useId();
-  const signInId = useId();
-  const summaryId = useId();
-  const stateId = useId();
-  const problemId = useId();
-  const accessButton = useRef<HTMLButtonElement>(null);
-  const signInButton = useRef<HTMLButtonElement>(null);
-  const removeButton = useRef<HTMLButtonElement>(null);
-  /** The button that gets the focus if the next view removes its holder. */
-  const refocus = useRef<HTMLButtonElement | null>(null);
+  /** The menu that offers the removal. */
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const disconnectButton = useRef<HTMLButtonElement>(null);
+  const sections = useRef<HTMLDivElement>(null);
+  /** The question that is answered or taken back next, for the focus. */
+  const answering = useRef<Question | null>(null);
+  /** Where the focus goes when the dialog closes. */
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const [draft, setDraft] = useState(NO_DRAFT);
   const { name } = server;
-  const assigning = view === "access" || view === "all";
-  const signingIn = view === "signin" || view === "disconnect";
-  const { state, problem } = signInSummary(
-    signIn,
-    signIn?.pending === true || link !== undefined,
+  const target =
+    server.stdio === undefined ? server.url : api.commandText(server.stdio);
+  // Only the engine signs in, never a node.
+  const canSignIn = server.nodeId === undefined;
+  const signingIn = detail === "signin";
+  const waiting = signIn?.pending === true || link !== undefined;
+  const { state, problem } = canSignIn
+    ? signInSummary(signIn, waiting)
+    : { state: null, problem: trouble };
+
+  // What was typed ends with the sign-in it was typed in, but not when a
+  // turned phone changes the kind of dialog.
+  if (!signingIn && draft !== NO_DRAFT) {
+    setDraft(NO_DRAFT);
+  }
+
+  // The buttons of a question go with it, so the focus moves to the button it
+  // was about, unless it already is on another control.
+  useLayoutEffect(() => {
+    const answered = answering.current;
+    if (question !== null || answered === null) return;
+    answering.current = null;
+    const next =
+      answered === "remove"
+        ? menuButton.current
+        : // Once disconnected there is no such button anymore.
+          (disconnectButton.current ??
+          sections.current?.querySelector<HTMLElement>(
+            '[aria-pressed="true"]',
+          ));
+    if (next && document.activeElement?.contains(next) === true) {
+      next.focus();
+    }
+  }, [question]);
+
+  const rowButton = useCallback(
+    (button: HTMLButtonElement | null) => {
+      returnFocus.current = button ?? addButton.current;
+    },
+    [addButton],
   );
 
-  useLayoutEffect(() => {
-    const button = refocus.current;
-    refocus.current = null;
-    if (button !== null && document.activeElement === document.body) {
-      button.focus();
-    }
-  }, [view]);
-
-  const show = (next: View | null, focus: HTMLButtonElement | null = null) => {
-    refocus.current = focus;
-    onView(next);
+  const ask = (next: Question) => {
+    answering.current = null;
+    onAsk(next);
   };
 
-  const close = () => {
-    let opener = accessButton;
-    if (signingIn) opener = signInButton;
-    else if (view === "confirm") opener = removeButton;
-    show(null, opener.current);
+  const keep = () => {
+    answering.current = question;
+    onAsk(null);
+  };
+
+  const showSection = (next: Detail) => {
+    answering.current = null;
+    onShow(next);
   };
 
   let status = "";
   if (saving) status = "Saving…";
   else if (saved) status = "Saved.";
 
+  let rowStatus = state;
+  if (removing) rowStatus = "Removing…";
+  else if (saving) rowStatus = "Saving…";
+
+  // Only an address without encryption still shows how it is reached.
+  const place = target.replace(/^https:\/\//iu, "");
+
   return (
     <div
       role="group"
       aria-label={`Server ${name}`}
       aria-busy={saving || removing}
-      data-settings-escape={view === null ? undefined : ""}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && view !== null) {
-          event.preventDefault();
-          close();
-        }
-      }}
       className="flex flex-col"
     >
-      <div
-        className="
-          flex settings-row flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2
-          lg:flex-nowrap
-          pointer-coarse:gap-y-0 pointer-coarse:py-1
-        "
-      >
-        <span
-          aria-hidden="true"
-          className="
-            flex h-8 w-8 shrink-0 items-center justify-center rounded-full
-            bg-secondary text-muted-foreground
-          "
-        >
-          <Server className="size-4" />
-        </span>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="text-base font-medium wrap-break-word">{name}</span>
-          <span
-            title={view === null ? server.url : undefined}
-            className={cn(
-              "text-xs text-muted-foreground",
-              view === null ? "truncate" : "break-all",
-            )}
-          >
-            {server.url}
-          </span>
-          {removing ? (
-            <span className="text-xs text-muted-foreground">Removing…</span>
-          ) : problem === null ? null : (
-            <span id={problemId} className="text-xs text-warning">
-              {problem}
-            </span>
-          )}
-        </div>
-        {/* Below lg the two take their own line, under the name. */}
-        <div
-          className="
-            flex min-w-0 items-center gap-1
-            max-lg:order-last max-lg:basis-full
-            sm:pl-10
-            lg:shrink-0 lg:pl-0
-          "
-        >
-          <Button
-            ref={accessButton}
-            variant="outline"
-            size="sm"
-            aria-label={`Access for ${name}`}
-            aria-describedby={summaryId}
-            aria-expanded={assigning}
-            aria-controls={assigning ? panelId : undefined}
-            onClick={() => {
-              show(assigning ? null : "access");
-            }}
-          >
-            <span id={summaryId}>
-              {access === null ? (
-                <>
-                  All bots<span className="sr-only">, including new ones</span>
-                </>
-              ) : (
-                summary(access, bots)
-              )}
-            </span>
-            <ChevronDown
-              aria-hidden="true"
-              className={cn(
-                `
-                  size-4 shrink-0 text-muted-foreground transition-transform
-                  duration-150 ease-standard
-                `,
-                assigning && "rotate-180",
-              )}
-            />
-          </Button>
-          <Button
-            ref={signInButton}
-            variant={signingIn ? "secondary" : "ghost"}
-            size="sm"
-            aria-label={`Sign-in for ${name}`}
-            aria-describedby={
-              state !== null
-                ? stateId
-                : problem !== null && !removing
-                  ? problemId
-                  : undefined
-            }
-            aria-expanded={signingIn}
-            aria-controls={signingIn ? signInId : undefined}
-            className="lg:min-w-24"
-            onClick={() => {
-              show(signingIn ? null : "signin");
-            }}
-          >
-            {state === "Signed in" ? (
-              <span
-                aria-hidden="true"
-                className="h-2 w-2 shrink-0 rounded-full bg-success"
-              />
-            ) : null}
-            <span id={stateId}>{state ?? "Sign-in"}</span>
-          </Button>
-        </div>
-        <Button
-          ref={removeButton}
-          variant="ghost"
-          size="icon"
-          aria-label={`Remove ${name}`}
-          disabled={locked}
-          onClick={() => {
-            show("confirm");
-          }}
-        >
-          <Trash2 aria-hidden="true" className="size-4" />
-        </Button>
-      </div>
-      {assigning ? (
-        <div
-          id={panelId}
-          className="
-            mx-3 mb-2 flex flex-col gap-2 rounded-lg bg-surface-sunken p-3
-          "
-        >
-          <AccessFields
-            selectLabel={`Access for ${name}`}
-            listLabel={`Bots for ${name}`}
-            access={access}
-            bots={bots}
-            labels={labels}
-            disabled={view === "all"}
-            onChoice={(choice) => {
-              if (choice === "all") {
-                show("all");
-              } else if (access === null) {
-                onAssign([]);
-              }
-            }}
-            onToggle={(id, checked) => {
-              onAssign(toggled(access ?? [], bots, id, checked));
-            }}
-          />
-          {view === "all" ? (
-            <Confirm
-              question={`Let every bot, including bots created later, call ${name}'s tools?`}
-              confirm="Allow all bots"
-              keep="Cancel"
-              destructive={false}
-              busy={false}
-              onConfirm={() => {
-                show("access", accessButton.current);
-                onAssign(null);
-              }}
-              onKeep={() => {
-                show("access", accessButton.current);
-              }}
-            />
-          ) : null}
+      <ConnectionRow
+        ref={rowButton}
+        kind={canSignIn ? "server" : "node"}
+        name={name}
+        detail={`${caller} · ${target}`}
+        shortDetail={canSignIn ? place : `${caller} · ${place}`}
+        access={access === null ? "All bots" : summary(access, bots)}
+        status={rowStatus}
+        warning={problem}
+        onOpen={() => {
+          showSection(
+            canSignIn && (waiting || problem !== null) ? "signin" : "access",
+          );
+        }}
+      />
+      {detail === null ? (
+        failure === null ? null : (
           <p
-            role="status"
+            role="alert"
+            className="px-3 pb-2 text-sm wrap-break-word text-destructive"
+          >
+            {failure}
+          </p>
+        )
+      ) : (
+        <ConnectionDialog
+          title={name}
+          description={
+            canSignIn
+              ? "Which bots can use this server, and its sign-in."
+              : "Which bots can use this server."
+          }
+          onClose={onClose}
+          onEscape={question === null ? undefined : keep}
+          returnFocus={returnFocus}
+          action={
+            <ConnectionActions
+              ref={menuButton}
+              actions={[
+                {
+                  label: "Remove",
+                  name: `Remove ${name}`,
+                  icon: Trash2,
+                  disabled: locked || question === "remove",
+                  onSelect: () => {
+                    ask("remove");
+                  },
+                },
+              ]}
+            />
+          }
+        >
+          <p
             className="
-              text-xs text-muted-foreground
-              empty:-mt-2
+              text-xs break-all whitespace-pre-wrap text-muted-foreground
             "
           >
-            {status}
+            <span className="text-foreground">{caller}</span>
+            {" · "}
+            <span>{target}</span>
           </p>
-        </div>
-      ) : null}
-      {signingIn ? (
-        <SignInPanel
-          id={signInId}
-          name={name}
-          shared={summary(access, bots)}
-          oauth={oauth}
-          loadFailed={oauthFailed}
-          entry={signIn}
-          link={link}
-          busy={signInBusy}
-          locked={signInLocked}
-          view={view}
-          onView={(next) => {
-            show(next, next === "signin" ? signInButton.current : null);
-          }}
-          onReload={onReloadSignIn}
-          onStart={onStart}
-          onCancel={onCancelSignIn}
-          onDisconnect={() => {
-            refocus.current = signInButton.current;
-            onDisconnect();
-          }}
-        />
-      ) : null}
-      {view === "confirm" ? (
-        <div className="mx-3 mb-2 rounded-lg bg-surface-sunken p-3">
-          <Confirm
-            question={`Remove ${name}? Bots can no longer call its tools.`}
-            confirm="Remove server"
-            keep="Keep"
-            destructive
-            busy={locked}
-            onConfirm={onRemove}
-            onKeep={close}
-          />
-        </div>
-      ) : null}
-      {failure === null ? null : (
-        <p
-          role="alert"
-          className="px-3 pb-2 text-sm wrap-break-word text-destructive"
-        >
-          {failure}
-        </p>
+          {canSignIn ? (
+            <div ref={sections} className="flex flex-col">
+              <ConnectionSections
+                active={detail}
+                second="signin"
+                onChange={showSection}
+              />
+            </div>
+          ) : null}
+          {/* The sign-in says itself what is wrong with it. */}
+          {problem === null || signingIn ? null : (
+            <p className="text-sm wrap-break-word text-warning">{problem}</p>
+          )}
+          {signingIn ? (
+            <SignInPanel
+              name={name}
+              shared={sharedText(access, bots)}
+              draft={draft}
+              onDraft={(change) => {
+                setDraft((current) => ({ ...current, ...change }));
+              }}
+              oauth={oauth}
+              loadFailed={oauthFailed}
+              entry={signIn}
+              link={link}
+              busy={signInBusy}
+              locked={signInLocked}
+              asking={question === "disconnect"}
+              disconnectButton={disconnectButton}
+              onAsk={() => {
+                ask("disconnect");
+              }}
+              onKeep={keep}
+              onReload={onReloadSignIn}
+              onStart={onStart}
+              onCancel={onCancelSignIn}
+              onDisconnect={() => {
+                answering.current = "disconnect";
+                onDisconnect();
+              }}
+            />
+          ) : (
+            <div className="flex flex-col gap-2">
+              <AccessFields
+                selectLabel={`Access for ${name}`}
+                listLabel={`Bots for ${name}`}
+                access={access}
+                bots={bots}
+                labels={labels}
+                disabled={false}
+                onChange={onAssign}
+              />
+              <p
+                role="status"
+                className="
+                  text-xs text-muted-foreground
+                  empty:-mt-2
+                "
+              >
+                {status}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {server.stdio === undefined
+                  ? "Tool calls follow each bot’s “MCP tools” approval."
+                  : "Tool calls follow each bot’s “MCP tools” approval. So does listing its tools, since that runs the command."}
+              </p>
+            </div>
+          )}
+          {failure === null ? null : (
+            <p
+              role="alert"
+              className="text-sm wrap-break-word text-destructive"
+            >
+              {failure}
+            </p>
+          )}
+          {removing ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              Removing…
+            </p>
+          ) : null}
+          {question === "remove" ? (
+            <Confirm
+              question={`Remove ${name}? Bots can no longer call its tools.`}
+              confirm="Remove server"
+              keep="Keep"
+              destructive
+              busy={locked}
+              onConfirm={onRemove}
+              onKeep={keep}
+            />
+          ) : null}
+        </ConnectionDialog>
       )}
     </div>
   );
 }
 
 /**
- * Settings → MCP servers: remote Streamable HTTP servers whose tools the
- * bots given access may call through the agent's `/mcp` tool. A server is
- * added in a dialog, which stays open while the engine registers it, for the
- * chosen bots only; access changes save at once (one request at a time, the
- * newest choice last), removal asks first. A server may be
- * signed in to with OAuth, one sign-in shared by its bots; a sign-in started
- * here is checked every `POLL_MS` until it ends. Reloads when any device
- * changes the servers or a sign-in (`revision`); the servers only once no
- * change of this page runs or waits, so a choice never shows its old value
- * in between.
+ * Settings → MCP servers: servers, called by the engine or by a paired node,
+ * whose tools the bots given access may call through the agent's `/mcp`
+ * tool. A server is added in a dialog, which stays open while the engine
+ * registers it, for the chosen bots only; access changes save at once (one
+ * request at a time, the newest choice last), removal asks first. A server
+ * the engine calls may be signed in to with OAuth, one sign-in shared by its
+ * bots; one started here is checked every `POLL_MS` until it ends. Reloads
+ * when any device changes the servers or a sign-in (`revision`); the servers
+ * only once no change of this page runs or waits, so a choice never shows its
+ * old value in between. The address says which server's access or sign-in is
+ * open, or the form for a new one (see `useSettingsSheet`). Going between a
+ * server's access and sign-in replaces the address, so one Back returns to
+ * the list, as closing any of the dialogs does.
  */
 export function McpPage({
   engineKey,
+  nodes,
+  online,
   bots,
   revision,
   botId,
 }: {
   readonly engineKey: string;
+  /** The paired nodes, as the engine last reported them. */
+  readonly nodes: readonly NodeInfo[];
+  /** Whether the engine is reachable, so what `nodes` say still holds. */
+  readonly online: boolean;
   /** The engine's live bot roster. */
   readonly bots: readonly Bot[];
   /** Cursor of the newest `mcp` setting change seen; a change reloads. */
@@ -970,8 +1179,22 @@ export function McpPage({
   const unsaved = useRef(new Map<string, api.Access>());
   const [servers, setServers] = useState<readonly api.McpServer[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const {
+    id: openId,
+    view: openView,
+    show,
+    close,
+  } = useSettingsSheet(MCP_TARGET);
+  /** What is open now, for a removal that ends later. */
+  const opened = useRef({ openId, close });
+  const [asking, setAsking] = useState<{
+    id: string;
+    question: Question;
+  } | null>(null);
+  /** The new-server form is open; it stays so when the last place is taken. */
   const [adding, setAdding] = useState(false);
-  const [open, setOpen] = useState<{ id: string; view: View } | null>(null);
+  /** Tells one opening of that form from the next. */
+  const opening = useRef(0);
   const [pending, setPending] = useState<{ id: string; step: Step } | null>(
     null,
   );
@@ -1004,6 +1227,70 @@ export function McpPage({
   );
 
   const labels = useMemo(() => botLabels(bots), [bots]);
+  const nodeNames = useMemo(() => displayLabels(nodes, nodeLabel), [nodes]);
+
+  const full = servers !== null && servers.length >= api.MAX_SERVERS;
+  const canAdd = openId === "new" && servers !== null && (adding || !full);
+  if (adding !== canAdd) {
+    setAdding(canAdd);
+  }
+
+  useLayoutEffect(() => {
+    opened.current = { openId, close };
+  }, [openId, close]);
+
+  useLayoutEffect(() => {
+    opening.current += 1;
+  }, [adding]);
+
+  const openServer = servers?.find((server) => server.id === openId);
+  /** What the address opens; a node's server has no sign-in. */
+  const detail: Detail =
+    openView === "signin" && openServer?.nodeId === undefined
+      ? "signin"
+      : "access";
+
+  // A question, or why a server was not added, ends with the page it was on.
+  const place = `${openId ?? ""}/${detail}`;
+  const [lastPlace, setLastPlace] = useState(place);
+  if (place !== lastPlace) {
+    setLastPlace(place);
+    setAsking(null);
+    setFailure((current) => (current?.id === "" ? null : current));
+  }
+
+  // An address that opens nothing here, such as of a removed server, gives
+  // way to one that does, but only once the servers are known.
+  useEffect(() => {
+    if (servers === null || loadFailed || openId === null) return;
+    if (openId === "new" ? !canAdd : openServer === undefined) {
+      close();
+    } else if (openServer !== undefined && openView !== detail) {
+      show(openServer.id, detail, "replace");
+    }
+  }, [
+    servers,
+    loadFailed,
+    openId,
+    openView,
+    openServer,
+    detail,
+    canAdd,
+    show,
+    close,
+  ]);
+
+  /** Opens a server's dialog, or shows another section of it. */
+  const showServer = (serverId: string, next: Detail) => {
+    setAsking(null);
+    if (openId !== serverId) show(serverId, next);
+    else if (detail !== next) show(serverId, next, "replace");
+  };
+
+  /** Takes back the question about a server that was acted on. */
+  const answered = (serverId: string) => {
+    setAsking((current) => (current?.id === serverId ? null : current));
+  };
 
   /** Loads the list, after the changes that run or wait. */
   const load = useCallback(() => {
@@ -1066,7 +1353,7 @@ export function McpPage({
     loadOauth();
   }, [loadOauth, revision]);
 
-  // A sign-in started here ends in another tab: check until it does.
+  // A sign-in started here ends in another tab or app: check until it does.
   const signingIn =
     links.size > 0 ||
     (oauth !== null &&
@@ -1136,6 +1423,18 @@ export function McpPage({
     clientId: string,
     scope: string,
   ) => {
+    if (nativeMcp()) {
+      runSignIn(
+        server,
+        "start",
+        () => api.startAppSignIn(engineKey, server.id, clientId, scope),
+        () => {
+          patchSignIn(server.id, { pending: true, outcome: null });
+          setNote(`Sign in to ${server.name} in your web browser.`);
+        },
+      );
+      return;
+    }
     runSignIn(
       server,
       "start",
@@ -1173,11 +1472,7 @@ export function McpPage({
           pending: false,
           outcome: null,
         });
-        setOpen((current) =>
-          current?.id === server.id
-            ? { id: server.id, view: "signin" }
-            : current,
-        );
+        answered(server.id);
         setNote(`Disconnected ${server.name}.`);
       },
     );
@@ -1256,6 +1551,7 @@ export function McpPage({
     step: Exclude<Step, "assign">,
     task: () => Promise<api.McpServer[]>,
     done: () => void,
+    explain: (error: unknown) => string = (error) => failureText(step, error),
   ) => {
     if (working.current) return;
     begin(target, step);
@@ -1270,21 +1566,31 @@ export function McpPage({
         end();
       },
       (error: unknown) => {
-        setFailure({ id: target, text: failureText(step, error) });
+        setFailure({ id: target, text: explain(error) });
         end();
       },
     );
   };
 
-  const add = (name: string, url: string, access: api.Access) => {
+  const add = (
+    name: string,
+    target: string | api.StdioCommand,
+    access: api.Access,
+    nodeId: number | undefined,
+  ) => {
+    const form = opening.current;
     run(
       "",
       "add",
-      () => api.addServer(engineKey, name, url, access),
+      () => api.addServer(engineKey, name, target, access, nodeId),
       () => {
-        setAdding(false);
+        // Back may have left the form, and another may be open since.
+        if (form === opening.current) close();
         setNote(`Added ${name}.`);
       },
+      nodeId === undefined
+        ? undefined
+        : (error) => nodeFailureText(error, typeof target !== "string"),
     );
   };
 
@@ -1297,16 +1603,31 @@ export function McpPage({
         unsaved.current.delete(server.id);
         setEdits(new Map(unsaved.current));
         forgetLink(server.id);
-        setOpen(null);
+        answered(server.id);
         setNote(`Removed ${server.name}.`);
-        addButton.current?.focus();
+        const focusAdd = () => {
+          addButton.current?.focus();
+        };
+        const now = opened.current;
+        // Going back takes the focus out of the page.
+        if (now.openId === server.id) now.close(focusAdd);
+        else if (now.openId === null) focusAdd();
         loadOauth();
       },
     );
   };
 
+  /** Why its node cannot call or run a server now, or null. */
+  const troubleOf = (server: api.McpServer): string | null => {
+    if (server.nodeId === undefined || !online) return null;
+    const node = nodes.find(({ id }) => id === server.nodeId);
+    const trouble =
+      nodeTrouble(node) ??
+      (server.stdio === undefined ? null : shellTrouble(node));
+    return trouble?.text ?? null;
+  };
+
   const busy = pending !== null;
-  const full = servers !== null && servers.length >= api.MAX_SERVERS;
 
   return (
     <SettingsPage
@@ -1319,8 +1640,8 @@ export function McpPage({
             // No form opens at the limit, and a registration that runs keeps
             // its form until it is answered.
             if (next ? full : pending?.step === "add") return;
-            setAdding(next);
-            setFailure((current) => (current?.id === "" ? null : current));
+            if (next) show("new");
+            else close();
           }}
         >
           <DialogTrigger asChild>
@@ -1347,6 +1668,7 @@ export function McpPage({
           </DialogTrigger>
           {adding && servers !== null ? (
             <AddServer
+              nodes={nodes}
               bots={bots}
               labels={labels}
               botId={botId}
@@ -1360,18 +1682,17 @@ export function McpPage({
       }
     >
       <Announcer note={note} />
+      {/* Back can leave the dialog before the engine refuses its server. */}
+      <Problem>{!adding && failure?.id === "" ? failure.text : null}</Problem>
       <SettingsSection
         id={MCP_TARGET}
         busy={servers === null && !loadFailed}
         description={
-          <>
-            {`Tool calls follow each bot's "Commands and files" approval; listing tools needs none. `}
+          full ? (
             <span id={limitId}>
-              {full
-                ? `All ${String(api.MAX_SERVERS)} servers are in use. Remove one to add another.`
-                : `Up to ${String(api.MAX_SERVERS)} servers.`}
+              {`All ${String(api.MAX_SERVERS)} servers are in use. Remove one to add another.`}
             </span>
-          </>
+          ) : undefined
         }
       >
         <SettingsGroup>
@@ -1395,7 +1716,14 @@ export function McpPage({
               {servers.map((server) => (
                 <li key={server.id}>
                   <ServerRow
+                    addButton={addButton}
                     server={server}
+                    caller={
+                      server.nodeId === undefined
+                        ? "Engine"
+                        : (nodeNames.get(server.nodeId) ?? MISSING_NODE)
+                    }
+                    trouble={troubleOf(server)}
                     access={
                       edits.has(server.id)
                         ? (edits.get(server.id) ?? null)
@@ -1405,7 +1733,8 @@ export function McpPage({
                     saved={savedId === server.id}
                     bots={bots}
                     labels={labels}
-                    view={open?.id === server.id ? open.view : null}
+                    detail={openId === server.id ? detail : null}
+                    question={asking?.id === server.id ? asking.question : null}
                     locked={busy}
                     removing={
                       pending?.id === server.id && pending.step === "remove"
@@ -1417,8 +1746,16 @@ export function McpPage({
                     link={links.get(server.id)}
                     signInBusy={signInPending?.id === server.id}
                     signInLocked={signInPending !== null}
-                    onView={(view) => {
-                      setOpen(view === null ? null : { id: server.id, view });
+                    onShow={(next) => {
+                      showServer(server.id, next);
+                    }}
+                    onAsk={(question) => {
+                      setAsking(
+                        question === null ? null : { id: server.id, question },
+                      );
+                    }}
+                    onClose={() => {
+                      close();
                     }}
                     onAssign={(access) => {
                       assign(server, access);
