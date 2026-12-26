@@ -5,13 +5,7 @@ import {
   Monitor,
   ShieldCheck,
 } from "lucide-react";
-import {
-  useId,
-  useLayoutEffect,
-  useRef,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 
 import { Button, cn, SettingsGroup, SettingsSection } from "../../ui";
 import type { NodeInfo } from "../connection";
@@ -320,25 +314,26 @@ function AllowedBots({
   );
 }
 
-function AccessGroup({
+/** The same label and value columns for local and server permissions. */
+export function AccessGroup({
   label,
+  name = label,
   children,
 }: {
   readonly label: string;
+  readonly name?: string;
   readonly children: ReactNode;
 }) {
-  const labelId = useId();
   return (
     <div
       role="group"
-      aria-labelledby={labelId}
+      aria-label={name}
       className="
         flex min-w-0 flex-col gap-1
         sm:flex-row sm:gap-3
       "
     >
       <span
-        id={labelId}
         className="
           shrink-0 text-sm font-medium
           sm:min-w-24
@@ -377,8 +372,8 @@ function Shared({
   return (
     <div
       className="
-        flex min-w-0 flex-col gap-2 text-sm
-        sm:ml-8
+        flex min-w-0 basis-full flex-col gap-2 text-sm
+        sm:order-last sm:pl-8
       "
     >
       <AccessGroup label={known ? "Current access" : "Saved access"}>
@@ -416,12 +411,16 @@ function Shared({
 export function ThisComputer({
   id,
   linked,
-  nameOf,
+  children,
 }: {
   readonly id?: string;
   readonly linked?: NodeInfo | undefined;
-  /** The same name as in Paired nodes, if the node has one. */
-  readonly nameOf?: (id: number) => string | undefined;
+  /** Split the server list using the same identity as the local controls. */
+  readonly children?: (nodeId: number | null) => {
+    readonly name: string | undefined;
+    readonly server: ReactNode;
+    readonly rest: ReactNode;
+  };
 }) {
   const node = useComputer(linked);
   const { state, computer, choices, editing, pending, stopping } = node;
@@ -463,15 +462,14 @@ export function ThisComputer({
 
   // The device link can identify this computer before the app answers.
   // A snapshot that says there is no node supersedes even a cached link.
-  const nodeId = computer === null ? linked?.id : computer.node_id;
-  const name =
-    nodeId === undefined ||
-    nodeId === null ||
-    state === "off" ||
-    state === "removed" ||
-    state === "unsupported"
-      ? undefined
-      : nameOf?.(nodeId);
+  const nodeId =
+    state === "off" || state === "removed" || state === "unsupported"
+      ? null
+      : computer === null
+        ? (linked?.id ?? null)
+        : computer.node_id;
+  const entries = children?.(nodeId);
+  const name = entries?.name;
   const shown = NODE_STATES[state ?? ""];
   const checking =
     state !== "unsupported" && computer === null && node.failure === null;
@@ -520,100 +518,129 @@ export function ThisComputer({
   }
 
   return (
-    <SettingsSection id={id} busy={checking && !running}>
-      <SettingsGroup layout="list">
-        <div
-          role="region"
-          aria-label="This computer"
-          className="flex min-w-0 flex-col gap-3"
-        >
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex min-w-0 flex-1 basis-1/2 items-start gap-2">
-              <Monitor aria-hidden="true" className="mt-3 size-6 shrink-0" />
-              <div className="min-w-0 wrap-anywhere">
-                <p className="text-xl font-semibold text-foreground">
-                  <bdi>{name ?? "This computer"}</bdi>
-                </p>
-                <div
+    <>
+      <SettingsSection id={id} busy={checking && !running}>
+        <SettingsGroup layout="list">
+          <div
+            role="region"
+            aria-label="This computer"
+            className="flex min-w-0 flex-col gap-2"
+          >
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <div
+                className="
+                  flex min-w-0 items-start gap-2
+                  max-sm:basis-full
+                  sm:basis-1/2
+                "
+              >
+                <Monitor
+                  aria-hidden="true"
+                  className="mt-0.5 size-6 shrink-0"
+                />
+                <div className="min-w-0 wrap-anywhere">
+                  <p className="text-lg font-semibold text-foreground">
+                    <bdi>{name ?? "This computer"}</bdi>
+                  </p>
+                  <div
+                    className="
+                      flex flex-wrap items-center gap-x-2 text-sm
+                      text-muted-foreground
+                    "
+                  >
+                    {name === undefined ? null : <span>This computer</span>}
+                    <span className="flex items-center gap-1">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          `
+                            h-2 w-2 shrink-0 rounded-full
+                            forced-color-adjust-none
+                          `,
+                          shown?.dot ?? "bg-idle",
+                        )}
+                      />
+                      <span role="status">{status}</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+              {text === "" ? null : (
+                <p
                   className="
-                    flex flex-wrap items-center gap-x-2 text-sm
-                    text-muted-foreground
+                    basis-full text-sm text-muted-foreground
+                    sm:order-last sm:pl-8
                   "
                 >
-                  {name === undefined ? null : <span>This computer</span>}
-                  <span className="flex items-center gap-1">
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "h-2 w-2 shrink-0 rounded-full forced-color-adjust-none",
-                        shown?.dot ?? "bg-idle",
-                      )}
-                    />
-                    <span role="status">{status}</span>
-                  </span>
+                  {text}
+                </p>
+              )}
+              {overview ? (
+                <Shared
+                  computer={computer}
+                  online={state === "ready" || state === "busy"}
+                />
+              ) : null}
+              {action === undefined ? null : (
+                <div
+                  className="
+                    grid min-w-0 auto-cols-fr grid-flow-col gap-2
+                    max-sm:w-full
+                    sm:ml-auto sm:flex sm:flex-wrap
+                  "
+                >
+                  {action}
+                  {overview ? (
+                    <Button
+                      ref={trigger}
+                      variant="secondary"
+                      size="sm"
+                      disabled={locked}
+                      onClick={() => {
+                        node.edit(true);
+                      }}
+                    >
+                      {review ? "Review access" : "Change access"}
+                    </Button>
+                  ) : null}
                 </div>
-                {text === "" ? null : (
-                  <p className="text-sm text-muted-foreground">{text}</p>
-                )}
-              </div>
+              )}
             </div>
-            {action === undefined ? null : (
-              <div className="ml-auto flex flex-row-reverse flex-wrap gap-2">
-                {action}
-                {overview ? (
-                  <Button
-                    ref={trigger}
-                    variant="secondary"
-                    size="sm"
-                    disabled={locked}
-                    onClick={() => {
-                      node.edit(true);
-                    }}
-                  >
-                    {review ? "Review access" : "Change access"}
-                  </Button>
-                ) : null}
-              </div>
-            )}
-          </div>
-          {overview ? (
-            <Shared
-              computer={computer}
-              online={state === "ready" || state === "busy"}
-            />
-          ) : null}
-          {overview && screen ? (
-            <ScreenNotice
-              setup={setup}
-              disabled={locked}
-              onReview={() => {
-                focusScreen.current = true;
-                node.edit(true);
-              }}
-            />
-          ) : null}
-          {form ? (
-            <>
-              <AccessForm
-                node={node}
-                computer={computer}
-                choices={choices}
+            {overview && screen ? (
+              <ScreenNotice
                 setup={setup}
-                permissions={permissions}
-                screen={screenSetup}
+                disabled={locked}
+                onReview={() => {
+                  focusScreen.current = true;
+                  node.edit(true);
+                }}
               />
-              <Problems node={node} starts />
-              <AccessActions
-                node={node}
-                computer={computer}
-                choices={choices}
-              />
-            </>
-          ) : (
-            <Problems node={node} starts={!running} />
-          )}
-        </div>
-      </SettingsGroup>
-    </SettingsSection>
+            ) : null}
+            {form ? (
+              <>
+                <AccessForm
+                  node={node}
+                  computer={computer}
+                  choices={choices}
+                  setup={setup}
+                  permissions={permissions}
+                  screen={screenSetup}
+                />
+                <Problems node={node} starts />
+                <AccessActions
+                  node={node}
+                  computer={computer}
+                  choices={choices}
+                />
+              </>
+            ) : (
+              <Problems node={node} starts={!running} />
+            )}
+            {entries?.server}
+          </div>
+        </SettingsGroup>
+      </SettingsSection>
+      {entries?.rest}
+    </>
   );
 }

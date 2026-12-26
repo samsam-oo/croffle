@@ -702,9 +702,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   2026-12-22; details drafted in the proposed
   [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md)): the
   workspace is the chat list and the conversation, without a screen panel.
-  Settings → Connections → Nodes adds nodes and shows a card for each one,
-  two side by side when there’s room. Each card shows its name, state and
-  access, with "Details" and "Edit access", or "Review" while the
+  Settings → Connections → Nodes has "Add node" beside the title and a
+  single list showing each node's name, state and access, with "Details"
+  and "Edit access", or "Review" while the
   node waits for approval. Each opens a dialog named for the node, on a
   phone a sheet from the bottom, and only one is open at a time (a modal
   instead of forms in the row asked for by the user, 2026-12-24; the rest
@@ -2598,8 +2598,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   permissions.
 - This computer in Settings (proposed
   [0171](docs/adr/0171-this-computer-in-nodes-settings.md)): on desktop,
-  Settings → Connections → Nodes shows "This computer" above the server's
-  nodes, with a status dot on the Nodes entry. The icon's menu opens this
+  Settings → Connections → Nodes lists "This computer" once, first, with
+  local controls and a disclosure for "Server access". It opens automatically
+  for a pending request or a link to that node's details or access settings.
+  The Nodes entry has a status dot. The icon's menu opens this
   page even after a lost connection; before pairing, the app explains how
   to pair. There is no Node button in Chats or separate setup dialog.
   Names, not internal IDs, identify nodes and bots, including in errors

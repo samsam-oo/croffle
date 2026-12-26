@@ -2,9 +2,7 @@ import {
   Bot as BotIcon,
   ChevronDown,
   Clock,
-  Info,
   Monitor,
-  Pencil,
   ShieldCheck,
   Unlink,
   WifiOff,
@@ -52,7 +50,7 @@ import {
 import { nodeLabel } from "../screen/nodeLabel";
 import { BROWSER, MCP, SHELL, grantable } from "../screen/scopes";
 import { Address, Exact, deviceName } from "../shell/DevicesList";
-import { ThisComputer } from "../shell/ThisComputer";
+import { AccessGroup, ThisComputer } from "../shell/ThisComputer";
 import { useSettingsSheet } from "./detailRoute";
 import { EntryLink } from "./EntryLink";
 import type { Access } from "./mcp";
@@ -83,9 +81,8 @@ export function pendingNodes(nodes: readonly NodeInfo[]): number {
 
 /** The device whose app runs a linked node, on the same computer. */
 interface Owner {
-  readonly id: number;
-  /** What the Devices page calls it. */
-  readonly name: string;
+  /** The app can identify its node before Devices has loaded. */
+  readonly device: { readonly id: number; readonly name: string } | null;
   /** Whether it is the one in use. */
   readonly current: boolean;
 }
@@ -94,24 +91,6 @@ interface Owner {
 function sameAccess(a: Access, b: Access): boolean {
   if (a === null || b === null) return a === b;
   return a.length === b.length && a.every((id, at) => id === b[at]);
-}
-
-/** The same computer mark in the list, details, and access editor. */
-function Tile({ card = false }: { readonly card?: boolean }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        `
-          flex h-10 w-10 shrink-0 items-center justify-center rounded-lg
-          bg-input text-foreground
-        `,
-        !card && "max-sm:h-8 max-sm:w-8",
-      )}
-    >
-      <Monitor className="size-5" />
-    </span>
-  );
 }
 
 function NodeTitle({
@@ -123,7 +102,16 @@ function NodeTitle({
 }) {
   return (
     <span className="flex min-w-0 items-center gap-3">
-      <Tile />
+      <span
+        aria-hidden="true"
+        className="
+          flex h-10 w-10 shrink-0 items-center justify-center rounded-lg
+          bg-input text-foreground
+          max-sm:h-8 max-sm:w-8
+        "
+      >
+        <Monitor className="size-5" />
+      </span>
       <span className="sr-only">{`${action} · ${label}`}</span>
       <span aria-hidden="true" className="flex min-w-0 flex-col gap-0.5">
         <span className="text-xs font-medium text-muted-foreground">
@@ -131,20 +119,6 @@ function NodeTitle({
         </span>
         <span className="wrap-anywhere">{label}</span>
       </span>
-    </span>
-  );
-}
-
-/** Which bots may use an approved node. */
-function AllowedBots({ access }: { readonly access: Access }) {
-  return (
-    <span
-      role="group"
-      aria-label="Allowed bots"
-      className="flex items-center gap-2 text-sm text-muted-foreground"
-    >
-      <BotIcon aria-hidden="true" className="size-4 shrink-0" />
-      {botCount(access === null ? null : access.length)}
     </span>
   );
 }
@@ -237,9 +211,13 @@ function Facts({
         {node.hostname === undefined ? null : (
           <Fact label="Host name">{node.hostname}</Fact>
         )}
-        {owner === null ? null : (
+        {owner === null || owner.device === null ? null : (
           <Fact label="Device" wide>
-            <EntryLink section="devices" id={owner.id} name={owner.name} />
+            <EntryLink
+              section="devices"
+              id={owner.device.id}
+              name={owner.device.name}
+            />
           </Fact>
         )}
       </dl>
@@ -313,7 +291,7 @@ function RevokeNode({
             It loses access right away, for every bot.{" "}
             {owner === null
               ? "To use it again, pair it with a new link."
-              : `The device ${owner.name} stays paired. To use the node again, set it up ${owner.current ? "under This computer on the Nodes page" : "from the croffle menu on that computer"}.`}
+              : `${owner.device === null ? "This device" : `The device ${owner.device.name}`} stays paired. To use the node again, set it up ${owner.current ? "under This computer on the Nodes page" : "from the croffle menu on that computer"}.`}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -571,57 +549,224 @@ function NodeDialog({
 /** What may be open of a node, as the address names it. */
 type Part = "details" | "scopes";
 
+interface Entry {
+  readonly node: NodeInfo;
+  /** Its name, numbered when another node has the same one. */
+  readonly label: string;
+  readonly device: Device | undefined;
+  /** The device it is linked with; null for a node paired by hand. */
+  readonly owner: Owner | null;
+  readonly open: Part | null;
+  readonly disabled: boolean;
+  /** Granted but not offered by this online node. */
+  readonly absent: string;
+}
+
+/** The local server grant has no second computer title or icon. */
+function NodeRow({
+  entry: { node, label, owner, open, disabled, absent },
+  onOpen,
+  remember,
+}: {
+  readonly entry: Entry;
+  readonly onOpen: (part: Part) => void;
+  readonly remember: (button: HTMLButtonElement | null) => void;
+}) {
+  const local = owner?.current === true;
+  const pending = node.scopes === 0;
+  const statusId = useId();
+  const [expanded, setExpanded] = useState(pending || open !== null);
+  const [wasPending, setWasPending] = useState(pending);
+  if (pending !== wasPending) setWasPending(pending);
+  // A withdrawal or a link reveals the server actions. Leave them in view
+  // after the dialog closes so its trigger can receive focus.
+  if (!expanded && (open !== null || (pending && !wasPending))) {
+    setExpanded(true);
+  }
+  const visible = !local || expanded;
+  const StateIcon = pending ? Clock : ShieldCheck;
+  const status = (
+    <span
+      id={statusId}
+      className="
+        flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs
+        text-muted-foreground
+      "
+    >
+      <span
+        className={cn(
+          "inline-flex items-center gap-1",
+          pending && "text-warning",
+        )}
+      >
+        <StateIcon aria-hidden="true" className="size-4 shrink-0" />
+        {pending ? "Pending approval" : "Approved"}
+      </span>
+      {disabled || node.online ? null : (
+        <span className="inline-flex items-center gap-1">
+          <WifiOff aria-hidden="true" className="size-4" />
+          Offline
+        </span>
+      )}
+    </span>
+  );
+
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2"
+    >
+      {local ? (
+        <div
+          className="
+            flex min-w-0 flex-wrap items-center gap-x-2
+            max-sm:basis-full
+            sm:basis-1/2 sm:pl-8
+          "
+        >
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-2 gap-1 px-2 text-sm text-foreground"
+            aria-expanded={expanded}
+            aria-describedby={statusId}
+            onClick={() => {
+              setExpanded(!expanded);
+            }}
+          >
+            Server access
+            <ChevronDown
+              aria-hidden="true"
+              className={cn("size-4", !expanded && "-rotate-90")}
+            />
+          </Button>
+          {status}
+        </div>
+      ) : (
+        <div
+          className="
+            flex min-w-0 items-start gap-2
+            max-sm:basis-full
+            sm:basis-1/2
+          "
+        >
+          <Monitor aria-hidden="true" className="mt-0.5 size-6 shrink-0" />
+          <div className="flex min-w-0 flex-col gap-1">
+            <p className="text-lg font-semibold wrap-anywhere text-foreground">
+              <bdi>{label}</bdi>
+            </p>
+            {status}
+          </div>
+        </div>
+      )}
+      {!visible ? null : pending ? (
+        <p
+          className="
+            basis-full text-sm text-muted-foreground
+            sm:order-last sm:pl-8
+          "
+        >
+          Bots can’t use this node until you approve it.
+        </p>
+      ) : (
+        <div
+          className="
+            flex min-w-0 basis-full flex-col gap-2
+            sm:order-last sm:pl-8
+          "
+        >
+          <AccessGroup label="Permissions" name="Allowed scopes">
+            <ScopeTags scopes={node.scopes} />
+          </AccessGroup>
+          {absent === "" ? null : (
+            <p className="text-xs text-warning">Not available: {absent}</p>
+          )}
+          {node.bot_ids === undefined ? null : (
+            <AccessGroup label="Bot access" name="Allowed bots">
+              <span
+                className="
+                  flex items-center gap-1 text-xs text-muted-foreground
+                "
+              >
+                <BotIcon aria-hidden="true" className="size-4 shrink-0" />
+                {botCount(node.bot_ids?.length ?? null)}
+              </span>
+            </AccessGroup>
+          )}
+        </div>
+      )}
+      {visible ? (
+        <div
+          className="
+            grid min-w-0 auto-cols-fr grid-flow-col gap-2
+            max-sm:w-full
+            sm:ml-auto sm:flex sm:flex-wrap
+          "
+        >
+          <Button
+            ref={open === "details" ? remember : undefined}
+            variant="ghost"
+            size="sm"
+            className="max-sm:bg-input max-sm:text-foreground"
+            aria-haspopup="dialog"
+            onClick={() => {
+              onOpen("details");
+            }}
+          >
+            Details
+          </Button>
+          <Button
+            ref={open === "scopes" ? remember : undefined}
+            variant={pending ? "default" : "secondary"}
+            size="sm"
+            aria-haspopup="dialog"
+            onClick={() => {
+              onOpen("scopes");
+            }}
+          >
+            {pending ? "Review" : "Edit access"}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /**
- * One node card: its name, state, scopes, and bots, with a button for
- * its details, which hold Withdraw and Revoke, and one for the form that
- * approves it or changes its access. The address says which of the two is
- * open. Back keeps what was chosen or typed, as does a window that changes
+ * Keep the dialogs keyed by node outside both lists: the desktop app may
+ * identify a node as local while the user is already editing it.
+ * Back keeps what was chosen or typed, as does a window that changes
  * between the dialog and the sheet; closing the form drops the choices.
  * Nothing changes before the engine reports it, and a grant changed there,
  * from any device, closes the form; one that could not be saved stays open
  * with its choices.
  */
-function NodeCard({
-  node,
-  label,
+function NodeDialogs({
+  entry: { node, label, device, owner, open, disabled, absent },
   bots,
   labels,
-  device,
-  owner,
-  open,
   phone,
   error,
-  disabled,
-  onOpen,
+  returnFocus,
   onClose,
   onGrant,
   onRename,
   onRevoke,
 }: {
-  readonly node: NodeInfo;
-  /** Its name, numbered when another node has the same one. */
-  readonly label: string;
+  readonly entry: Entry;
   readonly bots: readonly Bot[];
   /** The bots' names, numbered when another bot has the same one. */
   readonly labels: ReadonlyMap<number, string>;
-  readonly device: Device | undefined;
-  /** The device it is linked with; null for a node paired by hand. */
-  readonly owner: Owner | null;
-  /** What is open of it; null while the address names another node, or none. */
-  readonly open: Part | null;
   readonly phone: boolean;
   /** A failure without a place of its own, such as of revoking. */
   readonly error: string | null;
-  readonly disabled: boolean;
-  readonly onOpen: (part: Part) => void;
+  readonly returnFocus: RefObject<HTMLButtonElement | null>;
   readonly onClose: () => void;
   readonly onGrant: Engine["grant"];
   readonly onRename: Engine["renameNode"];
   readonly onRevoke: () => void;
 }) {
-  const nameId = useId();
-  const detailsButton = useRef<HTMLButtonElement>(null);
-  const accessButton = useRef<HTMLButtonElement>(null);
   /** What is open, while it is: where a failed grant can show. */
   const detailsBody = useRef<HTMLDivElement>(null);
   const accessBody = useRef<HTMLDivElement>(null);
@@ -686,25 +831,14 @@ function NodeCard({
   const locked = disabled || saving;
   const accessChanged = !sameAccess(draftAccess, access);
 
-  /**
-   * What an online node is granted here but does not offer. A linked node's
-   * computer may not allow or have it; one paired by hand may lack any scope
-   * for its own reasons, but MCP is one its user can turn on.
-   */
-  let absent = 0;
-  if (!disabled && node.online) {
-    absent =
-      owner === null
-        ? node.scopes & ~(node.effective ?? 0) & MCP
-        : node.scopes & ~(node.effective ?? node.scopes);
-  }
-  const absentNames = scopeNames(absent).join(", ");
+  if (open === null) return null;
+
   const absence =
-    absent === 0 ? null : (
+    absent === "" ? null : (
       <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm wrap-anywhere">
         {owner === null
           ? "This node is not offering MCP right now. If it stays so, update the node. If CROFFLE_NODE_SCOPES is set there, add mcp to it and restart the node."
-          : `Not allowed or not available on ${owner.current ? "this" : "that"} computer, so still off: ${absentNames}.`}
+          : `Not allowed or not available on ${owner.current ? "this" : "that"} computer, so still off: ${absent}.`}
       </p>
     );
 
@@ -880,143 +1014,35 @@ function NodeCard({
       </DialogFooter>
     </div>
   );
-  const StateIcon = pending ? Clock : ShieldCheck;
-  const accessLabel =
-    owner?.current === true
-      ? "This computer · Server access"
-      : pending
-        ? null
-        : "Permissions";
-
-  return (
-    <div
-      role="group"
-      aria-labelledby={nameId}
-      className="flex h-full flex-col gap-3 rounded-xl bg-surface-raised p-4"
+  return open === "details" ? (
+    <NodeDialog
+      key="details"
+      phone={phone}
+      title={<NodeTitle action="Details" label={label} />}
+      description="Its name and connection, and removing what it may do."
+      returnFocus={returnFocus}
+      onClose={closeDetails}
     >
-      <div className="flex items-start gap-3">
-        <Tile card />
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex items-start justify-between gap-2">
-            <p
-              id={nameId}
-              className="text-base font-semibold wrap-anywhere text-foreground"
-            >
-              {label}
-            </p>
-            {disabled || node.online ? null : (
-              <span
-                className="
-                  inline-flex shrink-0 items-center gap-1 pt-0.5 text-xs
-                  text-muted-foreground
-                "
-              >
-                <WifiOff aria-hidden="true" className="size-4" />
-                Offline
-              </span>
-            )}
-          </div>
-          <p
-            className={cn(
-              "flex items-center gap-1 text-xs font-medium",
-              pending ? "text-warning" : "text-muted-foreground",
-            )}
-          >
-            <StateIcon aria-hidden="true" className="size-4 shrink-0" />
-            {pending ? "Pending approval" : "Approved"}
-          </p>
-        </div>
-      </div>
-      <div className="flex flex-col gap-2">
-        {accessLabel === null ? null : (
-          <p className="text-xs font-medium text-muted-foreground">
-            {accessLabel}
-          </p>
-        )}
-        {pending ? (
-          <p className="text-sm text-muted-foreground">
-            Bots can’t use this node until you approve it.
-          </p>
-        ) : (
-          <>
-            <div role="group" aria-label="Allowed scopes">
-              <ScopeTags scopes={node.scopes} />
-            </div>
-            {absent === 0 ? null : (
-              <p className="text-xs text-warning">
-                Not available: {absentNames}
-              </p>
-            )}
-            {node.bot_ids === undefined ? null : (
-              <AllowedBots access={access} />
-            )}
-          </>
-        )}
-      </div>
-      <div className="mt-auto flex flex-wrap items-center justify-end gap-2">
-        <Button
-          ref={detailsButton}
-          variant="ghost"
-          size="sm"
-          aria-haspopup="dialog"
-          onClick={() => {
-            onOpen("details");
-          }}
-        >
-          <Info aria-hidden="true" className="size-4" />
-          Details
-        </Button>
-        <Button
-          ref={accessButton}
-          variant={pending ? "default" : "secondary"}
-          size="sm"
-          aria-haspopup="dialog"
-          onClick={() => {
-            onOpen("scopes");
-          }}
-        >
-          {pending ? (
-            "Review"
-          ) : (
-            <>
-              <Pencil aria-hidden="true" className="size-4" />
-              Edit access
-            </>
-          )}
-        </Button>
-      </div>
-      {open === "details" ? (
-        <NodeDialog
-          key="details"
-          phone={phone}
-          title={<NodeTitle action="Details" label={label} />}
-          description="Its name and connection, and removing what it may do."
-          returnFocus={detailsButton}
-          onClose={closeDetails}
-        >
-          {details}
-        </NodeDialog>
-      ) : null}
-      {open === "scopes" ? (
-        <NodeDialog
-          key="scopes"
-          phone={phone}
-          roomy
-          title={
-            <NodeTitle
-              action={pending ? "Review access" : "Edit access"}
-              label={label}
-            />
-          }
-          description="What bots may do on this node, and which bots may use it."
-          returnFocus={accessButton}
-          footer={footer}
-          onClose={closeAccess}
-        >
-          {form}
-        </NodeDialog>
-      ) : null}
-    </div>
+      {details}
+    </NodeDialog>
+  ) : (
+    <NodeDialog
+      key="scopes"
+      phone={phone}
+      roomy
+      title={
+        <NodeTitle
+          action={pending ? "Review access" : "Edit access"}
+          label={label}
+        />
+      }
+      description="What bots may do on this node, and which bots may use it."
+      returnFocus={returnFocus}
+      footer={footer}
+      onClose={closeAccess}
+    >
+      {form}
+    </NodeDialog>
   );
 }
 
@@ -1054,8 +1080,11 @@ export function NodesPage({
   // The lost connection has its own notice.
   const error = engine.error === MESSAGES.unreachable ? null : engine.error;
   const list = useRef<HTMLDivElement>(null);
-  /** The node whose card or dialog had the focus last. */
+  /** The node whose row or dialog had the focus last. */
   const focusedId = useRef<number | null>(null);
+  // Only one dialog can be open. Keep its trigger through unmount, when
+  // the dialog gives focus back, even after a move into This computer.
+  const returnFocus = useRef<HTMLButtonElement>(null);
   // This browser is itself a device, so an empty list has not loaded yet; a
   // node there but not here is still to come.
   const loaded =
@@ -1068,6 +1097,7 @@ export function NodesPage({
     const target = focusedId.current;
     if (target === null || nodes.some(({ id }) => id === target)) return;
     focusedId.current = null;
+    returnFocus.current = null;
     const focused = document.activeElement;
     if (focused === null || focused === document.body) list.current?.focus();
   }, [nodes]);
@@ -1086,61 +1116,128 @@ export function NodesPage({
   const empty = online
     ? "The node list is loading."
     : "Nodes show here once the engine is connected.";
-  const add = <AddNode engine={engine} />;
   const labels = displayLabels(nodes, nodeLabel);
   const namesOfBots = botLabels(bots);
   const namesOfDevices = displayLabels(devices, deviceName);
-  const ownerOf = (device: Device | undefined): Owner | null => {
-    const id = device?.linked_device_id;
-    const name = id === undefined ? undefined : namesOfDevices.get(id);
-    return id === undefined || name === undefined
-      ? null
-      : { id, name, current: id === currentId };
-  };
-  const ordered = [
-    ...nodes.filter((node) => node.scopes === 0),
-    ...nodes.filter((node) => node.scopes !== 0),
-  ];
 
-  return (
-    <SettingsPage
-      title="Nodes"
-      description="Choose which bots can use each computer and what they can do."
-      action={desktop ? undefined : add}
-    >
-      {desktop ? (
-        <ThisComputer
-          id={NODES_ID}
-          linked={linked}
-          nameOf={(id) => {
-            const node =
-              linked?.id === id ? linked : nodes.find((item) => item.id === id);
-            return node?.name === undefined && node?.hostname === undefined
-              ? undefined
-              : labels.get(id);
+  const entries = (localId: number | null) => {
+    let name: string | undefined;
+    let server: ReactNode;
+    const waiting: ReactNode[] = [];
+    const approved: ReactNode[] = [];
+    const dialogs: ReactNode[] = [];
+    for (const node of nodes) {
+      const local = node.id === localId;
+      const label = labels.get(node.id) ?? nodeLabel(node);
+      const device = devices.find(({ id }) => id === node.id);
+      const ownerId = device?.linked_device_id;
+      const ownerName =
+        ownerId === undefined ? undefined : namesOfDevices.get(ownerId);
+      const ownerDevice =
+        ownerId === undefined || ownerName === undefined
+          ? null
+          : { id: ownerId, name: ownerName };
+      const owner =
+        local || ownerDevice !== null
+          ? { device: ownerDevice, current: local }
+          : null;
+      let open: Part | null = null;
+      if (String(node.id) === routeId) {
+        open = view === "scopes" ? "scopes" : "details";
+      }
+      // A linked computer can limit any scope. For a node paired by hand,
+      // only MCP has a specific fix the list can point to.
+      let absent = 0;
+      if (online && node.online) {
+        absent =
+          owner === null
+            ? node.scopes & ~(node.effective ?? 0) & MCP
+            : node.scopes & ~(node.effective ?? node.scopes);
+      }
+      const entry: Entry = {
+        node,
+        label,
+        device,
+        owner,
+        open,
+        disabled: !online,
+        absent: absent === 0 ? "" : scopeNames(absent).join(", "),
+      };
+      const row = (
+        <NodeRow
+          key={node.id}
+          entry={entry}
+          remember={(button) => {
+            if (button === null) return;
+            focusedId.current = node.id;
+            returnFocus.current = button;
+          }}
+          onOpen={(part) => {
+            show(String(node.id), part === "scopes" ? "scopes" : null);
           }}
         />
-      ) : null}
-      <SettingsSection
-        id={desktop ? undefined : NODES_ID}
-        title={desktop ? "Paired nodes" : undefined}
-        action={desktop ? add : undefined}
-        busy={!loaded && online && error === null}
-        description={
-          online ? undefined : (
-            <span role="status">
-              {desktop
-                ? "Connect to the engine to change server access."
-                : "Connect to the engine to change nodes."}
-            </span>
-          )
-        }
-      >
-        <Problem>{error}</Problem>
-        <SettingsGroup layout="list">
-          <div ref={list} tabIndex={-1} className="outline-none">
-            {nodes.length === 0 ? (
-              error === null && (
+      );
+      if (local) {
+        if (node.name !== undefined || node.hostname !== undefined)
+          name = label;
+        server = row;
+      } else {
+        const group = node.scopes === 0 ? waiting : approved;
+        group.push(
+          <li
+            key={node.id}
+            className="min-w-0"
+            onFocus={() => {
+              focusedId.current = node.id;
+            }}
+          >
+            {row}
+          </li>,
+        );
+      }
+      dialogs.push(
+        <NodeDialogs
+          key={node.id}
+          entry={entry}
+          bots={bots}
+          labels={namesOfBots}
+          phone={phone}
+          error={error}
+          returnFocus={returnFocus}
+          onClose={close}
+          onGrant={engine.grant}
+          onRename={engine.renameNode}
+          onRevoke={() => {
+            engine.revoke(node.id);
+          }}
+        />,
+      );
+    }
+
+    const rest = (
+      <>
+        <SettingsSection
+          id={desktop ? undefined : NODES_ID}
+          busy={!loaded && online && error === null}
+          description={
+            online ? undefined : (
+              <span role="status">
+                {desktop
+                  ? "Connect to the engine to change server access."
+                  : "Connect to the engine to change nodes."}
+              </span>
+            )
+          }
+        >
+          <Problem>{error}</Problem>
+          <SettingsGroup layout="list">
+            <div ref={list} tabIndex={-1} className="outline-none">
+              {waiting.length + approved.length > 0 ? (
+                <ul aria-label="Nodes" className="flex flex-col gap-6">
+                  {waiting}
+                  {approved}
+                </ul>
+              ) : nodes.length === 0 && error === null ? (
                 <div
                   role="status"
                   className="
@@ -1164,56 +1261,29 @@ export function NodesPage({
                     <p>{empty}</p>
                   )}
                 </div>
-              )
-            ) : (
-              <ul aria-label="Nodes" className="grid node-columns gap-3">
-                {ordered.map((node) => {
-                  const device = devices.find(({ id }) => id === node.id);
-                  let open: Part | null = null;
-                  if (String(node.id) === routeId) {
-                    open = view === "scopes" ? "scopes" : "details";
-                  }
-                  return (
-                    <li
-                      key={node.id}
-                      className="min-w-0"
-                      // Also from its dialog, which React puts in here.
-                      onFocus={() => {
-                        focusedId.current = node.id;
-                      }}
-                    >
-                      <NodeCard
-                        node={node}
-                        label={labels.get(node.id) ?? nodeLabel(node)}
-                        bots={bots}
-                        labels={namesOfBots}
-                        device={device}
-                        owner={ownerOf(device)}
-                        open={open}
-                        phone={phone}
-                        error={error}
-                        disabled={!online}
-                        onOpen={(part) => {
-                          show(
-                            String(node.id),
-                            part === "scopes" ? "scopes" : null,
-                          );
-                        }}
-                        onClose={close}
-                        onGrant={engine.grant}
-                        onRename={engine.renameNode}
-                        onRevoke={() => {
-                          engine.revoke(node.id);
-                        }}
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </SettingsGroup>
-      </SettingsSection>
+              ) : null}
+            </div>
+          </SettingsGroup>
+        </SettingsSection>
+        {dialogs}
+      </>
+    );
+    return { name, server, rest };
+  };
+
+  return (
+    <SettingsPage
+      title="Nodes"
+      description="Choose which bots can use each computer and what they can do."
+      action={<AddNode engine={engine} />}
+    >
+      {desktop ? (
+        <ThisComputer id={NODES_ID} linked={linked}>
+          {entries}
+        </ThisComputer>
+      ) : (
+        entries(null).rest
+      )}
     </SettingsPage>
   );
 }
