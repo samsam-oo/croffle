@@ -1,19 +1,23 @@
-import { create } from "@bufbuild/protobuf";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { Conversation } from "../chat/Conversation";
+import { applyLocal } from "../chat/manageLocal";
 import {
   primaryTree,
   type Bot,
-  type ChatEvent,
   type ChatRoom,
   type Engine,
 } from "../connection";
+import type { Telemetry } from "../settings/useTelemetry";
+import { Controls } from "../shell/Controls";
 import { Workspace, useOpenChat } from "../shell/Workspace";
+import { NO_NOTIFICATIONS } from "../../test/notifications";
+import { stubScreenshots } from "../../test/socket";
+import { Button } from "../../ui";
 import {
+  MAX_STEPS,
   getAi,
   saveBotAi,
   type Account,
@@ -22,8 +26,8 @@ import {
   type BotAi,
 } from "./api";
 import { useAiState } from "./ChatAi";
-import { useChatModels } from "./ChatAiModel";
-import { answering, nextLabel, switchTo } from "./connect";
+import { chatBase, useChatModels } from "./ChatAiModel";
+import { nextLabel } from "./connect";
 import { effortLabel } from "./models";
 
 /** What the chat handed to the shared login dialog, while it is open. */
@@ -67,6 +71,14 @@ const KEY = "fake-device-key-for-chat-ai-tests";
 const HELPER: Bot = { id: 1, name: "Helper", sessionId: 11n };
 const SECOND: Bot = { id: 2, name: "Second", sessionId: 12n };
 const OFFER = { needsConsent: false, accept: vi.fn(), dismiss: vi.fn() };
+const TELEMETRY: Telemetry = {
+  state: null,
+  saving: false,
+  failed: false,
+  choose: vi.fn(),
+  answer: vi.fn(),
+  refresh: vi.fn(),
+};
 
 /** An account as the engine's JSON lists it. */
 interface FakeAccount {
@@ -150,6 +162,13 @@ interface FakeBot {
   steps: FakeStep[];
 }
 
+/** The first default of a bot nothing answers, on the order the app shows. */
+interface FakeSetup {
+  bot_id: number;
+  expected_steps: FakeStep[];
+  default_model: { account_id: number; model: string };
+}
+
 /** The step of a bot no account answers yet. */
 function unbound(): FakeStep {
   return { provider: null, account_id: null, model: "" };
@@ -185,7 +204,18 @@ const server = {
   accounts: [] as FakeAccount[],
   bots: [] as FakeBot[],
   loads: 0,
+  /** Loading the AI state fails. */
+  unreadable: false,
+  /** The answer to a load of the AI state, which the test gives later. */
+  heldLoad: null as Promise<Response> | null,
+  /** The changes of a bot's order that were stored, as they were sent. */
   saves: [] as unknown[],
+  /** Every request to change a bot's order, also those not stored. */
+  attempts: 0,
+  /** Saving a bot's order fails, storing nothing. */
+  refuse: false,
+  /** Setting a first default gets no answer, stored or not. */
+  silent: null as "lost" | "stored" | null,
   /**
    * The models each account's CLI reports, by account ID; an account
    * missing here reports its provider's catalog, a null one nothing.
@@ -206,6 +236,60 @@ function json(status: number, value: unknown): Response {
   });
 }
 
+/** No answer until the request's own time limit ends it. */
+function unanswered(init: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => {
+      reject(new DOMException("timed out", "TimeoutError"));
+    });
+  });
+}
+
+/**
+ * Sets a first default as the engine does, except that it does not spell out
+ * a step for every account of a provider: how it merges is tested there.
+ */
+function setUp(
+  body: FakeSetup,
+  init: RequestInit,
+): Response | Promise<Response> {
+  if (server.silent === "lost") {
+    return unanswered(init);
+  }
+  const { account_id: accountId, model } = body.default_model;
+  const picked = server.accounts.find((entry) => entry.id === accountId);
+  const saved = server.bots.find((entry) => entry.bot_id === body.bot_id);
+  if (picked === undefined || saved === undefined) {
+    return json(400, { error: "invalid" });
+  }
+  const answered = saved.steps.some((entry) =>
+    server.accounts.some(
+      (candidate) =>
+        candidate.status === "signed_in" &&
+        candidate.provider === entry.provider &&
+        (entry.account_id === null || candidate.id === entry.account_id),
+    ),
+  );
+  if (
+    picked.status !== "signed_in" ||
+    answered ||
+    JSON.stringify(saved.steps) !== JSON.stringify(body.expected_steps)
+  ) {
+    return json(409, { error: "conflict" });
+  }
+  const steps = [
+    step(picked.provider, accountId, model),
+    ...saved.steps.filter((entry) => entry.account_id !== null),
+  ];
+  server.saves.push(body);
+  server.bots = server.bots.map((entry) =>
+    entry === saved ? { ...entry, steps } : entry,
+  );
+  return server.silent === "stored"
+    ? unanswered(init)
+    : json(200, { ok: true, steps });
+}
+
 function handle(path: string, init: RequestInit): Response | Promise<Response> {
   if (new Headers(init.headers).get("Authorization") !== `Bearer ${KEY}`) {
     return json(401, { error: "unauthorized" });
@@ -213,7 +297,13 @@ function handle(path: string, init: RequestInit): Response | Promise<Response> {
   const method = init.method ?? "GET";
   if (method === "GET" && path === "/api/ai") {
     server.loads += 1;
-    return json(200, { accounts: server.accounts, bots: server.bots });
+    if (server.unreadable) {
+      return json(503, { error: "unavailable" });
+    }
+    return (
+      server.heldLoad ??
+      json(200, { accounts: server.accounts, bots: server.bots })
+    );
   }
   if (method === "POST" && path === "/api/ai/models") {
     const body =
@@ -245,7 +335,14 @@ function handle(path: string, init: RequestInit): Response | Promise<Response> {
     if (typeof init.body !== "string") {
       return json(400, { error: "invalid" });
     }
-    const body = JSON.parse(init.body) as FakeBot;
+    server.attempts += 1;
+    if (server.refuse) {
+      return json(503, { error: "unavailable" });
+    }
+    const body = JSON.parse(init.body) as FakeBot | FakeSetup;
+    if ("default_model" in body) {
+      return setUp(body, init);
+    }
     // The engine never stores an empty order.
     if (body.steps.length === 0) {
       return json(400, { error: "invalid" });
@@ -260,10 +357,16 @@ function handle(path: string, init: RequestInit): Response | Promise<Response> {
 }
 
 beforeEach(() => {
+  stubScreenshots();
   server.accounts = [];
   server.bots = [{ bot_id: 1, steps: [unbound()] }];
   server.loads = 0;
+  server.unreadable = false;
+  server.heldLoad = null;
   server.saves = [];
+  server.attempts = 0;
+  server.refuse = false;
+  server.silent = null;
   server.models.clear();
   server.catalogs = [];
   server.pending.clear();
@@ -285,6 +388,7 @@ function engine(): Engine {
     key: KEY,
     bots: [HELPER],
     nodes: [],
+    defaultBrowser: false,
     devices: [],
     events: [],
     pair: vi.fn(),
@@ -299,28 +403,18 @@ function engine(): Engine {
   };
 }
 
-/** A message the user already sent to `bot`, so its chat is not empty. */
-function said(bot: Bot, text: string): ChatEvent {
-  return create(EventSchema, {
-    cursor: 1n,
-    kind: "user",
-    botId: BigInt(bot.id),
-    sessionId: bot.sessionId,
-    text,
-    actorId: 7n,
-  });
-}
-
+/** The workspace with the real Settings behind its controls. */
 function Harness({
   revision = 0n,
   bots = [HELPER],
-  events = [],
   send,
+  changeTree,
 }: {
   readonly revision?: bigint;
   readonly bots?: readonly Bot[];
-  readonly events?: readonly ChatEvent[];
   readonly send?: Engine["send"];
+  /** With it a new chat can be started. */
+  readonly changeTree?: NonNullable<Engine["changeTree"]>;
 }) {
   const ai = useAiState(KEY, true, revision, 0n, bots);
   const base = engine();
@@ -330,9 +424,9 @@ function Harness({
   const shown: Engine = {
     ...base,
     bots,
-    events,
     send: send ?? base.send,
     tree: { ...tree, chats },
+    ...(changeTree === undefined ? {} : { changeTree }),
   };
   const chat = useOpenChat(shown);
   return (
@@ -342,23 +436,102 @@ function Harness({
       ai={ai}
       chat={chat}
       prompt={null}
-      controls={null}
+      controls={(botId) => (
+        <Controls
+          engine={shown}
+          telemetry={TELEMETRY}
+          notifications={NO_NOTIFICATIONS}
+          aiRevision={revision}
+          approvalsRevision={0n}
+          askingRevision={0n}
+          learningRevision={0n}
+          permissionsRevision={0n}
+          mcpRevision={0n}
+          integrationsRevision={0n}
+          channelsRevision={0n}
+          botId={botId}
+          onAccountsChanged={() => {
+            void ai.reload();
+          }}
+          theme="light"
+          onToggleTheme={vi.fn()}
+        />
+      )}
     />
   );
 }
 
-function card() {
-  return screen.findByRole("region", { name: "Connect AI" });
+/** In the picker's place while no signed-in account answers the bot. */
+const SELECT_MODEL = "Select model";
+const SIGN_IN = "Sign in to AI in Settings";
+
+/** Opens the dialog under the message field that sets `bot`'s default. */
+async function openSelectModel(user: UserEvent, bot: string) {
+  await user.click(await screen.findByRole("button", { name: SELECT_MODEL }));
+  const opened = await screen.findByRole("dialog", { name: SELECT_MODEL });
+  expect(opened).toHaveTextContent(bot);
+  expect(opened.contains(document.activeElement)).toBe(true);
+  return opened;
 }
 
-/** The card's one prioritized task, and its quieter alternatives. */
-function parts(connect: HTMLElement) {
-  return {
-    next: within(connect).getByRole("group", { name: "Next step" }),
-    add: within(connect).queryByRole("group", { name: "New account" }),
-    others: within(connect).queryByRole("group", { name: "Other accounts" }),
-    uses: within(connect).queryAllByRole("button", { name: /^Use / }),
+/** The radio for `model` among those of `account` ("Work (Codex)"). */
+function modelRadio(opened: HTMLElement, account: string, model: string) {
+  return within(
+    within(opened).getByRole("group", { name: account }),
+  ).findByRole("radio", { name: model });
+}
+
+/** Chooses `model` of `account`, once its CLI reported it; saves nothing. */
+async function chooseModel(
+  user: UserEvent,
+  opened: HTMLElement,
+  account: string,
+  model: string,
+) {
+  const radio = await modelRadio(opened, account, model);
+  await user.click(radio);
+  expect(radio).toBeChecked();
+}
+
+function setDefault(opened: HTMLElement) {
+  return within(opened).getByRole("button", { name: "Set default" });
+}
+
+/**
+ * Requests with a time limit reach it when the returned function is called,
+ * not by the clock.
+ */
+function holdTimeLimits() {
+  const limits: AbortController[] = [];
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+    const limit = new AbortController();
+    limits.push(limit);
+    return limit.signal;
+  });
+  return () => {
+    act(() => {
+      for (const limit of limits) limit.abort();
+    });
   };
+}
+
+async function selectModelClosed() {
+  await waitFor(() => {
+    expect(
+      screen.queryByRole("dialog", { name: SELECT_MODEL }),
+    ).not.toBeInTheDocument();
+  });
+}
+
+/** The page `name` of the open Settings. */
+async function settingsPage(name: string) {
+  const settings = await screen.findByRole("dialog", { name: "Settings" });
+  return within(settings).findByRole("region", { name });
+}
+
+async function closeSettings(user: UserEvent) {
+  const settings = screen.getByRole("dialog", { name: "Settings" });
+  await user.click(within(settings).getByRole("button", { name: "Close" }));
 }
 
 function log() {
@@ -438,176 +611,507 @@ async function finishSignIn() {
   });
 }
 
-describe("connect AI in the chat", () => {
-  it("signs in a new auto-named account with one tap and shows it under the message field", async () => {
-    const user = userEvent.setup();
-    render(<Harness />);
-
-    const connect = await card();
-    expect(
-      within(connect).getByRole("heading", { name: "Connect AI" }),
-    ).toBeInTheDocument();
-    expect(connect).toHaveTextContent("Sign in so Helper can answer.");
-    // Nothing is signed in: both sign-ins are the next step, nothing to use.
-    const { next, uses } = parts(connect);
-    expect(
-      within(next).getByRole("button", {
-        name: "Sign in with ChatGPT (Codex)",
-      }),
-    ).toBeEnabled();
-    expect(uses).toEqual([]);
-    expectNoHeaderSwitch();
-    // Without an account there is no account or model to pick.
-    expect(
-      screen.queryByRole("button", { name: TRIGGER }),
-    ).not.toBeInTheDocument();
+describe("without a model that answers", () => {
+  /** Starts a new chat to Second, while Helper's chat was open. */
+  async function draftToSecond(user: UserEvent, text: string) {
+    const explorer = screen.getByRole("navigation", { name: "Chats" });
     await user.click(
-      within(next).getByRole("button", { name: "Sign in with Claude" }),
+      within(explorer).getByRole("button", { name: "New chat" }),
     );
-    expect(dialog.props).toMatchObject({
-      engineKey: KEY,
-      botId: 1,
-      provider: "claude",
-      label: "Claude 1",
-    });
-    expect(dialog.props?.accountId).toBeUndefined();
-    // The chat itself creates nothing and never changes the bot's choice.
-    expect(server.saves).toEqual([]);
+    await user.type(screen.getByRole("textbox", { name: "Message" }), text);
+    await user.click(screen.getByRole("button", { name: "To Helper" }));
+    await user.click(
+      within(screen.getByRole("group", { name: "Recipients" })).getByRole(
+        "button",
+        { name: "Second" },
+      ),
+    );
+  }
 
-    // The engine connected the bot to its first sign-in's provider.
-    server.accounts = [account(20, "Claude 1", "claude")];
-    server.bots = [{ bot_id: 1, steps: [step("claude", null)] }];
-    await finishSignIn();
-
-    // The picker shows the switch; the chat repeats nothing of the sign-in.
-    expect(await chosen("Claude 1 · Auto")).toBeEnabled();
-    expectNoSignInNotice();
-    expectNoHeaderSwitch();
-    expect(
-      screen.queryByRole("region", { name: "Connect AI" }),
-    ).not.toBeInTheDocument();
-    expect(server.saves).toEqual([]);
-  });
-
-  it("asks which ready account answers and saves the pick for that bot only", async () => {
+  it("sets the default model of the chat's own bot without leaving the chat", async () => {
     const user = userEvent.setup();
     server.accounts = [
+      account(5, "Spare", "codex"),
+      account(4, "Home", "claude"),
+      account(6, "Left", "claude", "signed_out"),
       account(3, "Work", "codex"),
-      account(4, "Personal", "claude"),
     ];
     server.bots = [
       { bot_id: 1, steps: [unbound()] },
       { bot_id: 2, steps: [unbound()] },
     ];
-    render(
-      <Harness bots={[HELPER, SECOND]} events={[said(HELPER, "earlier")]} />,
-    );
-
-    // Helper's chat has messages; the card still names itself and asks.
-    const busy = await card();
-    expect(
-      within(busy).getByRole("heading", { name: "Connect AI" }),
-    ).toBeInTheDocument();
-    expect(busy).toHaveTextContent("Choose an account to answer as Helper.");
-    expect(
-      within(parts(busy).next).getByRole("button", {
-        name: "Use Work · Codex",
-      }),
-    ).toBeEnabled();
-
+    render(<Harness bots={[HELPER, SECOND]} />);
     await openGeneral(user, "Second");
-    const connect = await card();
-    expect(
-      within(connect).getByRole("heading", { name: "Connect AI" }),
-    ).toBeInTheDocument();
-    expect(connect).toHaveTextContent("Choose an account to answer as Second.");
-    const { next, add, uses } = parts(connect);
-    // Picking a ready account is the one next step; each names its provider.
-    expect(
-      within(next).getByRole("button", { name: "Use Work · Codex" }),
-    ).toBeEnabled();
-    const personal = within(next).getByRole("button", {
-      name: "Use Personal · Claude Code",
-    });
-    expect(uses).toHaveLength(2);
-    expect(
-      within(next).queryByRole("button", { name: /^Sign in/ }),
-    ).not.toBeInTheDocument();
-    // A new account stays one tap away, apart from the picks.
-    if (add === null) throw new Error("no sign-ins besides the picks");
-    expect(
-      within(add).getByRole("button", { name: "Sign in with Claude" }),
-    ).toBeEnabled();
-    expect(
-      within(add).getByRole("button", { name: "Sign in with ChatGPT (Codex)" }),
-    ).toBeEnabled();
-    // Nothing was chosen for the user.
-    expect(server.saves).toEqual([]);
-    expect(
-      screen.queryByRole("button", { name: TRIGGER }),
-    ).not.toBeInTheDocument();
+    const page = window.location.pathname;
 
-    // The card's explicit choice is the bot's: it saves.
-    await user.click(personal);
-    expect(await chosen("Personal · Auto")).toBeEnabled();
-    expect(server.saves).toEqual([{ bot_id: 2, steps: [step("claude", 4)] }]);
-    expect(
-      screen.queryByRole("region", { name: "Connect AI" }),
-    ).not.toBeInTheDocument();
-    expect(dialog.props).toBeNull();
+    const opened = await openSelectModel(user, "Second");
+    // Every signed-in account, oldest first, each with its own CLI's models.
+    const groups = within(opened).getAllByRole("group");
+    const expected = [
+      ["Work (Codex)", ["Auto", "Fake Alpha", "Fake Beta"]],
+      ["Home (Claude Code)", ["Auto", "Fake Dawn", "Fake Dusk", "Fake Noon"]],
+      ["Spare (Codex)", ["Auto", "Fake Alpha", "Fake Beta"]],
+    ] as const;
+    expect(groups).toHaveLength(expected.length);
+    for (const [index, [name, models]] of expected.entries()) {
+      const group = within(opened).getByRole("group", { name });
+      expect(group).toBe(groups[index]);
+      await within(group).findByRole("radio", { name: models[1] });
+      const radios = within(group).getAllByRole("radio");
+      expect(radios).toHaveLength(models.length);
+      for (const [place, model] of models.entries()) {
+        expect(radios[place]).toHaveAccessibleName(model);
+        // Nothing is chosen on the user's behalf.
+        expect(radios[place]).not.toBeChecked();
+      }
+    }
+    expect(setDefault(opened)).toBeDisabled();
 
-    // Helper still waits for its own choice.
+    // One choice in all: of two accounts with the same model, the one meant.
+    await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
+    await chooseModel(user, opened, "Spare (Codex)", "Fake Beta");
+    expect(within(opened).getByRole("radio", { checked: true })).toBe(
+      await modelRadio(opened, "Spare (Codex)", "Fake Beta"),
+    );
+    expect(server.attempts).toBe(0);
+    await user.click(setDefault(opened));
+
+    await selectModelClosed();
+    expect(await chosen("Spare · Fake Beta")).toBeEnabled();
+    expect(server.saves).toEqual([
+      {
+        bot_id: 2,
+        expected_steps: [unbound()],
+        default_model: { account_id: 5, model: "fake-codex-beta" },
+      },
+    ]);
+    expect(window.location.pathname).toBe(page);
+    // The other bot was left alone.
     await openGeneral(user, "Helper");
-    expect(
-      within(parts(await card()).next).getByRole("button", {
-        name: "Use Personal · Claude Code",
-      }),
-    ).toBeEnabled();
-    expect(
-      screen.queryByRole("button", { name: TRIGGER }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: SELECT_MODEL })).toBeEnabled();
   });
 
-  it("keeps an explicit choice and offers the new account in the card", async () => {
+  it("saves nothing when cancelled, and starts over when opened again", async () => {
     const user = userEvent.setup();
-    server.accounts = [account(3, "Work", "codex", "signed_out")];
-    server.bots = [{ bot_id: 1, steps: [step("codex", 3, "fake-model.x")] }];
+    server.accounts = [account(3, "Work", "codex")];
+    render(<Harness />);
+    await user.type(
+      await screen.findByRole("textbox", { name: "Message" }),
+      "hello",
+    );
+
+    const opened = await openSelectModel(user, "Helper");
+    await chooseModel(user, opened, "Work (Codex)", "Auto");
+    await user.click(within(opened).getByRole("button", { name: "Cancel" }));
+    await selectModelClosed();
+    expect(screen.getByRole("button", { name: SELECT_MODEL })).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+      "hello",
+    );
+    const again = await openSelectModel(user, "Helper");
+    expect(setDefault(again)).toBeDisabled();
+    expect(
+      within(again).queryByRole("radio", { checked: true }),
+    ).not.toBeInTheDocument();
+    expect(server.attempts).toBe(0);
+  });
+
+  it("keeps the choice after a failed save, to try again with the same button", async () => {
+    const user = userEvent.setup();
+    server.accounts = [account(3, "Work", "codex")];
+    server.refuse = true;
     render(<Harness />);
 
-    const { add } = parts(await card());
-    if (add === null) throw new Error("no sign-in for a new account");
-    await user.click(
-      within(add).getByRole("button", { name: "Sign in with Claude" }),
-    );
-    server.accounts.push(account(21, "Claude 1", "claude"));
-    await finishSignIn();
-
-    // The card still asks for Work; it offers the new account once, itself.
-    const claude = await screen.findByRole("button", {
-      name: "Use Claude 1 · Claude Code",
-    });
-    const connect = await card();
-    expect(
-      within(parts(connect).next).getByRole("button", {
-        name: "Sign in Work again",
-      }),
-    ).toBeEnabled();
-    const { others } = parts(connect);
-    if (others === null) throw new Error("no other accounts");
-    expect(others).toContainElement(claude);
-    expect(
-      screen.getAllByRole("button", { name: /^Use Claude 1\b/ }),
-    ).toHaveLength(1);
-    expectNoSignInNotice();
+    const opened = await openSelectModel(user, "Helper");
+    await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
+    await user.click(setDefault(opened));
+    expect(await within(opened).findByRole("alert")).toBeVisible();
+    expect(await modelRadio(opened, "Work (Codex)", "Fake Beta")).toBeChecked();
     expect(server.saves).toEqual([]);
-    await user.click(claude);
-    // The new account answers first; Work stays its fallback.
+
+    server.refuse = false;
+    await user.click(setDefault(opened));
+    await selectModelClosed();
+    expect(await chosen("Work · Fake Beta")).toBeEnabled();
+    expect(server.attempts).toBe(2);
+  });
+
+  it("asks again only when told to after a save that got no answer", async () => {
+    const user = userEvent.setup();
+    const endWait = holdTimeLimits();
+    server.accounts = [account(3, "Work", "codex")];
+    server.silent = "lost";
+    render(<Harness />);
+
+    const opened = await openSelectModel(user, "Helper");
+    await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
+    await user.click(setDefault(opened));
+    await waitFor(() => {
+      expect(server.attempts).toBe(1);
+    });
+    // One save at a time.
+    await user.click(setDefault(opened));
+    expect(server.attempts).toBe(1);
+    expect(within(opened).queryByRole("alert")).not.toBeInTheDocument();
+
+    const { loads } = server;
+    endWait();
+    // Whether it was stored is not known, and not claimed either way.
+    expect(await within(opened).findByRole("alert")).toHaveTextContent(
+      "did not confirm",
+    );
+    expect(await modelRadio(opened, "Work (Codex)", "Fake Beta")).toBeChecked();
+    await waitFor(() => {
+      expect(server.loads).toBeGreaterThan(loads);
+    });
+    expect(server.attempts).toBe(1);
+
+    server.silent = null;
+    await user.click(setDefault(opened));
+    await selectModelClosed();
+    expect(await chosen("Work · Fake Beta")).toBeEnabled();
+    expect(server.attempts).toBe(2);
+  });
+
+  it("finds a default that was saved although its answer was lost", async () => {
+    const user = userEvent.setup();
+    const endWait = holdTimeLimits();
+    server.accounts = [account(3, "Work", "codex")];
+    server.silent = "stored";
+    render(<Harness />);
+
+    const opened = await openSelectModel(user, "Helper");
+    await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
+    await user.click(setDefault(opened));
+    await waitFor(() => {
+      expect(server.saves).toHaveLength(1);
+    });
+    endWait();
+    await selectModelClosed();
+    expect(await chosen("Work · Fake Beta")).toBeEnabled();
+    expect(server.attempts).toBe(1);
+  });
+
+  it("shows the saved default although the AI state cannot be loaded again", async () => {
+    const user = userEvent.setup();
+    server.accounts = [account(3, "Work", "codex")];
+    render(<Harness />);
+
+    const opened = await openSelectModel(user, "Helper");
+    await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
+    server.unreadable = true;
+    const { loads } = server;
+    await user.click(setDefault(opened));
+    await selectModelClosed();
+    await waitFor(() => {
+      expect(server.loads).toBeGreaterThan(loads);
+    });
+    expect(await chosen("Work · Fake Beta")).toBeEnabled();
+  });
+
+  it("keeps the saved default when an older AI state arrives after it", async () => {
+    const user = userEvent.setup();
+    server.accounts = [account(3, "Work", "codex")];
+    const { rerender } = render(<Harness />);
+    const opened = await openSelectModel(user, "Helper");
+    await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
+
+    // Read before the save, answered after it.
+    const old = json(200, { accounts: server.accounts, bots: server.bots });
+    const read = vi.spyOn(old, "text");
+    let answer: (reply: Response) => void = () => undefined;
+    server.heldLoad = new Promise((resolve) => {
+      answer = resolve;
+    });
+    const { loads } = server;
+    rerender(<Harness revision={1n} />);
+    await waitFor(() => {
+      expect(server.loads).toBe(loads + 1);
+    });
+
+    // No newer load covers for it.
+    server.heldLoad = null;
+    server.unreadable = true;
+    await user.click(setDefault(opened));
+    await selectModelClosed();
+    await chosen("Work · Fake Beta");
+    answer(old);
+    await waitFor(() => {
+      expect(read).toHaveBeenCalled();
+    });
+    await act(async () => {
+      await read.mock.results[0]?.value;
+    });
+    expect(trigger()).toHaveAccessibleName(
+      "Account and model for this chat: Work · Fake Beta",
+    );
+  });
+
+  it("never saves an account that signed out while it was chosen", async () => {
+    const user = userEvent.setup();
+    server.accounts = [
+      account(3, "Work", "codex"),
+      account(4, "Home", "claude"),
+    ];
+    render(<Harness />);
+    const opened = await openSelectModel(user, "Helper");
+    await chooseModel(user, opened, "Work (Codex)", "Auto");
+
+    // Accounts sign out without an event: the refused save finds out.
+    server.accounts = [
+      account(3, "Work", "codex", "signed_out"),
+      account(4, "Home", "claude"),
+    ];
+    await user.click(setDefault(opened));
+    await waitFor(() => {
+      expect(within(opened).getByRole("alert")).toHaveTextContent(
+        "Work (Codex) is no longer signed in.",
+      );
+    });
+    await user.click(setDefault(opened));
+    expect(server.attempts).toBe(1);
+
+    await chooseModel(user, opened, "Home (Claude Code)", "Auto");
+    expect(within(opened).queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(setDefault(opened));
+    await selectModelClosed();
+    expect(await chosen("Home · Auto")).toBeEnabled();
     expect(server.saves).toEqual([
       {
         bot_id: 1,
-        steps: [step("claude", 21), step("codex", 3, "fake-model.x")],
+        expected_steps: [unbound()],
+        default_model: { account_id: 4, model: "" },
       },
     ]);
+  });
+
+  it("saves on the order another device left, once it is shown and asked again", async () => {
+    const user = userEvent.setup();
+    const old = [
+      step("claude", 4, "fake-claude-dusk", { effort: "max", fast: true }),
+    ];
+    const changed = [...old, step("claude", 4)];
+    server.accounts = [
+      account(4, "Home", "claude", "signed_out"),
+      account(3, "Work", "codex"),
+    ];
+    server.bots = [{ bot_id: 1, steps: old }];
+    render(<Harness />);
+    const opened = await openSelectModel(user, "Helper");
+    await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
+
+    server.bots = [{ bot_id: 1, steps: changed }];
+    server.accounts = [...server.accounts, account(8, "Spare", "codex")];
+    await user.click(setDefault(opened));
+    expect(await within(opened).findByRole("alert")).toHaveTextContent(
+      "changed meanwhile",
+    );
+    // The new account shows that the changed state arrived.
+    await within(opened).findByRole("group", { name: "Spare (Codex)" });
+    expect(await modelRadio(opened, "Work (Codex)", "Fake Beta")).toBeChecked();
+    expect(server.saves).toEqual([]);
+    expect(server.attempts).toBe(1);
+
+    await user.click(setDefault(opened));
+    await selectModelClosed();
+    expect(await chosen("Work · Fake Beta")).toBeEnabled();
+    expect(server.saves).toEqual([
+      {
+        bot_id: 1,
+        expected_steps: changed,
+        default_model: { account_id: 3, model: "fake-codex-beta" },
+      },
+    ]);
+  });
+
+  it.each([
+    { name: "warns that a step for every account loses", accountId: null },
+    { name: "says nothing of one account's step, which keeps", accountId: 4 },
+  ])("$name Fast mode", async ({ accountId }) => {
+    const user = userEvent.setup();
+    server.accounts = [
+      account(4, "Home", "claude", "signed_out"),
+      account(3, "Work", "codex"),
+    ];
+    server.bots = [
+      {
+        bot_id: 1,
+        steps: [
+          step("claude", accountId, "fake-claude-dusk", {
+            effort: "max",
+            fast: true,
+          }),
+        ],
+      },
+    ];
+    render(<Harness />);
+    const opened = await openSelectModel(user, "Helper");
+    expect(within(opened).queryAllByText(/without Fast mode/)).toHaveLength(
+      accountId === null ? 1 : 0,
+    );
+  });
+
+  it("does not overwrite a working model saved elsewhere during setup", async () => {
+    const user = userEvent.setup();
+    server.accounts = [account(3, "Work", "codex")];
+    render(<Harness />);
+    const opened = await openSelectModel(user, "Helper");
+    await chooseModel(user, opened, "Work (Codex)", "Auto");
+    server.bots = [{ bot_id: 1, steps: [step("codex", 3, "fake-codex-beta")] }];
+    await user.click(setDefault(opened));
+    await waitFor(() => {
+      expect(within(opened).getByRole("alert")).toHaveTextContent(
+        "Helper already has a working model.",
+      );
+    });
+    // Trying again does not replace it either.
+    await user.click(setDefault(opened));
+    expect(server.attempts).toBe(1);
+    await user.click(within(opened).getByRole("button", { name: "Cancel" }));
+    await selectModelClosed();
+    expect(await chosen("Work · Fake Beta")).toBeEnabled();
+    expect(server.saves).toEqual([]);
+  });
+
+  it("says so instead of dropping a step when the order is full", async () => {
+    const user = userEvent.setup();
+    server.accounts = [
+      account(4, "Home", "claude", "signed_out"),
+      account(3, "Work", "codex"),
+    ];
+    server.bots = [
+      {
+        bot_id: 1,
+        steps: Array.from({ length: MAX_STEPS }, (_, index) =>
+          step("claude", 4, `fake-model-${String(index)}`),
+        ),
+      },
+    ];
+    render(<Harness />);
+
+    const opened = await openSelectModel(user, "Helper");
+    await chooseModel(user, opened, "Work (Codex)", "Auto");
+    await user.click(setDefault(opened));
+    expect(await within(opened).findByRole("alert")).toHaveTextContent(
+      String(MAX_STEPS),
+    );
+    expect(server.attempts).toBe(0);
+  });
+
+  it("opens AI Accounts when the bot's only account is signed out", async () => {
+    const user = userEvent.setup();
+    server.accounts = [account(4, "Home", "claude", "signed_out")];
+    server.bots = [{ bot_id: 1, steps: [step("claude", 4)] }];
+    render(<Harness />);
+
+    await user.click(await screen.findByRole("button", { name: SIGN_IN }));
+    expect(await settingsPage("AI Accounts")).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/ai-accounts");
+    await user.click(
+      await screen.findByRole("button", { name: "Sign in Home" }),
+    );
+    expect(dialog.props).toMatchObject({ botId: 1, accountId: 4 });
+
+    server.accounts = [account(4, "Home", "claude")];
+    await finishSignIn();
+    await closeSettings(user);
+    expect(await chosen("Home · Auto")).toBeEnabled();
+    expect(server.saves).toEqual([]);
+  });
+
+  it("signs in a first account for the bot a new chat is to, keeping its text", async () => {
+    const user = userEvent.setup();
+    server.bots = [
+      { bot_id: 1, steps: [unbound()] },
+      { bot_id: 2, steps: [unbound()] },
+    ];
+    render(<Harness bots={[HELPER, SECOND]} changeTree={vi.fn()} />);
+    await draftToSecond(user, "hello");
+
+    await user.click(await screen.findByRole("button", { name: SIGN_IN }));
+    expect(await settingsPage("AI Accounts")).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/ai-accounts");
+    await user.click(
+      await screen.findByRole("button", { name: "Sign in with Claude" }),
+    );
+    // The engine connects the bot a first sign-in is for: not Helper.
+    expect(dialog.props).toMatchObject({
+      botId: 2,
+      provider: "claude",
+      label: "Claude 1",
+    });
+
+    server.accounts = [account(20, "Claude 1", "claude")];
+    server.bots = [
+      { bot_id: 1, steps: [unbound()] },
+      { bot_id: 2, steps: [step("claude", null)] },
+    ];
+    await finishSignIn();
+    await closeSettings(user);
+    expect(await chosen("Claude 1 · Auto")).toBeEnabled();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+      "hello",
+    );
+  });
+
+  it("sets the default of the bot a new chat is to, keeping its text", async () => {
+    const user = userEvent.setup();
+    server.accounts = [account(3, "Work", "codex")];
+    server.bots = [
+      { bot_id: 1, steps: [step("codex", 3)] },
+      { bot_id: 2, steps: [unbound()] },
+    ];
+    render(<Harness bots={[HELPER, SECOND]} changeTree={vi.fn()} />);
+    await draftToSecond(user, "hello");
+
+    const opened = await openSelectModel(user, "Second");
+    await chooseModel(user, opened, "Work (Codex)", "Fake Alpha");
+    await user.click(setDefault(opened));
+    expect(await chosen("Work · Fake Alpha")).toBeEnabled();
+    expect(server.saves).toEqual([
+      {
+        bot_id: 2,
+        expected_steps: [unbound()],
+        default_model: { account_id: 3, model: "fake-codex-alpha" },
+      },
+    ]);
+    expect(window.location.pathname).toBe("/chats/new");
+    expect(window.location.search).toBe("?bots=2");
+    expect(screen.getByRole("button", { name: "To Second" })).toBeEnabled();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+      "hello",
+    );
+  });
+});
+
+describe("accounts under the message field", () => {
+  it("answers with a signed-in fallback instead of asking for a model", async () => {
+    const user = userEvent.setup();
+    const send = vi.fn<Engine["send"]>(() => true);
+    server.accounts = [
+      account(4, "Home", "claude", "signed_out"),
+      account(3, "Work", "codex"),
+    ];
+    server.bots = [{ bot_id: 1, steps: [step("claude", 4), step("codex", 3)] }];
+    render(<Harness send={send} />);
+
+    expect(await chosen("Work · Auto")).toBeEnabled();
+    for (const name of [SELECT_MODEL, SIGN_IN]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    // The signed-out account stays one step away, in the picker.
+    expect(
+      within(await accounts(user)).getByRole("button", {
+        name: "Sign in Home again",
+      }),
+    ).toBeEnabled();
+    await user.keyboard("{Escape}");
+    await user.type(
+      screen.getByRole("textbox", { name: "Message" }),
+      "hello{Enter}",
+    );
+    expect(send.mock.lastCall).toEqual([11n, "hello"]);
+    expect(server.saves).toEqual([]);
   });
 
   it("signs in from the picker and offers the new account for this chat only", async () => {
@@ -649,9 +1153,6 @@ describe("connect AI in the chat", () => {
     expect(
       within(again).getByRole("button", { name: "Default" }),
     ).toHaveAttribute("aria-pressed", "true");
-    expect(
-      screen.queryByRole("region", { name: "Connect AI" }),
-    ).not.toBeInTheDocument();
     expectNoSignInNotice();
     expect(server.saves).toEqual([]);
     await user.click(fresh);
@@ -671,113 +1172,6 @@ describe("connect AI in the chat", () => {
     ]);
     // Never saved: Settings still answers with Home.
     expect(server.saves).toEqual([]);
-  });
-
-  it("asks to sign the bot's own account in again when nothing is ready", async () => {
-    const user = userEvent.setup();
-    server.accounts = [account(4, "Home", "claude", "signed_out")];
-    server.bots = [{ bot_id: 1, steps: [step("claude", null)] }];
-    render(<Harness />);
-
-    const connect = await card();
-    expect(connect).toHaveTextContent(/Home is signed out/);
-    const { next, add, uses } = parts(connect);
-    // One next step; no account to use instead.
-    expect(within(next).getByRole("button")).toHaveAccessibleName(
-      "Sign in Home again",
-    );
-    expect(uses).toEqual([]);
-    expect(
-      screen.queryByRole("button", { name: "More accounts" }),
-    ).not.toBeInTheDocument();
-    if (add === null) throw new Error("no sign-in for a new account");
-    expect(
-      within(add).getByRole("button", { name: "Sign in with Claude" }),
-    ).toBeEnabled();
-
-    await user.click(within(next).getByRole("button"));
-    expect(dialog.props).toMatchObject({
-      provider: "claude",
-      label: "Home",
-      accountId: 4,
-    });
-    expect(server.saves).toEqual([]);
-
-    // Signed in again, Home answers: the card goes, nothing else is said.
-    server.accounts = [account(4, "Home", "claude")];
-    await finishSignIn();
-    expect(await chosen("Home · Auto")).toBeEnabled();
-    expect(
-      screen.queryByRole("region", { name: "Connect AI" }),
-    ).not.toBeInTheDocument();
-    expectNoSignInNotice();
-    expect(server.saves).toEqual([]);
-  });
-
-  it("asks to sign in again while a fallback answers, without offering the fallback", async () => {
-    const user = userEvent.setup();
-    server.accounts = [
-      account(4, "Home", "claude", "signed_out"),
-      account(5, "Spare", "claude", "signed_out"),
-      account(3, "Work", "codex"),
-      account(6, "Codex 2", "codex"),
-      account(7, "Codex 3", "codex"),
-    ];
-    server.bots = [
-      {
-        bot_id: 1,
-        steps: [step("claude", 4), step("claude", 5), step("codex", 3)],
-      },
-    ];
-    render(<Harness />);
-
-    const connect = await card();
-    // The chat's picker follows the account that answers for now.
-    expect(await chosen("Work · Auto")).toBeEnabled();
-    expectNoHeaderSwitch();
-    expect(connect).toHaveTextContent(/Work · Codex answers for now/);
-    const { next, others, uses } = parts(connect);
-    expect(within(next).getByRole("button")).toHaveAccessibleName(
-      "Sign in Home again",
-    );
-    // Work answers already: using it would change nothing.
-    expect(
-      within(connect).queryByRole("button", { name: /^Use Work\b/ }),
-    ).not.toBeInTheDocument();
-    expect(uses).toHaveLength(2);
-    if (others === null) throw new Error("no other accounts");
-    const codex2 = within(others).getByRole("button", {
-      name: "Use Codex 2 · Codex",
-    });
-
-    // Spare waits in the full list.
-    await user.click(
-      within(connect).getByRole("button", { name: "More accounts" }),
-    );
-    const menu = screen.getByRole("dialog", { name: "AI for Helper" });
-    expect(
-      within(menu).getByRole("button", { name: "Spare Claude Code Sign in" }),
-    ).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    expect(
-      screen.queryByRole("dialog", { name: "AI for Helper" }),
-    ).not.toBeInTheDocument();
-    expect(server.saves).toEqual([]);
-
-    await user.click(codex2);
-    expect(await chosen("Codex 2 · Auto")).toBeEnabled();
-    // Codex 2 goes first; every configured step stays behind it.
-    expect(server.saves).toEqual([
-      {
-        bot_id: 1,
-        steps: [
-          step("codex", 6),
-          step("claude", 4),
-          step("claude", 5),
-          step("codex", 3),
-        ],
-      },
-    ]);
   });
 
   it("lists the chat's accounts, signs one in again, and adds another, saving nothing", async () => {
@@ -864,73 +1258,6 @@ describe("connect AI in the chat", () => {
     expect(server.saves).toEqual([]);
     expect(await chosen("Home · Fake Dusk")).toBeInTheDocument();
   });
-
-  it("offers adding an account in the full list when none is signed in", async () => {
-    const user = userEvent.setup();
-    server.accounts = [
-      account(4, "Home", "claude", "signed_out"),
-      account(5, "Spare", "claude", "signed_out"),
-    ];
-    server.bots = [
-      { bot_id: 1, steps: [step("claude", 4), step("claude", 5)] },
-    ];
-    render(<Harness />);
-
-    const connect = await card();
-    expect(
-      screen.queryByRole("button", { name: TRIGGER }),
-    ).not.toBeInTheDocument();
-    expectNoHeaderSwitch();
-    await user.click(
-      within(connect).getByRole("button", { name: "More accounts" }),
-    );
-    const menu = screen.getByRole("dialog", { name: "AI for Helper" });
-    expect(
-      within(menu).getByRole("group", { name: "Answer with" }),
-    ).toHaveTextContent("No signed-in accounts yet.");
-    expect(
-      within(menu).getByRole("button", { name: "Spare Claude Code Sign in" }),
-    ).toBeEnabled();
-    await user.click(within(menu).getByRole("button", { name: "Add account" }));
-    await user.click(
-      within(menu).getByRole("button", { name: "Add Claude account" }),
-    );
-    expect(dialog.props).toMatchObject({
-      provider: "claude",
-      label: "Claude 1",
-    });
-    expect(server.saves).toEqual([]);
-  });
-});
-
-describe("full model order", () => {
-  it("says so instead of saving a switch past the engine's limit", async () => {
-    const user = userEvent.setup();
-    server.accounts = [
-      account(3, "Work", "codex", "signed_out"),
-      account(4, "Home", "claude"),
-    ];
-    server.bots = [
-      {
-        bot_id: 1,
-        steps: Array.from({ length: 512 }, (_, index) =>
-          step("codex", 3, `m${String(index)}`),
-        ),
-      },
-    ];
-    render(<Harness />);
-
-    const connect = await card();
-    const { others } = parts(connect);
-    if (others === null) throw new Error("no other accounts");
-    await user.click(
-      within(others).getByRole("button", { name: "Use Home · Claude Code" }),
-    );
-    expect(within(connect).getByRole("alert")).toHaveTextContent(
-      "Helper's model order is full (512 models).",
-    );
-    expect(server.saves).toEqual([]);
-  });
 });
 
 describe("model for one chat", () => {
@@ -1001,6 +1328,54 @@ describe("model for one chat", () => {
     "max",
     "high",
   ].map((level) => effortLabel(level));
+
+  it("takes the model a bot was allowed to choose for one chat", async () => {
+    const user = userEvent.setup();
+    const send = vi.fn<Engine["send"]>(() => true);
+    server.accounts = [
+      account(4, "Home", "claude"),
+      account(3, "Work", "codex"),
+      account(5, "Left", "codex", "signed_out"),
+    ];
+    server.bots = [{ bot_id: 1, steps: [step("claude", 4)] }];
+    render(<Harness send={send} />);
+    await chosen("Home · Auto");
+
+    const choose = (body: object) =>
+      act(async () => {
+        await applyLocal({ op: "chat_model", chat_id: 11, ...body });
+      });
+    for (const [body, problem] of [
+      [{ account_id: 5, model: "fake-codex-beta" }, "not signed in"],
+      [{ account_id: 3, model: "fake-claude-dusk" }, "not offer this model"],
+      [{ effort: "zesty" }, "not offer this effort"],
+      [{ model: "fake-claude-dawn", fast: true }, "no Fast mode"],
+    ] as const) {
+      await expect(choose(body)).rejects.toThrow(problem);
+    }
+    server.models.set(3, null);
+    await expect(
+      choose({ account_id: 3, model: "fake-codex-beta" }),
+    ).rejects.toThrow("unavailable");
+    server.models.delete(3);
+    await chosen("Home · Auto");
+    await choose({ account_id: 3, model: "fake-codex-beta", effort: "zesty" });
+    await chosen("Work · Fake Beta");
+    await say(user, "one");
+    expect(send).toHaveBeenLastCalledWith(11n, "one", {
+      provider: "codex",
+      model: "fake-codex-beta",
+      accountId: 3,
+      effort: "zesty",
+    });
+
+    // Nothing asked for is the saved choice again.
+    await choose({});
+    await chosen("Home · Auto");
+    await say(user, "two");
+    expect(send).toHaveBeenLastCalledWith(11n, "two");
+    expect(server.saves).toEqual([]);
+  });
 
   it("keeps a pick per chat across sends and chats, never saving it", async () => {
     const user = userEvent.setup();
@@ -1102,7 +1477,164 @@ describe("model for one chat", () => {
     expect(server.saves).toEqual([]);
   });
 
-  it("follows the bot a group draft is to, keeping a pick per bot of the group", async () => {
+  /** No account, model, effort, or Fast mode to choose anywhere. */
+  function expectNoChoices() {
+    expect(
+      screen.queryByRole("button", { name: /for this chat/ }),
+    ).not.toBeInTheDocument();
+    expect(note()).not.toBeInTheDocument();
+  }
+
+  const crew: ChatRoom = {
+    id: 50,
+    botId: 1,
+    members: [1, 2],
+    title: "Crew",
+    folderId: null,
+    pinned: false,
+    archived: false,
+    activity: 0,
+  };
+
+  /** The chat of session 50: the group Crew, or a direct one with Helper. */
+  function Chat({
+    group,
+    send,
+  }: {
+    readonly group: boolean;
+    readonly send: Engine["send"];
+  }) {
+    const bots = [HELPER, SECOND];
+    const ai = useAiState(KEY, true, 0n, 0n, bots);
+    const models = useChatModels(KEY, ai.state);
+    return (
+      <>
+        <Conversation
+          engine={{ ...engine(), bots, send }}
+          bot={{ ...HELPER, sessionId: 50n }}
+          room={group ? crew : { ...crew, members: [] }}
+          ai={ai}
+          models={models}
+        />
+        <Button
+          onClick={() => {
+            models.set(
+              { ...SECOND, sessionId: 50n },
+              {
+                provider: "codex",
+                accountId: 3,
+                baseAccountId: 3,
+                savedModel: "fake-codex-beta",
+                model: "fake-codex-alpha",
+              },
+            );
+          }}
+        >
+          Keep a pick for Second
+        </Button>
+      </>
+    );
+  }
+
+  it("offers and sends no choice in a group, whoever it is to, also with picks kept for it", async () => {
+    const user = userEvent.setup();
+    const send = vi.fn<Engine["send"]>(() => true);
+    server.accounts = [
+      account(4, "Home", "claude"),
+      account(3, "Work", "codex"),
+    ];
+    server.bots = [
+      { bot_id: 1, steps: [step("claude", 4, "fake-claude-dusk")] },
+      { bot_id: 2, steps: [step("codex", 3, "fake-codex-beta")] },
+    ];
+    const { rerender } = render(<Chat group={false} send={send} />);
+
+    // The session holds a pick for each bot: the direct chat sends its own.
+    await chosen("Home · Fake Dusk");
+    await pick(user, "Home · Claude Code", "Fake Dawn");
+    await user.click(
+      screen.getByRole("button", { name: "Keep a pick for Second" }),
+    );
+    await say(user, "direct");
+    expect(send.mock.lastCall).toEqual([
+      50n,
+      "direct",
+      { provider: "claude", model: "fake-claude-dawn", accountId: 4 },
+    ]);
+
+    rerender(<Chat group send={send} />);
+    const field = screen.getByRole("textbox", { name: "Message" });
+    for (const text of [
+      "status?",
+      "@Helper go",
+      "@Second go",
+      "@Helper @Second go",
+      "@all go",
+    ]) {
+      expectNoChoices();
+      await user.type(field, text);
+      expectNoChoices();
+      await user.keyboard("{Enter}");
+      expect(send.mock.lastCall).toEqual([50n, text]);
+    }
+    expect(server.saves).toEqual([]);
+
+    // The direct chat still has its controls.
+    rerender(<Chat group={false} send={send} />);
+    expect(await chosen("Home · Fake Dawn")).toBeEnabled();
+    expect(effortButton()).toBeEnabled();
+  });
+
+  it("offers a group a default model only for the one bot asked that no account answers", async () => {
+    const user = userEvent.setup();
+    server.accounts = [account(4, "Home", "claude")];
+    server.bots = [
+      { bot_id: 1, steps: [step("claude", 4)] },
+      { bot_id: 2, steps: [unbound()] },
+    ];
+    render(<Chat group send={vi.fn(() => true)} />);
+    const field = screen.getByRole("textbox", { name: "Message" });
+
+    await user.type(field, "@Second ");
+    expect(
+      await screen.findByRole("button", { name: SELECT_MODEL }),
+    ).toBeEnabled();
+    await user.clear(field);
+    expect(
+      screen.queryByRole("button", { name: SELECT_MODEL }),
+    ).not.toBeInTheDocument();
+    await user.type(field, "@Second @Helper ");
+    expect(
+      screen.queryByRole("button", { name: SELECT_MODEL }),
+    ).not.toBeInTheDocument();
+    expectNoChoices();
+    // Nothing to choose, so no CLI is asked for its models.
+    expect(server.catalogs).toEqual([]);
+
+    await user.clear(field);
+    await user.type(field, "@Second go");
+    const opened = await openSelectModel(user, "Second");
+    await chooseModel(user, opened, "Home (Claude Code)", "Fake Dusk");
+    await user.click(setDefault(opened));
+    await selectModelClosed();
+    // It is Second's default everywhere, not a choice for this group.
+    expect(server.saves).toEqual([
+      {
+        bot_id: 2,
+        expected_steps: [unbound()],
+        default_model: { account_id: 4, model: "fake-claude-dusk" },
+      },
+    ]);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: SELECT_MODEL }),
+      ).not.toBeInTheDocument();
+    });
+    expectNoChoices();
+    expect(field).toHaveValue("@Second go");
+  });
+
+  it("drops a new chat's choice once it is to several bots", async () => {
     const user = userEvent.setup();
     const send = vi.fn<Engine["send"]>(() => true);
     server.accounts = [
@@ -1113,54 +1645,43 @@ describe("model for one chat", () => {
       { bot_id: 1, steps: [step("claude", 4)] },
       { bot_id: 2, steps: [step("codex", 3, "fake-codex-beta")] },
     ];
-    const room: ChatRoom = {
-      id: 50,
-      botId: 1,
-      members: [1, 2],
-      title: "Crew",
-      folderId: null,
-      pinned: false,
-      archived: false,
-      activity: 0,
-    };
-    function Group() {
-      const bots = [HELPER, SECOND];
-      const ai = useAiState(KEY, true, 0n, 0n, bots);
-      const models = useChatModels(KEY, ai.state);
-      return (
-        <Conversation
-          engine={{ ...engine(), bots, send }}
-          bot={{ ...HELPER, sessionId: 50n }}
-          room={room}
-          ai={ai}
-          models={models}
-        />
-      );
-    }
-    render(<Group />);
-    const field = screen.getByRole("textbox", { name: "Message" });
+    render(
+      <Harness
+        bots={[HELPER, SECOND]}
+        send={send}
+        changeTree={vi.fn(() => Promise.resolve(40))}
+      />,
+    );
+    await user.click(
+      within(screen.getByRole("navigation", { name: "Chats" })).getByRole(
+        "button",
+        { name: "New chat" },
+      ),
+    );
+    await chosen("Home · Auto");
+    await pick(user, "Home · Claude Code", "Fake Dusk");
+    await chosen("Home · Fake Dusk");
 
-    await user.type(field, "@Second ");
-    await chosen("Work · Fake Beta");
-    await pick(user, "Work · Codex", "Fake Alpha");
-    await chosen("Work · Fake Alpha");
-    await user.type(field, "go{Enter}");
-    const alpha = {
-      provider: "codex",
-      model: "fake-codex-alpha",
-      accountId: 3,
-    };
-    expect(send.mock.lastCall).toEqual([50n, "@Second go", alpha]);
-
-    // The lead answers with its saved choice: the other bot's pick stays its own.
+    await user.click(screen.getByRole("button", { name: "To Helper" }));
+    const recipients = within(
+      screen.getByRole("group", { name: "Recipients" }),
+    );
+    await user.click(recipients.getByRole("button", { name: "Add Second" }));
+    expectNoChoices();
+    // Back to one bot, which answers with its saved choice again.
+    await user.click(recipients.getByRole("button", { name: "Remove Second" }));
     await chosen("Home · Auto");
     expect(note()).not.toBeInTheDocument();
-    await say(user, "status?");
-    expect(send.mock.lastCall).toEqual([50n, "status?"]);
 
-    await say(user, "@Second again");
-    expect(send.mock.lastCall).toEqual([50n, "@Second again", alpha]);
-    expect(server.saves).toEqual([]);
+    await user.click(recipients.getByRole("button", { name: "Add Second" }));
+    await user.keyboard("{Escape}");
+    const field = screen.getByRole("textbox", { name: "Message" });
+    await user.type(field, "@Second hello");
+    expectNoChoices();
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(send).toHaveBeenCalledExactlyOnceWith(40n, "@Second hello");
+    });
   });
 
   it("answers this chat with another provider's account, carrying no effort or Fast across", async () => {
@@ -2190,27 +2711,12 @@ describe("model for one chat", () => {
       within(list).queryByRole("button", { name: "Fake Alpha" }),
     ).not.toBeInTheDocument();
   });
-
-  it("offers no model for a bot no account answers yet", async () => {
-    server.accounts = [account(4, "Home", "claude")];
-    render(<Harness />);
-
-    await card();
-    expectNoHeaderSwitch();
-    expect(
-      screen.queryByRole("button", { name: TRIGGER }),
-    ).not.toBeInTheDocument();
-    expect(fast()).not.toBeInTheDocument();
-    // Nothing was routed to the signed-in account on the bot's behalf.
-    expect(server.catalogs).toEqual([]);
-    expect(server.saves).toEqual([]);
-  });
 });
 
 describe("AI state in the app", () => {
   it("reloads on setting changes and new bots, not on every render", async () => {
     const { rerender } = render(<Harness />);
-    await card();
+    await screen.findByRole("button", { name: SIGN_IN });
     expect(server.loads).toBe(1);
 
     rerender(<Harness bots={[{ ...HELPER }]} />);
@@ -2231,29 +2737,6 @@ describe("AI state in the app", () => {
     await waitFor(() => {
       expect(server.loads).toBe(3);
     });
-  });
-
-  it("hints at Connect AI until an account is signed in", async () => {
-    const user = userEvent.setup();
-    const { unmount } = render(<Harness />);
-
-    const hint = await screen.findByRole("region", { name: "Getting started" });
-    expect(hint).toHaveTextContent(
-      "Bots can't answer until you connect an AI.",
-    );
-    await user.click(within(hint).getByRole("button", { name: "Not now" }));
-    expect(
-      screen.queryByRole("region", { name: "Getting started" }),
-    ).not.toBeInTheDocument();
-    unmount();
-
-    server.accounts = [account(3, "Work", "codex")];
-    server.bots = [{ bot_id: 1, steps: [step("codex", 3)] }];
-    render(<Harness />);
-    await chosen("Work · Auto");
-    expect(
-      screen.queryByRole("region", { name: "Getting started" }),
-    ).not.toBeInTheDocument();
   });
 });
 
@@ -2300,185 +2783,18 @@ describe("AI choice rules", () => {
       botId: 1,
       steps: [{ provider: "claude", accountId: null, model: "" }],
     };
-    expect(answering(state(accounts), all)?.id).toBe(2);
+    expect(chatBase(state(accounts), all)?.account.id).toBe(2);
     expect(
-      answering(state(accounts), {
+      chatBase(state(accounts), {
         botId: 1,
         steps: [
           { provider: "claude", accountId: 9, model: "" },
           { provider: "claude", accountId: 1, model: "fake-claude-dusk" },
           { provider: "codex", accountId: 3, model: "" },
         ],
-      })?.id,
+      })?.account.id,
     ).toBe(3);
-    expect(answering(state(accounts), { botId: 1, steps: [AUTO] })).toBeNull();
-  });
-
-  it("keeps effort and Fast mode within their provider on a switch", () => {
-    const accounts = [
-      make(1, "A", "claude"),
-      make(2, "B", "claude"),
-      make(3, "C", "codex"),
-    ];
-    const [, b, c] = accounts;
-    if (b === undefined || c === undefined) throw new Error("fixture");
-    const all: BotAi = {
-      botId: 1,
-      steps: [
-        {
-          provider: "claude",
-          accountId: null,
-          model: "fake-claude-dusk",
-          effort: "max",
-          fast: true,
-        },
-      ],
-    };
-    // Spelled-out steps keep the whole step; Codex starts plain.
-    expect(switchTo(state(accounts), all, c)).toEqual({
-      botId: 1,
-      steps: [
-        { provider: "codex", accountId: 3, model: "" },
-        {
-          provider: "claude",
-          accountId: 1,
-          model: "fake-claude-dusk",
-          effort: "max",
-          fast: true,
-        },
-        {
-          provider: "claude",
-          accountId: 2,
-          model: "fake-claude-dusk",
-          effort: "max",
-          fast: true,
-        },
-      ],
-    });
-    // A new account of the same provider copies the first step's choices.
-    expect(
-      switchTo(
-        state(accounts),
-        {
-          botId: 1,
-          steps: [
-            {
-              provider: "claude",
-              accountId: 1,
-              model: "fake-claude-dusk",
-              effort: "low",
-            },
-          ],
-        },
-        b,
-      ),
-    ).toEqual({
-      botId: 1,
-      steps: [
-        {
-          provider: "claude",
-          accountId: 2,
-          model: "fake-claude-dusk",
-          effort: "low",
-        },
-        {
-          provider: "claude",
-          accountId: 1,
-          model: "fake-claude-dusk",
-          effort: "low",
-        },
-      ],
-    });
-  });
-
-  it("puts the picked account first and keeps every configured step", () => {
-    const accounts = [
-      make(2, "B", "claude"),
-      make(1, "A", "claude"),
-      make(3, "C", "codex"),
-    ];
-    const [b, , c] = accounts;
-    if (b === undefined || c === undefined) throw new Error("fixture");
-    const all: BotAi = {
-      botId: 1,
-      steps: [
-        { provider: "claude", accountId: null, model: "fake-claude-dusk" },
-      ],
-    };
-    // Every account of the provider is spelled out, oldest first.
-    expect(switchTo(state(accounts), all, b)).toEqual({
-      botId: 1,
-      steps: [
-        { provider: "claude", accountId: 2, model: "fake-claude-dusk" },
-        { provider: "claude", accountId: 1, model: "fake-claude-dusk" },
-      ],
-    });
-    // Another provider starts with Auto in front of them.
-    expect(switchTo(state(accounts), all, c)).toEqual({
-      botId: 1,
-      steps: [
-        { provider: "codex", accountId: 3, model: "" },
-        { provider: "claude", accountId: 1, model: "fake-claude-dusk" },
-        { provider: "claude", accountId: 2, model: "fake-claude-dusk" },
-      ],
-    });
-    // A new account of the same provider keeps the first model.
-    expect(
-      switchTo(
-        state(accounts),
-        {
-          botId: 1,
-          steps: [
-            { provider: "claude", accountId: 1, model: "fake-claude-noon" },
-          ],
-        },
-        b,
-      ),
-    ).toEqual({
-      botId: 1,
-      steps: [
-        { provider: "claude", accountId: 2, model: "fake-claude-noon" },
-        { provider: "claude", accountId: 1, model: "fake-claude-noon" },
-      ],
-    });
-    // An account listed twice moves its first step only, with its model.
-    const mixed: BotAi = {
-      botId: 1,
-      steps: [
-        { provider: "claude", accountId: 1, model: "fake-claude-dusk" },
-        { provider: "codex", accountId: 3, model: "fake-codex-alpha" },
-        { provider: "claude", accountId: 2, model: "" },
-        { provider: "codex", accountId: 3, model: "fake-codex-beta" },
-      ],
-    };
-    expect(switchTo(state(accounts), mixed, c)).toEqual({
-      botId: 1,
-      steps: [
-        { provider: "codex", accountId: 3, model: "fake-codex-alpha" },
-        { provider: "claude", accountId: 1, model: "fake-claude-dusk" },
-        { provider: "claude", accountId: 2, model: "" },
-        { provider: "codex", accountId: 3, model: "fake-codex-beta" },
-      ],
-    });
-    // The account that answers already changes nothing.
-    expect(
-      switchTo(
-        state(accounts),
-        {
-          botId: 1,
-          steps: [
-            { provider: "claude", accountId: 2, model: "" },
-            { provider: "codex", accountId: 3, model: "" },
-          ],
-        },
-        b,
-      ),
-    ).toBeNull();
-    // The unbound Auto step gives way to the picked account.
-    expect(switchTo(state(accounts), { botId: 1, steps: [AUTO] }, b)).toEqual({
-      botId: 1,
-      steps: [{ provider: "claude", accountId: 2, model: "" }],
-    });
+    expect(chatBase(state(accounts), { botId: 1, steps: [AUTO] })).toBeNull();
   });
 });
 

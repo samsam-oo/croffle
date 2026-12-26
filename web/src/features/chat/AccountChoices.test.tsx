@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { stubScreenshots } from "../../test/socket";
 import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
 import { Conversation } from "./Conversation";
 
@@ -70,7 +71,7 @@ function gmail(overrides: Partial<FakeChoice> = {}): FakeChoice {
         label: "Personal",
         identity: "dana@home.example",
         profile: "Home",
-        provider: "composio",
+        provider: "composio_personal",
       },
     ],
     ...overrides,
@@ -134,6 +135,7 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
 }
 
 beforeEach(() => {
+  stubScreenshots();
   server.choices = [gmail()];
   server.loads = 0;
   server.down = null;
@@ -182,6 +184,7 @@ function engineWith(
     key: KEY,
     bots: [scout, ops],
     nodes: [],
+    defaultBrowser: false,
     devices: [],
     events,
     pair: vi.fn(),
@@ -223,7 +226,7 @@ describe("account choices", () => {
     ).toBeEnabled();
     expect(
       within(question).getByRole("button", {
-        name: /Personal.*dana@home\.example.*Composio “Home”/u,
+        name: /Personal.*dana@home\.example.*Composio For You “Home”/u,
       }),
     ).toBeEnabled();
     expect(screen.getByText("Needs an account")).toBeVisible();

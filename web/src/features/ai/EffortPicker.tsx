@@ -172,10 +172,13 @@ export function EffortPicker({
           // Focusable, so a press on its padding keeps the focus inside.
           tabIndex={-1}
           className={cn(
-            chat ? "composer-popover" : "step-popover step-effort-width",
+            chat
+              ? "composer-popover origin-bottom"
+              : "step-popover step-effort-width",
             `
-              z-overlay flex flex-col overflow-y-auto overscroll-contain
-              rounded-xl bg-surface-raised p-1 text-foreground shadow-md
+              z-overlay flex animate-pop-in flex-col overflow-y-auto
+              overscroll-contain rounded-xl bg-surface-raised p-1
+              text-foreground shadow-md
               focus-visible:outline-none
             `,
           )}
