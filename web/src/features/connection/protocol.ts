@@ -22,6 +22,12 @@ export const PROTOCOL = "croffle.v1";
 export const MAX_FRAME_BYTES = 64 * 1024;
 /** Largest chat text in UTF-8 bytes. */
 export const MAX_TEXT_BYTES = 16384;
+/** Most images of one message, and of one gallery the AI shows. */
+export const MAX_IMAGES = 6;
+/** Largest image file. */
+export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+/** Largest size of a message's image files together. */
+export const MAX_IMAGES_BYTES = 8 * 1024 * 1024;
 /**
  * Latest Unix millisecond a `Date` holds: the bound of `Event.created_at_ms`
  * and of every engine time.
@@ -47,6 +53,7 @@ export const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/u;
 const KEY = /^[0-9a-f]{1,128}$/;
 const TOKEN = /^[0-9a-f]{64}$/i;
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+const IMAGE_ID = /^[0-9a-f]{32}$/;
 const PAIR = "#pair=";
 const CONNECT = "#connect=";
 
@@ -67,6 +74,32 @@ export function isChatText(text: string): boolean {
     !text.includes("\0") &&
     encoder.encode(text).length <= MAX_TEXT_BYTES
   );
+}
+
+/** Whether `id` has the shape of an uploaded image's ID. */
+export function isImageId(id: string): boolean {
+  return IMAGE_ID.test(id);
+}
+
+/** Whether `ids` may be sent as `SendChat.image_ids`; none may be. */
+export function isImageIds(ids: readonly string[]): boolean {
+  return (
+    ids.length <= MAX_IMAGES &&
+    ids.every(isImageId) &&
+    new Set(ids).size === ids.length
+  );
+}
+
+/** Whether an event of `kind` may have `count` images. */
+export function isImageCount(kind: string, count: number): boolean {
+  switch (kind) {
+    case "user":
+      return count <= MAX_IMAGES;
+    case "assistant_images":
+      return count >= 1 && count <= MAX_IMAGES;
+    default:
+      return count === 0;
+  }
 }
 
 /** Whether `value` has the shape of an effort level; never Auto. */
@@ -121,14 +154,19 @@ export function authenticateFrame(key: string, cursor: bigint) {
 /**
  * A `SendChat` frame; without `modelOverride` the field stays absent, and
  * so do the override's `effort`, `use_saved_model`, `fast`, and
- * `account_id` when not given.
+ * `account_id` when not given. `imageIds` are of uploaded images, in order.
  */
 export function sendChatFrame(
   sessionId: bigint,
   text: string,
   modelOverride?: ModelOverride,
+  imageIds: readonly string[] = [],
 ) {
-  const value = create(SendChatSchema, { sessionId, text });
+  const value = create(SendChatSchema, {
+    sessionId,
+    text,
+    imageIds: [...imageIds],
+  });
   if (modelOverride !== undefined) {
     value.modelOverride = create(ChatModelSchema, {
       provider: modelOverride.provider,
@@ -194,7 +232,8 @@ function valid(payload: Payload): boolean {
         event.approvalId >= 0n &&
         event.actorId > 0n &&
         event.createdAtMs >= 0n &&
-        event.createdAtMs <= MAX_TIME_MS
+        event.createdAtMs <= MAX_TIME_MS &&
+        isImageCount(event.kind, event.imageCount)
       );
     }
     case "ready":
@@ -260,4 +299,9 @@ export function takePairingFragment(): string | null {
  */
 export function takeConnectFragment(): string | null {
   return takeFragment(CONNECT);
+}
+
+/** A Web Push click that opened a new window. Never keep it in history. */
+export function takeNotificationFragment(): string | null {
+  return takeFragment("#notification=");
 }

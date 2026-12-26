@@ -1,7 +1,22 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { act, render } from "@testing-library/react";
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { StrictMode, useEffect } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import {
   type Envelope,
@@ -10,15 +25,20 @@ import {
   EventSchema,
   ReadySchema,
 } from "../../generated/croffle/v1/envelope_pb";
-import type { Engine, HistoryPage, TreeChange } from "./types";
+import type { ChatTree, Engine, HistoryPage, TreeChange } from "./types";
 
+import { appleNotifications } from "../../appleNotifications";
+import { haptic } from "../../ios";
+import { subscribeLiveNotifications } from "../../liveNotifications";
 import { clearKey, loadKey, saveKey } from "../storage";
-import { listDevices, loadTree, revokeDevice } from "./http";
+import { Roster } from "../roster/Roster";
+import { RequestError, listDevices, loadTree, revokeDevice } from "./http";
 import {
   EngineClient,
   MAX_EVENTS,
   MESSAGES,
   POLL_MS,
+  PUBLISH_MS,
   RETRY_BASE_MS,
   type Snapshot,
 } from "./client";
@@ -28,6 +48,16 @@ vi.mock("../storage", () => ({
   loadKey: vi.fn(),
   saveKey: vi.fn(),
   clearKey: vi.fn(),
+}));
+
+vi.mock(import("../../ios"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  haptic: vi.fn(),
+}));
+
+vi.mock(import("../../appleNotifications"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  appleNotifications: vi.fn(() => Promise.resolve({ token: null })),
 }));
 
 const TOKEN = "cd".repeat(32);
@@ -123,7 +153,10 @@ function event(
     sessionId?: bigint;
     botId?: bigint;
     actorId?: bigint;
+    approvalId?: bigint;
+    createdAtMs?: bigint;
     text?: string;
+    imageCount?: number;
   } = {},
 ): Payload {
   return {
@@ -143,10 +176,16 @@ function ready(
   deviceId: bigint,
   cursor: bigint,
   chatAccountOverride = false,
+  chatImages = false,
 ): Payload {
   return {
     case: "ready",
-    value: create(ReadySchema, { deviceId, cursor, chatAccountOverride }),
+    value: create(ReadySchema, {
+      deviceId,
+      cursor,
+      chatAccountOverride,
+      chatImages,
+    }),
   };
 }
 
@@ -164,14 +203,24 @@ interface Call {
   body: string | null;
 }
 
-type Route = () => { status: number; body: string };
+type Route = () => {
+  status: number;
+  body: string;
+  headers?: Readonly<Record<string, string>>;
+};
 
 let calls: Call[];
 let routes: Map<string, Route>;
 const clients: EngineClient[] = [];
 
-function route(method: string, path: string, status: number, body: string) {
-  routes.set(`${method} ${path}`, () => ({ status, body }));
+function route(
+  method: string,
+  path: string,
+  status: number,
+  body: string,
+  headers: Readonly<Record<string, string>> = {},
+) {
+  routes.set(`${method} ${path}`, () => ({ status, body, headers }));
 }
 
 /** A `/api/chat/tree` chat row: a top-level direct chat of bot 1. */
@@ -216,13 +265,21 @@ async function settle() {
   }
 }
 
+/** Lets an ordinary burst of live events show. */
+function published() {
+  vi.advanceTimersByTime(PUBLISH_MS);
+}
+
 function client(): { engine: EngineClient; state: () => Snapshot } {
   const engine = new EngineClient();
   clients.push(engine);
   return { engine, state: () => engine.getSnapshot() };
 }
 
-/** A started client paired with KEY, online after replaying `replay`. */
+/**
+ * A started client paired with KEY, online after replaying `replay` long
+ * enough ago that the next live event shows at once.
+ */
 async function online(replay: Payload[] = []) {
   vi.mocked(loadKey).mockResolvedValue(KEY);
   const result = client();
@@ -235,6 +292,7 @@ async function online(replay: Payload[] = []) {
   }
   socket.receive(ready(2n, 0n));
   await settle();
+  published();
   return { ...result, socket };
 }
 
@@ -261,14 +319,19 @@ beforeEach(() => {
         body: typeof init.body === "string" ? init.body : null,
       });
       const handler = routes.get(`${method} ${url}`);
-      const { status, body } = handler?.() ?? {
+      const {
+        status,
+        body,
+        headers: extra,
+      } = handler?.() ?? {
         status: 404,
         body: `{"error":"invalid"}`,
+        headers: {},
       };
       return Promise.resolve(
         new Response(body, {
           status,
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...extra },
         }),
       );
     }),
@@ -332,6 +395,37 @@ describe("pairing and authentication", () => {
     expect(state().events.map((item) => item.cursor)).toEqual([1n]);
   });
 
+  it("signals success for the first pairing only, not a reconnect or a new key", async () => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    engine.pair(TOKEN);
+    expect(haptic).not.toHaveBeenCalled();
+    await settle();
+    expect(haptic).toHaveBeenCalledExactlyOnceWith("success");
+
+    latest().open();
+    latest().receive(ready(2n, 0n));
+    await settle();
+    latest().end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    latest().open();
+    latest().receive(ready(2n, 0n));
+    await settle();
+    expect(state().status).toBe("online");
+
+    route(
+      "POST",
+      "/api/pair",
+      200,
+      `{"id":5,"key":"${OTHER_KEY}","kind":"device"}`,
+    );
+    engine.pair(TOKEN);
+    await settle();
+    expect(state().key).toBe(OTHER_KEY);
+    expect(haptic).toHaveBeenCalledOnce();
+  });
+
   it("never puts the key or token in a URL", async () => {
     const { engine } = client();
     engine.start();
@@ -342,7 +436,7 @@ describe("pairing and authentication", () => {
     latest().receive(ready(2n, 0n));
     await settle();
     engine.createBot("Helper", vi.fn());
-    engine.grant(3, 1);
+    void engine.grant(3, 1);
     engine.revoke(3);
     await settle();
 
@@ -390,9 +484,68 @@ describe("pairing and authentication", () => {
     expect(state()).toMatchObject({
       status: "unpaired",
       error: MESSAGES.badToken,
+      linkNeed: "refused",
     });
     expect(saveKey).not.toHaveBeenCalled();
     expect(FakeSocket.sockets).toHaveLength(0);
+  });
+
+  it.each([
+    [429, "limited", MESSAGES.pairLimited],
+    [503, "unavailable", MESSAGES.unavailable],
+  ])(
+    "keeps the reason of a failure %i that is not the link's",
+    async (status, code, error) => {
+      route("POST", "/api/pair", status, `{"error":"${code}"}`);
+      const { engine, state } = client();
+      engine.start();
+      await settle();
+      expect(state().linkNeed).toBe("required");
+      engine.pair(TOKEN);
+      await settle();
+      expect(state()).toMatchObject({
+        status: "unpaired",
+        error,
+        linkNeed: "held",
+      });
+    },
+  );
+
+  it("needs a link only once the earlier key is removed", async () => {
+    let removed: () => void = () => undefined;
+    vi.mocked(clearKey).mockReturnValue(
+      new Promise((resolve) => {
+        removed = resolve;
+      }),
+    );
+    const { engine, state } = await online();
+    expect(state().linkNeed).toBeNull();
+    engine.disconnect();
+    await settle();
+    expect(state()).toMatchObject({ status: "unpaired", linkNeed: null });
+
+    // The removal could otherwise take the new key with it.
+    engine.pair(TOKEN);
+    await settle();
+    expect(calls.some((call) => call.url === "/api/pair")).toBe(false);
+    expect(saveKey).not.toHaveBeenCalled();
+
+    removed();
+    await settle();
+    expect(saveKey).toHaveBeenCalledExactlyOnceWith(KEY);
+    expect(state()).toMatchObject({ status: "connecting", key: KEY });
+  });
+
+  it("says that a key could not be removed instead of asking for a link", async () => {
+    vi.mocked(clearKey).mockRejectedValue(new Error("locked"));
+    const { engine, state } = await online();
+    engine.disconnect();
+    await settle();
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      error: MESSAGES.clearFailed,
+      linkNeed: "held",
+    });
   });
 
   it("does not keep a key the engine reports for another kind", async () => {
@@ -420,6 +573,7 @@ describe("pairing and authentication", () => {
       key: "",
       error: MESSAGES.saveFailed,
     });
+    expect(haptic).not.toHaveBeenCalled();
     expect(calls.at(-1)).toEqual({
       method: "POST",
       url: "/api/devices/2/revoke",
@@ -445,6 +599,21 @@ describe("pairing and authentication", () => {
     expect(state().error).toContain("Settings → Devices");
     expect(state().error).not.toMatch(/\d/);
     expect(state().error).not.toContain(KEY);
+  });
+
+  it("does not transfer tab alerts to a replacement pairing", async () => {
+    const { engine, state } = await online();
+    localStorage.setItem("croffle.tab-notifications", "true");
+    route(
+      "POST",
+      "/api/pair",
+      200,
+      `{"id":5,"key":"${OTHER_KEY}","kind":"device"}`,
+    );
+    engine.pair(TOKEN);
+    await settle();
+    expect(state().key).toBe(OTHER_KEY);
+    expect(localStorage.getItem("croffle.tab-notifications")).toBeNull();
   });
 
   it("keeps the existing pairing when a new key cannot be stored", async () => {
@@ -492,7 +661,7 @@ describe("pairing and authentication", () => {
 
   it("refuses to pair without a supported key store and keeps the token unused", async () => {
     vi.mocked(loadKey).mockRejectedValue(
-      new Error("The system keychain is unavailable.", {
+      new Error("The app's key store is unavailable.", {
         cause: "unsupported",
       }),
     );
@@ -527,6 +696,25 @@ describe("pairing and authentication", () => {
     expect(loadKey).toHaveBeenCalledTimes(2);
     expect(calls).toEqual([]);
     expect(state().error).toBe(MESSAGES.storeFailed);
+  });
+
+  it.each([
+    ["Keychain", "iOS", "croffleIos", MESSAGES.keychainFailed],
+    ["this computer", "macOS", "croffleServer", MESSAGES.computerFailed],
+    ["this computer", "Windows", "croffleDesktop", MESSAGES.computerFailed],
+  ])("names %s, not site data, in the %s app", async (_, _os, mark, error) => {
+    document.documentElement.dataset[mark] = "true";
+    onTestFinished(() => {
+      Reflect.deleteProperty(document.documentElement.dataset, mark);
+    });
+    vi.mocked(loadKey).mockRejectedValueOnce(new Error("locked"));
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      error,
+    });
   });
 
   it("keeps a pairing found when the key store recovers", async () => {
@@ -647,6 +835,7 @@ describe("event stream", () => {
     socket.receive(event(4n, "user"));
     socket.receive(event(3n, "user"));
     socket.receive(event(9n, "assistant"));
+    published();
     expect(state().events.map((item) => item.cursor)).toEqual([4n, 9n]);
   });
 
@@ -668,6 +857,7 @@ describe("event stream", () => {
     socket.receive(event(6n, "ai_delta", { text: "Good " }));
     socket.receive(event(7n, "ai_delta", { sessionId: 9n, text: "other" }));
     socket.receive(event(8n, "ai_delta", { text: "morning" }));
+    published();
     expect(state().events.map((item) => item.cursor)).toEqual([
       1n,
       2n,
@@ -681,6 +871,7 @@ describe("event stream", () => {
 
     socket.receive(event(9n, "assistant_part", { text: "Good " }));
     socket.receive(event(10n, "assistant", { text: "morning" }));
+    published();
     expect(
       state().events.map((item) => [item.kind, item.sessionId, item.text]),
     ).toEqual([
@@ -701,6 +892,7 @@ describe("event stream", () => {
     socket.receive(event(1n, "ai_started"));
     socket.receive(event(2n, "ai_delta", { text: "Hi" }));
     socket.receive(event(3n, "ai_boundary", { text: "8" }));
+    published();
     expect(state().events.at(-1)?.kind).toBe("ai_boundary");
     socket.receive(event(4n, "ai_tool", { text: "/schedule now" }));
     socket.receive(event(5n, "ai_delta", { text: " there" }));
@@ -713,6 +905,7 @@ describe("event stream", () => {
     socket.receive(event(11n, "result", { text: "none" }));
     socket.receive(event(12n, "ai_delta", { text: " Done" }));
     socket.receive(event(13n, "assistant", { text: "Sure. Done" }));
+    published();
     expect(
       state().events.map((item) => [item.cursor, item.kind, item.text]),
     ).toEqual([
@@ -817,6 +1010,37 @@ describe("event stream", () => {
     expect(old.sent).toHaveLength(sent + 1);
   });
 
+  it("sends images in order, also without text, only to an engine that takes them", async () => {
+    const { engine, state, socket } = await online();
+    const ids = ["b".repeat(32), "a".repeat(32)];
+    const before = socket.sent.length;
+    expect(state().chatImages).toBe(false);
+    expect(engine.send(1n, "hi", undefined, ids)).toBe(false);
+    expect(socket.sent).toHaveLength(before);
+
+    socket.end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    const current = latest();
+    current.open();
+    current.receive(ready(2n, 0n, false, true));
+    await settle();
+    expect(state().chatImages).toBe(true);
+    expect(engine.send(1n, "", undefined, ids)).toBe(true);
+    expect(current.sent.at(-1)).toMatchObject({
+      case: "sendChat",
+      value: { sessionId: 1n, text: "", imageIds: ids },
+    });
+    const sent = current.sent.length;
+    expect(engine.send(1n, "")).toBe(false);
+    expect(engine.send(1n, "hi", undefined, ["cat.png"])).toBe(false);
+    expect(current.sent).toHaveLength(sent);
+
+    // A lost connection does not take the choice of images away.
+    current.end();
+    expect(state().chatImages).toBe(true);
+    expect(engine.send(1n, "", undefined, ids)).toBe(false);
+  });
+
   it("keeps an open turn whole past the event cap and drops ended turns whole", async () => {
     const users = (from: bigint, count: number) =>
       Array.from({ length: count }, (_, index) =>
@@ -837,6 +1061,7 @@ describe("event stream", () => {
     // One over the cap: the ended turn goes with all of its reply.
     const next = BigInt(MAX_EVENTS) + 1n;
     socket.receive(event(next, "user", { sessionId: 3n }));
+    published();
     expect(cursors().slice(0, 3)).toEqual([4n, 5n, 6n]);
     expect(state().events).toHaveLength(MAX_EVENTS - 2);
 
@@ -850,6 +1075,7 @@ describe("event stream", () => {
         text: "lo",
       }),
     );
+    published();
     const open = state().events.filter((item) => item.sessionId === 2n);
     expect(open.map((item) => [item.kind, item.text])).toEqual([
       ["ai_started", ""],
@@ -862,6 +1088,7 @@ describe("event stream", () => {
     const end = next + BigInt(MAX_EVENTS) + 2n;
     socket.receive(event(end, "ai_cancelled", { sessionId: 2n }));
     socket.receive(event(end + 1n, "user", { sessionId: 3n }));
+    published();
     expect(state().events.some((item) => item.sessionId === 2n)).toBe(false);
     expect(state().events.length).toBeLessThanOrEqual(MAX_EVENTS);
   });
@@ -882,6 +1109,7 @@ describe("event stream", () => {
     // Bot 1 ends: only its own pieces go.
     socket.receive(event(6n, "assistant", { text: "Hi" }));
     socket.receive(event(7n, "ai_delta", { botId: 2n, text: "lo" }));
+    published();
     const rows = () =>
       state().events.map((item) => [item.cursor, item.kind, item.botId]);
     expect(rows()).toEqual([
@@ -901,6 +1129,7 @@ describe("event stream", () => {
     const next = BigInt(MAX_EVENTS) + 8n;
     socket.receive(event(next, "ai_started"));
     socket.receive(event(next + 1n, "ai_delta", { botId: 2n, text: "!" }));
+    published();
     const group = () =>
       state()
         .events.filter((item) => item.sessionId === 1n)
@@ -919,6 +1148,7 @@ describe("event stream", () => {
     socket.receive(
       event(next + 3n, "assistant", { botId: 2n, text: "Hello!" }),
     );
+    published();
     expect(group()).toEqual([
       ["ai_started", 2n, ""],
       ["ai_started", 1n, ""],
@@ -1019,7 +1249,423 @@ describe("event stream", () => {
   });
 });
 
+describe("publishing live events", () => {
+  const cursorsOf = ({ events }: Snapshot) => events.map((item) => item.cursor);
+
+  /** Every snapshot `engine` shows from now on. */
+  function watch(engine: EngineClient): Snapshot[] {
+    const shown: Snapshot[] = [];
+    onTestFinished(
+      engine.subscribe(() => {
+        shown.push(engine.getSnapshot());
+      }),
+    );
+    return shown;
+  }
+
+  it("shows a lone event at once, and never again", async () => {
+    const { engine, socket } = await online();
+    const shown = watch(engine);
+    socket.receive(event(1n, "user"));
+    expect(shown.map(cursorsOf)).toEqual([[1n]]);
+    published();
+    expect(shown).toHaveLength(1);
+    socket.receive(event(2n, "user"));
+    expect(shown.map(cursorsOf)).toEqual([[1n], [1n, 2n]]);
+  });
+
+  it("shows a burst in a few steps, whole and in order", async () => {
+    const { engine, socket } = await online();
+    const shown = watch(engine);
+    const all = Array.from({ length: 200 }, (_, index) => BigInt(index + 1));
+    for (const cursor of all) {
+      socket.receive(event(cursor, "result"));
+    }
+    vi.advanceTimersByTime(200);
+    expect(shown.map((snapshot) => snapshot.events.length)).toEqual([1, 200]);
+    expect(shown.map(cursorsOf).at(-1)).toEqual(all);
+
+    // Streaming text still uses the shorter window.
+    published();
+    shown.length = 0;
+    for (const cursor of all) {
+      socket.receive(event(cursor + 200n, "ai_delta", { text: "a" }));
+      vi.advanceTimersByTime(5);
+    }
+    published();
+    expect(shown.length).toBeGreaterThan(10);
+    expect(shown.length).toBeLessThanOrEqual(1000 / PUBLISH_MS + 1);
+    expect(shown.at(-1)?.events).toHaveLength(400);
+  });
+
+  it("shows progress through repeated calls 100 ms to run and 70 ms apart", async () => {
+    const { engine, socket } = await online();
+    const shown = watch(engine);
+    const all = Array.from({ length: 12 }, (_, index) => BigInt(index + 1));
+    for (const cursor of all) {
+      const call = cursor % 2n === 1n;
+      if (cursor !== 1n) vi.advanceTimersByTime(call ? 70 : 100);
+      socket.receive(event(cursor, call ? "ai_tool" : "result"));
+    }
+    // The last result arrives at 950 ms. It needs no further event to show.
+    expect(shown.map(cursorsOf)).toEqual(
+      [1, 3, 5, 7, 10].map((count) => all.slice(0, count)),
+    );
+    vi.advanceTimersByTime(50);
+    expect(shown.map(cursorsOf).at(-1)).toEqual(all);
+    vi.advanceTimersByTime(200);
+    expect(shown).toHaveLength(6);
+  });
+
+  it("shows the first call after text at once and batches its screen activity", async () => {
+    const { engine, socket } = await online();
+    socket.receive(event(1n, "ai_delta", { text: "Hi" }));
+    socket.receive(event(2n, "ai_boundary", { text: "2" }));
+    const shown = watch(engine);
+    socket.receive(event(3n, "ai_tool", { text: "/browser screenshot" }));
+    expect(shown.map(cursorsOf)).toEqual([[1n, 2n, 3n]]);
+    vi.advanceTimersByTime(70);
+    socket.receive(event(4n, "ai_screen"));
+    vi.advanceTimersByTime(100);
+    socket.receive(event(5n, "result"));
+    expect(shown).toHaveLength(1);
+    vi.advanceTimersByTime(30);
+    expect(shown.map(cursorsOf).at(-1)).toEqual([1n, 2n, 3n, 4n, 5n]);
+  });
+
+  it.each([
+    "ai_delta",
+    "user",
+    "ask_requested",
+    "approval_requested",
+    "result", // An approval's outcome, not an automatic tool step.
+    "error",
+    "assistant",
+    "ai_failed",
+    "ai_cancelled",
+  ])("flushes pending tools immediately with %s, once", async (kind) => {
+    const { engine, socket } = await online();
+    socket.receive(event(1n, "ai_tool"));
+    const shown = watch(engine);
+    vi.advanceTimersByTime(10);
+    socket.receive(event(2n, "result"));
+    socket.receive(event(2n, "result"));
+    expect(shown).toHaveLength(0);
+    const approvalId = kind === "result" ? 1n : 0n;
+    socket.receive(event(3n, kind, { approvalId }));
+    expect(shown.map(cursorsOf)).toEqual([[1n, 2n, 3n]]);
+    vi.advanceTimersByTime(200);
+    expect(shown).toHaveLength(1);
+  });
+
+  it("leaves the page free between renders that take longer than the window", async () => {
+    const { engine, state, socket } = await online();
+    const unmount = engine.subscribe(() => {
+      // As React does: it renders after the listeners, before the next event.
+      queueMicrotask(() => {
+        vi.advanceTimersByTime(4 * PUBLISH_MS);
+      });
+    });
+    socket.receive(event(1n, "user"));
+    await Promise.resolve();
+    await Promise.resolve();
+    unmount();
+    socket.receive(event(2n, "user"));
+    expect(cursorsOf(state())).toEqual([1n]);
+    published();
+    expect(cursorsOf(state())).toEqual([1n, 2n]);
+  });
+
+  it("shows pending events with any other change, and only once", async () => {
+    const { engine, socket } = await online();
+    socket.receive(event(1n, "user"));
+    const shown = watch(engine);
+    socket.receive(event(2n, "user"));
+    expect(shown).toEqual([]);
+    socket.receive(failure("conflict"));
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ error: MESSAGES.conflict });
+    expect(shown.map(cursorsOf)).toEqual([[1n, 2n]]);
+    published();
+    expect(shown).toHaveLength(1);
+  });
+
+  it("keeps pending events when the connection is lost, and resumes after them", async () => {
+    const { engine, socket } = await online();
+    socket.receive(event(1n, "user"));
+    socket.receive(event(2n, "user"));
+    // Known already, though not shown yet.
+    socket.receive(event(2n, "user"));
+    const shown = watch(engine);
+    socket.end();
+    expect(shown.map(({ status }) => status)).toEqual(["offline"]);
+    expect(shown.map(cursorsOf)).toEqual([[1n, 2n]]);
+    published();
+    expect(shown).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    latest().open();
+    expect(latest().sent[0]).toMatchObject({ value: { cursor: 2n } });
+  });
+
+  it.each(["user", "ai_tool"])(
+    "shows pending %s events as it stops, and nothing after",
+    async (kind) => {
+      const { engine, socket } = await online();
+      socket.receive(event(1n, kind));
+      socket.receive(event(2n, kind));
+      const shown = watch(engine);
+      engine.stop();
+      expect(shown.map(cursorsOf)).toEqual([[1n, 2n]]);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("carries no pending event or alert over to another pairing or none", async () => {
+    const { engine, state, socket } = await online();
+    const notify = vi.fn();
+    onTestFinished(subscribeLiveNotifications(notify));
+    socket.receive(event(1n, "user"));
+    route(
+      "POST",
+      "/api/pair",
+      200,
+      `{"id":4,"key":"${OTHER_KEY}","kind":"device"}`,
+    );
+    engine.pair(TOKEN);
+    socket.receive(event(2n, "assistant", { text: "for the old pairing" }));
+    await settle();
+    published();
+    expect(state()).toMatchObject({ key: OTHER_KEY, events: [] });
+
+    latest().open();
+    latest().receive(ready(4n, 0n));
+    latest().receive(event(1n, "assistant", { text: "for this one" }));
+    engine.disconnect();
+    published();
+    expect(state()).toMatchObject({ key: "", events: [] });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("starts a fresh tool run after replacing a pairing mid-burst", async () => {
+    const { engine, state, socket } = await online();
+    route(
+      "POST",
+      "/api/pair",
+      200,
+      `{"id":4,"key":"${OTHER_KEY}","kind":"device"}`,
+    );
+    engine.pair(TOKEN);
+    socket.receive(event(1n, "ai_tool"));
+    socket.receive(event(2n, "result"));
+    await settle();
+    latest().open();
+    latest().receive(ready(4n, 0n));
+    await settle();
+    const shown = watch(engine);
+    latest().receive(event(3n, "ai_tool"));
+    expect(cursorsOf(state())).toEqual([3n]);
+    vi.advanceTimersByTime(200);
+    expect(shown).toHaveLength(1);
+  });
+
+  it("tells of an event only once it shows", async () => {
+    const { state, socket } = await online();
+    const told: [bigint, bigint[]][] = [];
+    onTestFinished(
+      subscribeLiveNotifications((cursor) => {
+        told.push([cursor, cursorsOf(state())]);
+      }),
+    );
+    socket.receive(event(1n, "approval_requested"));
+    expect(told).toEqual([[1n, [1n]]]);
+    socket.receive(event(2n, "approval_requested"));
+    socket.receive(event(3n, "assistant", { text: "done" }));
+    expect(told).toHaveLength(1);
+    published();
+    expect(told.slice(1)).toEqual([
+      [2n, [1n, 2n, 3n]],
+      [3n, [1n, 2n, 3n]],
+    ]);
+  });
+});
+
+describe("live notifications", () => {
+  function listen() {
+    const notify = vi.fn();
+    const stop = subscribeLiveNotifications(notify);
+    onTestFinished(stop);
+    return { notify, stop };
+  }
+
+  it("announces each new reply and question once, never an initial or resumed replay", async () => {
+    const { notify, stop } = listen();
+    const { socket } = await online([
+      event(1n, "assistant", { text: "old reply" }),
+      event(2n, "ask_requested", { text: "ab".repeat(16) }),
+    ]);
+    expect(notify).not.toHaveBeenCalled();
+    socket.receive(event(3n, "assistant", { text: "new reply" }));
+    socket.receive(event(3n, "assistant", { text: "duplicate" }));
+    expect(notify.mock.calls).toEqual([[3n]]);
+
+    socket.end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    const next = latest();
+    next.open();
+    next.receive(event(4n, "assistant", { text: "while offline" }));
+    next.receive(event(5n, "ask_requested", { text: "cd".repeat(16) }));
+    next.receive(ready(2n, 5n));
+    next.receive(event(5n, "ask_requested", { text: "cd".repeat(16) }));
+    next.receive(event(6n, "ask_requested", { text: "ef".repeat(16) }));
+    published();
+    next.receive(event(6n, "ask_requested", { text: "ef".repeat(16) }));
+    stop();
+    next.receive(event(7n, "assistant", { text: "after opting out" }));
+    published();
+    expect(notify.mock.calls).toEqual([[3n], [6n]]);
+  });
+
+  it("ignores partial, failed, stopped and blank replies, including an earlier turn's images", async () => {
+    const { socket } = await online();
+    const { notify } = listen();
+    socket.receive(event(1n, "ai_started"));
+    socket.receive(event(2n, "ai_delta", { text: "streaming" }));
+    socket.receive(event(3n, "assistant_part", { text: "part" }));
+    socket.receive(event(4n, "assistant_images", { imageCount: 1 }));
+    socket.receive(event(5n, "ai_failed", { text: "unavailable" }));
+    socket.receive(event(6n, "ai_started"));
+    socket.receive(event(7n, "ai_cancelled"));
+    socket.receive(event(8n, "ai_started"));
+    socket.receive(event(9n, "assistant", { text: " \n " }));
+    published();
+    expect(notify).not.toHaveBeenCalled();
+    socket.receive(event(11n, "ai_started"));
+    socket.receive(event(12n, "assistant_part", { text: "first" }));
+    socket.receive(event(13n, "assistant", { text: "last" }));
+    published();
+    expect(notify.mock.calls).toEqual([[13n]]);
+  });
+
+  it("attributes image-only completions to the right bot, chat and turn, even across replay", async () => {
+    const { socket } = await online([
+      event(1n, "ai_started"),
+      event(2n, "assistant_images", { imageCount: 2 }),
+      event(3n, "ai_started", { botId: 2n }),
+      event(4n, "ai_started", { sessionId: 2n }),
+    ]);
+    const { notify } = listen();
+    socket.receive(event(5n, "assistant", { botId: 2n }));
+    socket.receive(event(6n, "assistant", { sessionId: 2n }));
+    published();
+    expect(notify).not.toHaveBeenCalled();
+    socket.receive(event(7n, "assistant"));
+    published();
+    expect(notify.mock.calls).toEqual([[7n]]);
+    socket.receive(event(8n, "ai_started"));
+    socket.receive(event(9n, "assistant"));
+    socket.receive(event(10n, "ai_started"));
+    socket.receive(event(11n, "assistant_images", { imageCount: 1 }));
+    published();
+    expect(notify).toHaveBeenCalledOnce();
+    socket.receive(event(12n, "assistant"));
+    published();
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it("announces each new approval request once, whoever caused it and also from a channel", async () => {
+    const { notify } = listen();
+    const { socket } = await online([
+      event(1n, "assignment"),
+      event(2n, "ai_started", { text: "1" }),
+      event(3n, "approval_requested"),
+      event(4n, "approval_requested", { sessionId: 0n }),
+    ]);
+    expect(notify).not.toHaveBeenCalled();
+    socket.receive(event(5n, "approval_requested"));
+    socket.receive(event(5n, "approval_requested"));
+    socket.receive(event(6n, "approval_requested", { sessionId: 0n }));
+    socket.receive(event(7n, "approval_approved"));
+    socket.receive(event(8n, "approval_denied", { sessionId: 0n }));
+    published();
+    expect(notify.mock.calls).toEqual([[5n], [6n]]);
+  });
+
+  it("marks a change of account choices as one that may need no alert", async () => {
+    const { notify } = listen();
+    const choices = { sessionId: 0n, botId: 0n, text: "integration_choices" };
+    const { socket } = await online([event(1n, "settings_changed", choices)]);
+    expect(notify).not.toHaveBeenCalled();
+    socket.receive(event(2n, "settings_changed", choices));
+    socket.receive(
+      event(3n, "settings_changed", { ...choices, text: "integrations" }),
+    );
+    published();
+    expect(notify.mock.calls).toEqual([[2n, true]]);
+  });
+
+  it("skips internal and channel work without silencing a group member or a scheduled answer", async () => {
+    const { socket } = await online([
+      event(1n, "assignment"),
+      event(2n, "ai_started", { text: "1" }),
+    ]);
+    const { notify } = listen();
+    socket.receive(event(3n, "user"));
+    socket.receive(event(4n, "ai_started", { botId: 2n, text: "3" }));
+    socket.receive(event(5n, "assistant", { text: "delegated work" }));
+    socket.receive(event(6n, "channel"));
+    socket.receive(event(7n, "ai_started", { text: "6" }));
+    socket.receive(event(8n, "assistant", { text: "channel answer" }));
+    socket.receive(event(9n, "assistant", { sessionId: 0n, text: "no chat" }));
+    published();
+    expect(notify).not.toHaveBeenCalled();
+    socket.receive(event(10n, "assistant", { botId: 2n, text: "group" }));
+    socket.receive(event(11n, "scheduled"));
+    socket.receive(event(12n, "ai_started", { text: "11" }));
+    socket.receive(event(13n, "assistant", { text: "scheduled answer" }));
+    published();
+    expect(notify.mock.calls).toEqual([[10n], [13n]]);
+  });
+});
+
 describe("api actions", () => {
+  it("uploads an image as its bytes under its type, with the key in the header", async () => {
+    const { engine } = await online();
+    const image = new Blob(["bytes"], { type: "image/png" });
+    route("POST", "/api/chat/images", 200, `{"id":"${"a".repeat(32)}"}`);
+    await expect(engine.uploadImage(image)).resolves.toBe("a".repeat(32));
+    expect(calls.at(-1)).toMatchObject({
+      method: "POST",
+      url: "/api/chat/images",
+      authorization: `Bearer ${KEY}`,
+    });
+    const init = vi.mocked(fetch).mock.calls.at(-1)?.[1];
+    expect(init?.body).toBe(image);
+    expect(new Headers(init?.headers).get("Content-Type")).toBe("image/png");
+
+    route("POST", "/api/chat/images", 200, `{"id":"../1"}`);
+    await expect(engine.uploadImage(image)).rejects.toMatchObject({
+      code: "invalid",
+    });
+  });
+
+  it("unpairs when an upload's key is refused, and tells no ID after unpairing", async () => {
+    const { engine, state } = await online();
+    const image = new Blob(["bytes"], { type: "image/png" });
+    route("POST", "/api/chat/images", 200, `{"id":"${"a".repeat(32)}"}`);
+    const late = engine.uploadImage(image);
+    engine.disconnect();
+    await expect(late).rejects.toMatchObject({ code: "stale" });
+
+    const other = await online();
+    route("POST", "/api/chat/images", 401, `{"error":"unauthorized"}`);
+    await expect(other.engine.uploadImage(image)).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(other.state().status).toBe("unpaired");
+    expect(state().status).toBe("unpaired");
+  });
+
   it("applies a grant from the engine's answer, not optimistically", async () => {
     route(
       "POST",
@@ -1028,7 +1674,7 @@ describe("api actions", () => {
       `{"id":3,"scopes":5,"online":true}`,
     );
     const { engine, state } = await online();
-    engine.grant(3, 5);
+    void engine.grant(3, 5);
     expect(state().nodes).toEqual([{ id: 3, scopes: 0, online: true }]);
     await settle();
     expect(calls.at(-1)).toMatchObject({ body: `{"scopes":5}` });
@@ -1043,13 +1689,94 @@ describe("api actions", () => {
       `{"id":3,"scopes":15,"effective":8,"online":true}`,
     );
     const { engine, state } = await online();
-    engine.grant(3, 16);
-    engine.grant(3, 15);
+    void engine.grant(3, 16);
+    void engine.grant(3, 15);
     await settle();
     expect(calls.at(-1)).toMatchObject({ body: `{"scopes":15}` });
     expect(state().nodes).toEqual([
       { id: 3, scopes: 15, effective: 8, online: true },
     ]);
+  });
+
+  it("grants MCP only to an engine that says it supports it", async () => {
+    const node = { id: 3, scopes: 7, effective: 7, online: true };
+    route("GET", "/api/nodes", 200, JSON.stringify([node]));
+    const old = await online();
+    const before = calls.length;
+    void old.engine.grant(3, 16);
+    void old.engine.grant(3, 23);
+    await settle();
+    expect(calls).toHaveLength(before);
+
+    // A bit only a newer engine knows is not offered here.
+    route(
+      "GET",
+      "/api/nodes",
+      200,
+      JSON.stringify([{ ...node, supported: 63 }]),
+    );
+    const granted = { ...node, scopes: 23, supported: 31 };
+    route("POST", "/api/nodes/3/scopes", 200, JSON.stringify(granted));
+    const { engine, state } = await online();
+    expect(state().nodes).toEqual([{ ...node, supported: 31 }]);
+    void engine.grant(3, 32);
+    void engine.grant(3, 23);
+    await settle();
+    expect(
+      calls.filter(({ url }) => url === "/api/nodes/3/scopes"),
+    ).toMatchObject([{ body: `{"scopes":23}` }]);
+    expect(state().nodes).toEqual([granted]);
+  });
+
+  it("reads a node's bots and sends them only with a choice of them", async () => {
+    const node = { id: 3, scopes: 7, effective: 7, supported: 31 };
+    const listed = { ...node, bot_ids: [1, 2], online: true };
+    route("GET", "/api/nodes", 200, JSON.stringify([listed]));
+    const { engine, state } = await online();
+    expect(state().nodes).toEqual([listed]);
+
+    const sent = () =>
+      calls
+        .filter(({ url }) => url === "/api/nodes/3/scopes")
+        .map(({ body }) => body);
+    const everyone = { ...listed, bot_ids: null };
+    route("POST", "/api/nodes/3/scopes", 200, JSON.stringify(everyone));
+    await expect(engine.grant(3, 7, null)).resolves.toBe(true);
+    expect(state().nodes).toEqual([everyone]);
+    await engine.grant(3, 7, []);
+    await engine.grant(3, 7, [1, 2]);
+    await engine.grant(3, 0);
+    const bodies = [
+      `{"scopes":7,"bot_ids":null}`,
+      `{"scopes":7,"bot_ids":[]}`,
+      `{"scopes":7,"bot_ids":[1,2]}`,
+      `{"scopes":0}`,
+    ];
+    expect(sent()).toEqual(bodies);
+
+    // Never sent: the engine takes up to 128 distinct bots.
+    const many = Array.from({ length: 129 }, (_, at) => at + 1);
+    for (const bad of [[0], [1.5], [1, 1], many]) {
+      await expect(engine.grant(3, 7, bad)).resolves.toBe(false);
+    }
+    expect(sent()).toEqual(bodies);
+  });
+
+  it("does not choose bots on an engine that does not tell them", async () => {
+    const { engine, state } = await online();
+    const before = calls.length;
+    const showFailure = vi.fn<(message: string) => boolean>(() => true);
+    await expect(engine.grant(3, 7, [1], showFailure)).resolves.toBe(false);
+    expect(calls).toHaveLength(before);
+    expect(showFailure).toHaveBeenCalledExactlyOnceWith(MESSAGES.invalid);
+    expect(state().error).toBeNull();
+  });
+
+  it("tells the engine which node scopes it knows", async () => {
+    await online();
+    const [, init] =
+      vi.mocked(fetch).mock.calls.find(([url]) => url === "/api/nodes") ?? [];
+    expect(new Headers(init?.headers).get("X-Croffle-Scopes")).toBe("31");
   });
 
   it("shows a node's host name and saves or clears the user's name", async () => {
@@ -1176,6 +1903,30 @@ describe("api actions", () => {
   });
 
   it.each([
+    ["a model", "model-a"],
+    ["Auto", ""],
+  ])("creates a bot with %s of an account", async (_case, model) => {
+    route("POST", "/api/bots", 201, `{"session_id":2}`);
+    const { engine } = await online();
+    const before = calls.length;
+    const onCreated = vi.fn<(sessionId: bigint) => void>();
+    engine.createBot("Helper", onCreated, { accountId: 3, model });
+    await settle();
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith(2n);
+    expect(
+      calls.slice(before).map((call) => [call.method, call.url, call.body]),
+    ).toEqual([
+      [
+        "POST",
+        "/api/bots",
+        `{"name":"Helper","ai":{"account_id":3,"model":"${model}"}}`,
+      ],
+      ["GET", "/api/bots", null],
+      ["GET", "/api/chat/tree", null],
+    ]);
+  });
+
+  it.each([
     ["refused", 503, `{"error":"unavailable"}`, MESSAGES.unavailable],
     ["answered without a session", 201, `{"session_id":0}`, MESSAGES.invalid],
   ])(
@@ -1185,6 +1936,23 @@ describe("api actions", () => {
       const { engine, state } = await online();
       const onCreated = vi.fn<(sessionId: bigint) => void>();
       engine.createBot("Helper", onCreated);
+      await settle();
+      expect(onCreated).not.toHaveBeenCalled();
+      expect(state().error).toBe(message);
+    },
+  );
+
+  it.each([
+    [409, "conflict", MESSAGES.botSignedOut],
+    [400, "invalid", MESSAGES.botModel],
+    [503, "unavailable", MESSAGES.unavailable],
+  ])(
+    "explains a bot's chosen model refused with %i %s",
+    async (status, code, message) => {
+      route("POST", "/api/bots", status, `{"error":"${code}"}`);
+      const { engine, state } = await online();
+      const onCreated = vi.fn<(sessionId: bigint) => void>();
+      engine.createBot("Helper", onCreated, { accountId: 3, model: "model-a" });
       await settle();
       expect(onCreated).not.toHaveBeenCalled();
       expect(state().error).toBe(message);
@@ -1205,7 +1973,7 @@ describe("api actions", () => {
   it("reports failed actions and keeps the previous state", async () => {
     route("POST", "/api/nodes/3/scopes", 403, `{"error":"forbidden"}`);
     const { engine, state } = await online();
-    engine.grant(3, 1);
+    void engine.grant(3, 1);
     await settle();
     expect(state().error).toBe(MESSAGES.forbidden);
     expect(state().nodes).toEqual([{ id: 3, scopes: 0, online: true }]);
@@ -1279,6 +2047,35 @@ describe("api actions", () => {
         .sort(),
     ).toEqual(["/api/devices", "/api/nodes"]);
   });
+
+  it("follows the engine's own browser with the node list, also without nodes", async () => {
+    const listed = async (body: string, headers?: Record<string, string>) => {
+      route("GET", "/api/nodes", 200, body, headers);
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      await settle();
+    };
+    const available = { "X-Croffle-Browser": "1" };
+    const node = { id: 3, scopes: 0, online: true };
+    route("GET", "/api/nodes", 200, JSON.stringify([node]), {
+      "X-Croffle-Browser": "0",
+    });
+    const { engine, state } = await online();
+    expect(state()).toMatchObject({ nodes: [node], defaultBrowser: false });
+
+    // Few enough polls that the silent socket does not count as dead.
+    await listed(JSON.stringify([node]), available);
+    expect(state()).toMatchObject({ nodes: [node], defaultBrowser: true });
+    await listed("[]");
+    expect(state()).toMatchObject({ nodes: [], defaultBrowser: false });
+    await listed("[]", available);
+    expect(state()).toMatchObject({ nodes: [], defaultBrowser: true });
+
+    engine.disconnect();
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      defaultBrowser: false,
+    });
+  });
 });
 
 describe("device list", () => {
@@ -1288,6 +2085,8 @@ describe("device list", () => {
     const rows = [
       deviceRow(2, { client: "Chrome on macOS" }),
       deviceRow(3, { kind: "node", last_ip: LONG_IPV6, client: null }),
+      // The node that the first one's app set up.
+      deviceRow(6, { kind: "node", client: null, linked_device_id: 2 }),
       // Paired before the engine recorded addresses, and quiet since.
       deviceRow(4, { last_ip: null, client: null, last_connected_at: null }),
       // Paired, but its socket never connected: the pairing address only.
@@ -1360,6 +2159,39 @@ describe("device list", () => {
     expect(state()).toMatchObject({ nodes: [], error: null });
   });
 
+  it("drops the linked node with its revoked device, and no other", async () => {
+    route("POST", "/api/devices/4/revoke", 200, revoked(4));
+    const others = [deviceRow(2), deviceRow(5, { kind: "node" })];
+    route(
+      "GET",
+      "/api/devices",
+      200,
+      JSON.stringify([
+        ...others,
+        deviceRow(4),
+        deviceRow(3, { kind: "node", linked_device_id: 4 }),
+      ]),
+    );
+    const kept = { id: 5, scopes: 2, online: true };
+    route(
+      "GET",
+      "/api/nodes",
+      200,
+      JSON.stringify([kept, { id: 3, scopes: 2, online: true }]),
+    );
+    const { engine, state } = await online();
+    expect(state().nodes.map(({ id }) => id)).toEqual([5, 3]);
+
+    route("GET", "/api/nodes", 200, JSON.stringify([kept]));
+    engine.revoke(4);
+    await settle();
+    expect(state()).toMatchObject({
+      devices: others,
+      nodes: [kept],
+      error: null,
+    });
+  });
+
   it("keeps a node list in flight when the revoked device is no node", async () => {
     route("POST", "/api/devices/4/revoke", 200, revoked(4));
     route(
@@ -1428,6 +2260,8 @@ describe("device list", () => {
       deviceRow(2, { client: "Chrome\non macOS" }),
       deviceRow(2, { client: "x".repeat(65) }),
       deviceRow(2, { client: 1 }),
+      deviceRow(2, { kind: "node", linked_device_id: 0 }),
+      deviceRow(2, { kind: "node", linked_device_id: "1" }),
     ];
     for (const entry of bad) {
       route("GET", "/api/devices", 200, JSON.stringify([entry]));
@@ -1564,9 +2398,11 @@ describe("chat tree", () => {
     socket.receive(event(2n, "chat_tree", { sessionId: 0n }));
     socket.receive(event(3n, "user", { sessionId: 1n }));
     socket.receive(event(4n, "ai_started", { sessionId: 2n }));
+    published();
     const during = state().tree;
     socket.receive(event(5n, "ai_delta", { sessionId: 2n }));
     socket.receive(event(6n, "ai_boundary", { sessionId: 2n, text: "1" }));
+    published();
     expect(state().tree).toBe(during);
     expect(state().tree?.chats.map((chat) => chat.activity)).toEqual([3, 4]);
     await settle();
@@ -1579,6 +2415,308 @@ describe("chat tree", () => {
     expect(state().tree?.chats.map((chat) => chat.activity)).toEqual([3, 7]);
   });
 
+  /** A `last_message` of a chat row. */
+  const messageRow = (
+    cursor: number,
+    fields: Record<string, unknown> = {},
+  ) => ({
+    cursor,
+    kind: "user",
+    bot_id: 1,
+    actor_id: 1,
+    created_at_ms: PAIRED_AT,
+    text: "from the tree",
+    ...fields,
+  });
+  const lastOf = (snapshot: Snapshot, id = 1) =>
+    snapshot.tree?.chats.find((chat) => chat.id === id)?.lastMessage;
+
+  it("reads each chat's last message exactly, or none from older engines", async () => {
+    const text = "😀".repeat(120);
+    route(
+      "GET",
+      TREE,
+      200,
+      treeReply([
+        chatRow(1),
+        chatRow(2, { last_message: null }),
+        chatRow(3, {
+          last_message: messageRow(7, {
+            kind: "assistant",
+            bot_id: 2,
+            actor_id: 0,
+            created_at_ms: 0,
+            text,
+          }),
+        }),
+        chatRow(4, { last_message: messageRow(8) }),
+        // A user message of a migrated group chat names no bot.
+        chatRow(5, {
+          members: [1, 2],
+          last_message: messageRow(9, { bot_id: 0 }),
+        }),
+      ]).replace(`"cursor":8`, `"cursor":9007199254740993`),
+    );
+    const { chats } = await loadTree(KEY);
+    expect(chats.map((chat) => chat.lastMessage)).toEqual([
+      undefined,
+      undefined,
+      {
+        cursor: 7n,
+        kind: "assistant",
+        botId: 2n,
+        actorId: 0n,
+        createdAtMs: 0n,
+        text,
+      },
+      {
+        cursor: 9007199254740993n,
+        kind: "user",
+        botId: 1n,
+        actorId: 1n,
+        createdAtMs: BigInt(PAIRED_AT),
+        text: "from the tree",
+      },
+      {
+        cursor: 9n,
+        kind: "user",
+        botId: 0n,
+        actorId: 1n,
+        createdAtMs: BigInt(PAIRED_AT),
+        text: "from the tree",
+      },
+    ]);
+  });
+
+  it("keeps the newer of the tree's and the stream's last message", async () => {
+    const answer = (cursor: number) => {
+      route(
+        "GET",
+        TREE,
+        200,
+        treeReply([chatRow(1, { last_message: messageRow(cursor) })]),
+      );
+    };
+    // The tree was read before the replay's newest message.
+    answer(3);
+    const { state, socket } = await online([
+      event(5n, "user", { text: "replayed" }),
+    ]);
+    expect(lastOf(state())).toMatchObject({ cursor: 5n, text: "replayed" });
+
+    // It is ahead of the stream, which then catches up and passes it.
+    answer(9);
+    socket.receive(event(6n, "chat_tree", { sessionId: 0n }));
+    await settle();
+    expect(lastOf(state())).toMatchObject({ cursor: 9n });
+    socket.receive(event(8n, "user", { text: "late" }));
+    published();
+    expect(lastOf(state())).toMatchObject({
+      cursor: 9n,
+      text: "from the tree",
+    });
+    socket.receive(
+      event(10n, "assistant", {
+        botId: 2n,
+        actorId: 4n,
+        createdAtMs: 12n,
+        text: "newest",
+      }),
+    );
+    published();
+    expect(lastOf(state())).toEqual({
+      cursor: 10n,
+      kind: "assistant",
+      botId: 2n,
+      actorId: 4n,
+      createdAtMs: 12n,
+      text: "newest",
+    });
+  });
+
+  it("counts images as a message, with or without text", async () => {
+    route(
+      "GET",
+      TREE,
+      200,
+      treeReply([
+        chatRow(1, {
+          last_message: messageRow(2, { text: "", image_count: 3 }),
+        }),
+      ]),
+    );
+    const { state, socket } = await online();
+    expect(lastOf(state())).toMatchObject({
+      cursor: 2n,
+      text: "",
+      imageCount: 3,
+    });
+
+    socket.receive(event(4n, "user", { imageCount: 2 }));
+    expect(lastOf(state())).toMatchObject({
+      cursor: 4n,
+      kind: "user",
+      text: "",
+      imageCount: 2,
+    });
+    socket.receive(event(5n, "ai_started"));
+    socket.receive(
+      event(6n, "assistant_images", { text: "Cats", imageCount: 1 }),
+    );
+    // A reply of images alone ends without text.
+    socket.receive(event(7n, "assistant"));
+    published();
+    expect(lastOf(state())).toMatchObject({
+      cursor: 6n,
+      kind: "assistant",
+      text: "Cats",
+      imageCount: 1,
+    });
+    socket.receive(event(8n, "assistant", { text: "done" }));
+    published();
+    expect(lastOf(state())).not.toHaveProperty("imageCount");
+  });
+
+  it("takes only messages with text, a long reply by its start", async () => {
+    const { state, socket } = await online();
+    const start = `${"😀".repeat(119)}ab`;
+    socket.receive(event(1n, "user", { text: "ask" }));
+    socket.receive(event(2n, "ai_started"));
+    socket.receive(event(3n, "ai_delta", { text: start }));
+    socket.receive(event(4n, "ai_tool", { text: "tool" }));
+    socket.receive(event(5n, "channel", { text: "elsewhere" }));
+    published();
+    expect(lastOf(state())).toMatchObject({ cursor: 1n, text: "ask" });
+
+    // Another bot of the group replies in full meanwhile.
+    socket.receive(event(6n, "ai_started", { botId: 2n }));
+    socket.receive(event(7n, "assistant_part", { botId: 2n, text: "other" }));
+    socket.receive(event(8n, "assistant_part", { text: start }));
+    socket.receive(event(9n, "assistant_part", { text: "middle" }));
+    socket.receive(event(10n, "assistant", { text: "end" }));
+    published();
+    expect(lastOf(state())).toMatchObject({
+      cursor: 10n,
+      kind: "assistant",
+      text: `${"😀".repeat(119)}a`,
+    });
+
+    // A reply without text says nothing newer.
+    socket.receive(event(11n, "ai_started"));
+    socket.receive(event(12n, "assistant"));
+    published();
+    expect(lastOf(state())).toMatchObject({ cursor: 10n });
+    socket.receive(event(13n, "assistant", { botId: 2n, text: " end" }));
+    published();
+    expect(lastOf(state())).toMatchObject({ cursor: 13n, text: "other" });
+  });
+
+  it("starts a reply at its own first part with text", async () => {
+    const { state, socket } = await online();
+    socket.receive(event(1n, "assistant_part", { text: "earlier" }));
+    socket.receive(event(2n, "ai_failed"));
+    socket.receive(event(3n, "ai_started"));
+    socket.receive(event(4n, "assistant_part", { text: " \n" }));
+    socket.receive(event(5n, "assistant_part", { botId: 2n, text: "bot" }));
+    socket.receive(event(6n, "assistant_part", { sessionId: 2n, text: "two" }));
+    socket.receive(event(7n, "assistant_part", { text: "\n first" }));
+    socket.receive(event(8n, "assistant_part", { text: "second" }));
+    socket.receive(event(9n, "assistant", { createdAtMs: 9n, text: "\n" }));
+    published();
+    expect(lastOf(state())).toMatchObject({
+      cursor: 9n,
+      createdAtMs: 9n,
+      text: "first",
+    });
+
+    // Without text in its parts, a reply starts in its last event.
+    socket.receive(event(10n, "ai_started"));
+    socket.receive(event(11n, "assistant_part", { text: " " }));
+    socket.receive(event(12n, "assistant", { text: "end" }));
+    published();
+    expect(lastOf(state())).toMatchObject({ cursor: 12n, text: "end" });
+  });
+
+  it("keeps the tree's start of a reply whose parts the replay lacks", async () => {
+    const listed = messageRow(5, { kind: "assistant", text: "start" });
+    route("GET", TREE, 200, treeReply([chatRow(1, { last_message: listed })]));
+    const { state } = await online([event(5n, "assistant", { text: "end" })]);
+    expect(lastOf(state())).toMatchObject({ cursor: 5n, text: "start" });
+  });
+
+  it("still knows a chat's last message once its event is evicted, whatever an older tree says", async () => {
+    route(
+      "GET",
+      TREE,
+      200,
+      treeReply([chatRow(1, { last_message: messageRow(1) }), chatRow(3)]),
+    );
+    const { state, socket } = await online();
+    socket.receive(event(2n, "user", { text: "evicted" }));
+    for (let cursor = 3n; cursor < BigInt(MAX_EVENTS) + 3n; cursor += 1n) {
+      socket.receive(event(cursor, "user", { sessionId: 3n, text: "x" }));
+    }
+    published();
+    expect(state().events.some((item) => item.sessionId === 1n)).toBe(false);
+    expect(lastOf(state())).toMatchObject({ cursor: 2n, text: "evicted" });
+
+    const loads = treeLoads();
+    socket.receive(
+      event(BigInt(MAX_EVENTS) + 3n, "chat_tree", { sessionId: 0n }),
+    );
+    await settle();
+    expect(treeLoads()).toBe(loads + 1);
+    expect(lastOf(state())).toMatchObject({ cursor: 2n, text: "evicted" });
+  });
+
+  it("forgets the old log's last messages when the log restarts", async () => {
+    route(
+      "GET",
+      TREE,
+      200,
+      treeReply([chatRow(1, { last_message: messageRow(50) }), chatRow(2)]),
+    );
+    const { state, socket } = await online([
+      event(60n, "user", { sessionId: 2n, text: "old" }),
+    ]);
+    expect(lastOf(state(), 2)).toMatchObject({ cursor: 60n });
+    // A tree of the old log is still being read when the log restarts.
+    const answers: ((response: Response) => void)[] = [];
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    socket.receive(event(61n, "chat_tree", { sessionId: 0n }));
+    expect(answers).toHaveLength(1);
+    socket.end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    latest().open();
+    latest().receive(failure("conflict"));
+    latest().end();
+    answers[0]?.(
+      new Response(
+        treeReply([chatRow(1, { last_message: messageRow(50) }), chatRow(2)]),
+        { status: 200 },
+      ),
+    );
+    await settle();
+    expect(state().tree?.chats).toHaveLength(2);
+    expect(lastOf(state(), 1)).toBeUndefined();
+    expect(lastOf(state(), 2)).toBeUndefined();
+
+    // Even while the new tree cannot be read, low cursors count again.
+    route("GET", TREE, 503, `{"error":"unavailable"}`);
+    latest().open();
+    latest().receive(ready(2n, 0n));
+    await settle();
+    latest().receive(event(1n, "user", { text: "new" }));
+    published();
+    expect(lastOf(state(), 1)).toMatchObject({ cursor: 1n, text: "new" });
+    expect(lastOf(state(), 2)).toBeUndefined();
+  });
+
   it("counts what happens in a chat as activity, but not its creation", async () => {
     const { state, socket } = await online();
     socket.receive(event(1n, "bot", { sessionId: 0n }));
@@ -1588,6 +2726,7 @@ describe("chat tree", () => {
 
     // A first message from another bot counts like a typed one.
     socket.receive(event(3n, "bot_message", { sessionId: 1n }));
+    published();
     expect(state().tree?.chats[0]?.activity).toBe(3);
     const loads = treeLoads();
     socket.receive(event(4n, "settings_changed", { sessionId: 0n }));
@@ -1970,6 +3109,20 @@ describe("chat tree", () => {
         chatRow(1, { members: Array.from({ length: 65 }, (_, i) => i + 1) }),
       ]),
       treeReply([{ ...chatRow(1), pinned: undefined }]),
+      treeReply([chatRow(1, { last_message: "hi" })]),
+      ...[
+        { kind: "channel" },
+        { cursor: 0 },
+        { bot_id: -1 },
+        { actor_id: -1 },
+        { created_at_ms: 8_640_000_000_000_001 },
+        { created_at_ms: undefined },
+        { text: null },
+        { text: "x".repeat(121) },
+        { text: "😀".repeat(121) },
+      ].map((fields) =>
+        treeReply([chatRow(1, { last_message: messageRow(1, fields) })]),
+      ),
       treeReply([], [{ id: 5, title: "Work" }]),
       `{"chats":[]}`,
       `{"chats":[],"folders":[],"order":{}}`,
@@ -1980,6 +3133,419 @@ describe("chat tree", () => {
       route("GET", TREE, 200, body);
       await expect(loadTree(KEY)).rejects.toMatchObject({ code: "invalid" });
     }
+  });
+});
+
+describe("dropping chats before the engine answers", () => {
+  const TREE = "/api/chat/tree";
+  const START = "c7^ c4 f5 c9/5 c1";
+
+  /**
+   * The engine's reply for a tree written in its order: `c4` is a chat, `c4^`
+   * a pinned one, `c4/5` one in folder 5, and `f5` that folder.
+   */
+  function reply(tree: string): string {
+    const items = tree.split(" ").map((word) => {
+      const [, kind, id, pin, folder] =
+        /^([cf])(\d+)(\^?)(?:\/(\d+))?$/u.exec(word) ?? [];
+      return {
+        kind: kind === "f" ? "folder" : "chat",
+        id: Number(id),
+        pinned: pin === "^",
+        folder: folder === undefined ? null : Number(folder),
+      };
+    });
+    return JSON.stringify({
+      chats: items
+        .filter(({ kind }) => kind === "chat")
+        .map(({ id, pinned, folder }) =>
+          chatRow(id, {
+            title: `Chat ${String(id)}`,
+            pinned,
+            folder_id: folder,
+          }),
+        ),
+      folders: items
+        .filter(({ kind }) => kind === "folder")
+        .map(({ id }) => ({
+          id,
+          title: `Folder ${String(id)}`,
+          archived: false,
+        })),
+      order: items.map(({ kind, id }) => ({ kind, id })),
+    });
+  }
+
+  /** The tree the app shows, written as for `reply`. */
+  function written(tree: ChatTree | null): string | undefined {
+    return tree?.order
+      ?.map(({ kind, id }) => {
+        if (kind === "folder") return `f${String(id)}`;
+        const chat = tree.chats.find((each) => each.id === id);
+        const folder = chat?.folderId ?? null;
+        return [
+          `c${String(id)}`,
+          chat?.pinned === true ? "^" : "",
+          folder === null ? "" : `/${String(folder)}`,
+        ].join("");
+      })
+      .join(" ");
+  }
+
+  /** A tree request on its way, answered or lost only when told to. */
+  interface Held {
+    readonly body: unknown;
+    readonly answer: (status: number, body: string) => Promise<void>;
+    readonly lose: () => Promise<void>;
+  }
+
+  /** Holds every tree request of `method` from now on, in order. */
+  function hold(method: "GET" | "POST"): Held[] {
+    const held: Held[] = [];
+    const others = vi.mocked(fetch).getMockImplementation();
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (init?.method !== method || input !== TREE) {
+        if (others === undefined) throw new Error("no routes");
+        return others(input, init);
+      }
+      return new Promise<Response>((resolve, reject) => {
+        held.push({
+          body: typeof init.body === "string" ? JSON.parse(init.body) : null,
+          answer: async (status, body) => {
+            resolve(new Response(body, { status }));
+            await settle();
+          },
+          lose: async () => {
+            reject(new TypeError("Failed to fetch"));
+            await settle();
+          },
+        });
+      });
+    });
+    return held;
+  }
+
+  const refusal = (code: string) => JSON.stringify({ error: code });
+  const serve = (tree: string) => {
+    route("GET", TREE, 200, reply(tree));
+  };
+
+  /** The ID a change resolved to, or the code it was refused with. */
+  const outcome = (change: Promise<number>) =>
+    change.then(String, (error: unknown) =>
+      error instanceof RequestError ? error.code : String(error),
+    );
+
+  /** Another device, or the change just made, moved something. */
+  const treeChanged = async (socket: FakeSocket, cursor: bigint) => {
+    socket.receive(event(cursor, "chat_tree", { sessionId: 0n }));
+    await settle();
+  };
+
+  const place = (
+    id: number,
+    after: boolean,
+    target_kind: "chat" | "folder",
+    target_id: number,
+  ) =>
+    ({
+      op: "reorder",
+      kind: "chat",
+      id,
+      target_kind,
+      target_id,
+      after,
+    }) as const;
+  const file = (id: number, folder_id: number | null) =>
+    ({ op: "move", kind: "chat", id, folder_id }) as const;
+  const pin = (id: number, pinned: boolean) =>
+    ({ op: "pin", id, pinned }) as const;
+
+  /** Online with the tree START, every change held. */
+  async function holding() {
+    serve(START);
+    const { engine, state, socket } = await online();
+    return {
+      engine,
+      socket,
+      posts: hold("POST"),
+      shown: () => written(state().tree),
+    };
+  }
+
+  it("shows a whole drop at once and never a step of it, however the tree is read meanwhile", async () => {
+    const dropped = "c4 f5 c9/5 c7/5 c1";
+    const { engine, socket, posts, shown } = await holding();
+    const steps = [pin(7, false), file(7, 5), place(7, true, "chat", 9)];
+    const [first, ...then] = steps;
+    if (first === undefined) throw new Error("no step");
+    const moved = outcome(engine.changeTree(first, ...then));
+    expect(shown()).toBe(dropped);
+    await settle();
+
+    // What the engine holds once it made each step, told before its answer.
+    for (const [at, made] of [
+      "c7 c4 f5 c9/5 c1",
+      "c7/5 c4 f5 c9/5 c1",
+      dropped,
+    ].entries()) {
+      expect(posts.map(({ body }) => body)).toEqual(steps.slice(0, at + 1));
+      serve(made);
+      await treeChanged(socket, BigInt(at + 1));
+      expect(shown()).toBe(dropped);
+      await posts[at]?.answer(200, `{"id":7}`);
+      expect(shown()).toBe(dropped);
+    }
+    await expect(moved).resolves.toBe("7");
+  });
+
+  it("keeps a drop in place through reads from before it, and shows what others changed", async () => {
+    const { engine, socket, posts, shown } = await holding();
+    const reads = hold("GET");
+    await treeChanged(socket, 1n);
+    const moved = outcome(engine.changeTree(place(4, true, "folder", 5)));
+    await settle();
+
+    // Another device pinned chat 1.
+    await reads[0]?.answer(200, reply("c7^ c4 f5 c9/5 c1^"));
+    expect(shown()).toBe("c7^ f5 c4 c9/5 c1^");
+
+    // This read, too, was on its way when the engine made the change.
+    await treeChanged(socket, 2n);
+    const old = reads.at(-1);
+    await posts[0]?.answer(200, `{"id":4}`);
+    await old?.answer(200, reply("c7^ c4 f5 c9/5 c1^"));
+    expect(shown()).toBe("c7^ f5 c4 c9/5 c1^");
+
+    // Only a read from after the change has the last word.
+    expect(reads.at(-1)).not.toBe(old);
+    await reads.at(-1)?.answer(200, reply("c1^ c7^ f5 c4 c9/5"));
+    expect(shown()).toBe("c1^ c7^ f5 c4 c9/5");
+    await expect(moved).resolves.toBe("4");
+  });
+
+  it("takes back only the refused drop, even while the tree cannot be read", async () => {
+    const { engine, posts, shown } = await holding();
+    route("GET", TREE, 503, refusal("unavailable"));
+    const refused = outcome(engine.changeTree(place(4, true, "folder", 5)));
+    const kept = outcome(engine.changeTree(pin(9, true)));
+    expect(shown()).toBe("c7^ f5 c4 c9^/5 c1");
+    await settle();
+
+    await posts[0]?.answer(409, refusal("conflict"));
+    await expect(refused).resolves.toBe("conflict");
+    expect(shown()).toBe("c7^ c4 f5 c9^/5 c1");
+
+    // The one behind it still goes out, and stays once made.
+    expect(posts.at(-1)?.body).toEqual(pin(9, true));
+    await posts.at(-1)?.answer(200, `{"id":9}`);
+    await expect(kept).resolves.toBe("9");
+    expect(shown()).toBe("c7^ c4 f5 c9^/5 c1");
+
+    // Until the engine can be read again and says otherwise.
+    serve("c1 c7^ c4 f5 c9/5");
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    await settle();
+    expect(shown()).toBe("c1 c7^ c4 f5 c9/5");
+  });
+
+  it("keeps the steps made before a refused one and sends none after it", async () => {
+    const { engine, posts, shown } = await holding();
+    route("GET", TREE, 503, refusal("unavailable"));
+    const moved = outcome(
+      engine.changeTree(pin(7, false), file(7, 5), place(7, true, "chat", 9)),
+    );
+    await settle();
+    await posts[0]?.answer(200, `{"id":7}`);
+    await posts[1]?.answer(400, refusal("invalid"));
+
+    await expect(moved).resolves.toBe("invalid");
+    expect(shown()).toBe("c7 c4 f5 c9/5 c1");
+    expect(posts).toHaveLength(2);
+  });
+
+  it.each([
+    ["made it", 200, reply("c7^ c4 f5 c9 c1"), "c7^ c4 f5 c9 c1"],
+    ["never got it", 200, reply(START), START],
+    ["cannot be asked", 503, refusal("unavailable"), START],
+  ])(
+    "holds a drop whose answer was lost until it learns the engine %s",
+    async (_, status, body, after) => {
+      const { engine, posts, shown } = await holding();
+      const reads = hold("GET");
+      const moved = outcome(
+        engine.changeTree(file(9, null), place(9, false, "chat", 4)),
+      );
+      await settle();
+      await posts[0]?.lose();
+      expect(shown()).toBe("c7^ c9 c4 f5 c1");
+
+      await reads.at(-1)?.answer(status, body);
+      await expect(moved).resolves.toBe("unavailable");
+      expect(shown()).toBe(after);
+      expect(posts).toHaveLength(1);
+    },
+  );
+
+  it("leaves a chat dropped twice where it was dropped last", async () => {
+    const last = "c7^ f5 c9/5 c1 c4";
+    const { engine, socket, posts, shown } = await holding();
+    const first = outcome(engine.changeTree(place(4, true, "folder", 5)));
+    const second = outcome(engine.changeTree(place(4, true, "chat", 1)));
+    expect(shown()).toBe(last);
+    await settle();
+    // Both on their way at once could reach the engine in either order.
+    expect(posts).toHaveLength(1);
+
+    serve("c7^ f5 c4 c9/5 c1");
+    await posts[0]?.answer(200, `{"id":4}`);
+    await treeChanged(socket, 1n);
+    expect(shown()).toBe(last);
+
+    expect(posts).toHaveLength(2);
+    serve(last);
+    await posts[1]?.answer(200, `{"id":4}`);
+    expect(shown()).toBe(last);
+    await expect(Promise.all([first, second])).resolves.toEqual(["4", "4"]);
+  });
+
+  it("loses no chat when the row it was dropped beside goes away meanwhile", async () => {
+    const { engine, socket, posts, shown } = await holding();
+    const moved = outcome(engine.changeTree(place(4, true, "folder", 5)));
+    await settle();
+    serve("c7^ c4 c9 c1");
+    await treeChanged(socket, 1n);
+    expect(shown()).toBe("c7^ c4 c9 c1");
+
+    await posts[0]?.answer(400, refusal("invalid"));
+    await expect(moved).resolves.toBe("invalid");
+    expect(shown()).toBe("c7^ c4 c9 c1");
+  });
+
+  it("keeps a drop in place while the event stream reconnects", async () => {
+    const dropped = "c7^ f5 c4 c9/5 c1";
+    const { engine, socket, posts, shown } = await holding();
+    const moved = outcome(engine.changeTree(place(4, true, "folder", 5)));
+    await settle();
+    socket.end();
+    expect(shown()).toBe(dropped);
+
+    // The tree read on reconnecting still predates the change.
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    latest().open();
+    latest().receive(ready(2n, 0n));
+    await settle();
+    expect(shown()).toBe(dropped);
+
+    serve(dropped);
+    await posts[0]?.answer(200, `{"id":4}`);
+    await expect(moved).resolves.toBe("4");
+    expect(shown()).toBe(dropped);
+  });
+
+  it("carries no drop over to the next pairing", async () => {
+    const { engine, posts, shown } = await holding();
+    const steps = outcome(
+      engine.changeTree(file(9, null), place(9, false, "chat", 4)),
+    );
+    const waiting = outcome(engine.changeTree(pin(4, true)));
+    await settle();
+    engine.disconnect();
+    await settle();
+    expect(shown()).toBeUndefined();
+
+    route(
+      "POST",
+      "/api/pair",
+      200,
+      `{"id":4,"key":"${OTHER_KEY}","kind":"device"}`,
+    );
+    engine.pair(TOKEN);
+    await settle();
+    latest().open();
+    latest().receive(ready(4n, 0n));
+    await settle();
+    expect(shown()).toBe(START);
+
+    await posts[0]?.answer(200, `{"id":9}`);
+    await expect(Promise.all([steps, waiting])).resolves.toEqual([
+      "stale",
+      "stale",
+    ]);
+    expect(shown()).toBe(START);
+    expect(posts).toHaveLength(1);
+  });
+
+  it("moves the dropped row in the list at once and puts it back when refused", async () => {
+    function List() {
+      const engine = useEngine();
+      return engine.tree === undefined ? null : (
+        <Roster
+          engine={engine}
+          ai={{
+            state: null,
+            reload: () => Promise.resolve(),
+            applyBot: vi.fn(),
+          }}
+          tree={engine.tree}
+          selectedId={null}
+          selectedRef={{ current: null }}
+          searchRef={{ current: null }}
+          onSelect={vi.fn()}
+          onNewChat={vi.fn()}
+          onCreateBot={vi.fn()}
+        />
+      );
+    }
+    const rows = () =>
+      Array.from(
+        screen
+          .getByRole("list", { name: "Open chats" })
+          .querySelectorAll<HTMLElement>("[data-tree-row]"),
+        (each) => each.dataset["treeRow"],
+      );
+    const chat = (id: number) =>
+      screen.getByRole("button", {
+        name: new RegExp(`^Chat ${String(id)},`, "u"),
+      });
+    const inFolder = () =>
+      within(
+        screen.getByRole("group", { name: "Folder 5 contents" }),
+      ).queryByRole("button", { name: /^Chat 9,/u });
+
+    serve("c4 f5 c9/5");
+    vi.mocked(loadKey).mockResolvedValue(KEY);
+    render(<List />);
+    await act(settle);
+    act(() => {
+      latest().open();
+      latest().receive(ready(2n, 0n));
+    });
+    await act(settle);
+    expect(rows()).toEqual(["c:4", "f:5", "c:9"]);
+    const posts = hold("POST");
+
+    // Out of its folder, to just above chat 4.
+    const dataTransfer = { setData: vi.fn(), effectAllowed: "" };
+    const target = chat(4);
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      height: 20,
+    } as DOMRect);
+    fireEvent.dragStart(chat(9), { dataTransfer });
+    const drop = createEvent.drop(target, { dataTransfer });
+    Object.defineProperty(drop, "clientY", { value: 5 });
+    fireEvent(target, drop);
+    expect(rows()).toEqual(["c:9", "c:4", "f:5"]);
+    expect(inFolder()).toBeNull();
+
+    await act(settle);
+    await act(async () => {
+      await posts[0]?.answer(409, refusal("conflict"));
+    });
+    expect(rows()).toEqual(["c:4", "f:5", "c:9"]);
+    expect(inFolder()).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
   });
 });
 
@@ -2059,6 +3625,34 @@ describe("chat history", () => {
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     latest().open();
     expect(latest().sent[0]).toMatchObject({ value: { cursor: 6n } });
+  });
+
+  it("reads how many images an event has, none from older engines", async () => {
+    const { engine } = await online();
+    route(
+      "POST",
+      HISTORY,
+      200,
+      reply([
+        row(1),
+        row(2, { image_count: 6 }),
+        row(3, { kind: "assistant_images", image_count: 1 }),
+      ]),
+    );
+    const { events } = await engine.history(1n, { after: 0n });
+    expect(events.map(({ imageCount }) => imageCount)).toEqual([0, 6, 1]);
+
+    for (const bad of [
+      row(1, { image_count: 7 }),
+      row(1, { image_count: -1 }),
+      row(1, { kind: "assistant", image_count: 1 }),
+      row(1, { kind: "assistant_images", image_count: 0 }),
+    ]) {
+      route("POST", HISTORY, 200, reply([bad]));
+      await expect(engine.history(1n, { after: 0n })).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
   });
 
   it("leaves channel messages out of pages and pages past those holding nothing else", async () => {
@@ -2263,8 +3857,165 @@ describe("chat history", () => {
     for (let cursor = 3n; cursor <= BigInt(MAX_EVENTS) + 1n; cursor += 1n) {
       socket.receive(event(cursor, "user"));
     }
+    published();
     expect(state().events[0]?.cursor).toBe(2n);
     expect(state().tail).toBe(2n);
+  });
+});
+
+describe("notification cleanup", () => {
+  it("clears tab alerts when revoked elsewhere", async () => {
+    const { socket } = await online();
+    localStorage.setItem("croffle.tab-notifications", "true");
+    socket.receive(failure("unauthorized"));
+    expect(localStorage.getItem("croffle.tab-notifications")).toBeNull();
+  });
+
+  it("disables Mac alerts and removes the paired device’s send token", async () => {
+    document.documentElement.dataset["croffleMac"] = "true";
+    onTestFinished(() => {
+      document.documentElement.removeAttribute("data-croffle-mac");
+    });
+    const { engine } = await online();
+    engine.disconnect();
+    await settle();
+    expect(appleNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
+    expect(calls.at(-1)).toMatchObject({
+      url: "/api/notifications",
+      authorization: `Bearer ${KEY}`,
+      body: `{"send_token":null}`,
+    });
+  });
+});
+
+describe("the iOS app", () => {
+  let visibility: DocumentVisibilityState = "visible";
+
+  function show(state: DocumentVisibilityState) {
+    visibility = state;
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+
+  beforeEach(() => {
+    visibility = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(
+      () => visibility,
+    );
+    document.documentElement.dataset["croffleIos"] = "true";
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.documentElement.removeAttribute("data-croffle-ios");
+  });
+
+  it("holds no connection in the background, and resumes where it was", async () => {
+    const { socket, state } = await online([event(4n, "bot")]);
+    show("hidden");
+    expect(socket.closed).toBe(true);
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(10 * RETRY_BASE_MS);
+    expect(FakeSocket.sockets).toHaveLength(1);
+
+    show("visible");
+    expect(FakeSocket.sockets).toHaveLength(2);
+    latest().open();
+    expect(latest().sent[0]).toMatchObject({
+      case: "authenticate",
+      value: { key: KEY, cursor: 4n },
+    });
+    latest().receive(ready(2n, 4n));
+    await settle();
+    expect(state()).toMatchObject({ status: "online", error: null });
+  });
+
+  it("does not retry a lost connection until it is shown again", async () => {
+    const { socket } = await online();
+    socket.end();
+    show("hidden");
+    await vi.advanceTimersByTimeAsync(10 * RETRY_BASE_MS);
+    expect(FakeSocket.sockets).toHaveLength(1);
+    show("visible");
+    expect(FakeSocket.sockets).toHaveLength(2);
+  });
+
+  it.each(["browser", "Mac"])(
+    "keeps live notifications connected in the background on %s",
+    async (platform) => {
+      document.documentElement.removeAttribute("data-croffle-ios");
+      if (platform === "Mac") {
+        document.documentElement.dataset["croffleMac"] = "true";
+        onTestFinished(() => {
+          document.documentElement.removeAttribute("data-croffle-mac");
+        });
+      }
+      const { socket } = await online();
+      const notify = vi.fn();
+      onTestFinished(subscribeLiveNotifications(notify));
+      show("hidden");
+      expect(socket.closed).toBe(false);
+      socket.receive(event(1n, "assistant", { text: "done" }));
+      expect(notify.mock.calls).toEqual([[1n]]);
+    },
+  );
+
+  it("ends notifications before it forgets the key, whatever the engine says", async () => {
+    route("POST", "/api/notifications", 503, `{"error":"unavailable"}`);
+    const { engine, state } = await online();
+    expect(appleNotifications).not.toHaveBeenCalled();
+    engine.disconnect();
+    expect(appleNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
+    expect(clearKey).toHaveBeenCalledOnce();
+    expect(
+      vi.mocked(appleNotifications).mock.invocationCallOrder[0],
+    ).toBeLessThan(vi.mocked(clearKey).mock.invocationCallOrder[0] ?? 0);
+    await settle();
+    expect(calls.at(-1)).toMatchObject({
+      url: "/api/notifications",
+      authorization: `Bearer ${KEY}`,
+      body: `{"send_token":null}`,
+    });
+    expect(state()).toMatchObject({ status: "unpaired", error: null });
+  });
+
+  it("pairs and unpairs without waiting for notification commands", async () => {
+    vi.mocked(appleNotifications).mockReturnValue(new Promise(() => undefined));
+    onTestFinished(() => {
+      vi.mocked(appleNotifications).mockResolvedValue({ token: null });
+    });
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      linkNeed: "required",
+    });
+    engine.pair(TOKEN);
+    await settle();
+    expect(state()).toMatchObject({ status: "connecting", key: KEY });
+    engine.disconnect();
+    await settle();
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      linkNeed: "required",
+    });
+  });
+
+  it("ends notifications when this device was revoked elsewhere", async () => {
+    const { socket, state } = await online();
+    socket.receive(failure("unauthorized"));
+    expect(appleNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
+    expect(state().error).toBe(MESSAGES.unauthorized);
+  });
+
+  it("ends notifications left on without a key, but not while the key store fails", async () => {
+    vi.mocked(loadKey).mockRejectedValueOnce(new Error("locked"));
+    client().engine.start();
+    await settle();
+    expect(appleNotifications).not.toHaveBeenCalled();
+    client().engine.start();
+    await settle();
+    expect(appleNotifications).toHaveBeenCalledExactlyOnceWith("disable", "");
   });
 });
 

@@ -10,10 +10,29 @@ export interface Bot {
 }
 
 /**
+ * The newest message or finished reply of a chat: `cursor` and the time are
+ * those of its last event, `text` only its first characters. `actorId` 0
+ * and `createdAtMs` 0 mean unknown. A gallery the AI showed counts as an
+ * `assistant` message with its caption. `text` may be empty only with
+ * images; `imageCount` is absent without any.
+ */
+export interface LastMessage {
+  readonly cursor: bigint;
+  readonly kind: "user" | "assistant";
+  readonly botId: bigint;
+  readonly actorId: bigint;
+  readonly createdAtMs: bigint;
+  readonly text: string;
+  readonly imageCount?: number;
+}
+
+/**
  * One chat of the explorer: a bot's direct chat (`members` empty) or a
  * chat with several bots whose `botId` is its lead and `members` every
  * participant, lead included. `activity` is the cursor of its latest event,
- * 0 when nothing happened in it since it was created.
+ * 0 when nothing happened in it since it was created. `lastMessage` stands
+ * in for messages `Engine.events` no longer or never held; absent when
+ * there is none or the engine does not tell.
  */
 export interface ChatRoom {
   readonly id: number;
@@ -24,6 +43,7 @@ export interface ChatRoom {
   readonly pinned: boolean;
   readonly archived: boolean;
   readonly activity: number;
+  readonly lastMessage?: LastMessage | undefined;
 }
 
 /**
@@ -60,7 +80,7 @@ export interface ChatTree {
  * has the same bots. `reorder` puts item `kind` `id` just before or `after`
  * item `target_kind` `target_id` and leaves its folder alone, which `move`
  * changes; `folder_id` null means outside every folder. `organize` files
- * loose chats into folders by their titles and answers the ID that
+ * loose chats into folders by topic and answers the ID that
  * `undo_organize` takes back, or 0 when it changed nothing.
  */
 export type TreeChange =
@@ -111,6 +131,18 @@ export interface NodeInfo {
    * engines that do not know the Browser scope.
    */
   effective?: number;
+  /**
+   * The bits the engine can grant; absent from engines that do not know the
+   * MCP scope, which refuse it.
+   */
+  supported?: number;
+  /**
+   * The bots that may use it: `null` for every bot, including bots created
+   * later; otherwise exactly these, none when empty. It stays when the
+   * scopes are withdrawn. Absent from engines that let every bot use every
+   * node, which cannot change it.
+   */
+  bot_ids?: readonly number[] | null;
   online: boolean;
   /** The user's name for it; absent while it has none. */
   name?: string;
@@ -144,6 +176,12 @@ export interface Device {
   name?: string;
   /** Host name a node last reported, as in `NodeInfo`. */
   hostname?: string;
+  /**
+   * The device whose app set this node up on its own computer, and with which
+   * it is revoked. A device has one such node at most. Absent for devices and
+   * for nodes paired by hand.
+   */
+  linked_device_id?: number;
 }
 
 /**
@@ -181,6 +219,16 @@ export interface ModelOverride {
 }
 
 /**
+ * The signed-in AI account and model a new bot starts with; the engine
+ * takes the provider from the account. An empty `model` is Auto: the
+ * account CLI's default model.
+ */
+export interface BotModel {
+  readonly accountId: number;
+  readonly model: string;
+}
+
+/**
  * Where a chat history page lies: the events just before cursor `before`,
  * or just after cursor `after`, that cursor itself excluded.
  */
@@ -197,14 +245,32 @@ export interface ChatHistory {
 export type EngineStatus =
   "unpaired" | "pairing" | "connecting" | "online" | "offline";
 
+/**
+ * What an unpaired device needs next: `required` a pairing link, `refused`
+ * another one, since the engine did not take the last, and `held` that the
+ * user reads `error`, which a new link alone does not solve.
+ */
+export type LinkNeed = "required" | "refused" | "held";
+
 /** Everything the app reads from and does with the engine. */
 export interface Engine {
   status: EngineStatus;
   error: string | null;
+  /**
+   * Null unless `unpaired`, and while an earlier key is still being removed.
+   * Absent (fixtures): as null.
+   */
+  linkNeed?: LinkNeed | null;
   deviceId: bigint;
   key: string;
   bots: readonly Bot[];
   nodes: readonly NodeInfo[];
+  /**
+   * Whether the browser that comes with the engine is available. It is no
+   * node: it needs no pairing or scope, and `nodes` never holds it. Read
+   * with `nodes`; false before the first read.
+   */
+  defaultBrowser: boolean;
   devices: readonly Device[];
   events: readonly Event[];
   /**
@@ -231,21 +297,43 @@ export interface Engine {
    * Sends chat text; `modelOverride` applies to this message only. Without
    * an `accountId` it applies to the bot's first step only, and only while
    * that step's provider matches it; with one, to that account alone.
-   * False when not connected, the input is invalid, or `accountId` is given
-   * and the connected engine's `Ready` did not announce support for it.
+   * `imageIds` are what `uploadImage` answered, in order, each for one
+   * message only; with any, `text` may be empty.
+   * False when not connected, the input is invalid, or `accountId` or
+   * images are given and the connected engine's `Ready` did not announce
+   * support for them.
    */
   send: (
     sessionId: bigint,
     text: string,
     modelOverride?: ModelOverride,
+    imageIds?: readonly string[],
   ) => boolean;
+  /**
+   * Uploads one JPEG or PNG, its type set, for a message sent soon after;
+   * resolves to its ID. Rejects with a `RequestError` when refused, with
+   * code `stale` when this device was unpaired meanwhile; a refused key
+   * unpairs it. Absent while the engine, as last connected, takes no images.
+   */
+  uploadImage?: (image: Blob) => Promise<string>;
   decide: (approvalId: bigint, approve: boolean) => void;
   /**
    * Asks the engine to stop the AI turn that `ai_started` event `turn`
    * opened; resolves to false when the request failed.
    */
   cancel: (sessionId: bigint, turn: bigint) => Promise<boolean>;
-  grant: (nodeId: number, scopes: number) => void;
+  /**
+   * Sets a node's scopes, 0 to withdraw them, and with `botIds` in the same
+   * step the bots that may use it, as `NodeInfo.bot_ids`; without it they
+   * stay as they are. `nodes` changes only once the engine answers. Resolves
+   * and tells a failure as `renameNode` does.
+   */
+  grant: (
+    nodeId: number,
+    scopes: number,
+    botIds?: readonly number[] | null,
+    showFailure?: (message: string) => boolean,
+  ) => Promise<boolean>;
   /**
    * Names a node, or with null goes back to its host name; resolves to
    * false when the request failed. The reason goes to `showFailure`, which
@@ -259,12 +347,18 @@ export interface Engine {
   ) => Promise<boolean>;
   revoke: (id: number) => void;
   /**
-   * Adds a bot and reloads `bots` and `tree`. Once the engine created it,
-   * calls `onCreated` with its primary session's ID, usually before `bots`
-   * holds the bot; never when the request failed or this device was
-   * unpaired meanwhile. A failure is in `error`.
+   * Adds a bot and reloads `bots` and `tree`. The bot is created with `ai`
+   * as its model, or not at all; without it, the bot follows the engine's
+   * default. Once the engine created it, calls `onCreated` with its primary
+   * session's ID, usually before `bots` holds the bot; never when the
+   * request failed or this device was unpaired meanwhile. A failure is in
+   * `error`.
    */
-  createBot: (name: string, onCreated: (sessionId: bigint) => void) => void;
+  createBot: (
+    name: string,
+    onCreated: (sessionId: bigint) => void,
+    ai?: BotModel,
+  ) => void;
   refresh: () => void;
   /**
    * The chat tree, once it and `bots` loaded after `Ready`; it stays across
@@ -275,19 +369,30 @@ export interface Engine {
    */
   tree?: ChatTree;
   /**
-   * Applies one tree change and resolves to the ID of the chat or folder it
-   * created or changed, once the reloaded tree holds the change. If that
-   * reload fails, a new chat is in `tree` as asked for until the next read,
-   * and any other change shows with it. `organize` resolves to its undo ID,
-   * or 0 when it found no related chats to file, after an AI run that may take
+   * Applies a tree change, and those in `then` one after another up to the
+   * first that fails; resolves to the ID of the chat or folder the last one
+   * created or changed, once the reloaded tree holds them. If that reload
+   * fails, a new chat is in `tree` as asked for until the next read, and any
+   * other change shows with it. `organize` resolves to its undo ID, or 0
+   * when it found no related chats to file, after an AI run that may take
    * over a minute.
+   *
+   * Changes that all only place items (`pin`, `move`, `reorder`) are in
+   * `tree` at once, before this returns, and stay there until a tree read
+   * after them says what the engine has. Such calls are sent in the order
+   * made. One the engine refuses leaves `tree` at once, with those after it
+   * in the same call; one whose outcome is unknown, once the tree was read
+   * again or could not be.
    * Rejects with a `RequestError`: code `invalid` for a malformed change,
    * unsent; the engine's code when refused, such as `conflict` for an
    * outdated undo; `stale` when this device was unpaired meanwhile. A
    * refused key unpairs the device like any other request; other failures
    * leave `error` alone. Absent in older fixtures.
    */
-  changeTree?: (change: TreeChange) => Promise<number>;
+  changeTree?: (
+    change: TreeChange,
+    ...then: readonly TreeChange[]
+  ) => Promise<number>;
   /**
    * Loads one page of the session's logged events over HTTP; never changes
    * `events` or the stream's resume cursor. Rejects with a `RequestError`

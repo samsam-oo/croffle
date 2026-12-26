@@ -7,6 +7,7 @@ import { create } from "@bufbuild/protobuf";
 
 import type {
   Bot,
+  BotModel,
   ChatEvent,
   ChatFolder,
   ChatHistory,
@@ -15,12 +16,21 @@ import type {
   ChatTree,
   Device,
   HistoryPage,
+  LastMessage,
   NodeInfo,
   TreeChange,
 } from "./types";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
-import { MAX_TEXT_BYTES, MAX_TIME_MS, isKey } from "./protocol";
+import {
+  MAX_IMAGES,
+  MAX_TEXT_BYTES,
+  MAX_TIME_MS,
+  isImageCount,
+  isImageId,
+  isKey,
+} from "./protocol";
+import { isPlacement } from "./tree";
 
 /** Largest response body read. */
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -37,8 +47,13 @@ const MAX_INT64 = 2n ** 63n - 1n;
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 /** Largest list accepted from the engine. */
 const MAX_ITEMS = 10_000;
-/** Highest node scope bit set: shell, files, screen, browser. */
-const ALL_SCOPES = 15;
+/** Every node scope bit known here: shell, files, screen, browser, MCP. */
+const ALL_SCOPES = 31;
+/**
+ * Tells the engine which scope bits this app knows. Without it the engine
+ * leaves MCP out of every node, for apps that refuse a bit they do not know.
+ */
+const SCOPES_HEADER = "X-Croffle-Scopes";
 /** Longest canonical IP address text (IPv4-mapped IPv6). */
 const MAX_IP_LENGTH = 45;
 /** A canonical IPv4 address, or IPv6 text in hex digits and colons. */
@@ -53,6 +68,10 @@ const CLIENT = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u;
  * the longest host name still fits.
  */
 const MAX_DEVICES_BYTES = MAX_ITEMS * 1024;
+/** Most bots a node may be limited to. */
+export const MAX_NODE_BOTS = 128;
+/** As above for the node list, whose entries also hold that many bot ids. */
+const MAX_NODES_BYTES = MAX_ITEMS * 4096;
 /**
  * Most folders in a chat tree. The engine creates at most 1024, but
  * migration 0032 split the shared group folders: each of up to 4096 group
@@ -61,8 +80,9 @@ const MAX_DEVICES_BYTES = MAX_ITEMS * 1024;
 const MAX_TREE_FOLDERS = 1024 + 4096 * 8;
 /**
  * Largest chat tree reply: the most folders and chats with longest IDs,
- * titles, and member lists, and the shared order still fit (about 450
- * bytes per folder and 2 KiB per chat).
+ * titles, member lists, and last messages, and the shared order still fit
+ * (about 450 bytes per folder and 3 KiB per chat, of which there are at most
+ * 4096).
  */
 const MAX_TREE_BYTES = 32 * 1024 * 1024;
 /**
@@ -70,8 +90,19 @@ const MAX_TREE_BYTES = 32 * 1024 * 1024;
  * its AI run included, and answers so itself.
  */
 const ORGANIZE_LIMIT_MS = 95_000;
+/**
+ * Longest wait for a change that only places an item: later ones wait for
+ * it, so one that gets no answer must end.
+ */
+const PLACEMENT_LIMIT_MS = 15_000;
+/** Longest wait for a pairing, during which the app offers nothing else. */
+const PAIR_LIMIT_MS = 30_000;
+/** Longest wait for an image upload, which the engine ends after a minute. */
+const UPLOAD_LIMIT_MS = 65_000;
 /** Most participants of a group chat. */
 const MAX_MEMBERS = 64;
+/** Most characters (code points) of a message's text in the chat tree. */
+const LAST_MESSAGE_CHARS = 120;
 
 const encoder = new TextEncoder();
 
@@ -227,9 +258,46 @@ function count(value: Json | undefined): number {
   return number;
 }
 
+/**
+ * The start of `text` as a chat's `LastMessage` holds it: a new string, so
+ * that it does not keep the whole text in memory as a slice may.
+ */
+export function messageHead(text: string): string {
+  // A character is at most two UTF-16 units.
+  return Array.from(text.slice(0, 2 * LAST_MESSAGE_CHARS))
+    .slice(0, LAST_MESSAGE_CHARS)
+    .join("");
+}
+
+function lastMessage(value: Json): LastMessage {
+  const fields = record(value);
+  const kind = fields["kind"];
+  const head = text(fields["text"]);
+  // Absent without images.
+  const imageCount = count(fields["image_count"] ?? 0n);
+  if (
+    (kind !== "user" && kind !== "assistant") ||
+    messageHead(head) !== head ||
+    imageCount > MAX_IMAGES
+  ) {
+    throw invalid();
+  }
+  return {
+    cursor: int64(fields["cursor"], 1n),
+    kind,
+    botId: int64(fields["bot_id"], 0n),
+    actorId: int64(fields["actor_id"], 0n),
+    createdAtMs: unixMs(fields["created_at_ms"]),
+    text: head,
+    ...(imageCount === 0 ? {} : { imageCount }),
+  };
+}
+
 function room(value: Json): ChatRoom {
   const fields = record(value);
   const members = list(fields["members"] ?? null);
+  // Null without a message, absent from older engines.
+  const last = fields["last_message"] ?? null;
   if (members.length > MAX_MEMBERS) {
     throw invalid();
   }
@@ -242,6 +310,7 @@ function room(value: Json): ChatRoom {
     pinned: flag(fields["pinned"]),
     archived: flag(fields["archived"]),
     activity: count(fields["activity"]),
+    ...(last === null ? {} : { lastMessage: lastMessage(last) }),
   };
 }
 
@@ -283,13 +352,32 @@ function scopeBits(value: Json | undefined): number {
   return Number(value);
 }
 
+/** The bits the engine can grant, without any that is not known here. */
+function supportedBits(value: Json): number {
+  if (typeof value !== "bigint" || value < 0n) {
+    throw invalid();
+  }
+  return Number(value & BigInt(ALL_SCOPES));
+}
+
 function node(value: Json): NodeInfo {
   const fields = record(value);
   const effective = fields["effective"];
+  const supported = fields["supported"];
+  const botIds = fields["bot_ids"];
   return {
     id: id(fields["id"]),
     scopes: scopeBits(fields["scopes"]),
     ...(effective === undefined ? {} : { effective: scopeBits(effective) }),
+    ...(supported === undefined ? {} : { supported: supportedBits(supported) }),
+    ...(botIds === undefined
+      ? {}
+      : {
+          bot_ids:
+            botIds === null
+              ? null
+              : list(botIds, MAX_NODE_BOTS).map((entry) => id(entry)),
+        }),
     online: flag(fields["online"]),
     ...nodeNames(fields),
   };
@@ -346,6 +434,7 @@ function clientName(value: Json | undefined): string {
 
 function device(value: Json): Device {
   const fields = record(value);
+  const linked = optional(fields["linked_device_id"] ?? null, id);
   return {
     id: id(fields["id"]),
     kind: text(fields["kind"]),
@@ -354,40 +443,51 @@ function device(value: Json): Device {
     client: optional(fields["client"], clientName),
     last_connected_at: optional(fields["last_connected_at"], time),
     ...nodeNames(fields),
+    ...(linked === null ? {} : { linked_device_id: linked }),
   };
 }
 
-/**
- * One same-origin JSON request: the key, if any, only in the
- * `Authorization` header, no caching or redirects, a bounded reply parsed
- * with exact numbers. A refusal throws `RequestError` with the engine's code.
- * With `limitMs`, a request without its whole reply by then fails.
- */
-export async function request(
+/** The text and headers of an accepted reply; otherwise as `request`. */
+async function exchange(
   method: "GET" | "POST",
   path: string,
   key: string | null,
-  body?: Readonly<Record<string, Body>>,
+  body?: Readonly<Record<string, Body>> | Blob,
   maxBytes = MAX_BODY_BYTES,
   limitMs?: number,
-): Promise<Json> {
-  const headers = new Headers({ Accept: "application/json" });
+  etag: string | null = null,
+): Promise<{
+  readonly raw: string;
+  readonly headers: Headers;
+  readonly unchanged?: true;
+}> {
+  const headers = new Headers({
+    Accept: "application/json",
+    [SCOPES_HEADER]: String(ALL_SCOPES),
+  });
   if (key !== null) {
     headers.set("Authorization", `Bearer ${key}`);
   }
+  if (etag !== null) {
+    headers.set("If-None-Match", etag);
+  }
+  const file = body instanceof Blob;
   if (body !== undefined) {
-    headers.set("Content-Type", "application/json");
+    headers.set("Content-Type", file ? body.type : "application/json");
   }
   const response = await fetch(path, {
     method,
     headers,
-    body: body === undefined ? null : serialize(body),
+    body: body === undefined ? null : file ? body : serialize(body),
     cache: "no-store",
     credentials: "same-origin",
     redirect: "error",
     referrerPolicy: "no-referrer",
     signal: limitMs === undefined ? null : AbortSignal.timeout(limitMs),
   });
+  if (etag !== null && response.status === 304) {
+    return { raw: "", headers: response.headers, unchanged: true };
+  }
   const length = Number(response.headers.get("Content-Length") ?? "0");
   if (length > maxBytes) {
     throw new RequestError(response.status, "invalid");
@@ -399,7 +499,66 @@ export async function request(
   if (!response.ok) {
     throw new RequestError(response.status, errorCode(raw));
   }
-  return parse(raw);
+  return { raw, headers: response.headers };
+}
+
+/**
+ * One same-origin JSON request: the key, if any, only in the
+ * `Authorization` header, no caching or redirects, a bounded reply parsed
+ * with exact numbers. A refusal throws `RequestError` with the engine's code.
+ * A `Blob` is sent as it is, under its own type.
+ * With `limitMs`, a request without its whole reply by then fails.
+ */
+export async function request(
+  method: "GET" | "POST",
+  path: string,
+  key: string | null,
+  body?: Readonly<Record<string, Body>> | Blob,
+  maxBytes?: number,
+  limitMs?: number,
+): Promise<Json> {
+  return parse(
+    (await exchange(method, path, key, body, maxBytes, limitMs)).raw,
+  );
+}
+
+/** A conditional GET. Keep `etag` only with the reply and pairing it came from. */
+export async function requestIfChanged(
+  path: string,
+  key: string,
+  etag: string | null,
+  maxBytes: number,
+  limitMs: number,
+): Promise<{ value: Json; etag: string | null } | null> {
+  const reply = await exchange(
+    "GET",
+    path,
+    key,
+    undefined,
+    maxBytes,
+    limitMs,
+    etag,
+  );
+  return reply.unchanged
+    ? null
+    : {
+        value: parse(reply.raw),
+        etag: reply.headers.get("ETag"),
+      };
+}
+
+/**
+ * As `request`, for a reply whose numbers may be fractions and need not be
+ * exact: they are plain JavaScript numbers.
+ */
+export async function requestPlain(
+  method: "GET",
+  path: string,
+  key: string,
+  maxBytes: number,
+): Promise<unknown> {
+  const { raw } = await exchange(method, path, key, undefined, maxBytes);
+  return JSON.parse(raw);
 }
 
 function errorCode(raw: string): string {
@@ -418,7 +577,14 @@ function errorCode(raw: string): string {
  */
 export async function redeem(token: string): Promise<Paired> {
   const fields = record(
-    await request("POST", "/api/pair", null, { token, kind: "device" }),
+    await request(
+      "POST",
+      "/api/pair",
+      null,
+      { token, kind: "device" },
+      undefined,
+      PAIR_LIMIT_MS,
+    ),
   );
   const key = text(fields["key"]);
   if (!isKey(key) || text(fields["kind"]) !== "device") {
@@ -431,9 +597,23 @@ export async function listBots(key: string): Promise<Bot[]> {
   return list(await request("GET", "/api/bots", key)).map(bot);
 }
 
-/** `POST /api/bots`: adds a bot; resolves to its primary session's ID. */
-export async function createBot(key: string, name: string): Promise<bigint> {
-  const fields = record(await request("POST", "/api/bots", key, { name }));
+/**
+ * `POST /api/bots`: adds a bot, with `ai` as its model if given; resolves to
+ * its primary session's ID.
+ */
+export async function createBot(
+  key: string,
+  name: string,
+  ai?: BotModel,
+): Promise<bigint> {
+  const fields = record(
+    await request("POST", "/api/bots", key, {
+      name,
+      ...(ai === undefined
+        ? {}
+        : { ai: { account_id: ai.accountId, model: ai.model } }),
+    }),
+  );
   return int64(fields["session_id"], 1n);
 }
 
@@ -470,16 +650,34 @@ export async function changeTree(
       key,
       change,
       MAX_BODY_BYTES,
-      organize ? ORGANIZE_LIMIT_MS : undefined,
+      organize
+        ? ORGANIZE_LIMIT_MS
+        : isPlacement(change)
+          ? PLACEMENT_LIMIT_MS
+          : undefined,
     ),
   );
   return organize ? count(changed) : id(changed);
 }
 
-export async function listNodes(key: string): Promise<NodeInfo[]> {
-  return list(
-    await request("GET", "/api/nodes", key, undefined, MAX_DEVICES_BYTES),
-  ).map(node);
+/**
+ * `GET /api/nodes`: the paired nodes, and whether the engine's own browser,
+ * which is none of them, is available; the engine tells that in a header.
+ */
+export async function listNodes(
+  key: string,
+): Promise<{ nodes: NodeInfo[]; defaultBrowser: boolean }> {
+  const { raw, headers } = await exchange(
+    "GET",
+    "/api/nodes",
+    key,
+    undefined,
+    MAX_NODES_BYTES,
+  );
+  return {
+    nodes: list(parse(raw)).map(node),
+    defaultBrowser: headers.get("X-Croffle-Browser") === "1",
+  };
 }
 
 /** `POST /api/nodes/{id}/name`: names the node; null clears its name. */
@@ -497,14 +695,20 @@ export async function renameNode(
   return renamed;
 }
 
+/**
+ * `POST /api/nodes/{id}/scopes`: sets what the node allows and, with
+ * `botIds`, which bots may use it; without it the engine keeps them.
+ */
 export async function grantNode(
   key: string,
   nodeId: number,
   scopes: number,
+  botIds?: readonly number[] | null,
 ): Promise<NodeInfo> {
   return node(
     await request("POST", `/api/nodes/${String(nodeId)}/scopes`, key, {
       scopes,
+      ...(botIds === undefined ? {} : { bot_ids: botIds }),
     }),
   );
 }
@@ -541,15 +745,18 @@ function int64(value: Json | undefined, min: bigint): bigint {
 
 /**
  * One logged event of `sessionId`, held to the same rules as on `/ws`. An
- * absent `created_at_ms`, from an engine before event times, is unknown (0).
+ * absent `created_at_ms`, from an engine before event times, is unknown (0),
+ * and an absent `image_count`, from one before images, is none.
  */
 function chatEvent(value: Json, sessionId: bigint): ChatEvent {
   const fields = record(value);
   const kind = text(fields["kind"]);
   const body = text(fields["text"]);
   const createdAtMs = fields["created_at_ms"];
+  const imageCount = count(fields["image_count"] ?? 0n);
   if (
     !CODE.test(kind) ||
+    !isImageCount(kind, imageCount) ||
     int64(fields["session_id"], 1n) !== sessionId ||
     encoder.encode(body).length > MAX_TEXT_BYTES
   ) {
@@ -564,7 +771,31 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
     approvalId: int64(fields["approval_id"], 0n),
     actorId: int64(fields["actor_id"], 1n),
     createdAtMs: createdAtMs === undefined ? 0n : unixMs(createdAtMs),
+    imageCount,
   });
+}
+
+/**
+ * `POST /api/chat/images`: uploads one JPEG or PNG for a message this device
+ * sends next; resolves to its ID.
+ */
+export async function uploadImage(key: string, image: Blob): Promise<string> {
+  const uploaded = text(
+    record(
+      await request(
+        "POST",
+        "/api/chat/images",
+        key,
+        image,
+        MAX_BODY_BYTES,
+        UPLOAD_LIMIT_MS,
+      ),
+    )["id"],
+  );
+  if (!isImageId(uploaded)) {
+    throw invalid();
+  }
+  return uploaded;
 }
 
 /**

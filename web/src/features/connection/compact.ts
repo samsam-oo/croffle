@@ -1,9 +1,13 @@
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
 
-/** Events a bot's tool call starts with, inside its turn. */
+/**
+ * Events a bot's tool call starts with, inside its turn, and the gallery it
+ * shows there.
+ */
 const TOOL: Readonly<Record<string, true>> = {
   ai_tool: true,
   approval_requested: true,
+  assistant_images: true,
 };
 
 /** Event kinds that start or end an AI turn. */

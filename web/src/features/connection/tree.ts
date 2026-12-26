@@ -33,6 +33,55 @@ export function primaryTree(bots: readonly Bot[]): ChatTree {
   };
 }
 
+/** A change that only puts an item in another place. */
+export type Placement = Extract<
+  TreeChange,
+  { readonly op: "pin" | "move" | "reorder" }
+>;
+
+export function isPlacement(change: TreeChange): change is Placement {
+  return change.op === "pin" || change.op === "move" || change.op === "reorder";
+}
+
+/**
+ * `tree` as the engine arranges it after `change`; `tree` itself when it is
+ * so already or lacks what the change names.
+ */
+export function place(tree: ChatTree, change: Placement): ChatTree {
+  if (change.op === "reorder") {
+    const { order } = tree;
+    if (order === undefined) return tree;
+    const find = (kind: ChatRoot["kind"], id: number) =>
+      order.findIndex((each) => each.kind === kind && each.id === id);
+    const from = find(change.kind, change.id);
+    const beside = find(change.target_kind, change.target_id);
+    const item = order[from];
+    if (item === undefined || beside < 0) return tree;
+    const to = beside - (from < beside ? 1 : 0) + (change.after ? 1 : 0);
+    if (to === from) return tree;
+    const arranged = order.slice();
+    arranged.splice(from, 1);
+    arranged.splice(to, 0, item);
+    return { ...tree, order: arranged };
+  }
+  const at = tree.chats.findIndex((chat) => chat.id === change.id);
+  const chat = tree.chats[at];
+  if (
+    chat === undefined ||
+    (change.op === "pin"
+      ? chat.pinned === change.pinned
+      : chat.folderId === change.folder_id)
+  ) {
+    return tree;
+  }
+  const chats = tree.chats.slice();
+  chats[at] =
+    change.op === "pin"
+      ? { ...chat, pinned: change.pinned }
+      : { ...chat, folderId: change.folder_id };
+  return { ...tree, chats };
+}
+
 function isId(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0;
 }

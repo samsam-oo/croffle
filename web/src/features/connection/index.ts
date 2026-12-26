@@ -1,5 +1,6 @@
 export type {
   Bot,
+  BotModel,
   ChatEvent,
   ChatFolder,
   ChatHistory,
@@ -10,6 +11,8 @@ export type {
   Engine,
   EngineStatus,
   HistoryPage,
+  LastMessage,
+  LinkNeed,
   ModelOverride,
   NodeInfo,
   TreeChange,
@@ -17,9 +20,13 @@ export type {
 export { compactTurn } from "./compact";
 export {
   MAX_FRAME_BYTES,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES,
+  MAX_IMAGES_BYTES,
   PROTOCOL,
   authenticateFrame,
   takeConnectFragment,
+  takeNotificationFragment,
   takePairingFragment,
 } from "./protocol";
 export {
