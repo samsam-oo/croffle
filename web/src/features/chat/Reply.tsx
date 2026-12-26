@@ -41,6 +41,7 @@ const VISIBLE = /[^\s#>*+`~=_|-]/u;
 export function Reply({
   reply,
   bot,
+  photo = "",
   name = bot.name,
   accounts,
   engine,
@@ -58,6 +59,7 @@ export function Reply({
   readonly reply: ReplyData;
   /** The bot that speaks. */
   readonly bot: Bot;
+  readonly photo?: string;
   /** What it is called, told apart from bots of the same name. */
   readonly name?: string;
   /** What each AI account is called, by its ID; without those not known. */
@@ -116,7 +118,7 @@ export function Reply({
     >
       {/* Centered on a one-line bubble. */}
       <Arrival arriving={arriving} effect="fade" className="w-8 shrink-0 pt-1">
-        {start ? <BotAvatar name={bot.name} /> : null}
+        {start ? <BotAvatar name={bot.name} photo={photo} /> : null}
       </Arrival>
       <Arrival
         arriving={arriving}

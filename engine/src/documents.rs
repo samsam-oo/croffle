@@ -2,7 +2,9 @@
 //! SOUL and MEMORY, plus the one USER profile every bot shares, all rows of
 //! `croffle.documents`.
 //!
-//! Every caller goes through [`execute`] with one JSON request whose `op`
+//! The paired-device profile and memory browser ([`profile`]) use the same
+//! document store, versions, and change events. Other callers go through
+//! [`execute`] with one JSON request whose `op`
 //! is `context`, `read`, `history`, `search`, `create`, `edit`, or `link`:
 //!
 //! - an active device through `POST /api/documents` ([`handle`]) with the
@@ -110,6 +112,7 @@ macro_rules! dream_topic {
 
 pub(crate) mod embeddings;
 pub mod idle;
+pub(crate) mod profile;
 pub(crate) mod search;
 mod store;
 
@@ -152,6 +155,8 @@ op is one of: \
 {\"op\":\"create\",\"title\":\"…\",\"content\":\"<Markdown>\",\"summary\"?,\"tags\"?:[…],\"aliases\"?:[…],\
 \"status\"?,\"metadata\"?:{…},\"links\"?:[ids],\"sources\"?:[event cursors]}; \
 {\"op\":\"edit\",\"id\":n,\"version\":n, …any create fields} changes only the given fields; \
+only in a private app chat when the owner explicitly renames this bot, include \
+\"bot_name\":\"<new name>\" (1–64 characters) in that same SOUL edit; \
 {\"op\":\"link\",\"id\":n,\"version\":n,\"target_id\":n,\"remove\"?:true} adds or removes one outbound link. \
 version is the Document version you last read; a stale one is conflict, so read again. \
 status is active (default), proposed, accepted, superseded, or archived; record decisions \
@@ -334,6 +339,18 @@ async fn announce(
         ..v1::Event::default()
     };
     events::append_in(tx, actor.device(), event).await?;
+    if document["role"] == "soul" {
+        events::append_in(
+            tx,
+            actor.device(),
+            v1::Event {
+                kind: "bot_profile_changed".to_owned(),
+                bot_id: bot,
+                ..v1::Event::default()
+            },
+        )
+        .await?;
+    }
     Ok(true)
 }
 

@@ -38,6 +38,8 @@ mod nodes;
 mod notifications;
 mod organize;
 mod people;
+mod profile;
+mod profile_library;
 mod schedules;
 mod settings;
 mod socket;

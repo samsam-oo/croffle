@@ -16,9 +16,16 @@
  * entry remembers it with its message, and without that the app picks one.
  * Never put titles, message text, or anything secret here.
  */
-import { useLayoutEffect, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { MAX_MEMBERS } from "../connection/tree";
+import type { Bot } from "../connection/types";
 
 type RouteParam = "chat" | "settings";
 
@@ -48,6 +55,8 @@ const PREVIEW_HASH = "#design-preview-app";
 interface EntryState {
   /** The chat page under the settings; null where the path names it. */
   readonly backgroundChat?: unknown;
+  /** An overlay for this workspace mount only, never part of a copied link. */
+  botProfile?: { readonly mount: string; readonly id: number };
 }
 
 /**
@@ -247,6 +256,62 @@ function subscribe(onChange: () => void): () => void {
   };
 }
 
+function changed(): void {
+  browserMoved = false;
+  for (const notify of listeners) {
+    notify();
+  }
+}
+
+interface ProfileNavigation {
+  readonly active: Bot | null;
+  readonly online: boolean;
+  readonly show: (id: number) => void;
+  readonly close: () => void;
+}
+
+export const ProfileContext = createContext<ProfileNavigation | null>(null);
+
+/**
+ * A profile takes Settings' place or opens over the conversation. Keep the
+ * address (including any message or draft), but give Back one step to the
+ * caller. An old history entry must never open another pairing's profile.
+ */
+export function useProfileNavigation(
+  bots: readonly Bot[],
+  online: boolean,
+): ProfileNavigation {
+  const [mount] = useState(() =>
+    crypto.getRandomValues(new Uint32Array(4)).join("-"),
+  );
+  const selected = useSyncExternalStore(subscribe, () => {
+    const profile = (window.history.state as EntryState | null)?.botProfile;
+    return profile?.mount === mount ? profile.id : null;
+  });
+  const active =
+    selected === null
+      ? null
+      : (bots.find((bot) => bot.id === selected) ?? null);
+  return useMemo<ProfileNavigation>(
+    () => ({
+      active,
+      online,
+      show(id) {
+        const state = window.history.state as EntryState | null;
+        window.history.pushState({ ...state, botProfile: { mount, id } }, "");
+        changed();
+      },
+      close() {
+        const profile = (window.history.state as EntryState | null)?.botProfile;
+        if (profile?.mount === mount && profile.id === active?.id) {
+          window.history.back();
+        }
+      },
+    }),
+    [active, mount, online],
+  );
+}
+
 /**
  * Whether the browser already animated the way to the open page, such as a
  * swipe back on a phone, so that the app adds no movement of its own.
@@ -401,7 +466,8 @@ export function navigate(
   mode: "push" | "replace" = "push",
 ): void {
   const before = currentRoute();
-  if (before[name] === value) {
+  const previous = window.history.state as EntryState | null;
+  if (before[name] === value && previous?.botProfile === undefined) {
     cleanAddress();
     return;
   }
@@ -414,18 +480,16 @@ export function navigate(
   url.pathname = page === null ? "/" : page === LIST ? root : `${root}/${path}`;
   url.search = query;
   const state: EntryState = {
-    ...(window.history.state as EntryState | null),
+    ...previous,
     backgroundChat: settings === null ? null : chat,
   };
+  delete state.botProfile;
   if (mode === "push" && (name === "settings" || settings === null)) {
     window.history.pushState(state, "", url);
   } else {
     window.history.replaceState(state, "", url);
   }
-  browserMoved = false;
-  for (const notify of listeners) {
-    notify();
-  }
+  changed();
 }
 
 /** The element ID of the panel with the approvals of linked channels. */

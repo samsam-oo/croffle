@@ -1,10 +1,12 @@
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useContext, useId, useMemo, useState, type ReactNode } from "react";
 
 import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
 import type { Bot, Engine } from "../connection";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
+import { ProfileContext } from "../shell/navigation";
+import { Button } from "../../ui";
 import { Composer } from "./Composer";
 import { participantsOf } from "./mention";
 import { RecipientPicker } from "./RecipientPicker";
@@ -110,6 +112,7 @@ export function NewChat({
   readonly onChoose: (to: Recipients) => void;
 }) {
   const headingId = useId();
+  const profiles = useContext(ProfileContext);
   const { engine, draft, to, drafts } = local;
   const { bots } = engine;
   const labels = useMemo(() => botLabels(bots), [bots]);
@@ -171,22 +174,42 @@ export function NewChat({
               new-chat-row:flex-row new-chat-row:items-center new-chat-row:gap-2
             "
           >
-            <RecipientPicker
-              bots={bots}
-              labels={labels}
-              to={shared ? [] : to}
-              friends={friends}
-              selected={selected}
-              wide={wide}
-              disabled={draft.sending || (shared && people?.busy === true)}
-              onChoose={(next) => {
-                if (shared) setKeys([]);
-                onChoose(next);
-              }}
-              onSelect={(next) => {
-                setKeys(next.map((choice) => choice.key));
-              }}
-            />
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <RecipientPicker
+                bots={bots}
+                labels={labels}
+                to={shared ? [] : to}
+                friends={friends}
+                selected={selected}
+                wide={wide}
+                disabled={draft.sending || (shared && people?.busy === true)}
+                onChoose={(next) => {
+                  if (shared) setKeys([]);
+                  onChoose(next);
+                }}
+                onSelect={(next) => {
+                  setKeys(next.map((choice) => choice.key));
+                }}
+              />
+              {!shared &&
+              to.length === 1 &&
+              lead !== undefined &&
+              profiles !== null ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Open profile for ${lead.name}`}
+                  aria-haspopup="dialog"
+                  disabled={!profiles.online || draft.sending}
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    profiles.show(lead.id);
+                  }}
+                >
+                  Profile
+                </Button>
+              ) : null}
+            </div>
             {shared || to.length < 2 ? null : (
               <p
                 className="

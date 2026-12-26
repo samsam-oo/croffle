@@ -723,6 +723,36 @@ async fn risky_commands_follow_the_approval_policy() {
     env.finish(&[&client.access, TOKEN_A]).await;
 }
 
+/// A connected app also has `user` events under the owner's device, but
+/// they are not private owner instructions to rename this bot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_app_cannot_rename_the_bot() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    env.commands("auto").await;
+    let client = env.connect(env.alpha, &CHAT).await;
+    let context = env.document(env.alpha, "context", json!({})).await;
+    let soul = &context["soul"];
+    let rename = json!({"op":"edit","id":soul["id"],"version":soul["version"],
+        "bot_name":"Changed","content":"I am Changed."});
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes.actions(&[format!("/doc {rename}")]);
+    env.ask(&client.access, "Rename yourself").await;
+    let calls = env.fakes.lines("tool-claude-alpha");
+    assert!(
+        calls.last().is_some_and(|line| line.contains("forbidden")),
+        "{calls:?}"
+    );
+    let current = env.document(env.alpha, "context", json!({})).await;
+    assert_eq!(current["soul"], *soul);
+    assert_eq!(
+        env.count("SELECT count(*) FROM croffle.bots WHERE name = 'Alpha'")
+            .await,
+        1
+    );
+    env.finish(&[&client.access, TOKEN_A]).await;
+}
+
 /// Managing croffle is for what the user asks in croffle: an app's message
 /// never reaches `/manage`, though the bot has the permission and the same
 /// words typed by the user in that very chat ask for an approval.

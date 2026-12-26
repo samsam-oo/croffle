@@ -30,7 +30,8 @@
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
 //! [`crate::chat`]), `POST /api/schedules` (see [`ai::tools::schedule`]),
 //! `POST /api/manage` (see `ai/tools/manage.rs`),
-//! `POST /api/documents` (see [`crate::documents`]), `GET`/`POST /api/mcp`
+//! `POST /api/documents` and `POST /api/bots/profile` (see [`crate::documents`]),
+//! `GET`/`POST /api/mcp`
 //! (see `mcp.rs`), `GET`/`POST /api/mcp/oauth` and its redirect target
 //! `GET /api/mcp/oauth/callback` with the fixed pages
 //! `GET /mcp/oauth/connected` and `GET /mcp/oauth/failed`, and
@@ -55,7 +56,7 @@
 //! webhook deliveries (bounded by `channels::webhook::MAX_BYTES`), the
 //! form of `/oauth/token`, and the picture of `POST /api/chat/images`
 //! (bounded by `images::MAX_BYTES`) included, accept a request body, bounded by
-//! [`MAX_JSON_BYTES`] except for `/api/documents`, bounded by
+//! [`MAX_JSON_BYTES`] except for `/api/documents` and `/api/bots/profile`, bounded by
 //! [`MAX_DOCUMENT_BYTES`], `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
 //! `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
 //! `/api/ai/dreams`, bounded by [`MAX_IDEA_BYTES`],
@@ -131,7 +132,7 @@ use crate::{
 pub const MAX_URI_LEN: usize = 2048;
 /// Largest accepted JSON request body, in bytes.
 pub const MAX_JSON_BYTES: usize = 1024;
-/// Largest accepted JSON request body of `POST /api/documents`, in bytes.
+/// Largest JSON body of `POST /api/documents` or `POST /api/bots/profile`, in bytes.
 pub const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
 /// Largest accepted JSON request body of `POST /api/ai/settings`, in bytes:
 /// a bot's largest AI order ([`MAX_STEPS`](crate::settings::MAX_STEPS)
@@ -455,6 +456,10 @@ pub fn router(state: AppState) -> Router {
             get(account(api::bots))
                 .post(account(api::create_bot))
                 .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/bots/profile",
+            post(account(documents::profile::handle)).fallback(method_not_allowed),
         )
         .route(
             "/api/people",
@@ -1007,7 +1012,7 @@ fn body_limit(path: &str) -> Option<usize> {
             .and_then(|rest| rest.strip_suffix(suffix))
             .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
     };
-    if path == "/api/documents" {
+    if matches!(path, "/api/documents" | "/api/bots/profile") {
         Some(MAX_DOCUMENT_BYTES)
     } else if path == "/api/manage" {
         Some(MAX_MANAGE_BYTES)

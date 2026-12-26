@@ -1493,7 +1493,11 @@ export class EngineClient {
     }
     // The replay before Ready is published at once with Ready.
     if (this.#ready) {
-      if (event.kind === "bot" || event.kind === "session") {
+      if (
+        event.kind === "bot" ||
+        event.kind === "session" ||
+        event.kind === "bot_profile_changed"
+      ) {
         this.#fetch("bots");
       }
       if (TREE_CHANGES[event.kind] === true) {

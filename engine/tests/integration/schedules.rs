@@ -756,6 +756,31 @@ async fn scheduled_turns_bypass_no_approval() {
     env.finish().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_cannot_rename_the_bot_in_a_private_chat() {
+    let env = Env::start_in(ApprovalMode::Auto).await;
+    let soul: i64 =
+        sqlx::query_scalar("SELECT soul_document_id FROM croffle.bot_contexts WHERE bot_id = $1")
+            .bind(env.bot)
+            .fetch_one(&env.pool)
+            .await
+            .expect("SOUL");
+    env.add("prompt", "Write the weekly report", -1, "once", None)
+        .await;
+    let rename = json!({"op":"edit","id":soul,"version":1,"bot_name":"Changed"});
+    env.fakes.plan("codex", TOKEN_A, "tools");
+    env.fakes.actions(&[format!("/doc {rename}")]);
+    assert_eq!(env.pass().await, 1);
+    let answers = env.answers();
+    assert_eq!(answers.len(), 1);
+    assert!(
+        !answers[0].0 && answers[0].1.contains("forbidden"),
+        "{answers:?}"
+    );
+    assert_eq!(env.count("croffle.document_versions").await, 0);
+    env.finish().await;
+}
+
 /// Nobody may be there to answer a scheduled turn: a question of its AI is
 /// refused at once instead of holding the turn, and shows no card.
 #[tokio::test(flavor = "multi_thread")]

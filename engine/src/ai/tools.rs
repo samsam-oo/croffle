@@ -167,7 +167,8 @@
 //! its fault code; a success only of a `/memory` call or `context`, as `ok`,
 //! which tells how long it took. An `edit` or `link`
 //! of the bot's SOUL document is at most [`MAX_CHAT_TEXT_BYTES`] and runs
-//! with `approved` set. When the bot's policy sets SOUL changes to
+//! with `approved` set. Only an owner's private app turn may include a
+//! roster rename (`bot_name`) in that edit. When the bot's policy sets SOUL changes to
 //! [`ApprovalMode::Auto`] it is logged like a MEMORY change. Under
 //! [`ApprovalMode::Manual`] it waits for an approval like a risky action,
 //! with the exact action text as the
@@ -662,6 +663,27 @@ async fn structured(
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
     if verb == "/doc" {
+        if let Some(name) = request.get("bot_name") {
+            // Refuse before a proposal can be shown. Automatic turns are
+            // not interactive. Connected apps *do* produce user events, but
+            // their sessions are permanently marked, even after revocation.
+            if op != "edit" {
+                return Err(Fault::Invalid);
+            }
+            crate::chat::bot_name(name.as_str().ok_or(Fault::Invalid)?)?;
+            schedule::interactive(context).await?;
+            let direct: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1 \
+                 AND bot_id = $2 AND members = '{}' AND NOT channel_only AND NOT connected_app)",
+            )
+            .bind(context.session)
+            .bind(context.bot)
+            .fetch_one(context.pool)
+            .await?;
+            if !direct {
+                return Err(Fault::Forbidden);
+            }
+        }
         return doc(context, &auth, action, op, request)
             .await
             .map(Into::into);
@@ -775,6 +797,9 @@ async fn doc(
         None
     };
     let soul = op != "read" && role == Some(Role::Soul);
+    if request.contains_key("bot_name") && !soul {
+        return Err(Fault::Invalid);
+    }
     if soul && action.len() > MAX_CHAT_TEXT_BYTES {
         return Err(Fault::Invalid);
     }

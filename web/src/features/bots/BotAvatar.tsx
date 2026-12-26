@@ -156,21 +156,20 @@ function hash(name: string): number {
 }
 
 /**
- * Decorative round landscape print for a bot, chosen from its name so the
- * same bot looks the same everywhere: roster row, chat header, and replies.
- * The bot name is always rendered as text next to it.
+ * A bot's own photo when available, otherwise its name's landscape print.
+ * The bot name is rendered separately as text.
  */
 export function BotAvatar({
   name,
+  photo = "",
   size = "md",
 }: {
   readonly name: string;
-  /** sm: 20px for compact rows such as the chat explorer; md 32px; lg 40px. */
-  readonly size?: "sm" | "md" | "lg";
+  /** Only an inline JPEG from the paired engine or the profile editor. */
+  readonly photo?: string;
+  readonly size?: "sm" | "md" | "lg" | "xl" | "header";
 }) {
-  const h = hash(name);
-  const scene = scenes[h % scenes.length];
-  const ink = inks[Math.floor(h / scenes.length) % inks.length];
+  const h = photo === "" ? hash(name) : 0;
   return (
     <span
       aria-hidden="true"
@@ -179,12 +178,26 @@ export function BotAvatar({
         size === "sm" && "h-5 w-5",
         size === "md" && "h-8 w-8",
         size === "lg" && "h-10 w-10",
-        ink,
+        size === "xl" && "h-20 w-20",
+        size === "header" &&
+          `
+            h-8 w-8
+            sm:h-10 sm:w-10
+          `,
+        photo === "" && inks[Math.floor(h / scenes.length) % inks.length],
       )}
     >
-      <svg viewBox="0 0 40 40" className="h-full w-full">
-        {scene}
-      </svg>
+      {photo === "" ? (
+        <svg viewBox="0 0 40 40" className="h-full w-full">
+          {scenes[h % scenes.length]}
+        </svg>
+      ) : (
+        <img
+          alt=""
+          src={`data:image/jpeg;base64,${photo}`}
+          className="h-full w-full object-cover"
+        />
+      )}
     </span>
   );
 }

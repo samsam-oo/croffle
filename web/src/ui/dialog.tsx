@@ -142,6 +142,35 @@ export function DialogContent({
 }
 
 /**
+ * A full-height panel on the right, full screen on phones. The caller
+ * supplies the title, close action and scrolling region inside the safe area.
+ */
+export function SideSheetContent({
+  children,
+  ...props
+}: Omit<ComponentProps<typeof DialogPrimitive.Content>, "className">) {
+  return (
+    <DialogScrim className="animate-fade-in overflow-hidden">
+      <DialogPrimitive.Content
+        data-slot="dialog-content"
+        data-variant="side-sheet"
+        className="
+          relative z-modal ml-auto flex app-viewport w-full min-w-0 flex-col
+          overflow-hidden edge-top edge-right edge-bottom edge-left
+          bg-background safe-bottom text-foreground
+          focus:outline-none
+          motion-safe:animate-pane-in
+          md:side-sheet-width md:rounded-l-2xl
+        "
+        {...props}
+      >
+        {children}
+      </DialogPrimitive.Content>
+    </DialogScrim>
+  );
+}
+
+/**
  * A bottom-anchored sheet with a draggable handle and Radix's normal
  * Escape/backdrop dismissal. The handle alone captures pointer input, keeping
  * the sheet body available for its own scrolling and controls.

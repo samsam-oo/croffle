@@ -2326,6 +2326,12 @@ async fn group_turns_act_as_the_answering_bot_and_history_stays_in_its_chat() {
         (&json!(lead_soul), &json!(lead_memory))
     );
 
+    // Even the room's lead cannot turn a group request into a roster rename.
+    let rename = json!({"op":"edit","id":lead_soul,"version":1,"bot_name":"New name"});
+    env.fakes.actions(&[format!("/doc {rename}")]);
+    env.say(room, "Rename yourself").await;
+    assert_eq!(env.answers("alpha"), [fault("forbidden")]);
+
     // Bea keeps a task and a skill from the room, both its own.
     let (title, summary) = ("Room notes", "Summing up a room");
     env.fakes.actions(&[
