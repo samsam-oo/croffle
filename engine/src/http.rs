@@ -1,6 +1,7 @@
 //! HTTP routes and request hardening.
 //!
 //! Routes: `/healthz` (readiness), `POST /api/pair`, `GET`/`POST /api/bots`,
+//! `GET`/`POST /api/accounts` and `GET`/`POST /api/social`,
 //! `POST /api/nodes/pair` and `GET`/`POST /api/nodes/linked` (see
 //! [`crate::api`]), `GET`/`POST /api/people`, `GET /api/people/pending` and
 //! machine-only `POST /api/people/exchange` (see [`crate::people`]),
@@ -22,7 +23,8 @@
 //! (see [`crate::notifications`]), `GET /api/ai`,
 //! `POST /api/ai/accounts`, `POST /api/ai/rename`, `POST /api/ai/settings`,
 //! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/approvals`,
-//! `GET`/`POST /api/ai/learning`, `GET`/`POST /api/ai/permissions`, and
+//! `GET`/`POST /api/ai/learning`, `GET /api/ai/dreams`,
+//! `GET`/`POST /api/ai/permissions`, and
 //! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/models`
 //! (see [`crate::ai::catalog`]), `POST /api/ai/login`
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
@@ -65,7 +67,8 @@
 //! `integrations::choices::MAX_BYTES`, `/api/asking`, bounded by
 //! `ai::tools::asking::MAX_BYTES`, `/api/channels`, bounded by
 //! [`MAX_CHANNELS_BYTES`], `/api/people` and `/api/people/exchange`, bounded
-//! by [`MAX_PEOPLE_BYTES`], `/mcp` and `/api/connect`, bounded by
+//! by [`MAX_PEOPLE_BYTES`], `/api/accounts` and `/api/social`, bounded by
+//! [`MAX_ACCOUNTS_BYTES`] and [`MAX_SOCIAL_BYTES`], `/mcp` and `/api/connect`, bounded by
 //! [`MAX_CONNECT_BYTES`], and `/oauth/register` and `/oauth/token`, bounded
 //! by [`MAX_OAUTH_BYTES`]. Routes take no query string (credentials never
 //! travel in URLs), with two exceptions that OAuth requires and that are
@@ -83,25 +86,30 @@
 //! [`MCP_OAUTH_TIMEOUT`], `POST /api/integrations`, which waits for an
 //! integration provider, bounded by [`INTEGRATIONS_TIMEOUT`],
 //! `POST /api/channels`, which waits for a chat platform, bounded by
-//! [`CHANNELS_TIMEOUT`], `POST /api/people`, which can wait for AI and the
+//! [`CHANNELS_TIMEOUT`], `POST /api/accounts`, which can provision a
+//! workspace, bounded by [`ACCOUNTS_TIMEOUT`], `POST /api/people`, which can wait for AI and the
 //! room host, bounded by [`PEOPLE_TIMEOUT`], `POST /api/chat/tree`, whose Organize waits for
 //! the helper AI, bounded by [`TREE_TIMEOUT`], `POST /api/manage`, which may
 //! run any of these, bounded by [`MANAGE_TIMEOUT`], `POST /mcp`, bounded
 //! by [`CONNECT_TIMEOUT`], and `POST /api/chat/images`, whose picture can
 //! take long on a slow network, bounded by [`IMAGE_TIMEOUT`].
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
+use axum::handler::Handler;
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
+use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 
+use crate::accounts::{self, Accounts, Registry};
 use crate::ai::{self, Ai};
 use crate::auth::Auth;
 use crate::channels::{self, Channels};
@@ -153,6 +161,10 @@ pub const MAX_INTEGRATIONS_BYTES: usize = 8 * 1024;
 pub const MAX_CHANNELS_BYTES: usize = 128 * 1024;
 /// A shared room request, including an owner's fully escaped reply and rule.
 pub const MAX_PEOPLE_BYTES: usize = 64 * 1024;
+/// A profile update with an encoded avatar.
+pub const MAX_ACCOUNTS_BYTES: usize = 128 * 1024;
+/// A sharing update with escaped rules for every one of 64 bots.
+pub const MAX_SOCIAL_BYTES: usize = 544 * 1024;
 /// Largest accepted JSON request body of `POST /api/manage`, in bytes: two
 /// of the longest secrets a channel takes, even fully escaped, fit.
 pub const MAX_MANAGE_BYTES: usize = 64 * 1024;
@@ -168,6 +180,8 @@ pub const MAX_OAUTH_BYTES: usize = 8 * 1024;
 pub const MAX_AUTHORIZE_URI_LEN: usize = 8 * 1024;
 /// Upper bound for handling one request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Issuing an invitation can create and migrate a PostgreSQL database.
+pub const ACCOUNTS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Upper bound for `POST /api/mcp/oauth` and its redirect target, which
 /// contact an MCP server's authorization server.
 pub const MCP_OAUTH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -241,6 +255,10 @@ const JSON_ROUTES: &[&str] = &[
 /// Shared state of the HTTP layer.
 #[derive(Clone)]
 pub struct AppState {
+    // Only the entry state keeps the registry alive, never the states
+    // registered in it or held by its workers.
+    registry: Option<Arc<Registry>>,
+    pub(crate) accounts: Accounts,
     pub(crate) pool: PgPool,
     pub(crate) auth: Auth,
     pub(crate) events: Events,
@@ -306,10 +324,30 @@ impl AppState {
     /// [`AppState::with_ai`], reaching nodes and the default browser through
     /// `nodes`.
     pub fn with_nodes(pool: PgPool, ai: Ai, nodes: Hub) -> Self {
+        let registry = Arc::new(Registry::default());
+        let accounts = Accounts::new(pool.clone(), pool.clone(), &registry, None);
+        let mut state = Self::workspace(pool, ai, nodes, accounts, chat::Drain::default());
+        state.registry = Some(registry);
+        state.register(None);
+        state
+    }
+
+    pub(crate) fn workspace(
+        pool: PgPool,
+        ai: Ai,
+        nodes: Hub,
+        accounts: Accounts,
+        drain: chat::Drain,
+    ) -> Self {
         let events = Events::new(pool.clone());
+        let auth = Auth::for_account(pool.clone(), accounts.clone());
+        let chat = Chat::new(pool.clone(), events.clone(), ai.clone(), nodes.clone())
+            .with_runtime(auth.clone(), drain);
         Self {
-            auth: Auth::new(pool.clone()),
-            chat: Chat::new(pool.clone(), events.clone(), ai.clone(), nodes.clone()),
+            registry: None,
+            accounts,
+            auth,
+            chat,
             events,
             nodes,
             ai,
@@ -322,6 +360,27 @@ impl AppState {
             web: None,
             pool,
         }
+    }
+
+    fn register(&self, initial: Option<&'static str>) {
+        if let Some(registry) = &self.registry {
+            registry.bind(
+                || Self {
+                    registry: None,
+                    web: None,
+                    ..self.clone()
+                },
+                initial,
+            );
+        }
+    }
+
+    /// Open and check all workspaces, then start each active account's
+    /// workers. Call once before serving; `initial` is the default AI
+    /// provider from configuration for a new database.
+    pub async fn start_accounts(&self, initial: &'static str) -> Result<(), Fault> {
+        self.register(Some(initial));
+        self.accounts.start().await
     }
 
     /// The same state, deciding new gated actions of bots without stored
@@ -344,44 +403,87 @@ impl AppState {
     }
 }
 
+/// Bind State before axum extracts it. Only device endpoints use this
+/// adapter: pairing and upgrades select by token and first frame instead.
+/// The selected handler still authenticates the entire key.
+#[derive(Clone)]
+pub(crate) struct Account<H>(H);
+
+pub(crate) fn account<H>(handler: H) -> Account<H> {
+    Account(handler)
+}
+
+impl<H, T> Handler<T, AppState> for Account<H>
+where
+    H: Handler<T, AppState>,
+    T: 'static,
+{
+    type Future = BoxFuture<'static, Response>;
+
+    fn call(self, request: Request, state: AppState) -> Self::Future {
+        Box::pin(async move {
+            match accounts::routing::select(&state, request.headers()).await {
+                Ok(selected) => self.0.call(request, selected.unwrap_or(state)).await,
+                Err(error) => fault(error),
+            }
+        })
+    }
+}
+
 /// Builds the engine's HTTP application.
 pub fn router(state: AppState) -> Router {
+    state.register(None);
     let guarded = Router::new()
         .route("/api/pair", post(api::pair).fallback(method_not_allowed))
         .route(
+            "/api/accounts",
+            get(account(accounts::api::get))
+                .post(account(accounts::api::post))
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/social",
+            get(account(accounts::social::get))
+                .post(account(accounts::social::post))
+                .fallback(method_not_allowed),
+        )
+        .route(
             "/api/bots",
-            get(api::bots)
-                .post(api::create_bot)
+            get(account(api::bots))
+                .post(account(api::create_bot))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/people",
-            get(people::get)
-                .post(people::post)
+            get(account(people::get))
+                .post(account(people::post))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/people/pending",
-            get(people::pending).fallback(method_not_allowed),
+            get(account(people::pending)).fallback(method_not_allowed),
         )
-        .route("/api/nodes", get(nodes::list).fallback(method_not_allowed))
+        .route(
+            "/api/nodes",
+            get(account(nodes::list)).fallback(method_not_allowed),
+        )
         .route(
             "/api/nodes/pair",
-            post(api::pair_node).fallback(method_not_allowed),
+            post(account(api::pair_node)).fallback(method_not_allowed),
         )
         .route(
             "/api/nodes/linked",
-            get(api::linked_node)
-                .post(api::invite_linked_node)
+            get(account(api::linked_node))
+                .post(account(api::invite_linked_node))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/nodes/{id}/scopes",
-            post(nodes::set_scopes).fallback(method_not_allowed),
+            post(account(nodes::set_scopes)).fallback(method_not_allowed),
         )
         .route(
             "/api/nodes/{id}/name",
-            post(nodes::set_name).fallback(method_not_allowed),
+            post(account(nodes::set_name)).fallback(method_not_allowed),
         )
         .route(
             "/api/nodes/{id}/screen",
@@ -401,167 +503,176 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/mcp/nodes/{id}",
-            get(nodes::mcp::catalog).fallback(method_not_allowed),
+            get(account(nodes::mcp::catalog)).fallback(method_not_allowed),
         )
         .route(
             "/api/devices",
-            get(api::devices).fallback(method_not_allowed),
+            get(account(api::devices)).fallback(method_not_allowed),
         )
         .route(
             "/api/devices/{id}/revoke",
-            post(api::revoke_device).fallback(method_not_allowed),
+            post(account(api::revoke_device)).fallback(method_not_allowed),
         )
         .route(
             "/api/chat/history",
-            post(api::chat_history).fallback(method_not_allowed),
+            post(account(api::chat_history)).fallback(method_not_allowed),
         )
         .route(
             "/api/chat/images",
-            post(images::upload).fallback(method_not_allowed),
+            post(account(images::upload)).fallback(method_not_allowed),
         )
         .route(
             "/api/chat/images/{cursor}/{index}",
-            get(images::read).fallback(method_not_allowed),
+            get(account(images::read)).fallback(method_not_allowed),
         )
         .route(
             "/api/telemetry",
-            get(telemetry::get)
-                .post(telemetry::set)
+            get(account(telemetry::get))
+                .post(account(telemetry::set))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/telemetry/report",
-            post(telemetry::report).fallback(method_not_allowed),
+            post(account(telemetry::report)).fallback(method_not_allowed),
         )
         .route(
             "/api/notifications",
-            get(notifications::get)
-                .post(notifications::set)
+            get(account(notifications::get))
+                .post(account(notifications::set))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/notifications/web",
-            get(notifications::get_web)
-                .post(notifications::set_web)
+            get(account(notifications::get_web))
+                .post(account(notifications::set_web))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/notifications/binding",
-            get(notifications::live::binding).fallback(method_not_allowed),
+            get(account(notifications::live::binding)).fallback(method_not_allowed),
         )
         .route(
             "/api/notifications/preview",
-            post(notifications::live::preview).fallback(method_not_allowed),
+            post(account(notifications::live::preview)).fallback(method_not_allowed),
         )
-        .route("/api/ai", get(ai::data::list).fallback(method_not_allowed))
+        .route(
+            "/api/ai",
+            get(account(ai::data::list)).fallback(method_not_allowed),
+        )
         .route(
             "/api/ai/accounts",
-            post(ai::data::create).fallback(method_not_allowed),
+            post(account(ai::data::create)).fallback(method_not_allowed),
         )
         .route(
             "/api/ai/rename",
-            post(ai::data::rename).fallback(method_not_allowed),
+            post(account(ai::data::rename)).fallback(method_not_allowed),
         )
         .route(
             "/api/ai/settings",
-            post(ai::data::settings).fallback(method_not_allowed),
+            post(account(ai::data::settings)).fallback(method_not_allowed),
         )
         .route(
             "/api/ai/helper",
-            get(ai::data::get_helper)
-                .post(ai::data::set_helper)
+            get(account(ai::data::get_helper))
+                .post(account(ai::data::set_helper))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/ai/approvals",
-            get(ai::data::approvals)
-                .post(ai::data::set_approvals)
+            get(account(ai::data::approvals))
+                .post(account(ai::data::set_approvals))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/ai/learning",
-            get(ai::data::learning)
-                .post(ai::data::set_learning)
+            get(account(ai::data::learning))
+                .post(account(ai::data::set_learning))
                 .fallback(method_not_allowed),
         )
         .route(
+            "/api/ai/dreams",
+            get(account(ai::data::dreams)).fallback(method_not_allowed),
+        )
+        .route(
             "/api/ai/permissions",
-            get(ai::data::permissions)
-                .post(ai::data::set_permissions)
+            get(account(ai::data::permissions))
+                .post(account(ai::data::set_permissions))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/ai/asking",
-            get(ai::tools::asking::preferences::get)
-                .post(ai::tools::asking::preferences::set)
+            get(account(ai::tools::asking::preferences::get))
+                .post(account(ai::tools::asking::preferences::set))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/ai/remove",
-            post(ai::data::remove).fallback(method_not_allowed),
+            post(account(ai::data::remove)).fallback(method_not_allowed),
         )
         .route(
             "/api/ai/models",
-            post(ai::catalog::handle).fallback(method_not_allowed),
+            post(account(ai::catalog::handle)).fallback(method_not_allowed),
         )
         .route(
             "/api/ai/login",
-            post(ai::login::handle).fallback(method_not_allowed),
+            post(account(ai::login::handle)).fallback(method_not_allowed),
         )
         .route(
             "/api/ai/cancel",
-            post(chat::cancel).fallback(method_not_allowed),
+            post(account(chat::cancel)).fallback(method_not_allowed),
         )
         .route(
             "/api/chat/tree",
-            get(chat::tree::get)
-                .post(chat::tree::post)
+            get(account(chat::tree::get))
+                .post(account(chat::tree::post))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/schedules",
-            post(ai::tools::schedule::handle).fallback(method_not_allowed),
+            post(account(ai::tools::schedule::handle)).fallback(method_not_allowed),
         )
         .route(
             "/api/manage",
-            post(ai::tools::manage::handle).fallback(method_not_allowed),
+            post(account(ai::tools::manage::handle)).fallback(method_not_allowed),
         )
         .route(
             "/api/documents",
-            post(documents::handle).fallback(method_not_allowed),
+            post(account(documents::handle)).fallback(method_not_allowed),
         )
         .route(
             "/api/mcp",
-            get(mcp::get).post(mcp::post).fallback(method_not_allowed),
+            get(account(mcp::get))
+                .post(account(mcp::post))
+                .fallback(method_not_allowed),
         )
         .route(
             "/api/mcp/oauth",
-            get(mcp::oauth::get)
-                .post(mcp::oauth::post)
+            get(account(mcp::oauth::get))
+                .post(account(mcp::oauth::post))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/integrations",
-            get(integrations::api::get)
-                .post(integrations::api::post)
+            get(account(integrations::api::get))
+                .post(account(integrations::api::post))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/integrations/choices",
-            get(integrations::choices::get)
-                .post(integrations::choices::post)
+            get(account(integrations::choices::get))
+                .post(account(integrations::choices::post))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/asking",
-            get(ai::tools::asking::get)
-                .post(ai::tools::asking::post)
+            get(account(ai::tools::asking::get))
+                .post(account(ai::tools::asking::post))
                 .fallback(method_not_allowed),
         )
         .route(
             "/api/channels",
-            get(channels::api::get)
-                .post(channels::api::post)
+            get(account(channels::api::get))
+                .post(account(channels::api::post))
                 .fallback(method_not_allowed),
         )
         .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
@@ -586,7 +697,7 @@ pub fn router(state: AppState) -> Router {
             mcp::oauth::CALLBACK_PATH,
             get(mcp::oauth::callback)
                 .head(method_not_allowed)
-                .post(mcp::oauth::native_callback)
+                .post(account(mcp::oauth::native_callback))
                 .fallback(method_not_allowed),
         )
         .route(
@@ -807,7 +918,8 @@ async fn harden(request: Request, next: Next) -> Response {
 /// [`MCP_OAUTH_TIMEOUT`] for the routes that wait for an authorization
 /// server, [`INTEGRATIONS_TIMEOUT`] for the one that waits for an
 /// integration provider, [`CHANNELS_TIMEOUT`] for the one that waits for a
-/// chat platform, [`PEOPLE_TIMEOUT`] for shared room changes,
+/// chat platform, [`ACCOUNTS_TIMEOUT`] for account provisioning,
+/// [`PEOPLE_TIMEOUT`] for shared room changes,
 /// [`TREE_TIMEOUT`] for chat tree changes,
 /// [`MANAGE_TIMEOUT`] for approved management requests,
 /// [`CONNECT_TIMEOUT`] for the MCP endpoint, [`IMAGE_TIMEOUT`] for picture
@@ -823,6 +935,8 @@ fn time_limit(request: &Request) -> Duration {
         INTEGRATIONS_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/channels" {
         CHANNELS_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/accounts" {
+        ACCOUNTS_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/people" {
         PEOPLE_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/chat/tree" {
@@ -912,6 +1026,10 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(ai::tools::asking::MAX_BYTES)
     } else if path == "/api/channels" {
         Some(MAX_CHANNELS_BYTES)
+    } else if path == "/api/accounts" {
+        Some(MAX_ACCOUNTS_BYTES)
+    } else if path == "/api/social" {
+        Some(MAX_SOCIAL_BYTES)
     } else if matches!(path, "/api/people" | "/api/people/exchange") {
         Some(MAX_PEOPLE_BYTES)
     } else if path == connect::MCP_PATH || path == "/api/connect" {
@@ -1211,6 +1329,8 @@ mod tests {
             ),
             ("/api/asking", ai::tools::asking::MAX_BYTES),
             ("/api/channels", MAX_CHANNELS_BYTES),
+            ("/api/accounts", MAX_ACCOUNTS_BYTES),
+            ("/api/social", MAX_SOCIAL_BYTES),
             ("/api/people", MAX_PEOPLE_BYTES),
             ("/api/people/exchange", MAX_PEOPLE_BYTES),
             ("/api/chat/images", images::MAX_BYTES),
@@ -1238,6 +1358,7 @@ mod tests {
             "/mcp/oauth/connected",
             "/mcp/oauth/failed",
             "/api/notifications/binding",
+            "/api/ai/dreams",
             "/api/people/pending",
         ] {
             assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");

@@ -54,8 +54,8 @@ use croffle_engine::nodes::{Hub, browser};
 use croffle_engine::notifications::Notifications;
 use croffle_engine::telemetry::Telemetry;
 use croffle_engine::{
-    ai, chat, db, documents, healthcheck, http, logging, node_wire, nodes, outbound, people,
-    secrets, server, web,
+    accounts, ai, chat, db, healthcheck, http, logging, node_wire, nodes, outbound, secrets,
+    server, web,
 };
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -254,6 +254,11 @@ async fn operate(operation: Operation) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if accounts::check_primary(&pool).await.is_err() {
+        eprintln!("croffle-engine: DATABASE_URL must name the installation's original database");
+        pool.close().await;
+        return ExitCode::FAILURE;
+    }
     let result = match db::migrate(&pool).await {
         Ok(()) => execute(&pool, &operation).await,
         Err(failure) => {
@@ -391,6 +396,14 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(fault) = accounts::check_primary(&pool).await {
+        tracing::error!(
+            db.fault = fault.code(),
+            "DATABASE_URL must name the installation's original database"
+        );
+        pool.close().await;
+        return ExitCode::FAILURE;
+    }
     if let Err(failure) = db::migrate(&pool).await {
         tracing::error!(
             db.kind = failure.kind(),
@@ -433,15 +446,6 @@ async fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if let Err(fault) = state.notifications.start(&state).await {
-        tracing::error!(
-            notifications.fault = fault.code(),
-            "cannot start notifications"
-        );
-        pool.close().await;
-        return ExitCode::FAILURE;
-    }
-
     // Registered before `listening` is logged, so a stop request sent as
     // soon as the engine reports readiness is never lost.
     let shutdown = match shutdown_signal(state.drain().clone()) {
@@ -460,6 +464,14 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(fault) = state.start_accounts(config.ai()).await {
+        tracing::error!(
+            accounts.fault = fault.code(),
+            "cannot start account workspaces; check database access and installation bindings"
+        );
+        pool.close().await;
+        return ExitCode::FAILURE;
+    }
     let ingress = config.ingress();
     match listener.local_addr() {
         Ok(addr) => tracing::info!(
@@ -473,22 +485,6 @@ async fn run() -> ExitCode {
         Err(err) => tracing::warn!(error = %err, "listening on an unknown address"),
     }
 
-    state.channels.start(state.clone());
-    // Background workers stop with the runtime.
-    tokio::spawn(people::worker(state.clone()));
-    tokio::spawn(chat::schedule::worker(state.clone()));
-    tokio::spawn(documents::index(pool.clone()));
-    tokio::spawn(documents::idle::worker(
-        pool.clone(),
-        state.events().clone(),
-        state.ai().clone(),
-    ));
-    tokio::spawn(learning::worker(
-        pool.clone(),
-        state.events().clone(),
-        state.ai().clone(),
-        config.approval_mode(),
-    ));
     let app = http::router(state);
     let result = server::serve(listener, app, ingress.clone(), shutdown).await;
     pool.close().await;

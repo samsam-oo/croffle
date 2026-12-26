@@ -6,6 +6,7 @@
 //! are never skipped. The ingress tests serve a probe router and the web UI
 //! tests a router whose database is never reached; neither needs one.
 
+mod accounts;
 mod agent_channel;
 mod ai;
 mod ai_connect;
