@@ -163,6 +163,10 @@ function Question({
       <blockquote className="text-base wrap-anywhere whitespace-pre-wrap">
         <PlainText text={item.question} strict />
       </blockquote>
+      <p className="text-sm text-muted-foreground">
+        Private review. Your edits stay here until you send a reply to everyone.
+        Declining shares no draft or explanation.
+      </p>
       {mode === "bot" ? (
         <div className="flex flex-wrap gap-2">
           <Button
@@ -201,8 +205,8 @@ function Question({
       )}
       {mode === "instructions" ? (
         <p className="text-sm text-muted-foreground">
-          Tell me what to say. I’ll show you a draft before anything goes to the
-          room.
+          Tell me what to say. Your AI provider sees the instructions. You’ll
+          review the draft before anyone else sees the reply.
         </p>
       ) : (
         <Audience local={local} />
@@ -244,7 +248,8 @@ function Question({
         <>
           <p className="text-sm text-muted-foreground">
             I’ll send the reply above and follow this additional rule for future
-            answers here. The rule stays private.
+            answers here. The rule stays private and applies to everyone in this
+            chat, not just the person who asked.
           </p>
           <ReviewField
             label="Rule to add for this room"

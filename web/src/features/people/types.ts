@@ -7,6 +7,80 @@ export interface Profile {
   name: string;
 }
 
+interface Identity extends Profile {
+  username: string;
+  avatar: string;
+  status: string;
+}
+
+export interface User extends Identity {
+  role: "owner" | "admin" | "member";
+  suspended: boolean;
+}
+
+export interface Accounts {
+  me: User;
+  members: User[];
+  can_invite: boolean;
+}
+
+export interface SharedBot {
+  id: number;
+  name: string;
+  allow_bots: boolean;
+}
+
+/** Instructions belong to the person sharing the bot, never its recipient. */
+export interface Grant {
+  bot_id: number;
+  allow_bots: boolean;
+  rules: string;
+}
+
+export interface Contact extends Identity {
+  relation: "friend" | "incoming" | "outgoing" | "blocked";
+  bots: SharedBot[];
+  sharing: Grant[];
+}
+
+export type AccountAction =
+  | {
+      op: "update";
+      username: string;
+      name: string;
+      status: string;
+      avatar: string;
+    }
+  | { op: "invite"; username: string; name: string }
+  | { op: "pair" }
+  | { op: "role"; user: string; role: "admin" | "member" }
+  | { op: "transfer"; user: string }
+  | { op: "suspend"; user: string; suspended: boolean };
+
+export interface ChatMember {
+  user: string;
+  bot_id: number | null;
+}
+
+export type SocialAction =
+  | { op: "request"; username: string }
+  | { op: "accept" | "reject" | "remove" | "block" | "unblock"; user: string }
+  | { op: "share"; user: string; sharing: readonly Readonly<Grant>[] }
+  | {
+      op: "chat";
+      members: readonly Readonly<ChatMember>[];
+      bot_id: number | null;
+      title: string;
+    };
+
+export interface PeopleApi {
+  accounts: Accounts;
+  contacts: Contact[];
+  busy: boolean;
+  account: (action: AccountAction) => Promise<{ token?: string }>;
+  social: (action: SocialAction) => Promise<void>;
+}
+
 export interface Member extends Profile {
   bot: string | null;
   allow_bots: boolean;
@@ -47,6 +121,8 @@ export interface Timeline {
 }
 
 export interface Local {
+  /** Only same-engine chats can be matched to local contacts by user ID. */
+  local?: boolean;
   me: string;
   bot_id: number | null;
   rules: string;
@@ -65,13 +141,12 @@ export interface Pending {
 }
 
 export interface People {
-  profile: Profile | null;
+  profile: Profile;
   rooms: Local[];
   pending: Pending[];
 }
 
 export type Action =
-  | { op: "profile"; name: string }
   | { op: "create"; title: string; bot_id: number | null; allow_bots: boolean }
   | { op: "join"; code: string; bot_id: number | null; allow_bots: boolean }
   | { op: "invite" | "start" | "close"; room: string }

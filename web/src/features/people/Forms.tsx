@@ -12,69 +12,6 @@ interface FormProps {
   readonly submit: Submit;
 }
 
-export function ProfileForm({
-  profile,
-  busy,
-  submit,
-}: FormProps & { readonly profile: Profile | null }) {
-  const [name, setName] = useState(profile?.name ?? "");
-  const tooLong = bytes(name.trim()) > 80;
-  return (
-    <form
-      className="flex flex-col items-start gap-4"
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit({ op: "profile", name: name.trim() });
-      }}
-    >
-      <div className="flex flex-col gap-1">
-        {profile === null ? (
-          <>
-            <p className="text-lg font-semibold">Chat across croffle engines</p>
-            <p className="text-muted-foreground">
-              Create one profile for this engine and your paired devices.
-              Friends join shared rooms with their own accounts, without access
-              to your devices or local chats.
-            </p>
-          </>
-        ) : (
-          <p className="text-muted-foreground">
-            This name applies to rooms you create or join from now on. Existing
-            rooms keep your old name.
-          </p>
-        )}
-      </div>
-      <label className="flex w-full flex-col gap-2 font-medium">
-        Display name
-        <Input
-          value={name}
-          maxLength={80}
-          required
-          disabled={busy}
-          autoComplete="off"
-          aria-invalid={tooLong}
-          onChange={(event) => {
-            setName(event.target.value);
-          }}
-        />
-      </label>
-      {tooLong ? (
-        <p role="alert" className="text-sm text-destructive">
-          Use at most 80 bytes for your name.
-        </p>
-      ) : null}
-      <Button
-        type="submit"
-        disabled={
-          busy || !name.trim() || tooLong || profile?.name === name.trim()
-        }
-      >
-        {profile === null ? "Create profile" : "Update profile"}
-      </Button>
-    </form>
-  );
-}
-
 export function RoomForm({
   mode,
   bots,
