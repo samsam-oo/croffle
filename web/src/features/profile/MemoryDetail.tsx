@@ -1,10 +1,11 @@
-import { ArrowLeft, ChevronRight, History, MessagesSquare } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
+import { useCallback, useId, useMemo, useState } from "react";
 
 import { Badge, Button } from "../../ui";
 import { Markdown } from "../chat/Markdown";
 import { PlainText } from "../chat/PlainText";
 import { displayLabels } from "../labels";
+import { ChannelPanel, ChannelTabs } from "../settings/ChannelTabs";
 import { Problem } from "../settings/Problem";
 import {
   listHistory,
@@ -23,7 +24,14 @@ const date = new Intl.DateTimeFormat(undefined, {
 const PAGE = 10;
 
 type Props = BrowseProps & { readonly id: number; readonly onBack: () => void };
-type View = "read" | "sources" | "history";
+
+const VIEWS = [
+  { id: "read", label: "Read" },
+  { id: "sources", label: "Sources" },
+  { id: "history", label: "History" },
+] as const;
+const USER_VIEWS = VIEWS.filter(({ id }) => id !== "sources");
+type View = (typeof VIEWS)[number]["id"];
 
 function Pending({
   error,
@@ -304,6 +312,7 @@ function DocumentPage(
     onOpen,
     onChanged,
   } = props;
+  const base = useId();
   const [view, setView] = useState<View>("read");
   const read = useCallback(
     (token: string, bot: number) => readDoc(token, bot, id, version),
@@ -397,51 +406,30 @@ function DocumentPage(
               </p>
             )}
           </header>
-          <div className="flex flex-wrap items-center gap-1">
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-pressed={view === "read"}
-              onClick={() => {
-                setView("read");
-              }}
-            >
-              Read
-            </Button>
-            {doc.role !== "user" && (
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-pressed={view === "sources"}
-                onClick={() => {
-                  setView("sources");
-                }}
-              >
-                <MessagesSquare aria-hidden="true" className="size-4" /> Sources
-              </Button>
+          <ChannelTabs<View>
+            base={base}
+            label="Memory views"
+            tabs={doc.role === "user" ? USER_VIEWS : VIEWS}
+            active={view}
+            onChange={setView}
+          />
+          <ChannelPanel base={base} id="read" active={view === "read"}>
+            {view === "read" && (
+              <Reading
+                doc={doc}
+                memoryId={props.profile.memory.id}
+                onOpen={onOpen}
+              />
             )}
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-pressed={view === "history"}
-              onClick={() => {
-                setView("history");
-              }}
-            >
-              <History aria-hidden="true" className="size-4" /> History
-            </Button>
-          </div>
-          {view === "sources" ? (
-            <Sources {...props} />
-          ) : view === "history" ? (
-            <Versions {...props} key={props.offset} />
-          ) : (
-            <Reading
-              doc={doc}
-              memoryId={props.profile.memory.id}
-              onOpen={onOpen}
-            />
+          </ChannelPanel>
+          {doc.role !== "user" && (
+            <ChannelPanel base={base} id="sources" active={view === "sources"}>
+              {view === "sources" && <Sources {...props} />}
+            </ChannelPanel>
           )}
+          <ChannelPanel base={base} id="history" active={view === "history"}>
+            {view === "history" && <Versions {...props} key={props.offset} />}
+          </ChannelPanel>
         </>
       )}
     </article>
