@@ -1537,8 +1537,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   "Settings", brings it back, and `×` only dismisses the notice (owner
   correction, 2026-12-22). A bot's
   unused "General" chat stays hidden until something happens in it,
-  handoffs included but channel messages not. Folders are optional, one
-  level deep, and hold chats of any bots; they change nobody's context.
+  handoffs included but channel messages not. Optional folders hold chats
+  of any bots and change nobody's context. New folders start at the top
+  level; moving a folder can nest it up to eight levels deep.
   One manual order over chats and folders is kept in the engine. Moving
   is dragging (a long press on touch) or Ctrl+X/⌘X and Ctrl+V/⌘V, and
   Alt+Up and Alt+Down reorder; there is still no Move button, menu
@@ -1601,7 +1602,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   ([0155](docs/adr/0155-organize-with-bounded-chat-context.md)), reusing
   saved chat topics and considering the topics of chats already in folders
   ([0176](docs/adr/0176-organize-by-chat-and-folder-topics.md), both proposed).
-  It considers at most 150 loose chats,
+  Organize files into top-level folders only. It also puts folders before
+  chats once at every level, keeping pins separate and preserving order
+  within each kind. Undo includes order changes even without filing
+  ([0211](docs/adr/0211-organize-folders-first.md), proposed).
+  For filing it considers at most 150 loose chats,
   "New chat" and used "General" ones included, never pinned or
   archived ones or ones ever moved by hand, leaving unrelated chats
   alone; one chat is enough for an existing folder, a new one needs two;
@@ -1609,7 +1614,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   changed by hand. Chats the helper leaves out are then grouped in the
   engine by telling words their shown titles share, also when the helper is
   not connected, fails, or answers unusably; its error shows only when
-  nothing was filed (drafted, not owner-approved). The notice "No related
+  nothing changed (drafted, not owner-approved). The notice "No related
   chats found" goes away after three seconds (asked
   for by the user, 2026-12-22); the successful Organize "Undo" notice has a
   bottom progress strip that shrinks and disappears after six seconds,
@@ -1621,10 +1626,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   Luna, then any signed-in account's default model; a chosen account is
   never replaced by another. So each new chat's opening message and, for
   Organize, the titles, up to 3 bot names, and up to 3 excerpts of at most
-  200 characters of each offered chat, and the titles of existing folders
+  200 characters of each offered chat, and the titles of top-level folders
   also go to the helper's account, which may be another provider than the
   bot's. Organize includes keywords from the user's messages across each
-  loose chat and from saved titles of recent chats in each folder. Migration
+  loose chat and from saved titles of recent chats directly in those folders. Migration
   `0095_organize_topics.sql` stores chat keywords for reuse. Organize excludes
   bots' replies, tool output, channel text, commands, connected apps'
   messages and text the secret guard refuses. All archived chats
@@ -3304,6 +3309,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Flat Chats, optional folders, and a helper model | proposed | Directed by the owner on 2026-12-22 ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)) because Chats was too complicated and folders inside chats hard to grasp: top-level folders instead of groups, none by default, a button that organizes with a light model such as Luna that also names chats and is changed in Settings under "Other", a list like the tabs of the Aside browser, and a new chat that starts with whom to write to. Owner-approved from the assistant's proposal: one flat list with avatars, pins, dragging, and `×` that archives (an archive icon instead, with the "Undo" notice floating above "Settings", per the owner's correction later that day); no automatic "General" rows; folders of one level across bots; Organize only on request, leaving unrelated and hand-sorted chats alone, with an undo; a draft created by its first message, several bots making a group chat without a form; background titles; and organizing preferably from titles only. Clarified by the owner the same day: groups do not exist outside a conversation, not even in the database; "To" lists single bots only, and choosing several always starts a new independent chat. Drafted, not owner-approved: migrations `0039`, `0040`, and `0048`, `chat_order`, `placed_by_hand`, the changed `folder`, `move`, `reorder`, and `order` shapes, `organize` and `undo_organize`, at most 150 chats and a one-hour undo, how "Confirm organize" is cancelled, grouping in the engine what the helper left out, also when the helper fails (with the shown excerpt of a "New chat"), `GET`/`POST /api/ai/helper` with `ai.helper` and what Automatic picks, titles for group chats, removal of the agent's `/chat`, one "Archived chats" page, and labels and keys. Supersedes in part 0047, 0055, 0057, 0061, and 0066 and amends 0026 and 0056. What Organize sends and which chats it offers is superseded in part by the proposed 0155. Open: turning background titles off, and what becomes of empty folders. |
 | Organize with bounded chat context | proposed | Approved by the owner as a direction on 2026-12-24 ([0155](docs/adr/0155-organize-with-bounded-chat-context.md)): Organize may send the helper model the start of a chat's first message, bot names, and existing folder titles besides titles, and some of the chat's content, which the assistant read as the user's latest messages. Drafted, not owner-approved: that reading, up to 2 latest messages, 200 characters per excerpt, 64 KiB in all, and 8 KiB of folder titles; the messages left out (commands, connected apps' messages, text the secret guard refuses); "New chat" and used "General" chats offered too; one chat enough for an existing folder; a repeated chat keeping its first place; one log line of counts; and migration `0081`. Excerpts may hold personal content and go to another provider than the bot's. Compared only on made-up chats through a different client, not with a real AI CLI through the engine. Supersedes 0074 item 7 in part. Open: whether that reading is what the owner meant, and a setting that keeps Organize to titles. |
 | Organize by chat and folder topics | proposed | Owner-approved direction, 2026-12-26 ([0176](docs/adr/0176-organize-by-chat-and-folder-topics.md)): save and reuse project or topic summaries per chat, consider chats already in folders, and allow useful broader categories. Drafted: extract up to six keywords locally per chat or folder, use only saved chat titles for folder topics, and share the 8 KiB folder budget between titles and keywords. Supersedes 0155 in part. |
+| Organize folders first | proposed | Asked for by the user on 2026-12-27 ([0211](docs/adr/0211-organize-folders-first.md)): put folders before chats at every level on Organize. Drafted: one stable, undoable reorder below pins, moving folders up to eight levels deep and filing into top-level folders only. Supersedes only the one-level restriction of 0074. |
 | Compact Mode for the chat list | proposed | Approved as a feature by the user on 2026-12-22 ([0103](docs/adr/0103-compact-mode-for-the-chat-list.md)): a menu right of "Search chats" with one switch, on by default and leaving the list as it is; off, larger avatars, title and time, one line of the latest message, and an unread badge. Directed by the owner later that day: on mobile, in both views, a chat is archived only from its actions menu, also the open one. Drafted, not owner-approved: the `localStorage` entry `croffle.compact-chats`, commands shown only as labels, the optional `last_message` in `GET /api/chat/tree` for chats beyond the 100 replayed events, and a badge in both views that counts only what comes in while the page is open. Open: unread counts kept by the engine. Amends 0047 item 3, 0074 items 1 and 10, and the web storage rule of 0007 and 0018 item 4. |
 | New chat with the bots of the open group | proposed | Asked for by the user on 2026-12-22 ([0101](docs/adr/0101-new-chat-keeps-the-bots-of-the-open-group.md)) after "New chat" in a group chat with two bots chose only one: both are to be chosen. Drafted, not owner-approved: the lead first and the others in the chat's order, the chat behind a phone's list counting as open, one bot as before when no chat is open or `/chats/new` is opened directly, and a draft with text, being sent, or already shown left alone. Only the choice of bots is taken over, not history, title, folder, or model; no saved groups and no engine or API change. Supersedes 0074 item 4 in part. |
 | The lead answers and may bring in others | proposed | Proposed by the owner on 2026-12-22 ([0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md)) in place of the superseded 0075, found too heavy: the lead is called at once and answers, and depending on the situation it can bring in other members without writing a mention, a "shadow mention". Directed by the owner the same day: a group chat shows no account and model choice, effort control, or Fast mode button, every bot there always answers with its own saved default model, and the composer keeps its height. Drafted, not owner-approved: the engine refusing a group message with such a choice as `invalid`; the agent's `/room call <bot id>…` or `/room call all` without a brief, only in the turn that alone answers the user's message (the lead's or a lone mentioned bot's), refused elsewhere; the called bots starting as one batch after the caller's reply is stored, joined with any its leading mentions name, each once, and calling nobody; nobody started when the caller's turn fails, is stopped, or ends empty; bounded SOUL excerpts of the other members for the caller; guidance to call only when others really fit; the call logged as a tool event but shown only when it failed; and no event kind, wire field, or migration. Open: a small hint that a bot was brought in, and turning calls off or limiting them per group. Amends 0029, 0040, 0047 item 12, 0054 items 1 to 3 and 5, 0063 items 1, 4, and 6, 0064 items 7, 8, 10, and 11, 0065 item 6, 0067 item 6, 0074 item 4, and 0092 item 3. |
@@ -3467,11 +3473,12 @@ These items are not decided. Do not treat any of them as a requirement.
   the call carries no text, and the chat shows it only when it failed
   ([0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md),
   proposed).
-- **chat folder**: An optional folder in "Chats", one level deep, that
-  holds chats of any bots and changes nothing about them.
+- **chat folder**: An optional folder in "Chats" that holds subfolders
+  and chats of any bots and changes nothing about their context.
   **Archiving** a chat (its archive icon or actions) or a folder only hides
-  it, a folder with its chats, until it is restored in Settings → Other →
-  Archived chats; nothing is deleted. **Organize** files related loose
+  it and its contents until restored in Settings → Other →
+  Archived chats; nothing is deleted. **Organize** puts folders first
+  at every level below pins and files related loose
   chats on request using titles, bots, short excerpts of the user's
   messages and topic keywords for chats and folders
   ([0057](docs/adr/0057-archived-chats-in-settings.md),

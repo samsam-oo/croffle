@@ -1,5 +1,5 @@
-//! Organize: on request, the helper model and shared topic words file loose
-//! chats into folders, and the last such change can be undone.
+//! Organize: file loose chats by topic and put folders first among their
+//! siblings. The last such change can be undone.
 //!
 //! [`run`] offers the model at most [`MAX_OFFERED`] chats. A chat is loose
 //! while it is listed at all (not `channel_only`), in no folder, neither
@@ -12,7 +12,7 @@
 //!
 //! # What the model gets
 //!
-//! [`INSTRUCTIONS`], the titles of the unarchived folders ([`existing`])
+//! [`INSTRUCTIONS`], the titles of unarchived root folders ([`existing`])
 //! with keywords from up to [`MEMBER_TITLES`] recent saved titles in each,
 //! and of each offered chat its saved title, up to [`MAX_BOTS`] bot names,
 //! keywords from across the conversation ([`topics`]), and the start of the
@@ -40,18 +40,20 @@
 //! engine; a chat shown as a command or a mention stays out of that.
 //!
 //! That grouping needs no model, so it also runs when the model gave no
-//! usable answer. Only when it files nothing either is the model's failure
-//! the answer, never 0, which means that nothing belongs together.
+//! usable answer. Only when neither filing nor ordering changes anything
+//! is the model's failure the answer, never 0, which means no change.
 //!
 //! Then, under the tree lock, a chat that was moved, pinned, archived, or
 //! renamed meanwhile stays where it is, and the rest is filed in one
 //! transaction with the record for the undo and the `chat_tree` event. A
-//! folder titled like an existing unarchived one, ignoring case, is that
-//! one. A single chat whose folder is gone by then stays loose.
+//! folder titled like an existing unarchived root folder, ignoring case,
+//! is that one. A single chat whose folder is gone by then stays loose.
+//! Even without a group to file, [`order`] puts folders above chats at
+//! every level, once, in the same transaction.
 //!
 //! [`undo`] takes back the last Organize, whole or not at all, for
-//! [`UNDO_SECONDS`]: once a chat it filed was moved by hand, or a folder it
-//! made was renamed, archived, or given another chat, it is a `conflict`.
+//! [`UNDO_SECONDS`]. A changed placement, or a folder it made that was
+//! renamed, archived, or given another chat or folder, is a `conflict`.
 //! Folders that were there before stay.
 //!
 //! Each run logs one line of counts ([`Report`]), never a title, name,
@@ -61,6 +63,7 @@ use std::collections::HashMap;
 
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::latest::one_line;
@@ -71,6 +74,7 @@ use crate::http::AppState;
 use crate::mcp::oauth;
 use crate::{Fault, events, guard};
 
+mod order;
 mod related;
 
 /// Most chats one run offers the model.
@@ -185,22 +189,24 @@ const MESSAGES: &str = "\
          ORDER BY e.cursor DESC LIMIT $2) \
     ) m ORDER BY c.n, m.cursor";
 
-/// Unarchived folders by most recent activity, then newest first. Use the
+/// Unarchived root folders by most recent activity, then newest first. Use the
 /// same activity for the `$2` most recent eligible saved titles (no `$1`
 /// placeholders and never a displayed first message). Excluding a title
 /// from the sample does not change the order of folders.
 const FOLDERS: &str = concat!(
-    "WITH members AS MATERIALIZED ( \
+    "WITH roots AS ( \
+         SELECT id, title FROM croffle.chat_folders WHERE parent_id IS NULL AND NOT archived \
+     ), members AS MATERIALIZED ( \
          SELECT s.id, s.folder_id, s.title, \
              NOT s.archived AND NOT s.pinned AND NOT s.connected_app \
                  AND lower(s.title) <> ALL ($1) AS eligible, ",
     super::activity!(),
-    " AS activity FROM croffle.sessions s \
-         WHERE s.folder_id IS NOT NULL AND NOT s.channel_only \
+    " AS activity FROM croffle.sessions s JOIN roots f ON f.id = s.folder_id \
+         WHERE NOT s.channel_only \
      ) SELECT f.title, coalesce((array_agg(m.title ORDER BY m.activity DESC, m.id DESC) \
          FILTER (WHERE m.eligible))[1:$2], '{}') \
-     FROM croffle.chat_folders f LEFT JOIN members m ON m.folder_id = f.id \
-     WHERE NOT f.archived GROUP BY f.id \
+     FROM roots f LEFT JOIN members m ON m.folder_id = f.id \
+     GROUP BY f.id, f.title \
      ORDER BY coalesce(max(m.activity), 0) DESC, f.id DESC",
 );
 
@@ -216,10 +222,10 @@ const STILL_LOOSE: &str = concat!(
     " ORDER BY s.id FOR UPDATE",
 );
 
-/// The unarchived folder titled `$1`, ignoring case.
+/// The unarchived root folder titled `$1`, ignoring case.
 const TITLED: &str = "\
     SELECT id FROM croffle.chat_folders \
-    WHERE lower(title) = lower($1) AND NOT archived ORDER BY id LIMIT 1";
+    WHERE lower(title) = lower($1) AND parent_id IS NULL AND NOT archived ORDER BY id LIMIT 1";
 
 /// Takes the chats `$1` back out of the folders `$2`, except those no
 /// longer there or moved by hand.
@@ -229,12 +235,22 @@ const TAKE_OUT: &str = "\
     WHERE s.id = filed.chat AND s.folder_id = filed.folder AND NOT s.placed_by_hand";
 
 /// Deletes the folders `$1` made with the titles `$2`, except those since
-/// renamed, archived, or holding a chat.
+/// renamed, moved, archived, or holding a chat or folder.
 const UNMAKE: &str = "\
     DELETE FROM croffle.chat_folders f \
     USING unnest($1::bigint[], $2::text[]) AS made (id, title) \
-    WHERE f.id = made.id AND f.title = made.title AND NOT f.archived \
+    WHERE f.id = made.id AND f.title = made.title AND NOT f.archived AND f.parent_id IS NULL \
+        AND NOT EXISTS (SELECT 1 FROM croffle.chat_folders c WHERE c.parent_id = f.id) \
         AND NOT EXISTS (SELECT 1 FROM croffle.sessions s WHERE s.folder_id = f.id)";
+
+#[derive(sqlx::FromRow)]
+struct Undo {
+    chats: Vec<i64>,
+    folders: Vec<i64>,
+    made: Vec<i64>,
+    titles: Vec<String>,
+    placements: Json<Vec<order::Placement>>,
+}
 
 /// A chat to file: its ID and displayed title.
 type Loose = (i64, String);
@@ -388,9 +404,8 @@ impl Drop for Report {
     }
 }
 
-/// Files loose chats for `device`; answers the ID that [`undo`] takes, or 0
-/// when nothing belongs together. When the model was needed but failed (see
-/// [`proposed`]) and nothing could be filed without it, that is the fault.
+/// Files loose chats and puts folders first. Answers the ID that [`undo`]
+/// takes, or, when nothing changed, the model's fault if any and otherwise 0.
 pub(super) async fn run(state: &AppState, device: i64) -> Result<i64, Fault> {
     let mut report = Report::default();
     let folders = existing(&state.pool).await?;
@@ -404,27 +419,52 @@ pub(super) async fn run(state: &AppState, device: i64) -> Result<i64, Fault> {
     let mut chats = offered(&state.pool, &names).await?;
     report.titled = chats.iter().filter(|chat| chat.title.is_some()).count();
     report.untitled = chats.len() - report.titled;
-    if chats.len() < if folders.is_empty() { MIN_FILED } else { 1 } {
-        return Ok(0);
-    }
-    let (mut summaries, hits) = topics::load(&state.pool, &chats, &names).await?;
-    report.cache_hits = hits;
-    for chat in &mut chats {
-        chat.topics = summaries.remove(&chat.chat.0).unwrap_or_default();
-    }
-    let (prompt, coverage) = prompt(&folders, &chats)?;
+    let minimum = if folders.is_empty() { MIN_FILED } else { 1 };
+    let (groups, fault) = if chats.len() < minimum {
+        (Vec::new(), None)
+    } else {
+        let (mut summaries, hits) = topics::load(&state.pool, &chats, &names).await?;
+        report.cache_hits = hits;
+        for chat in &mut chats {
+            chat.topics = summaries.remove(&chat.chat.0).unwrap_or_default();
+        }
+        suggest(state, &folders, &chats, &mut report).await?
+    };
+    let mut tx = state.pool.begin().await?;
+    super::lock(&mut tx).await?;
+    // The model took its time: the device may have been revoked.
+    oauth::active(&mut tx, device).await?;
+    let Some((id, filed)) = file(&mut tx, &groups, &chats).await? else {
+        return fault.map_or(Ok(0), Err);
+    };
+    events::append_in(&mut tx, device, super::notice()).await?;
+    tx.commit().await?;
+    report.filed = filed;
+    state.events.notify();
+    Ok(id)
+}
+
+/// Ask the model and supplement its answer. Keep a helper fault for the
+/// case where neither the local grouping nor the ordering changes anything.
+async fn suggest<'c>(
+    state: &AppState,
+    folders: &[Folder],
+    chats: &'c [Offered],
+    report: &mut Report,
+) -> Result<(Vec<Group<'c>>, Option<Fault>), Fault> {
+    let (prompt, coverage) = prompt(folders, chats)?;
     report.coverage = coverage;
     report.prompt_bytes = prompt.len();
     report.model = Fault::Unavailable.code();
-    let answer = proposed(state, &prompt, &folders, &chats).await;
+    let answer = proposed(state, &prompt, folders, chats).await;
     report.model = answer.as_ref().map_or_else(|fault| fault.code(), |_| "ok");
-    let (mut groups, unfiled) = match answer {
+    let (mut groups, fault) = match answer {
         Ok((groups, repeats)) => {
             report.repeats = repeats;
-            (groups, Ok(0))
+            (groups, None)
         }
         Err(fault @ (Fault::Conflict | Fault::Limited | Fault::Unavailable)) => {
-            (Vec::new(), Err(fault))
+            (Vec::new(), Some(fault))
         }
         Err(fault) => return Err(fault),
     };
@@ -432,21 +472,7 @@ pub(super) async fn run(state: &AppState, device: i64) -> Result<i64, Fault> {
     let comparable = chats.iter().filter(|chat| chat.comparable);
     related::supplement(comparable.map(|chat| &chat.chat), &mut groups);
     report.word_groups = groups.len() - report.model_groups;
-    if groups.is_empty() {
-        return unfiled;
-    }
-    let mut tx = state.pool.begin().await?;
-    super::lock(&mut tx).await?;
-    // The model took its time: the device may have been revoked.
-    oauth::active(&mut tx, device).await?;
-    let Some((id, filed)) = file(&mut tx, &groups, &chats).await? else {
-        return unfiled;
-    };
-    events::append_in(&mut tx, device, super::notice()).await?;
-    tx.commit().await?;
-    report.filed = filed;
-    state.events.notify();
-    Ok(id)
+    Ok((groups, fault))
 }
 
 /// The folders the model proposes for `chats` when asked `prompt`, as
@@ -477,31 +503,38 @@ async fn proposed<'c>(
 pub(super) async fn undo(state: &AppState, device: i64, id: i64) -> Result<i64, Fault> {
     let mut tx = state.pool.begin().await?;
     super::lock(&mut tx).await?;
-    let (chats, folders, made, titles): (Vec<i64>, Vec<i64>, Vec<i64>, Vec<String>) =
-        sqlx::query_as(
-            "DELETE FROM croffle.chat_organized \
-             WHERE id = $1 AND created_at > now() - make_interval(secs => $2) \
-             RETURNING chats, folders, made, titles",
-        )
-        .bind(id)
-        .bind(UNDO_SECONDS)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Fault::Conflict)?;
-    let taken = sqlx::query(TAKE_OUT)
-        .bind(&chats)
-        .bind(&folders)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    let unmade = sqlx::query(UNMAKE)
-        .bind(&made)
-        .bind(&titles)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    if taken != chats.len() as u64 || unmade != made.len() as u64 {
-        return Err(Fault::Conflict);
+    let undo: Undo = sqlx::query_as(
+        "DELETE FROM croffle.chat_organized \
+         WHERE id = $1 AND created_at > now() - make_interval(secs => $2) \
+         RETURNING chats, folders, made, titles, placements",
+    )
+    .bind(id)
+    .bind(UNDO_SECONDS)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Fault::Conflict)?;
+    order::restore(&mut tx, &undo.placements).await?;
+    if !undo.chats.is_empty() {
+        let taken = sqlx::query(TAKE_OUT)
+            .bind(&undo.chats)
+            .bind(&undo.folders)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if taken != undo.chats.len() as u64 {
+            return Err(Fault::Conflict);
+        }
+    }
+    if !undo.made.is_empty() {
+        let unmade = sqlx::query(UNMAKE)
+            .bind(&undo.made)
+            .bind(&undo.titles)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if unmade != undo.made.len() as u64 {
+            return Err(Fault::Conflict);
+        }
     }
     events::append_in(&mut tx, device, super::notice()).await?;
     tx.commit().await?;
@@ -828,17 +861,16 @@ fn unfenced(reply: &str) -> &str {
         .map_or(reply, |body| body.strip_prefix("json").unwrap_or(body))
 }
 
-/// Files the chats of `groups`, all of them among `offered`, that are still
-/// loose under the title they were offered by, and records it in place of
-/// the Organize before; answers its ID and the number of chats filed, or
-/// `None`, with nothing written, when no folder is left with enough chats. A
-/// chat without a saved title that got one meanwhile, even the same text,
-/// stays.
-async fn file(
+/// The chats still loose under their offered titles. A chat without a saved
+/// title that got one meanwhile, even the same text, stays where it is.
+async fn still_loose(
     tx: &mut Transaction<'_, Postgres>,
     groups: &[Group<'_>],
     offered: &[Offered],
-) -> Result<Option<(i64, usize)>, Fault> {
+) -> Result<HashMap<i64, String>, Fault> {
+    if groups.is_empty() {
+        return Ok(HashMap::new());
+    }
     let untitled: Vec<i64> = offered
         .iter()
         .filter(|chat| !chat.saved)
@@ -848,7 +880,7 @@ async fn file(
         .iter()
         .flat_map(|group| group.chats.iter().map(|(id, _)| *id))
         .collect();
-    let loose: HashMap<i64, String> = sqlx::query_as::<_, Loose>(STILL_LOOSE)
+    Ok(sqlx::query_as::<_, Loose>(STILL_LOOSE)
         .bind(NEW_CHAT)
         .bind(MAX_TITLE_CHARS as i32)
         .bind(&proposed)
@@ -856,9 +888,19 @@ async fn file(
         .fetch_all(&mut **tx)
         .await?
         .into_iter()
-        .collect();
-    let mut chats = Vec::with_capacity(proposed.len());
-    let mut folders = Vec::with_capacity(proposed.len());
+        .collect())
+}
+
+/// File and order under the tree lock, replacing the undo record only on a
+/// change. Answers its ID and the number filed, or `None` for no change.
+async fn file(
+    tx: &mut Transaction<'_, Postgres>,
+    groups: &[Group<'_>],
+    offered: &[Offered],
+) -> Result<Option<(i64, usize)>, Fault> {
+    let loose = still_loose(tx, groups, offered).await?;
+    let mut chats = Vec::with_capacity(loose.len());
+    let mut folders = Vec::with_capacity(loose.len());
     let mut made = Vec::new();
     let mut titles = Vec::new();
     for group in groups {
@@ -894,20 +936,22 @@ async fn file(
         folders.resize(folders.len() + filed.len(), folder);
         chats.extend(filed);
     }
-    if chats.is_empty() {
+    let placements = order::arrange(tx, &chats, &made).await?;
+    if chats.is_empty() && placements.is_empty() {
         return Ok(None);
     }
     sqlx::query("DELETE FROM croffle.chat_organized")
         .execute(&mut **tx)
         .await?;
     let id = sqlx::query_scalar(
-        "INSERT INTO croffle.chat_organized (chats, folders, made, titles) \
-         VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO croffle.chat_organized (chats, folders, made, titles, placements) \
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
     .bind(&chats)
     .bind(folders)
     .bind(made)
     .bind(titles)
+    .bind(Json(placements))
     .fetch_one(&mut **tx)
     .await?;
     Ok(Some((id, chats.len())))

@@ -10,7 +10,12 @@ import {
 import { Button, SettingsGroup, SettingsPage, SettingsSection } from "../../ui";
 import type { Bot, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
-import { isUnusedPrimary, recipients } from "../roster/explorer";
+import {
+  archiveIndex,
+  folderChain,
+  isUnusedPrimary,
+  recipients,
+} from "../roster/explorer";
 import { changeProblem } from "../roster/TreeDialogModel";
 
 /** The DOM id Settings search jumps to. */
@@ -30,12 +35,18 @@ interface Archived {
 
 /**
  * The archived folders by title, then the archived chats most recent first.
- * Chats in an archived folder are left out: those not archived themselves
- * return with the folder, the others are listed once it is restored. So are
- * unused primary chats, which stay out of the chat list anyway.
+ * Only the outermost archived items show. Restoring a folder brings back
+ * its contents except for archived items, which are then listed here.
+ * Unused primary chats stay out of both lists.
  */
 function archivedIn(tree: ChatTree, bots: readonly Bot[]): Archived[] {
   const folders = new Map(tree.folders.map((folder) => [folder.id, folder]));
+  const { archivedBy, hiddenFolder } = archiveIndex(tree.folders);
+  const location = (id: number | null | undefined) => {
+    if (id === null || id === undefined) return "";
+    const path = Array.from(folderChain(folders, id), (folder) => folder.title);
+    return path.length === 0 ? "" : ` · In ${path.reverse().join(" › ")}`;
+  };
   const names = botLabels(bots);
   /** How many chats return with each archived folder. */
   const returning = new Map<number, number>();
@@ -45,12 +56,10 @@ function archivedIn(tree: ChatTree, bots: readonly Bot[]): Archived[] {
   );
   for (const chat of recent) {
     if (isUnusedPrimary(chat, bots)) continue;
-    // A chat whose folder is gone lies outside folders.
-    const folder =
-      chat.folderId === null ? undefined : folders.get(chat.folderId);
-    if (folder?.archived === true) {
+    const folder = archivedBy(chat.folderId);
+    if (folder !== undefined) {
       if (!chat.archived) {
-        returning.set(folder.id, (returning.get(folder.id) ?? 0) + 1);
+        returning.set(folder, (returning.get(folder) ?? 0) + 1);
       }
       continue;
     }
@@ -59,24 +68,25 @@ function archivedIn(tree: ChatTree, bots: readonly Bot[]): Archived[] {
       kind: "chat",
       id: chat.id,
       title: chat.title,
-      detail: `Chat · ${recipients(chat, names).join(", ")}${
-        folder === undefined ? "" : ` · In ${folder.title}`
-      }`,
+      detail: `Chat · ${recipients(chat, names).join(", ")}${location(chat.folderId)}`,
     });
   }
   const archivedFolders = tree.folders
-    .filter((folder) => folder.archived)
+    .filter(
+      (folder) => folder.archived && !hiddenFolder(folder.parentId ?? null),
+    )
     .sort((a, b) => a.title.localeCompare(b.title) || a.id - b.id)
     .map((folder): Archived => {
       const count = returning.get(folder.id) ?? 0;
+      const detail =
+        count === 0
+          ? "Folder"
+          : `Folder · ${count === 1 ? "1 chat" : `${String(count)} chats`}`;
       return {
         kind: "folder",
         id: folder.id,
         title: folder.title,
-        detail:
-          count === 0
-            ? "Folder"
-            : `Folder · ${count === 1 ? "1 chat" : `${String(count)} chats`}`,
+        detail: detail + location(folder.parentId),
       };
     });
   return [...archivedFolders, ...chats];

@@ -508,7 +508,7 @@ prints a summary of the gates that passed. Gates, in order:
   model, titles and
   Organize, confirmed by a second press, from the fake helper with an
   undo, a hand-given name and a
-  hand-moved chat left alone, order, pins, and one-level folders for
+  hand-moved chat not refiled, order, pins, and folders for
   chats of any bot by mouse, touch, and keyboard (Ctrl+X and Ctrl+V
   included), archiving with Undo and restoring from Settings → Other →
   Archived chats, and search; Settings → General → Helper model naming a

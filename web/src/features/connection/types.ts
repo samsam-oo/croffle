@@ -48,11 +48,12 @@ export interface ChatRoom {
 }
 
 /**
- * A folder of the explorer: one level, for chats with any bots. An
- * archived folder hides its chats with it.
+ * A folder of the explorer. Root folders omit parentId. Archiving a
+ * folder hides its entire subtree.
  */
 export interface ChatFolder {
   readonly id: number;
+  readonly parentId?: number;
   readonly title: string;
   readonly archived: boolean;
 }
@@ -81,7 +82,7 @@ export interface ChatTree {
  * has the same bots. `reorder` puts item `kind` `id` just before or `after`
  * item `target_kind` `target_id` and leaves its folder alone, which `move`
  * changes; `folder_id` null means outside every folder. `organize` files
- * loose chats into folders by topic and answers the ID that
+ * loose chats by topic, puts folders first among siblings and answers the ID that
  * `undo_organize` takes back, or 0 when it changed nothing.
  */
 export type TreeChange =
@@ -109,7 +110,7 @@ export type TreeChange =
     }
   | {
       readonly op: "move";
-      readonly kind: "chat";
+      readonly kind: ChatRoot["kind"];
       readonly id: number;
       readonly folder_id: number | null;
     }

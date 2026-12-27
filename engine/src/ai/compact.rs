@@ -20,8 +20,7 @@ macro_rules! private_chat {
     };
     (scope) => {
         "s.members = '{}' AND NOT s.channel_only AND NOT s.connected_app AND NOT s.archived \
-         AND NOT EXISTS (SELECT 1 FROM croffle.chat_folders f \
-                         WHERE f.id = s.folder_id AND f.archived) \
+         AND NOT EXISTS (SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id) \
          AND NOT EXISTS (SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = s.id)"
     };
     // $1 bots, $2 session, as in /history. An import is an ordered prefix

@@ -19,6 +19,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactElement,
   type ReactNode,
   type Ref,
 } from "react";
@@ -58,6 +59,7 @@ import { OrganizeButton } from "./OrganizeButton";
 import { RowGlide } from "./RowGlide";
 import {
   explore,
+  folderChain,
   folderKey,
   itemKey,
   keyItem,
@@ -146,7 +148,11 @@ function treeKeys(
       break;
     case "ArrowRight":
       if (expanded === "false" && item !== null) toggle(item.id, true);
-      else if (expanded === "true") next = rows[index + 1];
+      else if (
+        expanded === "true" &&
+        rows[index + 1]?.dataset["treeParent"] === row.dataset["treeRow"]
+      )
+        next = rows[index + 1];
       break;
     case "ArrowLeft":
       if (expanded === "true" && item !== null) toggle(item.id, false);
@@ -173,12 +179,12 @@ function treeKeys(
  * "New chat", also by its shortcut, asks the caller to open a draft, and
  * "New bot" to create a bot; nothing is created here.
  * "Organize", pressed again to confirm, lets the engine sort loose chats into
- * folders by topic. It and archiving, as with a chat's archive button,
+ * folders by topic and put folders first at every level. It and archiving
  * can be undone from the notice they leave, which floats over the bottom of
  * the list; that no chats were related goes away by itself.
  * Rows open chats; their actions rename, pin, and archive.
- * Dragging reorders rows and moves chats between folders and in and out of
- * the pinned ones; see `useTreeDrag`. A line ends the pinned chats: a chat
+ * Dragging reorders rows, moves chats and folders, and pins or unpins
+ * chats; see `useTreeDrag`. A line ends the pinned chats: a chat
  * dropped just above it or on their heading is pinned, one dropped just
  * below it or on the free space under the list unpinned, and neither moves
  * otherwise. With nothing pinned, the heading and line show only during a
@@ -371,6 +377,17 @@ export function Roster({
     [tree, bots, states],
   );
   useUnreadBadge(appBadge, explorer.chats, unread, shared?.threads);
+  const folderUnread = useMemo(() => {
+    const totals = new Map<number, number>();
+    for (const [chatId, count] of unread) {
+      const chat = explorer.chats.get(chatId);
+      if (chat === undefined || chat.pinned) continue;
+      for (const { id } of folderChain(explorer.folders, chat.folderId)) {
+        totals.set(id, (totals.get(id) ?? 0) + count);
+      }
+    }
+    return totals;
+  }, [explorer, unread]);
   const names = useMemo(
     () => new Map(bots.map((bot) => [bot.id, bot.name])),
     [bots],
@@ -378,11 +395,15 @@ export function Roster({
 
   const toggle = (folderId: number, open: boolean) => {
     setClosed((now) => {
-      if (now.has(folderId) !== open) return now;
-      const next = new Set(now);
-      if (open) next.delete(folderId);
-      else next.add(folderId);
-      return next;
+      if (!open) return now.has(folderId) ? now : new Set(now).add(folderId);
+      if (now.size === 0) return now;
+      let next: Set<number> | undefined;
+      for (const { id } of folderChain(explorer.folders, folderId)) {
+        if (!now.has(id)) continue;
+        next ??= new Set(now);
+        next.delete(id);
+      }
+      return next ?? now;
     });
   };
 
@@ -407,7 +428,7 @@ export function Roster({
     onReveal?.();
   });
 
-  // A newly opened chat shows where it lies: its folder expands again.
+  // A newly opened chat reveals its whole path.
   const [revealed, setRevealed] = useState(selectedId);
   if (revealed !== selectedId) {
     setRevealed(selectedId);
@@ -504,10 +525,11 @@ export function Roster({
   const archive = (item: ChatRoot, title: string, key: RowKey) => {
     const rows = scroller.current === null ? [] : rowsIn(scroller.current);
     const at = rows.findIndex((row) => row.dataset["treeRow"] === key);
-    // Past the archived folder's own chats, which go with it.
-    const next =
-      rows.slice(at + 1).find((row) => row.dataset["treeParent"] !== key) ??
-      rows[at - 1];
+    // The folder's list item contains its entire subtree.
+    const branch = rows[at]?.closest("li");
+    let after = at + 1;
+    while (branch?.contains(rows[after] ?? null)) after += 1;
+    const next = rows[after] ?? rows[at - 1];
     leaving.current = { key, next: next?.dataset["treeRow"] };
     const change = { op: "archive", kind: item.kind, id: item.id } as const;
     run([{ ...change, archived: true }], {
@@ -643,6 +665,8 @@ export function Roster({
         {...(section === null ? {} : dragOf(item))}
         actions={chatActions(chat, key)}
         onActivate={(mouseClick) => {
+          if (chat.id === selectedId && folder !== undefined && !chat.pinned)
+            toggle(folder.id, true);
           if (mouseClick) onSelect(chat.id, true);
           else onSelect(chat.id);
         }}
@@ -711,20 +735,17 @@ export function Roster({
     const key = folderKey(folder.id);
     const open = !closed.has(folder.id);
     const children = explorer.items(folder.id);
-    let folderUnread = 0;
-    if (unread.size > 0) {
-      for (const child of children) {
-        folderUnread += unread.get(child.id) ?? 0;
-      }
-    }
     return (
       <TreeRow
         key={key}
         rowKey={key}
+        parentKey={
+          folder.parentId === undefined ? undefined : folderKey(folder.parentId)
+        }
         title={folder.title}
         icon={folderIcon(folder)}
         expanded={open}
-        unread={folderUnread}
+        unread={folderUnread.get(folder.id)}
         busy={open ? undefined : explorer.busy.get(folder.id)}
         {...dragOf({ kind: "folder", id: folder.id })}
         actions={folderActions(folder)}
@@ -768,7 +789,7 @@ export function Roster({
   const rowsOf = (
     section: Section,
     items: readonly ChatRoot[] = explorer.items(section),
-  ): ReactNode[] =>
+  ): (ReactElement | null)[] =>
     items.map((item) => {
       if (item.kind === "folder") {
         const folder = explorer.folders.get(item.id);
@@ -855,7 +876,7 @@ export function Roster({
           };
           return (
             <TreeRow
-              key={id}
+              key={`shared:${id}`}
               rowKey={`shared:${id}`}
               title={title}
               owner={compact ? summary : undefined}
@@ -883,7 +904,14 @@ export function Roster({
         });
   const hasShared = sharedRows !== undefined && sharedRows.length > 0;
   const pinned = rowsOf("pinned");
-  const loose = rowsOf("loose");
+  const roots = explorer.items("loose");
+  const loose = rowsOf("loose", roots);
+  if (hasShared) {
+    // Shared rooms have no place in the engine order. Keep leading folders
+    // ahead of them without changing any manually ordered siblings.
+    const firstChat = roots.findIndex((item) => item.kind === "chat");
+    loose.splice(firstChat < 0 ? loose.length : firstChat, 0, ...sharedRows);
+  }
   const pinning = drag.pinTarget === true;
   const unpinning = drag.pinTarget === false;
   /** Ends the pinned chats. Drags pass through to the area it lies in. */
@@ -1242,9 +1270,8 @@ export function Roster({
                 {pinned.length === 0 ? null : (
                   <div {...drag.bindPin(false)} className="h-3 shrink-0" />
                 )}
-                {loose.length > 0 || hasShared ? (
+                {loose.length > 0 ? (
                   <ul aria-label="Open chats" className="flex flex-col">
-                    {sharedRows}
                     {loose}
                   </ul>
                 ) : pinned.length > 0 || !online || !loaded ? null : (
@@ -1263,7 +1290,7 @@ export function Roster({
                   {...drag.bindPin(false)}
                   className={cn(
                     "grow",
-                    drag.draggingChat && loose.length === 0
+                    drag.draggingChat && roots.length === 0
                       ? "min-h-12"
                       : "min-h-3",
                   )}

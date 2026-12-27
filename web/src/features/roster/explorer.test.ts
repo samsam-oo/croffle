@@ -57,6 +57,85 @@ describe("archiveIndex", () => {
   });
 });
 
+describe("nested folders", () => {
+  const tree: ChatTree = {
+    folders: [
+      folder(3, { title: "Design", parentId: 2 }),
+      folder(2, { title: "Autumn", parentId: 1 }),
+      folder(1, { title: "Projects" }),
+      folder(4, { parentId: 1 }),
+    ],
+    chats: [
+      chat(20, { folderId: 1 }),
+      chat(21, { folderId: 2 }),
+      chat(22, { folderId: 3 }),
+      chat(23, { folderId: 3, pinned: true }),
+      chat(24, { folderId: 3, archived: true }),
+      chat(25),
+    ],
+    order: [
+      { kind: "chat", id: 25 },
+      { kind: "folder", id: 4 },
+      { kind: "chat", id: 20 },
+      { kind: "folder", id: 1 },
+      { kind: "chat", id: 21 },
+      { kind: "folder", id: 2 },
+      { kind: "folder", id: 3 },
+      { kind: "chat", id: 22 },
+      { kind: "chat", id: 23 },
+    ],
+  };
+
+  it("respects manual order in each section and searches the full path", () => {
+    const explorer = view(tree);
+    const keys = (section: Section) => explorer.items(section).map(itemKey);
+    expect(keys("pinned")).toEqual(["c:23"]);
+    expect(keys("loose")).toEqual(["c:25", "f:1"]);
+    expect(keys(1)).toEqual(["f:4", "c:20", "f:2"]);
+    expect(keys(2)).toEqual(["c:21", "f:3"]);
+    expect(keys(3)).toEqual(["c:22"]);
+    expect(
+      search(explorer, names, "projects design autumn").map((item) => item.id),
+    ).toEqual([23, 22]);
+  });
+
+  it("rolls up only visible, unpinned chat states to every ancestor", () => {
+    const { busy } = view(
+      tree,
+      new Map<number, ChatState>([
+        [3, "waiting"], // A folder ID is not a chat ID.
+        [20, "thinking"],
+        [21, "asking"],
+        [22, "working"],
+        [23, "waiting"],
+        [24, "waiting"],
+      ]),
+    );
+    expect(busy.get(1)).toBe("asking");
+    expect(busy.get(2)).toBe("asking");
+    expect(busy.get(3)).toBe("working");
+    expect(busy.has(4)).toBe(false);
+  });
+
+  it("hides whole archived subtrees, including pins, search and activity", () => {
+    const archived = view(
+      {
+        ...tree,
+        folders: tree.folders.map((item) => ({
+          ...item,
+          archived: item.id === 2,
+        })),
+      },
+      new Map([[22, "waiting"]]),
+    );
+    expect(archived.items(1).map(itemKey)).toEqual(["f:4", "c:20"]);
+    expect(archived.folders.has(3)).toBe(false);
+    expect(archived.items("pinned")).toEqual([]);
+    expect(search(archived, names, "Design")).toEqual([]);
+    expect(archived.busy.has(1)).toBe(false);
+  });
+});
+
 describe("isUnusedPrimary", () => {
   const general = { title: "General" };
 
@@ -234,13 +313,60 @@ describe("landingChanges", () => {
     expect(landingChanges(explorer, folderItem(1), below(1))).toEqual([]);
   });
 
-  it("keeps folders out of folders and pins, and refuses hidden items and places", () => {
-    const into = (section: Section) => ({
-      section,
-      beside: null,
-      after: false,
+  const into = (section: Section) => ({ section, beside: null, after: false });
+
+  it("moves folders into a parent, between parents and back to the root", () => {
+    const nested = view({
+      ...shelf,
+      folders: [folder(1), folder(2), folder(3, { parentId: 1 })],
     });
-    expect(landingChanges(explorer, folderItem(2), into(1))).toEqual([]);
+    expect(landingChanges(explorer, folderItem(2), into(1))).toEqual([
+      { op: "move", kind: "folder", id: 2, folder_id: 1 },
+    ]);
+    expect(landingChanges(nested, folderItem(3), into(2))).toEqual([
+      { op: "move", kind: "folder", id: 3, folder_id: 2 },
+    ]);
+    expect(
+      landingChanges(nested, folderItem(3), {
+        section: "loose",
+        beside: folderItem(1),
+        after: true,
+      }),
+    ).toEqual([
+      { op: "move", kind: "folder", id: 3, folder_id: null },
+      {
+        op: "reorder",
+        kind: "folder",
+        id: 3,
+        target_kind: "folder",
+        target_id: 1,
+        after: true,
+      },
+    ]);
+  });
+
+  it("rejects cycles and counts hidden children toward the depth limit", () => {
+    const nested = view({
+      folders: [
+        folder(1),
+        ...Array.from({ length: 6 }, (_, i) =>
+          folder(i + 2, { parentId: i + 1 }),
+        ),
+        folder(10),
+        folder(11, { parentId: 10, archived: true }),
+      ],
+      chats: [],
+    });
+    expect(landingChanges(nested, folderItem(1), into(1))).toEqual([]);
+    expect(landingChanges(nested, folderItem(1), into(7))).toEqual([]);
+    expect(landingChanges(nested, folderItem(10), into(7))).toEqual([]);
+    expect(landingChanges(nested, folderItem(10), into(6))).toEqual([
+      { op: "move", kind: "folder", id: 10, folder_id: 6 },
+    ]);
+  });
+
+  it("keeps folders out of pins and refuses hidden items and places", () => {
+    expect(landingChanges(explorer, folderItem(2), into(3))).toEqual([]);
     expect(landingChanges(explorer, folderItem(2), into("pinned"))).toEqual([]);
     expect(landingChanges(explorer, chatItem(40), into(3))).toEqual([]);
     expect(landingChanges(explorer, chatItem(40), into(99))).toEqual([]);

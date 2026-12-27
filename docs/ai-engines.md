@@ -609,8 +609,9 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   first and up to 2 latest messages you wrote (at most 200 characters
   each), and up to 6 topic keywords. The engine extracts keywords locally
   from your messages across the chat and reuses them until you write again.
-  The same request includes folder titles and up to 6 keywords per folder
-  from up to 5 recent chats' saved titles, not their messages.
+  The same request includes top-level folder titles and up to 6 keywords
+  per folder from saved titles of up to 5 recent chats directly in it,
+  not their messages.
   Folder data takes at most 8 KiB of the 64 KiB prompt;
   [security.md](security.md#chat-explorer-and-group-chats) says what is
   left out. With no folder yet it needs at least two chats to run,
@@ -619,7 +620,8 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   with. The engine itself then groups chats the helper left out whose
   titles share a telling word, also when the helper did not run, failed, or
   gave an unusable answer, which is discarded whole. The helper's
-  failure is reported only when nothing was filed. Not tried with a
+  failure is reported only when neither filing nor order changed.
+  Putting folders before chats at every level needs no model. Not tried with a
   real CLI, so whether yours lists Luna is unknown.
 - **Scheduled prompts.** The agent can schedule a prompt in the chat
   with `/schedule` (with the user's approval only in manual mode; once,

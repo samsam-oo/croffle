@@ -321,7 +321,7 @@ const SOURCES: &str = r#"
         WHERE ds.document_id = $2 AND e.kind IN ('user', 'assistant', 'assistant_images')
           AND (head.text IS NOT NULL OR e.text ~ '\S' OR e.image_count > 0)
           AND s.members = '{}' AND NOT s.channel_only AND s.notes_version = 0 AND NOT s.archived
-          AND NOT EXISTS (SELECT 1 FROM croffle.chat_folders f WHERE f.id = s.folder_id AND f.archived)
+          AND NOT EXISTS (SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id)
         ORDER BY e.cursor DESC LIMIT 256
     ) m"#;
 

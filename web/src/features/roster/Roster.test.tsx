@@ -88,6 +88,27 @@ const tree: ChatTree = {
   ],
 };
 
+const nested: ChatTree = {
+  chats: [
+    chat(20, "Pinned", { pinned: true }),
+    chat(30, "Standup", { folderId: 5 }),
+    chat(40, "Notes", { folderId: 6 }),
+    chat(41, "Trip"),
+  ],
+  folders: [
+    ...tree.folders,
+    { id: 6, parentId: 5, title: "Projects", archived: false },
+  ],
+  order: [
+    { kind: "folder", id: 5 },
+    { kind: "folder", id: 6 },
+    { kind: "chat", id: 20 },
+    { kind: "chat", id: 30 },
+    { kind: "chat", id: 40 },
+    { kind: "chat", id: 41 },
+  ],
+};
+
 function show(
   changeTree: ChangeTree = vi.fn<ChangeTree>(() => Promise.resolve(1)),
   shown: ChatTree = tree,
@@ -240,6 +261,78 @@ describe("Roster", () => {
     await user.keyboard("{Control>}n{Shift>}O{/Shift}{/Control}");
     expect(without.onNewChat).not.toHaveBeenCalled();
     expect(onNewChat).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps leading folders ahead of shared rooms and honors later manual order", () => {
+    const { update } = show(undefined, nested, bots, [], new Set(), {
+      shared: {
+        threads: [
+          {
+            id: "room",
+            title: "Weekend",
+            avatar: "",
+            summary: "No messages yet",
+            search: "weekend",
+            pending: false,
+            unread: 0,
+          },
+        ],
+        selected: null,
+        hasFriends: true,
+        admin: false,
+        open: vi.fn(),
+      },
+    });
+    expect(keysOf("Pinned chats")).toEqual(["c:20"]);
+    expect(keysOf("Open chats")).toEqual([
+      "f:5",
+      "f:6",
+      "c:40",
+      "c:30",
+      "shared:room",
+      "c:41",
+    ]);
+
+    update({
+      ...nested,
+      order: [
+        { kind: "chat", id: 41 },
+        { kind: "chat", id: 30 },
+        { kind: "folder", id: 5 },
+        { kind: "folder", id: 6 },
+        { kind: "chat", id: 20 },
+        { kind: "chat", id: 40 },
+      ],
+    });
+    expect(keysOf("Open chats")).toEqual([
+      "shared:room",
+      "c:41",
+      "f:5",
+      "c:30",
+      "f:6",
+      "c:40",
+    ]);
+  });
+
+  it("navigates nested folders and reveals the whole path to an opened chat", async () => {
+    const user = userEvent.setup();
+    const { update } = show(undefined, nested, bots, [], new Set([40]));
+    notes().focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(row("Projects")).toHaveFocus();
+    await user.keyboard("{ArrowLeft}{ArrowLeft}");
+    expect(work()).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(row(/^Work/u)).toHaveAccessibleName(/Needs your answer/u);
+    expect(keysOf("Open chats")).toEqual(["f:5", "c:41"]);
+
+    update(nested, [], "online", 40);
+    const outer = screen.getByRole("group", { name: "Work contents" });
+    const inner = within(outer).getByRole("group", {
+      name: "Projects contents",
+    });
+    expect(inner).toContainElement(notes());
+    expect(notes()).toHaveAttribute("aria-current", "true");
   });
 
   it("collapses and expands a folder by click and arrow keys", async () => {
@@ -473,9 +566,13 @@ describe("Roster Compact Mode", () => {
         chat(50, "Notes", { folderId: 5 }),
         chat(51, "Pinned", { folderId: 5, pinned: true }),
         chat(52, "Archived", { folderId: 5, archived: true }),
-        chat(53, "Plans", { folderId: 5 }),
+        chat(53, "Plans", { folderId: 51 }),
       ],
-      folders: tree.folders,
+      // The subfolder and pinned chat share an ID, not an unread count.
+      folders: [
+        ...tree.folders,
+        { id: 51, parentId: 5, title: "Projects", archived: false },
+      ],
     };
     const { update } = show(undefined, shown);
     const log = [
@@ -488,6 +585,7 @@ describe("Roster Compact Mode", () => {
     update(shown, log);
     expect(within(work()).getByText("3")).toBeVisible();
     expect(work()).toHaveAccessibleDescription("3 unread");
+    expect(row("Projects")).toHaveAccessibleDescription("1 unread");
 
     await user.click(work());
     expect(work()).toHaveAttribute("aria-expanded", "false");
@@ -1332,6 +1430,43 @@ describe("Roster moves", () => {
         op: "reorder",
         kind: "chat",
         id: 40,
+        target_kind: "folder",
+        target_id: 5,
+        after: true,
+      },
+    );
+  });
+
+  it("moves an existing folder into another and back out by keyboard", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    const { update } = show(changeTree, {
+      ...nested,
+      folders: [...tree.folders, { id: 6, title: "Projects", archived: false }],
+    });
+    const pasteOnWork = async () => {
+      row("Projects").focus();
+      await user.keyboard("{Control>}x{/Control}");
+      work().focus();
+      await user.keyboard("{Control>}v{/Control}");
+    };
+
+    await pasteOnWork();
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+      op: "move",
+      kind: "folder",
+      id: 6,
+      folder_id: 5,
+    });
+
+    update(nested);
+    await pasteOnWork();
+    expect(changeTree).toHaveBeenLastCalledWith(
+      { op: "move", kind: "folder", id: 6, folder_id: null },
+      {
+        op: "reorder",
+        kind: "folder",
+        id: 6,
         target_kind: "folder",
         target_id: 5,
         after: true,

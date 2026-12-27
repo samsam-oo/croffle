@@ -1,7 +1,7 @@
 //! The chat list end to end: `GET`/`POST /api/chat/tree` list and change
 //! every chat and folder for any active device, each bot keeps exactly one
-//! primary chat, chats with the same members are independent, one level of
-//! folders holds any chats, chats and folders share one persisted order,
+//! primary chat, chats with the same members are independent, nested
+//! folders hold any chats, chats and folders share one persisted order,
 //! the upgrade flattens the folders bots and groups once had, and untitled
 //! chats read their first message as title (automatic titles are tested in
 //! `titles`). A group message is
@@ -872,9 +872,8 @@ async fn the_tree_lists_every_chat_and_keeps_one_primary_chat_per_bot() {
 }
 
 /// Malformed changes, titles, and group members are `invalid`, as are the
-/// groups with several chats, the folders of a bot or a group, and the
-/// nested folders of earlier releases. Nothing refused changes the tree or
-/// emits an event.
+/// groups with several chats and the bot- or group-scoped folders of
+/// earlier releases. Nothing refused changes the tree or emits an event.
 #[tokio::test(flavor = "multi_thread")]
 async fn tree_changes_are_strict() {
     let env = Env::start().await;
@@ -882,7 +881,6 @@ async fn tree_changes_are_strict() {
     let (b, _) = env.bot("Other").await;
     let chat = env.direct(a, "Plans").await;
     let folder = env.folder("A").await;
-    let second = env.folder("B").await;
     let group = env.group(a, &[a, b], "Pair").await;
 
     // Titles: 1 to 80 characters after trimming, no control characters,
@@ -932,9 +930,8 @@ async fn tree_changes_are_strict() {
         json!({"op": "archive", "kind": "chat", "id": chat, "archived": null}),
         json!({"op": "move", "kind": "group", "id": group, "folder_id": null}),
         json!({"op": "move", "kind": "chat", "id": chat}),
-        // Folders never nest.
-        json!({"op": "move", "kind": "folder", "id": folder, "folder_id": second}),
-        json!({"op": "move", "kind": "folder", "id": folder, "folder_id": null}),
+        json!({"op": "move", "kind": "folder", "id": folder}),
+        json!({"op": "move", "kind": "folder", "id": folder, "folder_id": folder}),
         json!({"op": "pin", "kind": "chat", "id": chat, "pinned": true}),
         json!({"op": "pin", "id": chat, "pinned": "yes"}),
         json!({"op": "pin", "id": chat}),
@@ -955,6 +952,8 @@ async fn tree_changes_are_strict() {
         json!({"op": "rename", "kind": "folder", "id": missing, "title": "x"}),
         json!({"op": "move", "kind": "chat", "id": missing, "folder_id": null}),
         json!({"op": "move", "kind": "chat", "id": chat, "folder_id": missing}),
+        json!({"op": "move", "kind": "folder", "id": missing, "folder_id": null}),
+        json!({"op": "move", "kind": "folder", "id": folder, "folder_id": missing}),
         json!({"op": "pin", "id": missing, "pinned": true}),
         json!({"op": "archive", "kind": "folder", "id": missing, "archived": true}),
     ] {
@@ -980,6 +979,44 @@ async fn tree_changes_are_strict() {
     }
     assert_eq!(env.tree().await, before, "nothing refused changed the tree");
     assert_eq!(env.tree_events().await, events, "nor emitted an event");
+    env.finish().await;
+}
+
+/// Moving a branch keeps its descendants and must fit the entire branch
+/// within eight levels, without introducing a cycle.
+#[tokio::test]
+async fn folder_moves_check_the_whole_branch() {
+    let env = Env::start().await;
+    let place = |id: i64, parent: Option<i64>| json!({"op": "move", "kind": "folder", "id": id, "folder_id": parent});
+    let root = env.folder("Root").await;
+    let mut parent = root;
+    for level in 2..=6 {
+        let child = env.folder(&format!("Level {level}")).await;
+        assert_eq!(env.change(place(child, Some(parent))).await, child);
+        parent = child;
+    }
+    let branch = env.folder("Branch").await;
+    let leaf = env.folder("Leaf").await;
+    let extra = env.folder("Extra").await;
+    env.change(place(leaf, Some(branch))).await;
+    env.change(place(branch, Some(parent))).await;
+    env.change(place(extra, Some(parent))).await;
+    let folders = env.folders().await;
+    assert_eq!(folders[&branch]["parent_id"], parent);
+    assert_eq!(folders[&leaf]["parent_id"], branch);
+
+    let before = env.tree().await;
+    let events = env.tree_events().await;
+    env.refused(place(root, Some(leaf))).await;
+    env.refused(place(extra, Some(leaf))).await;
+    env.refused(place(branch, Some(extra))).await;
+    assert_eq!(env.tree().await, before);
+    assert_eq!(env.tree_events().await, events);
+
+    env.change(place(branch, None)).await;
+    let folders = env.folders().await;
+    assert_eq!(folders[&branch], folder_row(branch, "Branch", false));
+    assert_eq!(folders[&leaf]["parent_id"], branch);
     env.finish().await;
 }
 
