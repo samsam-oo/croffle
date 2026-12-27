@@ -1,18 +1,20 @@
-import { X } from "lucide-react";
 import {
+  Activity,
   memo,
   useId,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 
-import { Badge, Button, Checkbox, cn, SettingsSelect } from "../../ui";
+import { Badge, Button, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { PlainText } from "../chat/PlainText";
 import { reveal } from "../chat/text";
-import { MessageField } from "./MessageField";
+import { MessageField, type MentionHandle } from "./MessageField";
 import { ProfileAvatar } from "./ProfileAvatar";
 import {
   roomBotLabel,
@@ -233,14 +235,20 @@ function sameRun(message: Message, other: Message | undefined) {
   );
 }
 
+type MessagesProps = Controls & { readonly target: string | null };
+
 function Timeline({
   local,
   run,
   busy,
   target,
-}: Controls & { readonly target: string | null }) {
+  mentionRef,
+}: MessagesProps & {
+  readonly mentionRef: RefObject<MentionHandle | null> | null;
+}) {
   const { messages, members, status, direct } = local.room;
-  const multiple = direct && roomParticipants(members).length > 1;
+  const participants = roomParticipants(members);
+  const multiple = direct && participants.length > 1;
   const oneToOne = direct && !multiple;
   const log = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -323,9 +331,14 @@ function Timeline({
             ? undefined
             : members.find(({ id }) => id === message.author);
           const name = owner === undefined ? "" : memberLabel(owner, members);
-          const botName = message.via_bot
-            ? roomBotLabel(members, message.author, message.author_bot)
-            : "";
+          const bot = message.via_bot
+            ? participants.find(
+                (item) =>
+                  item.owner === message.author &&
+                  item.bot.id === message.author_bot,
+              )
+            : undefined;
+          const botName = bot?.label ?? "Unknown bot";
           const sender = mine
             ? "You"
             : message.via_bot
@@ -357,10 +370,29 @@ function Timeline({
             >
               {mine ? null : (
                 <div className="w-8 shrink-0 pt-1">
-                  {!start ? null : message.via_bot ? (
-                    <BotAvatar name={botName} />
-                  ) : (
+                  {!start ? null : !message.via_bot ? (
                     <ProfileAvatar name={name} avatar="" />
+                  ) : mentionRef &&
+                    bot &&
+                    message.kind !== "message" &&
+                    (local.local || bot.owner !== local.me) ? (
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="pointer-coarse:-m-2"
+                      aria-label={`Mention ${label(botName)}`}
+                      disabled={busy}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                      }}
+                      onClick={() => {
+                        mentionRef.current?.mention(bot);
+                      }}
+                    >
+                      <BotAvatar name={botName} />
+                    </Button>
+                  ) : (
+                    <BotAvatar name={botName} />
                   )}
                 </div>
               )}
@@ -476,42 +508,7 @@ function botTitle(bot: RoomParticipant) {
   return `${label(bot.label)} (${label(bot.ownerLabel)})`;
 }
 
-function askLabel(bot: RoomParticipant | undefined) {
-  return bot ? `Ask ${botTitle(bot)}` : "Ask a bot";
-}
-
-function throughLabel(bot: RoomParticipant | undefined) {
-  return bot ? `Ask through ${label(bot.label)}` : "Ask through my bot";
-}
-
-function Composer({ local, run, busy }: Controls) {
-  const { members, id, direct } = local.room;
-  const participants = roomParticipants(members);
-  const soleBot =
-    direct && participants.length === 1 ? participants[0] : undefined;
-  const bots = local.local
-    ? participants
-    : participants.filter((bot) => bot.owner !== local.me);
-  const [target, setTarget] = useState("");
-  const [delegate, setDelegate] = useState("");
-  const hint = useId();
-  const selector = useRef<HTMLButtonElement>(null);
-  const recipient = bots.find((bot) => bot.key === target);
-  const senders =
-    recipient?.bot.allow_bots && recipient.owner !== local.me
-      ? participants.filter((bot) => bot.owner === local.me)
-      : [];
-  const onlySender = senders.length === 1 ? senders[0] : undefined;
-  const sender = senders.find((bot) => bot.key === delegate);
-  // An old selection must not spring back if access is later restored.
-  if (delegate !== "" && !sender) setDelegate("");
-  if (target !== "" && !recipient) setTarget("");
-
-  function address(next: string) {
-    setTarget(next);
-    setDelegate("");
-  }
-
+function Composer({ children }: { readonly children: ReactNode }) {
   return (
     <div className="relative flex max-h-2/3 shrink-0 flex-col">
       <div
@@ -531,104 +528,189 @@ function Composer({ local, run, busy }: Controls) {
             pointer-coarse:py-1 pointer-coarse:pr-1
           "
         >
-          {direct || bots.length === 0 ? null : (
-            <div
-              className={cn(
-                "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1",
-                recipient ? "mb-1 basis-full" : "max-sm:basis-full",
-              )}
-            >
-              <div
-                className="
-                  flex max-w-full items-center rounded-full border border-border
-                  px-1
-                "
-              >
-                <SettingsSelect
-                  ref={selector}
-                  aria-label={askLabel(recipient)}
-                  disabled={busy}
-                  value={target}
-                  options={[
-                    {
-                      value: "",
-                      label: recipient
-                        ? "Everyone (no bot reply)"
-                        : "Ask a bot",
-                      disabled: !recipient,
-                    },
-                    ...bots.map((bot) => ({
-                      value: bot.key,
-                      label: askLabel(bot),
-                    })),
-                  ]}
-                  onValueChange={address}
-                />
-                {recipient ? (
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    aria-label="Message everyone"
-                    disabled={busy}
-                    onClick={() => {
-                      address("");
-                      selector.current?.focus();
-                    }}
-                  >
-                    <X aria-hidden="true" className="size-4" />
-                  </Button>
-                ) : null}
-              </div>
-              {onlySender ? (
-                <Checkbox
-                  checked={sender !== undefined}
-                  disabled={busy}
-                  label={`Ask through my bot, ${label(onlySender.label)}`}
-                  onCheckedChange={(checked) => {
-                    setDelegate(checked ? onlySender.key : "");
-                  }}
-                />
-              ) : senders.length > 1 ? (
-                <SettingsSelect
-                  aria-label={throughLabel(sender)}
-                  disabled={busy}
-                  value={delegate}
-                  options={[
-                    {
-                      value: "",
-                      label: sender ? "Ask as myself" : "Ask through my bot",
-                      disabled: !sender,
-                    },
-                    ...senders.map((bot) => ({
-                      value: bot.key,
-                      label: throughLabel(bot),
-                    })),
-                  ]}
-                  onValueChange={setDelegate}
-                />
-              ) : null}
-              {recipient && !sender ? (
-                <span id={hint} className="text-xs text-muted-foreground">
-                  Visible to everyone
-                </span>
-              ) : null}
-            </div>
-          )}
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PrivateBrief({
+  local,
+  run,
+  busy,
+  sender,
+  recipient,
+  cancel,
+  sent,
+}: Controls & {
+  readonly sender: RoomParticipant;
+  readonly recipient: RoomParticipant;
+  readonly cancel: () => void;
+  readonly sent: () => void;
+}) {
+  const route = useId();
+  return (
+    <>
+      <div className="flex w-full items-center gap-2">
+        <p id={route} className="min-w-0 flex-1 text-sm wrap-anywhere">
+          Private ·{" "}
+          <bdi>
+            <PlainText text={sender.label} strict />
+          </bdi>{" "}
+          →{" "}
+          <bdi>
+            <PlainText text={recipient.label} strict />
+          </bdi>
+        </p>
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label="Cancel private brief"
+          disabled={busy}
+          onClick={cancel}
+        >
+          Cancel
+        </Button>
+      </div>
+      <MessageField
+        chatComposer
+        busy={busy}
+        label="Private brief"
+        describedBy={route}
+        confirmation={
+          <>
+            <p className="text-sm font-medium wrap-anywhere">
+              <Speaker
+                local={local}
+                author={local.me}
+                bot
+                botId={sender.bot.id}
+              />{" "}
+              will ask{" "}
+              <Speaker
+                local={local}
+                author={recipient.owner}
+                bot
+                botId={recipient.bot.id}
+              />
+              .
+            </p>
+            <Audience local={local} />
+          </>
+        }
+        send={async (text) => {
+          await run({
+            op: "send",
+            room: local.room.id,
+            text,
+            target: recipient.owner,
+            via_bot: true,
+            ...(recipient.bot.id === undefined
+              ? {}
+              : { target_bot: recipient.bot.id }),
+            ...(sender.bot.id === undefined
+              ? {}
+              : { author_bot: sender.bot.id }),
+          });
+          sent();
+        }}
+      />
+    </>
+  );
+}
+
+interface Brief {
+  readonly recipient: string;
+  readonly sender: string;
+  readonly botId: number | null;
+}
+
+function Messages({ local, run, busy, target }: MessagesProps) {
+  const { members, id, direct, status } = local.room;
+  const participants = roomParticipants(members);
+  const soleBot =
+    direct && participants.length === 1 ? participants[0] : undefined;
+  const mentionRef = useRef<MentionHandle>(null);
+  const [brief, setBrief] = useState<Brief | null>(null);
+  const [draftKey, setDraftKey] = useState(0);
+  const timeline = (
+    <Timeline
+      local={local}
+      busy={busy}
+      run={run}
+      target={target}
+      mentionRef={status === "active" && !soleBot && !brief ? mentionRef : null}
+    />
+  );
+  if (status !== "active") {
+    if (brief) setBrief(null);
+    return (
+      <>
+        {timeline}
+        <p
+          role="status"
+          className="py-3 text-center text-sm text-muted-foreground"
+        >
+          {direct ? "Conversation closed." : "Room closed."}
+        </p>
+      </>
+    );
+  }
+
+  const bots = local.local
+    ? participants
+    : participants.filter((bot) => bot.owner !== local.me);
+  const senders = direct
+    ? []
+    : participants.filter(
+        (bot) =>
+          bot.owner === local.me && (bot.bot.id ?? local.bot_id) !== null,
+      );
+  // Resolve both ends again on every poll. A lone sender has no ID in the
+  // public roster, so also bind the brief to its private workspace bot ID.
+  const sender =
+    brief &&
+    senders.find(
+      (bot) =>
+        bot.key === brief.sender &&
+        (bot.bot.id ?? local.bot_id) === brief.botId,
+    );
+  const recipient =
+    brief &&
+    bots.find(
+      (bot) =>
+        bot.key === brief.recipient &&
+        bot.owner !== local.me &&
+        bot.bot.allow_bots,
+    );
+  if (brief && (!sender || !recipient)) setBrief(null);
+
+  return (
+    <>
+      {timeline}
+      <Composer>
+        {/* Keep the unsent public draft for Cancel, never as a brief. */}
+        <Activity mode={brief ? "hidden" : "visible"} key={draftKey}>
           <MessageField
-            key={
-              sender
-                ? `brief:${String(local.bot_id)}:${sender.key}:${target}`
-                : "public"
-            }
             chatComposer
-            busy={busy}
+            busy={busy || brief !== null}
+            mentionRef={mentionRef}
             mentions={
-              local.local && !soleBot && !sender && bots.length > 0
+              !soleBot && bots.length > 0
                 ? {
                     bots,
                     title: botTitle,
-                    selected: target,
                     direct: direct === true,
+                    single: !local.local,
+                    senders,
+                    onDelegate: (to, from) => {
+                      setBrief({
+                        recipient: to.key,
+                        sender: from.key,
+                        botId: from.bot.id ?? local.bot_id,
+                      });
+                    },
                   }
                 : undefined
             }
@@ -637,39 +719,11 @@ function Composer({ local, run, busy }: Controls) {
                 ? `Message ${label(soleBot.label)}`
                 : direct
                   ? `Message all ${String(bots.length)} bots`
-                  : sender
-                    ? "Private brief"
-                    : recipient
-                      ? "Question for the bot"
-                      : "Message everyone"
+                  : "Message everyone"
             }
-            describedBy={recipient && !sender ? hint : undefined}
-            confirmation={
-              sender && recipient ? (
-                <>
-                  <p className="text-sm font-medium wrap-anywhere">
-                    <Speaker
-                      local={local}
-                      author={local.me}
-                      bot
-                      botId={sender.bot.id}
-                    />{" "}
-                    will ask{" "}
-                    <Speaker
-                      local={local}
-                      author={recipient.owner}
-                      bot
-                      botId={recipient.bot.id}
-                    />
-                    .
-                  </p>
-                  <Audience local={local} />
-                </>
-              ) : undefined
-            }
-            send={async (text, targets) => {
+            send={(text, targets) => {
               if (targets.length > 1) {
-                await run({
+                return run({
                   op: "send",
                   room: id,
                   text,
@@ -681,28 +735,40 @@ function Composer({ local, run, busy }: Controls) {
                       : { user: owner, bot_id: bot.id },
                   ),
                 });
-              } else {
-                const to = soleBot ?? targets[0] ?? recipient;
-                await run({
-                  op: "send",
-                  room: id,
-                  text,
-                  target: to?.owner ?? null,
-                  via_bot: sender !== undefined,
-                  ...(to?.bot.id === undefined
-                    ? {}
-                    : { target_bot: to.bot.id }),
-                  ...(sender?.bot.id === undefined
-                    ? {}
-                    : { author_bot: sender.bot.id }),
-                });
               }
-              if (recipient) address("");
+              const to = soleBot ?? targets[0];
+              return run({
+                op: "send",
+                room: id,
+                text,
+                target: to?.owner ?? null,
+                via_bot: false,
+                ...(to?.bot.id === undefined ? {} : { target_bot: to.bot.id }),
+              });
             }}
           />
-        </div>
-      </div>
-    </div>
+        </Activity>
+        {sender && recipient ? (
+          <PrivateBrief
+            local={local}
+            run={run}
+            busy={busy}
+            sender={sender}
+            recipient={recipient}
+            cancel={() => {
+              flushSync(() => {
+                setBrief(null);
+              });
+              mentionRef.current?.focus();
+            }}
+            sent={() => {
+              setDraftKey((current) => current + 1);
+              setBrief(null);
+            }}
+          />
+        ) : null}
+      </Composer>
+    </>
   );
 }
 
@@ -741,17 +807,7 @@ export function Conversation({
       >
         <div className="mx-auto thread-width">{children}</div>
       </div>
-      <Timeline local={local} busy={busy} run={run} target={message} />
-      {status === "active" ? (
-        <Composer local={local} busy={busy} run={run} />
-      ) : (
-        <p
-          role="status"
-          className="py-3 text-center text-sm text-muted-foreground"
-        >
-          {local.room.direct ? "Conversation closed." : "Room closed."}
-        </p>
-      )}
+      <Messages local={local} busy={busy} run={run} target={message} />
     </div>
   );
 }

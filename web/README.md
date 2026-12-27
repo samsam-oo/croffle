@@ -145,9 +145,9 @@ In **Friends**, **Ask** as **Myself** opens a
 friend's shared bot. Send plain text to that bot without mention parsing.
 [Ask multiple bots](../README.md#ask-multiple-bots) opens a separate
 conversation with two to eight bots already shared by that friend.
-**Message all N bots** sends plain text to all of them. Leading mentions
-choose who answers. The requester sees one timeline, but each bot gets
-only its own exchanges as context. Keep offers and confirmations separate.
+Plain text asks all of them. Leading mentions choose who answers.
+The requester sees one timeline, but each bot gets only its own
+exchanges as context. Keep offers and confirmations separate.
 Use the [direct flag](../docs/security.md#one-to-one-with-a-friends-bot),
 not the number of members, to distinguish it from a room. Only the
 requester sees the chat. The owner's pending request opens a review,
@@ -178,16 +178,19 @@ For a person or a different owner's bot, **Start new chat** instead sends
 or any private history. No additions between engines.
 
 In a room with people, open the title for membership and **Sharing
-instructions** per bot. **Message everyone** posts as you without asking a bot.
-**Ask a bot** chooses a respondent, not a private audience. In local
-rooms, leading `@` mentions or `@all` can ask several bots, including
-yours. Show the question once but keep each answer, offer and private
-request separate. Between engines each person can bring only one bot
-and ask only one other person's bot at a time. Asking through one of
-your bots requires a separate choice of one eligible recipient and
-confirmation of the brief and audience, not the generated wording
-([ADR 0188](../docs/adr/0188-choose-who-answers-in-a-room.md) and
-[ADR 0190](../docs/adr/0190-several-people-and-bots-in-one-chat.md),
+instructions** per bot. Plain text posts as you without asking a bot.
+Leading `@` mentions choose who answers this message, not who can read it.
+In local rooms you can ask several bots, including yours, or use `@all`.
+Show the question once but keep each answer, offer and private request
+separate. Between engines each person can bring only one bot and ask
+only one other person's bot at a time. There `@all` is literal text.
+
+Where mentions apply, activating a bot's reply avatar prefixes its
+mention and focuses the draft without replacing text or sending.
+In a room with people, pressing a single eligible mention offers the
+choice to ask through your bot. Keep the private brief separate from
+the public draft. Confirm the brief and audience, not the generated
+wording ([ADR 0209](../docs/adr/0209-mention-bots-in-shared-chats.md),
 proposed).
 
 [Asking a friend's bot](../README.md#questions-and-private-requests)

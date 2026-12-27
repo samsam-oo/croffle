@@ -117,15 +117,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   other people's bots need prior sharing in Friends. Existing access and
   room rules stay in force for the larger audience
   ([0198](docs/adr/0198-add-people-and-bots-to-a-chat.md), proposed).
-  Ordinary posts ask nobody. In local rooms, choose a bot or start with
-  one or more `@` mentions or `@all` for every bot, including your own.
-  One question can have several public answers and separate follow-ups.
-  Asking through one of your bots is a separate choice for one other
-  person's bot that allows it. Review the brief, not the generated question
-  ([0188](docs/adr/0188-choose-who-answers-in-a-room.md), proposed).
+  Ordinary posts ask no bots. Leading `@` mentions ask bots for just
+  that message. Tap a bot's reply avatar to prefix its mention and
+  continue writing without sending. In local rooms, mention several
+  bots or use `@all` for every bot, including your own. One question
+  can have several public answers and separate follow-ups.
+  Press a single eligible mention to choose to ask through your own
+  bot. Review the private brief and audience, not the generated question
+  ([0209](docs/adr/0209-mention-bots-in-shared-chats.md), proposed).
   Independent engines still use invitations, at most one bot per person
-  and one other person's bot per question. Private chats with one's own
-  bots are distinct from both kinds of shared room.
+  and one other person's bot per question. There `@all` is literal text.
+  Private chats with one's own bots are distinct from both kinds of room.
   **Ask** as **Myself** in Friends opens a separate one-to-one chat
   with a friend's already shared bot on this engine
   ([0193](docs/adr/0193-ask-a-friends-bot-one-to-one.md), proposed).
@@ -3172,7 +3174,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Add people and bots to a chat | proposed | Owner chose additions with full shared history and no unanimous approval on 2026-12-27. [0198](docs/adr/0198-add-people-and-bots-to-a-chat.md) drafts access checks and the separate invitation flow for private Ask. Supersedes fixed local membership in 0163, 0187 and 0190. |
 | Share bots when starting a chat | proposed | [0192](docs/adr/0192-share-bots-when-starting-a-chat.md): manage shared bots individually in Friends. Where to grant access superseded by 0195 and 0208. |
 | Several people and bots in one chat | proposed | Owner-directed 2026-12-27 ([0190](docs/adr/0190-several-people-and-bots-in-one-chat.md)): several people and bots in one group conversation. Draft: up to eight people and independently eight bots on one engine, public questions to one's own bots too, leading mentions and `@all`. Supersedes the local one-bot-per-person limit in 0163 and 0187. |
-| Choose who answers in a room | proposed | [0188](docs/adr/0188-choose-who-answers-in-a-room.md): separate recipient selection from writing, default to no bot reply and require a separate choice to ask through a bot. |
+| Mention bots in shared chats | proposed | Owner-directed 2026-12-27: [0209](docs/adr/0209-mention-bots-in-shared-chats.md) replaces the room's bot selector with leading mentions for one message. Reply avatars insert mentions. Only pressing an eligible mention offers delegation. |
+| Choose who answers in a room | proposed | [0188](docs/adr/0188-choose-who-answers-in-a-room.md): default to no bot reply and require a separate choice to ask through a bot. Respondent selection superseded by 0209. |
 | Bring your bot to New chat with friends | proposed | [0187](docs/adr/0187-bring-your-bot-to-new-chat.md): start a chat with your bot and local friends. Grants at creation superseded by 0208. |
 | Member invitations in Settings | proposed | Owner-directed 2026-12-26 ([0180](docs/adr/0180-member-invitations-in-settings.md)): only the owner and admins invite from Settings, not Friends. The recipient chooses both names during onboarding. The profile step in device pairing is drafted. Supersedes 0167 in part. |
 | First owner setup | proposed | Owner-directed 2026-12-26 ([0183](docs/adr/0183-first-owner-setup.md)): the first owner signs up and pairs in the same form as invited members. Draft: only the latest operator setup link works; pairing a node leaves setup open, revoking devices never reopens it. Supersedes 0180 in part. |
