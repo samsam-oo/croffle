@@ -85,7 +85,8 @@ the newest 12 in page memory; `src/features/chat/ShotStrip.tsx` shows them.
 The chat list is `src/features/roster/` and **New chat** is in
 `src/features/chat/`. With no recipients, the list opens in place of the
 composer. From a private draft, use **To** to switch bots or **Add people**
-to choose a group. **Back to draft** or Escape cancels selection. Use
+to choose a group. In the dialog, **Cancel** returns to your draft.
+Escape clears a search first, then closes the dialog. Use
 `@mina` to search only friends by username or `@mina Atlas` to find a
 bot named Atlas that Mina shared with you. Choosing that bot includes
 Mina in the chat. Choose only your own bots for a private chat.
@@ -95,9 +96,10 @@ until then the draft lives in page memory. In a shared chat on this
 engine, choose two to eight mutual friends including yourself and up to
 eight bots in total. Pick **Friends**, **My bots** and **Shared bots** in
 any order. Several bots can have the same owner. Removing a person removes
-their bots, not the reverse. A private draft brings no bots automatically;
-**Bring** is a shortcut for a single bot. No private history, draft text,
-attachments or model choice go into the room.
+their bots, not the reverse. From a single-bot draft, **Add people**
+starts with nothing selected. Choose that bot under **My bots** to
+include it. No private history, draft text, attachments or model choice
+go into the room.
 
 **Message** or **Start group chat** opens the room before the first post.
 A two-person chat can reopen an existing room. Each bot must be shared with

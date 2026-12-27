@@ -1,4 +1,4 @@
-import { ChevronDown, Plus } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 
 import { Button, cn, Input, Textarea } from "../../ui";
@@ -36,8 +36,8 @@ export function SharedStart({
   labels,
   online,
   privateDraft,
-  suggestedBot,
-  onBring,
+  onBack,
+  onReviewChange,
   name,
   onName,
 }: {
@@ -47,8 +47,8 @@ export function SharedStart({
   readonly labels: ReadonlyMap<number, string>;
   readonly online: boolean;
   readonly privateDraft: boolean;
-  readonly suggestedBot: number | null;
-  readonly onBring: (id: number) => void;
+  readonly onBack: (() => void) | undefined;
+  readonly onReviewChange: (reviewing: boolean) => void;
   readonly name: string;
   readonly onName: (name: string) => void;
 }) {
@@ -59,8 +59,7 @@ export function SharedStart({
   const group = friends.length > 1;
   const title = group ? name.trim() : "";
   const tooLong = title !== "" && byteLength(title) > 120;
-  const suggestion =
-    suggestedBot === null ? undefined : labels.get(suggestedBot);
+  const [error, setError] = useState("");
   const access: Access[] = bots.map((id) => ({
     id,
     label: labels.get(id),
@@ -120,6 +119,7 @@ export function SharedStart({
     })
   ) {
     setReview({ selected, access, title: null, revision: review.revision + 1 });
+    setError("");
   }
 
   useLayoutEffect(() => {
@@ -132,26 +132,30 @@ export function SharedStart({
   function start(shares: Shares = []) {
     const first = shares[0];
     void people
-      .social({
-        op: "chat",
-        members: friends.map(({ friend }) => ({
-          user: friend.id,
-          ...botSelection(
-            selected.flatMap(({ bot, friend: owner }) =>
-              bot !== null && owner.id === friend.id ? [bot.id] : [],
+      .social(
+        {
+          op: "chat",
+          members: friends.map(({ friend }) => ({
+            user: friend.id,
+            ...botSelection(
+              selected.flatMap(({ bot, friend: owner }) =>
+                bot !== null && owner.id === friend.id ? [bot.id] : [],
+              ),
             ),
-          ),
-        })),
-        ...botSelection(bots),
-        title,
-        ...(first === undefined
-          ? {}
-          : bots.length === 1
-            ? { share: { users: first.users, rules: first.rules } }
-            : { shares }),
-      })
+          })),
+          ...botSelection(bots),
+          title,
+          ...(first === undefined
+            ? {}
+            : bots.length === 1
+              ? { share: { users: first.users, rules: first.rules } }
+              : { shares }),
+        },
+        setError,
+      )
       .catch(() => {
-        // The shell reports the refusal. Never retry a stale grant directly.
+        setError((message) => message || "Couldn’t start the chat.");
+        // Never retry a stale grant directly.
         if (first !== undefined) {
           setReview((current) =>
             current === review ? { ...current, title: null } : current,
@@ -160,94 +164,88 @@ export function SharedStart({
       });
   }
 
+  if (share && review.title !== null) {
+    return (
+      <SharingReview
+        additions={additions}
+        disabled={disabled}
+        onReviewChange={onReviewChange}
+        onBack={() => {
+          returning.current = true;
+          setReview({ ...review, title: null });
+        }}
+        onShare={start}
+      />
+    );
+  }
+
   return (
     <div
       className="
-        flex min-w-0 shrink-0 flex-col gap-2 border-t border-border px-1 py-2
+        flex min-w-0 shrink-0 flex-col gap-2 border-t border-border px-4 py-3
         text-sm
+        phone-stage:py-1
       "
     >
-      {share && review.title !== null ? (
-        <SharingReview
-          additions={additions}
-          disabled={disabled}
-          onBack={() => {
-            returning.current = true;
-            setReview({ ...review, title: null });
+      {group ? (
+        <Input
+          compact
+          aria-label="Group name (optional)"
+          placeholder="Group name (optional)"
+          value={name}
+          onChange={(event) => {
+            setError("");
+            onName(event.target.value);
           }}
-          onShare={start}
+          autoComplete="off"
+          maxLength={120}
+          disabled={people.busy}
+          aria-invalid={tooLong}
+          aria-describedby={tooLong ? titleError : undefined}
         />
-      ) : (
-        <>
-          {privateDraft ? (
-            <p className="text-xs text-muted-foreground">
-              Your draft stays private.
-            </p>
-          ) : null}
-          {unavailable ? (
-            <p role="alert" className="text-destructive">
-              A bot is no longer available. Remove it to continue.
-            </p>
-          ) : null}
-          {group ? (
-            <Input
-              compact
-              aria-label="Group name (optional)"
-              placeholder="Group name (optional)"
-              value={name}
-              onChange={(event) => {
-                onName(event.target.value);
-              }}
-              autoComplete="off"
-              maxLength={120}
-              disabled={people.busy}
-              aria-invalid={tooLong}
-              aria-describedby={tooLong ? titleError : undefined}
-            />
-          ) : null}
-          {tooLong ? (
-            <p id={titleError} role="alert" className="text-destructive">
-              Use at most 120 bytes for the group name.
-            </p>
-          ) : null}
-          <div className="flex items-center justify-end gap-2">
-            {suggestion !== undefined && suggestedBot !== null ? (
-              <Button
-                variant="ghost"
-                className="mr-auto min-w-0 shrink px-1"
-                disabled={people.busy}
-                onClick={() => {
-                  onBring(suggestedBot);
-                }}
-              >
-                <Plus aria-hidden="true" className="size-4 shrink-0" />
-                <span className="truncate">
-                  Bring{" "}
-                  <bdi>
-                    <PlainText text={suggestion} strict />
-                  </bdi>{" "}
-                  to chat
-                </span>
-              </Button>
-            ) : share ? (
-              <span className="mr-auto text-xs text-muted-foreground">
-                Review sharing
-              </span>
-            ) : null}
-            <Button
-              key={review.revision}
-              ref={continueButton}
-              disabled={disabled}
-              onClick={() => {
-                if (share) setReview({ ...review, title });
-                else start();
-              }}
-            >
-              {share ? "Continue" : group ? "Start group chat" : "Message"}
-            </Button>
-          </div>
-        </>
-      )}
+      ) : null}
+      {tooLong ? (
+        <p id={titleError} role="alert" className="text-destructive">
+          Use at most 120 bytes for the group name.
+        </p>
+      ) : null}
+      {unavailable ? (
+        <p role="alert" className="text-destructive">
+          A bot is no longer available. Remove it to continue.
+        </p>
+      ) : error ? (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      ) : privateDraft && !tooLong ? (
+        <p className="text-xs text-muted-foreground">
+          Your draft stays private.
+        </p>
+      ) : null}
+      <div className={cn("grid gap-2", onBack && "grid-cols-2")}>
+        {onBack ? (
+          <Button
+            variant="secondary"
+            disabled={online && people.busy}
+            onClick={onBack}
+          >
+            Cancel
+          </Button>
+        ) : null}
+        <Button
+          key={review.revision}
+          ref={continueButton}
+          className="min-w-0 px-2 whitespace-normal"
+          disabled={disabled}
+          onClick={() => {
+            setError("");
+            if (share) setReview({ ...review, title });
+            else start();
+          }}
+        >
+          {share ? "Continue" : group ? "Start group chat" : "Message"}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -260,11 +258,13 @@ interface Instructions {
 function SharingReview({
   additions,
   disabled,
+  onReviewChange,
   onBack,
   onShare,
 }: {
   readonly additions: readonly Addition[];
   readonly disabled: boolean;
+  readonly onReviewChange: (reviewing: boolean) => void;
   readonly onBack: () => void;
   readonly onShare: (shares: Shares) => void;
 }) {
@@ -274,42 +274,54 @@ function SharingReview({
     {},
   );
   useLayoutEffect(() => {
+    onReviewChange(true);
     disclosure.current?.focus();
-  }, []);
+    return () => {
+      onReviewChange(false);
+    };
+  }, [onReviewChange]);
 
   return (
     <>
-      <p id={disclosureId} ref={disclosure} tabIndex={-1}>
-        These people, not their bots, can ask across chats until you stop
-        sharing in Friends. Replies may reveal private memory.
-      </p>
-      {additions.map(({ id, label, handles }) => (
-        <BotSharing
-          key={id}
-          disclosureId={`${disclosureId}-${String(id)}`}
-          label={label}
-          handles={handles}
-          multiple={additions.length > 1}
-          disabled={disabled}
-          rules={rules[id]}
-          onChange={(value) => {
-            setRules({
-              ...rules,
-              [id]: { value, tooLong: byteLength(value) > 4096 },
-            });
-          }}
-        />
-      ))}
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button
-          variant="ghost"
-          className="mr-auto px-2"
-          disabled={disabled}
-          onClick={onBack}
-        >
+      <div
+        className="
+          min-h-0 min-w-0 space-y-2 overflow-y-auto overscroll-contain px-4 py-2
+          text-sm
+        "
+      >
+        <p id={disclosureId} ref={disclosure} tabIndex={-1}>
+          These people, not their bots, can ask across chats until you stop
+          sharing in Friends. Replies may reveal private memory.
+        </p>
+        {additions.map(({ id, label, handles }) => (
+          <BotSharing
+            key={id}
+            disclosureId={`${disclosureId}-${String(id)}`}
+            label={label}
+            handles={handles}
+            multiple={additions.length > 1}
+            disabled={disabled}
+            rules={rules[id]}
+            onChange={(value) => {
+              setRules({
+                ...rules,
+                [id]: { value, tooLong: byteLength(value) > 4096 },
+              });
+            }}
+          />
+        ))}
+      </div>
+      <div
+        className="
+          grid shrink-0 grid-cols-2 gap-2 border-t border-border px-4 py-3
+          phone-stage:py-1
+        "
+      >
+        <Button variant="secondary" disabled={disabled} onClick={onBack}>
           Back
         </Button>
         <Button
+          className="min-w-0 px-2 whitespace-normal"
           disabled={disabled || additions.some(({ id }) => rules[id]?.tooLong)}
           aria-describedby={[
             disclosureId,

@@ -1512,8 +1512,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   as the engine has it; if that read fails too, the steps without an
   answer are taken back. The error shows in both cases. "New chat" with
   no recipients opens the searchable recipient list. In a private draft,
-  "To" switches bots and "Add people" opens group selection in place of
-  the composer. Only single-bot drafts show an account and model choice.
+  "To" opens a dialog to switch bots and "Add people" opens it for
+  group selection. From a single-bot draft, "Add people" starts with
+  nobody selected. Only single-bot drafts show an account and model choice.
   For a private group the first selected bot leads. "To"
   starts with the open chat's bot, or all bots of an open group chat, the
   lead first and the others in the chat's order (asked for by the user,
