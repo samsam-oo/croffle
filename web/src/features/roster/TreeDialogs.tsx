@@ -14,9 +14,11 @@ import {
   type Engine,
   type TreeChange,
 } from "../connection";
+import { useWide } from "../shell/useWide";
 import {
   Button,
   cn,
+  CreationDialogContent,
   Dialog,
   DialogClose,
   DialogContent,
@@ -82,12 +84,14 @@ function TitleField({
   label,
   value,
   hint,
+  creation,
   problem,
   onChange,
 }: {
   readonly label: string;
   readonly value: string;
   readonly hint?: string | undefined;
+  readonly creation?: boolean;
   readonly problem: string | null;
   readonly onChange: (value: string) => void;
 }) {
@@ -96,11 +100,18 @@ function TitleField({
   const note = problem ?? hint;
   return (
     <div className="flex flex-col gap-2">
-      <label htmlFor={fieldId} className="text-sm font-medium text-foreground">
+      <label
+        htmlFor={fieldId}
+        className={cn(
+          "text-sm font-medium text-foreground",
+          creation && "max-lg:text-base",
+        )}
+      >
         {label}
       </label>
       <Input
         id={fieldId}
+        className={cn(creation && "max-lg:text-lg")}
         value={value}
         autoComplete="off"
         aria-invalid={problem === null ? undefined : true}
@@ -128,22 +139,37 @@ function TitleField({
 function Footer({
   failure,
   pending,
+  creation,
   submit,
 }: {
   readonly failure: string | null;
   readonly pending: boolean;
+  readonly creation?: boolean;
   readonly submit: string;
 }) {
   return (
     <>
       {failure === null ? null : (
-        <p role="alert" className="text-sm text-destructive">
+        <p
+          role="alert"
+          className={cn(
+            "text-sm text-destructive",
+            creation && "max-lg:wrap-anywhere",
+          )}
+        >
           {failure}
         </p>
       )}
-      <DialogFooter>
+      <DialogFooter
+        className={cn(
+          creation && "max-lg:grid max-lg:grid-cols-2",
+          creation && "max-lg:*:text-base",
+        )}
+      >
         <DialogClose asChild>
-          <Button variant="secondary">Cancel</Button>
+          <Button variant="secondary" disabled={creation && pending}>
+            Cancel
+          </Button>
         </DialogClose>
         <Button
           type="submit"
@@ -195,11 +221,12 @@ function Gone({
 /** A new, empty folder. */
 function FolderForm({
   engine,
-  onDone,
+  onClose,
 }: {
   readonly engine: Engine;
-  readonly onDone: Done;
+  readonly onClose: () => void;
 }) {
+  const wide = useWide();
   const [title, setTitle] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const { pending, failure, send } = useChange(engine);
@@ -209,14 +236,31 @@ function FolderForm({
     const trimmed = title.trim();
     const found = titleProblem(trimmed);
     setProblem(found);
-    if (found === null) send({ op: "folder", title: trimmed }, onDone);
+    if (found === null) send({ op: "folder", title: trimmed }, onClose);
   };
 
   return (
-    <>
-      <Header title="New folder">Drag any chats into it.</Header>
-      <form noValidate onSubmit={submit} className="flex flex-col gap-5">
+    <CreationDialogContent
+      wide={wide}
+      onDismiss={onClose}
+      aria-busy={pending || undefined}
+    >
+      <DialogHeader>
+        <DialogTitle className="max-lg:text-xl">New folder</DialogTitle>
+        <DialogDescription className="max-lg:text-base">
+          Drag any chats into it.
+        </DialogDescription>
+      </DialogHeader>
+      <form
+        noValidate
+        onSubmit={submit}
+        className="
+          flex flex-col gap-5
+          max-lg:gap-4
+        "
+      >
         <TitleField
+          creation
           label="Folder name"
           value={title}
           problem={problem}
@@ -225,9 +269,14 @@ function FolderForm({
             setProblem(null);
           }}
         />
-        <Footer failure={failure} pending={pending} submit="Create folder" />
+        <Footer
+          creation
+          failure={failure}
+          pending={pending}
+          submit="Create folder"
+        />
       </form>
-    </>
+    </CreationDialogContent>
   );
 }
 
@@ -284,21 +333,17 @@ function RenameForm({
   );
 }
 
-/** The body for one open dialog. */
-function Body({
+function RenameBody({
   dialog,
   engine,
   tree,
   onClose,
 }: {
-  readonly dialog: TreeDialog;
+  readonly dialog: Extract<TreeDialog, { op: "rename" }>;
   readonly engine: Engine;
   readonly tree: ChatTree;
   readonly onClose: () => void;
 }) {
-  if (dialog.op === "folder") {
-    return <FolderForm engine={engine} onDone={onClose} />;
-  }
   const current =
     dialog.kind === "chat"
       ? tree.chats.find((chat) => chat.id === dialog.id)?.title
@@ -339,9 +384,13 @@ export function TreeDialogs(props: {
         if (!open) props.onClose();
       }}
     >
-      <DialogContent>
-        <Body {...props} />
-      </DialogContent>
+      {props.dialog.op === "folder" ? (
+        <FolderForm engine={props.engine} onClose={props.onClose} />
+      ) : (
+        <DialogContent>
+          <RenameBody {...props} dialog={props.dialog} />
+        </DialogContent>
+      )}
     </Dialog>
   );
 }

@@ -19,6 +19,7 @@ export { cn } from "./cn";
 export { DetailSheet, detailContentProps } from "./detail-sheet";
 export {
   BottomSheetContent,
+  CreationDialogContent,
   Dialog,
   DialogClose,
   DialogContent,

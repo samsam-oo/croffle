@@ -85,6 +85,97 @@ function DialogScrim({
   );
 }
 
+/** Keep the portal, focus scope and form mounted when the layout changes. */
+function DialogPanel({
+  className,
+  children,
+  onDismiss,
+  ...props
+}: ComponentProps<typeof DialogPrimitive.Content> & {
+  onDismiss?: (() => void) | undefined;
+}) {
+  return (
+    <DialogScrim
+      className={cn(
+        onDismiss
+          ? `
+            overflow-hidden edge-top edge-bottom
+            motion-safe:animate-fade-in
+          `
+          : `
+            animate-fade-in overflow-y-auto overscroll-contain edge-top
+            edge-bottom px-4 pt-4 safe-bottom
+          `,
+      )}
+    >
+      <DialogPrimitive.Content
+        data-slot="dialog-content"
+        data-variant={onDismiss ? "bottom-sheet" : undefined}
+        className={cn(
+          onDismiss
+            ? `
+              relative z-modal mt-auto flex max-h-full min-h-0 w-full shrink-0
+              flex-col overflow-hidden rounded-t-2xl edge-right edge-left
+              bg-surface-raised safe-bottom text-foreground
+              motion-safe:animate-sheet-in motion-safe:transition-transform
+            `
+            : `
+              relative z-modal m-auto flex w-full min-w-0 animate-dialog-in
+              flex-col gap-5 rounded-2xl bg-surface-raised p-6 wrap-break-word
+              text-foreground
+              sm:w-2/3
+              md:w-3/5
+              lg:w-2/5
+              xl:w-1/3
+            `,
+          className,
+        )}
+        {...props}
+      >
+        {onDismiss && <SheetHandle onDismiss={onDismiss} />}
+        {children}
+      </DialogPrimitive.Content>
+    </DialogScrim>
+  );
+}
+
+function PanelClose({
+  label,
+  sheet = false,
+  disabled,
+}: {
+  label: string;
+  sheet?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <DialogPrimitive.Close asChild>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={label}
+        disabled={disabled}
+        // Larger on touch, so further out: the icon stays level with the
+        // title and in line with the content's edge.
+        className={cn(
+          "absolute",
+          sheet
+            ? `
+              top-2 right-2
+              pointer-coarse:top-0 pointer-coarse:right-0
+            `
+            : `
+              top-4 right-4
+              pointer-coarse:top-2 pointer-coarse:right-2
+            `,
+        )}
+      >
+        <XIcon aria-hidden="true" className="size-4" />
+      </Button>
+    </DialogPrimitive.Close>
+  );
+}
+
 /**
  * The dialog panel, rendered in a portal over a scrim. The scrim is also the
  * scroll container, so tall content scrolls instead of being clipped; a
@@ -92,52 +183,77 @@ function DialogScrim({
  * and a `DialogDescription`.
  */
 export function DialogContent({
-  className,
   children,
   closeLabel = "Close",
   ...props
 }: DialogContentProps) {
   return (
-    <DialogScrim
-      className="
-        animate-fade-in overflow-y-auto overscroll-contain edge-top edge-bottom
-        px-4 pt-4 safe-bottom
-      "
-    >
-      <DialogPrimitive.Content
-        data-slot="dialog-content"
-        className={cn(
-          `
-            relative z-modal m-auto flex w-full min-w-0 animate-dialog-in
-            flex-col gap-5 rounded-2xl bg-surface-raised p-6 wrap-break-word
-            text-foreground
-            sm:w-2/3
-            md:w-3/5
-            lg:w-2/5
-            xl:w-1/3
+    <DialogPanel {...props}>
+      {children}
+      <PanelClose label={closeLabel} />
+    </DialogPanel>
+  );
+}
+
+/**
+ * A creation form in a regular dialog on wide screens (`className` applies
+ * there only), or a compact sheet. Even when the keyboard leaves too little
+ * room for the header and actions together, the whole body can scroll.
+ */
+export function CreationDialogContent({
+  wide,
+  onDismiss,
+  children,
+  className,
+  closeLabel = "Close",
+  ...props
+}: DialogContentProps & { wide: boolean; onDismiss: () => void }) {
+  const busy = props["aria-busy"] === true || props["aria-busy"] === "true";
+  return (
+    <DialogPanel
+      {...props}
+      onDismiss={wide ? undefined : onDismiss}
+      className={cn(
+        wide
+          ? className
+          : `
+            detail-sheet-height wrap-break-word
+            focus:outline-none
           `,
-          className,
-        )}
-        {...props}
+      )}
+      onOpenAutoFocus={(event) => {
+        props.onOpenAutoFocus?.(event);
+        // A tap opens the sheet without summoning the software keyboard.
+        if (
+          !wide &&
+          !event.defaultPrevented &&
+          document.documentElement.hasAttribute("data-touch-focus") &&
+          event.currentTarget instanceof HTMLElement
+        ) {
+          event.preventDefault();
+          event.currentTarget.focus({ preventScroll: true });
+        }
+      }}
+      onEscapeKeyDown={(event) => {
+        if (busy) event.preventDefault();
+        props.onEscapeKeyDown?.(event);
+      }}
+      onInteractOutside={(event) => {
+        if (busy) event.preventDefault();
+        props.onInteractOutside?.(event);
+      }}
+    >
+      <div
+        className="
+          relative flex min-h-0 flex-col gap-4 overflow-y-auto
+          overscroll-contain px-4 pt-3 pb-1
+          lg:contents
+        "
       >
         {children}
-        <DialogPrimitive.Close asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={closeLabel}
-            // Larger on touch, so further out: the icon stays level with the
-            // title and in line with the content's edge.
-            className="
-              absolute top-4 right-4
-              pointer-coarse:top-2 pointer-coarse:right-2
-            "
-          >
-            <XIcon aria-hidden="true" className="size-4" />
-          </Button>
-        </DialogPrimitive.Close>
-      </DialogPrimitive.Content>
-    </DialogScrim>
+        <PanelClose label={closeLabel} sheet={!wide} disabled={busy} />
+      </div>
+    </DialogPanel>
   );
 }
 
@@ -175,13 +291,13 @@ export function SideSheetContent({
  * Escape/backdrop dismissal. The handle alone captures pointer input, keeping
  * the sheet body available for its own scrolling and controls.
  */
-export function BottomSheetContent({
-  children,
-  className,
+export function BottomSheetContent(props: BottomSheetContentProps) {
+  return <DialogPanel {...props} />;
+}
+
+function SheetHandle({
   onDismiss,
-  ...props
-}: BottomSheetContentProps) {
-  const sheet = useRef<HTMLDivElement>(null);
+}: Pick<BottomSheetContentProps, "onDismiss">) {
   const drag = useRef<{
     pointerId: number;
     startY: number;
@@ -205,17 +321,23 @@ export function BottomSheetContent({
         event.preventDefault();
       }
     };
+    const panel = element.parentElement;
     element.addEventListener("touchmove", keepNextTap, { passive: false });
     return () => {
       element.removeEventListener("touchmove", keepNextTap);
-      // The portal can close and reopen without unmounting this component.
-      drag.current = null;
-      leaving.current = null;
+      // A resize can remove the handle mid-swipe but leave the panel open.
+      if (drag.current || leaving.current) {
+        panel?.style.removeProperty("transition");
+        panel?.style.removeProperty("transition-timing-function");
+        panel?.style.removeProperty("translate");
+        drag.current = null;
+        leaving.current = null;
+      }
     };
   }, []);
 
   const startDrag = (event: PointerEvent<HTMLDivElement>) => {
-    const panel = sheet.current;
+    const panel = event.currentTarget.parentElement;
     if (
       !panel ||
       event.button !== 0 ||
@@ -243,11 +365,14 @@ export function BottomSheetContent({
     const held = drag.current;
     if (held?.pointerId !== event.pointerId) return;
     const distance = Math.max(0, held.offset + event.clientY - held.startY);
-    sheet.current?.style.setProperty("translate", `0 ${String(distance)}px`);
+    event.currentTarget.parentElement?.style.setProperty(
+      "translate",
+      `0 ${String(distance)}px`,
+    );
   };
 
   const endDrag = (event: PointerEvent<HTMLDivElement>) => {
-    const panel = sheet.current;
+    const panel = event.currentTarget.parentElement;
     const held = drag.current;
     if (!panel || held?.pointerId !== event.pointerId) return;
     drag.current = null;
@@ -293,44 +418,20 @@ export function BottomSheetContent({
   };
 
   return (
-    <DialogScrim
+    <div
+      ref={handle}
+      aria-hidden="true"
       className="
-        overflow-hidden edge-top edge-bottom
-        motion-safe:animate-fade-in
+        flex h-5 w-full shrink-0 touch-none items-center justify-center
       "
+      onPointerDown={startDrag}
+      onPointerMove={moveDrag}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
     >
-      <DialogPrimitive.Content
-        ref={sheet}
-        data-slot="dialog-content"
-        data-variant="bottom-sheet"
-        className={cn(
-          `
-            relative z-modal mt-auto flex max-h-full min-h-0 w-full shrink-0
-            flex-col overflow-hidden rounded-t-2xl edge-right edge-left
-            bg-surface-raised safe-bottom text-foreground
-            motion-safe:animate-sheet-in motion-safe:transition-transform
-          `,
-          className,
-        )}
-        {...props}
-      >
-        <div
-          ref={handle}
-          aria-hidden="true"
-          className="
-            flex h-5 w-full shrink-0 touch-none items-center justify-center
-          "
-          onPointerDown={startDrag}
-          onPointerMove={moveDrag}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-          onLostPointerCapture={endDrag}
-        >
-          <span className="h-1 w-10 rounded-full bg-muted-foreground/50" />
-        </div>
-        {children}
-      </DialogPrimitive.Content>
-    </DialogScrim>
+      <span className="h-1 w-10 rounded-full bg-muted-foreground/50" />
+    </div>
   );
 }
 

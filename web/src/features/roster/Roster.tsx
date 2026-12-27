@@ -953,39 +953,6 @@ export function Roster({
       </div>
     ) : null;
 
-  const newBot = (
-    <CreateBotDialog
-      engineKey={engine.key}
-      ai={ai}
-      onCreate={onCreateBot}
-      disabled={!online}
-      trigger={wide ? "button" : "quiet"}
-    />
-  );
-  const listActions = (
-    <div className="relative flex shrink-0 items-center">
-      <OrganizeButton
-        busy={organizing}
-        disabled={!canChange}
-        onOrganize={organize}
-      />
-      {!wide ? newBot : null}
-      <Button
-        variant="ghost"
-        size="icon"
-        aria-label="New folder"
-        title="New folder"
-        disabled={!canChange}
-        onClick={() => {
-          setDialog({ op: "folder" });
-        }}
-        className="rounded-md"
-      >
-        <FolderPlus aria-hidden="true" className="size-4" />
-      </Button>
-      <ChatListOptions compact={compact} onCompactChange={setCompact} />
-    </div>
-  );
   // On phones keep the trigger early in the tab order, but lay it over the
   // last 4rem of the scroller. A notice below it takes its own height.
   const newChat = (
@@ -1021,6 +988,79 @@ export function Roster({
     </Tooltip>
   );
 
+  const header = (newBot: ReactElement) => (
+    <>
+      <div
+        className="
+          flex min-h-12 items-center pl-1
+          lg:min-h-10 lg:pl-2
+          sm:max-lg:pointer-coarse:phone-stage:w-3/5
+        "
+      >
+        {wide ? (
+          <>
+            <CroffleMark size="sm" />
+            {/* Wrap the brand out of sight when Organize needs the room. */}
+            <span
+              className="
+                flex h-6 min-w-0 flex-1 flex-wrap content-start gap-x-2
+                overflow-hidden text-lg font-semibold tracking-tight
+                before:h-6 before:w-0
+              "
+            >
+              Croffle
+            </span>
+            <h2 className="sr-only">Chats</h2>
+          </>
+        ) : (
+          // As with the brand, let Organize borrow the title's space.
+          <h2
+            className="
+              flex h-8 min-w-0 flex-1 flex-wrap content-start overflow-hidden
+              text-2xl font-semibold tracking-tight
+              before:h-8 before:w-0
+            "
+          >
+            <span className="pr-2">Chats</span>
+          </h2>
+        )}
+        <div className="relative flex shrink-0 items-center">
+          <OrganizeButton
+            busy={organizing}
+            disabled={!canChange}
+            onOrganize={organize}
+          />
+          {!wide ? newBot : null}
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="New folder"
+            title="New folder"
+            disabled={!canChange}
+            onClick={() => {
+              setDialog({ op: "folder" });
+            }}
+            className="rounded-md"
+          >
+            <FolderPlus aria-hidden="true" className="size-4" />
+          </Button>
+          <ChatListOptions compact={compact} onCompactChange={setCompact} />
+        </div>
+      </div>
+      {wide ? (
+        <div
+          className="
+            relative z-sticky flex min-w-0 items-center justify-between gap-2
+          "
+        >
+          {newChat}
+          {newBot}
+          {pinDrop}
+        </div>
+      ) : null}
+    </>
+  );
+
   return (
     <nav
       aria-label="Chats"
@@ -1039,56 +1079,15 @@ export function Roster({
           sm:max-lg:pointer-coarse:phone-stage:items-center
         "
       >
-        <div
-          className="
-            flex min-h-12 items-center pl-1
-            lg:min-h-10 lg:pl-2
-            sm:max-lg:pointer-coarse:phone-stage:w-3/5
-          "
+        <CreateBotDialog
+          engineKey={engine.key}
+          ai={ai}
+          onCreate={onCreateBot}
+          disabled={!online}
+          trigger={wide ? "button" : "quiet"}
         >
-          {wide ? (
-            <>
-              <CroffleMark size="sm" />
-              {/* Wrap the brand out of sight when Organize needs the room. */}
-              <span
-                className="
-                  flex h-6 min-w-0 flex-1 flex-wrap content-start gap-x-2
-                  overflow-hidden text-lg font-semibold tracking-tight
-                  before:h-6 before:w-0
-                "
-              >
-                Croffle
-              </span>
-              <h2 className="sr-only">Chats</h2>
-              {listActions}
-            </>
-          ) : (
-            <>
-              {/* As with the brand, let Organize borrow the title's space. */}
-              <h2
-                className="
-                  flex h-8 min-w-0 flex-1 flex-wrap content-start
-                  overflow-hidden text-2xl font-semibold tracking-tight
-                  before:h-8 before:w-0
-                "
-              >
-                <span className="pr-2">Chats</span>
-              </h2>
-              {listActions}
-            </>
-          )}
-        </div>
-        {wide ? (
-          <div
-            className="
-              relative z-sticky flex min-w-0 items-center justify-between gap-2
-            "
-          >
-            {newChat}
-            {newBot}
-            {pinDrop}
-          </div>
-        ) : null}
+          {header}
+        </CreateBotDialog>
         <WorkspaceHistory
           admin={shared?.admin === true}
           bar={navigationBar}
