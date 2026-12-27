@@ -5,6 +5,7 @@ import {
   currentRoute,
   navigate,
   newChatPage,
+  useChatDetailsHistory,
   useCleanAddress,
   useInboxNavigation,
   useMessageCursor,
@@ -471,10 +472,18 @@ describe("an item opened from Inbox", () => {
     expect(JSON.stringify(window.history.state)).not.toContain(
       "private question",
     );
+    const details = renderHook(useChatDetailsHistory);
+    act(details.result.current.history.show);
+    expect(first.result.current.destination).toMatchObject({
+      target,
+      source: "inbox",
+    });
     act(() => {
       navigate("chat", "21");
     });
+    expect(details.result.current.open).toBe(false);
     await travel(result.current.recent[0]?.go);
+    expect(details.result.current.open).toBe(false);
     expect(first.result.current.destination).toMatchObject({
       target,
       source: "inbox",
@@ -497,6 +506,55 @@ describe("an item opened from Inbox", () => {
     expect(
       renderHook(useInboxNavigation).result.current.destination,
     ).toBeNull();
+  });
+});
+
+describe("chat details", () => {
+  it("keeps the exact message through one step of workspace and browser history", async () => {
+    const page = openAt("/chats/21/messages/5");
+    const { result } = renderHook(() => ({
+      workspace: useWorkspaceHistory(),
+      details: useChatDetailsHistory(),
+    }));
+    act(() => {
+      result.current.details.history.show();
+      result.current.details.history.show();
+    });
+    expect(result.current.details.open).toBe(true);
+    expect(address()).toBe("/chats/21/messages/5");
+    expect(page.current.cursor).toBe(5n);
+    await travel(result.current.workspace.back);
+    expect(result.current.details.open).toBe(false);
+    expect(result.current.workspace.back).toBeNull();
+    await travel(() => {
+      window.history.forward();
+    });
+    expect(result.current.details.open).toBe(true);
+    await travel(() => {
+      result.current.details.history.close();
+      result.current.details.history.close();
+    });
+    expect(address()).toBe("/chats/21/messages/5");
+    expect(result.current.details.open).toBe(false);
+    expect(result.current.workspace.forward).not.toBeNull();
+  });
+
+  it("does not carry a room's details into another address or pairing", () => {
+    const room = "a".repeat(32);
+    window.history.replaceState(null, "", `/chats/shared/${room}`);
+    const first = renderHook(useChatDetailsHistory);
+    act(first.result.current.history.show);
+    expect(first.result.current.open).toBe(true);
+    const entry: unknown = window.history.state;
+    expect(JSON.stringify(entry)).not.toContain(room);
+    act(() => {
+      window.history.replaceState(entry, "", "/chats/21");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(first.result.current.open).toBe(false);
+    first.unmount();
+    window.history.replaceState(entry, "", `/chats/shared/${room}`);
+    expect(renderHook(useChatDetailsHistory).result.current.open).toBe(false);
   });
 });
 

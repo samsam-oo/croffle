@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   ChevronDown,
+  ChevronRight,
   CircleAlert,
   Copy,
   Link2,
@@ -36,7 +37,7 @@ import {
   useRouteParam,
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
-import { Badge, Button, cn, DetailSheet, useQuickActions } from "../../ui";
+import { Badge, Button, cn, useQuickActions } from "../../ui";
 import { AccountChoiceCard } from "./AccountChoiceCard";
 import { actorName } from "./actors";
 import { captureAnchors, restoreAnchors, type Anchor } from "./anchor";
@@ -48,6 +49,7 @@ import { AskSummary } from "./asking/AskSummary";
 import type { AskRequest, Submission } from "./asking/types";
 import type { AskingView } from "./asking/useAsking";
 import { AutomationNote } from "./AutomationNote";
+import { ChatDetails, useChatDetails } from "./ChatDetails";
 import { unanswered, useAccountChoices } from "./choices";
 import { Composer, type ComposerHandle } from "./Composer";
 import { DayDivider } from "./DayDivider";
@@ -367,96 +369,39 @@ function HeadingLines({
   );
 }
 
-/** On a phone, open the full roster instead of squeezing names into one line. */
-function ParticipantsButton({
-  headingId,
-  title,
+function GroupParticipants({
   participants,
   status,
 }: {
-  readonly headingId: string;
-  readonly title: string;
   readonly participants: readonly Participant[];
   readonly status: ActivityState | null;
 }) {
-  const [shown, setShown] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const count = `${String(participants.length)} bots`;
   return (
     <>
-      <h2 id={headingId} aria-label={title} className="min-w-0 flex-1">
-        <Button
-          variant="ghost"
-          ref={trigger}
-          aria-haspopup="dialog"
-          aria-expanded={shown}
-          onClick={() => {
-            setShown(true);
-          }}
-          className="
-            -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
-            sm:gap-3
-          "
-        >
-          <HeadingLines
-            avatar={<GroupAvatar />}
-            title={
-              <bdi className="truncate text-lg font-semibold">{title}</bdi>
-            }
-            subtitle={
-              <>
-                {count}
-                <ChevronDown aria-hidden="true" className="size-4 shrink-0" />
-              </>
-            }
-            status={status}
-          />{" "}
-          <span className="sr-only">Show participants</span>
-        </Button>
-      </h2>
-      {shown ? (
-        <DetailSheet
-          title={
-            <bdi>
-              <PlainText text={title} strict />
-            </bdi>
-          }
-          description={`${count}. The lead answers by default.`}
-          returnFocus={trigger}
-          onClose={() => {
-            setShown(false);
-          }}
-        >
-          {status ? (
-            <p className="text-base wrap-anywhere text-muted-foreground">
-              <PlainText text={status.label} strict />
-            </p>
-          ) : null}
-          <ul
-            aria-label="Participants"
-            tabIndex={0}
-            className="
-              flex flex-col gap-1 rounded-lg font-medium
-              focus-visible:outline-ring
-            "
-          >
-            {participants.map(({ id, name, label }, index) => (
-              <li key={id} className="flex items-center gap-3 py-2">
-                <BotAvatar name={name || "Unknown bot"} size="lg" />
-                <bdi className="min-w-0 flex-1 text-lg wrap-anywhere">
-                  <PlainText text={label} strict />
-                </bdi>
-                {index === 0 ? (
-                  <>
-                    {" "}
-                    <Badge variant="secondary">Lead</Badge>
-                  </>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </DetailSheet>
+      <p className="text-sm text-muted-foreground">
+        {participants.length} bots. The lead answers by default.
+      </p>
+      {status ? (
+        <p className="text-base wrap-anywhere text-muted-foreground">
+          <PlainText text={status.label} strict />
+        </p>
       ) : null}
+      <ul aria-label="Participants" className="flex flex-col gap-1 font-medium">
+        {participants.map(({ id, name, label }, index) => (
+          <li key={id} className="flex items-center gap-3 py-2">
+            <BotAvatar name={name || "Unknown bot"} size="lg" />
+            <bdi className="min-w-0 flex-1 text-lg wrap-anywhere">
+              <PlainText text={label} strict />
+            </bdi>
+            {index === 0 ? (
+              <>
+                {" "}
+                <Badge variant="secondary">Lead</Badge>
+              </>
+            ) : null}
+          </li>
+        ))}
+      </ul>
     </>
   );
 }
@@ -959,6 +904,8 @@ export function Conversation({
   readonly visible?: boolean;
 }) {
   const headingId = useId();
+  const details = useChatDetails();
+  const trigger = useRef<HTMLButtonElement>(null);
   const wide = useWide();
   const profiles = useContext(ProfileContext);
   const scroller = useRef<HTMLDivElement>(null);
@@ -1070,7 +1017,7 @@ export function Conversation({
   const history = useChatHistory(engine, bot.sessionId, histories, linkCursor);
   // Entries arrive in sight only while the latest ones show; those that came
   // in meanwhile are just there once they do.
-  const watching = online && visible && !history.newer;
+  const watching = online && visible && !details.open && !history.newer;
   const [watch, setWatch] = useState(() => ({
     watching,
     sessionId: bot.sessionId,
@@ -1787,8 +1734,10 @@ export function Conversation({
       </Button>
     ) : null;
 
-  return (
+  const chat = (
     <section
+      inert={details.open}
+      aria-hidden={details.open || undefined}
       aria-labelledby={headingId}
       className="flex min-h-0 flex-1 flex-col bg-background chat-pane"
     >
@@ -1850,22 +1799,60 @@ export function Conversation({
                 />
               </Button>
             </h2>
-          ) : !wide && visible ? (
-            <ParticipantsButton
-              headingId={headingId}
-              title={title}
-              participants={participants}
-              status={status}
-            />
+          ) : !wide ? (
+            <h2 id={headingId} aria-label={title} className="min-w-0 flex-1">
+              <Button
+                variant="ghost"
+                ref={trigger}
+                onClick={details.show}
+                className="
+                  -mx-1 max-w-full gap-2 rounded-xl px-1 text-left
+                  text-foreground
+                  sm:gap-3
+                "
+              >
+                <HeadingLines
+                  avatar={<GroupAvatar />}
+                  title={
+                    <bdi className="truncate text-lg font-semibold">
+                      {title}
+                    </bdi>
+                  }
+                  subtitle={
+                    <>
+                      {participants.length} bots
+                      <ChevronRight
+                        aria-hidden="true"
+                        className="size-4 shrink-0"
+                      />
+                    </>
+                  }
+                  status={status}
+                />{" "}
+                <span className="sr-only">Chat details</span>
+              </Button>
+            </h2>
           ) : (
             <>
               <GroupAvatar />
               <div className="flex min-w-0 flex-1 flex-col">
-                <h2
-                  id={headingId}
-                  className="truncate text-lg font-semibold text-foreground"
-                >
-                  {title}
+                <h2 id={headingId} aria-label={title}>
+                  <Button
+                    variant="ghost"
+                    ref={trigger}
+                    onClick={details.show}
+                    size="sm"
+                    className="-mx-1 max-w-full px-1 text-foreground"
+                  >
+                    <bdi className="truncate text-lg font-semibold">
+                      {title}
+                    </bdi>
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />{" "}
+                    <span className="sr-only">Chat details</span>
+                  </Button>
                 </h2>
                 <div
                   className="
@@ -2460,12 +2447,23 @@ export function Conversation({
           onRecipient={address}
           autoFocus={compose}
           unsent={unsent}
-          visible={visible}
+          visible={visible && !details.open}
           log={scroller}
         />
       </div>
       {quickActions.menu}
       {messageLink.feedback}
     </section>
+  );
+
+  return (
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {chat}
+      {details.open && participants !== undefined ? (
+        <ChatDetails title={title} onBack={details.close} returnFocus={trigger}>
+          <GroupParticipants participants={participants} status={status} />
+        </ChatDetails>
+      ) : null}
+    </div>
   );
 }

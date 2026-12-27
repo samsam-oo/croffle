@@ -3618,6 +3618,31 @@ describe("Conversation in a group", () => {
     expect(within(groupLog()).getByText("Ada")).not.toHaveClass("sr-only");
   });
 
+  it("opens details from the wide title and returns to the same log and draft", async () => {
+    const user = userEvent.setup();
+    render(<Conversation engine={groupEngine()} bot={lead} room={room} />);
+    const messages = groupLog();
+    const field = screen.getByRole("textbox", { name: "Message" });
+    await user.type(field, "@Ada check");
+    const trigger = screen.getByRole("button", {
+      name: "Launch crew Chat details",
+    });
+    await user.click(trigger);
+    const page = within(screen.getByRole("region", { name: "Chat details" }));
+    expect(page.getByText("Launch crew")).toBeVisible();
+    expect(page.getByRole("list", { name: "Participants" })).toBeVisible();
+    expect(screen.queryByRole("log")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+    await user.click(page.getByRole("button", { name: "Back to chat" }));
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
+    expect(groupLog()).toBe(messages);
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+      "@Ada check",
+    );
+  });
+
   it("opens the full group on a phone and returns to the header without sending the draft or stopping the reply", async () => {
     vi.stubGlobal("matchMedia", (media: string) => ({
       matches: false,
@@ -3642,14 +3667,18 @@ describe("Conversation in a group", () => {
     const field = chat.getByRole("textbox", { name: "Message" });
     await user.type(field, "draft");
     const trigger = chat.getByRole("button", {
-      name: `${title} 4 bots Scout is replying Show participants`,
+      name: `${title} 4 bots Scout is replying Chat details`,
     });
     expect(chat.getByRole("heading", { name: title })).toBeVisible();
     expect(chat.queryByRole("list", { name: "Participants" })).toBeNull();
     await user.click(within(trigger).getByText("4 bots"));
-    const sheet = screen.getByRole("dialog", { name: title });
-    expect(sheet).toHaveFocus();
-    const people = within(sheet).getByRole("list", { name: "Participants" });
+    const page = screen.getByRole("region", { name: "Chat details" });
+    expect(
+      within(page).getByRole("button", { name: "Back to chat" }),
+    ).toHaveFocus();
+    expect(within(page).getByText(title)).toBeVisible();
+    expect(within(page).getByText("Scout is replying")).toBeVisible();
+    const people = within(page).getByRole("list", { name: "Participants" });
     const rows = within(people).getAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
       "Scout Lead",
@@ -3657,7 +3686,7 @@ describe("Conversation in a group", () => {
       `${name} (2)`,
       "Unknown bot",
     ]);
-    expect(within(sheet).getByText("Lead")).toBeVisible();
+    expect(within(page).getByText("Lead")).toBeVisible();
     await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(trigger).toHaveFocus();
