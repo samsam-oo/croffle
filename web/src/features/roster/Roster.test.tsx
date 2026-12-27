@@ -88,7 +88,7 @@ const tree: ChatTree = {
   ],
 };
 
-const nested: ChatTree = {
+const nested = {
   chats: [
     chat(20, "Pinned", { pinned: true }),
     chat(30, "Standup", { folderId: 5 }),
@@ -107,7 +107,7 @@ const nested: ChatTree = {
     { kind: "chat", id: 40 },
     { kind: "chat", id: 41 },
   ],
-};
+} satisfies ChatTree;
 
 function show(
   changeTree: ChangeTree = vi.fn<ChangeTree>(() => Promise.resolve(1)),
@@ -998,6 +998,16 @@ const dataTransfer = () => ({
   dropEffect: "",
 });
 
+/** The whole row takes a drop, including the actions at its end. */
+function placeTarget(target: HTMLElement, top = 0) {
+  const line = target.closest("[data-drop-line]") ?? target;
+  vi.spyOn(line, "getBoundingClientRect").mockReturnValue({
+    top,
+    bottom: top + 20,
+    height: 20,
+  } as DOMRect);
+}
+
 /**
  * Fires a drag event at `y` on a row 20 pixels tall from the top. False when
  * the page took the drag.
@@ -1007,10 +1017,7 @@ function dragAt(
   target: HTMLElement,
   y: number,
 ): boolean {
-  vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
-    top: 0,
-    height: 20,
-  } as DOMRect);
+  placeTarget(target);
   const event = createEvent[kind](target, { dataTransfer: dataTransfer() });
   Object.defineProperty(event, "clientY", { value: y });
   return fireEvent(target, event);
@@ -1109,11 +1116,7 @@ describe("Roster long press", () => {
   const layOut = () => {
     const rows = [standup(), work(), notes(), trip()];
     rows.forEach((each, index) => {
-      vi.spyOn(each, "getBoundingClientRect").mockReturnValue({
-        top: index * 20,
-        bottom: index * 20 + 20,
-        height: 20,
-      } as DOMRect);
+      placeTarget(each, index * 20);
     });
     Object.defineProperty(document, "elementFromPoint", {
       configurable: true,
@@ -1485,6 +1488,74 @@ describe("Roster moves", () => {
     });
   });
 
+  describe.each([
+    ["mouse", liftByMouse],
+    ["finger", liftByFinger],
+  ])("between rows by %s", (_, lift) => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      Reflect.deleteProperty(document, "elementFromPoint");
+    });
+
+    it("drops after the expanded folder, not inside its last child", () => {
+      const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+      show(changeTree, siblings);
+      const drag = lift(work());
+      const gap = document.querySelector<HTMLElement>(
+        '[data-drop-after="f:6"]',
+      );
+      if (gap === null) throw new Error("No gap after Projects");
+      expect(notes()).toAppearBefore(gap);
+      expect(gap).toAppearBefore(trip());
+      drag.over(gap);
+      expect(edges()).toEqual(["after"]);
+      drag.drop();
+      expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+        op: "reorder",
+        kind: "folder",
+        id: 5,
+        target_kind: "folder",
+        target_id: 6,
+        after: true,
+      });
+    });
+
+    it.each([
+      ["chat", standup, 30],
+      ["folder", work, 5],
+    ] as const)(
+      "inserts a %s between chats even at the actions end of the row",
+      (kind, source, id) => {
+        const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+        show(changeTree, {
+          folders: tree.folders,
+          chats: [chat(30, "Standup"), chat(40, "Notes"), chat(41, "Trip")],
+          order: [
+            { kind: "folder", id: 5 },
+            { kind: "chat", id: 30 },
+            { kind: "chat", id: 40 },
+            { kind: "chat", id: 41 },
+          ],
+        });
+        const drag = lift(source());
+        drag.over(row("Actions for Trip"));
+        expect(edges()).toEqual(["before"]);
+        drag.drop();
+        expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+          op: "reorder",
+          kind,
+          id,
+          target_kind: "chat",
+          target_id: 41,
+          after: false,
+        });
+      },
+    );
+  });
+
   it("nests a folder dropped on the center of an expanded sibling", () => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree, siblings);
@@ -1579,10 +1650,7 @@ function liftByFinger(source: HTMLElement, y = 5): Lifted {
   });
   return {
     over: (target) => {
-      vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
-        top: 0,
-        height: 20,
-      } as DOMRect);
+      placeTarget(target);
       Object.defineProperty(document, "elementFromPoint", {
         configurable: true,
         value: () => target,

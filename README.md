@@ -960,12 +960,15 @@ like tabs, in an order you set and your devices share (proposed
   [supported files, limits and what the AI sees](docs/documents.md#import-a-bot).
 - **Titles** are made in the background from that first message. Rename a
   chat with F2 or from "Actions for <title>"; your name always stays.
-- **Order, pins, and folders:** drag a chat or folder above or below a
-  chat (long press first on a phone). On a folder row, even when expanded,
+- **Order, pins, and folders:** drag a chat or folder between chat rows
+  (long press first on a phone). A line shows where it will go.
+  On a folder row, even when expanded,
   drop on the top third to place it before the folder, the middle third
   to move it inside, or the bottom third to place it after the folder
-  and all its contents. From the keyboard, Alt+Up and Alt+Down reorder,
-  and Ctrl+X and Ctrl+V (⌘X and ⌘V) move a chat or folder into or out
+  and all its contents. Dropping in the gap after an expanded folder's
+  contents also places the item after the folder at the same level.
+  From the keyboard, Alt+Up and Alt+Down reorder, and Ctrl+X and Ctrl+V
+  (⌘X and ⌘V) move a chat or folder into or out
   of another folder. "New folder" creates a top-level folder. Folders
   can nest up to eight levels deep and hold chats with different bots.
   A line separates "Pinned" from the other chats: drop a chat just above
