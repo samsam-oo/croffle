@@ -1,0 +1,223 @@
+#!/bin/sh
+# Offline, as an ordinary user. Only the transport, GPG and vendor releases
+# are fixtures. Use the production installer, checksums, extraction, jq and
+# compatibility probes, including Codex's generated app-server schema.
+set -eu
+
+deploy=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cache=$work/cache
+mkdir "$cache" "$work/bin" "$work/tmp" "$work/home"
+
+fail() {
+    echo "installer test: $scenario: $1" >&2
+    cat "$work/requests" "$work/log" >&2
+    exit 1
+}
+
+# Serve only the official URLs for the requested versions and architecture.
+cat >"$work/bin/curl" <<'CURL'
+#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -o|--output) shift; out=$1 ;;
+        https://*) url=$1 ;;
+    esac
+    shift
+done
+echo "$url" >>"$FIXTURES/requests"
+releases=https://downloads.claude.ai/claude-code-releases/$CLAUDE_CLI_VERSION
+case $url in
+    "https://github.com/openai/codex/releases/download/rust-v$CODEX_CLI_VERSION/codex-package-$TARGET.tar.gz") file=codex.tar.gz ;;
+    https://downloads.claude.ai/keys/claude-code.asc) file=signer ;;
+    "$releases/manifest.json"|"$releases/manifest.json.sig") file=${url##*/} ;;
+    "$releases/$PLATFORM/claude") file=claude ;;
+    *) exit 22 ;;
+esac
+if [ -f "$FIXTURES/$file.partial" ]; then
+    head -c 10 "$FIXTURES/$file" >"$out"
+    exit 18
+fi
+cp "$FIXTURES/$file" "$out"
+CURL
+
+# The fixture key contains its fingerprint. The detached signature is an
+# exact copy of the signed data, so GPG failure and wrong signer are distinct.
+cat >"$work/bin/gpg" <<'GPG'
+#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --import) cp "$2" "$GNUPGHOME/signer"; exit 0 ;;
+        --verify)
+            cmp "$2" "$3"
+            echo "[GNUPG:] VALIDSIG fixture $(cat "$GNUPGHOME/signer")" >&3
+            exit 0 ;;
+    esac
+    shift
+done
+exit 1
+GPG
+chmod +x "$work/bin/curl" "$work/bin/gpg"
+# A noexec temp directory must not make PATH fall through to the host tools.
+if [ ! -x "$work/bin/curl" ] || [ ! -x "$work/bin/gpg" ]; then
+    echo 'installer test: TMPDIR must allow execution of fixtures' >&2
+    exit 1
+fi
+
+sha() { sha256sum "$1" | cut -d ' ' -f 1; }
+
+codex_release() {
+    codex=$1
+    pkg=$work/package
+    mkdir -p "$pkg/bin"
+    echo "{\"version\":\"$codex\",\"target\":\"$target\",\"entrypoint\":\"bin/codex\"}" >"$pkg/codex-package.json"
+    printf '#!/bin/sh\nversion=%s\n' "$codex" >"$pkg/bin/codex"
+    cat >>"$pkg/bin/codex" <<'CODEX'
+case "$*" in
+    --version) echo "codex-cli $version" ;;
+    'login --help') echo '--device-auth status' ;;
+    'app-server --help') echo 'generate-json-schema --listen <URL>' ;;
+    'app-server generate-json-schema --experimental --out '*)
+        mkdir -p "$5"
+        cd "$5" || exit 1
+        echo '{"oneOf":[{"properties":{"method":{"enum":["initialize","account/read","thread/start","thread/resume","turn/start","turn/steer","turn/interrupt"]}}}]}' >ClientRequest.json
+        echo '{"oneOf":[{"properties":{"method":{"enum":["item/tool/call"]}}}]}' >ServerRequest.json
+        echo '{"oneOf":[{"properties":{"method":{"enum":["item/agentMessage/delta","item/started","item/completed","turn/completed","error"]}}}]}' >ServerNotification.json
+        cat >codex_app_server_protocol.v2.schemas.json <<'SCHEMA'
+{"definitions":{
+  "ThreadStartParams":{"properties":{"dynamicTools":{},"environments":{},"ephemeral":{},"sandbox":{},"approvalPolicy":{},"useSearchMcp":{}}},
+  "ThreadResumeParams":{"properties":{"useSearchMcp":{}}},
+  "TurnStartParams":{"properties":{"environments":{},"additionalContext":{}}},
+  "TurnSteerParams":{"required":["expectedTurnId","input","threadId"]},
+  "TurnSteerResponse":{"properties":{"turnId":{}}},
+  "AdditionalContextEntry":{"properties":{"kind":{},"value":{}}},
+  "AdditionalContextKind":{"enum":["application"]},
+  "InitializeCapabilities":{"properties":{"experimentalApi":{}}}
+}}
+SCHEMA
+        ;;
+    *) exit 1 ;;
+esac
+CODEX
+    printf '#!/bin/sh\necho bundled-rg\n' >"$pkg/bin/rg"
+    chmod +x "$pkg/bin/"*
+    tar -czf "$work/codex.tar.gz" -C "$pkg" codex-package.json bin
+    digest=$(sha "$work/codex.tar.gz")
+}
+
+claude_release() {
+    claude=$1
+    printf '#!/bin/sh\nversion=%s\n' "$claude" >"$work/claude"
+    cat >>"$work/claude" <<'CLAUDE'
+case "$*" in
+    --version) echo "$version (Claude Code)" ;;
+    --help) cat <<'HELP'
+-p, --print --input-format <format> --output-format <format> "stream-json"
+--include-partial-messages --verbose -r, --resume [value] --model <model>
+--mcp-config <configs...> --strict-mcp-config --tools <tools...>
+--allowedTools, --allowed-tools <tools...> --permission-mode <mode> "dontAsk"
+--setting-sources <sources> --disable-slash-commands --append-system-prompt <prompt>
+--system-prompt-snapshot <on|off> --replay-user-messages
+HELP
+        ;;
+    'auth --help') echo 'login [options] status [options]' ;;
+    'auth login --help') echo 'options --claudeai' ;;
+    'auth status --help') echo 'options --json' ;;
+    *) exit 1 ;;
+esac
+CLAUDE
+    if [ "${2:-}" = incompatible ]; then
+        sed -i 's/--replay-user-messages//' "$work/claude"
+    fi
+    printf '{"version":"%s","platforms":{"%s":{"checksum":"%s"}}}\n' \
+        "$claude" "$platform" "$(sha "$work/claude")" >"$work/manifest.json"
+    cp "$work/manifest.json" "$work/manifest.json.sig"
+}
+
+# Assert what the engine can execute after each successful one-shot exit,
+# including absence of stale or partially installed versions on failure.
+run() { # scenario, expected codex version or -, expected claude version or -, optional env
+    scenario=$1
+    want_codex=$2
+    want_claude=$3
+    shift 3
+    : >"$work/requests"
+    env -i PATH="$work/bin:/usr/bin:/bin" LC_ALL=C HOME="$work/home" TMPDIR="$work/tmp" \
+        FIXTURES="$work" TARGET="$target" PLATFORM="$platform" TARGETARCH="$arch" \
+        CODEX_CLI_VERSION="$codex" "CODEX_CLI_SHA256_$suffix=$digest" CLAUDE_CLI_VERSION="$claude" \
+        "$@" sh "$deploy/install-ai-clis.sh" "$cache" >"$work/log" 2>&1 || fail 'nonzero installer exit'
+    if [ "$want_codex" = - ]; then
+        [ ! -x "$cache/bin/codex" ] || fail 'Codex still exposed'
+    else
+        [ "$("$cache/bin/codex" --version)" = "codex-cli $want_codex" ] || fail 'wrong or missing Codex'
+        rg=$(dirname "$(realpath "$cache/bin/codex")")/rg
+        [ "$("$rg")" = bundled-rg ] || fail 'missing bundled rg'
+    fi
+    if [ "$want_claude" = - ]; then
+        [ ! -x "$cache/bin/claude" ] || fail 'Claude still exposed'
+    else
+        [ "$("$cache/bin/claude" --version)" = "$want_claude (Claude Code)" ] || fail 'wrong or missing Claude'
+    fi
+}
+
+no_downloads() { [ ! -s "$work/requests" ] || fail 'unexpected download'; }
+
+arch=amd64 suffix=AMD64 target=x86_64-unknown-linux-musl platform=linux-x64
+signer=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+echo "$signer" >"$work/signer"
+codex_release 0.179.0
+claude_release 2.1.352
+run 'first start' "$codex" "$claude"
+run 'cached start' "$codex" "$claude"
+no_downloads
+run 'disable cached Codex' - "$claude" INSTALL_CODEX_CLI=0
+no_downloads
+run 'disable both' - - INSTALL_CODEX_CLI=0 INSTALL_CLAUDE_CLI=0
+no_downloads
+run 'disable only Claude' "$codex" - INSTALL_CLAUDE_CLI=0
+run 're-enable both' "$codex" "$claude"
+
+# Damage that does not change --version or the help text must still be caught.
+printf '\n# corrupt\n' >>"$rg"
+printf '\n# corrupt\n' >>"$cache/bin/claude"
+touch "$work/codex.tar.gz.partial" "$work/claude.partial"
+run 'corrupt cache and interrupted downloads' - -
+rm "$work/claude.partial"
+run 'repair Claude while Codex is offline' - "$claude"
+rm "$work/codex.tar.gz.partial"
+run 'repair cache' "$codex" "$claude"
+cmp "$work/package/bin/rg" "$rg" || fail 'corrupt helper retained'
+cmp "$work/claude" "$cache/bin/claude" || fail 'corrupt Claude retained'
+
+codex_release 0.180.0
+touch "$work/codex.tar.gz.partial"
+run 'interrupted Codex upgrade' - "$claude"
+rm "$work/codex.tar.gz.partial"
+run 'retry Codex upgrade' "$codex" "$claude"
+if grep -q downloads.claude.ai "$work/requests"; then fail 'Codex upgrade downloaded Claude'; fi
+run 'changed package checksum at same version' - "$claude" "CODEX_CLI_SHA256_AMD64=$(sha "$work/claude")"
+run 'restore Codex pin' "$codex" "$claude"
+
+claude_release 2.1.353
+echo 0000000000000000000000000000000000000000 >"$work/signer"
+run 'unexpected manifest signer' "$codex" -
+echo "$signer" >"$work/signer"
+echo ' ' >>"$work/manifest.json.sig"
+run 'bad signature' "$codex" -
+cp "$work/manifest.json" "$work/manifest.json.sig"
+printf '\n# altered\n' >>"$work/claude"
+run 'wrong manifest checksum' "$codex" -
+claude_release 2.1.353 incompatible
+run 'signed but incompatible CLI' "$codex" -
+claude_release 2.1.353
+run 'retry Claude upgrade' "$codex" "$claude"
+if grep -q github.com "$work/requests"; then fail 'Claude upgrade downloaded Codex'; fi
+
+arch=arm64 suffix=ARM64 target=aarch64-unknown-linux-musl platform=linux-arm64
+codex_release "$codex"
+claude_release "$claude"
+run 'same versions on arm64' "$codex" "$claude"
+grep -q "$target" "$work/requests" && grep -q "$platform" "$work/requests" || fail 'wrong architecture reused'

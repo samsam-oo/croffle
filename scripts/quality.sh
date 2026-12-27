@@ -202,6 +202,7 @@ step "web: type check" web run typecheck
 step "rust: tests (ephemeral PostgreSQL)" rust_tests
 step "web: tests (incl. design rule tests)" web run test
 step "image: offline tests" bash image/tests/run.sh
+step "deploy: offline AI CLI installer tests" sh deploy/test-install-ai-clis.sh
 
 step "rust: release build" cargo build --workspace --release --locked
 step "web: build" web run build

@@ -208,16 +208,36 @@ DATABASE_URL='postgres://<USER>:<PASSWORD>@localhost/<DB>' \
   cargo run -p croffle-engine -- pair device http://127.0.0.1:3000
 ```
 
-Local Docker Compose stack (engine, PostgreSQL, Caddy). Fill a local `.env`,
+Local Docker Compose stack (engine, AI CLI installer, PostgreSQL, Caddy).
+For a local build, fill a local `.env`,
 which is never committed, with a fresh `openssl rand -hex 32` value for
 each of `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, and `CROFFLE_PROXY_KEY`:
 
 ```sh
 cp .env.example .env              # then replace every placeholder value
-docker compose --env-file .env -f deploy/compose.yaml up --build
+docker compose --env-file .env -f deploy/compose.yaml up -d --build
 curl http://localhost:8080/healthz
 docker compose --env-file .env -f deploy/compose.yaml down   # -v deletes data and AI logins
 ```
+
+**Using prebuilt images instead?** Keep the same secrets and Compose
+files. If you have a verified engine and installer pair for this revision
+and platform, set `CROFFLE_ENGINE_IMAGE` and `CROFFLE_AI_CLIS_IMAGE` in
+`.env` to their full image references, preferably by digest. No registry
+is assumed. For the base stack, replace the build command above with:
+
+```sh
+docker compose --env-file .env -f deploy/compose.yaml pull --policy always engine ai-clis
+docker compose --env-file .env -f deploy/compose.yaml up -d --no-build
+```
+
+Keep `deploy/compose.ai-clis.yaml` beside `deploy/compose.yaml`; Compose
+loads it automatically. Skip `pull` for images already loaded locally.
+Update both references together; unset both before switching back to
+local builds.
+Neither image includes Codex or Claude Code. By default the first `up`
+downloads them from their publishers before starting the engine.
+[Disable either download or retry a failure](#ai-engines-codex-and-claude-code).
 
 Semantic document search (a local multilingual embedding model and
 pgvector) is an opt-in overlay for `linux/amd64` hosts; its build
@@ -391,10 +411,7 @@ instead.
 
 The engine image builds the web UI from the pnpm lockfile and serves it,
 so the app opens at `http://localhost:8080` through the same Caddy
-address as the API. The build also downloads the pinned Codex CLI and
-Claude Code releases and verifies them, so it needs network access; such
-an image is for your own use only: **never push, publish, or share it**
-(see [AI engines](#ai-engines-codex-and-claude-code)). The engine has
+address as the API. The engine and the installer have
 outbound network access by default, which also reaches your LAN. By
 default only Caddy is published, as plain HTTP on
 `127.0.0.1:8080`. To use it from other devices on a trusted LAN, set
@@ -415,7 +432,7 @@ Optional HTTPS for `https://localhost:8443` on the host, with Caddy's
 internal CA (HTTP stays up):
 
 ```sh
-docker compose --env-file .env -f deploy/compose.yaml --profile https up --build
+docker compose --env-file .env -f deploy/compose.yaml --profile https up -d
 docker compose --env-file .env -f deploy/compose.yaml --profile https \
   cp caddy-https:/data/caddy/pki/authorities/local/root.crt /tmp/croffle-local-root.crt
 curl --cacert /tmp/croffle-local-root.crt https://localhost:8443/healthz
@@ -541,13 +558,13 @@ crash fails as interrupted
 ([ADR 0048](docs/adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),
 proposed).
 
-The first run is a cold build: it builds the development image (Rust,
-Node 24, and by default the pinned Codex CLI and Claude Code releases,
-downloaded and checksum-verified, so it needs network access) and then
-compiles every Rust dependency into `cache/`. That takes several minutes;
-later runs reuse the image and the cache. Like the engine image above,
-**the development image is for your own use only: never push, publish,
-or share it** (see [AI engines](#ai-engines-codex-and-claude-code)).
+The first run builds local development (Rust and Node 24) and installer
+images and compiles Rust dependencies into `cache/`. That takes several
+minutes; later runs reuse the images and caches. `pnpm dev` uses the
+same [first-run downloads](#ai-engines-codex-and-claude-code) in its own
+Compose project, not the prebuilt pair. To skip both, run
+`INSTALL_CODEX_CLI=0 INSTALL_CLAUDE_CLI=0 pnpm dev`. Pairing alone does
+not require the installer.
 
 Pair a browser with `pnpm dev:pair`; it starts the database if needed,
 runs the engine's pairing command in an engine container (building the
@@ -2469,13 +2486,28 @@ a deployed gateway, APNs, FCM or browser push service are unverified.
 
 ### AI engines: Codex and Claude Code
 
-The engine image you build contains the Codex CLI and Claude Code,
-downloaded at build time from their pinned official releases and
-verified (`INSTALL_CODEX_CLI` and `INSTALL_CLAUDE_CLI` in `.env`, each
-`1` by default; `0` leaves that CLI out). croffle does not redistribute
-either: Claude Code is proprietary and Codex bundles third-party
-components, so **never push, publish, or share an image built with
-them**. The build performs no login and the image holds no credentials.
+Compose runs `ai-clis` once before the engine starts. It downloads the
+pinned Codex CLI and Claude Code from their official sources, checks
+integrity and compatibility, and reuses matching installations on the
+`ai-clis` volume on later starts. The engine mounts that volume read-only.
+Installation does not sign you in. Set `INSTALL_CODEX_CLI=0` or
+`INSTALL_CLAUDE_CLI=0` in `.env` to disable either, even if cached
+(both default to `1`). Apply changes with `up -d`, not `restart`.
+
+A download or verification failure leaves that CLI unavailable, not the
+whole engine. Check the installer log, fix connectivity if needed, then
+recreate just the installer to retry (use the same Compose files as at
+startup):
+
+```sh
+docker compose --env-file .env -f deploy/compose.yaml logs ai-clis
+docker compose --env-file .env -f deploy/compose.yaml up -d --no-build --force-recreate ai-clis
+```
+
+Wait for the installer to finish and check its log again before signing
+in. Don't use `down -v` to retry: it also deletes accounts and data.
+Keep the CLI volume private; Claude Code is proprietary and Codex bundles
+third-party components.
 
 Sign accounts in under Settings → AI Accounts. While there is no account,
 "Sign in with Claude" or "Sign in with ChatGPT (Codex)" there creates one
@@ -2559,13 +2591,12 @@ quota) or **Keep Warm** (starting a CLI early uses memory). Both start on
 for the bot, across its chats and your devices. See [what carries over,
 costs and recovery](docs/ai-engines.md#context-in-long-chats).
 
-Versions and digests are pinned in `deploy/engine.Dockerfile`; to change
-Codex, pass all three together, for example `dc build --build-arg
-CODEX_CLI_VERSION=<VERSION> --build-arg CODEX_CLI_SHA256_AMD64=<SHA256>
---build-arg CODEX_CLI_SHA256_ARM64=<SHA256> engine` with digests from the
-official release; Claude Code takes `CLAUDE_CLI_VERSION` and is checked
-against Anthropic's signed release manifest. `dc` is the function defined
-above.
+For a local upgrade, review the installer pins in
+`deploy/engine.Dockerfile`. Change `CODEX_CLI_VERSION` together with
+`CODEX_CLI_SHA256_AMD64` and `CODEX_CLI_SHA256_ARM64` from the official
+release. Claude Code uses `CLAUDE_CLI_VERSION` and Anthropic's signed
+release manifest. Rebuild with `dc up -d --build` (`dc` is defined
+above). A new pin requires a verified matching CLI, not an older fallback.
 
 The engine and the CLIs have outbound network access by default and can
 then reach your LAN and the Docker host; `deploy/compose.isolated.yaml`
@@ -4385,9 +4416,11 @@ croffle-engine pair node http://localhost:8080`, then
 `sudo croffle-node-session run`. This VM wrapper runs `croffle node`
 as the unprivileged node user. The engine listens on loopback only;
 reach it through an SSH tunnel or a trusted LAN address. The bundle ships
-the corresponding source of the AGPL engine. Its engine image is built
-with `INSTALL_CODEX_CLI=0` and `INSTALL_CLAUDE_CLI=0`, so it contains
-neither CLI and its bots cannot answer with an AI. Building and booting the
+the corresponding source of the AGPL engine and both local images
+(engine and installer), without vendor CLIs. First boot sets
+`INSTALL_CODEX_CLI=0` and `INSTALL_CLAUDE_CLI=0` in
+`/etc/croffle/engine.env`, so there are no CLI downloads or AI replies.
+This does not disable outbound networking. Building and booting the
 image have not been tested.
 
 See [docs/quality.md](docs/quality.md) for every gate and

@@ -18,6 +18,9 @@
   account, the CLIs installed into the operator's local image by default
   and not redistributed, multiple accounts with ordered fallback, and
   per-bot accounts. This returns to the original points of this decision.
+- Note (2026-12-27): [0227](0227-first-run-ai-clis.md) (proposed)
+  selects first-run installation. The CLIs run inside the engine
+  container from a mounted volume, not from image layers.
 
 ## Context
 

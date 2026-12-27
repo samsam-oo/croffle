@@ -129,10 +129,11 @@ make_artifacts() {
 	local dir=$1
 	mkdir -p "$dir/images" "$dir/deploy/caddy" "$dir/deploy/postgres/initdb" "$dir/LICENSES" "$dir/source"
 	fake_binary "$dir/croffle" bundle
-	for name in engine postgres caddy; do
+	for name in engine ai-clis postgres caddy; do
 		printf 'fake %s image archive\n' "$name" >"$dir/images/$name.tar"
 	done
 	printf 'name: croffle\n' >"$dir/deploy/compose.yaml"
+	printf 'services: {}\n' >"$dir/deploy/compose.ai-clis.yaml"
 	printf 'http://:8080 {}\n' >"$dir/deploy/caddy/Caddyfile"
 	printf '#!/bin/sh\n' >"$dir/deploy/postgres/initdb/10-role.sh"
 	printf 'AGPL text\n' >"$dir/LICENSES/AGPL-3.0-or-later.txt"
@@ -181,6 +182,11 @@ seed_fails 'seed: symlink in artifacts refused' 'symbolic link' "$work/a-link"
 make_artifacts "$work/a-missing"
 rm "$work/a-missing/VERSION"
 seed_fails 'seed: missing required file refused' 'required file missing: VERSION' "$work/a-missing"
+for required in images/ai-clis.tar deploy/compose.ai-clis.yaml; do
+	make_artifacts "$work/a-installer"
+	rm "$work/a-installer/$required"
+	seed_fails "seed: offline startup requires $required" "required file missing: $required" "$work/a-installer"
+done
 make_artifacts "$work/a-nosource"
 rm "$work/a-nosource"/source/*
 seed_fails 'seed: missing corresponding source refused' 'source archive is missing' "$work/a-nosource"
@@ -270,6 +276,8 @@ artifacts_fails() {
 }
 printf '# reviewed pins\n%s@%s\n' "$pg_ref" "$digest" >"$work/pins"
 artifacts_fails 'pins: missing pin refused' "missing pin for $caddy_ref"
+printf '%s@%s\n' "$caddy_ref" "$digest" >"$work/pins"
+artifacts_fails 'pins: local builds need no operator pin' "missing pin for $pg_ref"
 printf '%s@%s\n%s@%s\n%s@%s\n' "$pg_ref" "$digest" "$caddy_ref" "$digest" "$pg_ref" "$digest" >"$work/pins"
 artifacts_fails 'pins: duplicate pin refused' "duplicate pin: $pg_ref"
 printf '%s\n%s@%s\n' "$pg_ref" "$caddy_ref" "$digest" >"$work/pins"

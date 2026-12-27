@@ -60,11 +60,11 @@
 # without it fails because the default directory does not exist (nothing
 # is created on the host).
 #
-# The engine image is the `dev` target of deploy/engine.Dockerfile, built
-# with the OpenAI Codex CLI and Anthropic's Claude Code by default
-# (INSTALL_CODEX_CLI=1, INSTALL_CLAUDE_CLI=1 in the shell; set either to 0 to
-# leave it out). It then contains third-party software you may not
-# redistribute: keep it local and never push, publish, or share it.
+# The engine image is the `dev` target of deploy/engine.Dockerfile. Before
+# the engine starts, `pnpm dev` runs the same CLI installer as production
+# with a separate `croffle-hot_ai-clis` volume. Neither image includes the
+# CLIs. Set INSTALL_CODEX_CLI or INSTALL_CLAUDE_CLI to 0 in the shell to
+# disable that CLI, even if cached. Never redistribute the volume.
 
 name: croffle-hot
 
@@ -103,20 +103,22 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  ai-clis:
+    extends:
+      file: compose.ai-clis.yaml
+      service: ai-clis
+    image: croffle-ai-clis:local
+
   engine:
     build:
       context: ..
       dockerfile: deploy/engine.Dockerfile
       target: dev
-      # Each 1 (default) or 0; pinned versions and digests live in the
-      # Dockerfile. NEVER push, publish, or share an image built with either
-      # set to 1.
-      args:
-        INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-1}
-        INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-1}
     depends_on:
       postgres:
         condition: service_healthy
+      ai-clis:
+        condition: service_completed_successfully
     # No arguments: watch, build, and run the engine. `pair [ORIGIN]`: build
     # once and print a device pairing link (see scripts/dev-engine.mjs).
     entrypoint:
@@ -172,6 +174,12 @@ services:
     # Sources are read-only: the engine and the build can change nothing in
     # the repository. Writable: ai, ai.secrets, cache, and /tmp only.
     volumes:
+      - type: volume
+        source: ai-clis
+        target: /opt/croffle/cli
+        read_only: true
+        volume:
+          nocopy: true
       - type: bind
         source: ${CROFFLE_DEV_HOME:-/nonexistent/croffle-hot}/workspace
         target: /src
@@ -267,6 +275,8 @@ services:
           create_host_path: false
 
 networks:
+  # The installer never joins the engine and database's default network.
+  egress: {}
   # Bridge with outbound NAT for the bots' pages; only the browser joins it,
   # so it reaches neither the database nor the engine directly. Like any LAN
   # client it can reach what the host serves, such as Vite on 5173.
@@ -274,4 +284,5 @@ networks:
 
 volumes:
   postgres-data: {}
+  ai-clis: {}
   browser-profiles: {}

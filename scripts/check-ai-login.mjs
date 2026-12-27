@@ -1,21 +1,24 @@
 #!/usr/bin/env node
 /**
  * Manual smoke check of the real AI sign-in start against the pinned vendor
- * CLIs inside a freshly built engine image. Not part of `pnpm quality`: it
- * needs Docker and network access (the image build downloads the pinned
- * CLIs; the Codex sign-in asks OpenAI for a device code).
+ * CLIs. Not part of `pnpm quality`: it needs Docker and network access
+ * (the installer downloads the CLIs; Codex asks OpenAI for a device code).
  *
- *   node scripts/check-ai-login.mjs [--image <ref>] [--keep-image]
+ *   node scripts/check-ai-login.mjs [--keep-image]
+ *   node scripts/check-ai-login.mjs --image <ref> --ai-clis-image <ref>
  *
- * Without `--image` it builds deploy/engine.Dockerfile from the current
- * checkout (both CLIs installed and verified by the build) into a unique
- * local tag that is removed again at the end unless `--keep-image` is given.
- * The build context is the .dockerignore allowlist, so no env file, key, or
- * build output is sent to the builder.
+ * By default it builds both images from deploy/engine.Dockerfile into
+ * unique local tags removed at the end unless `--keep-image` is given.
+ * Alternatively, supply the matching local engine and installer images.
  *
- * Everything else is throwaway and private to this run, under a fresh 0700
- * directory in $XDG_RUNTIME_DIR (a tmpfs) or $TMPDIR, deleted at the end,
+ * Everything else is throwaway and private to this run, deleted at the end
  * also after a failure or Ctrl-C:
+ * - an installer container with no accounts, keys, or database access,
+ *   downloading and verifying both CLIs in a fresh Docker volume. The
+ *   engine mounts it read-only, first for offline version checks and
+ *   then for the sign-ins;
+ * - a 0700 directory in $XDG_RUNTIME_DIR (a tmpfs) or $TMPDIR for the
+ *   AI home, key directory, and PostgreSQL;
  * - PostgreSQL from the host binaries (PG_BINDIR, `pg_config --bindir`,
  *   `initdb` on PATH, or the newest /usr/lib/postgresql/<n>/bin), listening
  *   only on a Unix socket in that directory (no TCP), with a non-superuser
@@ -25,9 +28,7 @@
  *   bind-mounted AI home, key directory, and socket need no ownership
  *   change), read-only, with every capability dropped, no-new-privileges,
  *   the /tmp tmpfs of deploy/compose.yaml, Docker's default bridge for
- *   outbound access, and its port published on 127.0.0.1 only. No volume,
- *   network, or other
- *   container is created, and no existing one is touched.
+ *   outbound access, and its port published on 127.0.0.1 only.
  *
  * The run checks that the engine generated its encryption key as a 0600 file
  * in a 0700 directory next to the AI home. It sets up the owner, pairs two
@@ -84,7 +85,8 @@ const PG_PORT = 5432;
 const PG_SUPERUSER = "croffle";
 const PG_ROLE = "croffle_engine";
 const PG_DATABASE = "croffle";
-/** Where the container sees the bind mounts. */
+/** Where the containers see their mounts. */
+const CLI_ROOT = "/opt/croffle/cli";
 const AI_HOME = "/var/lib/croffle/ai";
 const KEY_DIR = `${AI_HOME}.secrets`;
 const PG_SOCKET = "/run/croffle-pg";
@@ -117,9 +119,12 @@ const CREDENTIAL_PATTERNS = [
   ],
 ];
 
-const USAGE = `usage: node scripts/check-ai-login.mjs [--image <ref>] [--keep-image]
-  --image <ref>   use this local engine image instead of building one
-  --keep-image    keep the image built by this run`;
+const USAGE = `usage: node scripts/check-ai-login.mjs [--keep-image]
+   or: node scripts/check-ai-login.mjs --image <ref> --ai-clis-image <ref>
+  --keep-image            keep both locally built images
+  --image <ref>           use an existing local engine image
+  --ai-clis-image <ref>   use its matching local ai-clis installer image
+Both modes download and verify both CLIs in a disposable volume.`;
 
 class CheckFailure extends Error {}
 
@@ -136,20 +141,27 @@ function ok(message) {
 }
 
 function parseArgs(argv) {
-  const options = { image: null, keepImage: false };
+  const options = { image: null, installer: null, keepImage: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--image" && index + 1 < argv.length) {
-      options.image = argv[(index += 1)];
-      if (!/^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$/.test(options.image)) {
+    if (arg === "--image" || arg === "--ai-clis-image") {
+      const key = arg === "--image" ? "image" : "installer";
+      const ref = argv[(index += 1)];
+      if (
+        options[key] ||
+        !ref ||
+        !/^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$/.test(ref)
+      )
         return null;
-      }
+      options[key] = ref;
     } else if (arg === "--keep-image") {
       options.keepImage = true;
     } else {
       return null;
     }
   }
+  if (Boolean(options.image) !== Boolean(options.installer)) return null;
+  if (options.image && options.keepImage) return null;
   return options;
 }
 
@@ -370,66 +382,136 @@ async function psql(state, sql) {
 
 // -------------------------------------------------------------------- Docker
 
-async function buildImage(state, options) {
-  if (options.image) {
-    const inspect = await run(
-      "docker",
-      ["image", "inspect", "--format", "{{.Id}}", options.image],
-      { allowFailure: true },
-    );
-    if (inspect.code !== 0)
-      fail("the image given with --image does not exist locally");
-    say(
-      `using the existing image given with --image (not rebuilt from this checkout)`,
-    );
-    return options.image;
+function imageEnv(image, key) {
+  const prefix = `${key}=`;
+  return image.Config.Env?.find((v) => v.startsWith(prefix))?.slice(prefix.length);
+}
+
+async function prepareImages(state, options) {
+  let { image, installer } = options;
+  if (!image) {
+    const suffix = randomBytes(6).toString("hex");
+    image = `croffle-engine:ai-login-${suffix}`;
+    installer = `croffle-ai-clis:ai-login-${suffix}`;
+    for (const tag of [image, installer]) {
+      say(`building ${tag} from deploy/engine.Dockerfile`);
+      await run(
+        "docker",
+        [
+          "build",
+          "--file",
+          "deploy/engine.Dockerfile",
+          "--tag",
+          tag,
+          ...(tag === installer ? ["--target", "ai-clis"] : []),
+          ".",
+        ],
+        { inherit: true },
+      );
+      if (!options.keepImage) state.builtImages.push(tag);
+    }
+  } else {
+    say("using the supplied local images, not rebuilding from this checkout");
   }
-  const tag = `croffle-engine:ai-login-${randomBytes(4).toString("hex")}`;
-  say(
-    `building ${tag} from deploy/engine.Dockerfile (pinned CLIs, downloaded and verified by the build)`,
-  );
+
+  const inspect = await run("docker", ["image", "inspect", image, installer]);
+  const [engine, clis] = JSON.parse(inspect.stdout);
+  if (
+    engine.Architecture !== clis.Architecture ||
+    engine.Architecture !== imageEnv(clis, "TARGETARCH") ||
+    engine.Config.Entrypoint?.[0] !== "/usr/local/bin/croffle-engine" ||
+    !imageEnv(engine, "PATH")?.split(":").includes(`${CLI_ROOT}/bin`) ||
+    clis.Config.Entrypoint?.[0] !== "/usr/local/libexec/install-ai-clis.sh"
+  )
+    fail("expected matching engine and ai-clis images for the same platform");
+  const pins = {
+    codex: imageEnv(clis, "CODEX_CLI_VERSION"),
+    claude: imageEnv(clis, "CLAUDE_CLI_VERSION"),
+  };
+  for (const [cli, pin] of Object.entries(pins)) {
+    if (!pin || !/^\d+\.\d+\.\d+$/.test(pin))
+      fail(`installer image has no valid ${cli} version pin`);
+  }
+  // Use the inspected IDs even if a local tag changes during the downloads.
+  return { engine: engine.Id, installer: clis.Id, pins };
+}
+
+// Only one container runs at a time. Record it before creation so cleanup
+// also covers an interrupted download or a half-failed docker run.
+function containerArgs(state, installing = false) {
+  state.container = `croffle-dev-ai-login-${randomBytes(6).toString("hex")}`;
+  const mount = `--mount=type=volume,source=${state.volume},target=${CLI_ROOT}`;
+  return [
+    "run",
+    "--pull=never",
+    `--name=${state.container}`,
+    `--label=${LABEL}`,
+    "--label=org.croffle.check=ai-login",
+    "--read-only",
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges:true",
+    ...(installing
+      ? [
+          "--user=65532:65532",
+          "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m,uid=65532,gid=65532,mode=0700",
+          "--env=HOME=/tmp",
+          mount,
+        ]
+      : [
+          `--user=${process.getuid()}:${process.getgid()}`,
+          "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777",
+          `${mount},readonly,volume-nocopy`,
+        ]),
+  ];
+}
+
+async function installClis(state, { engine, installer, pins }) {
+  say("downloading and verifying both CLIs in a throwaway volume");
+  state.volume = `croffle-ai-login-${randomBytes(12).toString("hex")}`;
+  await run("docker", ["volume", "create", state.volume]);
   await run(
     "docker",
     [
-      "build",
-      "--file",
-      "deploy/engine.Dockerfile",
-      "--tag",
-      tag,
-      "--build-arg",
-      "INSTALL_CODEX_CLI=1",
-      "--build-arg",
-      "INSTALL_CLAUDE_CLI=1",
-      ".",
+      ...containerArgs(state, true),
+      "--rm",
+      "--env=INSTALL_CODEX_CLI=1",
+      "--env=INSTALL_CLAUDE_CLI=1",
+      installer,
     ],
-    { inherit: true },
+    { quiet: true },
   );
-  if (!options.keepImage) state.builtImage = tag;
-  return tag;
+  state.container = null;
+
+  // The installer deliberately succeeds on download failures so Compose
+  // can start. This check needs both CLIs runnable as the engine user.
+  for (const [cli, pin] of Object.entries(pins)) {
+    const version = await run(
+      "docker",
+      [
+        ...containerArgs(state),
+        "--rm",
+        "--network=none",
+        "--env=HOME=/tmp",
+        `--entrypoint=${CLI_ROOT}/bin/${cli}`,
+        engine,
+        "--version",
+      ],
+      { allowFailure: true, quiet: true },
+    );
+    if (version.code !== 0 || !version.stdout.trim().split(/\s+/).includes(pin))
+      fail(`${cli} ${pin} missing or unusable after installation`);
+    state.container = null;
+    ok(`${cli} ${pin} runs from the read-only volume`);
+  }
 }
 
 async function startEngine(state, image) {
-  const uid = process.getuid();
-  const gid = process.getgid();
-  const name = `croffle-dev-ai-login-${randomBytes(6).toString("hex")}`;
   const databaseUrl = `postgres://${PG_ROLE}@localhost:${PG_PORT}/${PG_DATABASE}?host=${PG_SOCKET}`;
-  // The container is recorded before it exists, so cleanup removes it
-  // even when `docker run` fails half-way.
-  state.container = name;
   await run(
     "docker",
     [
-      "run",
+      ...containerArgs(state),
       "--detach",
-      "--pull=never",
-      `--name=${name}`,
-      `--label=${LABEL}`,
-      "--label=org.croffle.check=ai-login",
-      `--user=${uid}:${gid}`,
-      "--read-only",
-      "--cap-drop=ALL",
-      "--security-opt=no-new-privileges:true",
-      "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777",
       `--mount=type=bind,source=${state.aiHome},target=${AI_HOME}`,
       `--mount=type=bind,source=${state.keyDir},target=${KEY_DIR}`,
       `--mount=type=bind,source=${state.pgSocket},target=${PG_SOCKET}`,
@@ -440,6 +522,7 @@ async function startEngine(state, image) {
     ],
     { env: hostEnv({ DATABASE_URL: databaseUrl }) },
   );
+  const name = state.container;
   const port = await run("docker", ["port", name, "3000/tcp"]);
   const match = /^127\.0\.0\.1:(\d+)$/m.exec(port.stdout);
   if (!match) fail("the engine port is not published on 127.0.0.1");
@@ -818,11 +901,12 @@ async function check(state, options) {
   state.keyDir = join(state.dir, "ai.secrets");
   await mkdir(state.keyDir, { mode: 0o700 });
 
-  const image = await buildImage(state, options);
+  const images = await prepareImages(state, options);
+  await installClis(state, images);
   say("starting a throwaway PostgreSQL on a private Unix socket");
   await startPostgres(state);
   say("starting the engine container");
-  await startEngine(state, image);
+  await startEngine(state, images.engine);
   ok("engine healthy on a loopback-only port");
   await checkGeneratedKey(state);
 
@@ -896,6 +980,26 @@ async function cleanup(state) {
       clean = false;
     }
   }
+  if (state.volume) {
+    const removed = await run(
+      "docker",
+      ["volume", "rm", "--force", state.volume],
+      { allowFailure: true },
+    );
+    if (removed.code !== 0) {
+      console.error(`ai-login: could not remove volume ${state.volume}`);
+      clean = false;
+    }
+  }
+  for (const tag of state.builtImages) {
+    const removed = await run("docker", ["image", "rm", tag], {
+      allowFailure: true,
+    });
+    if (removed.code !== 0) {
+      console.error(`ai-login: could not remove image ${tag}`);
+      clean = false;
+    }
+  }
   if (!(await stopPostgres(state))) {
     console.error(
       `ai-login: could not stop the throwaway PostgreSQL; left ${state.dir} in place`,
@@ -903,15 +1007,6 @@ async function cleanup(state) {
     return false;
   }
   if (state.dir) await rm(state.dir, { recursive: true, force: true });
-  if (state.builtImage) {
-    const removed = await run("docker", ["image", "rm", state.builtImage], {
-      allowFailure: true,
-    });
-    if (removed.code !== 0) {
-      console.error(`ai-login: could not remove image ${state.builtImage}`);
-      clean = false;
-    }
-  }
   state.secrets.length = 0;
   return clean;
 }
@@ -922,7 +1017,7 @@ async function main() {
     console.error(USAGE);
     return 2;
   }
-  const state = { secrets: [] };
+  const state = { secrets: [], builtImages: [] };
   let cleaning = null;
   const stop = (status) => {
     cleaning ??= cleanup(state).finally(() => process.exit(status));

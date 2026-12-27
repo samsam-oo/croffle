@@ -22,8 +22,8 @@ use `user-<USER_ID>/` inside it. The OS identity and volume are shared:
 **Status.** Every automated test runs against fake CLI programs that
 speak the same protocols. Since M7, the
 [sign-in start check](#real-sign-in-start-check-script) can start and
-cancel the real pinned logins in a locally built image, without signing
-in. It is manual; on 2026-12-20 it passed once against the M7 engine
+cancel the real pinned logins without signing in. It is manual; an
+earlier version passed once on 2026-12-20 against the M7 engine
 image built from this source (both CLIs' prompts, retries, cleanup, and
 leak scans; see the script section). No real Codex
 or Claude Code sign-in has been completed, and no real chat, rate limit,
@@ -198,8 +198,8 @@ the sign-in prompt is unverified until the
 ### Protocols
 
 Pinned versions: Codex CLI 0.179.0 and Claude Code 2.1.352
-(`deploy/engine.Dockerfile`; the build also fails if a pinned CLI lacks a
-flag or method listed here). The flags and the signed-out behavior below
+(`deploy/engine.Dockerfile`; the installer checks versions and required
+flags and protocol features). The flags and the signed-out behavior below
 were checked against those releases without an account; the signed-in
 output of every command is unverified. That M6 check missed the sign-in
 link the pinned Claude Code prints and Codex's need for an existing
@@ -779,18 +779,35 @@ account is first used. The engine refuses to run an account when that
 directory or a profile is a symlink or readable by group or others, or
 when its `work` directory is not empty.
 
+### With Compose
+
+[Build locally or supply a matching pair of verified images](../README.md#quick-start).
+The engine and the one-shot `ai-clis` installer contain no vendor CLIs.
+`ai-clis` runs before the engine, with no access to AI profiles. On first
+use it fetches each enabled release, verifies it and checks compatibility.
+It reuses matching installations on the named `ai-clis` volume across
+container replacements. A changed pin requires a matching verified
+installation. Only enabled, current CLIs are exposed on the engine's
+`PATH` through `/opt/croffle/cli/bin` on this read-only mount.
+
+`INSTALL_CODEX_CLI` and `INSTALL_CLAUDE_CLI` each default to `1`. Set
+either to `0` in `.env` and run `up -d` to disable even a cached copy.
+This does not sign out accounts. A failed download or check leaves that
+provider unavailable; the other can still work and the engine can start.
+A healthy engine or successful installer exit does not prove either CLI
+is ready. [Read the installer logs and retry](../README.md#ai-engines-codex-and-claude-code)
+without deleting volumes. For development, pass the same flags in the
+environment of `pnpm dev`; its images are local and its cache is separate.
+
 ## Licensing
 
 The Codex CLI is Apache-2.0 and bundles third-party components; Claude
-Code is proprietary. croffle does not redistribute either: the engine
-image is built on your own machine, and the build downloads the pinned
-official releases there and verifies them (Codex against pinned SHA-256
-digests, Claude Code against Anthropic's signed release manifest). Both
-are installed by default; set `INSTALL_CODEX_CLI=0` or
-`INSTALL_CLAUDE_CLI=0` in `.env` to leave one out. **Never push, publish,
-or share an engine image built with either CLI.** Using an account is
-subject to its provider's terms; that remains the operator's
-responsibility. The VM image definition does not include the CLIs.
+Code is proprietary. croffle does not redistribute either. The installer
+checks official Codex packages against pinned SHA-256 digests and Claude
+Code against Anthropic's signed release manifest. Do not distribute the
+populated volume or package it into an image. Provider terms remain the
+operator's responsibility. The VM ships neither CLI and disables both
+downloads at runtime; this alone does not isolate its network.
 
 ## Network and storage trade-offs
 
@@ -802,7 +819,8 @@ responsibility. The VM image definition does not include the CLIs.
 - **No egress.** For an engine without outbound access (then no AI
   account works, only node actions typed in chat, and no channel, push,
   or report endpoint), use the isolation
-  override `deploy/compose.isolated.yaml`. It changes the engine's network,
+  override `deploy/compose.isolated.yaml`. It disables both CLI downloads
+  and cached commands and changes the egress network,
   so stop the stack first when switching either way (volumes are kept), and
   pass the file on every later command:
 
@@ -900,9 +918,9 @@ pg pg_dump --username=postgres --dbname=croffle --format=custom > croffle-before
 # 2. Update the checkout, then edit .env: delete CROFFLE_ACCOUNT_KEY and
 #    compare the rest with .env.example (INSTALL_* now default to 1).
 git pull --ff-only
-# 3. Build first (needs network: downloads the pinned CLIs and verifies them),
-#    then recreate the stack; `down` replaces the old networks, volumes stay.
-dc build engine
+# 3. Build both images locally, then recreate the stack. Volumes stay.
+#    The installer needs network on first start for enabled CLIs.
+dc build engine ai-clis
 dc down
 dc up -d
 curl http://localhost:8080/healthz
@@ -1077,7 +1095,8 @@ button to Settings and the model for a new bot in
    stays connected. "Sign-in failed. Try again." means the CLI's sign-in
    ended without success, a wrong Claude code included; "The sign-in tool
    is not available on this engine right now." means the engine cannot
-   start that CLI, for example because the image was built without it.
+   start that CLI. Check whether it is disabled or installation failed
+   (see [With Compose](#with-compose)).
 5. **Which AI answers afterwards.** On a fresh engine, the first
    successful sign-in also switches the default provider (`ai.default`)
    from "not connected" to the new account's provider, but only if
@@ -1699,25 +1718,26 @@ report, not when the search or read began.
 the pinned CLIs, without signing anything in. It is not part of
 `pnpm quality`: it needs Linux, rootful Docker with BuildKit, Node 24,
 the PostgreSQL server binaries (found like the quality runner's, or
-set `PG_BINDIR`), and network access (the image build downloads and
+set `PG_BINDIR`), and network access (the installer downloads and
 verifies the pinned CLIs, and the Codex sign-in asks OpenAI for a
 device code). Run it from the repository root as your normal user; it
 takes a few minutes with a warm build cache and longer from a cold one:
 
 ```sh
-node scripts/check-ai-login.mjs                 # build the image from this checkout
-node scripts/check-ai-login.mjs --image <REF>   # or use an existing local engine image
+node scripts/check-ai-login.mjs   # build both images from this checkout
+# Or use two matching local images:
+node scripts/check-ai-login.mjs --image <ENGINE_REF> --ai-clis-image <INSTALLER_REF>
 ```
 
-With `--image` it checks that image, not necessarily the current source.
-
-Without `--image` it builds `deploy/engine.Dockerfile` into a unique
-local tag and removes it at the end (`--keep-image` keeps it). Everything
-else is throwaway: a PostgreSQL cluster on a Unix socket only, an AI
-home, and one read-only engine container without capabilities,
-published on `127.0.0.1` only, all under a fresh `0700` directory that is
-deleted at the end, also after a failure or Ctrl-C. It does not read
-`.env`, and it touches no existing container, volume, or network.
+Supply both image options or neither. With them the script checks those
+images, not necessarily the current source. Otherwise it builds both
+targets of `deploy/engine.Dockerfile` with temporary local tags and
+removes the tags at the end (`--keep-image` keeps both). In either case
+it installs and checks both CLIs on a fresh Docker volume before login.
+That volume is disposable even with `--keep-image`. The script does not
+read `.env` or reuse the Compose stack. It uses a throwaway PostgreSQL
+cluster on a Unix socket only, a temporary AI home and a read-only engine
+container without capabilities, published on `127.0.0.1` only.
 
 It pairs two devices, creates a test bot and the accounts "Claude 1"
 (Claude Code) and "ChatGPT 1" (Codex), and for each starts the sign-in
@@ -1755,8 +1775,8 @@ log, and profile file names held none of the shown values or
 credential-shaped text; and the default bot stayed on Echo. No sign-in
 was completed and no model was asked. Run it again after any change to
 the pinned versions or the login code. That run predates the removal
-of Echo, which changed the script's start value and its last check; the
-changed script has not been run.
+of Echo and the separate installer. It does not verify the current script
+or first-run installation.
 
 What it does not show: that a sign-in completes, that Claude's pasted
 code is accepted, what the signed-in status reports, or anything about
@@ -1774,10 +1794,12 @@ sign-in link.
    ```sh
    dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
    dc up -d --build
+   dc logs ai-clis
    dc exec engine croffle-engine pair device
    ```
 
-   Open the printed link in a browser on the same machine. On a fresh
+   Confirm both CLIs are available in the installer log. Open the printed
+   link in a browser on the same machine. On a fresh
    engine, choose a username and display name to finish owner setup and
    pair the browser within five minutes.
 2. On a fresh database, choose "Create a bot" and name it. In the

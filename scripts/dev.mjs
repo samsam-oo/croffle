@@ -13,7 +13,7 @@
 // `pnpm dev` running it runs the engine's CLI in that container; otherwise it
 // starts the database and builds and runs the CLI in a one-off container.
 // Either way it never retries, so each run creates at most one link, and
-// never builds or starts the browser.
+// never builds or starts the browser or the AI CLI installer.
 //
 // Compose settings of the shell never apply: the project, env file, and
 // compose file are always passed explicitly, and COMPOSE_* variables and the
@@ -411,6 +411,11 @@ async function dev() {
     if (!stdinEnd.includes(listener)) process.stdin.off('end', listener);
   }
   if (stopping) return;
+  startBrowser();
+  // Run both dependencies separately: --no-deps on the attached engine
+  // keeps Ctrl-C from stopping the database. Pairing needs only PostgreSQL.
+  await compose('run', '--rm', '-T', '--no-deps', '--build', 'ai-clis');
+  if (stopping) return;
   // Attached: the engine's build and logs appear here, and SIGINT makes
   // Compose stop the container (or cancel the image build).
   engine = spawnGroup(
@@ -419,7 +424,6 @@ async function dev() {
     { env: composeEnv(), stdio: ['ignore', 'inherit', 'inherit'] },
     'SIGINT',
   );
-  startBrowser();
   log('set up the owner or pair another device: pnpm dev:pair http://<LAN-IP>:5173');
   const result = await engine.exited;
   if (stopping) return;

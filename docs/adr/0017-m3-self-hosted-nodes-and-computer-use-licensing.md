@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-19
 - Deciders: project owner
+- Note (2026-12-27): under [0227](0227-first-run-ai-clis.md) (proposed),
+  the offline VM disables both CLI downloads at runtime rather than
+  at image build. The bundle still carries neither CLI.
 - [0212](0212-windows-desktop-and-screen.md) (proposed) amends item 7
   on Windows only: local consent and built-in viewing when no VNC port
   is set. The standalone node's default scopes do not change.

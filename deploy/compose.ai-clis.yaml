@@ -1,0 +1,27 @@
+# Shared by compose.yaml and compose.dev.yaml via extends. Each project
+# supplies its own image reference, egress network and ai-clis volume.
+services:
+  ai-clis:
+    build:
+      context: ..
+      dockerfile: deploy/engine.Dockerfile
+      target: ai-clis
+    pull_policy: never
+    user: "65532:65532"
+    restart: "no"
+    environment:
+      INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-1}
+      INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-1}
+    # No credentials, profiles, application data or backend network. The
+    # installer stages executables on the volume, not the private tmpfs.
+    volumes:
+      - ai-clis:/opt/croffle/cli
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m,uid=65532,gid=65532,mode=0700
+    networks:
+      - egress
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

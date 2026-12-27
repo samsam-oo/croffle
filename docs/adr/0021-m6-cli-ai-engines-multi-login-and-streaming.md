@@ -3,6 +3,10 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Note (2026-12-27): [0227](0227-first-run-ai-clis.md) (proposed)
+  supersedes item 1's build-time default and resolves the timing
+  question below. The owner chose first-run downloads without
+  redistribution. The verification requirements stand.
 - Amended in part by [0199](0199-provider-web-search.md) (proposed):
   item 10's disabled web tools have an exception for provider search
   and source reading in eligible app chats.

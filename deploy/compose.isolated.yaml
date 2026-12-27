@@ -6,8 +6,8 @@
 # Without egress, the Codex and Claude Code CLIs cannot reach their vendors,
 # so every AI account fails its sign-in, status check, and replies (chat
 # commands keep working), and linked chat channels, push notifications, and
-# telemetry fail too (channels retry with backoff). The CLIs are still in the
-# image.
+# telemetry fail too (channels retry with backoff). Disable both CLI downloads
+# and take even cached copies off the engine's PATH.
 # Semantic document search (deploy/compose.semantic.yaml) keeps working: the
 # embedding sidecar has its model in its image and talks only to the engine
 # on the internal network.
@@ -21,6 +21,12 @@
 # network, which Docker cannot do in place: run `down` (without --volumes, so
 # databases and logins stay) with the files the stack was started with, then
 # `up` with the new set. Running `up` later without this file restores egress.
+
+services:
+  ai-clis:
+    environment:
+      INSTALL_CODEX_CLI: "0"
+      INSTALL_CLAUDE_CLI: "0"
 
 networks:
   egress:

@@ -80,7 +80,7 @@ prints a summary of the gates that passed. Gates, in order:
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
 | 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, the AI's screenshots for the open chat, images in chat in both directions, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, notification delivery, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
 | 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, and attaching, sending, and showing images in chat, plus design rule tests) | `pnpm --dir web run test` |
-| 12 | Tests, image scripts (offline) | `bash image/tests/run.sh` |
+| 12 | Tests, image scripts and AI CLI installer (offline) | `bash image/tests/run.sh`, then `sh deploy/test-install-ai-clis.sh` |
 | 13 | Build, Rust release | `cargo build --workspace --release --locked` |
 | 14 | Build, web | `pnpm --dir web run build` |
 | 15 | End-to-end app demo (release engine and node, Chromium, mock VNC) | `node web/e2e/demo.mjs` (with the environment below) |
@@ -398,6 +398,11 @@ prints a summary of the gates that passed. Gates, in order:
   Cua Driver archive; `docker`, `curl`, `wget`, and `xorriso` are
   replaced by stubs that fail the run if called. It needs no network. The
   image scripts have no format or lint gate.
+  `sh deploy/test-install-ai-clis.sh` then exercises installation, cache
+  reuse, disabling a CLI and verification failures with fake downloads
+  and GPG, running the real compatibility checks on shell fixtures.
+  It requires `jq`, GNU coreutils and tar, `gzip`, and glibc `ldd`.
+  This does not test vendor signatures, real binaries or Docker mounts.
 - **End-to-end demo (gate 15).** `web/e2e/demo.mjs` drives the built app
   in the Playwright Chromium headless shell against the release
   `croffle-engine` (with `croffle-channel` beside it), the standalone
@@ -610,8 +615,9 @@ prints a summary of the gates that passed. Gates, in order:
   outside the repository, saves screenshots there, with the sign-in link
   and code masked; nothing is written into the repository.
 - **Real sign-in start check (manual, not a gate).**
-  `node scripts/check-ai-login.mjs` builds the engine image with the
-  pinned CLIs and starts and cancels their real logins in a throwaway
+  `node scripts/check-ai-login.mjs` builds the engine and installer
+  images, installs the pinned CLIs on a disposable volume, and starts
+  and cancels their real logins in a throwaway
   container, database, and AI home, without signing in (see
   [ai-engines.md](ai-engines.md#real-sign-in-start-check-script)). It
   needs Docker and network, so `pnpm quality` does not run it; a passing
@@ -1384,8 +1390,8 @@ real-provider verification separately; do not use production data.
   Composio For You account (tests use synthetic keys and mocks only), and any
   real Slack, Discord, Telegram, or telemetry endpoint, notification gateway,
   APNs, browser push service, or phone are not covered. Starting
-  the Compose stack (with or without egress), building the engine image
-  with the AI CLIs, building or booting
+  the Compose stack (with or without egress), building the engine and
+  installer images, downloading the real AI CLIs, building or booting
   the VM image, and bundling the native shell are not gates;
   `docker compose ... config` validation and any local run are reported
   separately (see [security.md](security.md#implementation-boundaries)).
