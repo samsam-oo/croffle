@@ -32,7 +32,7 @@ async fn viewer(state: &AppState) -> Result<Viewer, Fault> {
                 'request', f.request_id, 'id', u.id, 'name', u.name, 'username', u.username, \
                 'at', floor(extract(epoch FROM f.requested_at) * 1000)::bigint \
             ) ORDER BY f.request_id)::text FROM croffle.friends f \
-            JOIN croffle.users u ON u.id = f.requested_by AND u.provisioned AND NOT u.suspended \
+            JOIN croffle.social_people u ON u.id = f.requested_by AND u.provisioned AND NOT u.suspended \
             WHERE NOT f.accepted AND f.requested_by <> me.id \
                 AND me.id IN (f.left_id, f.right_id)), '[]') AS friends \
          FROM croffle.users me WHERE me.id = $1 AND me.provisioned AND NOT me.suspended",
@@ -57,7 +57,8 @@ pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
     let viewer = viewer(state).await?;
     let rooms: String = sqlx::query_scalar(
         "SELECT json_build_array( \
-            (SELECT json_agg((r.id, CASE WHEN NOT r.direct_owner THEN r.version END, p.confirmation) \
+            (SELECT json_agg((r.id, CASE WHEN NOT r.direct_owner THEN r.version END, \
+                             CASE WHEN NOT r.direct_owner THEN r.local_policy END, p.confirmation) \
                              ORDER BY r.id, p.confirmation) \
              FROM croffle.people_rooms r LEFT JOIN croffle.people_requests p ON p.room = r.id \
                 AND p.confirmation IS NOT NULL AND p.decision IS NULL \
@@ -150,7 +151,11 @@ pub(crate) async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
             id: format!("friend:{}", friend.request),
             kind: "friend",
             title: notifications::title(&friend.name, None, None),
-            body: format!("@{} sent you a friend request.", friend.username),
+            body: format!(
+                "{}{} sent you a friend request.",
+                crate::accounts::social::handle_prefix(&friend.username),
+                friend.username
+            ),
             at: friend.at,
             count: 1,
             read: false,

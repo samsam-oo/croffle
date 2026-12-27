@@ -167,6 +167,11 @@ impl TestServer {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind ephemeral port");
+        Self::on(listener, app, ingress)
+    }
+
+    /// Serve a port reserved before the engine came online.
+    pub fn on(listener: TcpListener, app: Router, ingress: IngressPolicy) -> Self {
         let addr = listener.local_addr().expect("listener address");
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(server::serve(listener, app, ingress, async {

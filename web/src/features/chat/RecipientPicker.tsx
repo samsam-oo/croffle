@@ -4,6 +4,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot, ChatRoom, ChatTree, Engine } from "../connection";
 import { MAX_MEMBERS } from "../connection/tree";
+import { handle } from "../people/address";
 import { ProfileAvatar } from "../people/ProfileAvatar";
 import { MAX_ROOM_BOTS, type PeopleApi } from "../people/types";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
@@ -206,8 +207,8 @@ export function RecipientPicker({
               }
               owner={
                 bot === null
-                  ? `@${friend.username}`
-                  : `bot of @${friend.username}`
+                  ? handle(friend.username)
+                  : `bot of ${handle(friend.username)}`
               }
               note={
                 bot === null

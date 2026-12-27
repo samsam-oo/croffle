@@ -28,7 +28,7 @@ built. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | Local directory and contacts | Names, handles, avatars, status, membership and roles identify people. Relationships, blocks, bot permissions and instructions can reveal private facts. |
 | Pairing tokens | Grant a device or node access to one account. Whoever completes first owner setup gets owner access. A member invitation grants a new member account instead. |
 | Room invitations and guest keys | An unused invitation admits a member, not a device. A copied guest key lets someone act as that member in one room. |
-| Shared rooms and private inbox | Every participant can keep the roster and posts. On one engine any member can add people who can read the full shared history. Local rules and private drafts can contain sensitive details even when the public answer does not. |
+| Shared rooms and private inbox | Every participant can keep the roster and posts. In chats with friends any member can add people who can read the full shared history. Local rules and private drafts can contain sensitive details even when the public answer does not. |
 | [Private Ask with a friend's bots](#one-to-one-with-a-friends-bot) | The server stores the chat and the bot owner's AI can process it. A confirmed question can identify the requester and disclose sensitive details to the owner. |
 | Device keys | Long-lived credentials of paired devices and nodes. |
 | Node access | Shell, file, and screen control of real computers. |
@@ -46,6 +46,7 @@ built. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | Local network ↔ Caddy ↔ engine | Plaintext HTTP and `ws://` read or changed by anyone on the LAN; forged `X-Forwarded-For`; requests that reach the engine around Caddy; outside traffic that looks local through NAT, VPNs, or tunnels; DNS rebinding from a website open on a LAN device. See [Local network transport](#local-network-transport). |
 | App / browser ↔ engine | Stolen or brute-forced pairing tokens; replay of a used token; stolen device key; session hijacking; unauthenticated access to the exposed engine port; malicious input reaching the engine. |
 | Local account ↔ other users of the same engine | Pairing to the wrong workspace, a guessed handle, a reused object number, stale permission or background work after suspension, a compromised operator or CLI reading data across workspaces. See [Local accounts](#local-accounts). |
+| Engine ↔ federated domain | Spoofed contacts, public requests triggering outbound connections, stale grants, retained copies and delayed revocation. Trust DNS, TLS, participating operators and the room host. See [Federation](#federation). |
 | Guest engine ↔ room host | A leaked invite, false identity, forged question or confirmation, withheld closure, untrusted input steering a bot, private context in an answer or AI costs imposed on an owner. See [Shared rooms](#shared-rooms). |
 | Node → engine (outbound connection) | Rogue node pairing with an engine; impersonation of an approved node; a node exceeding its approved scopes; a compromised engine abusing node access. |
 | Engine ↔ browser service | A compromised browser container answering the engine with forged or oversized replies; anything else that can open the unauthenticated Unix socket controlling every bot's default browser; hostile pages escaping Chromium's sandbox to the bots' sign-ins. See [Browsers for bots](#browsers-for-bots). |
@@ -215,11 +216,12 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 |---|---|
 | Local accounts and friends | [ADR 0163](adr/0163-local-accounts-and-friends.md) (proposed). `GET`/`POST /api/accounts` and `GET`/`POST /api/social` require an active device; usual origin and JSON rules, POST limits 128 KiB and 544 KiB respectively. See [Local accounts](#local-accounts). |
 | Native app updates | `GET /api/app-versions` is public after ingress, with the usual origin and query restrictions and `Cache-Control: no-store`. Only two minimum versions, no account or installation data. See [Native app updates](#native-app-updates). |
+| Federation | [ADR 0210](adr/0210-friends-across-engines.md) (proposed). `GET`/`POST /api/federation` require a paired device; policy changes require owner or admin. Only `POST /api/federation/exchange` is for peer traffic. See [policy, verification and limits](#federation). |
 | Shared rooms | [ADR 0159](adr/0159-independent-accounts.md) (proposed). `GET`/`POST /api/people` and `GET /api/people/pending` require a paired device. `POST /api/people/exchange` is a separate engine route with an invitation or room credential, no browser `Origin`. Both POST bodies: JSON up to 64 KiB; owner POST up to 120 s, exchange 10 s, exceptions to the general HTTP limits below. See [Shared rooms](#shared-rooms). |
 | Engine ingress | Before routing, the client address must be loopback, private IPv4 (the three RFC 1918 ranges), link-local (IPv4 RFC 3927, IPv6 `fe80::/10`), or IPv6 ULA (`fc00::/7`); IPv4-mapped IPv6 is checked as IPv4. Unspecified, multicast, and broadcast addresses are always rejected. With `CROFFLE_PROXY_KEY`, non-loopback peers must send exactly one matching `X-Croffle-Proxy-Key` (constant-time compare) and exactly one `X-Forwarded-For` holding one bare IP; peer and client both pass the policy. Without a key, any `X-Croffle-Proxy-Key` or `X-Forwarded-For` is rejected. `Forwarded` and `X-Real-IP` are always rejected. A loopback request without proof or `X-Forwarded-For` is allowed (health check). Every rejection is the same `403` `{"error":"forbidden"}`. Proxy headers are stripped after admission. |
 | Engine HTTP | `GET`/`HEAD /healthz`: `200` when a database check succeeds within 2 s, otherwise `503` without error details. `POST /api/pair`, `GET`/`POST /api/bots`, `POST /api/bots/import`, `POST /api/bots/profile`, `GET /ws`, `GET /api/nodes`, `POST /api/nodes/pair`, `GET`/`POST /api/nodes/linked` (see Linked node), `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/name`, `GET /api/nodes/{id}/screen`, `GET /api/nodes/{id}/browser/{bot}`, `GET /api/browser/{bot}`, `GET /api/sessions/{id}/screenshots`, `GET /api/devices`, `POST /api/devices/{id}/revoke`, `GET`/`POST /api/telemetry`, `POST /api/telemetry/report`, `GET`/`POST /api/notifications`, `GET`/`POST /api/notifications/web`, `GET /api/notifications/binding`, `POST /api/notifications/preview`, `GET /api/ai`, `POST /api/ai/accounts`, `POST /api/ai/settings`, `GET`/`POST /api/ai/learning` and `GET`/`POST /api/ai/dreams` (see Learning settings and Dream ideas), `GET`/`POST /api/ai/permissions` (see Bot permissions), `GET`/`POST /api/ai/helper`, `POST /api/ai/models`, `POST /api/ai/login`, `POST /api/ai/rename`, `POST /api/ai/remove`, `POST /api/ai/cancel`, `POST /api/documents`, `GET`/`POST /api/chat/tree`, `POST /api/chat/images` and `GET /api/chat/images/{cursor}/{index}` (see Images in chat), `GET`/`POST /api/mcp`, `GET /api/mcp/nodes/{id}`, and `GET`/`POST /api/mcp/oauth` (see MCP servers, MCP through a node, and MCP OAuth sign-in), `GET /api/mcp/oauth/callback` and the fixed pages `GET /mcp/oauth/connected` and `/mcp/oauth/failed` (no device key; see MCP OAuth sign-in), `POST /api/mcp/oauth/callback` (device key; see MCP sign-in from the app window), the node link `GET /node`, and, when the web UI is loaded, `GET`/`HEAD` of `/`, the app's page paths, and `/assets/{name}` (see Engine web UI) are described below. Only the `POST` routes accept a body: `application/json` (else `415`; `POST /api/chat/images` takes `image/png` or `image/jpeg` instead), at most 1 KiB (else `413`; `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/bot-import` and both notification registration routes up to 8 KiB, `POST /api/bots/import` up to 32 MiB with notes or chats and 1 MiB otherwise, `POST /api/chat/images` up to 4 MiB, `POST /api/ai/settings`, `POST /api/documents` and `POST /api/bots/profile` up to 128 KiB, `POST /api/ai/dreams` up to 64 KiB, and `POST /api/chat/tree` up to 4 KiB, see Chat tree), unknown fields rejected. On `POST /api/*`, `GET /ws`, `GET /api/nodes/{id}/screen`, `GET /api/nodes/{id}/browser/{bot}`, `GET /api/browser/{bot}`, and `GET /api/sessions/{id}/screenshots`, an `Origin`, when present, must equal the request origin (scheme `http`, or `https` when Caddy with a valid proxy key sends `X-Forwarded-Proto: https`; `Host` authority, default ports normalized), else `403`; an absent `Origin` (non-browser client) is allowed. API errors are `{"error":"<code>"}` with `400`, `401`, `403`, `409`, `429`, or `503`. `POST /api/pair` also uses `422` to request a [profile for first owner setup or a member invitation](#pairing-with-a-profile). Everything else gets a fixed JSON error (`400` query string, except on a page path (see Engine web UI), `404`, `405`, `413` body, `414` URI over 2 KiB, `431` over 64 headers or 16 KiB head, `503` after 10 s, 60 s for `POST /api/chat/images` and `POST /api/pair`, 90 s for `POST /api/chat/tree`, 120 s for `POST /api/bots/import`, 180 s for `POST /api/nodes/{id}/bot-import`). HTTP/1.1 only, 10 s header-read timeout, at most 512 connections. No CORS headers; `nosniff` and `no-referrer` on every response, and `no-store` plus a `default-src 'none'; frame-ancestors 'none'` CSP on every response except where the web UI sets its own (see Engine web UI). No debug endpoints. |
 | Bot import | [Preview and creation](documents.md#import-api) require an active device in its own workspace. `POST /api/nodes/{id}/bot-import` relays matching node files to the device, including whole databases if history is requested. `POST /api/bots/import` creates a new bot, documents and private chats from selected text and inline images. See [Bot import](#bot-import) for exposure before and after review. |
-| Engine web UI | `CROFFLE_WEB_ROOT` (at most 4096 bytes) names the built UI; unset means `web/dist` relative to the working directory, and the engine runs without UI when that directory does not exist, while a configured root that cannot be loaded stops startup. At startup the engine reads `index.html` and the regular files directly inside `assets/` into memory: names of ASCII letters, digits, `_`, `-`, and `.` (not leading, no `..`, at most 128 bytes) with a known media type (JavaScript, CSS, WOFF/WOFF2, SVG, PNG, JPEG, WebP, AVIF, GIF, ICO); directories, symbolic links, hidden and other files are skipped; at most 16 MiB per file, 64 MiB in total, and 1024 assets. Requests never touch the file system: `GET`/`HEAD` serves the same document at `/` and at the app's page paths only (`/chats`, `/chats/new`, `/chats/people`, `/chats/people/other`, `/chats/shared/<hex>`, `/chats/<id>`, `/chats/<id>/messages/<cursor>`, `/chats/<id>/screen/<node>`, `/chats/<id>/browser/<node\|default>[/bots/<id>]`, `/settings`, `/settings/<page>`, `/settings/bot-settings/<id>[/model-order\|approvals\|permissions\|learning\|connected-apps\|app-inbox]`, `/settings/<page>/items/<item>` for a fixed list of pairs, and the details listed next; IDs and cursors are positive decimals without leading zeros, IDs up to 9007199254740991 and cursors up to 9223372036854775807, a page name is lowercase ASCII words joined by single hyphens, at most 32 bytes; details under `/settings/` are `nodes/<id>[/scopes]`, `devices/<id>`, `ai-accounts/<id>[/edit]`, `ai-accounts/new`, `channels/<hex>[/answers\|access\|bots\|setup\|events]`, `channels/new[/discord\|slack\|incoming\|outgoing]`, `mcp/<hex>[/access\|signin]`, `mcp/new`, and `integrations/app_<hex>[/access\|edit]`, where `<hex>` is 32 lowercase hex digits), and `/assets/{name}` an exact loaded name without a query string (else `400`). The only query served with a page is `bots` on `/chats/new`, as in `/chats/new?bots=7,3`: 1 to 64 different IDs separated by literal commas, the lead first. A page path with any other query gets `303` with `no-store` and a relative `Location` of only that checked path, on `/chats/new` with the checked IDs of a single valid `bots` field in their order (its commas may arrive as `%2C`); all other fields, and an invalid or repeated `bots`, are dropped and never echoed. Every other path, including other shapes such as `/chats/0` or a trailing slash and unknown `/api/` routes, stays a JSON `404`, with no general fallback document. Only the shape is checked: the answer never tells whether a chat, message, bot, page, or Settings entry exists. The document has the CSP `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'` (no inline script or style, no third-party origin; `ipc:` and `http://ipc.localhost` are the Tauri IPC endpoints), `no-store`, and `Cross-Origin-Opener-Policy: same-origin`; assets get `Cache-Control: public, max-age=31536000, immutable` except for the Web Push worker `/assets/notifications.js` (`no-store`); both get `Cross-Origin-Resource-Policy: same-origin`. Load errors name neither paths nor contents. The app declares the visible viewport's height and offset as CSS lengths in one style sheet it constructs (`document.adoptedStyleSheets`; proposed [ADR 0059](adr/0059-phone-chat-in-the-visible-screen.md)), not as inline style, and the CSP is unchanged; that every browser engine allows this under `style-src 'self'` is not verified, and without adoptable sheets the layout falls back to `100dvh`. |
+| Engine web UI | `CROFFLE_WEB_ROOT` (at most 4096 bytes) names the built UI; unset means `web/dist` relative to the working directory, and the engine runs without UI when that directory does not exist, while a configured root that cannot be loaded stops startup. At startup the engine reads `index.html` and the regular files directly inside `assets/` into memory: names of ASCII letters, digits, `_`, `-`, and `.` (not leading, no `..`, at most 128 bytes) with a known media type (JavaScript, CSS, WOFF/WOFF2, SVG, PNG, JPEG, WebP, AVIF, GIF, ICO); directories, symbolic links, hidden and other files are skipped; at most 16 MiB per file, 64 MiB in total, and 1024 assets. Requests never touch the file system: `GET`/`HEAD` serves the same document at `/` and at the app's page paths only (`/chats`, `/chats/new`, `/chats/people`, `/chats/people/join`, `/chats/shared/<hex>`, `/chats/<id>`, `/chats/<id>/messages/<cursor>`, `/chats/<id>/screen/<node>`, `/chats/<id>/browser/<node\|default>[/bots/<id>]`, `/settings`, `/settings/<page>`, `/settings/bot-settings/<id>[/model-order\|approvals\|permissions\|learning\|connected-apps\|app-inbox]`, `/settings/<page>/items/<item>` for a fixed list of pairs, and the details listed next; IDs and cursors are positive decimals without leading zeros, IDs up to 9007199254740991 and cursors up to 9223372036854775807, a page name is lowercase ASCII words joined by single hyphens, at most 32 bytes; details under `/settings/` are `nodes/<id>[/scopes]`, `devices/<id>`, `ai-accounts/<id>[/edit]`, `ai-accounts/new`, `channels/<hex>[/answers\|access\|bots\|setup\|events]`, `channels/new[/discord\|slack\|incoming\|outgoing]`, `mcp/<hex>[/access\|signin]`, `mcp/new`, and `integrations/app_<hex>[/access\|edit]`, where `<hex>` is 32 lowercase hex digits), and `/assets/{name}` an exact loaded name without a query string (else `400`). The only query served with a page is `bots` on `/chats/new`, as in `/chats/new?bots=7,3`: 1 to 64 different IDs separated by literal commas, the lead first. A page path with any other query gets `303` with `no-store` and a relative `Location` of only that checked path, on `/chats/new` with the checked IDs of a single valid `bots` field in their order (its commas may arrive as `%2C`); all other fields, and an invalid or repeated `bots`, are dropped and never echoed. Every other path, including other shapes such as `/chats/0` or a trailing slash and unknown `/api/` routes, stays a JSON `404`, with no general fallback document. Only the shape is checked: the answer never tells whether a chat, message, bot, page, or Settings entry exists. The document has the CSP `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'` (no inline script or style, no third-party origin; `ipc:` and `http://ipc.localhost` are the Tauri IPC endpoints), `no-store`, and `Cross-Origin-Opener-Policy: same-origin`; assets get `Cache-Control: public, max-age=31536000, immutable` except for the Web Push worker `/assets/notifications.js` (`no-store`); both get `Cross-Origin-Resource-Policy: same-origin`. Load errors name neither paths nor contents. The app declares the visible viewport's height and offset as CSS lengths in one style sheet it constructs (`document.adoptedStyleSheets`; proposed [ADR 0059](adr/0059-phone-chat-in-the-visible-screen.md)), not as inline style, and the CSP is unchanged; that every browser engine allows this under `style-src 'self'` is not verified, and without adoptable sheets the layout falls back to `100dvh`. |
 | Pairing and device keys | `croffle-engine pair <device\|node> [origin]` prints `<origin>/#pair=<token>` on stdout only. The base URL must be `http(s)://host[:port]` without credentials, path, query, or fragment; plain `http` only for `localhost` or loopback, private, link-local, or ULA IP literals. Tokens: 32 bytes (64 lowercase hex, see [routing](#local-accounts)), single-use, 5-minute TTL by the database clock, bound to account and kind, stored only as SHA-256. For ordinary device and node links (not [first owner setup or member invitations](#pairing-with-a-profile)), `POST /api/pair` takes exactly `{"token","kind":"device"\|"node"}`, with `kind` mandatory and no other value accepted (proposed [ADR 0020](adr/0020-pairing-request-expected-kind.md)), and returns `{"id","key","kind"}`; the key (32 bytes, hex) is shown once and stored only as SHA-256. The token is redeemed only when its kind equals the requested one, in the same statement that deletes it and creates the credential; a token of the other kind gets the same `401` `unauthorized` as an unknown, used, or expired one, stays unused, and creates nothing. Every redemption attempt, including malformed and wrong-kind tokens, counts against fixed 60 s windows in PostgreSQL: 10 per source (IPv4 address or IPv6 /64) and 100 in total, then `limited` without touching the token. Keys are checked against the database on every use: unknown or revoked → `unauthorized`, wrong kind → `forbidden`. A node starts pending, with no scopes, until it is granted some (see Node grants). `POST /api/nodes/pair` with exactly `{}` from an active device (node keys `403`) returns `{"token"}` (no-store), a node-kind token with the same format, lifetime, and hashing; at most 5 unexpired node tokens may exist when the app asks (tokens from the CLI count but are not limited), else `429` `limited`; the token is neither logged nor put into an event ([ADR 0022](adr/0022-node-onboarding.md), proposed). |
 | Linked node | [ADR 0138](adr/0138-desktop-menu-and-linked-node.md) (proposed; risks in [Node in the desktop app](#node-in-the-desktop-app)). A device may have one linked node, the node of its own computer. `GET /api/nodes/linked` answers `{"device_id","node_id":n\|null}` for the calling device. `POST /api/nodes/linked` with exactly `{}` answers `{"token"}`, single-use, valid for 5 minutes, stored only as SHA-256, and good only for a new node linked to that device; a new one replaces the earlier one, and while the device has a linked node it is `409` `conflict`. Both need an active device key (a node key gets `403`). `POST /api/pair` with kind `node` redeems it under the limits above; the node starts pending like any other. The device is taken from the key alone, never from a name or address, and no existing node can be linked. `croffle.devices.linked_device_id` (migration `0077`) is unique and refers to the device, so deleting the device deletes its linked node and its grant with it; deleting the node leaves the device. The tokens are in their own table, `croffle.linked_node_invites`, so an older engine refuses them instead of pairing an unlinked node. The link gives neither side any rights. |
 | Operator CLI | `croffle-engine devices` prints `id kind active` per active device or node, oldest first, no keys; revoked ones no longer exist and are never listed. `croffle-engine revoke <id>` deletes that device or node (idempotent: a number already removed succeeds again; a number never issued fails) ([ADR 0042](adr/0042-device-list-details.md), proposed); `croffle-engine grant <id> <shell,files,screen,browser\|none>` sets the scopes of an active node (distinct lowercase names, comma-separated; `none` withdraws all; any other ID fails with `invalid`); it leaves the node's bots as they are. There is no credential import (removed in M6); AI accounts log in through the app. Every command needs `DATABASE_URL`, applies migrations first, and exits `0`, `1` (failure), or `2` (usage). The CLI talks to the original database directly and is trusted. Its device commands apply to the original workspace, even after ownership transfer. Devices list and revoke through the app routes below (Device management). |
@@ -281,7 +283,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | macOS installer | `node/install-macos.sh` ([ADR 0069](adr/0069-cua-driver-bundled-with-the-macos-node.md), proposed; not run on a Mac): no arguments, macOS 14 or later, never as root and never `sudo`. It runs from a checkout only and downloads the pinned release URL with `/usr/bin/curl` (`https` only, also for redirects) into a private temporary directory, and only when it has to install the app. The archive must match the pinned SHA-256 and a listing check (only regular files and directories below its top directory, no `.`, `..`, absolute, duplicate, or unusual names) before only `CuaDriver.app`, `LICENSE`, and `THIRD_PARTY_NOTICES.md` are extracted, into a staging directory inside `/Applications`; system tools run by absolute path. The staged app must pass the same signing requirement as `--computer-use` with identifier, executable, and version 0.78.0, and is moved to `/Applications/CuaDriver.app` by one `rename(2)` into an exclusively created empty directory, then checked again. An existing app there is kept only if it passes that requirement at 0.78.0 or later; anything else is never replaced, moved, or deleted. Notices go to `~/Library/Application Support/croffle/cua-driver-rs-0.78.0/`. It runs `lsregister -f` on the app, then `cargo install --locked --force` with a fresh temporary target directory. It runs no Cua Driver code, pairs nothing, asks for or changes no macOS permission, Gatekeeper, or quarantine setting, and edits no shell profile or `PATH`. Trust rests on the pinned hash (download) and Cua AI's Developer ID (any app it keeps). |
 | Node installer | `image/install.sh --source <file\|https-url> --sha256 <64-hex> [--bin-dir <dir>]` (Linux and macOS): both arguments are mandatory and there is no default download location. The file is copied or downloaded (`https` only, TLS verified, `https`-only redirects; plain `http`, `file`, other schemes, and URLs with credentials are refused) into a private temporary directory, checked for size (at most 256 MiB), SHA-256, and executable format (ELF on Linux, Mach-O on macOS), and renamed atomically to `<bin-dir>/croffle` with mode 0755 (default `$HOME/.local/bin`, or `/usr/local/bin` for root). It never pairs, starts, installs a service, or edits `PATH` or profiles. The hash protects the binary, not the script: piping a downloaded script into `sh` runs whatever the server sent, so download it, read it, then run it. |
 | VM image | `image/build.sh` builds a NoCloud seed for a Debian 13 cloud image from a clean commit: `artifacts` (Docker, network, operator machine) builds the node and the engine image with both CLI build arguments set to `0`, pulls PostgreSQL and Caddy by digests from an operator-reviewed pins file, and adds the commit's source archive and licenses; `seed` (offline, deterministic) writes `SHA256SUMS` and a `user-data` that pins its hash, the first-boot script, and one SSH public key (password login and root login off); `iso` packs it. First boot (root, once) verifies the manifest hash and every file (no unlisted, missing, symbolic-link, special, or out-of-tree files), generates fresh engine secrets on the VM into `/etc/croffle/engine.env` (0600), loads the bundled images, and starts the stack on `127.0.0.1` with an empty `CROFFLE_AI` (no CLI in that image, so no AI provider). It installs `/usr/local/bin/croffle` for a system user `croffle-node` (not in the `docker` group) with `/var/lib/croffle-node/{work,state}` (0700) and the wrapper `croffle-node-session`, which runs `croffle node` as that user with a fixed environment (`CROFFLE_NODE_SCOPES=shell,files`); it never pairs or starts the node and installs no VNC server or Cua Driver. Debian packages (`docker.io`, `docker-compose`) come from apt's signed repositories. |
-| Web client | Served by the engine (Engine web UI) and talking only to its own origin with path-only URLs: `POST /api/pair`, then the device key only in `Authorization: Bearer` for `/api/bots`, `/api/nodes`, `/api/devices`, `/api/ai`, and the other device routes, and only in the first binary `Authenticate` frame of `/ws`, the screen relay, the browser viewer, and AI screenshots in chat. Page addresses can name Friends, Other engines, a shared room by ID, a Settings page name, alone, with the engine's own ID of the entry open there and a fixed tab, panel, or part name, or with a fixed item ID; the bot numbers of a new chat; or a chat number, alone or with a message's event cursor or the node and bot numbers of the screen or browser shown. They never hold a title, label, text, search, form value, key, web page a browser shows, or an outside service's ID, and give no access without a device key. They have no query, except the bot numbers of a new chat (`/chats/new?bots=7,3`), never its draft text. A pending confirmation is not in the address, and opening an address never confirms, submits, sends, takes control, or starts a sign-in. A `#pair=` fragment is taken from the address bar and history once, before the first render, and submitted automatically at most once (also under React StrictMode); further [profile submissions and retries](#pairing-with-a-profile) require user action; the pairing field takes a bare 64-hex token or a link on the same origin, and links to other origins are refused. With a stored key, a link is redeemed only after the user agrees to replace it. Every `POST /api/pair` sends `"kind":"device"`, and the answer must be kind `device`; a node link is refused by the engine like an invalid, used, or expired token, shown with one generic message for all of these, and stays unused. Before any `POST /api/pair`, including one from a `#pair=` link, the client reads its key store (retrying once); a store that still fails (a locked credential store, corrupt stored data) blocks pairing with a fixed message and the token is not sent, and a key found on the retry is kept instead. If saving the new key fails after redemption, or the user disconnects while it is in flight, the client revokes the new device with its own key (`POST /api/devices/{id}/revoke`) and keeps any earlier pairing; if that revoke fails, for example without network, the message says that the new device may still have access and to revoke it from a paired device. `/ws` frames are bounded to 64 KiB both ways and decoded with the schema rules; IDs and cursors are exact `bigint`s, and JSON numbers a double cannot hold exactly are refused. It reconnects with backoff from 1 s doubling to 30 s, resumes from its last cursor, pings after 25 s of silence, and treats 60 s of silence as a dead socket; it polls nodes and devices every 15 s while online and reloads bots on a bot event. Events live in memory only (at most 5000); earlier events of the open conversation come from `POST /api/chat/history` as the reader nears the top, in a bounded window whose pages far from the reader are dropped and loaded again with `after` on the way back down, and are never written to storage; each AI reply is built per session from the replayed and live `ai_started`, `ai_delta`, `assistant_part`, and `assistant` events, so every device sees it grow, and a finished reply replaces its deltas, which are then dropped from memory (stopped or failed turns keep theirs, with a fixed "stopped" or "failed" note; `ai_fallback` shows as a line naming what the reply switched to, without the account's ID). Send stays available during a reply; while a turn is open, Stop sits beside Send and posts `POST /api/ai/cancel` with the running turn's `ai_started` cursor (a `409` means the turn already ended), never a queued one. When the 5000-event cap is reached, the oldest events go first, except an open turn's `ai_started` and its pieces, so the live reply stays whole and Stop keeps working; an ended turn is evicted together with its pieces and final event, and only when open turns alone exceed the cap are their oldest pieces, then starts, dropped. `ai_tool` events show as one line naming the action in fixed words, without the internal command, the bot, or the node; it opens only when there is more to read, such as a shell command (hidden characters revealed) and its output, a file's path and the contents written, or the reason of a failure ([ADR 0081](adr/0081-tool-steps-in-plain-words.md), proposed), and approvals the agent requested still show the action and name it as the requester. Ordinary user and bot messages, live, streaming, and replayed, show a limited Markdown subset (bold, italic, strikethrough, inline and fenced code, quotes, lists, headings, ordinary line breaks kept); HTML in a message is never interpreted, images written in Markdown are never loaded, only absolute `http` and `https` URLs become links, and hidden characters are still spelled out (for example U+200B). Commands, approvals, tool calls and their output, and channel messages stay literal text. Copy message and Quote reply keep the source Markdown with hidden characters spelled out; Copy message link copies only the message's address on this origin (see Message links under [M4 app and device keys](#m4-app-and-device-keys)); and the composer's formatting tools only edit the draft, which is sent exactly as typed. `settings_changed` events are never shown in chat; they refresh open settings. Chat text is never sent to a channel: `/say` and `/react` typed by the user are ordinary chat for the AI. Actions appear when the engine confirms them. `unauthorized` or `forbidden` on the socket, or `unauthorized` from the API, clears the stored key and every event and returns to pairing; "Disconnect" (after confirmation) clears this device's stored key without revoking it. Revoking a device in Settings → Devices, or a node there or in Settings → Nodes, asks for confirmation. The device list shows active devices and nodes only, renders the engine's address, label, and times as plain text, and claims no online state; a revoked entry leaves the list ([ADR 0042](adr/0042-device-list-details.md), proposed). Errors shown are fixed messages. The key is held in memory while the app runs and is never rendered or logged. Except in the Mac and Windows apps (Desktop preferences), the light/dark choice is kept only in `localStorage` entry `croffle.theme`, a resized chat list's width only in `croffle.pane-widths`, clamped so the conversation keeps at least 23rem, and Compact Mode turned off only in `croffle.compact-chats` (Device key storage). Unread counts of the chat list live in the page's memory only and are never sent to the engine ([ADR 0103](adr/0103-compact-mode-for-the-chat-list.md), proposed). A "Model for this chat", "Effort for this chat", or "Fast mode for this chat" choice is kept only in the page's memory, per pairing and session, while the provider of the bot's first step still matches; it is sent only in that chat's `SendChat` frames, never written to a setting, browser storage, or the URL, and is lost on reload. |
+| Web client | Served by the engine (Engine web UI) and talking only to its own origin with path-only URLs: `POST /api/pair`, then the device key only in `Authorization: Bearer` for `/api/bots`, `/api/nodes`, `/api/devices`, `/api/ai`, and the other device routes, and only in the first binary `Authenticate` frame of `/ws`, the screen relay, the browser viewer, and AI screenshots in chat. Page addresses can name Friends (including a public friend address in a `#friend=` fragment), Join room, a shared room by ID, a Settings page name, alone, with the engine's own ID of the entry open there and a fixed tab, panel, or part name, or with a fixed item ID; the bot numbers of a new chat; or a chat number, alone or with a message's event cursor or the node and bot numbers of the screen or browser shown. They never hold a title, label, text, search, form value, key, web page a browser shows, or an outside service's ID, and give no access without a device key. They have no query, except the bot numbers of a new chat (`/chats/new?bots=7,3`), never its draft text. A pending confirmation is not in the address, and opening an address never confirms, submits, sends, takes control, or starts a sign-in. A `#pair=` fragment is taken from the address bar and history once, before the first render, and submitted automatically at most once (also under React StrictMode); further [profile submissions and retries](#pairing-with-a-profile) require user action; the pairing field takes a bare 64-hex token or a link on the same origin, and links to other origins are refused. With a stored key, a link is redeemed only after the user agrees to replace it. Every `POST /api/pair` sends `"kind":"device"`, and the answer must be kind `device`; a node link is refused by the engine like an invalid, used, or expired token, shown with one generic message for all of these, and stays unused. Before any `POST /api/pair`, including one from a `#pair=` link, the client reads its key store (retrying once); a store that still fails (a locked credential store, corrupt stored data) blocks pairing with a fixed message and the token is not sent, and a key found on the retry is kept instead. If saving the new key fails after redemption, or the user disconnects while it is in flight, the client revokes the new device with its own key (`POST /api/devices/{id}/revoke`) and keeps any earlier pairing; if that revoke fails, for example without network, the message says that the new device may still have access and to revoke it from a paired device. `/ws` frames are bounded to 64 KiB both ways and decoded with the schema rules; IDs and cursors are exact `bigint`s, and JSON numbers a double cannot hold exactly are refused. It reconnects with backoff from 1 s doubling to 30 s, resumes from its last cursor, pings after 25 s of silence, and treats 60 s of silence as a dead socket; it polls nodes and devices every 15 s while online and reloads bots on a bot event. Events live in memory only (at most 5000); earlier events of the open conversation come from `POST /api/chat/history` as the reader nears the top, in a bounded window whose pages far from the reader are dropped and loaded again with `after` on the way back down, and are never written to storage; each AI reply is built per session from the replayed and live `ai_started`, `ai_delta`, `assistant_part`, and `assistant` events, so every device sees it grow, and a finished reply replaces its deltas, which are then dropped from memory (stopped or failed turns keep theirs, with a fixed "stopped" or "failed" note; `ai_fallback` shows as a line naming what the reply switched to, without the account's ID). Send stays available during a reply; while a turn is open, Stop sits beside Send and posts `POST /api/ai/cancel` with the running turn's `ai_started` cursor (a `409` means the turn already ended), never a queued one. When the 5000-event cap is reached, the oldest events go first, except an open turn's `ai_started` and its pieces, so the live reply stays whole and Stop keeps working; an ended turn is evicted together with its pieces and final event, and only when open turns alone exceed the cap are their oldest pieces, then starts, dropped. `ai_tool` events show as one line naming the action in fixed words, without the internal command, the bot, or the node; it opens only when there is more to read, such as a shell command (hidden characters revealed) and its output, a file's path and the contents written, or the reason of a failure ([ADR 0081](adr/0081-tool-steps-in-plain-words.md), proposed), and approvals the agent requested still show the action and name it as the requester. Ordinary user and bot messages, live, streaming, and replayed, show a limited Markdown subset (bold, italic, strikethrough, inline and fenced code, quotes, lists, headings, ordinary line breaks kept); HTML in a message is never interpreted, images written in Markdown are never loaded, only absolute `http` and `https` URLs become links, and hidden characters are still spelled out (for example U+200B). Commands, approvals, tool calls and their output, and channel messages stay literal text. Copy message and Quote reply keep the source Markdown with hidden characters spelled out; Copy message link copies only the message's address on this origin (see Message links under [M4 app and device keys](#m4-app-and-device-keys)); and the composer's formatting tools only edit the draft, which is sent exactly as typed. `settings_changed` events are never shown in chat; they refresh open settings. Chat text is never sent to a channel: `/say` and `/react` typed by the user are ordinary chat for the AI. Actions appear when the engine confirms them. `unauthorized` or `forbidden` on the socket, or `unauthorized` from the API, clears the stored key and every event and returns to pairing; "Disconnect" (after confirmation) clears this device's stored key without revoking it. Revoking a device in Settings → Devices, or a node there or in Settings → Nodes, asks for confirmation. The device list shows active devices and nodes only, renders the engine's address, label, and times as plain text, and claims no online state; a revoked entry leaves the list ([ADR 0042](adr/0042-device-list-details.md), proposed). Errors shown are fixed messages. The key is held in memory while the app runs and is never rendered or logged. Except in the Mac and Windows apps (Desktop preferences), the light/dark choice is kept only in `localStorage` entry `croffle.theme`, a resized chat list's width only in `croffle.pane-widths`, clamped so the conversation keeps at least 23rem, and Compact Mode turned off only in `croffle.compact-chats` (Device key storage). Unread counts of the chat list live in the page's memory only and are never sent to the engine ([ADR 0103](adr/0103-compact-mode-for-the-chat-list.md), proposed). A "Model for this chat", "Effort for this chat", or "Fast mode for this chat" choice is kept only in the page's memory, per pairing and session, while the provider of the bot's first step still matches; it is sent only in that chat's `SendChat` frames, never written to a setting, browser storage, or the URL, and is lost on reload. |
 | Device key storage | The device key is stored by platform: in the native shell only the OS credential store, on macOS a private file (see Native shell below); in a browser that is a secure context with Web Crypto and IndexedDB (`https`, `localhost`, loopback addresses) the key is sealed with AES-GCM (256-bit key, 96-bit random IV, fixed associated data) under a non-extractable wrapping key generated anew on each save, both kept in IndexedDB database `croffle`, store `credentials`; elsewhere, for example plain `http` on a LAN address, the bare key in `localStorage` entry `croffle.device-key`. A key left in `localStorage` from an insecure visit moves into IndexedDB when the origin later offers Web Crypto. A store that fails, or holds a missing wrapping key, ciphertext that does not decrypt, or a value that is not a 64-hex key, is an error ("pair this device again"), never a reason to use another store. Clearing removes the key from IndexedDB and `localStorage`. `sessionStorage` is not used. Apart from the [notification choices](#notifications), the only other stored entries are Compact Mode of the chat list, `localStorage` `croffle.compact-chats` (`false` while it is off, removed when it is turned on; [ADR 0103](adr/0103-compact-mode-for-the-chat-list.md), proposed), the theme choice, `localStorage` `croffle.theme` (`light` or `dark`), written only when the user switches the theme, and the chat list's desktop width, `localStorage` `croffle.pane-widths`, a JSON object with only the field `roster` (positive integer CSS pixels), written only when the divider is moved or reset and removed on a reset ([ADR 0043](adr/0043-resizable-workspace-panes.md), proposed; a `screen` field from before [ADR 0071](adr/0071-nodes-in-settings-and-a-floating-screen.md) is ignored). None is sent to the engine, all are kept when the key is cleared, and a missing or invalid value, or refused storage, falls back to the defaults. In the Mac and Windows apps these three choices are not in web storage but in the app's own file (see Desktop preferences below). |
 | App services | `channel` events are never shown; the app skips one an older engine still sends (see Channel messages). The agent's channel tool calls show as one line naming the platform's room ("Sending to Slack room…", "Sent to Slack room", "Reacted in Discord room", "Read Slack room"), without the internal command; it opens only when there is more to read, such as the text sent, the reason of a failure, or `/recent` output, which is marked "External, untrusted". Channel outcomes and fault codes, including those logged before M6, are shown as fixed messages (for example "Not sent. The linked room changed since the approval." for `conflict`). The app offers no user `/say` or `/react` command. The telemetry question appears once per workspace while `asked` is false, with the switch on; its answer is posted with `first:true`. Only after an answered, enabled preference on an engine with a report endpoint does a page send one `app_open` per load and, on the first `error` or `unhandledrejection` event, re-read the preference and send one `app_crash` without any detail of the error. An opt-out stops reporting at once in that page and, through a `BroadcastChannel`, in its other tabs; other devices read the preference again when they become visible, and the engine checks it on every report anyway. Settings offer the telemetry switch and, separately, [notifications on this device](#notifications). Since M6 Settings also list the AI accounts (metadata only: label, provider, status, reported account label), add an account (which starts its CLI sign-in), sign in again, check, cancel a sign-in, remove an account after an inline confirmation, and set each bot's ordered account and model steps ([ADR 0034](adr/0034-ordered-account-and-model-steps.md)). The sign-in link (shown only when `https` without user information, port, or fragment, opened in a new tab with `noreferrer noopener`) and the Codex device code are held only in the dialog's memory on the starting device while the sign-in waits, and dropped when it ends or the dialog closes; a pasted Claude Code code goes through a masked field without autocomplete that is cleared at once; none of them reaches a URL, storage, a log, or chat. A `settings_changed` event reloads the telemetry or AI section without overwriting unsaved edits (the dialog says another device changed it). The "Add node" dialog asks `POST /api/nodes/pair` for a one-time link and shows install-and-pair lines per OS that never contain the link, token, or origin: the node reads the link from the clipboard on stdin or at its own prompt, so it stays out of shell history and the process list. The link lives only in the dialog's memory and is dropped when the dialog closes, the link expires, or a node pairs; a loopback origin is flagged as reaching only an engine on the same computer. Clipboard history or sync can still keep the link, and a substituted clipboard could pair the node with another engine (the node prints the origin it paired with). |
 | Node built-in screen (macOS) | ADR [0051](adr/0051-built-in-screen-on-macos-nodes.md) (proposed). No listening socket: the node itself is the RFB server at the end of the relayed stream. Every `open` checks Screen Recording (`CGPreflightScreenCaptureAccess`, then `CGRequestScreenCaptureAccess`, which only asks macOS to prompt); without it the node prints one fixed hint on stderr and answers `close`. Otherwise it captures the primary display with ScreenCaptureKit, pointer included, scaled to fit 1280 × 800 logical points (never enlarged), at most 20 frames per second, and answers `opened` only after the first frame (5 s limit, else `close`). Capture stops when the stream ends; a capture error or a blank or suspended screen status ends the stream at once, while an idle status keeps the last picture. stderr carries fixed wording or ScreenCaptureKit's error text, never pixels or input. RFB 3.8 only, security type None (the engine already authenticated the device and checked the `screen` grant), desktop name `croffle macOS`, Raw or Zlib, only 32-bit depth-24 true color pixel formats. ClientCutText is read and discarded and the node never sends clipboard text; any other unknown client message, an update request outside the framebuffer, or a capture end closes the stream. Pointer positions are clamped to the framebuffer. Takeover input becomes CoreGraphics `CGEvent`s on the primary display; the first input asks for Accessibility (`AXIsProcessTrustedWithOptions` with the prompt), and without it nothing is posted and the stream ends. A key-up of `VoidSymbol` (`0x00ffffff`) and the end of the stream release every key and button the node holds. Pixels, keys, and pointer input are never logged. The node never changes or bypasses the macOS privacy settings. |
@@ -3121,13 +3123,14 @@ status (up to 280 bytes) and initials or an embedded PNG or JPEG (up to
 can be seen before a friendship is accepted. Treat pictures and labels
 as untrusted, not proof of identity. Don't include private facts in them.
 
-`POST /api/social` takes a `request` by exact username, with or without
-`@`. There is no public directory or search, but success and conflict can
+`POST /api/social` takes a `request` by exact local username, with or
+without `@`, or a [federated address](#federation) without a leading `@`.
+There is no public directory or search, but success and conflict can
 reveal whether a name is in use. A recipient may `accept` or `reject`;
 the sender can `remove` an outgoing request. Either can `block` while a
 request or friendship exists. Removing a friendship or blocking withdraws
 bot grants in both directions. `unblock` restores neither. A block here
-does not revoke an independent room invitation, connected app or channel.
+does not revoke a legacy room invitation, connected app or channel.
 
 **Friends → Share bots** sends `POST /api/social` with
 `{"op":"grant","user":"<FRIEND_ID>","bot_ids":[7,9]}`. Use the stable ID
@@ -3186,7 +3189,7 @@ none matches or `{"room":{"id":"<ROOM_ID>","title":"<TITLE>"}}` for the
 most recently created active ordinary room on this engine that the caller
 belongs to, breaking ties by higher ID. Match the entire current set of
 users and each user's bot IDs regardless of order. Never suggest private
-Ask, closed or remote rooms.
+Ask, closed or legacy invitation rooms.
 No draft content or grants are needed for lookup. A suggestion is not
 authorization to post or to create a room.
 
@@ -3194,7 +3197,9 @@ authorization to post or to create a room.
 ([ADR 0208](adr/0208-bots-for-this-chat-only.md), proposed). No private
 history, draft, attachments, model choice or instructions accompany it.
 Recheck the active users, friendships, bots and permissions before
-admission. Open the room with all selected participants or none.
+admission. Open the room with all selected participants or none. Across
+engines this is not a distributed transaction: a peer can still reject
+the room during [delivery](#federation).
 
 ### Storage and operator trust
 
@@ -3226,6 +3231,103 @@ admission. Open the room with all selected participants or none.
   and the separate [engine key](#engine-secret-key). Per-workspace limits
   are not an installation-wide quota on disk, memory or provider costs.
 
+## Federation
+
+[ADR 0210](adr/0210-friends-across-engines.md) (proposed).
+[Deployment instructions](../README.md#hosting-a-shared-room).
+Federation is **off by default**. No public endpoint is needed for local
+accounts. The app uses its own engine; the engines exchange events directly.
+
+### Domain policy and ingress
+
+- `GET /api/federation` returns `enabled`, `domain`, `allowed` and
+  `blocked`. A paired non-manager sees empty lists and no domain when
+  disabled. Only the owner or an admin can replace all four fields with
+  `POST /api/federation` (64 KiB JSON). The first enable pins the home
+  domain on first activation, even if you disable it later. Before first
+  activation the unpinned domain can be edited while disabled. Changing
+  or clearing the pinned domain conflicts (`409`).
+  Keep control of its DNS and certificate. Losing control can let someone
+  impersonate the engine or receive future traffic.
+- Both domains must enable federation and permit the other. Match exact
+  lowercase DNS names, not suffixes, URLs, ports or IP addresses. An
+  empty allowlist permits all otherwise eligible domains. A block wins.
+  Prefer an explicit list of operators you trust. Changing policy isn't
+  deletion, revocation of a device or a way to recall delivered data.
+- Public ingress is **only `POST /api/federation/exchange`**. Preserve
+  `Host` and the exact JSON bytes. No query, browser `Origin`, device
+  `Authorization`, redirects or credential sharing. Terminate HTTPS at
+  the trusted proxy and use the [normal ingress checks](#local-network-transport).
+  `CROFFLE_ALLOW_PUBLIC=1` admits public addresses on **all** paths;
+  restrict the public listener at the proxy and firewall first. Do not
+  expose the app to make a friend link work. Keep headers and bodies
+  out of logs. Rate limit at the edge too.
+- Delivery and verification use HTTPS on 443 with certificate checks
+  and pinned DNS results. All answers must be public. An inbound claim
+  can trigger an outbound verification request. Only isolated tests may
+  use HTTP: both configured authorities must be `127.0.0.1` with an
+  explicit port and ingress must be loopback. Never use this exception
+  with an untrusted proxy.
+
+### Verification and delivery
+
+The recipient calls the claimed sender's exchange with a fresh challenge,
+not the message. The sender proves an active delivery with an HMAC bound
+to the exact bytes, including both domains, nonce and sequence. This
+authenticates control of the sending endpoint, **not** individual people.
+It is not a signature verifiable by room members. Trust the DNS and TLS
+infrastructure and each operator to protect the endpoint and speak only
+for the right accounts.
+
+The control database keeps ordered outgoing events per destination and
+the last processed sequence per sender. Replays don't apply a change
+twice. A queued change is not a receipt. Transient failures back off
+from 2 to 256 seconds; an interrupted delivery has a 20-second lease.
+A permanent refusal need not be retried. A stalled peer can delay later
+events, including revocations. Protect queued payloads and backups like
+the chats themselves: they aren't end-to-end encrypted.
+
+Budget up to 1 MiB plus 1 KiB for an exchange body and 1 KiB for a
+response. The route has 10 seconds, the sender 12 seconds including DNS,
+and the callback 5 seconds. Per process, up to 32 requests and 8 callback
+verifications can be in progress. Database limits are 2,400 requests per
+minute overall and 900 per IPv4 address or IPv6 `/64`.
+
+### Contacts and conversations
+
+- A request to `mina@chat.example.com` resolves the exact username at
+  that domain. The enabled home domain resolves locally. A friend link
+  or QR code carries a public address, not proof of identity or a secret.
+  Opening it doesn't send a request. Check the address separately.
+  Remote `request` success means queued, not found. Only a verified
+  response creates an outgoing contact. An absent or blocked recipient
+  need not appear. Crossed requests don't imply consent.
+- A local contact's `username` is bare; a remote contact's includes the
+  domain. A remote ID is bound to one domain and cannot replace a local
+  account. Renaming doesn't transfer friendships. A remote contact isn't
+  a local user, has no workspace here and cannot pair, sign in or hold
+  a role here. Active requests and friends can exchange profile updates
+  including name, username, status and embedded picture. Each account has
+  128 remote slots including pending requests, friends and its own blocks.
+  Unresolved requests count for seven days. Blocking removes the contact
+  on the other side without sharing the block list. Unblocking doesn't
+  restore access.
+- For shared bots send identity (owner, bot number and name) and whether
+  bot questions are allowed, not private instructions or model credentials.
+  The bot runs at home. A follow-up still needs the requester's yes and
+  the bot owner's separate decision. The result can reveal private facts.
+- The creating engine orders posts and roster changes. Guest engines
+  submit changes to it, including additions and departures. Each engine
+  checks its own participants' friendships and grants. A stale roster or
+  a refused change can prevent delivery; a failed access check can end
+  the room. This is not simultaneous enforcement across installations.
+  After admission each participating domain gets the shared history in
+  pages of up to 96 messages, then new posts incrementally. This applies
+  to later additions too. For private Ask, both participants' engines
+  can store the transcript even though the owner's app cannot read it.
+  An operator can keep, copy or misrepresent what that engine receives.
+  Do not use federation with operators you do not trust.
+
 ## Shared rooms
 
 [ADR 0159](adr/0159-independent-accounts.md) and
@@ -3240,8 +3342,8 @@ and their chosen bots, not private bot groups or connected apps.
   is an ID and display name, not authentication. The account ID can link
   the same person across rooms. Device revocation cuts off that device,
   not the account's participation or bot. Do not pair someone else's device.
-- **Host.** For local friends the shared engine stores and orders the
-  roster and posts. For independent rooms it is the creating engine.
+- **Host.** The creating engine orders the roster and posts. For
+  federated rooms other participating engines also keep copies.
   Trust it to show all members the same room, attribute messages honestly
   and deliver them. There are no end-to-end signatures or encryption from
   the host. Even a well-formed timeline can contain invented messages. A
@@ -3250,9 +3352,9 @@ and their chosen bots, not private bot groups or connected apps.
   It cannot authorize a rule change or decide a private request on a
   guest's engine through the exchange.
 - **Members.** Names and bot labels are claims, not verified identities.
-  Confirm the invite and roster separately. A guest can read the whole
-  room, speak for its own member, ask a participating bot, respond as
-  its own bot and close the room. The host checks who is speaking and
+  Confirm the address and roster separately. Members can read the shared
+  history, ask a participating bot, answer as their own bot and leave.
+  The host checks who is speaking and
   which prior message a reply, offer, confirmation, cancellation or
   decision belongs to. It cannot prove that a guest used a model rather
   than a person. A target selects a respondent, never a private audience.
@@ -3266,15 +3368,24 @@ and their chosen bots, not private bot groups or connected apps.
 
 ### Local room access
 
-The directory database orders local posts and each workspace receives
-a copy for its own participant. No public exchange, other engine or
-invitation secret is needed. A local room ID is not valid authorization
-at the exchange endpoint. Delivery of an update can lag behind a change
+The directory database stores posts and each workspace receives a copy
+for its participant. On one engine no public exchange is needed.
+Across engines [federation](#federation) carries the same chat, not an
+invitation secret. A room ID alone is never authorization.
+Delivery of an update can lag behind a change
 of authorization. Removing a friendship, blocking, suspending a user,
 unsharing an included bot or withdrawing its permission for bot questions
-closes the affected local rooms permanently. Copies and earlier posts
+closes affected chats permanently. Copies and earlier posts
 remain. Changing the words of sharing instructions instead invalidates
 pending generated answers under the previous policy.
+
+**Voluntary departure.** With three or more active people, `close`
+removes the caller and their bots from future participation. The
+departed member's `left_after` marks the end of their visible history.
+Keep attribution, not access to later posts. A former participant can't
+be added back. Their seats and bots still count toward the room limits.
+With two active people the chat closes for both. This does not change
+private Ask or legacy room closure.
 
 **Room-only access.** In a fresh shared room, the caller authorizes
 other people to ask the caller's selected bots **in this room only**.
@@ -3302,7 +3413,7 @@ model, which can ignore or repeat them.
 ### Adding people and bots
 
 [ADR 0198](adr/0198-add-people-and-bots-to-a-chat.md) (proposed).
-**Any member of an active local shared room can give new members access
+**Any member of an active chat with friends can give new members access
 to all earlier posts without the other members' approval.** This includes
 addressed questions and replies. Earlier text can reach a new bot's
 provider as context. Room instructions and standing rules follow the
@@ -3310,7 +3421,7 @@ room, not its original audience. They remain private, as do private
 requests, drafts and briefs. The public posts they produce do not.
 
 Use `POST /api/social` on a paired device. Neither operation applies to
-closed rooms, independent engines or personal bot sessions.
+closed rooms, legacy invitation rooms or personal bot sessions.
 
 - `{"op":"roster","room":"<ROOM_ID>"}` returns `{"members":[...]}` to
   a current member. Each entry is `{"user":"<USER_ID>","bot_ids":[7]}`.
@@ -3327,7 +3438,8 @@ closed rooms, independent engines or personal bot sessions.
   `{"room":"<ROOM_ID>"}`. Keep earlier attribution, including when an
   owner now has several bots.
 - Recheck the [New chat requirements](#what-other-people-learn): two to
-  eight active mutual friends, up to eight bots total. Keep existing
+  eight mutual friends, up to eight bots total, counting departed seats
+  toward both caps. Keep existing
   bot–recipient pairs in **this** room. Only the caller can authorize
   [room-only access](#local-room-access) to their own bots, whether
   adding bots or adding people. For another owner's bot, every new
@@ -3353,7 +3465,7 @@ failed `expand`.
 ### One-to-one with a friend's bot
 
 [ADR 0193](adr/0193-ask-a-friends-bot-one-to-one.md) (proposed).
-**Ask** as yourself uses a separate local conversation. For example,
+**Ask** as yourself uses a separate conversation. For example,
 send this to `POST /api/social`:
 
 ```json
@@ -3379,8 +3491,8 @@ The following rules cover both forms:
   caller bot, top-level `bot_ids`, `share` or `shares`. Keep `title: ""`.
   This grants no access. Reuse only a live private chat for the same
   requester, owner and exact set of bots, regardless of order. Never
-  reuse or convert an ordinary room, even with the same roster. No independent
-  engine can request or supply a direct conversation over the exchange.
+  reuse or convert an ordinary room, even with the same roster. The legacy
+  invitation exchange cannot request or supply a direct conversation.
 - **Compatibility.** An older engine can reject `direct` with `400 invalid`.
   The client suggests checking for an engine update, not requesting access.
   It never retries as an ordinary room.
@@ -3493,14 +3605,14 @@ from a display name, array position or another workspace's ID.
   server-generated `batch` (32 hex digits). Display them together, not
   as one authorization: each has its own ID, reply and consent chain.
 
-These additions are local only. Independent rooms still accept at most
-one bot per person and questions to one other person's bot. Neither a
-guest nor a host can supply local bot selectors, multi-bot rosters or
-batches through the exchange.
+These rules also apply to federated friends. Legacy invitation rooms
+still accept at most one bot per person and questions to one other
+person's bot. Neither a guest nor a host can supply local bot selectors,
+multi-bot rosters or batches through `/api/people/exchange`.
 
 ### Invitations, reach and storage
 
-- **Both kinds of room.** `GET /api/people` returns the local profile, room
+- **All rooms.** `GET /api/people` returns the local profile, room
   timelines with this owner's bot selection and rules, and private
   requests. Only the latest 32 closed rooms are included alongside the
   current ones; older history is still stored.
@@ -3512,8 +3624,8 @@ batches through the exchange.
   it, not the resulting guest credential. Plain HTTP between an app and
   its engine can still expose everything, including the invite, device
   key and private requests, regardless of TLS between engines.
-- **Independent engines only.** The following invitation, exchange,
-  destination and guest key rules apply between installations.
+- **Legacy rooms only.** The following invitation, exchange, destination
+  and guest key rules are separate from federation.
   `<origin>/#room=<ROOM_ID>&key=<INVITE_SECRET>` carries a
   32-hex room ID and a 64-hex bearer secret. Treat the entire string as a
   secret. Paste it only into Join room on your own engine. Anyone with a
@@ -3554,7 +3666,7 @@ batches through the exchange.
 - **From a private turn.** The [`/friends` tool](documents.md#agent-tool-friends)
   is for a person's direct app turn with one bot, not a group, handoff,
   scheduled turn, channel, connected app or shared-room generation.
-  Listing targets can disclose eligible local contacts and bot identities
+  Listing targets can disclose eligible contacts and bot identities
   to the sending model. Both bots must be shared with the other person
   and the target must accept bot questions. Check both identities and
   the exact question before approving: it may include private details.
@@ -3565,7 +3677,7 @@ batches through the exchange.
   is not consent to contact the answering bot's owner privately.
 
 - **Room composer with other people.** The default is to post as yourself
-  to everyone, even with one bot. A leading `@` can address one or several local
+  to everyone, even with one bot. A leading `@` can address one or several
   room bots; `@all` includes your own. Each can use its owner's quota
   and private context. All replies are visible to the whole room.
   Sending a question resets the choice. Asking through your bot
@@ -3619,16 +3731,16 @@ batches through the exchange.
 
 ### Limits and delivery
 
-Each account can have 32 active local rooms and separately 32 independent
-rooms including ones waiting to close, apart from closed history.
-Starting a shared room requires two to eight people. No posting before
-start. Only local rooms allow additions after start.
-Profile names are up to 80 bytes,
-titles 120 bytes, and rules and messages 4096 bytes each. A room holds
-256 messages or 448 KiB of text, whichever comes first, with room reserved
-for an offer, confirmation and decision on each open question.
+Each account can have 32 active chats with friends (including federated
+ones) and separately 32 legacy rooms including ones waiting to close,
+apart from closed history. Starting a shared room requires two to eight
+people. Only chats with friends allow additions after start. Profile
+names are up to 80 bytes, titles 120 bytes, and rules and messages 4096
+bytes each. Only legacy rooms stop at 256 messages or 448 KiB of text,
+whichever comes first, with space reserved for an offer, confirmation
+and decision on each open question.
 
-Between installations the engine polls independently of the app. An
+For legacy rooms the guest polls independently of the app. An
 offline host prevents new exchanges. Retrying a queued response uses the
 same message ID; this
 prevents duplicate posts, not necessarily duplicate provider work after

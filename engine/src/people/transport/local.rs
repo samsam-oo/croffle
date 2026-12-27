@@ -4,6 +4,7 @@
 //! between workspaces.
 
 mod expand;
+mod federated;
 
 use std::collections::BTreeMap;
 
@@ -15,6 +16,7 @@ use super::super::{Local, RoomBot};
 use super::{AppState, Fault, MAX_ROOMS, Member, Message, Publication, Timeline, id, policy};
 
 pub(crate) use expand::{expand, roster};
+pub(crate) use federated::{closures, deliverable, receive, rejected};
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum ChatMode {
@@ -114,7 +116,7 @@ async fn lock_users(
     tx: &mut Transaction<'_, Postgres>,
     users: &[&str],
 ) -> Result<Vec<(String, String)>, Fault> {
-    let names = sqlx::query_as(
+    let mut names: Vec<(String, String)> = sqlx::query_as(
         "SELECT id, name FROM croffle.users WHERE id = ANY($1) AND provisioned AND NOT suspended \
          ORDER BY id FOR NO KEY UPDATE",
     )
@@ -122,7 +124,23 @@ async fn lock_users(
     .fetch_all(&mut **tx)
     .await?;
     if names.len() != users.len() {
-        return Err(Fault::Forbidden);
+        let remote: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT id, name, domain FROM croffle.remote_people WHERE id = ANY($1) \
+             ORDER BY id FOR NO KEY UPDATE",
+        )
+        .bind(users)
+        .fetch_all(&mut **tx)
+        .await?;
+        if names.len() + remote.len() != users.len() {
+            return Err(Fault::Forbidden);
+        }
+        for (index, (_, _, domain)) in remote.iter().enumerate() {
+            if !remote[..index].iter().any(|(_, _, other)| other == domain) {
+                crate::federation::settings::check(tx, domain).await?;
+            }
+        }
+        names.extend(remote.into_iter().map(|(id, name, _)| (id, name)));
+        names.sort_unstable();
     }
     Ok(names)
 }
@@ -134,7 +152,7 @@ async fn admit(
     audience: &Audience<'_>,
     names: Vec<(String, String)>,
     actor: &str,
-    mut owned: Vec<(i64, String)>,
+    owned: &[(i64, String)],
     current: Option<&Timeline>,
 ) -> Result<(Vec<Member>, Vec<i64>), Fault> {
     let Audience {
@@ -142,23 +160,25 @@ async fn admit(
         owners,
         bots,
     } = audience;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM croffle.friends \
-         WHERE left_id = ANY($1) AND right_id = ANY($1) AND accepted",
+    let missing_friend: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM croffle.room_pairs($1) p \
+         WHERE p.owner_id COLLATE \"C\" < p.friend_id AND NOT EXISTS ( \
+             SELECT FROM croffle.friends WHERE left_id = p.owner_id AND right_id = p.friend_id AND accepted))",
     )
     .bind(users)
     .fetch_one(&mut **tx)
     .await?;
-    if count != (users.len() * (users.len() - 1) / 2) as i64 {
+    if missing_friend {
         return Err(Fault::Forbidden);
     }
-    // The two grant sources are disjoint. Count every other participant
-    // for each (owner, bot), including bots with no directory entry at all.
+    // A local owner grants to everyone. For a remote owner we can prove
+    // access for our recipients; the owner's engine checks every recipient.
     let mut labels: Vec<(String, i64, Option<String>, bool)> = sqlx::query_as(
-        "SELECT b.owner_id, b.bot_id, min(s.bot_name), count(s.friend_id) = cardinality($1::text[]) - 1 \
+        "SELECT b.owner_id, b.bot_id, min(s.bot_name), count(s.friend_id) = count(p.friend_id) \
          FROM unnest($2::text[], $3::bigint[]) b(owner_id, bot_id) \
+         LEFT JOIN croffle.room_pairs($1) p ON p.owner_id = b.owner_id \
          LEFT JOIN croffle.local_grants($4) s ON s.owner_id = b.owner_id AND s.bot_id = b.bot_id \
-           AND s.friend_id = ANY($1) GROUP BY b.owner_id, b.bot_id ORDER BY b.bot_id",
+           AND s.friend_id = p.friend_id GROUP BY b.owner_id, b.bot_id ORDER BY b.bot_id",
     )
     .bind(users)
     .bind(owners)
@@ -173,8 +193,7 @@ async fn admit(
         for (_, bot, label, granted) in labels.extract_if(.., |(owner, ..)| *owner == id) {
             let selected = owned
                 .iter()
-                .position(|(number, _)| id == actor && *number == bot)
-                .map(|index| owned.swap_remove(index).1);
+                .find(|(number, _)| id == actor && *number == bot);
             if !granted {
                 if selected.is_none() {
                     return Err(Fault::Forbidden);
@@ -183,16 +202,18 @@ async fn admit(
             }
             // A different member can expand a room containing a bot with
             // no standing shares. Its original label stays in that room.
-            let name = label.or(selected).or_else(|| {
-                let member = current?.members.iter().find(|m| m.id == id)?;
-                member.bot.clone().or_else(|| {
-                    member
-                        .bots
-                        .iter()
-                        .find(|b| b.id == bot)
-                        .map(|b| b.name.clone())
-                })
-            });
+            let name = label
+                .or_else(|| selected.map(|(_, name)| name.clone()))
+                .or_else(|| {
+                    let member = current?.members.iter().find(|m| m.id == id)?;
+                    member.bot.clone().or_else(|| {
+                        member
+                            .bots
+                            .iter()
+                            .find(|b| b.id == bot)
+                            .map(|b| b.name.clone())
+                    })
+                });
             bots.push(RoomBot {
                 id: bot,
                 name: name.ok_or(Fault::Conflict)?,
@@ -208,6 +229,7 @@ async fn admit(
             id,
             name,
             joined_after: 0,
+            left_after: None,
             bot,
             // Projected separately for each viewer, never an aggregate grant.
             allow_bots: false,
@@ -232,7 +254,9 @@ async fn grant_missing(
         "INSERT INTO croffle.local_bot_access (room, owner_id, bot_id, friend_id) \
          SELECT p.room, $2, b.id, p.user_id FROM croffle.local_members p \
          CROSS JOIN unnest($3::bigint[]) b(id) \
-         WHERE p.room = $1 AND p.user_id <> $2 AND NOT EXISTS ( \
+         WHERE p.room = $1 AND NOT p.departed AND p.user_id <> $2 \
+           AND EXISTS (SELECT FROM croffle.users u WHERE u.id IN ($2, p.user_id)) \
+           AND NOT EXISTS ( \
              SELECT FROM croffle.local_grants($1) s WHERE s.owner_id = $2 \
                AND s.bot_id = b.id AND s.friend_id = p.user_id)",
     )
@@ -268,7 +292,7 @@ async fn capacity(tx: &mut Transaction<'_, Postgres>, users: &[&str]) -> Result<
     let full: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.local_members m \
          JOIN croffle.local_rooms r ON r.id = m.room WHERE m.user_id = ANY($1) \
-         AND r.status = 'active' GROUP BY m.user_id HAVING count(*) >= $2)",
+         AND NOT m.departed AND r.status = 'active' GROUP BY m.user_id HAVING count(*) >= $2)",
     )
     .bind(users)
     .bind(MAX_ROOMS)
@@ -308,7 +332,7 @@ pub(crate) async fn chat_bots(
     normalize_roster(&mut members)?;
     let audience = Audience::new(&members);
     let names = lock_users(tx, &audience.users).await?;
-    let (roster, missing) = admit(tx, &audience, names, &me, owned, None).await?;
+    let (roster, missing) = admit(tx, &audience, names, &me, &owned, None).await?;
     let Audience {
         users,
         owners,
@@ -369,6 +393,7 @@ pub(crate) async fn chat_bots(
     .execute(&mut **tx)
     .await?;
     grant_missing(tx, &timeline.id, &me, &missing).await?;
+    federated::audience(tx, &timeline.id, &me).await?;
     Ok(timeline.id)
 }
 
@@ -382,19 +407,27 @@ struct Membership {
 }
 
 fn project(timeline: &mut Timeline, members: &[Membership]) -> Result<(), Fault> {
-    if timeline.members.len() != members.len() {
-        return Err(Fault::Conflict);
-    }
+    let mut matched = 0;
     for member in &mut timeline.members {
-        let seat = members
-            .iter()
-            .find(|m| m.user_id == member.id)
-            .ok_or(Fault::Conflict)?;
+        let Some(seat) = members.iter().find(|m| m.user_id == member.id) else {
+            // A domain introduced later knows earlier authors only through
+            // the public history. They must not acquire directory identities.
+            if member.left_after.is_none() {
+                return Err(Fault::Conflict);
+            }
+            member.allow_bots = false;
+            for bot in &mut member.bots {
+                bot.allow_bots = false;
+            }
+            continue;
+        };
+        matched += 1;
+        let active = !timeline.direct && member.left_after.is_none();
         if let [id] = seat.bot_ids.as_slice() {
             if member.bot.is_none() || !member.bots.is_empty() {
                 return Err(Fault::Conflict);
             }
-            member.allow_bots = !timeline.direct && seat.allowed.contains(id);
+            member.allow_bots = active && seat.allowed.contains(id);
         } else {
             if member.bot.is_some()
                 || !member
@@ -407,9 +440,12 @@ fn project(timeline: &mut Timeline, members: &[Membership]) -> Result<(), Fault>
             }
             member.allow_bots = false;
             for bot in &mut member.bots {
-                bot.allow_bots = !timeline.direct && seat.allowed.contains(&bot.id);
+                bot.allow_bots = active && seat.allowed.contains(&bot.id);
             }
         }
+    }
+    if matched != members.len() {
+        return Err(Fault::Conflict);
     }
     Ok(())
 }
@@ -457,11 +493,12 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
     let me = state.accounts.id().await?;
     let deliveries: Vec<Delivery> = sqlx::query_as(
         "SELECT m.version, m.delivered, m.policy, m.bot_id, extract(epoch FROM r.created_at)::float8 AS created, \
-                r.timeline, (SELECT jsonb_agg(jsonb_build_object( \
+                coalesce(m.departure, r.timeline) AS timeline, \
+                CASE WHEN m.departed THEN '[]'::jsonb ELSE (SELECT jsonb_agg(jsonb_build_object( \
                     'user_id', p.user_id, 'bot_ids', p.bot_ids, 'allowed', ARRAY( \
                        SELECT s.bot_id FROM croffle.bot_shares s WHERE s.owner_id = p.user_id \
                        AND s.bot_id = ANY(p.bot_ids) AND s.friend_id = m.user_id AND s.allow_bots))) \
-                    FROM croffle.local_members p WHERE p.room = m.room) AS members \
+                    FROM croffle.local_members p WHERE p.room = m.room) END AS members \
          FROM croffle.local_members m JOIN croffle.local_rooms r ON r.id = m.room \
          WHERE m.user_id = $1 AND m.delivered < m.version ORDER BY r.created_at",
     )
@@ -469,7 +506,9 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
     .fetch_all(state.accounts.control())
     .await?;
     for mut item in deliveries {
-        project(&mut item.timeline, &item.members)?;
+        if !item.members.is_empty() {
+            project(&mut item.timeline, &item.members)?;
+        }
         let owner = item
             .timeline
             .members
@@ -547,16 +586,58 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
 }
 
 pub(super) async fn close(state: &AppState, room: &str) -> Result<(), Fault> {
-    sqlx::query(
-        "UPDATE croffle.local_rooms SET timeline = jsonb_set(timeline, '{status}', '\"closed\"') \
-         WHERE id = $1 AND status = 'active' AND EXISTS (SELECT 1 FROM croffle.local_members \
-         WHERE room = $1 AND user_id = $2 AND (bot_id IS NULL OR timeline->>'direct' IS NULL))",
+    let me = state.accounts.id().await?;
+    let mut tx = state.accounts.control().begin().await?;
+    let origin: Option<String> = sqlx::query_scalar(
+        "SELECT r.origin FROM croffle.local_rooms r JOIN croffle.local_members m ON m.room = r.id \
+         WHERE r.id = $1 AND m.user_id = $2 AND NOT m.departed AND r.status = 'active' \
+           AND (m.bot_id IS NULL OR r.timeline->>'direct' IS NULL) FOR UPDATE OF r",
     )
     .bind(room)
-    .bind(state.accounts.id().await?)
-    .execute(state.accounts.control())
-    .await?;
+    .bind(&me)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Fault::Conflict)?;
+    if let Some(origin) = origin {
+        federated::leave(&mut tx, &origin, room, &me).await?;
+    } else {
+        depart(&mut tx, room, &me).await?;
+    }
+    tx.commit().await?;
     Ok(())
+}
+
+/// Only the ordering engine decides where the departing member's history
+/// stops. A private Ask or the final two active seats close together.
+async fn depart(db: &mut PgConnection, room: &str, actor: &str) -> Result<(), Fault> {
+    let (Json(mut timeline), origin) = current(db, room).await?;
+    if origin.is_some() {
+        return Err(Fault::Forbidden);
+    }
+    let active = timeline
+        .members
+        .iter()
+        .filter(|m| m.left_after.is_none())
+        .count();
+    let member = timeline
+        .members
+        .iter_mut()
+        .find(|m| m.id == actor && m.left_after.is_none())
+        .ok_or(Fault::Forbidden)?;
+    if timeline.direct && member.has_bots() {
+        return Err(Fault::Forbidden);
+    }
+    if active == 2 {
+        timeline.status = "closed".into();
+    } else {
+        member.left_after = Some(timeline.messages.len());
+    }
+    sqlx::query("UPDATE croffle.local_rooms SET timeline = $2 WHERE id = $1")
+        .bind(room)
+        .bind(Json(&timeline))
+        .execute(&mut *db)
+        .await?;
+    federated::departure(db, room, actor).await
 }
 
 /// Hold the private policy and device locks through publication. When the
@@ -568,14 +649,21 @@ pub(super) async fn publish(
     publication: Publication,
 ) -> Result<(), Fault> {
     if state.accounts.is_primary() {
-        return append_as(tx, &local.room.id, &local.me, Some(local), publication).await;
+        return append_as(
+            tx,
+            &local.room.id,
+            &local.me,
+            Authority::Workspace(local),
+            publication,
+        )
+        .await;
     }
     let mut control = state.accounts.control().begin().await?;
     append_as(
         &mut control,
         &local.room.id,
         &local.me,
-        Some(local),
+        Authority::Workspace(local),
         publication,
     )
     .await?;
@@ -583,15 +671,17 @@ pub(super) async fn publish(
     Ok(())
 }
 
-async fn current(db: &mut PgConnection, room: &str) -> Result<Timeline, Fault> {
-    let Json(timeline) = sqlx::query_scalar(
-        "SELECT timeline FROM croffle.local_rooms WHERE id = $1 AND status = 'active' FOR UPDATE",
+async fn current(
+    db: &mut PgConnection,
+    room: &str,
+) -> Result<(Json<Timeline>, Option<String>), Fault> {
+    sqlx::query_as(
+        "SELECT timeline, origin FROM croffle.local_rooms WHERE id = $1 AND status = 'active' FOR UPDATE",
     )
     .bind(room)
     .fetch_optional(db)
     .await?
-    .ok_or(Fault::Conflict)?;
-    Ok(timeline)
+    .ok_or(Fault::Conflict)
 }
 
 /// A private app turn's bot already wrote the exact public question the
@@ -606,45 +696,78 @@ pub(crate) async fn post_question(
 ) -> Result<String, Fault> {
     let message = Message::question(author.to_owned(), Some(target), text, true)?;
     let id = message.id.clone();
-    append_as(db, room, author, None, Publication::Single(message)).await?;
+    append_as(
+        db,
+        room,
+        author,
+        Authority::Proposal,
+        Publication::Single(message),
+    )
+    .await?;
     Ok(id)
+}
+
+enum Authority<'a> {
+    Workspace(&'a Local),
+    Proposal,
+    Peer,
+}
+
+/// The verified peer already checked the author's workspace policy. It
+/// cannot order a post on our guest copies or impersonate a local account.
+async fn append_remote(
+    db: &mut PgConnection,
+    room: &str,
+    author: &str,
+    publication: Publication,
+) -> Result<(), Fault> {
+    append_as(db, room, author, Authority::Peer, publication).await
 }
 
 async fn append_as(
     db: &mut PgConnection,
     room: &str,
     author: &str,
-    local: Option<&Local>,
+    authority: Authority<'_>,
     publication: Publication,
 ) -> Result<(), Fault> {
-    let mut timeline = current(db, room).await?;
-    if timeline.direct && local.is_none() {
-        // An approved private-turn proposal is for a shared room only.
-        return Err(Fault::Forbidden);
-    }
+    let (Json(mut timeline), origin) = current(db, room).await?;
+    let local = match authority {
+        Authority::Workspace(local) => Some(local),
+        Authority::Peer if origin.is_some() => return Err(Fault::Forbidden),
+        Authority::Proposal if timeline.direct => return Err(Fault::Forbidden),
+        _ => None,
+    };
     // Revocation and changes to grant rules take the same room lock. Each
     // selected bot still needs a grant to everyone else, even for a question
     // from its owner. Only a delegated question needs allow_bots as well.
     let members: Vec<Membership> = sqlx::query_as(
-        "SELECT m.user_id, m.bot_ids, ARRAY(SELECT s.bot_id FROM croffle.bot_shares s \
-             WHERE s.owner_id = m.user_id AND s.bot_id = ANY(m.bot_ids) \
-              AND s.friend_id = $2 AND s.allow_bots) AS allowed \
+        "WITH pairs AS (SELECT * FROM croffle.room_pairs(ARRAY( \
+             SELECT user_id FROM croffle.local_members WHERE room = $1 AND NOT departed))) \
+         SELECT m.user_id, m.bot_ids, \
+            CASE WHEN $5 AND EXISTS (SELECT FROM croffle.remote_people WHERE id = m.user_id) \
+                 THEN m.bot_ids ELSE ARRAY(SELECT s.bot_id FROM croffle.bot_shares s \
+                 WHERE s.owner_id = m.user_id AND s.bot_id = ANY(m.bot_ids) \
+                   AND s.friend_id = $2 AND s.allow_bots) END AS allowed \
          FROM croffle.local_members m WHERE m.room = $1 \
-           AND (m.user_id <> $2 OR $3::bigint IS NULL \
-                OR (m.policy = $3 AND m.bot_id IS NOT DISTINCT FROM $4)) \
+           AND (m.user_id <> $2 OR (NOT m.departed \
+                AND (NOT $5 OR EXISTS (SELECT FROM croffle.remote_people WHERE id = m.user_id)) \
+                AND ($3::bigint IS NULL OR (m.policy = $3 AND m.bot_id IS NOT DISTINCT FROM $4)))) \
            AND (SELECT count(*) FROM croffle.local_grants($6) s \
-                JOIN croffle.local_members p ON p.room = m.room AND p.user_id = s.friend_id \
+                JOIN pairs p ON p.owner_id = s.owner_id AND p.friend_id = s.friend_id \
                 WHERE s.owner_id = m.user_id AND s.bot_id = ANY(m.bot_ids)) \
-               = cardinality(m.bot_ids) * $5 \
+               = cardinality(m.bot_ids) * (SELECT count(*) FROM pairs WHERE owner_id = m.user_id) \
          FOR SHARE OF m",
     )
     .bind(room)
     .bind(author)
     .bind(local.and_then(|l| l.local_policy))
     .bind(local.and_then(|l| l.bot_id))
-    .bind(timeline.members.len() as i64 - 1)
+    // Remote-to-remote delegation is checked at both endpoints, not by
+    // projecting either participant's private grants onto a third domain.
+    .bind(matches!(authority, Authority::Peer))
     // Neither private Ask nor proposals from private turns can use room access.
-    .bind((local.is_some() && !timeline.direct).then_some(room))
+    .bind((!matches!(authority, Authority::Proposal) && !timeline.direct).then_some(room))
     .fetch_all(&mut *db)
     .await?;
     project(&mut timeline, &members)?;
@@ -670,11 +793,15 @@ async fn append_as(
                 bot.allow_bots = false;
             }
         }
+        if let Some(origin) = origin {
+            return federated::submit(db, &origin, &timeline, before).await;
+        }
         sqlx::query("UPDATE croffle.local_rooms SET timeline = $2 WHERE id = $1")
             .bind(&timeline.id)
             .bind(Json(&timeline))
-            .execute(db)
+            .execute(&mut *db)
             .await?;
+        federated::broadcast(db, room).await?;
     }
     Ok(())
 }
@@ -702,11 +829,11 @@ pub(in crate::people) async fn disclosure(
     let rules: Vec<Disclosure> = sqlx::query_as(
         "SELECT s.friend_id, s.rules FROM croffle.local_members m \
          JOIN croffle.local_rooms r ON r.id = m.room \
-         JOIN croffle.local_members p ON p.room = m.room AND p.user_id <> m.user_id \
+         JOIN croffle.local_members p ON p.room = m.room AND p.user_id <> m.user_id AND NOT p.departed \
          JOIN croffle.local_grants($5) s ON s.owner_id = m.user_id AND s.bot_id = $3 \
              AND s.friend_id = p.user_id \
          WHERE m.room = $1 AND m.user_id = $2 AND $3 = ANY(m.bot_ids) AND m.policy = $4 \
-           AND r.status = 'active' ORDER BY s.friend_id",
+           AND NOT m.departed AND r.status = 'active' ORDER BY s.friend_id",
     )
     .bind(&local.room.id)
     .bind(&me)
@@ -715,12 +842,9 @@ pub(in crate::people) async fn disclosure(
     .bind((!local.room.direct).then_some(&local.room.id))
     .fetch_all(state.accounts.control())
     .await?;
-    if rules.len() + 1 != local.room.members.len()
-        || !local
-            .room
-            .members
-            .iter()
-            .all(|m| m.id == me || rules.iter().any(|r| r.friend_id == m.id))
+    let mut active = local.room.members.iter().filter(|m| m.left_after.is_none());
+    if rules.len() + 1 != active.clone().count()
+        || !active.all(|m| m.id == me || rules.iter().any(|r| r.friend_id == m.id))
     {
         return Err(Fault::Conflict);
     }

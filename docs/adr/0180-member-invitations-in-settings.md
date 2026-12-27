@@ -1,6 +1,8 @@
 # 0180 — Member invitations in Settings
 
 - Status: proposed
+- Item 1 superseded in part by [0210](0210-friends-across-engines.md)
+  (proposed): Friends replaces Other engines for new conversations.
 - Date: 2026-12-26
 - Deciders: project owner (details pending)
 - Owner direction: move account invitations out of Friends and into an

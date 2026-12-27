@@ -14,7 +14,7 @@ use crate::accounts::{self, directory};
 use crate::{Fault, guard, people};
 
 pub(super) const HELP: &str = "/friends <JSON object> only in a private app chat answering the \
-user. {\"op\":\"list\"} answers {bots:[{name,username,bot,target}],next}, local friends whose \
+user. {\"op\":\"list\"} answers {bots:[{name,username,bot,target}],next}, friends whose \
 shared bots accept questions from this bot. If next is not null, repeat with offset set to it. \
 {\"op\":\"ask\",\"target\":\"…\",\"text\":\"…\"} uses a target string from list. text is the exact \
 public question (1 to 4096 bytes). One proposal per turn. Always waits for device approval; \
@@ -71,7 +71,11 @@ async fn routes<'e>(
          FROM croffle.users u JOIN croffle.social_contacts c ON c.me = u.id \
          JOIN croffle.bot_shares mine ON mine.owner_id = u.id AND mine.friend_id = c.id \
          JOIN croffle.bot_shares theirs ON theirs.owner_id = c.id AND theirs.friend_id = u.id \
+         LEFT JOIN croffle.remote_people p ON p.id = c.id \
+         CROSS JOIN croffle.federation_settings policy \
          WHERE u.id = $1 AND u.provisioned AND NOT u.suspended AND c.relation = 'friend' \
+           AND (p.id IS NULL OR (policy.enabled AND NOT (p.domain = ANY(policy.blocked)) \
+                AND (cardinality(policy.allowed) = 0 OR p.domain = ANY(policy.allowed)))) \
            AND mine.bot_id = $2 AND theirs.allow_bots \
            AND ($3::text IS NULL OR c.id || ':' || theirs.bot_id::text = $3) \
          ORDER BY c.username, theirs.bot_id LIMIT $4 OFFSET $5",
@@ -121,7 +125,8 @@ pub(super) async fn execute(
         "SELECT r.id FROM croffle.local_rooms r \
          JOIN croffle.local_members a ON a.room = r.id AND a.user_id = $1 AND a.bot_ids = ARRAY[$2::bigint] \
          JOIN croffle.local_members b ON b.room = r.id AND b.user_id = $3 AND b.bot_ids = ARRAY[$4::bigint] \
-         WHERE r.dm IS NOT NULL AND r.status = 'active' AND r.timeline->>'direct' IS NULL",
+         WHERE r.dm IS NOT NULL AND r.status = 'active' AND r.timeline->>'direct' IS NULL \
+           AND NOT a.departed AND NOT b.departed",
     )
     .bind(&me)
     .bind(context.bot)
@@ -140,8 +145,9 @@ pub(super) async fn execute(
     } else {
         format!(" (called {name:?} in this chat)")
     };
+    let prefix = accounts::social::handle_prefix(&route.handle);
     let action = format!(
-        "Ask @{}’s shared bot?\nFrom: @{} · {:?} (#{}){alias}\nTo: @{} · {:?} (#{})\n\
+        "Ask {prefix}{}’s shared bot?\nFrom: @{} · {:?} (#{}){alias}\nTo: {prefix}{} · {:?} (#{})\n\
          Both of you will see this question and the reply in your shared chat.\n\n{text}",
         route.handle,
         route.username,

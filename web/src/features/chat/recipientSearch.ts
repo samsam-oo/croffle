@@ -24,8 +24,9 @@ export function searchRecipients(
     return { people, mine: key === "" ? bots : [], received };
   }
 
-  const byHandle = key.startsWith("@");
-  const term = byHandle ? key.slice(1) : key;
+  const local = key.startsWith("@");
+  const byHandle = local || /^[^\s@]+@/u.test(key);
+  const term = local ? key.slice(1) : key;
   const separator = byHandle ? term.search(/\s/u) : -1;
   if (separator !== -1) {
     const owner = term.slice(0, separator);

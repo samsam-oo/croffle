@@ -10,7 +10,7 @@
 //!   `CROFFLE_AI` on a fresh database, close AI turns a previous run left
 //!   open, configure the opt-in channels, notifications, and telemetry from
 //!   the environment (refusing to start when one is set but invalid), start
-//!   the shared room, schedule, document embedding, idle MEMORY review, and skill learning
+//!   the federation, shared room, schedule, document embedding, idle MEMORY review, and skill learning
 //!   workers (each bot's stored learning settings decide what the last two
 //!   do), serve HTTP until SIGTERM or Ctrl-C, which stop it at once, or
 //!   until SIGUSR1 (sent by the development
@@ -55,8 +55,8 @@ use croffle_engine::nodes::{Hub, browser};
 use croffle_engine::notifications::Notifications;
 use croffle_engine::telemetry::Telemetry;
 use croffle_engine::{
-    accounts, ai, chat, db, healthcheck, http, logging, node_wire, nodes, outbound, secrets,
-    server, web,
+    accounts, ai, chat, db, federation, healthcheck, http, logging, node_wire, nodes, outbound,
+    secrets, server, web,
 };
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -504,8 +504,13 @@ async fn run() -> ExitCode {
         Err(err) => tracing::warn!(error = %err, "listening on an unknown address"),
     }
 
-    let app = http::router(state);
-    let result = server::serve(listener, app, ingress.clone(), shutdown).await;
+    // The installation's outbox outlives suspension of any one account.
+    let app = http::router(state.clone());
+    let result = tokio::select! {
+        result = server::serve(listener, app, ingress.clone(), shutdown) => result,
+        never = federation::worker(&state) => match never {},
+    };
+    drop(state);
     pool.close().await;
     match result {
         Ok(()) => {

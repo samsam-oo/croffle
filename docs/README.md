@@ -202,14 +202,15 @@ with private workspaces, account-bound pairing, first owner setup by
 operator link, member invitations from Settings → Administration →
 Members, the same profile form for both, roles
 and suspension, and [shared rooms](../README.md#shared-rooms) in Chats
-(local friends and several bots per person in one conversation,
+(local friends and, with [federation](../README.md#hosting-a-shared-room),
+friends on other engines, several bots per person in one conversation,
 [adding people and bots with full shared history](../README.md#add-people-or-bots-to-a-chat),
 room-only bot access, lasting sharing in Friends, disclosure instructions,
 public questions with `@` and `@all`,
 [private chats with one](../README.md#ask-a-friends-bot-one-to-one)
 or [several of a friend's bots](../README.md#ask-multiple-bots),
 confirmed questions from private chats and private requests, plus
-separate invitations between independent engines;
+[legacy invitation rooms](../README.md#legacy-invitation-rooms);
 public hosting and real AI behavior unverified)
 are the current code. Everything else described here is planned, not
 implemented. Start with [CONTEXT.md](../CONTEXT.md).
@@ -445,6 +446,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0207](adr/0207-mobile-activity-dots.md) | Mobile activity dots | proposed; three dots instead of the top strip on mobile during startup, pairing, connection and reconnection; supersedes 0028 and 0124 in part |
 | [0208](adr/0208-bots-for-this-chat-only.md) | Bring bots for this chat only | proposed; start a local chat in one step, grant lasting access only in Friends. Supersedes sharing review and grants at creation and expansion |
 | [0209](adr/0209-mention-bots-in-shared-chats.md) | Mention bots in shared chats | proposed; leading mentions instead of a selector for each message, reply avatars to insert mentions and optional delegation from an eligible mention. Supersedes 0188 in part |
+| [0210](adr/0210-friends-across-engines.md) | Friends across engines | proposed; `username@domain`, opt-in HTTPS federation, shared chats and bot access without room invitations. Supersedes 0159, 0167 and 0180 in part |
 
 ## Adding an ADR
 

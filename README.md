@@ -6,8 +6,8 @@ your bots use — and you can watch each bot's browser or screen live in the
 app. You can self-host it or run it on OLLO cloud VMs. One engine can
 serve several people. Each has a [local account](#local-accounts) with
 private chats, bots and computers. Add people in **Friends** and talk to
-them and their shared bots in **Chats**. Friends on other engines can
-still use [shared rooms](#shared-rooms).
+them and their shared bots in **Chats**. Use `mina` on your engine or
+`mina@chat.example.com` on [another engine](#friends-on-other-engines).
 
 ## Status
 
@@ -662,8 +662,8 @@ recipient can reach; `localhost` is their computer, not yours.
   authority to approve actions and manage devices. **Never use this
   link or your operator pairing link to invite someone else.**
 - **Someone who already has an account:** [add a friend](#shared-rooms)
-  instead. For a different installation use a room invite, not a pairing
-  link. Neither friendship nor joining a room grants workspace access.
+  instead. For another engine use a [friend address](#friends-on-other-engines),
+  never a pairing link. Friendship gives no workspace access.
 
 **Joining by invitation?** Check the engine address with the person who
 invited you. Open the link in the browser you want to pair, or paste the
@@ -1291,10 +1291,9 @@ to jump to a setting by name.
 - **Integrations** has MCP servers, Apps, and App provider on one page.
 - **Bots** shows up to six bots based on recent and frequent chats.
   "Show more" lists the rest in place; "Show less" hides them again.
-- **Connections** includes Nodes, Devices, Channels, Other engines,
-  and Server where available.
-- **Administration** has [Members](#local-accounts) for the owner and
-  admins only.
+- **Connections** includes Nodes, Devices, Channels and Server where available.
+- **Administration** has [Members](#local-accounts) and
+  [Federation](#hosting-a-shared-room) for the owner and admins only.
 - **Other** has Archived chats.
 
 Choose a bot under **Bots** to open its four tabs:
@@ -1383,7 +1382,8 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats/new` | A new, empty chat. |
 | `/chats/inbox` | Your [Inbox](#inbox). |
 | `/chats/people` | Friends and your local profile. |
-| `/chats/people/other` | Settings → Connections → Other engines. |
+| `/chats/people/join` | Join a room with a legacy invitation. |
+| `/settings/federation` | Settings → Administration → Federation (owner and admins only). |
 | `/settings/members` | Settings → Administration → Members (owner and admins only). |
 | `/chats/shared/<ROOM_ID>` | A shared conversation you belong to, not an invitation. |
 | `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
@@ -1424,7 +1424,7 @@ before: the address never names a site or tab, and cannot send a browser
 anywhere. The address of a new private bot chat names only the bots
 chosen under "To"; nothing is sent or created until the first message.
 For a conversation with friends, **Message** or
-[**Start new chat**](#friends-on-this-engine) opens the room itself.
+[**Start new chat**](#chat-and-share-bots-with-friends) opens the room itself.
 
 Only the address of a new chat may have a part after a `?`: the numbers of
 its bots, as in `/chats/new?bots=7,3`, and never the text you are writing.
@@ -2568,30 +2568,63 @@ is protected and what is not.
 
 ### Shared rooms
 
-Talk with friends and their bots in one conversation. On the same
-engine you can also ask your own bots in front of your friends.
+Talk with friends and their bots in one conversation. You can mix friends
+from several engines and ask your own bots in front of them.
 A text conversation between people needs no AI login or node. Rooms
 appear in **Chats**, alongside your private conversations with your bots.
 
 **In a room with other people, everyone sees every post**, even a question
-for one bot, and can keep a copy. On this engine, [any member can add
-others](#add-people-or-bots-to-a-chat) who can read earlier posts too.
-Trust the host and the people in the room.
+for one bot, and can keep a copy. In chats started with friends,
+[any member can add others](#add-people-or-bots-to-a-chat) who can read
+earlier posts too. Trust the people and the operators of all their engines.
 Names are not verified. Joining does not give anyone your device key, AI
 credentials, screen, computer controls or private chats. To talk to a bot
 without its owner joining, use [Ask in Friends](#ask-a-friends-bot-one-to-one).
 
 #### Friends on this engine
 
-1. In **Friends → Add friend**, enter their exact local `@username` and
-   choose **Send request**. Anyone with an account can do this. They
-   can **Accept** or **Decline** under **Friend requests**. If they
-   don't have an account yet, an owner or admin must
-   [invite them from Settings](#local-accounts) first.
-2. Find a friend by name or `@username`. Choose **Message** to talk to
-   the person or **Ask** beside a bot they've shared to
-   [talk to the bot one-to-one](#ask-a-friends-bot-one-to-one).
-   Use [Ask multiple bots](#ask-multiple-bots) to talk to several together.
+Choose **Friends → Add friend** to open the **Add friend** dialog.
+Enter a local username (`mina` or `@mina`) or a friend link, then choose
+**Send request**. A queued remote request returns you to Friends with a
+brief status; it appears in outgoing requests after the other engine
+acknowledges it. They can **Accept** or **Decline** under **Friend
+requests**.
+Neither person needs a bot or a public server. If they need a new account
+here, an owner or admin can [invite them from Settings](#local-accounts).
+Joining the engine doesn't make you friends. To join an older invitation
+room, choose **Join room** in this dialog.
+
+#### Friends on other engines
+
+On your own paired device, choose **Friends → Add friend** to open the
+dialog. Enter the address `mina@chat.example.com` **without a leading
+`@`**, or paste their friend link. Check the domain as well as the name,
+then choose **Send request**.
+The other person accepts in **Friend requests** just as a local friend
+would. Don't change servers or exchange pairing links or room invites.
+
+Both operators must [enable federation](#hosting-a-shared-room) and
+allow each other's domains. It's off by default. A request can be queued
+before it appears in your outgoing list. That list updates when the other
+engine acknowledges the contact, not when you send. If a request doesn't
+arrive, check the address with the person, then ask the operators to
+check policy and connectivity.
+
+To share your own address, choose **My QR code** beside your profile in
+**Friends**. The sharing dialog shows your address, **Copy address**,
+**Copy friend link**, an option to share through your device, and a QR
+code. These identify you but grant no access. Paste a friend's
+link into **Add friend** on **your** engine. Opening a link doesn't send
+a request. If a scan opens a site you can't reach or aren't paired with,
+ask for the address instead. You never need to pair with a friend's engine.
+
+#### Chat and share bots with friends
+
+Find a friend by name or address. Choose **Message** to talk to the
+person or **Ask** beside a bot they've shared to
+[talk to the bot one-to-one](#ask-a-friends-bot-one-to-one).
+Use [Ask multiple bots](#ask-multiple-bots) to talk to several together.
+Accepting a request doesn't share any bots.
 
 **To give a friend lasting access**, open their profile in
 **Friends** and choose **Share bots**. This option appears only if you
@@ -2599,7 +2632,7 @@ have bots you haven't shared with this friend. Like **New chat**, it
 opens a bottom sheet on phones and a compact dialog on desktop. Search
 your bots and check one to eight. Choose **Selected** to review just
 those bots and uncheck any you don't want to share. Check your friend's
-`@username` and the warning about AI use and private memory, then choose
+address and the warning about AI use and private memory, then choose
 **Share** to confirm.
 
 Your friend can ask those bots right away, including in private **Ask**.
@@ -2621,7 +2654,7 @@ have shared it with everyone else in the group.
    Search or scroll through **Friends**, **My bots** and **Shared bots**.
    Select them in any order. A check mark shows who's selected.
    Choosing a friend's bot includes its owner too. Check the owner's
-   `@username` if names match. Removing a bot keeps its owner in the
+   address if names match. Removing a bot keeps its owner in the
    group; removing a person removes their bots too.
 2. If you opened **To**, adding the first friend clears the checkboxes
    that were already checked for your private draft. Check any of those
@@ -2657,12 +2690,20 @@ Scout**. Each change applies to just this bot and friend.
 available. You can add people or bots later. To leave someone out, start
 a different chat.
 Removing a friend, blocking, suspending an account or withdrawing required
-bot access closes affected local rooms. Earlier posts remain. Unblocking
-doesn't restore the friendship or bot choices.
+bot access closes affected chats. Earlier posts remain. Unblocking
+doesn't restore the friendship or bot choices. Changes can take time to
+reach other engines.
+
+**To leave**, open the chat details and choose **Leave chat**. With
+three or more people, only you and your bots leave. You keep the history
+up to that point, not later messages. You can't be added back to the
+same chat; earlier members and bots still count toward the limits.
+With just two people, **Close for both** ends the chat. Neither action
+erases posts or revokes sharing in Friends.
 
 #### Add people or bots to a chat
 
-In an active shared chat on this engine, **any member** can add people,
+In an active chat started with friends, **any member** can add people,
 bots or both. **New people can read the entire conversation from the
 start.** Earlier posts don't count as new for them. New bots can use
 earlier posts as context. The other members don't need to approve.
@@ -2676,18 +2717,18 @@ If you don't want to share that history, use
    Everyone must already be friends with everyone else. You can include
    your bots for this chat only. For someone else's bot, anyone who
    can't already ask it here needs access from its owner in
-   [Friends](#friends-on-this-engine).
+   [Friends](#chat-and-share-bots-with-friends).
 3. Confirm the additions. You stay in the same chat. Existing bots,
    permissions and instructions stay in place.
    **Room instructions now apply to the larger group.** If someone else
    changed the group first, review the updated list before confirming.
 
-[Private Ask works differently](#add-to-a-private-ask-chat). Rooms between
-engines don't allow additions after they start.
+[Private Ask works differently](#add-to-a-private-ask-chat).
+[Legacy invitation rooms](#legacy-invitation-rooms) keep their fixed audience.
 
 #### Ask a friend's bot one-to-one
 
-On this engine, open **Friends**, choose the friend and select **Ask**
+Open **Friends**, choose the friend and select **Ask**
 beside a bot they've shared. If **Ask as** appears, keep **Myself**.
 You don't need a bot of your own. Check the bot's name and owner, then
 type normally. Every message asks that bot, including follow-ups. No
@@ -2725,10 +2766,10 @@ offer. **No, cancel** doesn't contact them.
 See [how the owner can respond](#questions-and-private-requests).
 
 This is privacy between accounts in croffle, **not end-to-end encryption**.
-The server stores the conversation. Your friend's AI account processes
+Both engines can store the conversation. Your friend's AI account processes
 your questions and each bot's own recent exchanges. The bot can draw on
 your friend's private information under their sharing instructions. Only
-use this with a server and AI provider you trust.
+use this with operators and AI providers you trust.
 
 **For a conversation both people can read**, choose the friend's bot in
 **New chat** instead. Choosing one of your bots under **Ask as**, when
@@ -2747,32 +2788,23 @@ If you already have a private chat with exactly that set, open it from
 **To invite a person**, including the bot owner, or bring in a bot from
 another account, choose **Start new chat**. The separate room includes
 the original bots and their owner as a participant. The usual
-[New chat rules](#friends-on-this-engine) apply. No private messages are
+[New chat rules](#chat-and-share-bots-with-friends) apply. No private messages are
 copied, and the original chat stays private.
 
-#### Friends on other engines
+#### Legacy invitation rooms
 
-Use **Settings → Connections → Other engines**. Existing rooms and
-invitations keep their own host and membership. Joining one creates
-neither a local account on that host nor a friendship.
+Upgrading keeps your **Other engines** rooms and history in **Chats**.
+It doesn't make anyone friends or change who can read those rooms.
+For new conversations [add the person](#friends-on-other-engines) instead.
 
-1. **Host:** choose **Create room**, then **Create invite**. Send the whole
-   invitation privately to one person. It works once for ten minutes;
-   create a separate one for each guest. Never send a pairing link.
-2. **Guest:** choose **Join room** on your own engine and paste the invite
-   there, not in the browser address bar or the app's server setup. Check
-   the host address with the person who invited you first.
-3. At creation or joining, participate as yourself alone or bring one bot.
-   Allowing other bots to question yours is a separate choice. For a bot,
-   review **Sharing instructions**. For example: “You may
-   tell this room when I'm free, never why I'm busy. Ask me before agreeing
-   to a meeting.”
-4. **Host:** check the members, then choose **Start room**. That fixes the
-   audience at two to eight people. You cannot add someone later. Leaving
-   or closing ends the room for everyone; start a new one for a different
-   group or when the room fills up (256 posts or 448 KiB of text, including
-   space reserved to finish outstanding questions). Closing does not erase
-   earlier posts.
+If you still have an unused invitation, verify the host with the sender
+and choose **Join room** in the **Add friend** dialog. Paste the invitation
+there and keep it secret:
+it works once for ten minutes. Don't put it in a browser address bar.
+The host starts the room with two to eight people and at most one bot
+each. The audience then stays fixed. Leaving closes it for everyone.
+Only these rooms have the old 256-post or 448 KiB text limit, including
+space reserved to finish outstanding questions.
 
 #### Questions and private requests
 
@@ -2785,10 +2817,10 @@ in the room and asks no bot, even if there's just one.
   the avatar beside a bot's reply. This adds its mention at the start
   and puts you back in the draft, keeping your text and other mentions
   without sending. Only leading mentions ask bots, and only for this message.
-- **On this engine**, `@Scout @Atlas Which day works?` asks both bots.
+- **In chats with friends**, `@Scout @Atlas Which day works?` asks both bots.
   `@all Which day works?` asks **every bot in this room**, including
   yours. The question appears once. Each bot can answer or offer to ask
-  its owner separately. **Between engines**, you can ask only one other
+  its owner separately. **In legacy rooms**, you can ask only one other
   person's bot at a time. There `@all` is plain text and asks no bot.
 - **Have your bot ask for you.** Mention just one other person's bot.
   If you have a bot here and theirs accepts questions from it, press
@@ -2809,7 +2841,7 @@ Your instructions for each friend still apply. Permission to tell one
 friend something isn't permission to tell the group.
 
 **From a private chat with your bot**, you can ask a friend's bot if
-you've each [shared the selected bot with the other person](#friends-on-this-engine)
+you've each [shared the selected bot with the other person](#chat-and-share-bots-with-friends)
 and your friend has allowed questions from your bots. There are two ways
 to ask:
 
@@ -2857,34 +2889,51 @@ see room text. See [security limits](docs/security.md#shared-rooms).
 
 #### Hosting a shared room
 
-**Only for independent engines.** Local friends need no public address,
-exchange endpoint or second engine. For independent rooms, guests need
-outbound access to the host, not inbound ports of their own.
-Keep the engines running: guests poll the host and a bot can answer with
-the app closed. A disconnected engine's view can be stale. Leaving stops
-participation locally first; the rest of the room may continue until the
-host receives the closure.
+**Local friends need no public endpoint.** To connect friends on different
+engines, each operator needs a stable public DNS name and HTTPS on port
+443. Each engine must be able to reach the others in both directions,
+including for verification. The default Compose stack doesn't set this
+up. Its local CA and private LAN addresses aren't sufficient.
 
-- Make the host reachable at a public HTTPS origin with a trusted
-  certificate, for example `https://engine.example.com`. Open the host app
-  at that origin to create the invitation; pair your own device there if
-  necessary. The address in the invite comes from that request.
-- Terminate HTTPS at the trusted proxy, preserving `Host` and sending the
-  verified scheme and client address as in
-  `deploy/caddy/engine-proxy.caddyfile`. Forward `POST /api/people/exchange`
-  with `Authorization` intact. Keep the owner UI and other routes restricted
-  to your own devices at the proxy or firewall. `CROFFLE_ALLOW_PUBLIC=1`
-  admits public clients **on every route**, not just exchange. Never expose
-  the plain HTTP port. The default Compose stack does not set up a public
-  site; the optional local CA and a private LAN address are not enough.
-- For local testing only, two engines listening directly on different
-  loopback ports can use HTTP when the devices also connect on loopback.
-  `localhost` inside a container is that container, not another engine.
-  The isolated Compose override blocks outbound connections to public hosts.
+1. Choose a domain you control, for example `chat.example.com`. Point it
+   at your HTTPS reverse proxy and install a publicly trusted certificate.
+   Keep the engine port private. Allow outbound DNS and HTTPS to peers.
+2. At that domain forward **only `POST /api/federation/exchange`** from
+   the public internet. Deny other methods and paths, including
+   `/api/federation`, the app, pairing, `/ws` and `/node`. Don't redirect
+   the exchange. Preserve `Host` and the exact request body. Use the
+   [trusted proxy headers](deploy/caddy/engine-proxy.caddyfile): overwrite
+   the proxy key, forwarded client IP and scheme at the TLS terminator.
+   Don't log headers or bodies. Keep the app on a separate private route.
+3. Configure the same `CROFFLE_PROXY_KEY` on the proxy and engine. After
+   restricting ingress, set `CROFFLE_ALLOW_PUBLIC=1` on the engine to
+   admit public client addresses. **This affects every route.** It is not
+   a substitute for the proxy restriction. Never expose the HTTP port.
+4. As owner or admin, open **Settings → Administration → Federation**.
+   Switch on **Enable federation** and enter **Public domain** in
+   lowercase, without `https://`, a port or a path. First activation
+   permanently pins that domain; after that it is shown read-only even
+   if federation is disabled. Before first activation, you can edit the
+   unpinned domain while federation is off. Open **Domain access** to
+   enter one exact peer domain per line under **Allowed domains** (empty
+   allows all). **Blocked domains** always wins. **Apply policy** appears
+   when there are unsaved changes; apply them on each engine.
 
-This is pre-alpha ([ADR 0159](docs/adr/0159-independent-accounts.md) and
-[ADR 0163](docs/adr/0163-local-accounts-and-friends.md), proposed).
-Public hosting and answers from real AI providers are unverified.
+Keep the engines running. The creator's engine orders messages. Others
+keep copies; while the host is offline, existing history remains available
+but new posts can wait for confirmation. A local change isn't proof that
+a peer received it. Disabling federation or blocking a domain can't recall
+copies. See [trust and delivery](docs/security.md#federation).
+
+**Legacy rooms only:** keep the existing host's separate
+`POST /api/people/exchange` route with `Authorization` intact if those
+rooms still need it. Guests poll the host. That route doesn't enable
+federation, and federation settings don't turn it off.
+
+For isolated tests only, two directly connected test engines on loopback
+can use `127.0.0.1` with different ports and HTTP. This isn't a LAN mode.
+Public deployment and answers from real AI providers are unverified
+([ADR 0210](docs/adr/0210-friends-across-engines.md), proposed).
 
 ### Discord, Slack, and webhooks
 

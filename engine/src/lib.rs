@@ -21,6 +21,7 @@ mod connect;
 pub mod db;
 pub mod documents;
 pub mod events;
+pub mod federation;
 pub mod guard;
 pub mod healthcheck;
 pub mod http;

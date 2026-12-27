@@ -43,6 +43,18 @@ export interface Contact extends Identity {
   sharing: Grant[];
 }
 
+/** Show the account address when a display name alone could select a namesake. */
+export function repeatedNames(contacts: readonly Contact[]) {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { name, relation } of contacts) {
+    if (relation !== "friend") continue;
+    if (seen.has(name)) repeated.add(name);
+    else seen.add(name);
+  }
+  return repeated;
+}
+
 export type AccountAction =
   | {
       op: "update";
@@ -62,7 +74,7 @@ export interface ChatMember {
   bot_ids?: readonly number[];
 }
 
-/** The exact bots for a local account, including a lone bot's ID. */
+/** The exact bots for one participant, including a lone bot's ID. */
 export interface Seat {
   user: string;
   bot_ids: readonly number[];
@@ -135,6 +147,14 @@ export interface Member extends Profile {
   bots?: SharedBot[];
   /** Number of posts already in this local chat when this person joined. */
   joined_after?: number;
+  /** A departed seat stays available for attributing earlier messages. */
+  left_after?: number;
+}
+
+export function activeMembers(members: readonly Member[]): readonly Member[] {
+  return members.some((member) => member.left_after !== undefined)
+    ? members.filter((member) => member.left_after === undefined)
+    : members;
 }
 
 /** A single bot is addressed by the owner's ID alone, even in local rooms. */
@@ -201,7 +221,7 @@ export interface Timeline {
 }
 
 export interface Local {
-  /** Only same-engine chats can be matched to local contacts by user ID. */
+  /** Friends chats use verified contact IDs. Legacy invitation rooms do not. */
   local?: boolean;
   me: string;
   bot_id: number | null;
@@ -247,7 +267,6 @@ export interface People {
 }
 
 export type Action =
-  | { op: "create"; title: string; bot_id: number | null; allow_bots: boolean }
   | { op: "join"; code: string; bot_id: number | null; allow_bots: boolean }
   | { op: "invite" | "start" | "close"; room: string }
   | {

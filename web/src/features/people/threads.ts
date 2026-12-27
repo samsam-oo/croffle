@@ -3,10 +3,12 @@ import { useState, useSyncExternalStore } from "react";
 import { displayLabels } from "../labels";
 import { oneLine } from "../roster/summary";
 import { searchKey } from "../roster/TreeDialogModel";
+import { handle } from "./address";
 import { roomBotLabel, roomParticipants } from "./roomMentions";
 import {
   isDirectReview,
   memberLabel,
+  repeatedNames,
   type Contact,
   type Local,
   type People,
@@ -16,7 +18,9 @@ export interface SharedThread {
   id: string;
   title: string;
   avatar: string;
-  peers?: readonly Pick<Contact, "id" | "name" | "avatar">[];
+  peers?: readonly (Pick<Contact, "id" | "name" | "avatar"> & {
+    username?: string | undefined;
+  })[];
   bots?: readonly string[];
   directOwner?: string | undefined;
   summary: string;
@@ -25,23 +29,38 @@ export interface SharedThread {
   unread: number;
 }
 
-/** A remote host can name any ID. Only a local chat can claim a contact. */
-function thread(local: Local, friends: Map<string, Contact>) {
+/** A legacy invitation host can name any ID. Only Friends chats claim contacts. */
+function thread(
+  local: Local,
+  friends: Map<string, Contact>,
+  repeated: ReadonlySet<string>,
+) {
   const { room, me } = local;
-  const others = room.members.filter((member) => member.id !== me);
+  const others = room.members.filter(
+    (member) => member.id !== me && member.left_after === undefined,
+  );
   const handles: string[] = [];
   const peers = others.map(({ id, name }) => {
     const friend = local.local ? friends.get(id) : undefined;
-    if (friend) handles.push(`@${friend.username}`);
-    return { id, name: friend?.name ?? name, avatar: friend?.avatar ?? "" };
+    if (friend) handles.push(handle(friend.username));
+    return {
+      id,
+      name: friend?.name ?? name,
+      username: friend?.username.includes("@") ? friend.username : undefined,
+      avatar: friend?.avatar ?? "",
+    };
   });
   const peer = local.local && peers.length === 1 ? peers[0] : undefined;
   const names = others.map((member) => memberLabel(member, room.members));
   const bots = roomParticipants(room.members).map(({ label }) => label);
-  const group = room.members.length > 2 || bots.length > 1;
-  const who = group ? room.title : (peer?.name ?? room.title);
-  const title = oneLine(who || names.join(", "));
-  const directOwner = room.direct ? (peer?.name ?? names[0]) : undefined;
+  const group = others.length > 1 || bots.length > 1;
+  const peerLabel =
+    peer?.username && repeated.has(peer.name)
+      ? `${oneLine(peer.name)} · ${peer.username}`
+      : peer && oneLine(peer.name);
+  const title =
+    !group && peerLabel ? peerLabel : oneLine(room.title || names.join(", "));
+  const directOwner = room.direct ? (peerLabel ?? names[0]) : undefined;
   const message = room.messages.at(-1);
   const author = room.members.find(({ id }) => id === message?.author);
   const speaker = message?.via_bot
@@ -73,7 +92,7 @@ function thread(local: Local, friends: Map<string, Contact>) {
         ? `Closed · ${preview}`
         : local.local
           ? preview
-          : `Other engines · ${preview}`,
+          : `Invite room · ${preview}`,
     search: searchKey(
       [title, ...names, ...handles, ...bots, preview].join("\n"),
     ),
@@ -116,6 +135,7 @@ export function useThreads(
   const counts = new Map<string, number>();
   const pending = new Set(people.pending.map(({ room }) => room));
   const friends = new Map(contacts?.map((contact) => [contact.id, contact]));
+  const repeated = repeatedNames(contacts ?? []);
   const threads: SharedThread[] = [];
   for (const local of people.rooms) {
     if (isDirectReview(local)) continue;
@@ -144,7 +164,7 @@ export function useThreads(
         unread++;
     }
     threads.push({
-      ...thread(local, friends),
+      ...thread(local, friends, repeated),
       pending: pending.has(id),
       unread,
     });

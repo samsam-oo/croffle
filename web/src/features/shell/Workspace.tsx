@@ -59,7 +59,7 @@ import { chatPageLabel } from "../roster/WorkspaceHistory";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
 import { ARCHIVE_ID } from "../settings/ArchivePage";
-import { settingsPageTitle } from "../settings/SettingsDialog";
+import { canAdminister, settingsPageTitle } from "../settings/SettingsDialog";
 import { inIosApp } from "../../ios";
 import { inMacApp } from "../../nativeNotifications";
 import { canChangeServer } from "../../server";
@@ -606,6 +606,7 @@ export function Workspace({
   const covered = useCovered(workspace);
   const exposed = !covered && settings === null && profileBot === null;
   const people = usePeople(engine, route, destination, exposed);
+  const admin = canAdminister(people.api);
   const peoplePane = people.active || people.room !== null;
   const friends = route === "people";
   const contactDetail =
@@ -786,8 +787,8 @@ export function Workspace({
   // The chat behind a list or overlay stays mounted but doesn't name the tab.
   const overlayTitle = useMemo(() => {
     if (profileBot !== null) return `Profile · ${profileBot.name}`;
-    return settings === null ? null : settingsPageTitle(settings, bots);
-  }, [profileBot, settings, bots]);
+    return settings === null ? null : settingsPageTitle(settings, bots, admin);
+  }, [admin, profileBot, settings, bots]);
   const pageTitle =
     overlayTitle ??
     (!chatVisible
@@ -1358,6 +1359,7 @@ export function Workspace({
                 threads: people.threads,
                 selected: people.room,
                 hasFriends,
+                admin,
                 open: openChat,
               }}
               readingId={reading ? selectedId : null}

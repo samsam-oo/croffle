@@ -1,7 +1,10 @@
 //! A paired device acts only for its routed account. The control database
 //! holds relationships and grants; only the grantor's workspace supplies bots.
 
+mod peer;
 mod snapshot;
+
+pub(crate) use peer::{deliverable, profiles, receive};
 
 use std::marker::PhantomData;
 
@@ -19,6 +22,12 @@ use crate::http::{self, AppState};
 use crate::{Fault, api, people};
 
 const MAX_ROOM_BOTS: usize = 8;
+
+/// A qualified address never has a leading @. Keep the familiar sigil
+/// for local mentions and approval text.
+pub(crate) fn handle_prefix(username: &str) -> &'static str {
+    if username.contains('@') { "" } else { "@" }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -186,7 +195,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
     let mut receipt = Receipt::Done {};
     match change {
         Change::Request { username } => {
-            request(writer.control(), &me, &directory::username(&username)?).await?;
+            peer::request(writer.control(), &me, &username).await?;
         }
         Change::Accept { user } => edit(writer.control(), &me, &user, ACCEPT).await?,
         Change::Reject { user } => edit(writer.control(), &me, &user, REJECT).await?,
@@ -197,7 +206,15 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             validate_bots(&mut bot_ids)?;
             lock_pair(writer.control(), &me, Some(&user), None).await?;
             let names = bot_names(&mut writer, &bot_ids).await?;
-            grant(writer.control(), &me, &[user], &bot_ids, &names).await?;
+            grant(
+                writer.control(),
+                &me,
+                std::slice::from_ref(&user),
+                &bot_ids,
+                &names,
+            )
+            .await?;
+            peer::publish(writer.control(), &me, &user, None).await?;
         }
         Change::Share { user, sharing } => share(&mut writer, &me, &user, sharing).await?,
         Change::Chat {
@@ -237,7 +254,8 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
                 "SELECT r.id, r.timeline->>'title' AS title \
                  FROM croffle.local_members actor JOIN croffle.local_rooms r ON r.id = actor.room \
                  JOIN croffle.local_members m ON m.room = r.id \
-                 WHERE actor.user_id = $1 AND r.status = 'active' AND r.timeline->>'direct' IS NULL \
+                 WHERE actor.user_id = $1 AND NOT actor.departed AND NOT m.departed \
+                   AND r.status = 'active' AND r.timeline->>'direct' IS NULL \
                  GROUP BY r.id \
                  HAVING jsonb_agg(jsonb_build_array(m.user_id, m.bot_ids) \
                                   ORDER BY m.user_id COLLATE \"C\") = $2 \
@@ -363,11 +381,20 @@ async fn lock_pair(
     .bind(me)
     .bind(user)
     .bind(username)
-    .fetch_all(db)
+    .fetch_all(&mut *db)
     .await?;
     let own = ids.iter().position(|id| id == me).ok_or(Fault::Forbidden)?;
     ids.swap_remove(own);
-    ids.pop().ok_or(Fault::Invalid)
+    if let Some(id) = ids.pop() {
+        return Ok(id);
+    }
+    // Resolve bare handles exclusively in users. Only an ID can refer to
+    // an existing remote contact. Lock local rows before remote rows.
+    sqlx::query_scalar("SELECT id FROM croffle.remote_people WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(user.ok_or(Fault::Invalid)?)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Fault::Invalid)
 }
 
 async fn request(db: &mut PgConnection, me: &str, username: &str) -> Result<(), Fault> {
@@ -415,9 +442,17 @@ const UNBLOCK: &str = "DELETE FROM croffle.blocks WHERE owner_id = $1 AND blocke
 
 async fn edit(db: &mut PgConnection, me: &str, user: &str, sql: &'static str) -> Result<(), Fault> {
     lock_pair(db, me, Some(user), None).await?;
-    let result = sqlx::query(sql).bind(me).bind(user).execute(db).await?;
+    let link = peer::link(db, me, user).await?;
+    let result = sqlx::query(sql)
+        .bind(me)
+        .bind(user)
+        .execute(&mut *db)
+        .await?;
     if result.rows_affected() == 0 {
         return Err(Fault::Forbidden);
+    }
+    if let Some(link) = link {
+        link.changed(db, me, user, sql == ACCEPT).await?;
     }
     Ok(())
 }
@@ -466,7 +501,15 @@ async fn owned_bots(
     .execute(&mut **writer.control())
     .await?;
     if locked.rows_affected() != users.len() as u64 {
-        return Err(Fault::Forbidden);
+        let remote = sqlx::query(
+            "SELECT FROM croffle.remote_people WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE",
+        )
+        .bind(&users)
+        .execute(&mut **writer.control())
+        .await?;
+        if locked.rows_affected() + remote.rows_affected() != users.len() as u64 {
+            return Err(Fault::Forbidden);
+        }
     }
     let names = bot_names(writer, bots).await?;
     Ok(bots.iter().copied().zip(names).collect())
@@ -527,6 +570,7 @@ async fn share(
         return Err(Fault::Forbidden);
     }
 
+    let before = peer::published(writer.control(), me, user).await?;
     sharing.sort_unstable_by_key(|Object(grant)| grant.bot_id);
     let mut ids = Vec::with_capacity(sharing.len());
     let mut permissions = Vec::with_capacity(sharing.len());
@@ -572,5 +616,8 @@ async fn share(
     .bind(ids)
     .execute(&mut **writer.control())
     .await?;
+    if let Some(before) = before {
+        peer::publish(writer.control(), me, user, Some(before)).await?;
+    }
     Ok(())
 }

@@ -444,6 +444,7 @@ mod tests {
             id: id.repeat(32),
             name: id.to_owned(),
             joined_after: 0,
+            left_after: None,
             bot: None,
             allow_bots: false,
             bots: Vec::new(),

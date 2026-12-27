@@ -16,8 +16,8 @@ Members → Invite member**. Open that link in another browser profile,
 not another tab. Both signup links ask for **Username** and **Display
 name**. Submit within five minutes of issue to finish the account and
 pair the first device. Each link works once: keep it out of chat,
-screenshots and logs. Request friendship separately by exact
-`@username`. Use the [database upgrade](../README.md#upgrade-and-operation)
+screenshots and logs. Request friendship separately by exact username.
+Use the [database upgrade](../README.md#upgrade-and-operation)
 first for a pre-existing development volume. If member setup is
 unavailable, check the engine role's `CREATEDB` privilege there.
 A pairing change replaces the
@@ -51,15 +51,43 @@ Without a saved Compact Mode choice, the browser shows message previews
 below 64rem and compact rows at 64rem and up
 ([ADR 0200](../docs/adr/0200-mobile-messenger-navigation.md), proposed).
 On wide screens the friends icon beside Settings opens **Friends**
-(`/chats/people`) in the main pane. **Add friend** only sends friend
-requests. Only the owner and admins can find or open `/settings/members`.
-**Other engines** stays in **Settings → Connections**.
+(`/chats/people`) in the main pane. **Add friend** opens a dialog with
+**Username or friend link** and **Send request**. Use `mina` or `@mina`
+locally and `mina@chat.example.com` without a leading `@` for a
+[friend on another engine](../README.md#friends-on-other-engines).
+A request to a remote friend can be queued; the dialog returns to Friends
+with a short queued status. **Join room** is a secondary action in this
+dialog for legacy invitation rooms.
+Choose **My QR code** beside your profile to open the sharing dialog:
+copy your address or friend link, share it through the OS, or scan the QR.
+Opening a friend link only prefills the address. A link such as
+`/chats/people#friend=mina@chat.example.com` can prefill the address,
+never send a request, accept one or replace the device pairing.
+A queued request may not appear in outgoing requests until the other
+engine responds. Neither a request nor acceptance shares a bot.
+
+Only the owner and admins can find or open `/settings/members` and
+`/settings/federation` under **Settings → Administration**. Federation
+starts off. Switch on **Enable federation** and enter **Public domain**
+(lowercase, no scheme, path or port). The unpinned domain can be edited
+while disabled; first activation pins it permanently. Open **Domain
+access** to edit **Allowed domains** and **Blocked domains**. **Apply
+policy** appears only for unsaved changes. The paired app reads
+`/api/federation` for its own enabled domain; only managers see domain
+lists or can post settings. See
+[deployment and policy](../README.md#hosting-a-shared-room).
+
 `GET` and `POST /api/accounts` cover the current profile, pairing and
-membership; `/api/social` covers local contacts, bot sharing and opening
-or adding to a shared chat. The app talks only to its own engine. Local and independent
-[shared rooms](../README.md#shared-rooms) appear in Chats at
+membership; `/api/social` covers contacts, bot sharing and opening or
+adding to a shared chat. The app talks only to its own engine.
+[Shared rooms](../README.md#shared-rooms) appear in Chats at
 `/chats/shared/<room ID>` and use `/api/people` for messages and private
-decisions. A room ID is not an invitation. The owner's private requests
+decisions. `local: true` identifies chats with friends, including
+federated ones; it doesn't mean the audience is on one server.
+**Join room** in the **Add friend** dialog (`/chats/people/join`) is for
+legacy invitations.
+An existing invitation room keeps its audience and history, not a new
+friendship. A room ID is not an invitation. The owner's private requests
 and delegated questions also appear in the direct chat with their bot
 ([ADR 0163](../docs/adr/0163-local-accounts-and-friends.md), proposed).
 
@@ -109,14 +137,15 @@ For a private chat, check one or more of your bots and choose **Write
 message**. **Cancel** returns to your draft.
 Escape clears a search first, then closes the dialog. Use
 `@mina` to search only friends by username or `@mina Atlas` to find a
-bot named Atlas that Mina shared with you. Choosing that bot includes
-Mina in the chat.
+bot named Atlas that Mina shared with you. For a remote friend use
+`mina@chat.example.com` or `mina@chat.example.com Atlas`. Choosing
+that bot includes Mina in the chat.
 In both **New chat** and **Share bots**, choose **Selected** to review
 and uncheck entries without searching for them again.
 
 A private bot chat is created only when its first message is sent;
-until then the draft lives in page memory. In a shared chat on this
-engine, choose two to eight mutual friends including yourself and up to
+until then the draft lives in page memory. In a chat with friends,
+choose two to eight mutual friends including yourself and up to
 eight bots in total. Pick **Friends**, **My bots** and **Shared bots** in
 any order. Several bots can have the same owner. Removing a person removes
 their bots, not the reverse. Adding the first friend clears any bots
@@ -129,7 +158,7 @@ chat** opens a fresh shared room before the first post, even with just one
 friend. **Open existing chat** above the main button offers one exact
 match for the selected people and bots. With your own bots it picks the
 visible chat with the same lead and latest activity. With friends it
-picks the most recently created active local room. Ties go to the higher
+picks the most recently created active matching room. Ties go to the higher
 ID. Opening that chat sends no message, copies no draft and shares no bot.
 **Friends → Message** can still reopen a two-person conversation.
 
@@ -161,10 +190,10 @@ and the warnings about AI use and private memory, then confirm **Share**
 for that friend. It doesn't let the friend's bots ask questions.
 For a bot you've already shared, open its **Manage access**
 menu to [change instructions, allow or limit questions from their bots,
-or stop sharing](../README.md#friends-on-this-engine). Limiting or
+or stop sharing](../README.md#chat-and-share-bots-with-friends). Limiting or
 revoking access ends affected rooms without deleting posts.
 
-In an active local room, [Add people or bots](../README.md#add-people-or-bots-to-a-chat)
+In a chat with friends, [Add people or bots](../README.md#add-people-or-bots-to-a-chat)
 reads the current [roster](../docs/security.md#adding-people-and-bots)
 on demand. Use the owner and bot IDs even for a single bot. Review the
 resulting audience and full shared history before `expand`. Stay on
@@ -175,15 +204,23 @@ In [private Ask](../README.md#add-to-a-private-ask-chat), only the
 requester can add more bots already shared by the same owner in place.
 For a person or a different owner's bot, **Start new chat** instead sends
 `chat` with `fresh: true`, the original bots and owner, without `direct`
-or any private history. No additions between engines.
+or any private history. No additions to legacy invitation rooms.
+
+**Leave chat** in a group of at least three active people removes you
+and your bots. A member's `left_after` is a history cutoff, not a new
+recipient. Keep earlier attribution and don't offer departed bots as
+respondents. In a two-person chat, confirm **Close for both** instead.
+Only the requester can close a private Ask chat. In a legacy room,
+leaving still closes the room for everyone.
 
 In a room with people, open the title for membership and **Sharing
 instructions** per bot. Plain text posts as you without asking a bot.
 Leading `@` mentions choose who answers this message, not who can read it.
-In local rooms you can ask several bots, including yours, or use `@all`.
-Show the question once but keep each answer, offer and private request
-separate. Between engines each person can bring only one bot and ask
-only one other person's bot at a time. There `@all` is literal text.
+In chats with friends on any engine you can ask several bots, including
+yours, or use `@all`. Show the question once but keep each answer, offer
+and private request separate. In legacy invitation rooms each person can
+bring only one bot and ask only one other person's bot at a time. There
+`@all` is literal text.
 
 Where mentions apply, activating a bot's reply avatar prefixes its
 mention and focuses the draft without replacing text or sending.

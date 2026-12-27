@@ -9,12 +9,15 @@ export interface RoomParticipant extends Participant {
   readonly bot: RoomBot;
 }
 
-// All posts in a poll share one fixed roster, including its name numbering.
-const rosters = new WeakMap<readonly Member[], readonly RoomParticipant[]>();
+// Number names across the whole history. Leaving must not reassign an old
+// mention or make a departed bot available in the composer.
+interface Roster {
+  all: readonly RoomParticipant[];
+  active: readonly RoomParticipant[];
+}
+const rosters = new WeakMap<readonly Member[], Roster>();
 
-export function roomParticipants(
-  members: readonly Member[],
-): readonly RoomParticipant[] {
+function roster(members: readonly Member[]): Roster {
   const previous = rosters.get(members);
   if (previous !== undefined) return previous;
   const bots: Omit<RoomParticipant, "label">[] = [];
@@ -38,8 +41,25 @@ export function roomParticipants(
     ...bot,
     label: labels.get(bot.id) ?? bot.name,
   }));
-  rosters.set(members, participants);
-  return participants;
+  const result = {
+    all: participants,
+    active: members.some((member) => member.left_after !== undefined)
+      ? participants.filter((bot) =>
+          members.some(
+            (member) =>
+              member.id === bot.owner && member.left_after === undefined,
+          ),
+        )
+      : participants,
+  };
+  rosters.set(members, result);
+  return result;
+}
+
+export function roomParticipants(
+  members: readonly Member[],
+): readonly RoomParticipant[] {
+  return roster(members).active;
 }
 
 export function roomBotLabel(
@@ -48,7 +68,7 @@ export function roomBotLabel(
   botId: number | undefined,
 ): string {
   return (
-    roomParticipants(members).find(
+    roster(members).all.find(
       (item) => item.owner === owner && item.bot.id === botId,
     )?.label ?? "Unknown bot"
   );

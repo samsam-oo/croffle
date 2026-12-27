@@ -5,7 +5,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::{
     AppState, Audience, Fault, Member, RoomBot, Timeline, admit, capacity, default_title, dm_key,
-    grant_missing, lock_users, policy,
+    federated, grant_missing, lock_users, policy,
 };
 
 /// A snapshot for review, not admission. The owner of a private Ask has a
@@ -22,7 +22,7 @@ pub(crate) async fn roster(
         "SELECT m.user_id, m.bot_ids FROM croffle.local_rooms r \
          JOIN croffle.local_members actor ON actor.room = r.id AND actor.user_id = $2 \
          JOIN croffle.local_members m ON m.room = r.id \
-         WHERE r.id = $1 AND r.status = 'active' \
+         WHERE r.id = $1 AND r.status = 'active' AND NOT actor.departed AND NOT m.departed \
            AND (actor.bot_id IS NULL OR r.timeline->>'direct' IS NULL) \
          ORDER BY m.user_id COLLATE \"C\"",
     )
@@ -54,26 +54,40 @@ pub(crate) async fn expand(
     owned: Vec<(i64, String)>,
 ) -> Result<(), Fault> {
     let me = state.accounts.id().await?;
+    expand_as(tx, room, &me, known, members, owned).await
+}
+
+/// A peer can propose additions only on a room hosted here and only on
+/// behalf of its own authenticated member. Both paths recheck admission.
+pub(super) async fn expand_as(
+    tx: &mut Transaction<'_, Postgres>,
+    room: &str,
+    me: &str,
+    known: Vec<(String, Vec<i64>)>,
+    members: Vec<(String, Vec<i64>)>,
+    owned: Vec<(i64, String)>,
+) -> Result<(), Fault> {
     let audience = Audience::new(&members);
     let names = lock_users(tx, &audience.users).await?;
     // Scope the lock itself to a reader. Neither an outsider nor a private
     // Ask owner should be able to probe whether a conversation is still live.
-    let Json(mut timeline): Json<Timeline> = sqlx::query_scalar(
-        "SELECT r.timeline FROM croffle.local_rooms r \
+    let (Json(mut timeline), origin): (Json<Timeline>, Option<String>) = sqlx::query_as(
+        "SELECT r.timeline, r.origin FROM croffle.local_rooms r \
          JOIN croffle.local_members actor ON actor.room = r.id AND actor.user_id = $2 \
-         WHERE r.id = $1 AND r.status = 'active' \
+         WHERE r.id = $1 AND r.status = 'active' AND NOT actor.departed \
+           AND (r.origin IS NULL OR EXISTS (SELECT FROM croffle.users WHERE id = $2)) \
            AND (actor.bot_id IS NULL OR r.timeline->>'direct' IS NULL) FOR UPDATE OF r",
     )
     .bind(room)
-    .bind(&me)
+    .bind(me)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(Fault::Forbidden)?;
-    if roster(tx, room, &me).await? != known {
+    if roster(tx, room, me).await? != known {
         return Err(Fault::Conflict);
     }
     if timeline.direct
-        && (members.len() != 2 || selection(&members, &me) != Some(&[]) || !owned.is_empty())
+        && (members.len() != 2 || selection(&members, me) != Some(&[]) || !owned.is_empty())
     {
         return Err(Fault::Forbidden);
     }
@@ -84,7 +98,7 @@ pub(crate) async fn expand(
     {
         return Err(Fault::Invalid);
     }
-    let (next, missing) = admit(tx, &audience, names, &me, owned, Some(&timeline)).await?;
+    let (next, missing) = admit(tx, &audience, names, me, &owned, Some(&timeline)).await?;
     let mut joined = Vec::new();
     let mut changed = Vec::new();
     for (user, ids) in &members {
@@ -100,6 +114,9 @@ pub(crate) async fn expand(
     }
     merge(&mut timeline, &known, next)?;
     policy::validate_local(&timeline)?;
+    if let Some(origin) = origin {
+        return federated::expand(tx, &origin, room, me, &known, &members, &owned).await;
+    }
 
     // Never reuse an expanded ordinary room as a DM. A private Ask remains
     // keyed by its exact selection; a collision must not merge two histories.
@@ -108,7 +125,7 @@ pub(crate) async fn expand(
         .then(|| dm_key(&members, true))
         .transpose()?;
     replace_seats(tx, room, &audience, &changed).await?;
-    grant_missing(tx, room, &me, &missing).await?;
+    grant_missing(tx, room, me, &missing).await?;
     sqlx::query("UPDATE croffle.local_rooms SET dm = $2, timeline = $3 WHERE id = $1")
         .bind(room)
         .bind(dm)
@@ -119,20 +136,22 @@ pub(crate) async fn expand(
             Some(error) if error.is_unique_violation() => Fault::Conflict,
             _ => Fault::from(err),
         })?;
-    Ok(())
+    federated::audience(tx, room, me).await
 }
 
 /// Keep existing names, order (including the host) and custom titles. Only
 /// newly admitted identities take their labels from the directory or owner.
-fn merge(
+pub(super) fn merge(
     timeline: &mut Timeline,
     known: &[(String, Vec<i64>)],
     mut next: Vec<Member>,
 ) -> Result<(), Fault> {
     let retitle = timeline.direct
-        || (next.len() > timeline.members.len()
-            && timeline.title == default_title(&timeline.members, false)?);
+        || (next.len() > known.len() && timeline.title == default_title(&timeline.members, false)?);
     for member in &mut timeline.members {
+        if member.left_after.is_some() {
+            continue;
+        }
         let index = next
             .iter()
             .position(|m| m.id == member.id)
@@ -187,7 +206,7 @@ fn merge(
 
 /// Selections are immutable per row. Only new seats start at version zero
 /// with no delivery; changed seats keep every counter from the previous row.
-async fn replace_seats(
+pub(super) async fn replace_seats(
     tx: &mut Transaction<'_, Postgres>,
     room: &str,
     audience: &Audience<'_>,
@@ -212,9 +231,11 @@ async fn replace_seats(
     .await?;
     // Invalidate work authorized for the old audience. Updating the timeline
     // then advances every seat's delivery version via local_advance.
-    sqlx::query("UPDATE croffle.local_members SET policy = policy + 1 WHERE room = $1")
-        .bind(room)
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "UPDATE croffle.local_members SET policy = policy + 1 WHERE room = $1 AND NOT departed",
+    )
+    .bind(room)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }

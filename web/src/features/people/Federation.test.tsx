@@ -1,0 +1,316 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { searchRecipients } from "../chat/recipientSearch";
+import { friendRecipients } from "../chat/recipients";
+import type { Engine } from "../connection";
+import { accounts, contacts, load, roster } from "./api";
+import { PeoplePane, usePeople } from "./People";
+import type { Contact, Local } from "./types";
+
+const me = {
+  id: "a".repeat(32),
+  username: "mina",
+  name: "Mina",
+  role: "member",
+  status: "",
+  avatar: "",
+  suspended: false,
+};
+const friend: Contact = {
+  id: "b".repeat(32),
+  username: "river@chat.example.com",
+  name: "River",
+  status: "",
+  avatar: "",
+  relation: "friend",
+  bots: [{ id: 1, name: "Scout", allow_bots: false }],
+  sharing: [],
+};
+const link = `https://chat.example.com/chats/people#friend=${friend.username}`;
+
+function Friends() {
+  const engine: Engine = {
+    status: "online",
+    error: null,
+    deviceId: 1n,
+    key: "fake-device-key",
+    bots: [],
+    nodes: [],
+    defaultBrowser: false,
+    devices: [],
+    events: [],
+    pair: vi.fn(),
+    disconnect: vi.fn(),
+    send: vi.fn(),
+    decide: vi.fn(),
+    cancel: vi.fn(),
+    grant: vi.fn(),
+    revoke: vi.fn(),
+    createBot: vi.fn(),
+    refresh: vi.fn(),
+  };
+  const people = usePeople(engine, "people", null, true);
+  return <PeoplePane engine={engine} people={people} navigation={null} />;
+}
+
+function openFriends({
+  hash = "",
+  enabled = true,
+  directory = [],
+}: { hash?: string; enabled?: boolean; directory?: Contact[] } = {}) {
+  const user = userEvent.setup();
+  const writes: unknown[] = [];
+  vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+    if (typeof init.body === "string") {
+      const action: unknown = JSON.parse(init.body);
+      writes.push([path, action]);
+      return Promise.resolve(Response.json({}));
+    }
+    switch (path) {
+      case "/api/accounts":
+        return Promise.resolve(
+          Response.json({ me, members: [], can_invite: false }),
+        );
+      case "/api/people":
+        return Promise.resolve(
+          Response.json({ profile: me, rooms: [], pending: [] }),
+        );
+      case "/api/social":
+        return Promise.resolve(Response.json({ contacts: directory }));
+      case "/api/federation":
+        return Promise.resolve(
+          Response.json({
+            enabled,
+            domain: "api.example.com",
+            blocked: [],
+            allowed: [],
+          }),
+        );
+      default:
+        return Promise.reject(new Error("Unexpected request"));
+    }
+  });
+  window.history.replaceState(null, "", `/chats/people${hash}`);
+  render(<Friends />);
+  return { user, writes };
+}
+
+describe("Friend addresses", () => {
+  it("opens a friend link on the paired app without sending until confirmed", async () => {
+    const { user, writes } = openFriends({ hash: new URL(link).hash });
+    expect(
+      await screen.findByRole("textbox", { name: "Username" }),
+    ).toHaveValue(friend.username);
+    expect(window.location.hash).toBe("");
+    expect(writes).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Send request" }));
+    expect(writes).toEqual([
+      ["/api/social", { op: "request", username: friend.username }],
+    ]);
+    expect(
+      await screen.findByText(`Request queued for ${friend.username}`),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add friend" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Sent requests/u })).toBeNull();
+  });
+
+  it("rejects confusing domains, pairing links and mismatched links without truncating a valid paste", async () => {
+    const { user, writes } = openFriends();
+    await user.click(await screen.findByRole("button", { name: "Add friend" }));
+    const field = screen.getByRole("textbox", { name: "Username" });
+    const send = screen.getByRole("button", { name: "Send request" });
+    for (const value of [
+      `@${friend.username}`,
+      "river@https://chat.example.com",
+      "river@chat.example.com/path",
+      "river@127.0.0.1",
+      "river@chat.example.com:8443",
+      "river@chat.local",
+      "river@bad..example.com",
+      "https://chat.example.com/#pair=<PAIRING_TOKEN>",
+      link.replace("https://chat.", "https://other."),
+    ]) {
+      fireEvent.change(field, { target: { value } });
+      expect(send).toBeDisabled();
+    }
+    fireEvent.change(field, { target: { value: link } });
+    expect(field).toHaveValue(friend.username);
+    expect(send).toBeEnabled();
+    expect(writes).toEqual([]);
+    fireEvent.change(field, {
+      target: { value: "  River@CHAT.example.com  " },
+    });
+    await user.click(send);
+    expect(writes).toEqual([
+      ["/api/social", { op: "request", username: friend.username }],
+    ]);
+  });
+
+  it("shares the saved address from a separate QR dialog without leaking edits or pairing links", async () => {
+    const { user, writes } = openFriends();
+    expect(await screen.findByText("mina@api.example.com")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Edit profile" }));
+    await user.type(screen.getByRole("textbox", { name: "Username" }), "_new");
+    expect(screen.queryByRole("img", { name: /Friend link/u })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back to Friends" }));
+    const trigger = screen.getByRole("button", { name: "My QR code" });
+    await user.click(trigger);
+    const panel = within(screen.getByRole("dialog", { name: "My QR code" }));
+    expect(panel.getByText("Mina")).toBeVisible();
+    expect(panel.getByText("mina@api.example.com")).toBeVisible();
+    expect(panel.getByRole("img")).toHaveAccessibleName(
+      "Friend link for mina@api.example.com",
+    );
+    await user.click(panel.getByRole("button", { name: "Copy address" }));
+    expect(await navigator.clipboard.readText()).toBe("mina@api.example.com");
+    await user.click(panel.getByRole("button", { name: "Copy friend link" }));
+    expect(await navigator.clipboard.readText()).toBe(
+      "https://api.example.com/chats/people#friend=mina@api.example.com",
+    );
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it("keeps local handles and does not advertise an inactive server", async () => {
+    const { user } = openFriends({ enabled: false });
+    const edit = await screen.findByRole("button", { name: "Edit profile" });
+    expect(edit).toHaveTextContent("@mina");
+    expect(screen.queryByRole("button", { name: "My QR code" })).toBeNull();
+    await user.click(edit);
+    expect(screen.getByRole("textbox", { name: "Username" })).toHaveValue(
+      "mina",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Copy friend link" }),
+    ).toBeNull();
+  });
+
+  it("keeps room invitations out of the directory and dismisses the dialog without sending", async () => {
+    const { user, writes } = openFriends();
+    const add = await screen.findByRole("button", { name: "Add friend" });
+    expect(screen.queryByRole("button", { name: "Join room" })).toBeNull();
+    await user.click(add);
+    const dialog = within(screen.getByRole("dialog", { name: "Add friend" }));
+    expect(dialog.getByRole("button", { name: "Join room" })).toBeEnabled();
+    await user.type(dialog.getByRole("textbox", { name: "Username" }), "river");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes).toEqual([]);
+    await user.click(add);
+    expect(screen.getByRole("textbox", { name: "Username" })).toHaveValue("");
+  });
+
+  it("identifies a remote request and accepts by its pinned ID", async () => {
+    const { user, writes } = openFriends({
+      directory: [{ ...friend, relation: "incoming", bots: [] }],
+    });
+    const request = await screen.findByRole("group", {
+      name: `Request from ${friend.username}`,
+    });
+    const row = screen.getByRole("button", { name: /^River/u });
+    expect(within(row).getByText(friend.username)).toBeVisible();
+    await user.click(within(request).getByRole("button", { name: "Accept" }));
+    expect(writes).toEqual([
+      ["/api/social", { op: "accept", user: friend.id }],
+    ]);
+  });
+
+  it("matches a remote shared bot by its exact owner, not a local namesake", () => {
+    const local = { ...friend, username: "river", id: "c".repeat(32) };
+    const all = friendRecipients([local, friend]);
+    const search = (query: string) =>
+      searchRecipients(query, all, [], new Map());
+    expect(
+      search(friend.username).people.map(({ friend }) => friend.id),
+    ).toEqual([friend.id]);
+    expect(
+      search(`${friend.username} Scout`).received.map(
+        ({ friend }) => friend.id,
+      ),
+    ).toEqual([friend.id]);
+    expect(
+      search("@river Scout").received.map(({ friend }) => friend.id),
+    ).toEqual([local.id]);
+  });
+});
+
+describe("Friends snapshots", () => {
+  it("admits remote contacts beyond the local member count but never as a login identity", async () => {
+    const directory = Array.from({ length: 16 }, (_, index) => ({
+      ...friend,
+      id: index.toString(16).padStart(32, "0"),
+      username: `river${String(index)}@chat.example.com`,
+    }));
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        Response.json({
+          contacts: directory,
+          me: { ...me, username: friend.username },
+          members: [],
+          can_invite: false,
+        }),
+      ),
+    );
+    expect((await contacts("device", null))?.data.at(-1)?.username).toBe(
+      "river15@chat.example.com",
+    );
+    await expect(accounts("device", null)).rejects.toThrow("invalid");
+  });
+
+  it("retains a long timeline and excludes a person who left before the first post from expansion", async () => {
+    const departed = "d".repeat(32);
+    const member = { bot: null, allow_bots: false };
+    const chat: Local = {
+      local: true,
+      me: me.id,
+      revision: 0,
+      bot_id: null,
+      rules: "",
+      room: {
+        id: "e".repeat(32),
+        host: me.id,
+        status: "active",
+        title: "Weekend",
+        members: [
+          { ...member, id: me.id, name: me.name },
+          { ...member, id: friend.id, name: friend.name },
+          { ...member, id: departed, name: "Sky", left_after: 0 },
+        ],
+        messages: Array.from({ length: 257 }, (_, index) => ({
+          id: index.toString(16).padStart(32, "0"),
+          author: me.id,
+          via_bot: false,
+          kind: "message",
+          text: `Post ${String(index + 1)}`,
+          target: null,
+          reply_to: null,
+        })),
+      },
+    };
+    const seats = [
+      { user: me.id, bot_ids: [] },
+      { user: friend.id, bot_ids: [] },
+    ];
+    vi.stubGlobal("fetch", (path: string) =>
+      Promise.resolve(
+        Response.json(
+          path === "/api/social"
+            ? { members: seats }
+            : { profile: me, rooms: [chat], pending: [] },
+        ),
+      ),
+    );
+    const result = (await load("device", null))?.data.rooms[0];
+    if (!result) throw new Error("Missing chat");
+    expect(result.room.messages.at(-1)?.text).toBe("Post 257");
+    expect(result.room.members.at(-1)?.left_after).toBe(0);
+    expect(await roster("device", result)).toEqual(seats);
+    chat.local = false;
+    chat.room.members.pop();
+    await expect(load("device", null)).rejects.toThrow("invalid");
+  });
+});

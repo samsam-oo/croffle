@@ -32,13 +32,14 @@ pub(super) async fn load(state: &AppState, headers: &HeaderMap) -> Result<Respon
 }
 
 // Only a grant's author sees its revision. A friend's rule-only edit must
-// not even invalidate the recipient's cache. Bot names are immutable.
+// not even invalidate the recipient's cache. Include the frozen label in
+// case revocation and a new grant for the same bot happened between polls.
 async fn validator(db: &mut PgConnection, me: &str) -> Result<HeaderValue, Fault> {
     let stamp: String = sqlx::query_scalar(
         "SELECT COALESCE(json_agg((c.id, c.relation, c.revision, \
             ARRAY(SELECT s.revision FROM croffle.bot_shares s \
                   WHERE s.owner_id = $1 AND s.friend_id = c.id ORDER BY s.bot_id), \
-            ARRAY(SELECT CASE WHEN s.allow_bots THEN s.bot_id ELSE -s.bot_id END \
+            ARRAY(SELECT json_build_array(s.bot_id, s.bot_name, s.allow_bots) \
                   FROM croffle.bot_shares s WHERE s.owner_id = c.id AND s.friend_id = $1 \
                   ORDER BY s.bot_id)) ORDER BY c.id), '[]')::text \
          FROM croffle.social_contacts c WHERE c.me = $1 \

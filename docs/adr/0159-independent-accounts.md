@@ -1,6 +1,8 @@
 # 0159 — Independent accounts and shared rooms
 
 - Status: proposed
+- Items 2–4 superseded in part by [0210](0210-friends-across-engines.md)
+  (proposed): invitations and their limits remain for legacy rooms only.
 - Date: 2026-12-26
 - Deciders: project owner
 - Superseded in part by [0163](0163-local-accounts-and-friends.md)

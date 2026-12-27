@@ -1019,8 +1019,9 @@ For [ADR 0159](adr/0159-independent-accounts.md),
 [ADR 0193](adr/0193-ask-a-friends-bot-one-to-one.md),
 [ADR 0195](adr/0195-share-bots-in-friends.md),
 [ADR 0196](adr/0196-ask-several-of-a-friends-bots.md),
-[ADR 0198](adr/0198-add-people-and-bots-to-a-chat.md) and
-[ADR 0208](adr/0208-bots-for-this-chat-only.md) (proposed), distinguish
+[ADR 0198](adr/0198-add-people-and-bots-to-a-chat.md),
+[ADR 0208](adr/0208-bots-for-this-chat-only.md) and
+[ADR 0210](adr/0210-friends-across-engines.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
@@ -1105,7 +1106,7 @@ output. Report which scenarios were actually exercised:
   match; other ordering doesn't. Give an older match newer posts: offer
   it for private bots, but prefer the more recently created room for
   friends. Break ties by higher ID. Exclude hidden or archived chats, closed
-  rooms, other owners' bots with the same numbers, private Ask, remote
+  rooms, other owners' bots with the same numbers, private Ask, legacy
   rooms and rooms the caller doesn't belong to. Open without granting,
   sending or carrying draft content. Start fresh with the same selection
   and check separate history, also with slow, failed or out-of-order lookups.
@@ -1132,7 +1133,7 @@ output. Report which scenarios were actually exercised:
   Try a missing or false `history`, removals, duplicates, over-limit lists,
   missing mutual friendship, another owner's missing grant and `grants`
   (even `[]` or `null`). Check no partial access or roster change. Try
-  both operations as an outsider and against closed and independent rooms.
+  both operations as an outsider and against closed and legacy rooms.
 - From private Ask, add a second bot of the same friend. Verify the same
   history for the requester but no earlier question in the new bot's input.
   Deny the owner both roster access and additions. Try an existing target
@@ -1168,7 +1169,7 @@ output. Report which scenarios were actually exercised:
   lists, grants and a nonempty title. Try a batch in a one-bot chat, an
   ambiguous target in a multi-bot chat and a batch with one wrong bot.
   Try untargeted, wrong-target, delegated and owner posts,
-  forged retries, owner closure and use over the independent exchange.
+  forged retries, owner closure and use over the legacy exchange.
   Reject them without granting access or starting a turn.
 - Compare both accounts through open, answer, offer and cancel, including
   on another device after restart. No owner chat, transcript, search hit,
@@ -1203,8 +1204,8 @@ output. Report which scenarios were actually exercised:
   Check keyboard selection with duplicate names and a later `@` in
   ordinary text. Everyone sees the question once and every response.
   Try a missing, forged or unnecessary selector, repeated target, wrong
-  owner's bot, delegated batch and a room with space for only some
-  questions. Each must fail without posting or starting a partial turn.
+  owner's bot and delegated batch. Each must fail without posting or
+  starting a partial turn.
 - Use distinct private facts and instructions per bot. Inspect fake AI
   input for the right bot and full audience even on an owner's question.
   Delegate through the second of two bots to a friend's second bot.
@@ -1221,7 +1222,28 @@ output. Report which scenarios were actually exercised:
   Check the sender, room audience, return of only the public response,
   and separate consent for an offer. Try from a group and an automated
   turn; neither may ask through `/friends`.
-- Separately exercise a room between **independent engines**. A room
+- Check [federation](security.md#federation) starts disabled. Use separate
+  loopback engines. Exercise owner, admin, member and unpaired access to
+  policy, domain pinning across disable, mutual allowlists, blocks and
+  blocked-over-allowed precedence. Verify disabled or disallowed domains
+  cannot exchange. Refuse invalid domains, non-test HTTP, browser origins,
+  credentials, forged sender or destination, changed bodies and replays.
+- Use identical usernames locally and remotely. Check bare and local
+  `@` forms, exact `username@domain`, links and QR codes. No automatic
+  request, acceptance, account creation, pairing or grants. Try absent
+  users, crossed requests, a rename, rejection, blocking and removal.
+  Compare profile and grant visibility before and after delivery.
+- Mix local and remote friends in New chat. Check owner-only rules and
+  secrets stay home, mentions and each follow-up go to the right bot,
+  private Ask never exposes its transcript to the owner's device, and
+  revoked access ends affected chats. Add a member after 256 posts.
+  Compare complete history across engines. Stop the host, queue a guest
+  post, restart and check ordering, no duplicate and no rewritten history.
+- With three active members, leave as a bot owner. Check history up to
+  departure, no later access, no re-addition and no questions to departed
+  bots. Verify the two remaining members can continue and either can
+  close for both. Try the same without federation.
+- Separately exercise a **legacy invitation room**. A room
   invitation must not create a local account, device or friendship.
   Refuse multi-bot rosters, local bot IDs and batches in both directions.
   Check that neither an own-bot question nor `@all` can invoke local
@@ -1250,7 +1272,7 @@ output. Report which scenarios were actually exercised:
   on reconnection, no new answers and the distinction between closing a
   room and erasing history.
 - In the [first-view review](#first-view-review), distinguish joining as a
-  new member from adding one's own device or joining an independent room,
+  new member from adding one's own device or joining a legacy room,
   the whole audience from the bot addressed, a private brief
   from the generated post and a one-time answer from a standing rule.
 

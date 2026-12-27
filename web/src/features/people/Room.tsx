@@ -11,6 +11,7 @@ import { Button, Choice, cn, composes, Input, Textarea } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { PlainText } from "../chat/PlainText";
 import type { Bot } from "../connection";
+import { handle } from "./address";
 import { Conversation } from "./Conversation";
 import { ExpandPicker } from "./ExpandPicker";
 import { Inbox, pendingForBot } from "./Inbox";
@@ -23,6 +24,7 @@ import {
 import { ThreadAvatar } from "./ThreadAvatar";
 import type { SharedThread } from "./threads";
 import {
+  activeMembers,
   bytes,
   isDirectReview,
   memberLabel,
@@ -40,7 +42,8 @@ function Members({
   local,
   thread,
 }: Pick<Controls, "local"> & { readonly thread: SharedThread }) {
-  const { members, host, status } = local.room;
+  const { host, status } = local.room;
+  const members = activeMembers(local.room.members);
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-baseline gap-x-2">
@@ -48,60 +51,85 @@ function Members({
         <span className="text-sm text-muted-foreground">
           {status === "open"
             ? `${String(members.length)} of 8`
-            : "All messages visible to everyone"}
+            : status === "active"
+              ? "Everyone here can read the full history"
+              : "Chat history"}
         </span>
       </div>
       <ul className="flex flex-col gap-3">
-        {members.map((member) => (
-          <li key={member.id} className="flex items-center gap-3">
-            <ProfileAvatar
-              name={member.name}
-              avatar={
-                thread.peers?.find((peer) => peer.id === member.id)?.avatar ??
-                ""
-              }
-            />
-            <div className="min-w-0 flex-1 wrap-anywhere">
-              <div className="flex flex-wrap items-baseline gap-x-2">
-                <bdi className="font-medium">
-                  <PlainText text={memberLabel(member, members)} strict />
-                </bdi>
-                {member.id === local.me ? (
-                  <span className="text-xs text-muted-foreground">You</span>
-                ) : null}
-                {!local.local && member.id === host ? (
-                  <span className="text-xs text-muted-foreground">Host</span>
-                ) : null}
-              </div>
-              {roomBots(member).map((bot) => (
-                <p
-                  key={bot.id ?? "single"}
-                  className="text-sm text-muted-foreground"
-                >
-                  Bot{" "}
-                  <bdi className="font-medium text-foreground">
+        {members.map((member) => {
+          const peer = thread.peers?.find((peer) => peer.id === member.id);
+          return (
+            <li key={member.id} className="flex items-center gap-3">
+              <ProfileAvatar name={member.name} avatar={peer?.avatar ?? ""} />
+              <div className="min-w-0 flex-1 wrap-anywhere">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <bdi className="font-medium">
                     <PlainText
-                      text={roomBotLabel(members, member.id, bot.id)}
+                      text={memberLabel(member, local.room.members)}
                       strict
                     />
                   </bdi>
-                  {status === "closed"
-                    ? null
-                    : !local.local
-                      ? bot.allow_bots
-                        ? " · Answers people and bots"
-                        : " · Answers people only"
-                      : member.id === local.me
-                        ? " · Shared with everyone here"
-                        : bot.allow_bots
-                          ? " · Answers you and your bots"
-                          : " · Answers you, not your bots"}
-                </p>
-              ))}
-            </div>
-          </li>
-        ))}
+                  {peer?.username ? (
+                    <bdi dir="ltr" className="text-sm text-muted-foreground">
+                      {handle(peer.username)}
+                    </bdi>
+                  ) : null}
+                  {member.id === local.me ? (
+                    <span className="text-xs text-muted-foreground">You</span>
+                  ) : null}
+                  {!local.local && member.id === host ? (
+                    <span className="text-xs text-muted-foreground">Host</span>
+                  ) : null}
+                </div>
+                {roomBots(member).map((bot) => (
+                  <p
+                    key={bot.id ?? "single"}
+                    className="text-sm text-muted-foreground"
+                  >
+                    Bot{" "}
+                    <bdi className="font-medium text-foreground">
+                      <PlainText
+                        text={roomBotLabel(
+                          local.room.members,
+                          member.id,
+                          bot.id,
+                        )}
+                        strict
+                      />
+                    </bdi>
+                    {status === "closed"
+                      ? null
+                      : !local.local
+                        ? bot.allow_bots
+                          ? " · Answers people and bots"
+                          : " · Answers people only"
+                        : member.id === local.me
+                          ? " · Shared with everyone here"
+                          : bot.allow_bots
+                            ? " · Answers you and your bots"
+                            : " · Answers you, not your bots"}
+                  </p>
+                ))}
+              </div>
+            </li>
+          );
+        })}
       </ul>
+      {members.length !== local.room.members.length ? (
+        <p className="text-sm wrap-anywhere text-muted-foreground">
+          Left the chat:{" "}
+          <bdi>
+            <PlainText
+              text={local.room.members
+                .filter((member) => member.left_after !== undefined)
+                .map((member) => memberLabel(member, local.room.members))
+                .join(", ")}
+              strict
+            />
+          </bdi>
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -380,16 +408,32 @@ function DirectDetails({
   );
 }
 
-function CloseRoom({ local, busy, submit }: Controls) {
+function CloseRoom({
+  local,
+  busy,
+  submit,
+  group = false,
+}: Controls & { readonly group?: boolean }) {
   const [confirm, setConfirm] = useState(false);
   const host = local.room.host === local.me;
   const direct = local.room.direct;
+  const action = direct
+    ? "Close chat"
+    : !local.local
+      ? "Close for everyone"
+      : group
+        ? "Leave chat"
+        : "Close for both";
   return confirm ? (
     <div className="flex flex-col gap-3 text-sm">
       <p>
         {direct
           ? "Close this chat? Past messages stay readable."
-          : "Close for everyone? Messaging and bot access end here. Past copies remain."}
+          : !local.local
+            ? "Close for everyone? Messaging and bot access end here. Past copies remain."
+            : group
+              ? "Leave this chat? You and your bots will leave. Others can keep chatting. You can still read earlier messages."
+              : "Leaving closes this chat for both of you. Earlier messages stay readable."}
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -408,7 +452,7 @@ function CloseRoom({ local, busy, submit }: Controls) {
             submit({ op: "close", room: local.room.id });
           }}
         >
-          {direct ? "Close chat" : "Close for everyone"}
+          {action}
         </Button>
       </div>
     </div>
@@ -421,7 +465,13 @@ function CloseRoom({ local, busy, submit }: Controls) {
         setConfirm(true);
       }}
     >
-      {direct ? "Close chat" : host ? "Close room" : "Leave room"}
+      {direct
+        ? "Close chat"
+        : local.local
+          ? "Leave chat"
+          : host
+            ? "Close room"
+            : "Leave room"}
     </Button>
   );
 }
@@ -460,10 +510,9 @@ export function Room({
   const detailsId = useId();
   const reviewId = useId();
   const controls = { local, busy, submit };
+  const members = activeMembers(room.members);
   const active = room.status === "active";
-  const owner = active
-    ? room.members.find(({ id }) => id === local.me)
-    : undefined;
+  const owner = active ? members.find(({ id }) => id === local.me) : undefined;
   const sharing =
     !room.direct && owner !== undefined && roomBots(owner).length > 0;
   const detailsLabel = sharing ? "Members & sharing" : "Chat details";
@@ -480,7 +529,7 @@ export function Room({
     setDetails(false);
     title.current?.focus();
   }
-  const people = room.members.length;
+  const people = members.length;
   const participants = roomParticipants(room.members);
   const bots = participants.length;
   const counts = people > 2 || bots > 0;
@@ -655,7 +704,9 @@ export function Room({
               {sharing ? (
                 <Sharing {...controls} owner={owner} expanded={expanded} />
               ) : null}
-              {expanded && active ? <CloseRoom {...controls} /> : null}
+              {expanded && owner ? (
+                <CloseRoom key={people} {...controls} group={people > 2} />
+              ) : null}
             </div>
           </Conversation>
         </>

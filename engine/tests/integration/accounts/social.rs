@@ -10,6 +10,7 @@ use crate::support::Harness;
 mod answers;
 mod direct;
 mod expand;
+mod federation;
 mod group;
 
 fn contact<'a>(snapshot: &'a Value, peer: &Device) -> &'a Value {
