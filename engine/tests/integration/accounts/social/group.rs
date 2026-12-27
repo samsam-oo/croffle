@@ -29,8 +29,8 @@ async fn every_bot_needs_the_whole_audience_before_any_new_grant_survives() {
     let group = json!({"op":"chat", "title":"Trip", "bot_id":null, "bot_ids":[guide, scout],
         "members":[{"user":bob.user, "bot_id":null, "bot_ids":[planner, maps]},
                    {"user":carol.user, "bot_id":null}],
-        "shares":[{"bot_id":guide, "users":[bob.user], "rules":"Hikes only."},
-                  {"bot_id":scout, "users":[carol.user], "rules":"Public parks only."}]});
+        "shares":[{"bot_id":guide, "users":[bob.user]},
+                  {"bot_id":scout, "users":[carol.user]}]});
     let before = alice.get(SOCIAL).await;
     // Alice owns the same bot number and grants it, but Bob hasn't granted Planner to Carol.
     alice.deny(SOCIAL, &group).await;
@@ -46,19 +46,24 @@ async fn every_bot_needs_the_whole_audience_before_any_new_grant_survives() {
     // Reject stale consent, incomplete grants and attempts to share a bot from another workspace.
     for shares in [
         json!([group["shares"][1]]),
-        json!([group["shares"][1], {"bot_id":guide, "users":[carol.user,bob.user], "rules":"Replace"}]),
+        json!([group["shares"][1], {"bot_id":guide, "users":[carol.user,bob.user]}]),
         json!([group["shares"][0], group["shares"][1], group["shares"][0]]),
     ] {
         let mut bad = group.clone();
         bad["shares"] = shares;
         alice.deny(SOCIAL, &bad).await;
     }
+    for rules in ["", "Public parks only."] {
+        let mut invalid = group.clone();
+        invalid["shares"][1]["rules"] = json!(rules);
+        alice.deny(SOCIAL, &invalid).await;
+    }
     let mut foreign = group.clone();
     foreign["bot_ids"][0] = journal.clone();
-    foreign["shares"][0] = json!({"bot_id":journal,"users":[bob.user,carol.user],"rules":""});
+    foreign["shares"][0] = json!({"bot_id":journal,"users":[bob.user,carol.user]});
     alice.deny(SOCIAL, &foreign).await;
     let mut mixed = group.clone();
-    mixed["share"] = json!({"users":[bob.user],"rules":""});
+    mixed["share"] = json!({"users":[bob.user]});
     alice.deny(SOCIAL, &mixed).await;
     assert_eq!(alice.get(SOCIAL).await, before);
     assert_eq!(carol.get(PEOPLE).await["rooms"], json!([]));
@@ -67,11 +72,11 @@ async fn every_bot_needs_the_whole_audience_before_any_new_grant_survives() {
     let after = alice.get(SOCIAL).await;
     assert_eq!(
         contact(&after, &bob)["sharing"],
-        json!([old_scout, grant(&guide, false, "Hikes only.")])
+        json!([old_scout, grant(&guide, false, "")])
     );
     assert_eq!(
         contact(&after, &carol)["sharing"],
-        json!([grant(&scout, false, "Public parks only."), old_guide])
+        json!([grant(&scout, false, ""), old_guide])
     );
     alice.deny(SOCIAL, &group).await;
     carol
@@ -103,7 +108,7 @@ async fn every_bot_needs_the_whole_audience_before_any_new_grant_survives() {
         let visible = snapshot.to_string();
         for private in [
             "Journal",
-            "Hikes only.",
+            "Never give exact addresses.",
             "Only next week.",
             "Do not name past clients.",
         ] {

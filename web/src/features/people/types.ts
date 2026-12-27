@@ -91,12 +91,8 @@ export type SocialAction =
       bot_id: number | null;
       bot_ids?: readonly number[];
       title: string;
-      share?: { users: readonly string[]; rules: string };
-      shares?: readonly {
-        bot_id: number;
-        users: readonly string[];
-        rules: string;
-      }[];
+      share?: { users: readonly string[] };
+      shares?: readonly { bot_id: number; users: readonly string[] }[];
     };
 
 export interface PeopleApi {

@@ -165,7 +165,7 @@ async fn chat_shares_only_the_callers_bot_with_the_confirmed_recipient() {
     let mut chat = dm(&alice);
     chat["share"] = Value::Null;
     bob.deny(SOCIAL, &chat).await;
-    chat["share"] = json!({"users":[alice.user], "rules":rule});
+    chat["share"] = json!({"users":[alice.user]});
     bob.deny(SOCIAL, &chat).await;
     chat["bot_id"] = planner.clone();
     for users in [
@@ -177,8 +177,14 @@ async fn chat_shares_only_the_callers_bot_with_the_confirmed_recipient() {
         chat["share"]["users"] = users;
         bob.deny(SOCIAL, &chat).await;
     }
-    chat["share"] = json!({"users":[alice.user], "rules":"가".repeat(1366)});
-    bob.deny(SOCIAL, &chat).await;
+    chat["share"]["users"] = json!([alice.user]);
+    for rules in ["", rule] {
+        let mut invalid = chat.clone();
+        invalid["share"]["rules"] = json!(rules);
+        bob.deny(SOCIAL, &invalid).await;
+    }
+    let oversized = grant(planner, false, &"가".repeat(1366));
+    bob.deny(SOCIAL, &share(&alice, &[&oversized])).await;
     let before = bob.get(SOCIAL).await;
     for friend in [&alice, &carol] {
         assert_eq!(contact(&before, friend)["sharing"], json!([]));
@@ -188,17 +194,24 @@ async fn chat_shares_only_the_callers_bot_with_the_confirmed_recipient() {
     // Alice has no bot, even though this number exists in Bob's workspace.
     let mut forged = dm(&bob);
     forged["bot_id"] = planner.clone();
-    forged["share"] = json!({"users":[bob.user], "rules":""});
+    forged["share"] = json!({"users":[bob.user]});
     alice.deny(SOCIAL, &forged).await;
 
-    chat["share"]["rules"] = json!(rule);
     let created = bob.post(SOCIAL, &chat).await;
     let after = bob.get(SOCIAL).await;
     assert_eq!(
         contact(&after, &alice)["sharing"],
-        json!([grant(planner, false, rule)])
+        json!([grant(planner, false, "")])
     );
     assert_eq!(contact(&carol.get(SOCIAL).await, &bob)["bots"], json!([]));
+
+    // Instructions added later in Friends stay private.
+    let edited = grant(planner, false, rule);
+    bob.post(SOCIAL, &share(&alice, &[&edited])).await;
+    assert_eq!(
+        contact(&bob.get(SOCIAL).await, &alice)["sharing"],
+        json!([edited])
+    );
     let visible = alice.get(SOCIAL).await;
     assert_eq!(
         contact(&visible, &bob)["bots"],
@@ -236,7 +249,7 @@ async fn group_chat_commits_only_missing_grants_and_only_if_every_bot_can_join()
 
     let mut group = json!({"op":"chat", "bot_id":scout, "title":"Trip", "members":[
         {"user":bob.user, "bot_id":planner}, {"user":carol.user, "bot_id":null}
-    ], "share":{"users":[bob.user,carol.user], "rules":""}});
+    ], "share":{"users":[bob.user,carol.user]}});
     // Alice's consent cannot grant Bob's bot to Carol, even when IDs coincide.
     let before = alice.get(SOCIAL).await;
     alice.deny(SOCIAL, &group).await;
@@ -263,16 +276,16 @@ async fn group_chat_commits_only_missing_grants_and_only_if_every_bot_can_join()
 
     // A stale confirmation cannot replace Carol's rules or silently regrant Bob.
     alice.post(SOCIAL, &share(&bob, &[&weather])).await;
-    group["share"]["rules"] = json!("Trails only.");
+    let trails = grant(scout, true, "Trails only.");
+    alice.post(SOCIAL, &share(&carol, &[&trails])).await;
     assert_eq!(alice.write(SOCIAL, &group).await.status, 409);
     group.as_object_mut().expect("chat").remove("share");
     alice.deny(SOCIAL, &group).await;
-    group["share"] = json!({"users":[bob.user], "rules":"Trails only."});
+    group["share"] = json!({"users":[bob.user]});
     alice.post(SOCIAL, &group).await;
     let updated = alice.get(SOCIAL).await;
-    let trails = grant(scout, false, "Trails only.");
-    assert_eq!(contact(&updated, &bob)["sharing"], json!([trails, weather]));
-    assert_eq!(contact(&updated, &carol)["sharing"], json!([shared]));
+    assert_eq!(contact(&updated, &bob)["sharing"], json!([shared, weather]));
+    assert_eq!(contact(&updated, &carol)["sharing"], json!([trails]));
     assert_eq!(
         contact(&bob.get(SOCIAL).await, &carol)["sharing"],
         json!([dates])

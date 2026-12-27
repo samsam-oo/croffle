@@ -86,10 +86,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   ([0203](docs/adr/0203-new-chat-starts-fresh.md), proposed).
   A private draft adds no bots automatically. No private history, draft,
   attachments or model choice go into the room. Each bot must be shared
-  with every other person. Review missing access for each of your bots.
-  "Share and start chat" grants ongoing access only to the friends listed
-  for that bot, not their bots. Existing grants stay unchanged
-  ([0187](docs/adr/0187-bring-your-bot-to-new-chat.md), proposed).
+  with every other person. "Review sharing" lists who needs access to
+  each of your bots. "Share and start chat" grants ongoing access to
+  those friends, not their bots, without setting private instructions.
+  Existing grants stay unchanged
+  ([0187](docs/adr/0187-bring-your-bot-to-new-chat.md) and
+  [0205](docs/adr/0205-review-sharing-without-instructions.md), proposed).
   In Friends, "Share bots" uses the same bottom sheet on phones and
   compact dialog on desktop as the New chat picker. Search bots, check
   one to eight and review the count and warnings about AI use and
@@ -1536,7 +1538,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   bottom sheet on phones or a dialog on desktop.
   In both New chat and Share bots, "Selected" shows just the checked
   entries for review and removal.
-  "To" preselects the draft's bots. "Add people" starts empty.
+  "To" preselects the draft's bots. "Add people" at the end of the
+  "To" row starts empty.
   Adding the first friend clears the preselected bots; check them again
   to include them in the shared chat. For a private chat, confirm one or
   more bots with "Write message". Only single-bot drafts show an account
@@ -3142,6 +3145,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime. [0201](docs/adr/0201-import-a-bot.md) drafts local review and explicit creation with disabled skills. |
 | Mobile conversation details and selection review | proposed | [0204](docs/adr/0204-mobile-conversation-details.md) drafts the group participant list, return to a filtered Inbox and Selected in New chat and Share bots. |
 | Mobile tabs and New chat | proposed | Owner direction, 2026-12-27: a Settings tab, light feedback on every tab tap, better placement for Unread only and a bottom-aligned new chat. [0202](docs/adr/0202-mobile-tabs-and-new-chat.md) drafts the layouts and feedback. |
+| Review sharing without instructions in New chat | proposed | Owner direction, 2026-12-27: remove per-bot instructions when starting a group chat. [0205](docs/adr/0205-review-sharing-without-instructions.md) keeps explicit consent and supersedes 0187 and 0195 in part. |
 | New chat starts fresh | proposed | Owner direction, 2026-12-27: start fresh even with the same group and offer the most recent exact match separately. [0203](docs/adr/0203-new-chat-starts-fresh.md) supersedes two-person reuse in New chat only. |
 | Mobile messenger navigation | proposed | Owner direction, 2026-12-27: separate mobile screens with a navigation bar. [0200](docs/adr/0200-mobile-messenger-navigation.md) drafts the bottom bar and message previews by default below 64rem. |
 | Provider web search and source reading | proposed | Owner direction, 2026-12-27: enable provider research with visible queries and sources, keeping approvals, audit and the interactive browser. [0199](docs/adr/0199-provider-web-search.md) drafts the launch policy and log limits. Open: separate permission. |

@@ -1108,12 +1108,17 @@ output. Report which scenarios were actually exercised:
   rooms and rooms the caller doesn't belong to. Open without granting,
   sending or carrying draft content. Start fresh with the same selection
   and check separate history, also with slow, failed or out-of-order lookups.
-- Mix old and missing grants for different friends on each bot. Review
-  names and instructions per bot. Change the people or bots: consent and
-  unsaved instructions must reset. Confirm, then check only the listed
-  people gain access, not their bots. Existing rules must survive. Try
-  mixed `share` and `shares`, stale or duplicate grants and one bot with
-  a missing grant from another owner. No partial grants or room.
+- Mix old and missing grants for different friends on each bot. Check
+  that [Review sharing](adr/0205-review-sharing-without-instructions.md)
+  lists only the missing recipients per bot, with no instruction fields.
+  Change the people, bots or missing grants: consent must reset. Confirm
+  and check only the listed people gain access, not their bots. New
+  grants must have empty instructions. Existing permissions and
+  instructions must survive.
+  Try `rules` (even empty) or another extra field in `share` and in a
+  `shares` entry, with and without `fresh`. Try mixed forms, stale or
+  duplicate grants and a missing grant from another owner. Each failure
+  must leave no new grants or room.
 - As a member other than the starter, [add people and bots](security.md#adding-people-and-bots)
   together after a post. Check the audience, full-history warning and
   explicit grants on a narrow screen and by keyboard. Cancel, then confirm.

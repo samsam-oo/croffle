@@ -1,10 +1,9 @@
-import { ChevronDown } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { Button, cn, Input, Textarea } from "../../ui";
+import { Button, cn, Input } from "../../ui";
 import { openThread } from "../people/People";
 import { suggestChat, type ChatSuggestion } from "../people/api";
-import type { Grant, PeopleApi, SocialAction } from "../people/types";
+import type { Grant, PeopleApi } from "../people/types";
 import { ExistingChat } from "./ExistingChat";
 import { PlainText } from "./PlainText";
 import type { FriendRecipient, Recipients } from "./recipients";
@@ -22,8 +21,6 @@ interface Addition {
   readonly users: readonly string[];
   readonly handles: string;
 }
-
-type Shares = NonNullable<Extract<SocialAction, { op: "chat" }>["shares"]>;
 
 function botSelection(ids: Recipients) {
   return ids.length > 1
@@ -146,7 +143,7 @@ export function SharedStart({
   const share = additions.length > 0;
 
   // Replace even a focused action on a permission change. Unrelated polls
-  // must not interrupt the review or discard private instructions.
+  // must not interrupt the review.
   const me = people.accounts.me.id;
   const [review, setReview] = useState({
     engineKey,
@@ -202,8 +199,8 @@ export function SharedStart({
     }
   }, [review.title]);
 
-  function start(shares: Shares = []) {
-    const first = shares[0];
+  function start() {
+    const first = additions[0];
     void people
       .social(
         {
@@ -218,8 +215,13 @@ export function SharedStart({
           ...(first === undefined
             ? {}
             : bots.length === 1
-              ? { share: { users: first.users, rules: first.rules } }
-              : { shares }),
+              ? { share: { users: first.users } }
+              : {
+                  shares: additions.map(({ id, users }) => ({
+                    bot_id: id,
+                    users,
+                  })),
+                }),
         },
         setError,
       )
@@ -331,11 +333,6 @@ export function SharedStart({
   );
 }
 
-interface Instructions {
-  readonly value: string;
-  readonly tooLong: boolean;
-}
-
 function SharingReview({
   additions,
   disabled,
@@ -347,13 +344,10 @@ function SharingReview({
   readonly disabled: boolean;
   readonly onReviewChange: (reviewing: boolean) => void;
   readonly onBack: () => void;
-  readonly onShare: (shares: Shares) => void;
+  readonly onShare: () => void;
 }) {
   const disclosureId = useId();
   const disclosure = useRef<HTMLParagraphElement>(null);
-  const [rules, setRules] = useState<Readonly<Record<number, Instructions>>>(
-    {},
-  );
   useLayoutEffect(() => {
     onReviewChange(true);
     disclosure.current?.focus();
@@ -375,21 +369,21 @@ function SharingReview({
           sharing in Friends. Replies may reveal private memory.
         </p>
         {additions.map(({ id, label, handles }) => (
-          <BotSharing
+          <div
             key={id}
-            disclosureId={`${disclosureId}-${String(id)}`}
-            label={label}
-            handles={handles}
-            multiple={additions.length > 1}
-            disabled={disabled}
-            rules={rules[id]}
-            onChange={(value) => {
-              setRules({
-                ...rules,
-                [id]: { value, tooLong: byteLength(value) > 4096 },
-              });
-            }}
-          />
+            role="group"
+            aria-labelledby={`${disclosureId}-${String(id)}`}
+            className="wrap-anywhere"
+          >
+            <p id={`${disclosureId}-${String(id)}`}>
+              <span className="sr-only">Share</span>{" "}
+              <bdi className="font-medium">
+                <PlainText text={label} strict />
+              </bdi>{" "}
+              <span aria-hidden="true">→</span>
+              <span className="sr-only">with</span> {handles}
+            </p>
+          </div>
         ))}
       </div>
       <div
@@ -403,107 +397,16 @@ function SharingReview({
         </Button>
         <Button
           className="min-w-0 px-2 whitespace-normal"
-          disabled={disabled || additions.some(({ id }) => rules[id]?.tooLong)}
+          disabled={disabled}
           aria-describedby={[
             disclosureId,
             ...additions.map(({ id }) => `${disclosureId}-${String(id)}`),
           ].join(" ")}
-          onClick={() => {
-            onShare(
-              additions.map(({ id, users }) => {
-                const text = rules[id]?.value ?? "";
-                return { bot_id: id, users, rules: text.trim() ? text : "" };
-              }),
-            );
-          }}
+          onClick={onShare}
         >
           Share and start chat
         </Button>
       </div>
     </>
-  );
-}
-
-function BotSharing({
-  disclosureId,
-  label,
-  handles,
-  multiple,
-  disabled,
-  rules,
-  onChange,
-}: {
-  readonly disclosureId: string;
-  readonly label: string;
-  readonly handles: string;
-  readonly multiple: boolean;
-  readonly disabled: boolean;
-  readonly rules: Instructions | undefined;
-  readonly onChange: (value: string) => void;
-}) {
-  const instructionsId = useId();
-  const errorId = useId();
-  const [expanded, setExpanded] = useState(false);
-  const name = multiple
-    ? `Private instructions for ${label}`
-    : "Private instructions";
-  return (
-    <div
-      role="group"
-      aria-labelledby={disclosureId}
-      className="flex min-w-0 flex-col gap-1 border-t border-border pt-2"
-    >
-      <p id={disclosureId} className="wrap-anywhere">
-        Share{" "}
-        <bdi className="font-medium">
-          <PlainText text={label} strict />
-        </bdi>{" "}
-        with <span className="font-medium">{handles}</span>
-      </p>
-      <Button
-        size="sm"
-        variant="ghost"
-        className="self-start px-1"
-        aria-expanded={expanded}
-        aria-controls={expanded ? instructionsId : undefined}
-        disabled={disabled || rules?.tooLong}
-        onClick={() => {
-          setExpanded(!expanded);
-        }}
-      >
-        Private instructions{" "}
-        {multiple ? (
-          <span className="sr-only">
-            {" "}
-            for <PlainText text={label} strict />
-          </span>
-        ) : null}
-        {!expanded && rules?.value.trim() ? " (added)" : null}
-        <ChevronDown
-          aria-hidden="true"
-          className={cn("size-4", expanded && "rotate-180")}
-        />
-      </Button>
-      {expanded ? (
-        <Textarea
-          id={instructionsId}
-          aria-label={name}
-          value={rules?.value ?? ""}
-          disabled={disabled}
-          maxLength={4097}
-          autoComplete="off"
-          aria-invalid={rules?.tooLong}
-          aria-describedby={rules?.tooLong ? errorId : disclosureId}
-          onChange={(event) => {
-            onChange(event.target.value);
-          }}
-        />
-      ) : null}
-      {rules?.tooLong ? (
-        <p id={errorId} role="alert" className="text-destructive">
-          Use at most 4,096 bytes for these instructions.
-        </p>
-      ) : null}
-    </div>
   );
 }

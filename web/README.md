@@ -103,9 +103,10 @@ The chat list is `src/features/roster/` and **New chat** is in
 composer. On mobile the first-message draft sits at the bottom of the
 visible screen, above the keyboard when open. From a private draft, **To**
 and **Add people** show friends and bots in a bottom sheet on phones.
-Desktop keeps the centered draft and dialog. **To** starts with the draft's bots
-checked; **Add people** starts empty. For a private chat, check one or
-more of your bots and choose **Write message**. **Cancel** returns to your draft.
+Desktop keeps the centered draft and dialog. **To** starts with the draft's
+bots checked. **Add people** at the end of the **To** row starts empty.
+For a private chat, check one or more of your bots and choose **Write
+message**. **Cancel** returns to your draft.
 Escape clears a search first, then closes the dialog. Use
 `@mina` to search only friends by username or `@mina Atlas` to find a
 bot named Atlas that Mina shared with you. Choosing that bot includes
@@ -133,13 +134,13 @@ ID. Opening that chat sends no message, copies no draft and shares no bot.
 **Friends → Message** can still reopen a two-person conversation.
 
 Each bot must be shared with every other person.
-Choose **Review sharing** to review missing grants and
-optional **Private instructions** separately for each bot you own.
-In **New chat**, only **Share and start chat** sends [new grants](../docs/security.md#local-room-access)
-with the room request. They let the listed friends, not their bots, ask
-that bot until revoked in **Friends**. Existing grants don't change.
-Changing the people or bots resets unsaved instructions and consent
-([ADR 0187](../docs/adr/0187-bring-your-bot-to-new-chat.md), proposed).
+**Review sharing** lists the friends who would gain access to each of
+your bots. Changing the people, bots or missing access resets consent.
+Only **Share and start chat** sends [new grants](../docs/security.md#local-room-access)
+with the room request. They start without instructions and let the listed
+friends, not their bots, ask that bot until revoked in **Friends**.
+Existing grants don't change
+([ADR 0205](../docs/adr/0205-review-sharing-without-instructions.md), proposed).
 
 In **Friends**, **Ask** as **Myself** opens a
 [one-to-one chat](../README.md#ask-a-friends-bot-one-to-one) with a
