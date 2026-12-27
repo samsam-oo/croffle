@@ -562,77 +562,62 @@ export function Inbox({
   }
 
   return (
-    <section
-      ref={list}
-      aria-labelledby={titleId}
-      className="
-        min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain
-        max-lg:bg-sidebar
-      "
-    >
-      <div
+    <>
+      <header
         className="
-          mx-auto flex w-full flex-col gap-3 px-4 pb-4
-          lg:thread-width lg:px-6 lg:pt-4 lg:safe-bottom
+          mx-auto flex w-full shrink-0 flex-col gap-3 px-4
+          lg:thread-width lg:px-6 lg:pt-4
         "
       >
-        <header
+        <div
           className="
-            sticky top-0 z-sticky bg-sidebar
-            max-lg:-mb-2
-            lg:bg-background
+            flex items-center gap-2
+            max-lg:-mx-4 max-lg:-mb-2 max-lg:tab-header
+            lg:min-h-12 lg:py-1
           "
         >
-          <div
+          {back}
+          <h2
+            id={titleId}
             className="
-              flex items-center gap-2
-              max-lg:-mx-4 max-lg:tab-header max-lg:bg-sidebar
-              lg:min-h-12 lg:py-1
+              mr-auto text-xl font-semibold
+              max-lg:text-2xl max-lg:tracking-tight
             "
           >
-            {back}
-            <h2
-              id={titleId}
-              className="
-                mr-auto text-xl font-semibold
-                max-lg:text-2xl max-lg:tracking-tight
-              "
+            Inbox
+          </h2>
+          {mobile && unreadFilter}
+          {mobile ? (
+            <Tooltip label="Mark all read" align="end" placement="below">
+              {(trigger) => (
+                <Button
+                  {...trigger}
+                  variant="ghost"
+                  size="sm"
+                  className="
+                    text-base
+                    max-sm:w-12 max-sm:px-0
+                  "
+                  disabled={!online || unread === 0}
+                  onClick={markAllRead}
+                >
+                  <CheckCheck aria-hidden="true" className="size-5" />
+                  <span className="max-sm:hidden">Mark all read</span>
+                </Button>
+              )}
+            </Tooltip>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!online || unread === 0}
+              onClick={markAllRead}
             >
-              Inbox
-            </h2>
-            {mobile && unreadFilter}
-            {mobile ? (
-              <Tooltip label="Mark all read" align="end" placement="below">
-                {(trigger) => (
-                  <Button
-                    {...trigger}
-                    variant="ghost"
-                    size="sm"
-                    className="
-                      text-base
-                      max-sm:w-12 max-sm:px-0
-                    "
-                    disabled={!online || unread === 0}
-                    onClick={markAllRead}
-                  >
-                    <CheckCheck aria-hidden="true" className="size-5" />
-                    <span className="max-sm:hidden">Mark all read</span>
-                  </Button>
-                )}
-              </Tooltip>
-            ) : (
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={!online || unread === 0}
-                onClick={markAllRead}
-              >
-                <CheckCheck aria-hidden="true" className="size-4" />
-                Mark all read
-              </Button>
-            )}
-          </div>
-        </header>
+              <CheckCheck aria-hidden="true" className="size-4" />
+              Mark all read
+            </Button>
+          )}
+        </div>
         <div
           className="
             flex flex-wrap items-center justify-between gap-x-2 gap-y-1
@@ -674,60 +659,77 @@ export function Inbox({
           </div>
           {!mobile && unreadFilter}
         </div>
-        {!online ? (
-          <p
-            role="status"
-            className="
-              px-2 text-sm text-muted-foreground
-              max-lg:text-base
-            "
-          >
-            Inbox will update when you reconnect.
-          </p>
-        ) : error ? (
-          <div
-            className="
-              flex flex-wrap items-center justify-between gap-2 rounded-xl
-              bg-surface p-3
-            "
-          >
+      </header>
+      <section
+        ref={list}
+        aria-labelledby={titleId}
+        tabIndex={0}
+        className="
+          min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4
+          lg:scroll-bottom
+        "
+      >
+        <div
+          className="
+            mx-auto flex w-full flex-col gap-3 px-4 pt-3
+            lg:thread-width lg:px-6
+          "
+        >
+          {!online ? (
             <p
-              role="alert"
+              role="status"
               className="
-                text-sm text-destructive
+                px-2 text-sm text-muted-foreground
                 max-lg:text-base
               "
             >
-              Could not update Inbox. Changes may not have been saved.
+              Inbox will update when you reconnect.
             </p>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="max-lg:text-base"
-              onClick={state.refresh}
+          ) : error ? (
+            <div
+              className="
+                flex flex-wrap items-center justify-between gap-2 rounded-xl
+                bg-surface p-3
+              "
             >
-              Try again
-            </Button>
-          </div>
-        ) : loading && items.length === 0 ? (
-          <p
-            role="status"
-            className="
-              py-8 text-center text-sm text-muted-foreground
-              max-lg:text-base
-            "
-          >
-            Loading Inbox…
-          </p>
-        ) : null}
-        {activity("Needs attention")}
-        {filtered || preview ? (
-          emptyState
-        ) : (
-          <InboxIdeas engine={engine} fallback={emptyState} />
-        )}
-        {timeline.map(activity)}
-      </div>
-    </section>
+              <p
+                role="alert"
+                className="
+                  text-sm text-destructive
+                  max-lg:text-base
+                "
+              >
+                Could not update Inbox. Changes may not have been saved.
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="max-lg:text-base"
+                onClick={state.refresh}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : loading && items.length === 0 ? (
+            <p
+              role="status"
+              className="
+                py-8 text-center text-sm text-muted-foreground
+                max-lg:text-base
+              "
+            >
+              Loading Inbox…
+            </p>
+          ) : null}
+          {activity("Needs attention")}
+          {filtered || preview ? (
+            emptyState
+          ) : (
+            <InboxIdeas engine={engine} fallback={emptyState} />
+          )}
+          {timeline.map(activity)}
+        </div>
+      </section>
+    </>
   );
 }
