@@ -11,6 +11,7 @@ import {
 
 import { Button, Checkbox, cn, Input } from "../../ui";
 import { PlainText } from "../chat/PlainText";
+import { useTransferDrop } from "../chat/useFileDrop";
 import { Problem } from "../settings/Problem";
 import {
   readBotImport,
@@ -26,6 +27,7 @@ import {
   type DesktopBot,
 } from "./desktopImport";
 import { DesktopImportSource, type DesktopChoice } from "./DesktopImportSource";
+import { DropImportError, droppedImportFiles } from "./droppedImport";
 import { entry, ReviewItem, ReviewPages, type Entry } from "./ImportReview";
 import { discoverLocalImports, type LocalImport } from "./localImport";
 import { NodeImportSource } from "./NodeImportSource";
@@ -142,11 +144,13 @@ function selection(entries: readonly Entry[]) {
 /** Completed picks accumulate. Only the latest in-flight read may add items. */
 function ImportPicker({ engineKey, value, onChange }: ImportProps) {
   const problemId = useId();
+  const dropId = useId();
   const folder = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const latest = useRef(0);
   const [nodeKey, setNodeKey] = useState(0);
   const [local, setLocal] = useState<readonly LocalImport[] | null>(null);
+  const [dropProblem, setDropProblem] = useState<string | null>(null);
   const [desktop, setDesktop] = useState<DesktopChoice | null>(null);
   const [pending, setPending] = useState<
     "node" | "finding" | "loading" | "reading" | null
@@ -165,6 +169,7 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
     latest.current++;
     onChange(null);
     setPending(null);
+    setDropProblem(null);
   }, [onChange]);
 
   const nodePending = useCallback(
@@ -238,11 +243,8 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
       (bots) => {
         finish(bots, null);
       },
-      () => {
-        finish(
-          [],
-          "Could not search this computer. Choose a folder or files instead.",
-        );
+      (reason: unknown) => {
+        finish([], desktopImportProblem(reason, "discovery"));
       },
     );
   }
@@ -285,14 +287,12 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
     input?.click();
   }
 
-  function choose(event: ChangeEvent<HTMLInputElement>) {
-    const picked = event.currentTarget.files;
-    if (!picked?.length || local === null) return;
-    const next = Array.from(picked);
+  function previewLocal(next: readonly File[]) {
     setDesktop(null);
-    event.currentTarget.value = "";
-    const matches =
-      event.currentTarget === folder.current ? discoverLocalImports(next) : [];
+    setDropProblem(null);
+    const matches = next[0]?.webkitRelativePath
+      ? discoverLocalImports(next)
+      : [];
     if (matches.length > 1) {
       resetSource();
       setLocal(matches);
@@ -301,6 +301,36 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
     setLocal([]);
     load(matches[0]?.files ?? next);
   }
+
+  function choose(event: ChangeEvent<HTMLInputElement>) {
+    const picked = event.currentTarget.files;
+    if (!picked?.length || local === null) return;
+    previewLocal(Array.from(picked));
+    event.currentTarget.value = "";
+  }
+
+  const drop = useTransferDrop(local !== null, (event) => {
+    event.stopPropagation();
+    if (files.current?.matches(":disabled")) return;
+    resetSource();
+    const id = latest.current;
+    setLocal([]);
+    setPending("reading");
+    void droppedImportFiles(event.dataTransfer).then(
+      (next) => {
+        if (id === latest.current) previewLocal(next);
+      },
+      (reason: unknown) => {
+        if (id !== latest.current) return;
+        setPending(null);
+        setDropProblem(
+          reason instanceof DropImportError
+            ? reason.message
+            : "Could not read that drop. Choose files instead.",
+        );
+      },
+    );
+  });
 
   const update = useCallback(
     (row: Entry) => {
@@ -374,7 +404,6 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
               } else {
                 setDesktop(null);
                 setLocal(active ? [] : null);
-                if (active) folder.current?.click();
               }
             }}
           />
@@ -405,30 +434,52 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
         ) : null}
         {local !== null ? (
           <>
-            <div className="flex flex-wrap items-center gap-1">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  pickAgain(folder.current);
-                }}
-              >
-                Choose folder
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  pickAgain(files.current);
-                }}
-              >
-                Choose files instead
-              </Button>
+            {!hasDesktopImport() ? (
+              <p className="text-sm text-muted-foreground">
+                To find bots automatically, use the desktop app or select a
+                connected node.
+              </p>
+            ) : null}
+            <div
+              role="group"
+              aria-labelledby={dropId}
+              {...drop.bind}
+              className={cn(
+                `
+                  flex min-w-0 flex-col items-center gap-1 rounded-lg bg-input
+                  p-2
+                `,
+                drop.over && "outline-2 outline-offset-2 outline-field-ring",
+              )}
+            >
+              <p id={dropId} className="text-sm">
+                Drop files or folders here
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-1">
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    pickAgain(files.current);
+                  }}
+                >
+                  Choose files
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    pickAgain(folder.current);
+                  }}
+                >
+                  Choose folder
+                </Button>
+              </div>
             </div>
+            <Problem>{dropProblem}</Problem>
             {desktop?.bots.length ? null : (
               <p className="text-xs text-muted-foreground">
                 Files stay on this device until you create the bot. Close Hermes
-                before choosing state.db.
+                before importing state.db.
               </p>
             )}
             {local.length ? (

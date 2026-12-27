@@ -2567,8 +2567,9 @@ from creation ([ADR 0201](adr/0201-import-a-bot.md),
   History is off by default; enabling it can expose whole logs and
   `state.db`. Trust the engine serving the page: cancelling import can't
   undo that disclosure. This grants no additional access to a named node.
-  Browsers, mobile apps and older desktop apps without detection rely
-  on files or folders you pick.
+  In browsers, mobile apps and older desktop apps without detection,
+  **Local** can read only files or folders you drop or explicitly select
+  ([ADR 0216](adr/0216-optional-bot-import-picker.md), proposed).
 - **Local preview.** The app reads selected files on the device. It
   doesn't run the source agent, scripts or tools. It reads Hermes
   SQLite data in memory in a worker, with fixed queries against ordinary

@@ -1,5 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 
+import { inAndroidApp } from "../../android";
+import { inDesktopApp } from "../../desktop";
+import { inIosApp } from "../../ios";
 import { isBotImportPath } from "./botImport";
 import { validPath } from "./nodeImport";
 
@@ -17,7 +20,21 @@ const LABELS = new Map([
 const MIB = 1024 * 1024;
 
 export function hasDesktopImport(): boolean {
-  return document.documentElement.dataset["croffleBotImport"] === "true";
+  if (inAndroidApp() || inIosApp()) return false;
+  if (
+    document.documentElement.dataset["croffleBotImport"] === "true" ||
+    inDesktopApp()
+  )
+    return true;
+
+  // Initialization scripts can run before the document element exists.
+  // Probe only desktop shells, including Linux and not desktop-mode iPads.
+  if (!isTauri()) return false;
+  const { userAgent, maxTouchPoints } = navigator;
+  return (
+    !/Android|iPhone|iPad|iPod/u.test(userAgent) &&
+    !(userAgent.includes("Macintosh") && maxTouchPoints > 1)
+  );
 }
 
 export async function discoverDesktopBots(): Promise<readonly DesktopBot[]> {
@@ -41,8 +58,9 @@ export async function loadDesktopBot(
 ): Promise<readonly File[]> {
   if (!hasDesktopImport() || !LABELS.has(id)) throw new Error("unavailable");
   const reply = await invoke<unknown>("load_local_bot", { bot: id, history });
-  if (!(reply instanceof ArrayBuffer) || reply.byteLength === 0)
-    throw new Error("invalid");
+  if (!(reply instanceof ArrayBuffer)) throw new Error("invalid");
+  // A history-only installation has no records until the user opts in.
+  if (reply.byteLength === 0) return [];
 
   // Validate every record before File takes a snapshot of any private bytes.
   const data = new DataView(reply);
@@ -84,7 +102,12 @@ export async function loadDesktopBot(
   });
 }
 
-export function desktopImportProblem(reason: unknown): string | null {
+export function desktopImportProblem(
+  reason: unknown,
+  stage: "discovery" | "load" = "load",
+): string | null {
+  if (stage === "discovery")
+    return "Could not search this computer. Update and relaunch the desktop app or choose files manually.";
   if (reason === "cancelled") return null;
   if (reason === "journal")
     return "Close Hermes so it can finish saving state.db, then try again.";
@@ -93,5 +116,5 @@ export function desktopImportProblem(reason: unknown): string | null {
     (reason instanceof Error && reason.message === "large")
   )
     return "Choose a smaller export. Load up to 4,096 files and 128 MiB at once.";
-  return "Could not read the local bot. Try again or choose its files manually.";
+  return "Could not read the local bot. Try again, update and relaunch the desktop app, or choose files manually.";
 }

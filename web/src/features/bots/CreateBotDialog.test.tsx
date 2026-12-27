@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import { openOptions, pickOption } from "../../test/select";
 import type { Account } from "../ai/api";
 import { CreateBotDialog } from "./CreateBotDialog";
 import * as desktop from "./desktopImport";
+import * as drops from "./droppedImport";
 
 /** Not a real key. */
 const KEY = "fake-device-key-for-new-bot-tests";
@@ -88,6 +89,14 @@ async function open(user: UserEvent) {
 }
 
 const sourcePicker = () => screen.getByRole("combobox", { name: "Source" });
+const dropZone = () =>
+  screen.getByRole("group", { name: "Drop files or folders here" });
+
+function dropFiles(...files: File[]) {
+  const dataTransfer = { types: ["Files"], items: [], files };
+  expect(fireEvent.dragOver(dropZone(), { dataTransfer })).toBe(false);
+  expect(fireEvent.drop(dropZone(), { dataTransfer })).toBe(false);
+}
 
 async function startImport(user: UserEvent) {
   await open(user);
@@ -187,8 +196,10 @@ describe("CreateBotDialog", () => {
     await open(user);
     await user.click(screen.getByRole("button", { name: /Import a bot/iu }));
     const folder = vi.spyOn(screen.getByLabelText("Choose folder"), "click");
+    const files = vi.spyOn(screen.getByLabelText("Choose files"), "click");
     await pickOption(user, sourcePicker(), "Local");
     expect(folder).not.toHaveBeenCalled();
+    expect(files).not.toHaveBeenCalled();
     expect(loadBot()).toBeDisabled();
     await pickOption(user, detected(), "Hermes");
     await user.click(includeHistory());
@@ -295,50 +306,130 @@ describe("CreateBotDialog", () => {
     expect(review()).toBeEnabled();
   });
 
-  it("opens the local folder picker on choice and still offers individual files after cancellation", async () => {
-    const user = userEvent.setup();
-    show([]);
-    await open(user);
-    await user.click(screen.getByRole("button", { name: /Import a bot/iu }));
-    const folder = vi.spyOn(screen.getByLabelText("Choose folder"), "click");
-    const files = vi.spyOn(screen.getByLabelText("Choose files"), "click");
-    expect(folder).not.toHaveBeenCalled();
-    await pickOption(user, sourcePicker(), "Local");
-    expect(folder).toHaveBeenCalledOnce();
-    await user.click(screen.getByRole("button", { name: "Choose folder" }));
-    expect(folder).toHaveBeenCalledTimes(2);
-    await user.click(
-      screen.getByRole("button", { name: "Choose files instead" }),
-    );
-    expect(files).toHaveBeenCalledOnce();
-  });
+  it.each(["pointer", "keyboard"])(
+    "opens neither picker when Local is selected by %s, only on explicit request",
+    async (input) => {
+      const user = userEvent.setup();
+      show([]);
+      await open(user);
+      await user.click(screen.getByRole("button", { name: /Import a bot/iu }));
+      const folder = vi.spyOn(screen.getByLabelText("Choose folder"), "click");
+      const files = vi.spyOn(screen.getByLabelText("Choose files"), "click");
+      if (input === "keyboard") {
+        sourcePicker().focus();
+        await user.keyboard("{Enter}{End}{Enter}");
+      } else {
+        await pickOption(user, sourcePicker(), "Local");
+      }
+      expect(dropZone()).toBeVisible();
+      expect(folder).not.toHaveBeenCalled();
+      expect(files).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Choose files" }));
+      expect(files).toHaveBeenCalledOnce();
+      expect(folder).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Choose folder" }));
+      expect(folder).toHaveBeenCalledOnce();
+      expect(files).toHaveBeenCalledOnce();
+    },
+  );
 
-  it("reads only the chosen bot when an export contains multiple folders", async () => {
+  it("reviews dropped files locally and requires fresh consent after each drop", async () => {
     const user = userEvent.setup();
     const { onCreate } = show([]);
     await startImport(user);
-    const other = folderFile("Exports/Old/Scout/MEMORY.md", "Private");
-    const chosen = folderFile("Exports/New/Scout/SOUL.md", "Current");
-    const readOther = vi.spyOn(other, "arrayBuffer");
-    const readChosen = vi.spyOn(chosen, "arrayBuffer");
-    await user.upload(screen.getByLabelText("Choose folder"), [other, chosen]);
-    expect(
-      screen.getByRole("button", { name: "Exports/Old/Scout" }),
-    ).toBeVisible();
-    expect(readOther).not.toHaveBeenCalled();
-    expect(readChosen).not.toHaveBeenCalled();
-    expect(submit()).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Exports/New/Scout" }));
+    const requests = vi.spyOn(globalThis, "fetch");
+    dropFiles(new File(["Hello"], "SOUL.md"));
     expect(
       await screen.findByRole("textbox", { name: "Personality" }),
-    ).toHaveValue("Current");
-    expect(readOther).not.toHaveBeenCalled();
+    ).toHaveValue("Hello");
+    await user.click(review());
+    expect(submit()).toBeEnabled();
+
+    dropFiles(new File(["Remember"], "MEMORY.md"));
+    expect(submit()).toBeDisabled();
+    expect(await screen.findByRole("textbox", { name: "Memory" })).toHaveValue(
+      "Remember",
+    );
+    expect(review()).not.toBeChecked();
+    expect(requests).not.toHaveBeenCalled();
     await user.click(review());
     await create(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
-      soul: "Current",
+      soul: "Hello",
+      memory: "Remember",
     });
   });
+
+  it("reports an unreadable drop safely and ignores an earlier drop after retrying detection", async () => {
+    const user = userEvent.setup();
+    const { discover } = onDesktop(claw);
+    discover.mockResolvedValueOnce([]);
+    show([]);
+    await startImport(user);
+    const stream = new TransformStream<Uint8Array>();
+    const wait = new Response(stream.readable).text();
+    const stale = new File(["Private"], "SOUL.md");
+    const read = vi.spyOn(stale, "arrayBuffer");
+    vi.spyOn(drops, "droppedImportFiles")
+      .mockRejectedValueOnce(new Error("private path"))
+      .mockImplementationOnce(async () => {
+        await wait;
+        return [stale];
+      });
+    dropFiles(stale);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not read that drop. Choose files instead.",
+    );
+    dropFiles(stale);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Search again" }));
+    expect(detected()).toHaveTextContent("OpenClaw");
+    await act(async () => {
+      await stream.writable.close();
+      await wait;
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(submit()).toBeDisabled();
+  });
+
+  it.each(["picked", "dropped"])(
+    "reads only the chosen bot when a %s export contains multiple folders",
+    async (method) => {
+      const user = userEvent.setup();
+      const { onCreate } = show([]);
+      await startImport(user);
+      const other = folderFile("Exports/Old/Scout/MEMORY.md", "Private");
+      const chosen = folderFile("Exports/New/Scout/SOUL.md", "Current");
+      const readOther = vi.spyOn(other, "arrayBuffer");
+      const readChosen = vi.spyOn(chosen, "arrayBuffer");
+      if (method === "picked") {
+        await user.upload(screen.getByLabelText("Choose folder"), [
+          other,
+          chosen,
+        ]);
+      } else {
+        dropFiles(other, chosen);
+      }
+      expect(
+        await screen.findByRole("button", { name: "Exports/Old/Scout" }),
+      ).toBeVisible();
+      expect(readOther).not.toHaveBeenCalled();
+      expect(readChosen).not.toHaveBeenCalled();
+      expect(submit()).toBeDisabled();
+      await user.click(
+        screen.getByRole("button", { name: "Exports/New/Scout" }),
+      );
+      expect(
+        await screen.findByRole("textbox", { name: "Personality" }),
+      ).toHaveValue("Current");
+      expect(readOther).not.toHaveBeenCalled();
+      await user.click(review());
+      await create(user);
+      expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
+        soul: "Current",
+      });
+    },
+  );
 
   it("reviews a folder locally and imports only the selected, edited text", async () => {
     const user = userEvent.setup();
