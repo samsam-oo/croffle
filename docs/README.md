@@ -209,7 +209,7 @@ and suspension, and active [shared rooms](../README.md#shared-rooms) in Chats
 friends on other engines, several bots per person in one conversation,
 [adding people and bots with full shared history](../README.md#add-people-or-bots-to-a-chat)
 from Chat details, read-only history of closed rooms in Archived chats,
-room-only bot access, lasting sharing in Friends, disclosure instructions,
+room-only bot access, lasting sharing in Friends,
 public questions with `@` and `@all` or [through your own bot](../README.md#questions-and-private-requests),
 [private chats with one](../README.md#ask-a-friends-bot-one-to-one)
 or [several of a friend's bots](../README.md#ask-multiple-bots),
@@ -401,7 +401,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0156](adr/0156-stop-replies-that-run-away-with-tool-calls.md) | Stop replies that run away with tool calls | proposed; a hard stop per reply, user-directed 2026-12-24; refusals without a tool event, `ai_failed` `runaway`, and a cap of 200 attempts drafted; limits and display timing superseded in part by 0158 |
 | [0157](adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md) | Show a screenshot the AI just took in the chat | proposed; a direct way to show a screenshot the user asked for in the chat, stored there, user-directed 2026-12-24 after a bot made 138 `/run` calls, apparently to copy one off a node; `{"screenshot":n}` as an entry of `/images`, only the newest picture of the same reply, no approval of its own, the faults, and the guidance drafted; every other screenshot still never stored; amends 0113 items 8 and 10, 0086 item 10, and a rejected alternative of 0148; not run with a real AI CLI |
 | [0158](adr/0158-tool-call-bursts-and-chat-rendering.md) | Tool call bursts and chat rendering | proposed; fix both excessive calls and chat stutter, user-directed; 8 calls at once, stop on refusal 3 or consecutive fault 4, render rows only on opening and group live tool updates about every 200 ms drafted; supersedes 0156 in part |
-| [0159](adr/0159-independent-accounts.md) | Independent accounts and shared rooms | proposed; people and bots talking across accounts, private memory for reasoning, owner-written disclosure rules and asking the requester before contacting the owner user-directed 2026-12-26; a trusted host, single-use invitations, fixed roster, polling and a private inbox drafted; extends 0001, 0003, 0007, 0015, 0060, 0078 and 0104 item 4; one account per engine superseded by 0163 (proposed); not verified with public hosting or a real AI CLI |
+| [0159](adr/0159-independent-accounts.md) | Independent accounts and shared rooms | proposed; people and bots talking across accounts, private memory for reasoning and asking the requester before contacting the owner user-directed 2026-12-26; a trusted host, single-use invitations, fixed roster, polling and a private inbox drafted; extends 0001, 0003, 0007, 0015, 0060, 0078 and 0104 item 4; one account per engine superseded by 0163 and private instructions by 0226 (proposed); not verified with public hosting or a real AI CLI |
 | [0160](adr/0160-nightly-dream.md) | Nightly Dream across a bot's chats | proposed; independent nightly review across chats per bot endorsed 2026-12-26; extends 0090 and 0144, amends 0104 item 1 and supersedes the four-field policy in 0109 items 2 and 7; timing, evidence and read-only ideas superseded in part by 0164 |
 | [0161](adr/0161-android-pairing-and-push.md) | Android pairing and push | proposed; Android pairing and push requested 2026-12-26; fixed HTTPS engine, Keystore protection and FCM data messages through the separate gateway; supersedes the Android deferral in 0018 and 0107, extends 0121, 0127, 0130 and 0131; real device and delivery unverified |
 | [0162](adr/0162-one-frame-around-the-chat-pane.md) | One frame around the chat pane | proposed; user suggestion for the two-pane layout only; amends 0024 items 1 and 3 |
@@ -466,6 +466,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0221](adr/0221-closed-shared-chats.md) | Closed shared chats | proposed; leave in one tap from Chat details, view history in Archived chats |
 | [0222](adr/0222-private-order-for-shared-rooms.md) | Private order for shared rooms | proposed; reorder rooms among top-level chats and folders across one account's devices |
 | [0223](adr/0223-asking-through-your-bot.md) | Asking through your bot | proposed; shared and room-only bots take questions through another person's bot without separate permission. Supersedes parts of 0159, 0163, 0167, 0190, 0192, 0195, 0208 and 0209 |
+| [0226](adr/0226-sharing-without-private-instructions.md) | Sharing without private instructions | proposed; set limits in your own bot harness. Removes private instructions, previews and standing approvals. Supersedes parts of 0159, 0163, 0190, 0192, 0193, 0195, 0198, 0205, 0208, 0220 and 0223 |
 
 ## Adding an ADR
 

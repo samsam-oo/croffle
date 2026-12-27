@@ -239,8 +239,7 @@ export function usePeople(
         // Leaving switches polling to the list, which refreshes immediately.
         if (action.op === "close" && window.history.state === entry)
           return reply;
-        if (action.op !== "preview" && action.op !== "invite")
-          await rooms.refresh();
+        if (action.op !== "invite") await rooms.refresh();
         return reply;
       },
       (reason) => problem(reason, action),
@@ -326,7 +325,7 @@ export function usePeople(
                       throw invalid();
                   }
                 } else if (
-                  action.op === "share" ||
+                  action.op === "revoke" ||
                   action.op === "block" ||
                   action.op === "remove"
                 ) {

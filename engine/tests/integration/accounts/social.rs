@@ -1,5 +1,5 @@
 //! A room can include a friend's bot without granting access to that bot
-//! elsewhere or revealing its owner's instructions.
+//! elsewhere or revealing the private brief behind a delegated question.
 
 use serde_json::{Value, json};
 
@@ -153,12 +153,12 @@ async fn requests_use_current_handles_and_blocking_ends_an_existing_dm() {
     finish(harness).await;
 }
 
-fn grant(bot: &Value, rules: &str) -> Value {
-    json!({"bot_id":bot, "rules":rules})
+fn grant(peer: &Device, bots: &[&Value]) -> Value {
+    json!({"op":"grant", "user":peer.user, "bot_ids":bots})
 }
 
-fn share(peer: &Device, grants: &[&Value]) -> Value {
-    json!({"op":"share", "user":peer.user, "sharing":grants})
+fn revoke(peer: &Device, bot: &Value) -> Value {
+    json!({"op":"revoke", "user":peer.user, "bot_id":bot})
 }
 
 #[tokio::test]
@@ -198,26 +198,27 @@ async fn chat_rejects_obsolete_sharing_even_when_the_caller_owns_the_bot() {
     alice.deny(SOCIAL, &forged).await;
     forged["user"] = json!(bob.user);
     alice.deny(SOCIAL, &forged).await;
-    let obsolete = json!({"bot_id":planner, "allow_bots":false, "rules":rule});
-    assert_eq!(
-        bob.write(SOCIAL, &share(&alice, &[&obsolete])).await.status,
-        400
-    );
-    let oversized = grant(&planner, &"가".repeat(1366));
-    bob.deny(SOCIAL, &share(&alice, &[&oversized])).await;
+    let obsolete = json!({"bot_id":planner, "rules":rule});
+    for request in [
+        json!({"op":"share","user":alice.user,"sharing":[obsolete]}),
+        json!({"op":"share","user":alice.user,"sharing":[]}),
+        json!({"op":"grant","user":alice.user,"bot_ids":[obsolete]}),
+        json!({"op":"grant","user":alice.user,"bot_ids":[planner],"rules":rule}),
+    ] {
+        assert_eq!(bob.write(SOCIAL, &request).await.status, 400);
+    }
     assert_eq!(
         contact(&bob.get(SOCIAL).await, &alice)["sharing"],
         json!([])
     );
     assert_eq!(bob.get(PEOPLE).await["rooms"], json!([]));
 
-    // Legacy chats still need standing access; instructions remain private.
-    let edited = grant(&planner, rule);
-    bob.post(SOCIAL, &share(&alice, &[&edited])).await;
+    // Legacy chats still need standing access.
+    bob.post(SOCIAL, &grant(&alice, &[&planner])).await;
     let created = bob.post(SOCIAL, &chat).await;
     assert_eq!(
         contact(&bob.get(SOCIAL).await, &alice)["sharing"],
-        json!([edited])
+        json!([{"bot_id":planner}])
     );
     let visible = alice.get(SOCIAL).await;
     assert_eq!(
@@ -248,10 +249,8 @@ async fn fresh_chat_allows_delegation_only_in_the_room_and_checks_every_listener
     let [planner] = bots(&sender, ["Planner"]).await;
     assert_eq!(scout, planner);
     configure(&sender, &[&planner], &harness.pool, &fakes, "", TOKEN_A).await;
-    let forecast = grant(&weather, "Forecasts only.");
-    let dates = grant(&planner, "Dates only.");
-    host.post(SOCIAL, &share(&sender, &[&forecast])).await;
-    sender.post(SOCIAL, &share(&host, &[&dates])).await;
+    host.post(SOCIAL, &grant(&sender, &[&weather])).await;
+    sender.post(SOCIAL, &grant(&host, &[&planner])).await;
 
     let group = json!({"op":"chat", "fresh":true, "bot_id":scout, "title":"Trip", "members":[
         {"user":sender.user, "bot_id":planner}, {"user":carol.user, "bot_id":null}
@@ -265,14 +264,17 @@ async fn fresh_chat_allows_delegation_only_in_the_room_and_checks_every_listener
     );
     assert_eq!(host.get(PEOPLE).await["rooms"], json!([]));
 
-    sender.post(SOCIAL, &share(&carol, &[&dates])).await;
+    sender.post(SOCIAL, &grant(&carol, &[&planner])).await;
     let id = &host.post(SOCIAL, &group).await["room"];
     let after = host.get(SOCIAL).await;
-    assert_eq!(contact(&after, &sender)["sharing"], json!([forecast]));
+    assert_eq!(
+        contact(&after, &sender)["sharing"],
+        json!([{"bot_id":weather}])
+    );
     assert_eq!(contact(&after, &carol)["sharing"], json!([]));
     assert_eq!(
         contact(&sender.get(SOCIAL).await, &carol)["sharing"],
-        json!([dates])
+        json!([{"bot_id":planner}])
     );
 
     let question = send(id, Some(&host), "Any good trails?", false);
@@ -322,10 +324,7 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
     bob.bot("Planner").await;
     bob.bot("Hidden journal").await;
     let planner = &bob.get("/api/bots").await[1]["id"];
-    let rule = "Only mention the workshop dates, not the venue.";
-    let schedule = grant(planner, rule);
-    let backup = grant(his, "Only weather forecasts.");
-    let both = share(&alice, &[&schedule, &backup]);
+    let both = grant(&alice, &[planner, his]);
     bob.deny(SOCIAL, &both).await;
     friends(&alice, &bob, "bob").await;
     friends(&alice, &carol, "carol").await;
@@ -341,7 +340,6 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
     alice.deny(SOCIAL, &ask).await;
     bob.post(SOCIAL, &both).await;
     let contacts = alice.get(SOCIAL).await;
-    assert!(!contacts.to_string().contains(rule));
     let visible = contact(&contacts, &bob)["bots"]
         .as_array()
         .expect("shared bots");
@@ -353,8 +351,9 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
     let grants = contact(&private, &alice)["sharing"]
         .as_array()
         .expect("grants");
-    assert!(grants.contains(&schedule));
-    assert!(grants.contains(&backup));
+    assert_eq!(grants.len(), 2);
+    assert!(grants.contains(&json!({"bot_id":planner})));
+    assert!(grants.contains(&json!({"bot_id":his})));
     assert_eq!(contact(&carol.get(SOCIAL).await, &bob)["bots"], json!([]));
 
     let direct = alice.post(SOCIAL, &ask).await;
@@ -364,8 +363,7 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
     two_bots["bot_id"] = mine.clone();
     // Legacy DM lookup cannot authorize the caller's bot.
     alice.deny(SOCIAL, &two_bots).await;
-    let delegate = grant(mine, "Only ask about dates.");
-    alice.post(SOCIAL, &share(&bob, &[&delegate])).await;
+    alice.post(SOCIAL, &grant(&bob, &[mine])).await;
     let bots = alice.post(SOCIAL, &two_bots).await;
     assert_ne!(bots, direct);
     let reverse = json!({"op":"chat", "members":[{"user":alice.user, "bot_id":mine}],
@@ -377,7 +375,7 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
     assert!(!bob.get(PEOPLE).await.to_string().contains("Ask for a date"));
 
     alice.deny(SOCIAL, &group).await;
-    bob.post(SOCIAL, &share(&carol, &[&schedule])).await;
+    bob.post(SOCIAL, &grant(&carol, &[planner])).await;
     let created = alice.post(SOCIAL, &group).await;
     let id = &created["room"];
     let question = send(id, Some(&bob), "Which day?", false);
@@ -389,17 +387,19 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
         assert_eq!(message["target"], bob.user);
         assert_eq!(message["text"], "Which day?");
         if listener.user != bob.user {
-            let snapshot = listing.to_string();
-            assert!(!snapshot.contains(rule));
-            assert!(!snapshot.contains("Hidden journal"));
+            assert!(!listing.to_string().contains("Hidden journal"));
         }
     }
     // Carol loses access. Alice may still ask in her DM, not in the group.
-    bob.post(SOCIAL, &share(&carol, &[])).await;
+    bob.post(SOCIAL, &revoke(&carol, planner)).await;
     alice.deny(PEOPLE, &question).await;
     let private_question = send(&direct["room"], Some(&bob), "Which day?", false);
     alice.post(PEOPLE, &private_question).await;
-    bob.post(SOCIAL, &share(&alice, &[&backup])).await;
+    bob.post(SOCIAL, &revoke(&alice, planner)).await;
+    assert_eq!(
+        contact(&alice.get(SOCIAL).await, &bob)["bots"],
+        json!([{"id":his,"name":"Weather"}])
+    );
     alice.deny(PEOPLE, &private_question).await;
     alice.deny(SOCIAL, &ask).await;
     let delegated = send(&bots["room"], Some(&bob), "Ask for a date", true);
@@ -443,7 +443,7 @@ async fn configure(
 }
 
 #[tokio::test]
-async fn delegation_uses_only_the_senders_rules_and_publishes_only_the_question() {
+async fn delegation_keeps_the_brief_private_and_stops_on_revocation() {
     let (harness, fakes) = start().await;
     fakes.install();
     let alice = Device::owner(&harness).await;
@@ -455,12 +455,8 @@ async fn delegation_uses_only_the_senders_rules_and_publishes_only_the_question(
     configure(&alice, &[sender], &harness.pool, &fakes, "", TOKEN_A).await;
 
     friends(&alice, &bob, "bob").await;
-    let rule = "Do not name the guest of honour.";
-    let private = "Never disclose my home address.";
-    let outgoing = grant(sender, rule);
-    let incoming = grant(target, private);
-    alice.post(SOCIAL, &share(&bob, &[&outgoing])).await;
-    bob.post(SOCIAL, &share(&alice, &[&incoming])).await;
+    alice.post(SOCIAL, &grant(&bob, &[sender])).await;
+    bob.post(SOCIAL, &grant(&alice, &[target])).await;
     let chat = json!({"op":"chat", "bot_id":sender, "title":"",
                       "members":[{"user":bob.user, "bot_id":target}]});
     let id = &alice.post(SOCIAL, &chat).await["room"];
@@ -471,18 +467,14 @@ async fn delegation_uses_only_the_senders_rules_and_publishes_only_the_question(
     alice.post(PEOPLE, &question).await;
     let prompt = fakes.record("review-codex-alpha");
     assert!(prompt.contains(brief));
-    assert!(prompt.contains(rule));
-    assert!(!prompt.contains(private));
     let listing = bob.get(PEOPLE).await;
     let message = &room(&listing, id)["messages"][0];
     assert_eq!(message["text"], public);
     assert_eq!(message["author"], alice.user);
     assert_eq!(message["via_bot"], true);
-    let snapshot = listing.to_string();
-    assert!(!snapshot.contains(brief));
-    assert!(!snapshot.contains(rule));
+    assert!(!listing.to_string().contains(brief));
 
-    bob.post(SOCIAL, &share(&alice, &[])).await;
+    bob.post(SOCIAL, &revoke(&alice, target)).await;
     alice.deny(PEOPLE, &question).await;
     assert_eq!(fakes.record("review-codex-alpha"), prompt);
     finish(harness).await;

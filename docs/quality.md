@@ -1079,8 +1079,9 @@ For [ADR 0159](adr/0159-independent-accounts.md),
 [ADR 0196](adr/0196-ask-several-of-a-friends-bots.md),
 [ADR 0198](adr/0198-add-people-and-bots-to-a-chat.md),
 [ADR 0208](adr/0208-bots-for-this-chat-only.md),
-[ADR 0210](adr/0210-friends-across-engines.md) and
-[ADR 0217](adr/0217-add-in-one-step.md) (proposed), distinguish
+[ADR 0210](adr/0210-friends-across-engines.md),
+[ADR 0217](adr/0217-add-in-one-step.md) and
+[ADR 0226](adr/0226-sharing-without-private-instructions.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
@@ -1173,7 +1174,7 @@ output. Report which scenarios were actually exercised:
   **Start new chat** once: no sharing review or instructions. Check
   people can ask directly or through their own bot in the room, with
   no new access in Friends, private Ask, another room or `/friends`.
-  Keep existing grants and instructions. Try another workspace's bot ID,
+  Keep existing grants. Try another workspace's bot ID,
   missing standing grants without `fresh` and `share` or `shares` with and without
   `fresh` (even empty, `null` or with `rules`). Reject without opening
   a room or changing permissions.
@@ -1186,10 +1187,9 @@ output. Report which scenarios were actually exercised:
   only the member's own bots can gain new recipients here without
   standing grants, and never outside this room.
   No vote. Check the same room ID, all earlier posts on a new member's
-  device, no private drafts or rules there, and the original owners'
-  instructions intact. Earlier posts, including a batch, must not count
-  as new for that member in Inbox or Chats. Check the next incoming post
-  does. Add a second bot with a lower ID and the same name:
+  device and no private drafts there. Earlier posts, including a batch,
+  must not count as new for that member in Inbox or Chats. Check the
+  next incoming post does. Add a second bot with a lower ID and the same name:
   old questions, answers and pending decisions must keep their identities.
 - Race two additions from the same `known` roster. Only one can succeed.
   Try a missing or false `history`, removals, duplicates, over-limit lists,
@@ -1206,16 +1206,17 @@ output. Report which scenarios were actually exercised:
   copied messages and a private original chat.
 - In Friends, check both directions of sharing with the keyboard and at
   320 px. Ask a friend's bot. Only already shared bots of yours should
-  offer management, with instructions hidden until requested. Edit one
-  without closing a chat, then stop sharing. Check affected rooms close,
-  history and other grants survive, and a stale edit cannot restore
-  revoked access.
+  offer **Stop sharing**. No instruction editor. Revoke one grant while
+  another device adds a different one. Check only `user` and `bot_id`
+  accompany `op: "revoke"`, affected rooms close and history and other
+  grants survive. Repeating the revocation should conflict.
 - In **Share bots**, start with nothing selected. Cancel, change friends
   and refresh after a grant changes elsewhere. Check only unshared bots
   can be added. Grant one, then several. No room, message or instructions
   should be added. Check immediate access as yourself and through a bot
   shared back, including on earlier shares that excluded bots. Check
-  `allow_bots` is absent from `/api/social` grants and listings.
+  `/api/social` lists only `{bot_id}` in `sharing` and no `allow_bots`.
+  Reject `op: "share"` and old grant objects instead of bot IDs.
   Try empty, duplicate, oversized, stale and partly unauthorized
   `grant` lists. No partial additions or changes to existing permissions.
 - In Friends, **Ask** as **Myself** with no bot of your own. Check bot
@@ -1246,15 +1247,15 @@ output. Report which scenarios were actually exercised:
   after a batch with distinct answers. Check both appear to the requester.
 - Ask several bots together. Confirm one offer and check that the owner's
   review lists only that bot, not the other selections. Confirm a second
-  and resolve in reverse order. Check separate pending counts, replies
-  and standing rules. No decision should affect a sibling question.
+  and resolve in reverse order. Check separate pending counts and
+  replies. No decision should affect a sibling question.
 - Confirm just one offer. Only that question and review details should
   reach the owner. Open the pending item from Inbox, never a transcript.
-  Use a unique earlier message in the fake AI's suggested answer and
-  rule: neither may reach the review. Check conversational context in
-  ordinary answers but not in the owner's preview. Try decline, personal
-  answer, once and always. Check the requester gets the result, the
-  review ends and no owner history appears. Close or revoke access with
+  Use a unique earlier message in the fake AI's suggested answer.
+  Check that review starts blank and the earlier message appears only
+  in conversational context. Try decline, personal answer and allow
+  once. Check the requester gets the result, the review ends and no
+  owner history appears. Close or revoke access with
   work pending; verify no late reply, stale review or reopened history.
 - Exercise the [local API](security.md#addressing-bots-on-the-same-engine)
   with eight mutual friends and eight bots, then an extra person or bot
@@ -1264,23 +1265,28 @@ output. Report which scenarios were actually exercised:
   `fresh: false`, `fresh: null` and `fresh: true` with `direct: true`.
   Expect `400` for `suggest` without the caller in `members`.
   Change one bot: keep histories separate. Upgrade
-  existing no-bot and single-bot rooms and check old sends and rules.
+  existing no-bot and single-bot rooms and check old sends.
+- Seed distinct historical friend, room and pending instructions. Check
+  they remain stored but appear in neither API responses nor model input.
+  Check room `revision` remains. Reject `rules` and `preview` operations,
+  `resolve` with `rule` or `always`, and a model offer carrying `rule`.
+  No stale request may publish a reply.
 - As a person ask your own bot, then several named bots and `@all`.
   Check keyboard selection with duplicate names and a later `@` in
   ordinary text. Everyone sees the question once and every response.
   Try a missing, forged or unnecessary selector, repeated target, wrong
   owner's bot and delegated batch. Each must fail without posting or
   starting a partial turn.
-- Use distinct private facts and instructions per bot. Inspect fake AI
+- Use distinct private facts per bot. Inspect fake AI
   input for the right bot and full audience even on an owner's question.
   Delegate through the second of two bots to a friend's second bot.
   Try an unshared bot outside the room, self-delegation and a reply
   from a sibling bot. None should post.
 - Give several questions in one batch different outcomes. Confirm one
   offer and cancel another. Check the right private chat and inbox,
-  preview and direct author, and that Always changes only that bot in
-  that room. Race an edit on another device and withdraw access to a
-  non-first bot during generation. No stale publication or revived room.
+  exact reply and direct author. Race a decision on another device
+  and withdraw access to a non-first bot during generation. No stale
+  publication or revived room.
 - From a private direct turn, propose a question on Auto. Check the
   exact wording and both identities before approving. Deny, revoke
   while waiting and retry separately: no unapproved or duplicate post.
@@ -1300,8 +1306,8 @@ output. Report which scenarios were actually exercised:
   Compare profile and grant visibility before and after delivery.
   Deliver an older grant event with `allow_bots: false`. Check that a
   friend can still ask through a bot and revocation still works.
-- Mix local and remote friends in New chat. Check owner-only rules and
-  secrets stay home, mentions and each follow-up go to the right bot,
+- Mix local and remote friends in New chat. Check secrets stay home,
+  mentions and each follow-up go to the right bot,
   private Ask never exposes its transcript to the owner's device, and
   revoked access ends affected chats. Add a member after 256 posts.
   Compare complete history across engines. Stop the host, queue a guest
@@ -1329,21 +1335,20 @@ output. Report which scenarios were actually exercised:
   brief. After either kind of question, the next ordinary post must
   start no bot. Check the incoming bot choice, attribution,
   lack of recursion and that the public timeline excludes private briefs,
-  rules, instructions, drafts and credentials. A missing or malformed model answer
+  drafts and credentials. A missing or malformed model answer
   must not contact the owner.
 - Confirm and cancel separate offers. Check that only yes opens the private
-  request, that preview posts nothing, and that direct, decline, once and
-  always give the intended content and author. Only always adds a rule,
-  only for that bot in that room. Check concurrent paired devices, rule
-  edits, restart, repeated pulls and failed delivery for stale decisions
-  and duplicates.
+  request. No preview or standing approval. Check direct, decline and
+  once give the intended content and author. Try concurrent paired
+  devices, restart, repeated pulls and failed delivery to catch stale
+  decisions and duplicates.
 - Close with work outstanding. Check local behavior offline, host closure
   on reconnection, no new answers and the distinction between closing a
   room and erasing history.
 - In the [first-view review](#first-view-review), distinguish joining as a
   new member from adding one's own device or joining a legacy room,
   the whole audience from the bot addressed, a private brief
-  from the generated post and a one-time answer from a standing rule.
+  from the generated post and a bot reply from a personal answer.
 
 These are review targets, not a claim of coverage. Loopback does not verify
 deployment with public DNS, certificates, proxy and firewall rules. Scripted

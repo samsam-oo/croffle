@@ -184,7 +184,7 @@ ID. Opening that chat sends no message, copies no draft and shares no bot.
 with `fresh: true`, without a sharing step. People can ask your selected
 bots directly or through their own bots in this room only. A friend's bot
 must already be shared with every other person. No new access in Friends,
-private Ask or other rooms; no change to instructions
+private Ask or other rooms
 ([ADR 0208](../docs/adr/0208-bots-for-this-chat-only.md), proposed).
 
 In **Friends**, **Ask** as **Myself** opens a
@@ -206,8 +206,8 @@ opening a chat. Like **New chat**, it uses a bottom sheet on phones and
 a compact dialog on desktop. Search and check bots, review the count
 and the warnings about AI use and private memory, then confirm **Share**
 for that friend. New and existing shares include questions through the
-friend's own bot. Open a shared bot's **Manage access** menu to
-[change instructions or stop sharing](../README.md#chat-and-share-bots-with-friends).
+friend's own bot. [Stop sharing](../README.md#chat-and-share-bots-with-friends)
+revokes access for one bot and friend without resending other grants.
 Revoking access ends affected rooms without deleting posts.
 
 In a chat with friends, [Add people or bots](../README.md#add-people-or-bots-to-a-chat)
@@ -235,9 +235,13 @@ respondents. In a two-person chat, confirm **Close for both** instead.
 Only the requester can close a private Ask chat. In a legacy room,
 leaving still closes the room for everyone.
 
-Rooms no longer offer a **Sharing instructions** editor. Existing private
-rules, Friends permissions and Inbox approvals still apply. Plain text
-posts as you without asking a bot.
+Private instructions saved in Friends or rooms no longer apply.
+In [Requests](../README.md#questions-and-private-requests), review the
+exact reply once, answer directly or decline. There's no preview or
+standing approval ([ADR 0226](../docs/adr/0226-sharing-without-private-instructions.md),
+proposed).
+
+Plain text posts as you without asking a bot.
 Leading `@` mentions choose who answers this message, not who can read it.
 In chats with friends on any engine you can ask several bots, including
 yours, or use `@all`. Show the question once but keep each answer, offer

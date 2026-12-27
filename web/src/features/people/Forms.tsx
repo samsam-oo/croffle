@@ -113,8 +113,7 @@ export function RoomForm({
         <div className="flex w-full flex-col gap-2 rounded-xl bg-warning/10 p-3">
           <p className="font-medium">Anyone in this room can ask your bot.</p>
           <p className="text-sm">
-            Replies use your AI quota and may reveal private memory, even with
-            instructions.
+            Replies use your AI quota and may reveal private memory.
           </p>
         </div>
       ) : null}

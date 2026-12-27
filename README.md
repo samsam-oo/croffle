@@ -2821,8 +2821,9 @@ Your friend can ask those bots right away, as themselves or
 [through their own bot](#questions-and-private-requests). **This includes
 bots you shared before upgrading.** Asking through a bot uses a shared
 conversation, never private **Ask**. Replies use your AI account and can
-reveal information from private memory. Your friend sees which bots
-you've shared, not your private instructions.
+reveal information from private memory. Set any limits in your own bot
+harness. **Private instructions saved for friends or rooms no longer
+apply.** Upgrading doesn't erase them.
 
 **To start a chat together**, choose the people and bots in **New chat**.
 
@@ -2853,17 +2854,12 @@ have shared it with everyone else in the group.
 through a bot of their own in this chat. Answers use your AI account and
 can reveal private memories. Starting the chat doesn't share your bots
 in **Friends**, let anyone ask them in private or bring them to another
-room. Existing shares and instructions stay in place.
+room. Existing shares stay in place.
 
-**To change existing access**, open the friend's profile in **Friends**.
-Open the menu beside a bot you've shared, for example **Manage access to
-Scout**. Each change applies to just this bot and friend.
-
-- **Private instructions** lets you read or edit what the bot may say.
-  For example: “Tell Sam when I'm free, but never why I'm busy.”
-  Choose **Save instructions**. Instructions don't guarantee secrecy.
-- **Stop sharing** removes the friend's access and permanently closes
-  affected chats for everyone. Earlier posts remain.
+**To stop sharing**, open the friend's profile in **Friends** and choose
+**Stop sharing** for that bot. This removes only that friend's access to
+that bot and permanently closes affected chats for everyone. Earlier
+posts remain.
 
 **Friends → Message** still reopens an active chat with that friend when
 available. You can add people or bots later. To leave someone out, start
@@ -2905,9 +2901,8 @@ If you don't want to share that history, use
    can't already ask it here needs access from its owner in
    [Friends](#chat-and-share-bots-with-friends).
 2. Check your selections, then choose **Add**. There's no second
-   confirmation. You stay in the same chat. Existing bots, permissions
-   and instructions stay in place. **Room instructions now apply to the
-   larger group.** If someone else changed the group first, check the
+   confirmation. You stay in the same chat. Existing bots and access
+   stay in place. If someone else changed the group first, check the
    updated list before trying again.
 
 You can make selections while a message is sending. Wait for it to
@@ -2958,8 +2953,8 @@ See [how the owner can respond](#questions-and-private-requests).
 This is privacy between accounts in croffle, **not end-to-end encryption**.
 Both engines can store the conversation. Your friend's AI account processes
 your questions and each bot's own recent exchanges. The bot can draw on
-your friend's private information under their sharing instructions. Only
-use this with operators and AI providers you trust.
+your friend's private information. Only use this with operators and AI
+providers you trust.
 
 **For a conversation both people can read**, choose the friend's bot in
 **New chat** instead. Under **Ask as**, choosing a bot you've shared
@@ -3027,12 +3022,7 @@ in the room and asks no bot, even if there's just one.
   other bot must have joined accepting questions from bots.
 
 **Need something from your bot?** Mention it in the conversation.
-**Everyone in the room can read your request.** It doesn't change what
-the bot is allowed to share. The room no longer has a **Sharing
-instructions** editor. Existing private rules still apply. You can
-still manage each friend's permissions and private instructions in
-[Friends](#chat-and-share-bots-with-friends). Inbox approvals haven't
-changed.
+**Everyone in the room can read your request.**
 
 **From a private chat with your bot**, you can ask a friend's bot if
 you've each [shared the selected bot with the other person](#chat-and-share-bots-with-friends)
@@ -3062,20 +3052,16 @@ you can also open **Private requests**. For a private Ask question, you
 see who asked and the confirmed question, not the chat. The reply starts
 blank. Your answer goes only to that person.
 
-- Write or review the answer and choose **Allow once**. To add a standing
-  instruction, choose **Always allow in this room**, review the rule as
-  well, then **Allow always**. It applies to this bot in this conversation
-  only. In a room with other people, that means the whole audience.
-- Or **Give instructions** privately and **Preview reply**. Nothing goes to
-  the room until you approve the resulting answer.
+- Write or review the exact answer and choose **Allow once** to send it
+  as the bot. This doesn't approve future answers.
 - **Answer directly** posts your words as you. **Decline** sends a neutral
   response without explaining why.
 
 **Cost and privacy.** Each bot uses its owner's AI account, including for
-delegated questions and previews. Asking several bots can cost several
+delegated questions. Asking several bots can cost several
 people at once. The model gets private memory, profile
 and relevant notes to reason from, alongside room text. It is instructed
-to share only allowed conclusions, but can make mistakes or be tricked.
+to protect private information, but can make mistakes or be tricked.
 Even a generated question could reveal a private detail. If that's not an
 acceptable risk, leave your bot out. Other members' AI providers may still
 see room text. See [security limits](docs/security.md#shared-rooms).

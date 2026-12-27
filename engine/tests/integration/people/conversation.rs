@@ -1,13 +1,9 @@
 use super::*;
 
 const MEMORY: &str = "Private reason: attending the violet workshop.";
-const RULES: &str = "Never name my workshops.";
+const LEGACY_RULE: &str = "Never name my workshops.";
 const DRAFT: &str = "Unapproved suggestion: Thursday after the workshop.";
-const PROPOSAL: &str = "Suggested rule: tell them about Thursdays.";
-const PERMISSION: &str = "You may share the next free weekday with this group.";
 const BRIEF: &str = "My private goal is a surprise party. Ask when to meet.";
-const INSTRUCTION: &str = "Mention the day only, omit my travel plans.";
-const PREVIEW: &str = "I can meet on Friday.";
 const DECLINE: &str = "I can’t answer that.";
 const RECORD: &str = "review-codex-alpha";
 
@@ -138,18 +134,19 @@ impl Room {
         let foreign = format!("Authorization: {}", host.owner.auth);
         refused(support::request(guest.owner.harness.addr(), "GET", PEOPLE, &[&foreign]).await);
         guest.owner.deny(json!({"op":"start", "room":id})).await;
-        let update = json!({"op":"rules", "room":id, "revision":0, "rules":RULES});
-        guest.owner.deny(update.clone()).await;
-        host.owner.change(json!({"op":"start", "room":id})).await;
-        guest.tick().await;
+        sqlx::query("UPDATE croffle.people_rooms SET rules = $1, revision = 1 WHERE id = $2")
+            .bind(LEGACY_RULE)
+            .bind(&id)
+            .execute(&guest.owner.harness.pool)
+            .await
+            .expect("existing room with private instructions");
         for owner in [&host.owner, &guest.owner] {
             assert_eq!(owner.get("/api/social").await["contacts"], json!([]));
             let accounts = owner.get("/api/accounts").await;
             assert_eq!(accounts["members"], json!([accounts["me"]]));
         }
 
-        // Polling can skip an unchanged response, but a private rule edit
-        // must invalidate the tag even though the public timeline is identical.
+        // An idle poll can skip the response, but starting the room changes the tag.
         let addr = guest.owner.harness.addr();
         let auth = format!("Authorization: {}", guest.owner.auth);
         let first = support::request(addr, "GET", PEOPLE, &[&auth]).await;
@@ -162,16 +159,25 @@ impl Room {
         let unchanged = support::request(addr, "GET", PEOPLE, &headers).await;
         assert_eq!(unchanged.status, 304);
         assert!(unchanged.body.is_empty());
-        guest.owner.change(update.clone()).await;
-        guest.owner.deny(update).await;
+        host.owner.change(json!({"op":"start", "room":id})).await;
+        guest.tick().await;
+        guest
+            .owner
+            .deny(json!({"op":"rules", "room":id, "revision":1,
+                                "rules":"Share dates."}))
+            .await;
         let alice = host.owner.get(PEOPLE).await;
         let bob = parsed(support::request(addr, "GET", PEOPLE, &headers).await, 200);
         assert_eq!(alice["rooms"][0]["room"], bob["rooms"][0]["room"]);
         assert_eq!(bob["rooms"][0]["room"]["status"], "active");
         assert_eq!(bob["rooms"][0]["me"], guest.owner.id);
         assert_eq!(alice["rooms"][0]["me"], host.owner.id);
-        assert_eq!(alice["rooms"][0]["rules"], "");
-        assert_eq!(bob["rooms"][0]["rules"], RULES);
+        assert_eq!(bob["rooms"][0]["revision"], 1);
+        for listing in [&alice, &bob] {
+            assert!(listing["rooms"][0].get("rules").is_none());
+            assert!(listing["rooms"][0].get("bot_rules").is_none());
+            assert!(!listing.to_string().contains(LEGACY_RULE));
+        }
         let (_, key) = code.split_once("&key=").expect("invite key");
         assert!(!alice.to_string().contains(key));
         assert!(!bob.to_string().contains(key));
@@ -235,7 +241,7 @@ impl Room {
         assert_eq!(response["via_bot"], true);
         self.guest.prompt_contains(question);
         self.guest.prompt_contains(MEMORY);
-        self.guest.prompt_contains(RULES);
+        assert!(!self.guest.fakes.record(RECORD).contains(LEGACY_RULE));
         assert_eq!(self.guest.fakes.lines(RECORD).len(), calls + 1);
         assert_eq!(
             self.host.fakes.lines(RECORD).len(),
@@ -261,9 +267,7 @@ impl Room {
             .ask(
                 question,
                 delegated,
-                json!({
-                    "kind":"offer", "draft":DRAFT, "rule":PROPOSAL, "language":"en"
-                }),
+                json!({"kind":"offer", "draft":DRAFT, "language":"en"}),
             )
             .await;
         assert_eq!(response["kind"], "offer");
@@ -297,7 +301,7 @@ impl Room {
             bob.get(PEOPLE).await["pending"],
             json!([{
                 "room":self.id, "request":request, "question":question, "requester":alice.id,
-                "via_bot":delegated, "draft":DRAFT, "rule":PROPOSAL
+                "via_bot":delegated, "draft":DRAFT
             }])
         );
         assert_eq!(
@@ -315,23 +319,22 @@ impl Room {
             .await
             .expect("owner request");
         let before = alice.get(PEOPLE).await;
+        let calls = self.guest.fakes.lines(RECORD).len();
+        let decision = json!({"op":"resolve", "room":self.id, "request":request,
+            "action":action, "text":text});
         if action == "once" {
-            let preview =
-                json!({"op":"preview", "room":self.id, "request":request, "text":INSTRUCTION});
-            alice.deny(preview.clone()).await;
-            self.guest
-                .fakes
-                .review(&json!({"text":PREVIEW}).to_string());
-            assert_eq!(bob.change(preview).await, json!({"text":PREVIEW}));
-            self.guest.prompt_contains(INSTRUCTION);
-            self.guest.prompt_contains(question);
+            bob.deny(json!({"op":"preview", "room":self.id, "request":request,
+                            "text":"Mention only the day."}))
+                .await;
+            let mut obsolete = decision.clone();
+            obsolete["action"] = json!("always");
+            bob.deny(obsolete.clone()).await;
+            obsolete["rule"] = json!(LEGACY_RULE);
+            bob.deny(obsolete.clone()).await;
+            obsolete["action"] = json!("once");
+            obsolete["rule"] = json!("");
+            bob.deny(obsolete).await;
             assert_eq!(alice.get(PEOPLE).await, before);
-        }
-        let mut decision = json!({"op":"resolve", "room":self.id, "request":request,
-            "action":action, "text":text, "rule":""});
-        if action == "always" {
-            bob.deny(decision.clone()).await;
-            decision["rule"] = json!(PERMISSION);
         }
         alice.deny(decision.clone()).await;
         bob.change(decision.clone()).await;
@@ -351,17 +354,8 @@ impl Room {
             if action == "decline" { DECLINE } else { text }
         );
         self.no_inbox().await;
-        let guest = bob.get(PEOPLE).await;
-        let local = &guest["rooms"][0];
-        if action == "always" {
-            assert_eq!(local["revision"], 2);
-            let rules = local["rules"].as_str().expect("saved rules");
-            assert!(rules.contains(RULES) && rules.contains(PERMISSION));
-            assert!(!rules.contains(PROPOSAL));
-        } else {
-            assert_eq!(local["revision"], 1);
-            assert_eq!(local["rules"], RULES);
-        }
+        assert_eq!(self.guest.fakes.lines(RECORD).len(), calls);
+        assert_eq!(bob.get(PEOPLE).await["rooms"][0]["revision"], 1);
     }
 
     async fn leave(self) {
@@ -374,14 +368,14 @@ impl Room {
         bob.change(json!({"op":"close", "room":self.id})).await;
         bob.deny(
             json!({"op":"resolve", "room":self.id, "request":request, "action":"direct",
-                       "text":"Too late", "rule":""}),
+                       "text":"Too late"}),
         )
         .await;
         let closed = alice.get(PEOPLE).await;
         assert_eq!(closed["rooms"][0]["room"]["status"], "closed");
         assert_eq!(bob.get(PEOPLE).await["pending"], json!([]));
         assert_eq!(messages(&closed).last().expect("last")["kind"], "confirm");
-        // Even the same people and same bots in a new room have no grant.
+        // Rejoining with the same bots starts a distinct room without old requests.
         let new = alice
             .change(json!({
                 "op":"create", "title":"New plans", "bot_id":self.host.bot, "allow_bots":false
@@ -397,22 +391,19 @@ impl Room {
             .iter()
             .find(|r| r["room"]["id"] == new["room"])
             .expect("new room");
-        assert_eq!(local["rules"], "");
         assert_eq!(local["revision"], 0);
+        assert_eq!(listing["pending"], json!([]));
+        let saved: String =
+            sqlx::query_scalar("SELECT rules FROM croffle.people_rooms WHERE id = $1")
+                .bind(&self.id)
+                .fetch_one(&bob.harness.pool)
+                .await
+                .expect("historical text retained");
+        assert_eq!(saved, LEGACY_RULE);
         fakes::assert_no_secret(
             &alice.harness.pool,
             &[closed.to_string()],
-            &[
-                MEMORY,
-                RULES,
-                DRAFT,
-                PROPOSAL,
-                PERMISSION,
-                BRIEF,
-                INSTRUCTION,
-                PREVIEW,
-                TOKEN_A,
-            ],
+            &[MEMORY, LEGACY_RULE, DRAFT, BRIEF, TOKEN_A],
         )
         .await;
         fakes::assert_no_secret(&bob.harness.pool, &[], &[BRIEF, TOKEN_A]).await;
@@ -439,8 +430,15 @@ pub(super) async fn run() {
     room.resolve("direct", "What time?", "I will join at three.")
         .await;
     room.resolve("decline", "Who else is invited?", "").await;
-    room.resolve("always", "What day is free?", "Tuesday.")
+    let obsolete = room
+        .ask(
+            "What day is free?",
+            false,
+            json!({"kind":"offer", "language":"en", "draft":DRAFT, "rule":LEGACY_RULE}),
+        )
         .await;
+    assert_eq!(obsolete["kind"], "reply");
+    assert_eq!(obsolete["text"], DECLINE);
     let reply = room
         .ask(
             "And next week?",
@@ -448,7 +446,6 @@ pub(super) async fn run() {
             json!({"kind":"reply", "text":"Monday."}),
         )
         .await;
-    room.guest.prompt_contains(PERMISSION);
     assert_eq!(reply["kind"], "reply");
     assert_eq!(reply["text"], "Monday.");
     room.leave().await;

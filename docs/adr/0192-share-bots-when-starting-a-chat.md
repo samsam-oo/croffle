@@ -1,6 +1,8 @@
 # 0192 — Share bots when starting a chat
 
 - Status: proposed
+- Editing instructions in item 2 superseded by
+  [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Separate permission for questions from bots in items 1–2 superseded
   by [0223](0223-asking-through-your-bot.md) (proposed).
 - Item 1 superseded by [0195](0195-share-bots-in-friends.md) and

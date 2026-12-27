@@ -1,7 +1,7 @@
 //! The creating engine orders the public log. A peer speaks only for its own
 //! accounts. The host proposes a roster before sending history; each peer
 //! admits its local seats under its own directory locks, then checks again
-//! when committing. Neither a draft nor a disclosure rule is a wire type.
+//! when committing. Private drafts never go on the wire.
 
 mod admission;
 mod delivery;

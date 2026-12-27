@@ -1,6 +1,8 @@
 # 0190 — Several people and bots in one chat
 
 - Status: proposed
+- Private instructions in item 5 superseded by
+  [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Item 4 superseded in part by [0223](0223-asking-through-your-bot.md)
   (proposed): no separate permission to receive bot questions.
 - Item 2 superseded in part by [0208](0208-bots-for-this-chat-only.md)

@@ -29,10 +29,8 @@ export interface SharedBot {
   name: string;
 }
 
-/** Instructions belong to the person sharing the bot, never its recipient. */
 export interface Grant {
   bot_id: number;
-  rules: string;
 }
 
 export interface Contact extends Identity {
@@ -82,7 +80,7 @@ export type SocialAction =
   | { op: "request"; username: string }
   | { op: "accept" | "reject" | "remove" | "block" | "unblock"; user: string }
   | { op: "grant"; user: string; bot_ids: readonly number[] }
-  | { op: "share"; user: string; sharing: readonly Readonly<Grant>[] }
+  | { op: "revoke"; user: string; bot_id: number }
   | {
       op: "expand";
       room: string;
@@ -227,8 +225,6 @@ export interface Local {
   local?: boolean;
   me: string;
   bot_id: number | null;
-  rules: string;
-  bot_rules?: Record<string, string>;
   revision: number;
   room: Timeline;
 }
@@ -246,10 +242,6 @@ export function ownRoomBot(
   return owner === undefined ? undefined : roomBot(owner, id);
 }
 
-export function roomRules(local: Local, id: number | undefined): string {
-  return id === undefined ? local.rules : (local.bot_rules?.[String(id)] ?? "");
-}
-
 export interface Pending {
   room: string;
   request: string;
@@ -259,7 +251,6 @@ export interface Pending {
   author_bot?: number;
   target_bot?: number;
   draft: string;
-  rule: string;
 }
 
 export interface People {
@@ -282,20 +273,17 @@ export type Action =
       via_bot: boolean;
     }
   | { op: "confirm" | "cancel"; room: string; offer: string }
-  | { op: "preview"; room: string; request: string; text: string }
   | {
       op: "resolve";
       room: string;
       request: string;
-      action: "once" | "always" | "decline" | "direct";
+      action: "once" | "decline" | "direct";
       text: string;
-      rule: string;
     };
 
 export interface Result {
   room?: string;
   code?: string;
-  text?: string;
 }
 
 /** Simple forms stay in place when the shell reports a refusal. */
@@ -304,6 +292,6 @@ export type Submit = (action: Action, done?: (result: Result) => void) => void;
 export interface RoomProps {
   readonly local: Local;
   readonly pending: Pending[];
-  readonly run: (action: Action) => Promise<{ text?: string }>;
+  readonly run: (action: Action) => Promise<Result>;
   readonly busy: boolean;
 }

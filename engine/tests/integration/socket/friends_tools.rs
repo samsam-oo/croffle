@@ -12,7 +12,6 @@ const PEOPLE: &str = "/api/people";
 const LIST: &str = r#"/friends {"op":"list"}"#;
 const BRIEF: &str = "A surprise birthday party. Ask Jisu if she's free tomorrow evening.";
 const PUBLIC: &str = "Is Jisu free tomorrow evening?";
-const RULE: &str = "You may share free times but never reveal my itinerary.";
 
 async fn choose(
     device: &Device,
@@ -202,20 +201,30 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
     assert!(replies[1].contains("forbidden"));
     assert_eq!(jisu.get(PEOPLE).await["rooms"], json!([]));
 
-    // A rule edit, a grant restored with identical labels and instructions,
-    // and a handle change must each invalidate an outstanding approval.
+    // Restoring either grant with identical labels or changing a handle
+    // must invalidate an outstanding approval.
     fakes.actions(std::slice::from_ref(&ask));
-    let edit = json!({"op":"share","user":mina.user,"sharing":[{"bot_id":recipient,"rules":RULE}]});
-    let revoke = json!({"op":"share","user":mina.user,"sharing":[]});
-    let rename = profile("renamed");
-    for (path, changes) in [
-        (SOCIAL, &[&edit][..]),
-        (SOCIAL, &[&revoke, &edit][..]),
-        (ACCOUNTS, &[&rename][..]),
+    for change in [
+        Some((&mina, &jisu, sender)),
+        Some((&jisu, &mina, recipient)),
+        None,
     ] {
         let approval = review(&mut client, session).await;
-        for &change in changes {
-            jisu.post(path, change).await;
+        if let Some((owner, friend, id)) = change {
+            owner
+                .post(
+                    SOCIAL,
+                    &json!({"op":"revoke","user":friend.user,"bot_id":id}),
+                )
+                .await;
+            owner
+                .post(
+                    SOCIAL,
+                    &json!({"op":"grant","user":friend.user,"bot_ids":[id]}),
+                )
+                .await;
+        } else {
+            jisu.post(ACCOUNTS, &profile("renamed")).await;
         }
         client.send(decide(approval, true)).await;
         until(&mut client, "assistant").await;
@@ -228,7 +237,7 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
     // uses the same chat, and cannot receive the earlier reply by mistake.
     fakes.actions(&[ask.clone(), ask]);
     let reply = json!({"kind":"reply", "text":"After 7 pm."});
-    let offer = json!({"kind":"offer", "language":"en", "draft":"Private draft", "rule":"Private suggestion"});
+    let offer = json!({"kind":"offer", "language":"en", "draft":"Private draft"});
     for (index, output) in [&reply, &offer].into_iter().enumerate() {
         fakes.review(&output.to_string());
         let approval = review(&mut client, session).await;
@@ -258,11 +267,10 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
         assert_eq!(question["text"], PUBLIC);
         assert_eq!(messages[index * 2 + 1]["reply_to"], question["id"]);
         assert!(!view.to_string().contains(BRIEF));
-        assert!(!view.to_string().contains(RULE));
         assert!(!view.to_string().contains("Private draft"));
     }
     let prompt = fakes.record("review-codex-bravo");
-    assert!(prompt.contains(RULE));
+    assert!(prompt.contains(PUBLIC));
     assert!(!prompt.contains(BRIEF));
     // Even with a real offer ID, no tool op can accept it for Mina.
     let view = mina.get(PEOPLE).await;
@@ -279,8 +287,11 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
 
     // Selecting Scout for a new room cannot replace the reciprocal grant
     // for a private turn.
-    mina.post(SOCIAL, &json!({"op":"share","user":jisu.user,"sharing":[]}))
-        .await;
+    mina.post(
+        SOCIAL,
+        &json!({"op":"revoke","user":jisu.user,"bot_id":sender}),
+    )
+    .await;
     let fresh = json!({"op":"chat","fresh":true,"title":"","bot_id":sender,
         "members":[{"user":jisu.user,"bot_id":recipient}]});
     let id = &mina.post(SOCIAL, &fresh).await["room"];

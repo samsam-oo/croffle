@@ -20,7 +20,6 @@ it("keeps bot photos aligned with owners despite colliding IDs and invitation ro
     me: profile.id,
     bot_id: 7,
     revision: 1,
-    rules: "",
     room: {
       id: "friends",
       title: "Weekend",
@@ -51,7 +50,6 @@ it("keeps invitations live but stops counting messages and requests on closure",
   const local: Local = {
     me: profile.id,
     bot_id: 1,
-    rules: "",
     revision: 1,
     room: {
       id: "weekend",
@@ -92,7 +90,6 @@ it("keeps invitations live but stops counting messages and requests on closure",
       question: question.text,
       via_bot: false,
       draft: "",
-      rule: "",
     },
   ];
   rerender({

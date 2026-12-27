@@ -1,13 +1,12 @@
 //! Shared rooms between accounts or independent engines. Only the owner's paired devices
 //! see [`Local`] and [`Pending`]. The separate machine route exchanges the
-//! public [`Timeline`], never a device key, private brief, policy or draft.
+//! public [`Timeline`], never a device key, private brief or draft.
 
 mod ai;
 mod policy;
 mod transport;
 mod workflow;
 
-use std::collections::BTreeMap;
 use std::iter::repeat_n;
 use std::time::Duration;
 
@@ -18,7 +17,6 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 use tokio::task::JoinSet;
 use tokio::time::{self, MissedTickBehavior};
@@ -186,9 +184,6 @@ struct Local {
     local_policy: Option<i64>,
     me: String,
     bot_id: Option<i64>,
-    rules: String,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    bot_rules: Json<BTreeMap<String, String>>,
     revision: i64,
     #[sqlx(json)]
     room: Timeline,
@@ -210,7 +205,7 @@ impl Local {
 
     /// For a multi-bot owner, bot_id is a worker marker, never a default
     /// speaker. Only a local roster may supply another private bot ID.
-    fn acting(&self, bot: Option<i64>) -> Result<(i64, &str), Fault> {
+    fn acting(&self, bot: Option<i64>) -> Result<i64, Fault> {
         let first = self.bot_id.ok_or(Fault::Forbidden)?;
         let me = self
             .room
@@ -219,19 +214,14 @@ impl Local {
             .find(|m| m.id == self.me)
             .ok_or(Fault::Forbidden)?;
         match bot {
-            None if me.bot.is_some() && me.bots.is_empty() => Ok((first, &self.rules)),
+            None if me.bot.is_some() && me.bots.is_empty() => Ok(first),
             Some(id)
                 if self.local_policy.is_some()
                     && me.bot.is_none()
                     && me.bots.first().is_some_and(|b| b.id == first)
                     && me.bots.iter().any(|b| b.id == id) =>
             {
-                Ok((
-                    id,
-                    self.bot_rules
-                        .get(&id.to_string())
-                        .map_or("", String::as_str),
-                ))
+                Ok(id)
             }
             _ => Err(Fault::Invalid),
         }
@@ -254,10 +244,9 @@ struct Pending {
     #[serde(skip_serializing_if = "Option::is_none")]
     author_bot: Option<i64>,
     draft: String,
-    rule: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 struct Notice {
     room: String,
     bot_id: i64,
@@ -290,7 +279,7 @@ fn loopback(headers: &HeaderMap, client: &ClientAddr) -> bool {
             .is_some_and(http::loopback_origin)
 }
 
-/// A private decision, policy change or delegated post must still have
+/// A private decision or delegated post must still have
 /// device authority at commit. Take this lock before the room lock.
 async fn device(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), Fault> {
     sqlx::query_scalar::<_, i64>(
@@ -304,7 +293,7 @@ async fn device(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), F
 }
 
 async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
-    let mut local: Local = sqlx::query_as("SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1")
+    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1")
         .bind(room)
         .fetch_optional(&state.pool)
         .await?
@@ -314,7 +303,7 @@ async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
 }
 
 async fn locked(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Local, Fault> {
-    let mut local: Local = sqlx::query_as("SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
+    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
         .bind(room)
         .fetch_optional(&mut **tx)
         .await?
@@ -323,40 +312,8 @@ async fn locked(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Local,
     Ok(local)
 }
 
-/// Both the settings editor and a permanent grant compare-and-set the same
-/// private policy. An empty string withdraws all instructions.
-async fn rules(
-    tx: &mut Transaction<'_, Postgres>,
-    room: &Local,
-    rules: &str,
-    revision: i64,
-    bot: Option<i64>,
-) -> Result<(), Fault> {
-    if !rules.is_empty() {
-        check_text(rules, MAX_TEXT)?;
-    }
-    room.acting(bot)?;
-    let changed = sqlx::query(
-        "UPDATE croffle.people_rooms SET revision = revision + 1, \
-             rules = CASE WHEN $4::bigint IS NULL THEN $2 ELSE rules END, \
-             bot_rules = CASE WHEN $4 IS NULL THEN bot_rules \
-                         ELSE jsonb_set(bot_rules, ARRAY[$4::text], to_jsonb($2::text)) END \
-         WHERE id = $1 AND revision = $3 AND status = 'active' AND bot_id IS NOT NULL",
-    )
-    .bind(&room.room.id)
-    .bind(rules)
-    .bind(revision)
-    .bind(bot)
-    .execute(&mut **tx)
-    .await?;
-    if changed.rows_affected() != 1 {
-        return Err(Fault::Conflict);
-    }
-    Ok(())
-}
-
 /// Direct owners receive only enough to identify each confirmed request.
-/// The worker marker, title and room rules can also identify other bots.
+/// The worker marker and title can also identify other bots.
 fn review_stub(local: &mut Local, pending: &[Pending]) -> bool {
     if !local.room.direct || local.bot_id.is_none() {
         return true;
@@ -370,8 +327,6 @@ fn review_stub(local: &mut Local, pending: &[Pending]) -> bool {
             .any(|p| p.room == local.room.id && p.target_bot == bot)
     };
     local.room.messages.clear();
-    local.rules.clear();
-    local.bot_rules.clear();
     local.revision = 0;
     if owner.bot.is_some() {
         return confirmed(None);
@@ -404,12 +359,14 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 /// messages and status; revision also covers bot-only additions. Opening or
 /// deciding a private request may precede its visible effect in the room.
 /// Read the validator *first* so a concurrent change cannot be missed by the
-/// next poll. Unchanged polls never fetch a transcript, draft or rule.
+/// next poll. Unchanged polls never fetch a transcript or draft.
 async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fault> {
     api::device(state, headers).await?;
     let profile = transport::profile(state).await?;
     transport::refresh(state).await?;
     let mut hash = Sha256::new();
+    // Version the representation independently of room and worker revisions.
+    hash.update(b"people:v2\0");
     hash.update(&profile.id);
     hash.update(&profile.name);
     hash.update([0]);
@@ -447,7 +404,7 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let mut rooms = sqlx::query_as(
-            "SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms \
+            "SELECT me, bot_id, revision, local_policy, timeline AS room FROM croffle.people_rooms \
              WHERE id = ANY($1) ORDER BY CASE WHEN NOT direct_owner THEN created_at END DESC NULLS LAST, id DESC",
         )
         .bind(&ids)
@@ -540,13 +497,6 @@ enum Change {
     Close {
         room: String,
     },
-    Rules {
-        room: String,
-        rules: String,
-        revision: i64,
-        #[serde(default, deserialize_with = "present")]
-        bot_id: Option<i64>,
-    },
     Send(SendRequest),
     Confirm {
         room: String,
@@ -556,17 +506,11 @@ enum Change {
         room: String,
         offer: String,
     },
-    Preview {
-        room: String,
-        request: String,
-        text: String,
-    },
     Resolve {
         room: String,
         request: String,
         action: String,
         text: String,
-        rule: String,
     },
 }
 
@@ -574,17 +518,12 @@ impl Change {
     fn validate_ids(&self) -> Result<(), Fault> {
         let (room, reference) = match self {
             Self::Profile { .. } | Self::Create { .. } | Self::Join { .. } => return Ok(()),
-            Self::Invite { room }
-            | Self::Start { room }
-            | Self::Close { room }
-            | Self::Rules { room, .. } => (room, None),
+            Self::Invite { room } | Self::Start { room } | Self::Close { room } => (room, None),
             Self::Send(send) => (&send.room, send.target.as_deref()),
             Self::Confirm { room, offer } | Self::Cancel { room, offer } => {
                 (room, Some(offer.as_str()))
             }
-            Self::Preview { room, request, .. } | Self::Resolve { room, request, .. } => {
-                (room, Some(request.as_str()))
-            }
+            Self::Resolve { room, request, .. } => (room, Some(request.as_str())),
         };
         if !policy::valid_id(room) || !reference.is_none_or(policy::valid_id) {
             return Err(Fault::Invalid);
@@ -599,7 +538,6 @@ enum Receipt {
     Profile(Profile),
     Room { room: String },
     Invite { code: String },
-    Preview { text: String },
     Done {},
 }
 
@@ -667,43 +605,16 @@ async fn apply(
         }
         Change::Start { room } => transport::start(state, &room).await?,
         Change::Close { room } => transport::close(state, &room).await?,
-        Change::Rules {
-            room,
-            rules: text,
-            revision,
-            bot_id,
-        } => {
-            let mut tx = state.pool.begin().await?;
-            self::device(&mut tx, device).await?;
-            let current = locked(&mut tx, &room).await?;
-            // A direct request can save a rule only through its decision.
-            if current.room.direct {
-                return Err(Fault::Forbidden);
-            }
-            rules(&mut tx, &current, &text, revision, bot_id).await?;
-            tx.commit().await?;
-        }
         Change::Send(request) => send(state, device, request).await?,
         Change::Confirm { room, offer } => respond_to_offer(state, &room, offer, true).await?,
         Change::Cancel { room, offer } => respond_to_offer(state, &room, offer, false).await?,
-        Change::Preview {
-            room,
-            request,
-            text,
-        } => {
-            let text = workflow::preview(state, &room, &request, &text).await?;
-            state.auth.check(device, Kind::Device).await?;
-            check_text(&text, MAX_TEXT)?;
-            return Ok(Receipt::Preview { text });
-        }
         Change::Resolve {
             room,
             request,
             action,
             text,
-            rule,
         } => {
-            workflow::resolve(state, &room, &request, &action, &text, &rule, device).await?;
+            workflow::resolve(state, &room, &request, &action, &text, device).await?;
         }
     }
     Ok(Receipt::Done {})
@@ -937,7 +848,7 @@ async fn poll_room(state: &AppState, room: &str) -> Result<(), Fault> {
         // Do not fetch and decode transcripts in a lobby, on a leave,
         // or on an engine that participates without a bot.
         let owner: Option<Local> = sqlx::query_as(
-            "SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms \
+            "SELECT me, bot_id, revision, local_policy, timeline AS room FROM croffle.people_rooms \
              WHERE id = $1 AND status = 'active' AND bot_id IS NOT NULL AND version >= 100",
         )
         .bind(room)

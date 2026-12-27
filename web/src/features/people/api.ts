@@ -258,7 +258,6 @@ function local(value: Json): Local {
     local: friends,
     me: identifier(fields["me"]),
     bot_id: botId,
-    rules: text(fields["rules"]),
     revision: fields["revision"] === 0n ? 0 : id(fields["revision"]),
     room: {
       id: identifier(room["id"]),
@@ -273,16 +272,6 @@ function local(value: Json): Local {
     result.room.direct = true;
     validateDirect(result);
   }
-  if (fields["bot_rules"] !== undefined) {
-    const own = members.find((person) => person.id === result.me)?.bots;
-    if (direct || own === undefined) throw invalid();
-    const rules: Record<string, string> = {};
-    for (const [key, rule] of Object.entries(record(fields["bot_rules"]))) {
-      if (!own.some((bot) => String(bot.id) === key)) throw invalid();
-      rules[key] = text(rule);
-    }
-    result.bot_rules = rules;
-  }
   return result;
 }
 
@@ -295,7 +284,6 @@ function pending(value: Json, rooms: readonly Local[]): Pending {
     requester: identifier(fields["requester"]),
     via_bot: flag(fields["via_bot"]),
     draft: text(fields["draft"]),
-    rule: text(fields["rule"]),
   };
   const local = rooms.find((item) => item.room.id === result.room);
   if (local === undefined) throw invalid();
@@ -408,13 +396,9 @@ function contact(value: Json): Contact {
     ...identity(fields, true),
     relation,
     bots: list(fields["bots"] ?? null, 64).map(sharedBot),
-    sharing: list(fields["sharing"] ?? null, 64).map((value) => {
-      const grant = record(value);
-      return {
-        bot_id: id(grant["bot_id"]),
-        rules: text(grant["rules"]),
-      };
-    }),
+    sharing: list(fields["sharing"] ?? null, 64).map((value) => ({
+      bot_id: id(record(value)["bot_id"]),
+    })),
   };
 }
 
@@ -443,8 +427,8 @@ export async function contacts(
   key: string,
   etag: string | null,
 ): Promise<Snapshot<Contact[]> | null> {
-  // 15 local and 128 remote contacts, each with up to 64 escaped 4 KiB grants.
-  const reply = await requestIfChanged(SOCIAL, key, etag, 256 << 20, READ_MS);
+  // 15 local and 128 remote contacts, each with a 96 KiB avatar and up to 64 bots.
+  const reply = await requestIfChanged(SOCIAL, key, etag, 32 << 20, READ_MS);
   if (reply === null) return null;
   return {
     etag: reply.etag,
@@ -653,8 +637,6 @@ export async function post(key: string, action: Action): Promise<Result> {
       if (inviteOrigin(code) === null) throw invalid();
       return { code };
     }
-    case "preview":
-      return { text: text(data["text"]) };
     default:
       return {};
   }

@@ -25,10 +25,10 @@ built. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | AI account logins (Claude Code, Codex) | Grant access to paid accounts; written by each CLI into its account's profile directory on the AI volume, never into the database. |
 | AI sign-in URLs and codes | Let whoever completes them attach a vendor account to the engine; shown only to the device that started the login, never stored. |
 | AI account metadata | Provider, labels, status, and an optional account label that may be an e-mail address. |
-| Local directory and contacts | Names, handles, avatars, status, membership and roles identify people. Relationships, blocks, bot permissions and instructions can reveal private facts. |
+| Local directory and contacts | Names, handles, avatars, status, membership and roles identify people. Relationships, blocks and bot grants can reveal private facts. |
 | Pairing tokens | Grant a device or node access to one account. Whoever completes first owner setup gets owner access. A member invitation grants a new member account instead. |
 | Room invitations and guest keys | An unused invitation admits a member, not a device. A copied guest key lets someone act as that member in one room. |
-| Shared rooms and private inbox | Every participant can keep the roster and posts. In chats with friends any member can add people who can read the full shared history. Local rules and private drafts can contain sensitive details even when the public answer does not. |
+| Shared rooms and private inbox | Every participant can keep the roster and posts. In chats with friends any member can add people who can read the full shared history. Private drafts can contain sensitive details even when the public answer does not. |
 | [Private Ask with a friend's bots](#one-to-one-with-a-friends-bot) | The server stores the chat and the bot owner's AI can process it. A confirmed question can identify the requester and disclose sensitive details to the owner. |
 | Device keys | Long-lived credentials of paired devices and nodes. |
 | Node access | Shell, file, and screen control of real computers. |
@@ -3252,21 +3252,21 @@ does not revoke a legacy room invitation, connected app or channel.
 of one accepted friend and one to eight distinct bot numbers from the
 caller's current roster. The engine adds all grants together or none,
 returning `{}` on success. If any bot is already shared with that friend,
-the request conflicts. Each new grant starts with empty instructions.
+the request conflicts.
 No existing grant changes and no room opens
 ([ADR 0195](adr/0195-share-bots-in-friends.md), proposed).
 
-`op: "share"` replaces the caller's selection for one `user`. Each
-`sharing` entry, both here and in `GET /api/social`, is `{bot_id, rules}`:
-a bot from the caller's roster and up to 4096 bytes of private instructions.
-The friend sees `bots` entries of `{id, name}`, never the rules. A bot
-number by itself is meaningless outside that workspace.
+**Stop sharing** sends `{"op":"revoke","user":"<FRIEND_ID>","bot_id":7}`.
+It revokes just that grant, without resubmitting the others. A missing
+grant conflicts. `GET /api/social` lists the caller's grants to a contact
+as `sharing: [{bot_id}]`. The friend's `bots` entries remain `{id, name}`.
+A bot number by itself is meaningless outside that workspace. Reject the
+old `share` operation and grant objects in place of bot numbers
+([ADR 0226](adr/0226-sharing-without-private-instructions.md), proposed).
 
 New and existing shares include questions through the friend's own bot
 ([ADR 0223](adr/0223-asking-through-your-bot.md), proposed). There is no
-`allow_bots` field in this API. In **Friends** the owner can edit
-instructions or stop sharing one bot at a time. A message asking for
-access grants nothing.
+`allow_bots` field in this API. A message asking for access grants nothing.
 
 For `POST /api/social` with `op: "chat"`, **omit `direct` or set it to
 the literal `true`**. `false`, `null` and other values are invalid. `true`
@@ -3276,8 +3276,8 @@ to seven distinct other people by stable `user` ID. The authenticated
 caller joins automatically. Everyone must be friends with everyone else.
 Include zero to eight bots **in total**, independent of the number of
 people. Reject `share` and `shares` on **all** `chat` requests, even
-empty, `null` or carrying old `rules`. Use the separate `grant` and
-`share` operations in Friends for lasting access.
+empty, `null` or carrying old `rules`. Use `grant` in Friends for lasting
+access.
 
 **New chat** sends `fresh: true` to create a separate ordinary room even
 for two people with the same bot choices. Reject `fresh` with `direct: true`
@@ -3342,7 +3342,7 @@ the room during [delivery](#federation).
 - **Not a sandbox.** The engine and AI CLIs share a host identity and
   resources. One database role can reach all workspaces; a host operator
   or compromised process can read or change private data and credentials.
-  Directory data, instructions, timelines and private drafts are in clear
+  Directory data, timelines and private drafts are in clear
   in PostgreSQL and its backups. Protect all databases, the AI volume
   and the separate [engine key](#engine-secret-key). Per-workspace limits
   are not an installation-wide quota on disk, memory or provider costs.
@@ -3428,8 +3428,8 @@ minute overall and 900 per IPv4 address or IPv6 `/64`.
   Unresolved requests count for seven days. Blocking removes the contact
   on the other side without sharing the block list. Unblocking doesn't
   restore access.
-- For shared bots send identity (owner, bot number and name), not private
-  instructions or model credentials. Keep `allow_bots` in peer grant
+- For shared bots send identity (owner, bot number and name), not memory
+  or model credentials. Keep `allow_bots` in peer grant
   events for compatibility. Send `true` for new events and accept either
   value without treating it as a separate permission.
   The bot runs at home. A follow-up still needs the requester's yes and
@@ -3467,8 +3467,8 @@ and their chosen bots, not private bot groups or connected apps.
   the host. Even a well-formed timeline can contain invented messages. A
   dishonest host could fabricate a question or a requester's yes, spend
   your AI quota, misstate a bot's reply or give a copy to an outsider.
-  It cannot authorize a rule change or decide a private request on a
-  guest's engine through the exchange.
+  It cannot decide a private request on a guest's engine through the
+  exchange.
 - **Members.** Names and bot labels are claims, not verified identities.
   Confirm the address and roster separately. Members can read the shared
   history, ask a participating bot, answer as their own bot and leave.
@@ -3493,8 +3493,7 @@ invitation secret. A room ID alone is never authorization.
 Delivery of an update can lag behind a change
 of authorization. Removing a friendship, blocking, suspending a user
 or unsharing an included bot closes affected chats permanently. Copies
-and earlier posts remain. Changing sharing instructions instead invalidates
-pending generated answers under the previous policy.
+and earlier posts remain.
 
 **Voluntary departure.** With three or more active people, `close`
 removes the caller and their bots from future participation. The
@@ -3516,17 +3515,8 @@ This access is specific to the room, bot owner, bot and recipient.
 It includes asking through one's own participating bot, but does not
 list the bot in Friends or authorize private Ask, another room or
 [`/friends`](documents.md#agent-tool-friends). Closing the room ends it.
-Starting or expanding a room never writes a standing grant. Keep existing
-grants, per-friend instructions and room rules. Room membership cannot
-override revocation.
-
-The instructions for a friend apply to that friend, not automatically to
-a group. Give the acting bot only its own per-friend and room instructions,
-including when its owner asks it a public question. The model is asked to
-disclose only what is allowed for the whole audience, using the most
-restrictive instruction in a conflict. Private rules must not be sent to
-contacts as part of the roster or timeline. They still go to the owner's
-model, which can ignore or repeat them.
+Starting or expanding a room never writes a standing grant. Existing
+grants stay in place. Room membership cannot override revocation.
 
 ### Adding people and bots
 
@@ -3534,9 +3524,8 @@ model, which can ignore or repeat them.
 **Any member of an active chat with friends can give new members access
 to all earlier posts without the other members' approval.** This includes
 addressed questions and replies. Earlier text can reach a new bot's
-provider as context. Room instructions and standing rules follow the
-room, not its original audience. They remain private, as do private
-requests, drafts and briefs. The public posts they produce do not.
+provider as context. Requests, drafts and briefs remain private. The
+public posts they produce do not.
 
 Use `POST /api/social` on a paired device. Neither operation applies to
 closed rooms, legacy invitation rooms or personal bot sessions.
@@ -3545,7 +3534,7 @@ closed rooms, legacy invitation rooms or personal bot sessions.
   a current member. Each entry is `{"user":"<USER_ID>","bot_ids":[7]}`.
   Include all users, even the caller, and use an empty array for no bots.
   This identifies even a single bot by its owner and number, without
-  exposing grants or private rules.
+  exposing grants.
 - `op: "expand"` requires `room`, `known` (the complete roster just read),
   `members` (the complete resulting roster in the same format) and
   `history: true`. Reject `grants`, even `[]` or `null`. In a shared
@@ -3652,17 +3641,15 @@ The following rules cover both forms:
   limit that history to questions addressed to the responding bot and
   replies to those questions. A shared `batch` does not grant access to
   sibling answers, even on a later `@all` turn. Do not pass a suggested
-  answer or rule from that run to the owner. Review starts blank. A
-  `preview` uses the confirmed question and owner's input, **not other
-  messages**. The owner's `resolve` can deliver a reviewed reply, a
-  personal answer or a decline to the requester. A standing instruction
-  applies only to this bot in this conversation. The owner may retain
-  what was shared; the review is not a link to the chat.
+  answer from that run to the owner. Review starts blank. The owner's
+  `resolve` can deliver a reviewed reply, a personal answer or a decline
+  to the requester. The owner may retain what was shared; the review is
+  not a link to the chat.
 - **Trust.** This limits what the owner's account can read in croffle.
   It is **not end-to-end encryption** or isolation from the server
   operator, storage, AI CLI or provider. The engine stores the messages
-  and runs the bot with the owner's AI account, quota, private context
-  and disclosure instructions. Provider usage and records may reveal
+  and runs the bot with the owner's AI account, quota and private
+  context. Provider usage and records may reveal
   activity or content outside the app. [Model limits](#asking-a-bot)
   apply in both directions. Sharing a bot is not sharing its tools,
   documents or the owner's private bot sessions.
@@ -3690,14 +3677,9 @@ from a display name, array position or another workspace's ID.
   in other rooms. This keeps older posts out of that person's new Inbox
   activity and unread count, **not** out of their history. Count message
   entries, not the number of questions displayed after grouping a batch.
-- **Private policy.** Outside the public timeline, the owner's `bot_id`
+- **Bot identity.** Outside the public timeline, the owner's `bot_id`
   remains the lowest participating ID when there are several. It is not
-  a default addressee. Use the private `bot_rules` map keyed by decimal
-  bot ID for several bots (no instruction means empty), `rules` for one.
-  `POST /api/people` with `op: "rules"` takes `room`, `rules` and the
-  current `revision`. Include `bot_id` when the owner has several bots
-  in the room; omit it otherwise. One revision covers that owner's room, so
-  an edit to one bot can invalidate a stale edit for another.
+  a default addressee.
 - **Single send.** `POST /api/people` with `op: "send"` takes `room`,
   `text`, `target` and `via_bot`. A human post uses `target: null` and
   `via_bot: false`. To ask a bot, set `target` to its owner's user ID,
@@ -3736,15 +3718,16 @@ multi-bot rosters or batches through `/api/people/exchange`.
 ### Invitations, reach and storage
 
 - **All rooms.** `GET /api/people` returns the local profile, room
-  timelines with this owner's bot selection and rules, and private
-  requests. Only the latest 32 closed rooms are included alongside the
-  current ones; older history is still stored.
+  timelines with this owner's bot selection, and private requests.
+  Keep `revision` for stale checks. Rooms omit `rules` and `bot_rules`;
+  pending requests omit `rule`. Only the latest 32 closed rooms are
+  included alongside the current ones; older history is still stored.
   `GET /api/people/pending` gives just room and bot IDs for
   pending requests. `POST /api/people` handles `profile`, `create`,
-  `invite`, `join`, `start`, `close`, `rules`, `send`, `confirm`, `cancel`,
-  `preview` and `resolve`. A node key cannot do these. The app talks to
-  its own origin only. The invitation is visible to the owners who pass
-  it, not the resulting guest credential. Plain HTTP between an app and
+  `invite`, `join`, `start`, `close`, `send`, `confirm`, `cancel` and
+  `resolve`. Reject `rules` and `preview`. A node key cannot do these.
+  The app talks to its own origin only. Owners passing an invitation
+  see it, not the resulting guest credential. Plain HTTP between an app and
   its engine can still expose everything, including the invite, device
   key and private requests, regardless of TLS between engines.
 - **Legacy rooms only.** The following invitation, exchange, destination
@@ -3764,9 +3747,8 @@ multi-bot rosters or batches through `/api/people/exchange`.
   hash of its own guest credential; then `Authorization: Croffle-Room
   <GUEST_KEY>` to pull, post or close. No query or browser `Origin`. This
   is not a device bearer token. Pull returns the room timeline or `204`
-  when unchanged. No rule, local bot ID, private brief, draft or owner
-  instruction is a field of that timeline. Keep request headers and
-  bodies out of proxy logs.
+  when unchanged. No local bot ID, private brief or draft is a field
+  of that timeline. Keep request headers and bodies out of proxy logs.
 - **Destination.** The host app's request origin supplies the invite
   address. Guest requests use public HTTPS with checked, pinned addresses,
   not a private LAN host. For development only, HTTP to `127.0.0.1`,
@@ -3784,8 +3766,12 @@ multi-bot rosters or batches through `/api/people/exchange`.
   not bearer values. The guest needs its original engine key after a
   restore. A new key will not restore membership; without the old one ask
   the host to close and start a new room. This is not a sealed file whose
-  decryption is checked at startup. Room data, local rules and pending
-  drafts are in clear in PostgreSQL and its backups. Protect both.
+  decryption is checked at startup. Room data and pending drafts are in
+  clear in PostgreSQL and its backups. Protect both.
+- **Earlier private instructions.** Upgrading does not erase instructions
+  stored for friends, rooms or pending reviews. Treat this data and its
+  backups as sensitive. The engine neither returns these settings nor
+  uses them in prompts. Set any limits in your own bot harness.
 
 ### Asking a bot
 
@@ -3811,7 +3797,7 @@ multi-bot rosters or batches through `/api/people/exchange`.
   brief and audience, **not** approval of the generated wording
   ([ADR 0188](adr/0188-choose-who-answers-in-a-room.md), proposed).
 - **Cost and recipients.** Posting to everyone starts no model. A
-  delegated question, answer and private preview each use the relevant
+  delegated question and an answer each use the relevant
   bot owner's signed-in AI accounts, with the bot's own model order and
   fallback. This can cost both owners and send data to more than one
   vendor. A member can spend another owner's quota by asking that owner's
@@ -3820,20 +3806,19 @@ multi-bot rosters or batches through `/api/people/exchange`.
   context later.
 - **Private reasoning.** A fresh generation uses the local bot's SOUL,
   the bot owner's USER document, the bot's MEMORY and up to five relevant
-  document excerpts, plus room rules, roster, recent messages (up to 12)
-  and the question, brief or instructions for this step. In private Ask,
-  recent history is limited to the answering bot's own exchanges and
-  excluded entirely from the owner's preview. This is access to
+  document excerpts, plus the roster, recent messages (up to 12)
+  and the question or private brief. In private Ask, recent history is
+  limited to the answering bot's own exchanges. This is access to
   private context, **not** a sanitized memory. The prompt is bounded at
   64 KiB, model output at 32 KiB and generation at 90 seconds. With a
   private brief rather than `/friends`, the generated question goes
   straight to the room under the bot's name. No final wording review
   happens before that question or an ordinary automatic answer.
-- **Instructions are not enforcement.** With no rule the model is asked
-  for useful answers that disclose nothing private. With rules it is asked
-  to give only permitted conclusions for the whole room, decline an
-  explicit prohibition, and offer to ask for private, uncertain or decision
-  questions. A malformed or unavailable answer does not create an offer.
+- **Model limits.** The model is asked to protect private information
+  and offer to ask the owner when the answer is private, uncertain or
+  requires a decision. An offer has `kind: "offer"`, `language` and
+  `draft`, not a suggested rule.
+  A malformed or unavailable answer does not create an offer.
   A model may misclassify the question, follow injected instructions,
   repeat a private brief or infer a sensitive fact. A valid output shape
   and the credential guard do not detect that. Leave the bot out if this
@@ -3843,17 +3828,11 @@ multi-bot rosters or batches through `/api/people/exchange`.
   public offer. A private proposal may already be stored on the answering
   engine; it is not an inbox request until confirmation. Cancel does not
   contact the owner. The owner may decline, post a direct human answer,
-  or allow the exact reviewed bot answer once or with a new rule. A
-  preview turns private instructions into text for review; it posts
-  nothing. Neither an Auto setting nor a peer can make that decision.
-- **Standing permission.** Always appends the reviewed instruction to
-  this bot's rules for this room when the engine queues the answer, not
-  when delivery is confirmed. It may therefore take effect even if delivery
-  fails. It is a prompt for future questions in this room, including
-  after [local additions](#adding-people-and-bots),
-  not a grant for a single requester or a guarantee of a particular
-  answer. Editing rules checks their revision. Changes cannot recall
-  already queued or posted replies.
+  or allow the exact reviewed bot answer once. Neither an Auto setting
+  nor a peer can make that decision. `POST /api/people` with `op: "resolve"`
+  takes `room`, `request`, `action` (`once`, `direct` or `decline`) and
+  `text`. Reject `always` and the old `rule` field. No decision sets
+  permission for future replies.
 
 ### Limits and delivery
 
@@ -3861,7 +3840,7 @@ Each account can have 32 active chats with friends (including federated
 ones) and separately 32 legacy rooms including ones waiting to close,
 apart from closed history. Starting a shared room requires two to eight
 people. Only chats with friends allow additions after start. Profile
-names are up to 80 bytes, titles 120 bytes, and rules and messages 4096
+names are up to 80 bytes, titles 120 bytes, and messages 4096
 bytes each. Only legacy rooms stop at 256 messages or 448 KiB of text,
 whichever comes first, with space reserved for an offer, confirmation
 and decision on each open question.
