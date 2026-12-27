@@ -42,6 +42,10 @@ The full group list takes a tap on phones. Inbox can have fewer results
 on return if opening the conversation marked activity as read. Reviewing
 selections alone never grants access or starts a chat.
 
+**Implementation note (2026-12-27):** On narrow screens, a message you
+just sent glides gently into place. Reopening a chat or loading history
+doesn't replay the motion. With reduced motion, messages appear at once.
+
 ## Open questions
 
 None yet.

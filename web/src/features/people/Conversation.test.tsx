@@ -99,6 +99,31 @@ function setup() {
   };
 }
 
+function phoneChat(room: Local) {
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    media,
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const { props, user } = setup();
+  const chat = (messages: Message[]) => (
+    <Conversation
+      {...props}
+      local={{ ...room, room: { ...room.room, messages } }}
+    />
+  );
+  const { rerender } = render(chat([]));
+  return {
+    user,
+    run: props.run,
+    log: within(screen.getByRole("log")),
+    poll: (messages: Message[]) => {
+      rerender(chat(messages));
+    },
+  };
+}
+
 describe("Direct bot conversation", () => {
   const direct: Local = {
     ...local,
@@ -162,6 +187,30 @@ describe("Direct bot conversation", () => {
       props.run.mockClear();
       expect(field).toHaveValue("");
     }
+  });
+
+  it("glides one @all bubble into view, without replaying it on the next poll", async () => {
+    const { user, log, poll } = phoneChat(multiple);
+    await user.type(screen.getByRole("textbox"), "@all Friday?{Enter}");
+    expect(log.queryByText("Friday?")).not.toBeInTheDocument();
+
+    const messages = [2, 3, 4].map((id) => ({
+      ...question,
+      id: String(id),
+      target_bot: id,
+      batch: "friday",
+      via_bot: false,
+      text: "Friday?",
+    }));
+    poll(messages);
+    const bubble = log.getByText("Friday?");
+    expect(bubble).toHaveClass("max-lg:animate-send-in");
+    poll([...messages]);
+    expect(bubble).toHaveClass("max-lg:animate-send-in");
+    fireEvent.animationEnd(bubble);
+    expect(bubble).not.toHaveClass("max-lg:animate-send-in");
+    poll([...messages]);
+    expect(log.getByText("Friday?")).not.toHaveClass("max-lg:animate-send-in");
   });
 
   it("never widens an ambiguous or failed direct mention to all bots", async () => {
@@ -957,6 +1006,55 @@ describe("Shared conversation", () => {
     expect(
       screen.getByRole("textbox", { name: "Message everyone" }),
     ).toHaveValue("");
+  });
+
+  it("glides a send past an intervening bot post even when its reply arrives together", async () => {
+    const { user, run, log, poll } = phoneChat(local);
+    let complete: ((value: { text?: string }) => void) | undefined;
+    run.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    );
+    const field = screen.getByRole("textbox");
+    await user.type(field, `@Scout ${question.text}{Enter}`);
+    const botPost = { ...question, id: "delegated" };
+    poll([botPost]);
+    expect(log.getByText(question.text)).not.toHaveClass(
+      "max-lg:animate-send-in",
+    );
+    poll([
+      botPost,
+      { ...question, via_bot: false },
+      { ...offer, kind: "reply", text: "Friday!" },
+    ]);
+    const mine = within(log.getByRole("article", { name: "You" }));
+    const bubble = mine.getByText(question.text);
+    expect(bubble).toHaveClass("max-lg:animate-send-in");
+    expect(log.getByText("Friday!")).not.toHaveClass("max-lg:animate-send-in");
+    fireEvent(bubble, new Event("animationcancel", { bubbles: true }));
+    expect(bubble).not.toHaveClass("max-lg:animate-send-in");
+    await act(async () => {
+      complete?.({});
+      await Promise.resolve();
+    });
+  });
+
+  it("keeps failed text for retry and glides only the retry, not another device's copy", async () => {
+    const { user, run, log, poll } = phoneChat(local);
+    const field = screen.getByRole("textbox");
+    run.mockRejectedValueOnce(new Error("offline"));
+    await user.type(field, "Hello{Enter}");
+    expect(field).toHaveValue("Hello");
+    const post = { ...question, via_bot: false, target: null, text: "Hello" };
+    poll([post]);
+    expect(log.getByText("Hello")).not.toHaveClass("max-lg:animate-send-in");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    poll([post, { ...post, id: "retry" }]);
+    const [earlier, sent] = log.getAllByText("Hello");
+    expect(earlier).not.toHaveClass("max-lg:animate-send-in");
+    expect(sent).toHaveClass("max-lg:animate-send-in");
   });
 
   it("labels a run once but identifies the sender of each post, including a targeted question", () => {

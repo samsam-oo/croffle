@@ -69,6 +69,7 @@ import { Reply } from "./Reply";
 import type { ChatHistories } from "./histories";
 import { ImageGallery } from "./ImageGallery";
 import { GroupLeads, rowsOf, type Tool } from "./rows";
+import { glideThread } from "./threadGlide";
 import {
   activityOf,
   buildTimeline,
@@ -477,6 +478,7 @@ function Entry({
   prompted,
   cutoff,
   arrivals,
+  onSendMount,
   receipts,
   clipped,
   shots,
@@ -511,6 +513,8 @@ function Entry({
   readonly cutoff: bigint | null;
   /** Entries after this cursor arrive in sight; null while none can. */
   readonly arrivals: bigint | null;
+  /** Report only the mount of a fresh message from this device. */
+  readonly onSendMount: (entry: HTMLLIElement | null) => void;
   /** When entries that arrived live came in. */
   readonly receipts: Receipts;
   /**
@@ -571,6 +575,7 @@ function Entry({
               .join(", ") ?? nameOf(item.botId));
       return (
         <li
+          ref={arriving && actor === "you" ? onSendMount : undefined}
           className={cn(
             `
               pl-8
@@ -582,6 +587,7 @@ function Entry({
         >
           <Arrival
             arriving={arriving}
+            effect={actor === "you" ? "send" : "rise"}
             className="flex flex-col items-end gap-1"
           >
             {/* This device's own messages need no visible name; other devices
@@ -959,6 +965,11 @@ export function Conversation({
   const runway = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLOListElement>(null);
+  const latestSend = useRef<HTMLLIElement | null>(null);
+  const onSendMount = useCallback((entry: HTMLLIElement | null) => {
+    if (entry !== null) latestSend.current = entry;
+  }, []);
+  const glide = useRef<Animation | undefined>(undefined);
   const following = useRef(true);
   // The entries at the top of the view, kept in place when others come or go.
   const anchors = useRef<readonly Anchor[]>([]);
@@ -1407,6 +1418,12 @@ export function Conversation({
   // for another one, the list of a narrow screen, the settings, or another
   // tab or app. Losing only the focus is not leaving.
   const settings = useRouteParam("settings") !== null;
+  const canGlide =
+    !wide &&
+    !settings &&
+    arrivals !== null &&
+    goal === null &&
+    asks.length === 0;
   useLayoutEffect(() => {
     foldToolCalls(list.current);
   }, [bot.sessionId, visible, settings]);
@@ -1458,6 +1475,11 @@ export function Conversation({
       return;
     }
     const entries = list.current?.children;
+    const sent = latestSend.current;
+    latestSend.current = null;
+    const followSend =
+      sent !== null && canGlide && following.current && !jumping.current;
+    if (!canGlide || jumping.current) glide.current?.cancel();
     if (linkedKey === null) {
       centered.current = null;
     }
@@ -1531,6 +1553,7 @@ export function Conversation({
         }
       }
     } else if (entries !== undefined) {
+      glide.current?.cancel();
       restoreAnchors(element, entries, keys, anchors.current);
       // Paged back to the latest message while at the end: follow again.
       if (!history.newer && nearEnd(element)) {
@@ -1542,11 +1565,39 @@ export function Conversation({
     }
     // The next event should see the reader's movement but not our correction.
     lastTop.current = element.scrollTop - pending;
+    const previous = shownKeys.current.at(-1);
     shownKeys.current = keys;
-    anchors.current =
-      entries === undefined ? [] : captureAnchors(element, entries, keys);
+    // Anchors are layout positions. Never record the temporary translation
+    // of a send, including when another arrives before it has settled.
+    if (glide.current?.playState !== "running") {
+      anchors.current =
+        entries === undefined ? [] : captureAnchors(element, entries, keys);
+    }
+    if (
+      followSend &&
+      following.current &&
+      pinBottom &&
+      previous !== undefined &&
+      list.current !== null
+    ) {
+      // Include the whole append (a date divider or several sends), never
+      // a replaced page or a send already in the old part of the list.
+      const after = keys.lastIndexOf(previous) + 1;
+      const first = list.current.children.item(after);
+      if (
+        after > 0 &&
+        first instanceof HTMLElement &&
+        sent.parentElement === list.current &&
+        (first === sent ||
+          first.compareDocumentPosition(sent) ===
+            Node.DOCUMENT_POSITION_FOLLOWING)
+      ) {
+        glide.current = glideThread(list.current, first);
+      }
+    }
   }, [
     keys,
+    canGlide,
     pinBottom,
     history.newer,
     history.older,
@@ -1687,6 +1738,7 @@ export function Conversation({
         pending = 0;
         element.scrollTop = element.scrollHeight;
       } else if (entries !== undefined) {
+        glide.current?.cancel();
         restoreAnchors(element, entries, shownKeys.current, anchors.current);
       }
       // The end may have moved without a scroll.
@@ -1703,7 +1755,7 @@ export function Conversation({
         width: element.clientWidth,
         height: element.clientHeight,
       };
-      if (entries !== undefined) {
+      if (entries !== undefined && glide.current?.playState !== "running") {
         anchors.current = captureAnchors(element, entries, shownKeys.current);
       }
     });
@@ -1883,6 +1935,7 @@ export function Conversation({
               // reader's: the log may have grown since, which the observer
               // has yet to follow or correct.
               if (moved !== 0) {
+                glide.current?.cancel();
                 // With other heights the layout moved it: the observer
                 // centers the message a link opened again.
                 const kept = centered.current;
@@ -1976,6 +2029,7 @@ export function Conversation({
               ref={log}
               className="
                 mx-auto flex w-full thread-width flex-1 flex-col py-3
+                max-lg:overflow-y-clip
                 lg:py-6
                 sm:max-lg:pointer-coarse:pb-1
                 sm:pointer-fine:py-6
@@ -2100,6 +2154,7 @@ export function Conversation({
                         }
                         cutoff={cutoff}
                         arrivals={arrivals}
+                        onSendMount={onSendMount}
                         receipts={receipts}
                         clipped={clipped}
                         shots={shots}

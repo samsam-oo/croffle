@@ -14,6 +14,9 @@ import { Badge, Button, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { PlainText } from "../chat/PlainText";
 import { reveal } from "../chat/text";
+import { glideThread } from "../chat/threadGlide";
+import { useRouteParam } from "../shell/navigation";
+import { useWide } from "../shell/useWide";
 import { MessageField, type MentionHandle } from "./MessageField";
 import { ProfileAvatar } from "./ProfileAvatar";
 import {
@@ -25,6 +28,7 @@ import {
   activeMembers,
   memberLabel,
   roomBots,
+  type Action,
   type Local,
   type Message,
   type RoomProps,
@@ -246,13 +250,45 @@ function sameRun(message: Message, other: Message | undefined) {
 
 type MessagesProps = Controls & { readonly target: string | null };
 
+const SEND_IN = "max-lg:animate-send-in";
+
+interface Outgoing {
+  index: number;
+  readonly text: string;
+  complete: boolean;
+}
+
+// Clip the moving stack, not the scrollport: its translation must never add
+// to scrollHeight. An empty room still fills the available height.
+function Thread({ children }: { readonly children: ReactNode }) {
+  return (
+    <div
+      className="
+        mx-auto flex min-h-full w-full thread-width flex-none flex-col
+        overflow-y-clip
+      "
+    >
+      <div
+        className="
+          flex flex-1 flex-col gap-1 py-3
+          sm:py-6
+        "
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function Timeline({
   local,
   run,
   busy,
   target,
+  outgoingRef,
   mentionRef,
 }: MessagesProps & {
+  readonly outgoingRef: RefObject<Outgoing | null>;
   readonly mentionRef: RefObject<MentionHandle | null> | null;
 }) {
   const { messages, members, status, direct } = local.room;
@@ -263,6 +299,34 @@ function Timeline({
   const following = useRef(true);
   const post = useRef<HTMLElement>(null);
   const reached = useRef<string | null>(null);
+  const pushed = useRef(0);
+  const finishSend = useRef<(() => void) | null>(null);
+  const glide = useRef<Animation | undefined>(undefined);
+  const wide = useWide();
+  const listOpen = useRouteParam("chat") === "list";
+  const settings = useRouteParam("settings");
+  const visible =
+    !wide &&
+    !listOpen &&
+    settings === null &&
+    target === null &&
+    status === "active";
+
+  // A phone keeps the room mounted behind the chat list. Don't bring back a
+  // send that started before leaving the pane or switching tabs.
+  useLayoutEffect(() => {
+    const clear = () => {
+      outgoingRef.current = null;
+      finishSend.current?.();
+      glide.current?.cancel();
+    };
+    document.addEventListener("visibilitychange", clear);
+    return () => {
+      document.removeEventListener("visibilitychange", clear);
+      clear();
+    };
+  }, [outgoingRef, visible]);
+
   useLayoutEffect(() => {
     const list = log.current;
     if (list === null) return;
@@ -274,8 +338,69 @@ function Timeline({
       post.current.focus({ preventScroll: true });
       if (typeof post.current.scrollIntoView === "function")
         post.current.scrollIntoView({ block: "center" });
-    } else if (following.current) list.scrollTop = list.scrollHeight;
-  }, [messages.length, target]);
+    } else if (following.current) {
+      const sending = outgoingRef.current !== null;
+      const before = sending ? list.scrollTop : 0;
+      list.scrollTop = list.scrollHeight;
+      if (sending) pushed.current = list.scrollTop - before;
+    }
+  }, [messages.length, target, outgoingRef]);
+
+  // The send refresh can include other posts before the question or replies
+  // after it. Look only at new rows while the write is live, including its
+  // final commit, even when that refresh found no change.
+  useLayoutEffect(() => {
+    const sent = outgoingRef.current;
+    if (!sent) return;
+    if (sent.complete) outgoingRef.current = null;
+    for (let index = sent.index; index < messages.length; index++) {
+      const message = messages[index];
+      if (
+        message?.author !== local.me ||
+        message.via_bot ||
+        message.kind !== "message" ||
+        message.reply_to !== null ||
+        message.text !== sent.text
+      )
+        continue;
+
+      outgoingRef.current = null;
+      if (
+        !visible ||
+        document.hidden ||
+        !following.current ||
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      )
+        return;
+
+      const bubble = log.current?.querySelector<HTMLParagraphElement>(
+        `[data-post="${String(index)}"]`,
+      );
+      const article = bubble?.closest("article");
+      if (!bubble || !article?.parentElement) return;
+      // A resize or a change in motion preference can cancel the animation
+      // without an animationend. Neither should leave it armed for replay.
+      const finish = (event?: Event) => {
+        if (event && event.target !== bubble) return;
+        bubble.removeEventListener("animationend", finish);
+        bubble.removeEventListener("animationcancel", finish);
+        bubble.classList.remove(SEND_IN);
+        if (finishSend.current === finish) finishSend.current = null;
+      };
+      finishSend.current = finish;
+      bubble.addEventListener("animationend", finish);
+      bubble.addEventListener("animationcancel", finish);
+      bubble.classList.add(SEND_IN);
+      if (pushed.current > 0)
+        glide.current = glideThread(
+          article.parentElement,
+          article,
+          pushed.current,
+        );
+      return;
+    }
+    sent.index = messages.length;
+  });
 
   const { questions, answered } = threads(messages);
   return (
@@ -298,12 +423,7 @@ function Timeline({
           24;
       }}
     >
-      <div
-        className="
-          mx-auto flex w-full thread-width flex-1 flex-col gap-1 py-3
-          sm:py-6
-        "
-      >
+      <Thread>
         {messages.length === 0 && status === "active" ? (
           <p className="m-auto text-center text-sm text-muted-foreground">
             No messages yet
@@ -468,6 +588,7 @@ function Timeline({
                   </blockquote>
                 ) : null}
                 <p
+                  data-post={mine ? index : undefined}
                   className={cn(
                     `
                       max-w-full rounded-2xl px-3 py-2 text-lg leading-normal
@@ -504,7 +625,7 @@ function Timeline({
             </article>
           );
         })}
-      </div>
+      </Thread>
     </div>
   );
 }
@@ -644,12 +765,29 @@ function Messages({ local, run, busy, target }: MessagesProps) {
   const mentionRef = useRef<MentionHandle>(null);
   const [brief, setBrief] = useState<Brief | null>(null);
   const [draftKey, setDraftKey] = useState(0);
+  const outgoingRef = useRef<Outgoing | null>(null);
+  async function publish(action: Extract<Action, { op: "send" }>) {
+    const sent = {
+      index: local.room.messages.length,
+      text: action.text,
+      complete: false,
+    };
+    outgoingRef.current = sent;
+    try {
+      await run(action);
+      sent.complete = true;
+    } catch (error) {
+      outgoingRef.current = null;
+      throw error;
+    }
+  }
   const timeline = (
     <Timeline
       local={local}
       busy={busy}
       run={run}
       target={target}
+      outgoingRef={outgoingRef}
       mentionRef={status === "active" && !soleBot && !brief ? mentionRef : null}
     />
   );
@@ -733,7 +871,7 @@ function Messages({ local, run, busy, target }: MessagesProps) {
             }
             send={(text, targets) => {
               if (targets.length > 1) {
-                return run({
+                return publish({
                   op: "send",
                   room: id,
                   text,
@@ -747,7 +885,7 @@ function Messages({ local, run, busy, target }: MessagesProps) {
                 });
               }
               const to = soleBot ?? targets[0];
-              return run({
+              return publish({
                 op: "send",
                 room: id,
                 text,
