@@ -83,11 +83,8 @@ export function chatPageLabel(
   }
   const [parent = "", detail] = chat.split(/[/?]/u, 2);
   if (parent === "new") return "New chat";
-  if (parent === "shared") {
-    return (
-      threads?.find((thread) => thread.id === detail)?.title ?? "Shared chat"
-    );
-  }
+  if (parent === "shared")
+    return threads?.find((thread) => thread.id === detail)?.title ?? "Chat";
   const id = parseRouteId(parent);
   if (id === null || chats === undefined) return "Chats";
   const title = chats.get(id)?.title ?? "Chat";

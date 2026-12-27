@@ -1155,7 +1155,7 @@ describe("Shared conversation", () => {
     });
   });
 
-  it("opens the group roster without private instructions and returns to the same draft", async () => {
+  it("keeps the draft when viewing members and leaves only on an explicit tap", async () => {
     const { props, user } = setup();
     const submit = vi.fn();
     render(
@@ -1201,18 +1201,24 @@ describe("Shared conversation", () => {
     expect(members.getByText("Echo (2)").closest("li")).toHaveTextContent(
       "Kai",
     );
-    expect(members.getByText("Scout").closest("p")).toHaveTextContent(
-      "Answers you and your bots",
-    );
-    expect(members.getByText("Echo (2)").closest("p")).toHaveTextContent(
-      "Answers you, not your bots",
-    );
+    expect(members.getByText("Scout").closest("li")).toHaveTextContent("Kai");
+    expect(
+      details.getByText("Everyone here can read the full history"),
+    ).toBeVisible();
     await user.click(details.getByRole("button", { name: "Back to chat" }));
     expect(
       await screen.findByRole("textbox", { name: "Message everyone" }),
     ).toHaveValue("Lunch on Friday?");
     expect(title).toHaveFocus();
     expect(submit).not.toHaveBeenCalled();
+    await user.click(title);
+    const leave = screen.getByRole("button", { name: "Leave chat" });
+    expect(leave).toHaveAccessibleDescription(/Others can keep chatting/u);
+    await user.click(leave);
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      op: "close",
+      room: "room",
+    });
   });
 
   it("keeps private cards out of the thread and preserves the public draft during a review", async () => {

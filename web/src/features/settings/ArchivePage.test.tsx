@@ -2,7 +2,35 @@ import { render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 
 import type { ChatTree } from "../connection";
-import { ArchivePage } from "./ArchivePage";
+import { ArchivePage, ClosedChats } from "./ArchivePage";
+
+it("keeps history available while the bot archive loads or cannot restore", () => {
+  const closed = [{ id: "a".repeat(32), title: "Trip" }];
+  const page = (tree?: ChatTree) => (
+    <ClosedChats value={closed}>
+      <ArchivePage
+        bots={[]}
+        tree={tree}
+        online={false}
+        changeTree={undefined}
+      />
+    </ClosedChats>
+  );
+  const { rerender } = render(page());
+  const history = screen.getByRole("button", { name: "View history: Trip" });
+  expect(history).toBeEnabled();
+  expect(screen.queryByText("Loading…")).toBeNull();
+  expect(screen.queryByText(/Connect to the engine/u)).toBeNull();
+
+  rerender(
+    page({
+      chats: [],
+      folders: [{ id: 1, title: "Work", archived: true }],
+    }),
+  );
+  expect(screen.getByRole("button", { name: "Restore Work" })).toBeDisabled();
+  expect(history).toBeEnabled();
+});
 
 it("lists only the outermost archives and counts chats each restore reveals", () => {
   const chat = {
