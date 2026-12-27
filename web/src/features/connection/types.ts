@@ -286,6 +286,8 @@ export interface LinkRetry {
 export interface Engine {
   status: EngineStatus;
   error: string | null;
+  /** Distinguishes consecutive request failures with identical text. */
+  errorId?: number;
   /**
    * Null unless `unpaired`, and while an earlier key is still being removed.
    * Absent (fixtures): as null.

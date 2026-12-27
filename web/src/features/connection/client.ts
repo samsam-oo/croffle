@@ -194,6 +194,7 @@ export const MESSAGES = {
 export interface Snapshot {
   status: EngineStatus;
   error: string | null;
+  errorId: number;
   linkNeed: LinkNeed | null;
   linkRetry: LinkRetry | null;
   invitation: Invitation | null;
@@ -306,6 +307,7 @@ export class EngineClient {
   #suspended = "";
   #replaced = false;
   #error: string | null = null;
+  #errorId = 0;
   /** Told only while unpaired; null while the last key is being removed. */
   #linkNeed: LinkNeed | null = null;
   /** Settles once the last removal of a stored key ended. */
@@ -527,8 +529,7 @@ export class EngineClient {
   readonly decide = (approvalId: bigint, approve: boolean): void => {
     const socket = this.#socket;
     if (socket === null || !this.#ready) {
-      this.#error = MESSAGES.notConnected;
-      this.#emit();
+      this.#report(MESSAGES.notConnected);
       return;
     }
     if (approvalId > 0n) {
@@ -672,8 +673,7 @@ export class EngineClient {
     const checked = checkedName(name);
     if (checked === null) {
       if (imported !== undefined) return Promise.resolve(MESSAGES.invalid);
-      this.#error = MESSAGES.invalid;
-      this.#emit();
+      this.#report(MESSAGES.invalid);
       return undefined;
     }
     // A change of workspace can end the request without reporting an
@@ -944,6 +944,7 @@ export class EngineClient {
     return {
       status,
       error: this.#error,
+      errorId: this.#errorId,
       linkNeed: status === "unpaired" ? this.#linkNeed : null,
       linkRetry: this.#linkRetry,
       invitation: this.#invitation,
@@ -1958,8 +1959,7 @@ export class EngineClient {
       }
       return;
     }
-    this.#error = codeMessage(code);
-    this.#emit();
+    this.#report(codeMessage(code));
   }
 
   /**
@@ -2101,6 +2101,7 @@ export class EngineClient {
       return;
     }
     this.#error = message;
+    this.#errorId += 1;
     this.#emit();
   }
 }

@@ -768,17 +768,24 @@ describe("connection state", () => {
     expect(screen.getByRole("button", { name: "New bot" })).toBeEnabled();
   });
 
-  it("keeps another error visible while reconnecting", () => {
+  it("keeps reconnecting after dismissing a warning and warns on the next outage", async () => {
+    const user = userEvent.setup();
     fake.set(makeEngine({ status: "offline", error: MESSAGES.limited }));
     render(<App />);
 
-    expect(
-      screen.getByRole("progressbar", { name: "Reconnecting" }),
-    ).toBeInTheDocument();
     expect(screen.getByText(MESSAGES.limited)).toHaveAttribute(
       "role",
       "status",
     );
+    await user.click(screen.getByRole("button", { name: "Dismiss banner" }));
+    expect(screen.queryByText(MESSAGES.limited)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("progressbar", { name: "Reconnecting" }),
+    ).toBeVisible();
+
+    update({ status: "online", error: null });
+    update({ status: "offline", error: MESSAGES.limited });
+    expect(screen.getByText(MESSAGES.limited)).toBeVisible();
   });
 
   it("leaves the workspace for pairing when unpaired or revoked", () => {
@@ -802,14 +809,55 @@ describe("connection state", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
-  it("reports engine errors while online", () => {
-    fake.set(makeEngine({ error: "The engine refused the request." }));
+  it("dismisses only the current request failure, not a new or repeated one", async () => {
+    const user = userEvent.setup();
+    const error = "The engine refused the request.";
+    fake.set(makeEngine({ error }));
     render(<App />);
 
     expectQuietConnection();
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "The engine refused the request.",
-    );
+    expect(screen.getByRole("alert")).toHaveTextContent(error);
+    await user.click(screen.getByRole("button", { name: "Dismiss banner" }));
+    await user.click(chatRow("Research", "Plans"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    update({ error: MESSAGES.limited });
+    expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.limited);
+    await user.click(screen.getByRole("button", { name: "Dismiss banner" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    update({ error: null });
+    update({ error: MESSAGES.limited });
+    expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.limited);
+  });
+
+  it("announces consecutive failures even when the message never changes", async () => {
+    const user = userEvent.setup();
+    fake.set(makeEngine({ error: MESSAGES.limited, errorId: 1 }));
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Dismiss banner" }));
+    update({ error: MESSAGES.limited, errorId: 1 });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    update({ error: MESSAGES.limited, errorId: 2 });
+    expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.limited);
+  });
+
+  it("uncovers chat search when Ctrl+K moves focus there", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(chatRow("Research", "General"));
+    await user.type(messageField(), "for later");
+    update({ error: MESSAGES.limited });
+    expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.limited);
+
+    await user.keyboard("{Control>}k{/Control}plans");
+    expect(chatSearch()).toHaveFocus();
+    expect(chatSearch()).toHaveValue("plans");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(messageField()).toHaveValue("for later");
   });
 
   it("shows the engine error once in Inbox and keeps it when opening a chat", async () => {
@@ -821,16 +869,14 @@ describe("connection state", () => {
     );
     render(<App />);
     await user.click(screen.getByRole("button", { name: "Open Inbox" }));
-    const inbox = screen.getByRole("region", { name: "Inbox" });
+    expect(screen.getByRole("region", { name: "Inbox" })).toBeVisible();
 
     update({ error: MESSAGES.limited });
-    expect(within(inbox).getByRole("alert")).toHaveTextContent(
-      MESSAGES.limited,
-    );
+    expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.limited);
     expect(screen.getByText(MESSAGES.limited)).toBeVisible();
 
     update({ status: "offline" });
-    expect(within(inbox).getByText(MESSAGES.limited)).toHaveAttribute(
+    expect(screen.getByText(MESSAGES.limited)).toHaveAttribute(
       "role",
       "status",
     );
