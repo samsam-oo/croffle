@@ -24,6 +24,7 @@ const twMerge = extendTailwindMerge({
         "dialog-out",
         "pop-in",
         "rise-in",
+        "send-in",
         "pane-in",
         "pane-back",
         "sheet-in",

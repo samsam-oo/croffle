@@ -321,6 +321,27 @@
   }
 }
 
+/*
+ * Start inside the thread's padding so the moving bubble never extends
+ * the scroll range. A landscape phone has just one spacing unit below it.
+ */
+@utility animate-send-in {
+  --send-lift: 0.75rem;
+  transform-origin: bottom right;
+  animation: send-in 320ms cubic-bezier(0.18, 0.78, 0.22, 1);
+
+  @media (pointer: coarse) and (width >= 40rem) {
+    --send-lift: 0.25rem;
+  }
+}
+
+@keyframes send-in {
+  from {
+    opacity: 0;
+    transform: translate(0.375rem, var(--send-lift)) scale(0.94);
+  }
+}
+
 /* A pressed text button sinks by one pixel, however wide it is. */
 @utility press-sink {
   translate: 0 1px;

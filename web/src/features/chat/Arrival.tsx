@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 
 import { cn } from "../../ui";
 
 const EFFECTS = {
   rise: "animate-rise-in",
+  send: "max-lg:motion-safe:animate-send-in lg:animate-rise-in",
   fade: "animate-fade-in",
 } as const;
 
@@ -24,7 +25,24 @@ export function Arrival({
   readonly className?: string;
   readonly children: ReactNode;
 }) {
-  const [playing, setPlaying] = useState(arriving);
+  // A motion-safe animation never ends if skipped or cancelled. Retire it
+  // anyway so changing the preference later cannot replay old sends.
+  const [reduced] = useState(() =>
+    arriving && effect === "send" && "matchMedia" in window
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null,
+  );
+  const [playing, setPlaying] = useState(arriving && !reduced?.matches);
+  useLayoutEffect(() => {
+    if (!playing || reduced === null) return;
+    const stop = () => {
+      setPlaying(false);
+    };
+    reduced.addEventListener("change", stop);
+    return () => {
+      reduced.removeEventListener("change", stop);
+    };
+  }, [playing, reduced]);
   if (playing && !arriving) {
     setPlaying(false);
   }
