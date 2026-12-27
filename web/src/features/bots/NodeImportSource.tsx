@@ -109,121 +109,162 @@ export function NodeImportSource({
   }
 
   const invalid = !validFolder(folder);
+  const showingNodes = options !== null || busy === "list" || problem !== null;
   return (
-    <div className="flex min-w-0 flex-col gap-2 text-sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={busy !== null}
-          onClick={refresh}
-        >
-          <Monitor aria-hidden="true" className="size-4" />
-          {busy === "list"
-            ? "Finding nodes…"
-            : options === null
-              ? "From node"
-              : "Refresh nodes"}
-        </Button>
-        {options?.length ? (
-          <SettingsSelect
-            aria-label="Node"
-            mobileField
-            disabled={busy !== null}
-            value={node}
-            options={[
-              { value: "", label: "Choose a node", disabled: true },
-              ...options,
-            ]}
-            onValueChange={(value) => {
-              onSourceChange?.();
-              setNode(value);
-              setFolder("");
-              setHistory(false);
-              setProblem(null);
-            }}
-          />
-        ) : null}
-      </div>
-      {options?.length === 0 ? (
-        <p role="status" className="text-muted-foreground">
-          No connected node has Files access. Check Settings → Connections →
-          Nodes.
-        </p>
-      ) : null}
-      {node !== "" ? (
-        <>
-          <label htmlFor={field}>Folder on node</label>
-          <Input
-            id={field}
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder="Exports/OpenClaw"
-            value={folder}
-            disabled={busy !== null}
-            aria-invalid={invalid}
-            onChange={(event) => {
-              onSourceChange?.();
-              setFolder(event.target.value);
-              setHistory(false);
-              setProblem(null);
-            }}
-          />
-          <p className="text-xs text-muted-foreground">
-            Enter a path inside the shared folder or leave blank for its root.
-            If hidden folders like .openclaw or .hermes are blocked, export to a
-            visible folder first.
-          </p>
-          <Checkbox
-            label="Include chat history"
-            checked={history}
-            disabled={busy !== null}
-            onCheckedChange={(checked) => {
-              onSourceChange?.();
-              setHistory(checked);
-              setProblem(null);
-            }}
-          />
-          <p className="text-xs text-muted-foreground">
-            Files pass through the engine to this device for review. Including
-            history transfers full chat files and any Hermes state.db, which may
-            contain secrets.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {busy === "files" ? (
-              <>
-                <span role="status">Loading node files…</span>
+    <>
+      <Button
+        size="sm"
+        variant="secondary"
+        className="flex-col gap-1 px-1 py-3"
+        aria-label={showingNodes ? "Refresh nodes" : "From node"}
+        disabled={busy !== null}
+        onClick={refresh}
+      >
+        <Monitor aria-hidden="true" className="size-5" />
+        {showingNodes ? "Refresh" : "Node"}
+      </Button>
+      {showingNodes ? (
+        <div className="col-span-full flex min-w-0 flex-col gap-2 text-sm">
+          {busy === "list" ? (
+            <p role="status" className="text-muted-foreground">
+              Finding nodes…
+            </p>
+          ) : null}
+          {options?.length ? (
+            <div
+              className="
+                flex min-w-0 flex-col gap-2
+                *:*:w-full *:*:justify-between *:*:py-2
+              "
+            >
+              <label
+                className="
+                  text-sm font-medium text-foreground
+                  max-lg:text-base
+                "
+                htmlFor={`${field}-node`}
+              >
+                Node
+              </label>
+              <SettingsSelect
+                id={`${field}-node`}
+                mobileField
+                disabled={busy !== null}
+                value={node}
+                options={[
+                  { value: "", label: "Choose a node", disabled: true },
+                  ...options,
+                ]}
+                onValueChange={(value) => {
+                  onSourceChange?.();
+                  setNode(value);
+                  setFolder("");
+                  setHistory(false);
+                  setProblem(null);
+                }}
+              />
+            </div>
+          ) : null}
+          {options?.length === 0 ? (
+            <p role="status" className="text-muted-foreground">
+              No connected node has Files access. Check Settings → Connections →
+              Nodes.
+            </p>
+          ) : null}
+          {node !== "" ? (
+            <>
+              <div className="flex min-w-0 flex-col gap-2">
+                <label
+                  className="
+                    text-sm font-medium text-foreground
+                    max-lg:text-base
+                  "
+                  htmlFor={field}
+                >
+                  Folder on node
+                </label>
+                <Input
+                  id={field}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="Exports/OpenClaw"
+                  value={folder}
+                  disabled={busy !== null}
+                  aria-invalid={invalid}
+                  aria-describedby={`${field}-hint`}
+                  onChange={(event) => {
+                    onSourceChange?.();
+                    setFolder(event.target.value);
+                    setHistory(false);
+                    setProblem(null);
+                  }}
+                />
+                <p
+                  id={`${field}-hint`}
+                  className="text-xs text-muted-foreground"
+                >
+                  Leave blank for the shared folder. If hidden folders are
+                  blocked, export to a visible folder first.
+                </p>
+              </div>
+              <div>
+                <Checkbox
+                  aria-describedby={`${field}-risk`}
+                  className="gap-2"
+                  label="Include chat history"
+                  checked={history}
+                  disabled={busy !== null}
+                  onCheckedChange={(checked) => {
+                    onSourceChange?.();
+                    setHistory(checked);
+                    setProblem(null);
+                  }}
+                />
+                <p
+                  id={`${field}-risk`}
+                  className="text-xs text-muted-foreground"
+                >
+                  Files pass through the engine before review. History includes
+                  full chats and any Hermes state.db, which may contain secrets.
+                </p>
+              </div>
+              {busy === "files" ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      active.current?.abort();
+                      setBusy(null);
+                      onPendingChange?.(false);
+                    }}
+                  >
+                    Cancel download
+                  </Button>
+                  <span role="status" className="text-muted-foreground">
+                    Loading node files…
+                  </span>
+                </>
+              ) : (
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => {
-                    active.current?.abort();
-                    setBusy(null);
-                    onPendingChange?.(false);
-                  }}
+                  disabled={invalid}
+                  onClick={load}
                 >
-                  Cancel download
+                  Load from node
                 </Button>
-              </>
-            ) : (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={invalid}
-                onClick={load}
-              >
-                Load from node
-              </Button>
-            )}
-          </div>
-        </>
+              )}
+            </>
+          ) : null}
+          <Problem>
+            {node !== "" && invalid
+              ? "Use a relative folder path without . or .. segments."
+              : problem}
+          </Problem>
+        </div>
       ) : null}
-      <Problem>
-        {node !== "" && invalid
-          ? "Use a relative folder path without . or .. segments."
-          : problem}
-      </Problem>
-    </div>
+    </>
   );
 }

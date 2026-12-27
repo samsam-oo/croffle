@@ -916,9 +916,9 @@ like tabs, in an order you set and your devices share (proposed
   chat with the bot once you send the first message. Other paired devices
   stay on the page they show.
 - **Moving from OpenClaw, Hermes Agent or OpenManus?** In **New bot**,
-  choose **Import from OpenClaw, Hermes or OpenManus**. Pick local files
-  or a folder, or choose **From node** on a connected computer with
-  **Files** access. Node previews pass through the engine **before**
+  open **Import a bot**. Choose **Folder** or **Files** to review an
+  export on this device, or **Node** to load it from a connected computer
+  with **Files** access. Node previews pass through the engine **before**
   review. Turn on **Include chat history** there only if you're willing
   to transfer whole session files and possibly a full database.
   Review the personality, memories and skills, and select the notes and

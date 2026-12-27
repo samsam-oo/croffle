@@ -125,35 +125,34 @@ function SelectField({
   const fieldId = useId();
   const noteId = useId();
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <div
+    <div
+      className="
+        flex min-w-0 flex-col gap-2
+        *:*:w-full *:*:justify-between *:*:py-2
+        sm:only:col-span-full
+      "
+    >
+      <label
+        htmlFor={fieldId}
         className="
-          flex min-w-0 items-center justify-between gap-3
-          max-lg:flex-wrap max-lg:gap-y-1
+          text-sm font-medium text-foreground
+          max-lg:text-base
         "
       >
-        <label
-          htmlFor={fieldId}
-          className="
-            shrink-0 text-sm font-medium text-foreground
-            max-lg:text-base
-          "
-        >
-          {label}
-        </label>
-        <SettingsSelect
-          id={fieldId}
-          mobileField
-          value={value}
-          options={options}
-          disabled={disabled}
-          aria-invalid={problem === null ? undefined : true}
-          aria-describedby={
-            problem === null && hint === null ? undefined : noteId
-          }
-          onValueChange={onChange}
-        />
-      </div>
+        {label}
+      </label>
+      <SettingsSelect
+        id={fieldId}
+        mobileField
+        value={value}
+        options={options}
+        disabled={disabled}
+        aria-invalid={problem === null ? undefined : true}
+        aria-describedby={
+          problem === null && hint === null ? undefined : noteId
+        }
+        onValueChange={onChange}
+      />
       {problem !== null ? (
         <p
           id={noteId}
@@ -201,7 +200,12 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
   }
   const listed = models ?? [];
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div
+      className="
+        grid min-w-0 grid-cols-1 gap-4
+        sm:grid-cols-2
+      "
+    >
       <SelectField
         label="AI account"
         value={choice === null ? "" : String(choice.accountId)}

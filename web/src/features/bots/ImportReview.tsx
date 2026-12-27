@@ -1,8 +1,9 @@
-import { memo, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { Fragment, memo, useId, useState, type ReactNode } from "react";
 
-import { Button, Checkbox, Input, Textarea } from "../../ui";
+import { Button, Checkbox, cn, Input, Textarea } from "../../ui";
 import { PlainText } from "../chat/PlainText";
-import { byteLength } from "../chat/text";
+import { byteLength, reveal } from "../chat/text";
 import { Problem } from "../settings/Problem";
 import type { ImportedMessage, ImportItem } from "./botImport";
 
@@ -65,9 +66,9 @@ export function ReviewPages({
   return (
     <>
       {count > pageSize ? (
-        <div className="flex flex-wrap items-center justify-between gap-1">
+        <div className="flex items-center justify-between gap-1 px-1">
           <Button
-            size="sm"
+            size="icon"
             variant="ghost"
             aria-label={`Previous ${label}`}
             disabled={!start}
@@ -75,14 +76,17 @@ export function ReviewPages({
               setStart(start - pageSize);
             }}
           >
-            Previous
+            <ChevronLeft aria-hidden="true" className="size-4" />
           </Button>
-          <span className="text-xs text-muted-foreground" aria-live="polite">
+          <span
+            className="text-center text-xs text-muted-foreground tabular-nums"
+            aria-live="polite"
+          >
             {pageSize > 1 ? `${String(start + 1)}–` : null}
-            {end} of {count}
+            {end} <span className="inline-block">of {count}</span>
           </span>
           <Button
-            size="sm"
+            size="icon"
             variant="ghost"
             aria-label={`Next ${label}`}
             disabled={end === count}
@@ -90,7 +94,7 @@ export function ReviewPages({
               setStart(end);
             }}
           >
-            Next
+            <ChevronRight aria-hidden="true" className="size-4" />
           </Button>
         </div>
       ) : null}
@@ -124,20 +128,22 @@ const Transcript = memo(function Transcript({
           start={start + 1}
           aria-label="Messages"
           tabIndex={0}
-          className="flex exact-request flex-col gap-3 overflow-y-auto text-sm"
+          className="
+            flex exact-request min-w-0 flex-col gap-4 overflow-y-auto text-sm
+          "
         >
           {messages
             .slice(start, end)
             .map(({ role, text, images, created_at_ms: at }, index) => (
-              <li key={index} className="flex flex-col gap-1">
-                <div className="flex flex-wrap items-center gap-2">
+              <li key={index} className="flex min-w-0 flex-col gap-1">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span className="font-medium">
                     {role === "user" ? "User" : "Assistant"}
                   </span>
                   {at ? (
                     <time
                       dateTime={new Date(at).toISOString()}
-                      className="text-xs text-muted-foreground"
+                      className="text-xs wrap-anywhere text-muted-foreground"
                     >
                       {date.format(at)}
                     </time>
@@ -199,6 +205,16 @@ const labels = {
   note: "Note content",
 };
 
+// Bound the preview of invalid titles, not the editable value. Every valid
+// title (up to 180 code points) fits even if it consists of surrogate pairs.
+function reviewTitle(title: string) {
+  const preview =
+    title.length > 360 ? `${title.slice(0, boundary(title, 360))}…` : title;
+  return reveal(preview, true)
+    .map((part) => (part.hidden ? part.code : part.text))
+    .join("");
+}
+
 export const ReviewItem = memo(function ReviewItem({
   row,
   expanded,
@@ -210,43 +226,83 @@ export const ReviewItem = memo(function ReviewItem({
 }) {
   const { item, included, index } = row;
   const [open, setOpen] = useState(expanded);
+  const sourceId = useId();
+  const title =
+    "title" in item
+      ? reviewTitle(item.title || item.source)
+      : labels[item.kind];
   const label =
     "title" in item
-      ? `Include ${item.kind}: ${item.title.slice(0, 360) || item.source}`
+      ? `Include ${item.kind}: ${title}`
       : item.kind === "soul"
         ? "Include personality"
         : "Include memory";
   return (
     <div
       role="group"
-      aria-label={item.source}
-      className="flex min-w-0 flex-col gap-2 rounded-xl bg-surface p-3"
+      aria-labelledby={sourceId}
+      className="
+        flex min-w-0 flex-col gap-2 rounded-xl bg-surface px-3 pt-1 pb-3
+      "
     >
-      <div className="flex items-center justify-between gap-2">
-        <Checkbox
-          label={label}
-          checked={included}
-          onCheckedChange={(next) => {
-            update({ ...row, included: next });
-          }}
-        />
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-expanded={open}
-          onClick={() => {
-            setOpen(!open);
-          }}
+      <div>
+        <div className="flex items-start gap-2">
+          <Checkbox
+            label={title}
+            aria-label={label}
+            className={cn(
+              `
+                flex-1 items-start py-2 text-base font-medium
+                pointer-coarse:py-3
+              `,
+              !open && "*:last:line-clamp-2",
+            )}
+            checked={included}
+            onCheckedChange={(next) => {
+              update({ ...row, included: next });
+            }}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            className="w-16 px-2 py-2 text-sm"
+            aria-expanded={open}
+            onClick={() => {
+              setOpen(!open);
+            }}
+          >
+            {open ? "Hide" : "Review"}
+          </Button>
+        </div>
+        <div
+          className={cn(
+            "flex gap-x-2 gap-y-1 pl-8 text-xs text-muted-foreground",
+            open && "flex-wrap",
+          )}
         >
-          {open ? "Hide" : "Review"}
-        </Button>
+          {item.kind === "chat" ? (
+            <span className="shrink-0 font-medium">
+              {item.messages.length}{" "}
+              {item.messages.length === 1 ? "message" : "messages"}
+            </span>
+          ) : null}
+          <span
+            id={sourceId}
+            className={cn(open ? "text-balance wrap-anywhere" : "truncate")}
+          >
+            {open ? (
+              item.source.split(/(?<=\/)/u).map((part, i) => (
+                <Fragment key={i}>
+                  {i ? <wbr /> : null}
+                  <PlainText text={part} strict />
+                </Fragment>
+              ))
+            ) : (
+              <PlainText text={item.source} strict />
+            )}
+          </span>
+        </div>
       </div>
-      <p className="text-xs wrap-anywhere text-muted-foreground">
-        {item.kind === "chat"
-          ? `${String(item.messages.length)} ${item.messages.length === 1 ? "message" : "messages"} · `
-          : null}
-        <PlainText text={item.source} strict />
-      </p>
       {open ? (
         <>
           {"title" in item ? (

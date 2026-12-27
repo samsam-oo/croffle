@@ -1,6 +1,13 @@
-import { ChevronDown, FileText, FolderOpen, Import } from "lucide-react";
+import {
+  ChevronDown,
+  FileText,
+  FolderOpen,
+  Import,
+  TriangleAlert,
+} from "lucide-react";
 import {
   useCallback,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -40,6 +47,7 @@ function selection(entries: readonly Entry[]) {
     chat: [],
     note: [],
   };
+  let profileSelected = 0;
   let messages = 0;
   let problem: string | null = null;
   for (const row of entries) {
@@ -50,6 +58,7 @@ function selection(entries: readonly Entry[]) {
         : groups[item.kind];
     group.push(row);
     if (!row.included) continue;
+    if (group === profile) profileSelected++;
     if (row.problem !== null) {
       const kind = group === profile ? "profile item" : item.kind;
       problem = `Fix or deselect ${kind} ${String(group.length)}.`;
@@ -88,8 +97,14 @@ function selection(entries: readonly Entry[]) {
   }
   return {
     problem,
-    profile,
+    selected: profileSelected + chats.length + notes.length + skills.length,
     groups: [
+      {
+        kind: "profile",
+        label: "Profile",
+        rows: profile,
+        selected: profileSelected,
+      },
       {
         kind: "chat",
         label: "Chats",
@@ -122,6 +137,7 @@ function selection(entries: readonly Entry[]) {
 
 /** Completed picks accumulate. Only the latest in-flight read may add items. */
 function ImportPicker({ engineKey, value, onChange }: ImportProps) {
+  const problemId = useId();
   const folder = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const latest = useRef(0);
@@ -221,141 +237,189 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <p className="text-sm text-muted-foreground">
-        {entries.length
-          ? "Add more files or folders without replacing your edits."
-          : "Choose a profile, workspace or exported chats. Close Hermes before selecting state.db."}
-      </p>
-      <Input
-        ref={folder}
-        type="file"
-        hidden
-        aria-label="Choose folder"
-        webkitdirectory=""
-        multiple
-        onChange={choose}
-      />
-      <Input
-        ref={files}
-        type="file"
-        hidden
-        aria-label="Choose files"
-        multiple
-        onChange={choose}
-      />
-      <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            folder.current?.click();
-          }}
-        >
-          <FolderOpen aria-hidden="true" className="size-4" /> Choose folder
-        </Button>
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            files.current?.click();
-          }}
-        >
-          <FileText aria-hidden="true" className="size-4" /> Choose files
-        </Button>
-      </div>
-      <div
-        onKeyDown={(event) => {
-          // Return in a node path must not submit a previously reviewed import.
-          if (
-            event.key === "Enter" &&
-            event.target instanceof HTMLInputElement &&
-            !event.nativeEvent.isComposing
-          )
-            event.preventDefault();
-        }}
-      >
-        <NodeImportSource
-          key={nodeKey}
-          engineKey={engineKey}
-          onFiles={load}
-          onSourceChange={resetSource}
-          onPendingChange={nodePending}
-        />
-      </div>
-      {pending === "reading" ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Reading files…
+    <div className="flex min-w-0 flex-col gap-4">
+      <div className="flex min-w-0 flex-col gap-2">
+        <p className="text-xs text-muted-foreground">
+          {entries.length
+            ? "Add files or folders without losing your edits."
+            : "Choose a profile, workspace or exported chats. Close Hermes before selecting state.db."}
         </p>
-      ) : null}
+        <Input
+          ref={folder}
+          type="file"
+          hidden
+          aria-label="Choose folder"
+          webkitdirectory=""
+          multiple
+          onChange={choose}
+        />
+        <Input
+          ref={files}
+          type="file"
+          hidden
+          aria-label="Choose files"
+          multiple
+          onChange={choose}
+        />
+        <div className="grid grid-cols-3 gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            className="flex-col gap-1 px-1 py-3"
+            onClick={() => {
+              folder.current?.click();
+            }}
+          >
+            <FolderOpen aria-hidden="true" className="size-5" />
+            Folder
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="flex-col gap-1 px-1 py-3"
+            onClick={() => {
+              files.current?.click();
+            }}
+          >
+            <FileText aria-hidden="true" className="size-5" />
+            Files
+          </Button>
+          <div
+            className="contents"
+            onKeyDown={(event) => {
+              // Return in a node path must not submit a previously reviewed import.
+              if (
+                event.key === "Enter" &&
+                event.target instanceof HTMLInputElement &&
+                !event.nativeEvent.isComposing
+              )
+                event.preventDefault();
+            }}
+          >
+            <NodeImportSource
+              key={nodeKey}
+              engineKey={engineKey}
+              onFiles={load}
+              onSourceChange={resetSource}
+              onPendingChange={nodePending}
+            />
+          </div>
+        </div>
+        {pending === "reading" ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Reading files&hellip;
+          </p>
+        ) : null}
+      </div>
       {entries.length || warnings.length ? (
-        <Button
-          size="sm"
-          variant="ghost"
-          className="self-start"
-          onClick={() => {
-            resetSource();
-            setNodeKey((key) => key + 1);
-            setEntries([]);
-            setWarnings([]);
-          }}
-        >
-          Clear selection
-        </Button>
-      ) : null}
-      {warnings.length ? (
-        <ReviewPages label="warnings" count={warnings.length}>
-          {(start, end) => (
-            <ul
-              key={start}
-              role="alert"
-              className="exact-request overflow-y-auto text-sm wrap-anywhere"
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <p role="status" className="text-base font-semibold tabular-nums">
+              {entries.length
+                ? `${String(picked.selected)} of ${String(entries.length)} selected`
+                : "No items found"}
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="px-2"
+              onClick={() => {
+                resetSource();
+                setNodeKey((key) => key + 1);
+                setEntries([]);
+                setWarnings([]);
+              }}
             >
-              {warnings.slice(start, end).map((warning, index) => (
-                <li key={index}>
-                  <PlainText text={warning} strict />
-                </li>
-              ))}
-            </ul>
-          )}
-        </ReviewPages>
+              Clear selection
+            </Button>
+          </div>
+          {warnings.length ? (
+            <div
+              className="
+                flex min-w-0 flex-col gap-2 rounded-lg bg-warning/10 p-3 text-sm
+              "
+            >
+              <h3 className="flex items-center gap-2 font-medium">
+                <TriangleAlert
+                  aria-hidden="true"
+                  className="size-4 text-warning"
+                />
+                {warnings.length === 1 ? "Warning" : "Warnings"}
+              </h3>
+              <ReviewPages label="warnings" count={warnings.length}>
+                {(start, end) => (
+                  <ul
+                    key={start}
+                    role="alert"
+                    className="
+                      flex exact-request flex-col gap-2 overflow-y-auto
+                      wrap-anywhere
+                    "
+                  >
+                    {warnings.slice(start, end).map((warning, index) => (
+                      <li key={index}>
+                        <PlainText text={warning} strict />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </ReviewPages>
+            </div>
+          ) : null}
+          {entries.length ? (
+            <p className="text-sm">
+              Remove secrets and unsafe instructions before importing.
+            </p>
+          ) : null}
+        </div>
       ) : null}
       {entries.length ? (
         <>
-          <p className="text-sm">
-            Remove secrets and unsafe instructions. Only selected content is
-            saved when you create the bot.
-            {picked.profile.length
-              ? " Personality and memory can affect the first reply."
-              : null}
-          </p>
-          {rows(picked.profile, "profile items")}
-          {picked.groups.map(({ kind, label, rows: items, selected }) =>
-            items.length ? (
+          {picked.groups.map(({ kind, label, rows: items, selected }) => {
+            if (!items.length) return null;
+            const all = selected === items.length;
+            const action = all ? "Deselect all" : "Select all";
+            const name =
+              kind === "profile" ? "profile items" : label.toLowerCase();
+            return (
               <div key={kind} className="flex min-w-0 flex-col gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium">
-                    {label} selected: {selected} of {items.length}
-                  </span>
+                <div className="flex items-center justify-between gap-2">
+                  <h3
+                    className="flex items-baseline gap-2 text-sm font-semibold"
+                    aria-label={`${label} selected: ${String(selected)} of ${String(items.length)}`}
+                  >
+                    {label}
+                    <span
+                      className="
+                        text-xs font-normal text-muted-foreground tabular-nums
+                      "
+                    >
+                      {selected}/{items.length}
+                    </span>
+                  </h3>
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="ml-auto"
+                    className="px-2"
+                    aria-label={`${action} ${name}`}
                     onClick={() => {
                       onChange(null);
-                      setEntries(
-                        entries.map((row) =>
-                          row.item.kind === kind
-                            ? { ...row, included: selected !== items.length }
-                            : row,
-                        ),
-                      );
+                      const next = entries.slice();
+                      for (const row of items) {
+                        if (row.included === all)
+                          next[row.index] = { ...row, included: !all };
+                      }
+                      setEntries(next);
                     }}
                   >
-                    {selected === items.length ? "Deselect" : "Select"} all{" "}
-                    {label.toLowerCase()}
+                    {action}
                   </Button>
                 </div>
+                {kind === "profile" ? (
+                  <p className="text-xs text-muted-foreground">
+                    Personality and memory can affect the first reply.
+                  </p>
+                ) : null}
                 {kind === "chat" ? (
                   <p className="text-xs text-muted-foreground">
                     Each becomes a separate private chat. Messages selected:{" "}
@@ -367,19 +431,25 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
                     Select up to 64. Skills start disabled.
                   </p>
                 ) : null}
-                {rows(items, label.toLowerCase())}
+                {rows(items, name)}
               </div>
-            ) : null,
-          )}
-          <Problem>{picked.problem}</Problem>
-          <Checkbox
-            label="I reviewed and trust the selected content"
-            checked={value !== null}
-            disabled={pending !== null || picked.problem !== null}
-            onCheckedChange={(checked) => {
-              onChange(checked ? picked.data : null);
-            }}
-          />
+            );
+          })}
+          <div className="flex min-w-0 flex-col gap-2">
+            <Problem id={problemId}>{picked.problem}</Problem>
+            <Checkbox
+              label="I reviewed and trust the selected content"
+              checked={value !== null}
+              aria-describedby={picked.problem === null ? undefined : problemId}
+              disabled={pending !== null || picked.problem !== null}
+              onCheckedChange={(checked) => {
+                onChange(checked ? picked.data : null);
+              }}
+            />
+            <p className="text-xs text-muted-foreground">
+              Only selected content is saved when you create the bot.
+            </p>
+          </div>
         </>
       ) : null}
     </div>
@@ -389,20 +459,25 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
 export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
   const enabled = value !== undefined;
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div className="flex min-w-0 flex-col gap-2">
       <Button
         variant="outline"
         aria-expanded={enabled}
-        className="justify-start px-3 text-left whitespace-normal"
+        className="justify-start p-2 text-left whitespace-normal"
         onClick={() => {
           onChange(enabled ? undefined : null);
         }}
       >
         <Import aria-hidden="true" className="size-4 shrink-0" />
-        Import from OpenClaw, Hermes or OpenManus
+        <span className="flex min-w-0 flex-1 flex-col">
+          Import a bot
+          <span className="text-xs font-normal text-muted-foreground">
+            OpenClaw, Hermes or OpenManus
+          </span>
+        </span>
         <ChevronDown
           aria-hidden="true"
-          className={cn("ml-auto size-4 shrink-0", enabled && "rotate-180")}
+          className={cn("size-4 shrink-0", enabled && "rotate-180")}
         />
       </Button>
       {enabled ? (
