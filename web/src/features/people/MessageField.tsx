@@ -188,7 +188,12 @@ export function MessageField({
 
   return (
     <>
-      <div className="flex min-w-0 flex-1 items-end gap-2">
+      <div
+        className="
+          flex min-w-0 flex-1 items-end gap-1
+          lg:gap-2
+        "
+      >
         <div className="relative flex min-w-0 flex-1">
           {mentions && question !== undefined ? (
             <MentionBackdrop
@@ -314,7 +319,13 @@ export function MessageField({
               className="size-4 sign-in-spinner"
             />
           ) : (
-            <ArrowUp aria-hidden="true" className="size-4" />
+            <ArrowUp
+              aria-hidden="true"
+              className="
+                size-5
+                lg:size-4
+              "
+            />
           )}
         </Button>
       </div>

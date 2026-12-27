@@ -1,5 +1,6 @@
-import { LockKeyhole, Users } from "lucide-react";
+import { LockKeyhole, UserRound, Users } from "lucide-react";
 import {
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -13,6 +14,7 @@ import { invalid } from "../connection/http";
 import type { Item } from "../inbox/api";
 import { ChatNotifications } from "../inbox/preferences";
 import { botLabels } from "../labels";
+import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
 import { currentRoute, navigate, useRouteParam } from "../shell/navigation";
 import {
   accounts,
@@ -25,7 +27,7 @@ import {
   problem,
   roster,
 } from "./api";
-import { Contacts } from "./Contacts";
+import { Contacts, type Destination } from "./Contacts";
 import { Delegation } from "./Delegation";
 import { RoomForm } from "./Forms";
 import { Inbox, pendingForBot } from "./Inbox";
@@ -91,6 +93,8 @@ interface PeopleView {
   api: PeopleApi | null;
   data: People | null;
   entry: ReactNode;
+  contactPage: Destination;
+  showContact: (page: Destination) => void;
   notice: ReactNode;
   membersNotice: ReactNode;
   back: { label: string; open: () => void } | null;
@@ -114,6 +118,15 @@ export function usePeople(
   const opened = /^shared\/([a-f0-9]{32})$/.exec(route ?? "")?.[1] ?? null;
   const members = isMembers(useRouteParam("settings"));
   const home = route === HOME;
+  // Contact details have their own Back button, not the root navigation.
+  const linked =
+    home && destination?.kind === "friend" ? destination.target : null;
+  const [fromInbox, setFromInbox] = useState<string | null>(null);
+  const [contactPage, showContact] = useState<Destination>("home");
+  if (linked !== fromInbox || (!home && contactPage !== "home")) {
+    setFromInbox(linked);
+    showContact(linked === null ? "home" : { contact: linked });
+  }
   const directory = home || members;
   const external = route === OTHER || route === CREATE || route === JOIN;
   // Behind the list on a phone keep the draft, but stop marking messages read.
@@ -381,38 +394,65 @@ export function usePeople(
     },
     data: rooms.data,
     back: route === OTHER ? backToSettings : external ? backToEngines : null,
-    entry: (
-      <Tooltip
-        label={pending > 0 ? `Friends, ${String(pending)} pending` : "Friends"}
-        align="start"
-      >
-        {(trigger) => (
-          <Button
-            {...trigger}
-            variant="ghost"
-            size="icon"
-            aria-current={home ? "page" : undefined}
-            className={cn("relative", home && "bg-selected text-foreground")}
-            onClick={() => {
-              show(HOME);
-            }}
-          >
-            <Users aria-hidden="true" className="size-4" />
-            {pending > 0 ? (
-              <span
-                aria-hidden="true"
-                className="
-                  absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-waiting
-                "
-              />
-            ) : null}
-          </Button>
-        )}
-      </Tooltip>
-    ),
+    contactPage,
+    showContact,
+    entry: <FriendsButton home={home} pending={pending} />,
     notice: members ? null : notice,
     membersNotice: members ? notice : null,
   };
+}
+
+function FriendsButton({
+  home,
+  pending,
+}: {
+  readonly home: boolean;
+  readonly pending: number;
+}) {
+  const mobile = useContext(MobileNavigation);
+  const open = () => {
+    show(HOME);
+  };
+  const count = pending > 0 ? `${String(pending)} pending` : null;
+  if (mobile) {
+    return (
+      <NavigationButton
+        icon={UserRound}
+        label="Friends"
+        current={home}
+        description={count}
+        indicator={pending > 0 ? "waiting" : undefined}
+        onClick={open}
+      />
+    );
+  }
+  return (
+    <Tooltip
+      label={count === null ? "Friends" : `Friends, ${count}`}
+      align="start"
+    >
+      {(trigger) => (
+        <Button
+          {...trigger}
+          variant="ghost"
+          size="icon"
+          aria-current={home ? "page" : undefined}
+          className={cn("relative", home && "bg-selected text-foreground")}
+          onClick={open}
+        >
+          <Users aria-hidden="true" className="size-4" />
+          {pending > 0 ? (
+            <span
+              aria-hidden="true"
+              className="
+                absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-waiting
+              "
+            />
+          ) : null}
+        </Button>
+      )}
+    </Tooltip>
+  );
 }
 
 export function PrivateRequests({
@@ -630,19 +670,27 @@ export function PeoplePane({
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
     >
       <div
-        className="
-          mx-auto flex w-full thread-width flex-col gap-4 px-4 pt-3 safe-bottom
-          sm:px-6 sm:pt-8
-        "
+        className={cn(
+          `
+            mx-auto flex w-full thread-width flex-col gap-4 px-4
+            sm:px-6
+          `,
+          home && (api === null || people.contactPage === "home")
+            ? `
+              pt-2 pb-4
+              lg:pt-8 lg:safe-bottom
+            `
+            : `
+              pt-3 safe-bottom
+              sm:pt-8
+            `,
+        )}
       >
         {home && api !== null ? (
           <Contacts
             key={api.accounts.me.id}
-            contact={
-              people.destination?.kind === "friend"
-                ? people.destination.target
-                : null
-            }
+            destination={people.contactPage}
+            show={people.showContact}
             navigation={navigation}
             notices={notices}
             api={api}
@@ -653,7 +701,14 @@ export function PeoplePane({
           <>
             <div className="flex min-h-12 items-center gap-2">
               {navigation}
-              <h2 className="text-xl font-semibold">{title}</h2>
+              <h2
+                className={cn(
+                  "text-xl font-semibold",
+                  home && "max-lg:text-2xl max-lg:tracking-tight",
+                )}
+              >
+                {title}
+              </h2>
             </div>
             {notices}
             {loading}

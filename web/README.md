@@ -30,7 +30,11 @@ chat tree are normal, including after a socket reconnect. Choose
 friend without creating one ([ADR 0186](../docs/adr/0186-explicit-bot-creation.md),
 proposed).
 
-The friends icon beside Settings at the foot of Chats opens **Friends**
+Below 64rem, the bottom bar switches between **Friends**, **Chats** and
+**Inbox** and opens **Settings**. Without a saved Compact Mode choice,
+the browser shows message previews below that width and compact rows
+above it ([ADR 0200](../docs/adr/0200-mobile-messenger-navigation.md), proposed).
+On wide screens the friends icon beside Settings opens **Friends**
 (`/chats/people`) in the main pane. **Add friend** only sends friend
 requests. Only the owner and admins can find or open `/settings/members`.
 **Other engines** stays in **Settings → Connections**.

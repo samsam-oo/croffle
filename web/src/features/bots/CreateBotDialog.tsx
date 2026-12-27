@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { Bot, Plus } from "lucide-react";
 import { useId, useState, type SubmitEvent } from "react";
 import type { AiView } from "../ai/ChatAi";
 import type { BotModel } from "../connection";
@@ -130,7 +130,7 @@ export function CreateBotDialog({
   readonly onCreate: (name: string, model?: BotModel) => void;
   readonly disabled: boolean;
   readonly triggerLabel?: string;
-  readonly trigger?: "button" | "icon";
+  readonly trigger?: "button" | "icon" | "quiet";
 }) {
   const [open, setOpen] = useState(false);
 
@@ -145,6 +145,26 @@ export function CreateBotDialog({
             disabled={disabled}
           >
             <Plus aria-hidden="true" className="size-4" />
+          </Button>
+        ) : trigger === "quiet" ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            className="
+              min-w-0 shrink gap-2 px-2 text-base
+              sm:max-lg:pointer-coarse:phone-stage:w-12
+            "
+          >
+            <Bot aria-hidden="true" className="size-5 shrink-0" />
+            <span
+              className="
+                truncate
+                sm:max-lg:pointer-coarse:phone-stage:sr-only
+              "
+            >
+              {triggerLabel}
+            </span>
           </Button>
         ) : (
           <Button variant="outline" size="sm" disabled={disabled}>

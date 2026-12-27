@@ -486,6 +486,12 @@
   );
 }
 
+/* The bottom bar's targets already have equal padding above and below.
+ * Reserve just the part of the home indicator not covered by the keyboard. */
+@utility nav-bottom {
+  padding-bottom: max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset));
+}
+
 /*
  * The chat's message field: at most 6rem tall, as any field, but on a very
  * short visible viewport (a phone on its side, over its keyboard) never so
@@ -1443,14 +1449,6 @@
 /* Width of a model order step's effort list, as the chat's (`composer-popover`). */
 @utility step-effort-width {
   width: 10rem;
-}
-
-/*
- * Width of the chat list's name and buttons where they share one row with the
- * search: room for the name, or for the mark beside the opened Organize.
- */
-@utility roster-bar-width {
-  width: 15rem;
 }
 
 /* The marker overlaps the last pixel so it never adds scrollable height.

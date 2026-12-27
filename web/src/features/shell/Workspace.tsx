@@ -1,4 +1,4 @@
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, MessageCircle } from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -65,6 +65,7 @@ import { inMacApp } from "../../nativeNotifications";
 import { canChangeServer } from "../../server";
 import { Button, cn, useEdgeBack, useWorkspaceShortcut } from "../../ui";
 import { ConnectionStatus } from "./ConnectionStatus";
+import { MobileNavigation, NavigationButton } from "./MobileNavigation";
 import {
   currentRoute,
   messagePage,
@@ -566,8 +567,8 @@ export function Workspace({
   const chatPane = useRef<HTMLElement>(null);
   const chatBack = useRef<HTMLButtonElement>(null);
   const composerTarget = useRef<string | null>(null);
-  // The view shown last, once the address settled on one.
-  const viewed = useRef<View | null>(null);
+  // A root screen and a conversation can occupy the same pane.
+  const viewed = useRef<View | "inbox" | "friends" | null>(null);
   const { status, bots } = engine;
   const { tree, active } = chat;
   const route = useRouteParam("chat");
@@ -580,6 +581,9 @@ export function Workspace({
   const exposed = !covered && settings === null && profileBot === null;
   const people = usePeople(engine, route, destination, exposed);
   const peoplePane = people.active || people.room !== null;
+  const friends = route === "people";
+  const contactDetail =
+    friends && people.api !== null && people.contactPage !== "home";
   const directReview = people.local !== null && isDirectReview(people.local);
   const reviewSource = destination?.kind === "request" ? "inbox" : "people";
   // The last decision removes the owner's review, not a chat. Leave only
@@ -693,6 +697,9 @@ export function Workspace({
     inInbox || people.active || page === "new" || parseRouteId(page) !== null
       ? "chat"
       : "list";
+  const focusView = inInbox ? "inbox" : friends ? "friends" : shown;
+  const bar =
+    !wide && (shown === "list" || inInbox || (friends && !contactDetail));
   const browserMoved = useBrowserMoved();
   const [arrival, setArrival] = useState<Arrival>({
     page,
@@ -823,8 +830,8 @@ export function Workspace({
       return;
     }
     const before = viewed.current;
-    viewed.current = shown;
-    if (wide || before === null || before === shown) {
+    viewed.current = focusView;
+    if (wide || before === null || before === focusView) {
       return;
     }
     if (shown === "list") {
@@ -836,14 +843,18 @@ export function Workspace({
       searching.current = false;
     } else if (chatPane.current?.contains(document.activeElement) !== true) {
       // A new chat or a mouse selection may already have focused the field.
-      chatBack.current?.focus();
+      (chatBack.current ?? chatPane.current)?.focus({ preventScroll: true });
     }
-  }, [page, route, shown, wide]);
+  }, [page, route, shown, focusView, wide]);
 
   // The back button's way, with the list already in sight: its arrival is
   // settled along with the page, so that nothing moves in after the finger.
   useEdgeBack(chatPane, !wide && shown === "chat", () => {
     flushSync(() => {
+      if (contactDetail) {
+        people.showContact("home");
+        return;
+      }
       setArrival({ page: "list", shown: "list", wide, motion: "none" });
       navigate("chat", "list");
     });
@@ -1150,6 +1161,16 @@ export function Workspace({
       />
     </div>
   ) : null;
+  const inboxButton = (
+    <InboxButton
+      state={inbox}
+      active={inInbox}
+      onOpen={() => {
+        newBot.forget();
+        navigate("chat", "inbox");
+      }}
+    />
+  );
   const content = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ConnectionStatus status={status} />
@@ -1162,138 +1183,172 @@ export function Workspace({
       )}
       <PaneColumns wide={wide} rosterId={rosterId}>
         {titlebar ? null : navigation}
+        {/* On phones the rail and footer are separate grid rows. The footer
+            stays put when either pane scrolls or slides over the other. */}
         <div
-          ref={rail}
-          id={rosterId}
-          // Takes the focus when it shows again without an open chat's row.
-          tabIndex={-1}
           className={cn(
             `
               edge-back-under col-start-1 row-span-full flex min-h-0 min-w-0
               flex-col edge-top edge-bottom edge-left bg-sidebar
-              focus-visible:outline-none
-              max-lg:overflow-x-hidden max-lg:overflow-y-auto max-lg:edge-right
+              max-lg:contents
               lg:visible
             `,
-            shown !== "list"
-              ? "invisible"
-              : slides && "motion-safe:animate-pane-back",
+            shown !== "list" && "invisible",
           )}
         >
-          {/* The brand and narrow search stay put; the rest scrolls as one
+          <div
+            ref={rail}
+            id={rosterId}
+            // Takes the focus when it shows again without an open chat's row.
+            tabIndex={-1}
+            className={cn(
+              `
+                col-start-1 row-start-1 flex min-h-0 min-w-0 flex-1 flex-col
+                focus-visible:outline-none
+                max-lg:isolate max-lg:overflow-x-hidden max-lg:overflow-y-auto
+                max-lg:edge-top max-lg:edge-right max-lg:edge-left
+                max-lg:bg-sidebar
+              `,
+              shown === "list" && slides && "motion-safe:animate-pane-back",
+            )}
+          >
+            {/* The brand and narrow search stay put; the rest scrolls as one
               column, so nothing is cut off on a short screen. The list keeps
               its full height and the open questions follow it, at the bottom
               when the list is short. Where a phone's keyboard leaves no room
               for a row or two between them, the rail scrolls as a whole. */}
-          <Roster
-            key={engine.key}
-            engine={engine}
-            critical={
-              <CriticalCard items={inbox.items} onOpen={openInboxItem} />
-            }
-            ai={ai}
-            tree={tree ?? NO_TREE}
-            selectedId={selectedId}
-            shared={{
-              threads: people.threads,
-              selected: people.room,
-              hasFriends,
-              open: openChat,
-            }}
-            readingId={reading ? selectedId : null}
-            appBadge={appBadge}
-            asking={askingChats}
-            selectedRef={selectedRow}
-            searchRef={search}
-            navigationBar={wide ? navigationBar : undefined}
-            drafts={{
-              has: (id) => drafts.texts.has(BigInt(id)),
-              newChat: () =>
-                canStart && !newChat.sending && drafts.texts.has(NEW_SESSION)
-                  ? present(newChat.to, bots)
-                  : null,
-            }}
-            onSelect={openChat}
-            onNewChat={startNew}
-            onCreateBot={newBot.create}
-            onReveal={revealList}
-            above={
-              offer.needsConsent ? (
-                <div className="px-3 pb-2">
-                  <Notice
-                    label="Pairing link"
-                    lead="This page came with a pairing link."
-                    actions={
-                      <>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={offer.dismiss}
-                        >
-                          Ignore
-                        </Button>
-                        <Button size="sm" onClick={offer.accept}>
-                          Pair again
-                        </Button>
-                      </>
-                    }
-                  >
-                    {canChangeServer() ? "This app" : "This browser"} is already
-                    paired. Pairing again replaces its device key and clears
-                    unsent drafts. To switch back you’ll need a new link.
-                  </Notice>
-                </div>
-              ) : null
-            }
-            below={
-              <div
-                className="
-                  flex shrink-0 flex-col gap-2 px-3 py-2
-                  empty:hidden
-                "
-              >
-                {prompt}
-              </div>
-            }
-          />
-          <div
-            role="group"
-            aria-label="App controls"
-            className="
-              flex rail-controls shrink-0 items-center justify-around px-2 pt-2
-              safe-bottom
-            "
-          >
-            <InboxButton
-              state={inbox}
-              active={inInbox}
-              onOpen={() => {
-                newBot.forget();
-                navigate("chat", "inbox");
+            <Roster
+              key={engine.key}
+              engine={engine}
+              critical={
+                <CriticalCard items={inbox.items} onOpen={openInboxItem} />
+              }
+              ai={ai}
+              tree={tree ?? NO_TREE}
+              selectedId={selectedId}
+              shared={{
+                threads: people.threads,
+                selected: people.room,
+                hasFriends,
+                open: openChat,
               }}
+              readingId={reading ? selectedId : null}
+              appBadge={appBadge}
+              asking={askingChats}
+              selectedRef={selectedRow}
+              searchRef={search}
+              navigationBar={wide ? navigationBar : undefined}
+              drafts={{
+                has: (id) => drafts.texts.has(BigInt(id)),
+                newChat: () =>
+                  canStart && !newChat.sending && drafts.texts.has(NEW_SESSION)
+                    ? present(newChat.to, bots)
+                    : null,
+              }}
+              onSelect={openChat}
+              onNewChat={startNew}
+              onCreateBot={newBot.create}
+              onReveal={revealList}
+              above={
+                offer.needsConsent ? (
+                  <div className="px-3 pb-2">
+                    <Notice
+                      label="Pairing link"
+                      lead="This page came with a pairing link."
+                      actions={
+                        <>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={offer.dismiss}
+                          >
+                            Ignore
+                          </Button>
+                          <Button size="sm" onClick={offer.accept}>
+                            Pair again
+                          </Button>
+                        </>
+                      }
+                    >
+                      {canChangeServer() ? "This app" : "This browser"} is
+                      already paired. Pairing again replaces its device key and
+                      clears unsent drafts. To switch back you’ll need a new
+                      link.
+                    </Notice>
+                  </div>
+                ) : null
+              }
+              below={
+                <div
+                  className="
+                    flex shrink-0 flex-col gap-2 px-3 py-2
+                    empty:hidden
+                  "
+                >
+                  {prompt}
+                </div>
+              }
             />
-            {people.entry}
-            {controls(
-              peoplePane || inInbox
-                ? undefined
-                : composing
-                  ? lead?.id
-                  : bot?.id,
-              people.api,
-              people.membersNotice,
+          </div>
+          <div
+            role={wide ? "group" : "navigation"}
+            aria-label={wide ? "App controls" : "Main"}
+            hidden={!wide && !bar}
+            className={cn(
+              wide
+                ? `
+                  flex rail-controls shrink-0 items-center justify-around px-2
+                  pt-2 safe-bottom
+                `
+                : bar &&
+                    `
+                      visible col-start-1 row-start-2 grid grid-cols-4 border-t
+                      edge-right edge-bottom edge-left border-t-border/60
+                      bg-sidebar nav-bottom
+                    `,
             )}
+          >
+            <MobileNavigation value={!wide}>
+              {wide ? inboxButton : people.entry}
+              {wide ? (
+                people.entry
+              ) : (
+                <NavigationButton
+                  icon={MessageCircle}
+                  label="Chats"
+                  current={shown === "list"}
+                  onClick={() => {
+                    newBot.forget();
+                    navigate("chat", "list");
+                  }}
+                />
+              )}
+              {wide ? null : inboxButton}
+              {controls(
+                peoplePane || inInbox
+                  ? undefined
+                  : composing
+                    ? lead?.id
+                    : bot?.id,
+                people.api,
+                people.membersNotice,
+              )}
+            </MobileNavigation>
           </div>
         </div>
         <main
           ref={chatPane}
+          tabIndex={-1}
           className={cn(
             `
               col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col edge-right
-              edge-bottom bg-background
+              bg-background
+              focus:outline-none
               data-edge-back:shadow-md
               max-lg:edge-top max-lg:edge-left
               lg:visible lg:col-start-2 lg:row-start-2 lg:bg-sidebar
             `,
+            !bar && "edge-bottom",
             shown !== "chat"
               ? "invisible"
               : slides && "motion-safe:animate-pane-in",
@@ -1305,7 +1360,7 @@ export function Workspace({
                 state={inbox}
                 engine={engine}
                 asking={asking}
-                back={back}
+                back={wide ? back : null}
                 onOpen={openInboxItem}
               />
             </PaneContent>
@@ -1314,7 +1369,11 @@ export function Workspace({
               key={people.room ?? page}
               fades={arrival.motion === "fade"}
             >
-              <PeoplePane people={people} engine={engine} navigation={back} />
+              <PeoplePane
+                people={people}
+                engine={engine}
+                navigation={friends && !wide ? null : back}
+              />
             </PaneContent>
           ) : composing ? (
             <PaneContent key="new" fades={arrival.motion === "fade"}>

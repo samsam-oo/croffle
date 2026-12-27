@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Search, UserPlus } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, Input } from "../../ui";
+import { Button, cn, Input } from "../../ui";
 import type { Bot } from "../connection";
 import { searchKey } from "../roster/TreeDialogModel";
 import { AccountForm } from "./AccountForms";
@@ -14,7 +14,8 @@ interface Props {
   readonly bots: readonly Bot[];
   readonly navigation: ReactNode;
   readonly notices: ReactNode;
-  readonly contact: string | null;
+  readonly destination: Destination;
+  readonly show: Show;
   readonly onPair: (input: string) => void;
 }
 
@@ -25,7 +26,7 @@ const titles = {
   outgoing: "Sent requests",
   blocked: "Blocked",
 };
-type Destination = keyof typeof titles | { contact: string };
+export type Destination = keyof typeof titles | { contact: string };
 type Show = (page: Destination) => void;
 
 function ContactRow({
@@ -272,11 +273,9 @@ export function Contacts({
   navigation,
   notices,
   onPair,
-  contact,
+  destination,
+  show,
 }: Props) {
-  const [destination, show] = useState<Destination>(() =>
-    contact === null ? "home" : { contact },
-  );
   const [query, setQuery] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const title =
@@ -304,10 +303,13 @@ export function Contacts({
         <h2
           tabIndex={-1}
           ref={heading}
-          className="
-            min-w-0 flex-1 text-xl font-semibold
-            focus:outline-none
-          "
+          className={cn(
+            `
+              min-w-0 flex-1 text-xl font-semibold
+              focus:outline-none
+            `,
+            destination === "home" && "max-lg:text-2xl max-lg:tracking-tight",
+          )}
         >
           {title}
         </h2>

@@ -1873,15 +1873,16 @@ export async function checkChatExplorer(page, kit) {
   await none("a cut mark after a paste", nav.locator('[data-source="true"]'));
   log("explorer: Ctrl+X and Ctrl+V move a chat; Escape keeps it");
 
-  // A finger: a quick swipe over a row only scrolls, never drags, and
-  // Search chats stays pinned in place above the scrolling list, on top
-  // of the rows passing under it.
+  // A finger: a quick swipe over a row scrolls the list between the
+  // pinned search field and the main navigation, never dragging the row.
+  const main = page.getByRole("navigation", { name: "Main", exact: true });
   const tripRow = row(ideasContents, "Trip plans").first();
   const finger = await touchscreen(page);
   try {
     await finger.down(tripRow);
     const before = await listScroll(tripRow);
     const searchBefore = await boxOf(search, "Search chats before a swipe");
+    const barBefore = await boxOf(main, "Main navigation before a swipe");
     const { x, y } = finger.where();
     await finger.slide({ x, y: before === 0 ? y - 160 : y + 160 }, 6);
     await finger.up();
@@ -1892,6 +1893,13 @@ export async function checkChatExplorer(page, kit) {
         "a quick swipe over a row did not scroll the list",
       );
       const searchAfter = await boxOf(search, "Search chats after a swipe");
+      const barAfter = await boxOf(main, "Main navigation after a swipe");
+      check(
+        Math.abs(barAfter.y - barBefore.y) <= 1 &&
+          barAfter.y >= searchAfter.y + searchAfter.height,
+        "Main navigation moved with the chat list or overlapped search",
+      );
+      await kit.inView(page, "after scrolling Chats", { Navigation: main });
       check(
         Math.abs(searchAfter.y - searchBefore.y) <= 1,
         `Search chats moved from ${searchBefore.y} to ${searchAfter.y} ` +

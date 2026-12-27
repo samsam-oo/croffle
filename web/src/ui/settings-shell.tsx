@@ -597,6 +597,12 @@ function RailPages({
   );
 }
 
+interface ListActions {
+  /** Extra actions before and after the sections, outside search results. */
+  readonly listHeader?: ReactNode;
+  readonly listFooter?: ReactNode;
+}
+
 /**
  * The Settings window: a rail with search and the sections by group beside
  * the shown page, each scrolling on its own. Render it inside a `Dialog`; it
@@ -644,17 +650,19 @@ export function SettingsShell({
   sections,
   place,
   onPlaceChange,
+  listHeader,
+  listFooter,
   children,
-}: {
+}: ListActions & {
   readonly sections: readonly SettingsShellSection[];
   readonly children: (id: string, subpageId?: number) => ReactNode;
 } & (
-  | {
-      readonly place: SettingsShellPlace | null;
-      readonly onPlaceChange: PlaceChange;
-    }
-  | { readonly place?: undefined; readonly onPlaceChange?: undefined }
-)) {
+    | {
+        readonly place: SettingsShellPlace | null;
+        readonly onPlaceChange: PlaceChange;
+      }
+    | { readonly place?: undefined; readonly onPlaceChange?: undefined }
+  )) {
   const contentRef = useRef<HTMLDivElement>(null);
   const descriptionId = useId();
   return (
@@ -701,13 +709,20 @@ export function SettingsShell({
         Choose a section or search for a setting.
       </DialogDescription>
       {place === undefined ? (
-        <OwnPlaceBody panelRef={contentRef} sections={sections}>
+        <OwnPlaceBody
+          panelRef={contentRef}
+          sections={sections}
+          listHeader={listHeader}
+          listFooter={listFooter}
+        >
           {children}
         </OwnPlaceBody>
       ) : (
         <SettingsBody
           panelRef={contentRef}
           sections={sections}
+          listHeader={listHeader}
+          listFooter={listFooter}
           place={place}
           onPlaceChange={onPlaceChange}
         >
@@ -723,7 +738,8 @@ function OwnPlaceBody({
   panelRef,
   sections,
   children,
-}: {
+  ...actions
+}: ListActions & {
   readonly panelRef: RefObject<HTMLDivElement | null>;
   readonly sections: readonly SettingsShellSection[];
   readonly children: (id: string, subpageId?: number) => ReactNode;
@@ -735,6 +751,7 @@ function OwnPlaceBody({
       sections={sections}
       place={place}
       onPlaceChange={setPlace}
+      {...actions}
     >
       {children}
     </SettingsBody>
@@ -746,8 +763,10 @@ function SettingsBody({
   sections,
   place,
   onPlaceChange,
+  listHeader,
+  listFooter,
   children,
-}: {
+}: ListActions & {
   /** The whole window, which a swipe back on the list moves off the app. */
   readonly panelRef: RefObject<HTMLDivElement | null>;
   readonly sections: readonly SettingsShellSection[];
@@ -1372,6 +1391,7 @@ function SettingsBody({
         >
           {results === null ? (
             <nav aria-label="Settings sections" className="flex flex-col gap-4">
+              {listHeader}
               {groupsOf(sections).map(([group, members]) => (
                 <RailGroup
                   key={group}
@@ -1422,6 +1442,7 @@ function SettingsBody({
                   )}
                 </RailGroup>
               ))}
+              {listFooter}
             </nav>
           ) : results.length === 0 ? (
             <p

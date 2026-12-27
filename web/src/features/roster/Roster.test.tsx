@@ -94,7 +94,7 @@ function show(
   known: readonly Bot[] = bots,
   logged: readonly ChatEvent[] = [],
   asking: ReadonlySet<number> = new Set(),
-  extra: Pick<ComponentProps<typeof Roster>, "shared"> = {},
+  extra: Pick<ComponentProps<typeof Roster>, "shared" | "navigationBar"> = {},
 ) {
   const onSelect = vi.fn();
   const onNewChat = vi.fn();
@@ -315,17 +315,17 @@ describe("Roster", () => {
       },
     });
 
-    const photos = within(row(/^Weekend,/u)).getAllByAltText("");
+    const photos = within(row("Weekend")).getAllByAltText("");
     expect(photos.map((image) => image.getAttribute("src"))).toEqual(
       friends.map((friend) => friend.avatar),
     );
-    expect(within(row(/^Visitors,/u)).queryByAltText("")).toBeNull();
+    expect(within(row("Visitors")).queryByAltText("")).toBeNull();
     await user.type(
       screen.getByRole("searchbox", { name: "Search chats" }),
       "@ari_here",
     );
-    expect(row(/^Weekend,/u)).toBeVisible();
-    expect(screen.queryByRole("button", { name: /^Visitors,/u })).toBeNull();
+    expect(row("Weekend")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Visitors" })).toBeNull();
   });
 
   it("pins from the row's actions, which offer no move", async () => {
@@ -365,34 +365,49 @@ describe("Roster Compact Mode", () => {
     localStorage.clear();
   });
 
-  it("starts on, shows the latest messages while off, and is remembered here", async () => {
-    const user = userEvent.setup();
-    const log = [reply(1, "Dinner at seven")];
-    const described = "Scout: Dinner at seven. With Scout, Ada";
-    show(undefined, tree, bots, log);
-    const preview = () => within(standup()).queryByText(/Dinner at seven/u);
-    expect(preview()).toBeNull();
-    expect(standup()).toHaveAccessibleDescription(described);
+  it.each([
+    ["phone", false],
+    ["desktop", true],
+  ] as const)(
+    "shows previews by default only on a phone and remembers a %s choice",
+    async (_, wide) => {
+      const user = userEvent.setup();
+      const log = [reply(1, "Dinner at seven")];
+      const described = "Scout: Dinner at seven. With Scout, Ada";
+      const open = (desktop: boolean) =>
+        show(undefined, tree, bots, log, undefined, {
+          navigationBar: desktop ? null : undefined,
+        });
+      const expectCompact = (compact: boolean) => {
+        const preview = within(standup()).queryByText(/Dinner at seven/u);
+        if (compact) expect(preview).toBeNull();
+        else expect(preview).toBeVisible();
+        expect(standup()).toHaveAccessibleDescription(described);
+      };
 
-    await user.click(options());
-    expect(compactMode()).toBeChecked();
-    expect(localStorage.length).toBe(0);
-    await user.click(compactMode());
-    // It applies at once, with the switch still at hand.
-    expect(compactMode()).not.toBeChecked();
-    expect(preview()).toBeInTheDocument();
-    expect(standup()).toHaveAccessibleDescription(described);
-    // The choice alone is kept, nothing of the chats.
-    expect(Object.entries(localStorage)).toEqual([[ENTRY, "false"]]);
-    cleanup();
+      open(wide);
+      expectCompact(wide);
+      await user.click(options());
+      expect(compactMode()).toHaveAttribute("aria-checked", String(wide));
+      expect(localStorage.length).toBe(0);
+      await user.click(compactMode());
+      expectCompact(!wide);
+      expect(compactMode()).toHaveAttribute("aria-checked", String(!wide));
+      expect(Object.entries(localStorage)).toEqual([[ENTRY, String(!wide)]]);
+      cleanup();
 
-    show(undefined, tree, bots, log);
-    expect(preview()).toBeInTheDocument();
-    await user.click(options());
-    await user.click(compactMode());
-    expect(preview()).toBeNull();
-    expect(localStorage.length).toBe(0);
-  });
+      open(wide);
+      expectCompact(!wide);
+      await user.click(options());
+      await user.click(compactMode());
+      expectCompact(wide);
+      cleanup();
+
+      // Choosing the local default is still explicit on the other layout.
+      open(!wide);
+      expectCompact(wide);
+    },
+  );
 
   it("switches for this page load when storage is refused", async () => {
     for (const method of ["getItem", "setItem", "removeItem"] as const) {
@@ -404,11 +419,11 @@ describe("Roster Compact Mode", () => {
     show();
 
     await user.click(options());
-    expect(compactMode()).toBeChecked();
-    await user.click(compactMode());
     expect(compactMode()).not.toBeChecked();
     await user.click(compactMode());
     expect(compactMode()).toBeChecked();
+    await user.click(compactMode());
+    expect(compactMode()).not.toBeChecked();
   });
 
   it("is worked from the keyboard and closes back to its button", async () => {
@@ -421,7 +436,7 @@ describe("Roster Compact Mode", () => {
     await user.keyboard("{Enter}{ArrowDown}");
     expect(compactMode()).toHaveFocus();
     await user.keyboard(" ");
-    expect(compactMode()).not.toBeChecked();
+    expect(compactMode()).toBeChecked();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("switch")).toBeNull();
     expect(options()).toHaveFocus();

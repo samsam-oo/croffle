@@ -43,6 +43,10 @@
   item 4 in the Mac and Windows apps, which keep the choice themselves instead
   of in `localStorage`. The text below is unchanged.
 
+- Proposed [0200](0200-mobile-messenger-navigation.md) amends items 2
+  and 4: narrow browsers default to previews and both explicit choices
+  are remembered.
+
 ## Context
 
 The flat list of [0074](0074-flat-chats-folders-and-a-helper-model.md)
