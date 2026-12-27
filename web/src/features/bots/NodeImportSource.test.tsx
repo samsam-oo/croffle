@@ -1,10 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pickOption } from "../../test/select";
 import { NodeImportSource } from "./NodeImportSource";
-import { loadNodeFiles } from "./nodeImport";
+import { discoverNodeFolders, loadNodeFiles } from "./nodeImport";
 
 function binary(body: string) {
   return new Response(body, {
@@ -12,38 +12,67 @@ function binary(body: string) {
   });
 }
 
-async function chooseNode() {
-  const fetcher = vi.fn<typeof fetch>();
+const desk = { id: 3, name: "Desk", online: true, scopes: 3, effective: 2 };
+const laptop = { ...desk, id: 4, name: "Laptop" };
+const source = () => screen.getByRole("combobox", { name: "Source" });
+const detected = () =>
+  screen.findByRole("combobox", { name: "Detected folder" });
+const manual = () => screen.findByRole("textbox", { name: "Folder on node" });
+const history = () =>
+  screen.getByRole("checkbox", { name: "Include chat history" });
+
+function show(nodes = Response.json([desk])) {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(nodes);
   vi.stubGlobal("fetch", fetcher);
   const onFiles = vi.fn<(files: readonly File[]) => void>();
   const onPendingChange = vi.fn<(pending: boolean) => void>();
+  const onLocalChange = vi.fn<(local: boolean) => void>();
+  const onSourceChange = vi.fn<() => void>();
   const user = userEvent.setup();
   render(
     <NodeImportSource
       engineKey="device"
+      onLocalChange={onLocalChange}
       onFiles={onFiles}
       onPendingChange={onPendingChange}
+      onSourceChange={onSourceChange}
     />,
   );
-  expect(fetcher).not.toHaveBeenCalled();
-  fetcher.mockResolvedValueOnce(
-    Response.json([
-      { id: 1, name: "Offline", online: false, scopes: 2, effective: 2 },
-      { id: 2, name: "Restricted", online: true, scopes: 2, effective: 0 },
-      { id: 3, name: "Desk", online: true, scopes: 3, effective: 2 },
-    ]),
-  );
-  await user.click(screen.getByRole("button", { name: "From node" }));
-  const select = await screen.findByRole("combobox", { name: "Node" });
-  await user.click(select);
-  expect(
-    screen.queryByRole("option", { name: "Offline" }),
-  ).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("option", { name: "Restricted" }),
-  ).not.toBeInTheDocument();
-  await pickOption(user, select, "Desk");
-  return { fetcher, onFiles, onPendingChange, user };
+  return {
+    fetcher,
+    onFiles,
+    onPendingChange,
+    onLocalChange,
+    onSourceChange,
+    user,
+  };
+}
+
+/** Delay the body independently of fetch so even cancelled requests can finish. */
+function pendingResponse() {
+  const stream = new TransformStream<Uint8Array>();
+  const writer = stream.writable.getWriter();
+  return {
+    response: new Response(stream.readable),
+    async send(body: unknown) {
+      await act(async () => {
+        await writer.write(new TextEncoder().encode(JSON.stringify(body)));
+        await writer.close();
+      });
+    },
+  };
+}
+
+function discovery(folders: string[], truncated = false) {
+  return Response.json({ folders, truncated });
+}
+
+async function chooseNode(reply = discovery(["Exports"])) {
+  const picker = show();
+  picker.fetcher.mockResolvedValueOnce(reply);
+  await pickOption(picker.user, source(), "Node · Desk");
+  await screen.findByRole("button", { name: "Load from node" });
+  return picker;
 }
 
 const load = () => screen.getByRole("button", { name: "Load from node" });
@@ -53,20 +82,62 @@ afterEach(() => {
 });
 
 describe("node import", () => {
-  it("loads only on request, passes relative files to review, and scopes history consent to one folder", async () => {
-    const { fetcher, user, onFiles } = await chooseNode();
-    const history = screen.getByRole("checkbox", {
-      name: "Include chat history",
-    });
-    expect(history).not.toBeChecked();
-    await user.click(history);
-    await user.type(
-      screen.getByRole("textbox", { name: "Folder on node" }),
-      "Exports",
+  it("lists only available sources and waits for an explicit pick even for one eligible node", async () => {
+    const { fetcher, user, onLocalChange } = show(
+      Response.json([
+        { ...desk, id: 1, name: "Offline", online: false },
+        { ...desk, id: 2, name: "Restricted", effective: 0 },
+        desk,
+      ]),
     );
-    expect(history).not.toBeChecked();
-    await user.click(history);
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(source()).toHaveTextContent("Choose a source");
+    await user.click(source());
+    await screen.findByRole("option", { name: "Node · Desk" });
+    expect(
+      screen.getAllByRole("option").map((item) => item.textContent),
+    ).toEqual(["Choose a source", "Local", "Node · Desk"]);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      "/api/nodes",
+      expect.objectContaining({ method: "GET" }),
+    );
+    expect(onLocalChange).not.toHaveBeenCalled();
+    fetcher.mockResolvedValueOnce(discovery(["Exports/OpenClaw"]));
+    await pickOption(user, source(), "Node · Desk");
+    expect(await detected()).toHaveTextContent("Exports/OpenClaw");
+    expect(
+      await screen.findByText(/Files pass through the engine/),
+    ).toBeVisible();
+    expect(history()).not.toBeChecked();
+    expect(load()).toBeEnabled();
+    expect(onLocalChange.mock.calls).toEqual([[false]]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "/api/nodes/3/bot-import",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ discover: true }),
+      }),
+    );
+  });
+
+  it("loads only on request, passes relative files to review, and scopes history consent to one folder", async () => {
+    const { fetcher, user, onFiles, onSourceChange } = await chooseNode(
+      discovery(["", "Exports", ".hermes"], true),
+    );
+    const select = await detected();
+    expect(select).toHaveTextContent("Choose a folder");
+    expect(screen.getByText(/Search limit reached/)).toBeVisible();
+    expect(load()).toBeDisabled();
+    expect(history()).toBeDisabled();
+    await pickOption(user, select, ".hermes");
+    expect(history()).not.toBeChecked();
+    await user.click(history());
+    onSourceChange.mockClear();
+    await pickOption(user, select, "Exports");
+    expect(onSourceChange).toHaveBeenCalledOnce();
+    expect(history()).not.toBeChecked();
+    await user.click(history());
+    expect(fetcher).toHaveBeenCalledTimes(2);
     const path = "agents/main/sessions/chat.jsonl";
     fetcher
       .mockResolvedValueOnce(Response.json({ files: [{ path, size: 3 }] }))
@@ -94,9 +165,146 @@ describe("node import", () => {
           typeof init?.body === "string" ? JSON.parse(init.body) : null,
         ),
     ).toEqual([
+      { discover: true },
       { folder: "Exports", history: true },
       { folder: "Exports", history: true, path },
     ]);
+  });
+
+  it("distinguishes the shared root from a missing choice and keeps history opt-in", async () => {
+    const { fetcher, user } = await chooseNode(discovery([""]));
+    expect(await detected()).toHaveTextContent("Shared folder");
+    fetcher.mockResolvedValueOnce(Response.json({ files: [] }));
+    await user.click(load());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "No supported files",
+    );
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "/api/nodes/3/bot-import",
+      expect.objectContaining({
+        body: JSON.stringify({ folder: "", history: false }),
+      }),
+    );
+  });
+
+  it("lets a user enter another path, rejects protected folders and clears consent on edits", async () => {
+    const { fetcher, user } = await chooseNode();
+    await user.click(history());
+    await pickOption(user, await detected(), "Other folder…");
+    const input = await manual();
+    expect(history()).not.toBeChecked();
+    await user.click(history());
+    await user.type(input, "secrets");
+    expect(history()).not.toBeChecked();
+    expect(load()).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("unprotected");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await user.clear(input);
+    await user.type(input, "old/exports/profile");
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await user.click(load());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "visible folder",
+    );
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "/api/nodes/3/bot-import",
+      expect.objectContaining({
+        body: JSON.stringify({ folder: "old/exports/profile", history: false }),
+      }),
+    );
+  });
+
+  it.each([
+    { status: 200, message: "No bot folders found" },
+    { status: 503, message: "Automatic search unavailable" },
+  ])(
+    "offers manual entry when discovery returns $status without matches",
+    async ({ status, message }) => {
+      const { fetcher } = await chooseNode(
+        status === 200
+          ? discovery([])
+          : new Response("private details", { status }),
+      );
+      expect(await manual()).toHaveValue("");
+      expect(screen.getByRole("status")).toHaveTextContent(message);
+      expect(screen.queryByText(/private details/)).not.toBeInTheDocument();
+      expect(load()).toBeEnabled();
+      expect(history()).not.toBeChecked();
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("keeps Local usable while listing nodes and after a failed refresh", async () => {
+    const list = pendingResponse();
+    const { user, fetcher, onLocalChange } = show(list.response);
+    await pickOption(user, source(), "Local");
+    expect(onLocalChange.mock.calls).toEqual([[true]]);
+    await list.send([]);
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await user.click(screen.getByRole("button", { name: "Refresh nodes" }));
+    expect(source()).toHaveTextContent("Local");
+    expect(onLocalChange.mock.calls).toEqual([[true]]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("explains missing nodes and retries without searching any computer", async () => {
+    const { fetcher, user } = show(Response.json([]));
+    expect(await screen.findByText(/No connected node/)).toBeVisible();
+    const refresh = screen.getByRole("button", { name: "Refresh nodes" });
+    fetcher.mockRejectedValueOnce(new Error("offline"));
+    await user.click(refresh);
+    expect(await screen.findByText(/Could not list nodes/)).toBeVisible();
+    fetcher.mockResolvedValueOnce(Response.json([desk]));
+    await user.click(refresh);
+    await user.click(source());
+    expect(
+      await screen.findByRole("option", { name: "Node · Desk" }),
+    ).toBeVisible();
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      "/api/nodes",
+      "/api/nodes",
+      "/api/nodes",
+    ]);
+  });
+
+  it("ignores stale discovery and clears history when switching computers", async () => {
+    const { fetcher, user } = show(Response.json([desk, laptop]));
+    const search = pendingResponse();
+    fetcher
+      .mockResolvedValueOnce(search.response)
+      .mockResolvedValueOnce(discovery(["New"]));
+    await pickOption(user, source(), "Node · Desk");
+    expect(
+      screen.queryByRole("button", { name: "Load from node" }),
+    ).not.toBeInTheDocument();
+    await pickOption(user, source(), "Node · Laptop");
+    expect(fetcher.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+    expect(fetcher.mock.calls[2]?.[0]).toBe("/api/nodes/4/bot-import");
+    expect(await detected()).toHaveTextContent("New");
+    await user.click(history());
+    await search.send({ folders: ["Stale"], truncated: false });
+    expect(await detected()).toHaveTextContent("New");
+    expect(history()).toBeChecked();
+    fetcher.mockResolvedValueOnce(discovery(["Old"]));
+    await pickOption(user, source(), "Node · Desk");
+    expect(await detected()).toHaveTextContent("Old");
+    expect(history()).not.toBeChecked();
+  });
+
+  it("stops a pending manifest on switching to Local, even when the response arrives later", async () => {
+    const { fetcher, user, onFiles, onPendingChange, onLocalChange } =
+      await chooseNode();
+    const manifest = pendingResponse();
+    fetcher.mockResolvedValueOnce(manifest.response);
+    await user.click(load());
+    await pickOption(user, source(), "Local");
+    expect(fetcher.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
+    await manifest.send({ files: [{ path: "SOUL.md", size: 1 }] });
+    expect(onPendingChange.mock.calls).toEqual([[true], [false]]);
+    expect(onLocalChange.mock.calls).toEqual([[false], [true]]);
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(onFiles).not.toHaveBeenCalled();
   });
 
   it("cancels a download without exposing a partial batch or following the next path", async () => {
@@ -127,15 +335,13 @@ describe("node import", () => {
       );
     await user.click(load());
     await waitFor(() => {
-      expect(fetcher).toHaveBeenCalledTimes(3);
+      expect(fetcher).toHaveBeenCalledTimes(4);
     });
     await user.click(screen.getByRole("button", { name: "Cancel download" }));
-    expect(fetcher.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
-    await user.click(
-      screen.getByRole("checkbox", { name: "Include chat history" }),
-    );
+    expect(fetcher.mock.calls[3]?.[1]?.signal?.aborted).toBe(true);
+    await user.click(history());
     expect(onPendingChange.mock.calls).toEqual([[true], [false]]);
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledTimes(4);
     expect(onFiles).not.toHaveBeenCalled();
   });
 
@@ -151,6 +357,34 @@ describe("node import", () => {
     expect(load()).toBeEnabled();
     expect(onFiles).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { folders: ["", ""] },
+    { folders: ["a/b/c"] },
+    { folders: ["../home"] },
+    { folders: ["a/.ssh"] },
+    { folders: [".HERMES"] },
+    { folders: ["AUTH/export"] },
+    { folders: ["config"] },
+    { folders: ["device/COM1.txt"] },
+    { folders: ["x".repeat(256)] },
+    { folders: ["x", false] },
+    { folders: Array.from({ length: 129 }, (_, i) => String(i)) },
+    { folders: [""], truncated: "false" },
+    { folders: [""], files: [] },
+  ])(
+    "refuses invalid discovery metadata before a file request (#$#)",
+    async (entry) => {
+      const fetcher = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ truncated: false, ...entry }));
+      vi.stubGlobal("fetch", fetcher);
+      await expect(
+        discoverNodeFolders("device", 1, new AbortController().signal),
+      ).rejects.toThrow();
+      expect(fetcher).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(["../home", "a//b", "C:\\profile", "/root", "a/./b", "a/.ssh"])(
     'rejects folder "%s" before contacting the node',

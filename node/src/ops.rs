@@ -101,6 +101,11 @@ pub async fn read_bytes(
     blocking_bytes(move || files::read_bytes(&root, &path, offset, length)).await
 }
 
+pub(crate) async fn discover_bot_import(root: &Root) -> Result<(Vec<u8>, u64), &'static str> {
+    let root = root.clone();
+    blocking_bytes(move || files::bot_import::discover(&root)).await
+}
+
 pub(crate) async fn list_bot_import(
     root: &Root,
     folder: &str,

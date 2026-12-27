@@ -237,8 +237,8 @@ async fn close(mut socket: Socket, code: CloseCode) {
     while let Some(Ok(_)) = timeout(WAIT, socket.next()).await.expect("link ends") {}
 }
 
-/// Sends one JSON-RPC task and returns its response.
-async fn ask(socket: &mut Socket, id: u64, method: &str, params: Value) -> Value {
+/// Sends one JSON-RPC task and returns its response frame.
+async fn task(socket: &mut Socket, id: u64, method: &str, params: Value) -> Frame {
     let text = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
     let task = Frame {
         kind: "task".to_owned(),
@@ -247,7 +247,11 @@ async fn ask(socket: &mut Socket, id: u64, method: &str, params: Value) -> Value
         ..Frame::default()
     };
     send(socket, task).await;
-    let frame = next_frame(socket).await;
+    next_frame(socket).await
+}
+
+async fn ask(socket: &mut Socket, id: u64, method: &str, params: Value) -> Value {
+    let frame = task(socket, id, method, params).await;
     assert_eq!((frame.kind.as_str(), frame.id), ("result", id));
     serde_json::from_str(&frame.text).expect("JSON response")
 }
@@ -345,6 +349,7 @@ async fn only_files_are_served_whatever_the_engine_and_environment_say() {
     assert_eq!(
         names,
         [
+            "discover_bot_import",
             "list_bot_import",
             "read_file_chunk",
             "read_file",
@@ -411,6 +416,7 @@ async fn every_scope_is_served_in_the_home_folder() {
         names,
         [
             "shell",
+            "discover_bot_import",
             "list_bot_import",
             "read_file_chunk",
             "read_file",
@@ -439,6 +445,41 @@ async fn every_scope_is_served_in_the_home_folder() {
     assert_eq!(node.abandon().await, Some(0));
     assert!(!root.join(".zshrc").exists());
     assert_eq!(std::fs::read(&state).expect("state"), b"by hand");
+}
+
+#[tokio::test]
+async fn bot_import_discovery_leaves_protected_home_folders_alone() {
+    let home = home();
+    let root = home.dir.path().canonicalize().expect("canonical");
+    for folder in [
+        ".hermes",
+        ".openclaw",
+        "Library",
+        "Documents/PowerShell",
+        "Private",
+        "Documents/Bell",
+    ] {
+        let path = root.join(folder);
+        std::fs::create_dir_all(&path).expect("folder");
+        std::fs::write(path.join("SOUL.md"), "private").expect("soul");
+    }
+    let (listener, origin) = bind().await;
+    let mut command = command(&home);
+    command.env("XDG_CONFIG_HOME", root.join("Private"));
+    let mut node = Node::start(command, &run_line(&origin, &root)).await;
+    node.expect_state("connecting").await;
+    let mut socket = accept(&listener).await;
+    grant(&mut socket, wire::FILES).await;
+    node.expect_state("ready").await;
+
+    let params = json!({"name": "discover_bot_import", "arguments": {}});
+    let frame = task(&mut socket, 1, "tools/call", params).await;
+    assert_eq!((frame.kind.as_str(), frame.id), ("file_result", 1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&frame.data).expect("folders"),
+        json!({"folders": ["Documents/Bell"], "truncated": false})
+    );
+    assert_eq!(node.abandon().await, Some(0));
 }
 
 /// What was not chosen stays off even when the engine grants it.

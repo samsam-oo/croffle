@@ -629,7 +629,7 @@ struct Task {
     scope: u32,
     /// Whether an `mcp_result` may answer it too.
     mcp_result: bool,
-    /// Whether this task requires a raw file chunk or import manifest.
+    /// Whether this task requires a raw file chunk or import metadata.
     file_result: bool,
     /// Told once the link wrote the `task` frame to the node's socket.
     written: Option<oneshot::Sender<()>>,
@@ -1218,7 +1218,7 @@ impl Hub {
                     .as_ref()
                     .and_then(|value| value.get("name"))
                     .and_then(Value::as_str),
-                Some("read_file_chunk" | "list_bot_import")
+                Some("read_file_chunk" | "list_bot_import" | "discover_bot_import")
             );
         let mcp_result = session.is_some() && scope & MCP != 0;
         let mut call = json!({ "jsonrpc": "2.0", "id": id, "method": method });

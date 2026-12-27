@@ -472,23 +472,38 @@ engine and all paired clients before importing.** Older clients may
 reject imported messages with pictures. Start with one profile or
 project and keep the original files.
 
-- Choose **Folder** to review a local profile or workspace, or **Files**
-  to pick individual files. You can add more files or **Clear selection**
-  to start over. The app previews local files without sending them to
-  the engine.
-- Choose **Node** and select a connected computer with **Files** access.
-  Refresh the list if you just connected it. Enter
-  **Folder on node** relative to its shared root, for example
-  `Documents/BotExport`, or leave it blank for the root itself. The
-  [desktop node](security.md#node-in-the-desktop-app) protects hidden
-  folders: copy the export to an ordinary folder under your home folder
-  instead of pointing to `~/.hermes` or `~/.openclaw`. On a
-  [standalone node](../README.md#self-hosted-nodes) the operator sets
-  `CROFFLE_NODE_ROOT`. Choose **Load from node** to get the files for
-  review. **Include chat history** is off by default. If you turn it on,
-  loading can send **entire session files and a full SQLite database**
-  through the engine to your device *before* you select any chats.
-  See [what a preview exposes](security.md#bot-import).
+**Source** lists **Local** and each online computer with **Files**
+access by name. Opening the list doesn't search any computer.
+
+- **Local** opens the folder picker. Choose the folder containing your
+  export. The app looks for bot files inside your selection, not elsewhere
+  on this device. If several bots match, choose a bot folder. Use
+  **Choose folder** to reopen the picker or **Choose files instead**
+  for individual files. Local previews stay on this device.
+- **Choose a computer by name** to search that node automatically.
+  The node checks its shared root and folders up to two
+  levels below it. Only matching folder paths and whether the search was
+  cut short go through the engine. Check the suggested folder or choose
+  among the matches. If yours is missing or the node doesn't support
+  discovery, enter a path relative to its shared root, for example
+  `Documents/BotExport`.
+
+A `state.db` alone is a match on a node only in a folder named `.hermes`
+or `Hermes`, including a shared root with that name. For a different
+folder name, enter the folder manually and turn on **Include chat history**
+to load the database.
+
+The [desktop node](security.md#node-in-the-desktop-app) protects hidden
+folders: copy the export to an ordinary folder under your home folder
+instead of pointing to `~/.hermes` or `~/.openclaw`. On a
+[standalone node](../README.md#self-hosted-nodes) the operator sets
+`CROFFLE_NODE_ROOT`.
+
+**Load from node** sends matching files through the engine to your device
+for review. **Include chat history** is off by default. If you turn it on,
+loading can send **entire session files and a full SQLite database**
+*before* you select any chats. See [what a preview exposes](security.md#bot-import).
+You can add more files or **Clear selection** to start over.
 
 ### Files to choose
 
@@ -586,6 +601,14 @@ export.
 Use the [documents API](#http-api) authentication and origin rules for
 both routes. Both require a paired device in its own workspace.
 
+`POST /api/nodes/{id}/bot-import` with exactly `{"discover":true}`
+returns, for example, `{"folders":["","Exports/Bell"],"truncated":false}`.
+The list holds up to 128 distinct relative folder paths, `""` for the
+shared root. The node scans up to 512 directories, including recognized
+sections of an export, and 16,384 entries in total (4,096 per directory).
+`truncated` means the search hit a limit. Don't include `folder`,
+`history` or `path` in a discovery request.
+
 `POST /api/nodes/{id}/bot-import` with `{"folder":"BotExport","history":false}`
 lists matching files as `{"files":[{"path":"SOUL.md","size":123}]}`.
 Paths are relative to `folder` (`""` for the root); sizes are bytes.
@@ -646,8 +669,9 @@ or paths. For example:
   `201` returns the empty primary chat's `session_id`. Importing again
   creates another bot, not a merge or sync.
 
-See [ADR 0201](adr/0201-import-a-bot.md) and
-[ADR 0206](adr/0206-import-chat-history-and-read-from-a-node.md) (proposed).
+See [ADR 0201](adr/0201-import-a-bot.md),
+[ADR 0206](adr/0206-import-chat-history-and-read-from-a-node.md) and
+[ADR 0213](adr/0213-discover-bot-folders.md) (proposed).
 
 ## Bot profile API
 

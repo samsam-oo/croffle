@@ -1,10 +1,179 @@
 //! The import picker may discover known sources, not browse arbitrary directories.
 
+use std::collections::BTreeSet;
+
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
 use cap_std::fs::{Dir, OpenOptions};
 use serde::Serialize;
 
 use super::{Root, check_binary, directory, fault, single, validate};
+
+const MAX_ENTRIES: usize = 16_384;
+const MAX_DIRECTORIES: usize = 512;
+const MAX_FOLDERS: usize = 128;
+
+#[derive(Default, Serialize)]
+struct Discovery {
+    folders: BTreeSet<String>,
+    truncated: bool,
+}
+
+/// Only search for export roots two levels down. Inside an export, follow
+/// the same sections as the manifest, stopping at the first usable source.
+pub(in crate::ops) fn discover(root: &Root) -> Result<(Vec<u8>, u64), &'static str> {
+    let dir = directory(root, "")?;
+    let mut search = Search {
+        root,
+        entries_left: MAX_ENTRIES,
+        directories_left: MAX_DIRECTORIES - 1, // Already opened the root.
+        result: Discovery::default(),
+    };
+    search.visit(&dir, Section::Base, "");
+    encode(&search.result)
+}
+
+struct Search<'a> {
+    root: &'a Root,
+    entries_left: usize,
+    directories_left: usize,
+    result: Discovery,
+}
+
+impl Search<'_> {
+    fn permitted(&self, path: &str) -> bool {
+        validate(path).is_ok()
+            && self
+                .root
+                .home
+                .as_ref()
+                .is_none_or(|home| home.check(path).is_ok())
+    }
+
+    fn descend(&mut self, dir: &Dir, folder: &str, name: &str, section: Section) -> bool {
+        if self.directories_left == 0 || self.entries_left == 0 {
+            self.result.truncated = true;
+            return false;
+        }
+        self.directories_left -= 1;
+        let path = relative(folder, name);
+        self.permitted(&path)
+            && dir
+                .open_dir_nofollow(name)
+                .is_ok_and(|child| self.visit(&child, section, &path))
+    }
+
+    fn visit(&mut self, dir: &Dir, section: Section, folder: &str) -> bool {
+        let Ok(entries) = dir.entries() else {
+            return false;
+        };
+        let candidates = matches!(section, Section::Base) && !folder.contains('/');
+        let mut children = Vec::new();
+        let mut sections = Vec::new();
+        let mut found = false;
+        for (index, entry) in entries.enumerate() {
+            // Don't let one large directory use the entire search budget.
+            if index == 4096 || self.entries_left == 0 {
+                self.result.truncated = true;
+                break;
+            }
+            self.entries_left -= 1;
+            let Ok(entry) = entry else { continue };
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let next = section.child(&name, true);
+            if next.is_some() && found || next.is_none() && !candidates {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            match next {
+                Some(Section::File) if kind.is_file() => {
+                    // A generic database name alone isn't an agent marker.
+                    if name == "state.db" && !self.hermes(folder) {
+                        continue;
+                    }
+                    found = self.permitted(&relative(folder, &name))
+                        && matches!(source_size(dir, &name), Ok(Some(_)));
+                    if found && !candidates {
+                        break;
+                    }
+                }
+                Some(next) if kind.is_dir() && !matches!(next, Section::File) => {
+                    sections.push((name, next));
+                }
+                None if kind.is_dir()
+                    && allowed_folder(&name)
+                    && !crate::client::is_secret(&name) =>
+                {
+                    children.push(name);
+                }
+                _ => {}
+            }
+        }
+
+        // Never report workspace, skills, individual agent IDs, etc. as
+        // other bots: their files belong to this export.
+        let found = found
+            || sections
+                .into_iter()
+                .any(|(name, next)| self.descend(dir, folder, &name, next));
+        if !matches!(section, Section::Base) {
+            return found;
+        }
+        if found {
+            if self.result.folders.len() == MAX_FOLDERS {
+                self.result.truncated = true;
+                self.directories_left = 0;
+                return true;
+            }
+            self.result.folders.insert(folder.to_owned());
+        }
+        children.sort_unstable_by_key(|name| priority(name));
+        for name in children {
+            self.descend(dir, folder, &name, Section::Base);
+        }
+        found
+    }
+
+    fn hermes(&self, folder: &str) -> bool {
+        let name = if folder.is_empty() {
+            self.root.file_name().and_then(|name| name.to_str())
+        } else {
+            folder.rsplit('/').next()
+        };
+        name.is_some_and(|name| name == ".hermes" || name.eq_ignore_ascii_case("hermes"))
+    }
+}
+
+fn priority(name: &str) -> u8 {
+    if matches!(name, ".openclaw" | ".hermes")
+        || ["hermes", "openclaw", "openmanus"]
+            .iter()
+            .any(|agent| name.eq_ignore_ascii_case(agent))
+    {
+        0
+    } else if name.eq_ignore_ascii_case("exports") || name.eq_ignore_ascii_case("botexport") {
+        1
+    } else if name.eq_ignore_ascii_case("documents") || name.eq_ignore_ascii_case("downloads") {
+        2
+    } else {
+        3
+    }
+}
+
+fn relative(folder: &str, name: &str) -> String {
+    if folder.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+fn allowed_folder(name: &str) -> bool {
+    !excluded(name) && (!name.starts_with('.') || matches!(name, ".hermes" | ".openclaw"))
+}
 
 #[derive(Serialize)]
 struct Source {
@@ -24,9 +193,7 @@ pub(in crate::ops) fn list(
     history: bool,
 ) -> Result<(Vec<u8>, u64), &'static str> {
     if !folder.is_empty() {
-        if folder.split('/').any(|name| {
-            excluded(name) || name.starts_with('.') && !matches!(name, ".hermes" | ".openclaw")
-        }) {
+        if !folder.split('/').all(allowed_folder) {
             return Err("invalid bot import folder");
         }
         if let Some(home) = &root.home {
@@ -49,12 +216,30 @@ pub(in crate::ops) fn list(
     scan.manifest
         .files
         .sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    let bytes = serde_json::to_vec(&scan.manifest).map_err(|_| "cannot encode bot import")?;
+    encode(&scan.manifest)
+}
+
+fn encode(result: &impl Serialize) -> Result<(Vec<u8>, u64), &'static str> {
+    let bytes = serde_json::to_vec(result).map_err(|_| "cannot encode bot import")?;
     if bytes.len() > 512 * 1024 {
         return Err("bot import manifest exceeds 512 KiB");
     }
     let size = bytes.len() as u64;
     Ok((bytes, size))
+}
+
+/// Inspect an opened handle for readability, type and link count on every
+/// platform. Neither discovery nor listing reads any bytes from it.
+fn source_size(dir: &Dir, name: &str) -> Result<Option<u64>, &'static str> {
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+    let file = dir.open_with(name, &options).map_err(fault)?;
+    let meta = file.metadata().map_err(fault)?;
+    if single(&meta).is_err() {
+        return Ok(None);
+    }
+    check_binary(dir, name, meta.len())?;
+    Ok(Some(meta.len()))
 }
 
 struct Scan<'a> {
@@ -75,7 +260,7 @@ impl Scan<'_> {
         let start = path.len();
         for entry in dir.entries().map_err(fault)? {
             self.visited += 1;
-            if self.visited > 16_384 {
+            if self.visited > MAX_ENTRIES {
                 return Err("bot import exceeds 16384 directory entries");
             }
             let entry = entry.map_err(fault)?;
@@ -96,20 +281,15 @@ impl Scan<'_> {
                 home.check(path)?;
             }
             if source {
-                let mut options = OpenOptions::new();
-                options.read(true).follow(FollowSymlinks::No).nonblock(true);
-                let file = dir.open_with(name, &options).map_err(fault)?;
-                let meta = file.metadata().map_err(fault)?;
-                if single(&meta).is_err() {
+                let Some(size) = source_size(dir, name)? else {
                     continue;
-                }
-                check_binary(dir, name, meta.len())?;
+                };
                 if self.manifest.files.len() == 4096 {
                     return Err("bot import exceeds 4096 files");
                 }
                 self.manifest.files.push(Source {
                     path: path[self.prefix..].to_owned(),
-                    size: meta.len(),
+                    size,
                 });
             } else {
                 let child = dir.open_dir_nofollow(name).map_err(fault)?;
@@ -238,7 +418,7 @@ fn dated_note(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::ops::{Root, list_bot_import, read_bytes};
+    use crate::ops::{Root, discover_bot_import, list_bot_import, read_bytes};
     use serde_json::{Value, json};
     use std::fs;
 
@@ -246,6 +426,113 @@ mod tests {
         let path = root.join(path);
         fs::create_dir_all(path.parent().expect("parent")).expect("directory");
         fs::write(path, "one").expect("file");
+    }
+
+    async fn discovery(root: &Root) -> Value {
+        let (bytes, size) = discover_bot_import(root).await.expect("discover");
+        assert_eq!(size, bytes.len() as u64);
+        serde_json::from_slice(&bytes).expect("folders")
+    }
+
+    #[tokio::test]
+    async fn discovers_export_roots_not_their_individual_sections() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        for path in [
+            "workspace/SOUL.md",
+            "workspace/skills/tool/SKILL.md",
+            "skills/tool/SKILL.md",
+            "memories/MEMORY.md",
+            "agents/main/sessions/a.jsonl",
+            "sessions/messages.json",
+            ".openclaw/workspace/IDENTITY.md",
+            "Bell/soul.MD",
+            "Bell/memories/MEMORY.md",
+            "Exports/Bird/app/prompt/manus.py",
+            "Exports/Notes/workspace/memory/2026-12-01.md",
+            "My bots/Seoul/skills/code/git/skill.md",
+            "My bots/Extra/Too deep/SOUL.md",
+            "Other/skills/scripts/SKILL.md",
+            "Other/USER.md",
+            "Other/config/SOUL.md",
+            "Hidden/.private/SOUL.md",
+            ".OPENCLAW-copy/SOUL.md",
+        ] {
+            put(&root, path);
+        }
+        assert_eq!(
+            discovery(&root).await,
+            json!({
+                "folders": ["", ".openclaw", "Bell", "Exports/Bird", "Exports/Notes", "My bots/Seoul"],
+                "truncated": false
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn discovers_history_only_exports_but_not_arbitrary_databases_or_credentials() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        for path in [
+            "state.db",
+            "Other/state.db",
+            "Other/sessions/auth-profiles.jsonl",
+            "Other/sessions/credentials.json",
+            "Other/agents/main/sessions/sessions.json",
+            ".hermes/state.db",
+            "Exports/Hermes/state.db",
+            "Active/.hermes/state.db",
+            "Active/.hermes/state.db-wal",
+            "Archive/Chats/agents/main/sessions/log.jsonl",
+            "Conversations/sessions/one.json",
+            "Saved/history.json",
+        ] {
+            put(&root, path);
+        }
+        assert_eq!(
+            discovery(&root).await,
+            json!({
+                "folders": [".hermes", "Archive/Chats", "Conversations", "Exports/Hermes", "Saved"],
+                "truncated": false
+            })
+        );
+        let hermes = Root::new(root.join(".hermes"));
+        assert_eq!(
+            discovery(&hermes).await,
+            json!({"folders": [""], "truncated": false})
+        );
+    }
+
+    #[tokio::test]
+    async fn discovery_prioritizes_conventional_locations_and_reports_partial_results() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        for index in 0..128 {
+            put(&root, &format!("Bot {index}/SOUL.md"));
+        }
+        assert_eq!(discovery(&root).await["truncated"], false);
+        put(&root, ".openclaw/workspace/SOUL.md");
+        put(&root, "Exports/One/IDENTITY.md");
+        let result = discovery(&root).await;
+        let folders = result["folders"].as_array().expect("folders");
+        assert_eq!(folders.len(), 128);
+        assert!(folders.contains(&json!(".openclaw")));
+        assert!(folders.contains(&json!("Exports/One")));
+        assert_eq!(result["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn discovery_bounds_work_even_when_folders_do_not_match() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        for index in 0..super::MAX_DIRECTORIES {
+            fs::create_dir(root.join(format!("Other {index}"))).expect("unrelated folder");
+        }
+        put(&root, "Documents/BotExport/MEMORY.md");
+        assert_eq!(
+            discovery(&root).await,
+            json!({"folders": ["Documents/BotExport"], "truncated": true})
+        );
     }
 
     async fn manifest(root: &Root, folder: &str, history: bool) -> Value {
@@ -336,12 +623,18 @@ mod tests {
             use std::os::unix::fs::symlink;
             symlink(&outside, root.join("SOUL.md")).expect("link");
             symlink(dir.path(), root.join("workspace")).expect("link");
+            symlink(dir.path(), root.join("External")).expect("link");
+            put(&root, "bad:name/SOUL.md");
             assert!(list_bot_import(&root, "workspace", false).await.is_err());
         }
         for invalid in ["..", "profiles/..", "/root", "C:/", "sub\\folder", "NUL"] {
             assert!(list_bot_import(&root, invalid, true).await.is_err());
         }
         assert_eq!(manifest(&root, "", true).await, json!({"files": []}));
+        assert_eq!(
+            discovery(&root).await,
+            json!({"folders": [], "truncated": false})
+        );
     }
 
     #[tokio::test]

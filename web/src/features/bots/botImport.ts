@@ -56,7 +56,7 @@ export type ImportItem =
       content: string;
     };
 
-const MAX_PATHS = 100_000;
+export const MAX_PATHS = 100_000;
 const MIB = 1024 * 1024;
 const DAILY_NOTE = /^\d{4}-\d{2}-\d{2}[^/]*\.md$/iu;
 const NON_CHAT =
@@ -72,16 +72,21 @@ type InputKind =
   | "database"
   | "history";
 
-function fileKind(source: string, direct: boolean): InputKind | "wal" | null {
-  // A directory pick includes one root name. Never search deeper for
-  // profiles, backups, credentials or other incidentally named files.
-  if (/\\|\p{Cc}|^\/|\/\/|\/\.|^\.{1,2}\//u.test(source)) return null;
-  if (
-    /(?:^|\/)(?:auth|backup|backups|config|credentials|profiles|secrets)\//iu.test(
+/** Check a root before removing it from a directory pick, too. */
+export function safeImportPath(source: string): boolean {
+  return (
+    !/\\|\p{Cc}|^\/|\/\/|\/\.|^\.(?!(?:hermes|openclaw)\/)/u.test(source) &&
+    !/(?:^|\/)(?:auth|backup|backups|config|credentials|profiles|secrets)\//iu.test(
       source,
     )
-  )
-    return null;
+  );
+}
+
+export function fileKind(
+  source: string,
+  direct: boolean,
+): InputKind | "wal" | null {
+  if (!safeImportPath(source)) return null;
   if (direct && (source.startsWith(".") || source.includes("/"))) return null;
   const name = source.slice(source.lastIndexOf("/") + 1);
   const path = source.slice(source.indexOf("/") + 1);
@@ -142,13 +147,22 @@ interface Input {
   readonly kind: InputKind;
 }
 
+export type ImportFiles = readonly File[] & {
+  readonly importRoot?: { readonly offset: number; readonly skipped: number };
+};
+
 /** Keep independent budgets so a bundle of installed skills can't crowd
  * out a profile or its conversations. Only metadata is inspected here. */
-function previewFiles(files: readonly File[], warnings: string[]) {
+function previewFiles(files: ImportFiles, warnings: string[]) {
+  const offset = files.importRoot?.offset ?? 0;
+  const sourceOf = (file: File) =>
+    offset
+      ? file.webkitRelativePath.slice(offset)
+      : file.webkitRelativePath || file.name;
   const inputs: Input[] = [];
   const skills: File[] = [];
   const journals = new Set<string>();
-  let skipped = 0;
+  let skipped = files.importRoot?.skipped ?? 0;
   let largeDocuments = 0;
   let largeHistories = 0;
 
@@ -175,7 +189,7 @@ function previewFiles(files: readonly File[], warnings: string[]) {
   const history = budget("512 history file / 64 MiB", 512, 64);
   const database = budget("one state.db / 64 MiB", 1, 64);
   for (const file of files) {
-    const source = file.webkitRelativePath || file.name;
+    const source = sourceOf(file);
     const kind = fileKind(source, !file.webkitRelativePath);
     if (kind === null) {
       skipped++;
@@ -196,8 +210,7 @@ function previewFiles(files: readonly File[], warnings: string[]) {
       documents(file, source, kind);
     }
   }
-  for (const file of skills)
-    documents(file, file.webkitRelativePath || file.name, "skill");
+  for (const file of skills) documents(file, sourceOf(file), "skill");
   if (largeHistories)
     warnings.push(
       `Skipped history files over 10 MiB: ${String(largeHistories)}.`,
@@ -277,7 +290,7 @@ function readSkill(text: string): ImportedSkill | null {
 }
 
 export async function readBotImport(
-  files: readonly File[],
+  files: ImportFiles,
 ): Promise<{ items: ImportItem[]; warnings: string[] }> {
   if (files.length > MAX_PATHS) {
     return {

@@ -1,5 +1,6 @@
 import { byteLength } from "../chat/text";
 import {
+  flag,
   invalid,
   list,
   record,
@@ -21,7 +22,7 @@ export function nodeImportProblem(error: unknown): string {
       case 413:
         return "Choose a smaller folder. Load up to 4,096 files and 128 MiB at once.";
       case 403:
-        return "Check Files access and choose a folder inside the shared root.";
+        return "Check Files access. If the folder is protected, copy the export to a visible folder inside the shared root.";
       case 503:
         return "Check that the node is connected and up to date, or try a smaller folder.";
     }
@@ -29,11 +30,17 @@ export function nodeImportProblem(error: unknown): string {
   return "Could not read the node files. Check the connection and folder, then try again.";
 }
 
+const EXCLUDED =
+  /^(?:auth|backup|backups|config|credentials|profiles|secrets)$/iu;
+// Windows reserves these names even before a file extension.
+const DEVICE =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])\s*(?:\.|$)/iu;
+
 function validPath(path: string, folder: boolean): boolean {
   if (
     path.length > 1024 ||
     byteLength(path) > 1024 ||
-    /[\\:\p{Cc}]/u.test(path)
+    /[\\:*?"<>|\p{Cc}\p{Cs}]/u.test(path)
   )
     return false;
   const parts = path.split("/");
@@ -43,6 +50,9 @@ function validPath(path: string, folder: boolean): boolean {
       (part) =>
         part !== "" &&
         byteLength(part) <= 255 &&
+        !/[. ]$/u.test(part) &&
+        !EXCLUDED.test(part) &&
+        !DEVICE.test(part) &&
         (!part.startsWith(".") ||
           (folder && (part === ".hermes" || part === ".openclaw"))),
     )
@@ -51,6 +61,42 @@ function validPath(path: string, folder: boolean): boolean {
 
 export function validFolder(folder: string): boolean {
   return folder === "" || validPath(folder, true);
+}
+
+/** A discovery reply contains folder names only, never a file manifest. */
+export async function discoverNodeFolders(
+  key: string,
+  node: number,
+  signal: AbortSignal,
+) {
+  const result = record(
+    await request(
+      "POST",
+      `/api/nodes/${String(node)}/bot-import`,
+      key,
+      { discover: true },
+      128 * 1024,
+      35_000,
+      signal,
+    ),
+  );
+  const entries = result["folders"];
+  if (entries === undefined || Object.keys(result).length !== 2)
+    throw invalid();
+  const truncated = flag(result["truncated"]);
+  const seen = new Set<string>();
+  const folders = list(entries, 128).map((entry) => {
+    const folder = text(entry);
+    if (
+      seen.has(folder) ||
+      !validFolder(folder) ||
+      folder.indexOf("/") !== folder.lastIndexOf("/")
+    )
+      throw invalid();
+    seen.add(folder);
+    return folder;
+  });
+  return { folders, truncated };
 }
 
 /** Validate the complete plan before asking for any file, even its first one. */
