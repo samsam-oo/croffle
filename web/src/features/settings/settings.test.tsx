@@ -912,6 +912,49 @@ describe("server membership", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("lets a member find device pairing without issuing a link until they ask", async () => {
+    const user = userEvent.setup();
+    const member = directory("member");
+    const token = "ab".repeat(32);
+    vi.mocked(member.account).mockResolvedValueOnce({ token });
+    render(<Harness people={member} />);
+    const dialog = await openSettings(user, "Devices");
+    const settings = within(dialog);
+    const action = { name: "Pair another device" };
+    expect(settings.getByRole("button", action)).toBeVisible();
+
+    await user.click(settings.getByRole("button", { name: "General" }));
+    await searchFor(user, dialog, "pair another device");
+    await user.keyboard("{Enter}");
+    expect(
+      await settings.findByRole("region", { name: "Devices" }),
+    ).toBeVisible();
+    const pair = settings.getByRole("button", action);
+    expect(pair).toBeVisible();
+    expect(member.account).not.toHaveBeenCalled();
+
+    await user.click(pair);
+    const qr = await screen.findByRole("img", {
+      name: "Device pairing QR code",
+    });
+    const link = screen.getByRole("textbox", { name: "Pairing link" });
+    expect(qr).toBeVisible();
+    expect(screen.getByRole("heading", { name: /@river/u })).toBeVisible();
+    expect(link).toHaveValue(`${window.location.origin}/#pair=${token}`);
+    expect(member.account).toHaveBeenCalledExactlyOnceWith({ op: "pair" });
+    expect(window.location.href).not.toContain(token);
+    expect(
+      JSON.stringify([window.history.state, localStorage, sessionStorage]),
+    ).not.toContain(token);
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(qr).not.toBeInTheDocument();
+    expect(link).not.toBeInTheDocument();
+    expect(settings.getByRole("button", action)).toBeEnabled();
+    expect(revoked).toEqual([]);
+    expect(writes()).toEqual([]);
+  });
+
   it("offers a member invitation as a link without a device pairing QR", async () => {
     const user = userEvent.setup();
     const owner = directory("owner");

@@ -99,25 +99,25 @@ export function PairingPage({
                 </p>
               )}
             </div>
-            {manual ? (
-              <p className="text-base text-muted-foreground">
-                {connecting
-                  ? "An app wants to connect to one of your bots. Scan your pairing code or paste your link here first, then decide."
-                  : "Scan a pairing code or paste your sign-up or pairing link to sign in to this app."}
-              </p>
-            ) : (
-              <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-2">
+              {manual ? (
+                <p className="text-base text-muted-foreground">
+                  {connecting
+                    ? "An app wants to connect to one of your bots. Sign in first, then decide."
+                    : "New here? Paste your sign-up link to create an account."}
+                </p>
+              ) : (
                 <p className="text-base font-medium">
                   Open your sign-up link in this browser to create your account.
+                  Need a link? Ask an admin for an invitation.
                 </p>
-                <p className="text-sm text-muted-foreground">
-                  Need a link? Ask an admin for an invitation. If you already
-                  have an account, choose <strong>Pair another device</strong>{" "}
-                  on a signed-in device, then scan the code or paste the link
-                  here.
-                </p>
-              </div>
-            )}
+              )}
+              <p className="text-sm text-muted-foreground">
+                Already have an account? On your signed-in device, choose{" "}
+                <strong>Settings → Devices → Pair another device</strong>. Then
+                scan the QR code or paste the link here.
+              </p>
+            </div>
             {showForm ? null : <Problem>{error}</Problem>}
             {manual || paste !== "open" ? (
               <PairingScanner keyNotice={keyNotice} onPair={onPair}>

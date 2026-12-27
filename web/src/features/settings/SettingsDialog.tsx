@@ -52,7 +52,7 @@ import { useLocalAction } from "../chat/manageLocal";
 import type { Bot, ChatEvent, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
-import { DevicesList } from "../shell/DevicesList";
+import type { DevicesList } from "../shell/DevicesList";
 import {
   MobileNavigation,
   NavigationButton,
@@ -88,6 +88,7 @@ import { ChannelsPage } from "./ChannelsPage";
 import { ChannelStore } from "./channelStore";
 import { ConnectedApps } from "./ConnectedApps";
 import { parseSettingsDetail, settingsDetailPage } from "./detailRoute";
+import { DevicesPage } from "./DevicesPage";
 import { FEDERATION_ID, FederationPage } from "./FederationPage";
 import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
 import { MCP_TARGET, McpPage } from "./McpPage";
@@ -245,7 +246,8 @@ const PAGES: readonly {
       {
         id: "devices",
         title: "Paired devices",
-        keywords: "revoke pairing phone browser node computer name rename",
+        keywords:
+          "pair another device qr code link add pairing phone browser node computer name rename revoke",
       },
     ],
   },
@@ -496,14 +498,6 @@ function LocalNodeStatus() {
     >
       <span className="sr-only">{label}</span>
     </span>
-  );
-}
-
-function DevicesPage(props: ComponentProps<typeof DevicesList>) {
-  return (
-    <SettingsPage title="Devices">
-      <DevicesList {...props} id="devices" />
-    </SettingsPage>
   );
 }
 
@@ -854,12 +848,23 @@ export function SettingsDialog({
           />
         );
       case "devices":
-        return <DevicesPage {...deviceProps} />;
       case MEMBERS_ID:
       case FEDERATION_ID:
         // A phone may keep the last page mounted behind its list. Discard
-        // any invitation or policy draft on leaving or losing access.
+        // any pairing link, invitation or policy draft when leaving.
         if (place?.section !== id) return null;
+        if (id === "devices") {
+          return (
+            <DevicesPage
+              key={
+                people?.accounts.me.suspended ? null : people?.accounts.me.id
+              }
+              api={people}
+              online={online}
+              deviceProps={deviceProps}
+            />
+          );
+        }
         if (people === null) {
           return (
             <SettingsPage title="Settings" description="Checking access…">

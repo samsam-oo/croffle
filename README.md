@@ -763,16 +763,19 @@ recipient can reach; `localhost` is their computer, not yours.
   link and send it privately. Don't put it or its `#pair=` token in chat,
   logs or screenshots. You don't enter a name or reserve an account.
   **Friends → Add friend** is only for existing accounts.
-- **Another device of yours:** choose **Pair another device** in your
-  profile. Its QR code and link give the same access to your account,
+- **Another device of yours:** on a signed-in device, choose **Settings →
+  Connections → Devices → Pair another device**. The QR code and link
+  give the same access to your account,
   including permission to approve actions and manage devices. **Never
   share this code, its link or your operator pairing link with anyone else.**
 - **Someone who already has an account:** [add a friend](#shared-rooms)
   instead. For another engine use a [friend address](#friends-on-other-engines),
   never a pairing link. Friendship gives no workspace access.
 
-**Pair your own device by QR code.** On the paired device, open
-**Friends → My profile → Pair another device**. Keep the screen private.
+**Pair your own device by QR code.** On the signed-in device, open
+**Settings → Connections → Devices → Pair another device**. You can also
+find **Pair another device** under **Friends → Edit profile**.
+Keep the screen private.
 **My QR code** in Friends shares only your public friend address.
 
 1. On the new device, open the same engine's sign-in page or the app's
@@ -2124,7 +2127,8 @@ works for any engine. Proposed
 and not yet verified on real hardware.
 
 1. For a [member invitation](#local-accounts), use the link you received.
-   For an extra device, use **Pair another device** in your profile.
+   For an extra device, choose **Settings → Connections → Devices →
+   Pair another device** on a signed-in device.
    Only for the original account, you can also create a pairing link on
    the engine's host for the address this device uses (`dc` as
    [above](#pairing-and-operator-commands)):
