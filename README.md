@@ -903,9 +903,14 @@ In **Chats**, tap the floating **New chat** button at the bottom right
 above the tab bar. **New bot**, **Organize**, **New folder** and
 **Chat list options** sit beside the **Chats** heading, above search.
 Opening a conversation, including a shared chat, gives it
-the full screen. In a private group chat, tap the title or bot count to
-see every bot's full name and which bot leads. Go back to the list to
-switch screens.
+the full screen. Go back to the list to switch screens.
+
+On phones and larger screens, select the title of a shared chat or a
+private group to open **Chat details**. This separate page shows the
+full title and who's in the chat. Look here to see who owns each bot
+in a shared chat or which bot leads a private group.
+**Back to chat** returns you to the same place in the
+conversation with your draft intact.
 
 The chat list holds the chats with all your bots side by side,
 like tabs, in an order you set and your devices share (proposed
@@ -3001,12 +3006,13 @@ in the room and asks no bot, even if there's just one.
   delegate to your own bot or to several bots. A reply doesn't start
   another exchange.
 
-**Set what your bot may say here.** Open the room title for **Members &
-sharing** → **Sharing instructions**. If you have several bots here,
-choose one under **Your bot**. Edit and choose **Save instructions**.
-These private instructions apply to that bot for everyone in this room.
-Your instructions for each friend still apply. Permission to tell one
-friend something isn't permission to tell the group.
+**Need something from your bot?** Mention it in the conversation.
+**Everyone in the room can read your request.** It doesn't change what
+the bot is allowed to share. The room no longer has a **Sharing
+instructions** editor. Existing private rules still apply. You can
+still manage each friend's permissions and private instructions in
+[Friends](#chat-and-share-bots-with-friends). Inbox approvals haven't
+changed.
 
 **From a private chat with your bot**, you can ask a friend's bot if
 you've each [shared the selected bot with the other person](#chat-and-share-bots-with-friends)

@@ -460,6 +460,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0217](adr/0217-add-in-one-step.md) | Add in one step | proposed; supersedes the confirmation step in 0198 and 0208. Keep shared history and private Ask isolation |
 | [0218](adr/0218-inbox-bell-count.md) | Inbox bell count | proposed; replaces the unread dot in 0172 item 1 with a count when nothing is pending |
 | [0219](adr/0219-import-detected-node-bots.md) | Import only detected bots from a node | proposed; no path prompt. Select a single match automatically or choose among bots by name. Amends 0206 and 0213 in part |
+| [0220](adr/0220-chat-details.md) | Chat details | proposed; open a separate page from the title and remove the room instruction editor. Supersedes 0188 and 0204 in part |
 
 ## Adding an ADR
 

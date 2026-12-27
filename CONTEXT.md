@@ -124,9 +124,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   Use a shared bot's menu to revoke access, change instructions or separately
   allow or stop questions from that friend's bots
   ([0192](docs/adr/0192-share-bots-when-starting-a-chat.md), proposed).
-  In rooms with other people everyone sees every post. The room title
-  opens membership and sharing, including private instructions for each
-  of your bots in that room. Any member of an active
+  In rooms with other people everyone sees every post. Select the title
+  to see members on the **Chat details** page. There's no **Sharing
+  instructions** editor there. Mention a bot to ask for something in the
+  conversation, not to change private rules. Any member of an active
   shared room can [add people and bots](README.md#add-people-or-bots-to-a-chat)
   without unanimous approval. New members see all earlier posts. The same
   friendship checks apply. Select people and bots, then choose **Add**
@@ -1819,8 +1820,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   run as the bot that made them; `/bots` briefs go to the target bots'
   primary chats, and the report returns to the group. `/history` reads
   only the current chat, a group included.
-  On phones, tap a private group chat's title or bot count to see the
-  full list of bots with the lead marked. Back returns to Chats unless
+  On any screen, select a private group chat's title to see all bots
+  with the lead marked. **Back to chat** restores the draft and reading
+  position. On phones, Back from the thread returns to Chats unless
   the conversation opened from Inbox. The screen preview starts over
   per chat. Older engines assume one session
   per bot: stop them before creating a second chat or a group chat.
@@ -3220,6 +3222,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Item | State | Notes |
 |---|---|---|
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
+| Chat details | proposed | Owner direction, 2026-12-27: open a separate page from the group title and remove the room instruction editor. [0220](docs/adr/0220-chat-details.md) supersedes 0188 and 0204 in part. |
 | Mobile conversation details and selection review | proposed | [0204](docs/adr/0204-mobile-conversation-details.md) drafts the group participant list, return to a filtered Inbox and Selected in New chat and Share bots. |
 | Mobile tabs and New chat | proposed | Owner direction, 2026-12-27: a Settings tab, light feedback on every tab tap, better placement for Unread only and a bottom-aligned new chat. [0202](docs/adr/0202-mobile-tabs-and-new-chat.md) drafts the layouts and feedback. |
 | Bring bots for this chat only | proposed | Owner direction, 2026-12-27: choose friends and your bots and start in one step. [0208](docs/adr/0208-bots-for-this-chat-only.md) limits new access to that room. Lasting sharing stays in Friends. |
