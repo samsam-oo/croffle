@@ -4964,8 +4964,10 @@ only, never for real use. Known risks:
   the development engine. The engine container
   gets only the environment `deploy/compose.dev.yaml` sets, so the
   Compose stack's proxy key, `CROFFLE_ALLOW_PUBLIC`, channel tokens, and
-  the notification, report, and embedding addresses in your shell are not passed
-  to it.
+  report and embedding addresses in your shell are not passed to it.
+  `pnpm dev` passes `CROFFLE_GATEWAY_URL` from your shell, defaulting to
+  `https://gw.croffle.app` only when unset. An explicit empty value disables
+  gateway sends. Notifications still require device opt-in.
 - **Default browser.** `pnpm dev` also starts the bots' default browser,
   so every development bot can use it at once. It publishes no host port
   and gets only `cache/croffle-browser` of the `croffle-hot` directory. It

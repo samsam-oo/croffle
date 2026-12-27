@@ -139,6 +139,8 @@ services:
       CARGO_TARGET_DIR: /cache/target
       # No debug info: smaller binaries and faster incremental links.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # Set CROFFLE_GATEWAY_URL to an empty string to disable the phone notification gateway.
+      CROFFLE_GATEWAY_URL: ${CROFFLE_GATEWAY_URL-https://gw.croffle.app}
       # Passed on only when set in the shell that runs Compose.
       # CROFFLE_AI: AI provider for a fresh database (codex or claude).
       # CROFFLE_APPROVAL_MODE: for bots without their own approval
