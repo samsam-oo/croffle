@@ -318,6 +318,23 @@ Keep the secrets and named volumes across redeploys; back up the database,
 AI profiles and engine key before upgrades.
 See [Dokploy ingress](docs/security.md#dokploy-ingress).
 
+**Dokploy notifications.** Browsers use Web Push over the HTTPS address
+above, without a croffle gateway. For Safari, set
+`CROFFLE_WEB_PUSH_SUBJECT=mailto:operator@example.com` in **Environment**
+before deploying, replacing the example with your public contact. On iPhone
+or iPad, add the site to the Home Screen and open it from there.
+
+For signed native apps, the template defaults `CROFFLE_GATEWAY_URL` to
+`https://gw.croffle.app`. It must match the gateway built into the app.
+The gateway sees the device's push token, alert kind and timing. Set
+`CROFFLE_GATEWAY_URL=` explicitly in **Environment** to disable gateway
+sends without affecting Web Push.
+
+After pairing, turn on **Settings → General → Notifications → Notify this
+device** on each device you want to alert and allow notifications if asked.
+Neither deploying nor pairing opts you in. See [Notifications](#notifications-optional)
+for alert choices and platform requirements.
+
 **See what your bot remembers.** Select its name or picture at the top
 of a direct chat, or choose **Profile** in a new chat with just that bot.
 In Settings → Bots → the bot → General, choose **Open profile**.
@@ -574,7 +591,7 @@ Compose stack above.
     clean build;
   - `workspace/` holds only copies of the root `Cargo.toml` and
     `Cargo.lock`, which `pnpm dev` keeps in step with the repository.
-- **Notification gateway.** Only the `pnpm dev` engine defaults to
+- **Notification gateway.** The `pnpm dev` and Dokploy engines default to
   `https://gw.croffle.app`. The regular Compose stack and app builds have
   no default gateway. For push, use a signed app built with the same
   gateway and turn on [“Notify this device”](#notifications-optional).
@@ -1821,9 +1838,9 @@ app `app.croffle.client` in Firebase. Put its client configuration at
 put service account credentials in the app or engine. The separate
 [gateway needs FCM HTTP v1](docs/security.md#android-push) for that same
 Firebase project. For regular Compose, set `CROFFLE_GATEWAY_URL` in the
-engine's `.env` and restart the stack. For [development](#development-with-pnpm-dev),
-use the gateway selected by `pnpm dev`. Rebuild from `native/` with
-the same gateway:
+engine's `.env` and restart the stack. For Dokploy or
+[development](#development-with-pnpm-dev), use the gateway selected by
+the template or `pnpm dev`. Rebuild from `native/` with the same gateway:
 
 ```sh
 CROFFLE_ENGINE_ORIGIN=https://engine.example.com \
@@ -2402,18 +2419,21 @@ again”. If the browser lacks push support, granting permission alone won't
 add it. Other native apps do not offer notifications.
 
 **Browser setup.** Use the engine's HTTPS address with a certificate the
-browser trusts. With the [Compose HTTPS profile](#quick-start), the browser
-must trust Caddy's local CA. Another TLS proxy must forward the scheme and
-client address with the engine's proxy key, as in
-[the Caddy configuration](deploy/caddy/engine-proxy.caddyfile). Pair at the
-HTTPS address even if already paired over HTTP. Allow site storage, service
+browser trusts. [Dokploy ingress](docs/security.md#dokploy-ingress) uses
+Traefik directly, without Caddy or a proxy key. With the regular
+[Compose HTTPS profile](#quick-start), the browser must trust Caddy's
+local CA. A replacement TLS proxy in that stack must forward the scheme
+and client address with the engine's proxy key, as in
+[the Caddy configuration](deploy/caddy/engine-proxy.caddyfile).
+
+Pair at the HTTPS address even if already paired over HTTP. Allow site storage, service
 workers and push. The engine creates its Web Push signing identity from its
 [secret key](#the-engines-secret-key); no extra key or account is needed.
 It must be able to reach the [supported push services](docs/security.md#web-push)
 over HTTPS. A tab receiving chat updates does not silence Web Push.
 
-**For Safari**, put a public operator contact in the engine's `.env` and
-restart the stack, for example:
+**For Safari**, set a public operator contact in Dokploy's **Environment**
+or the regular Compose stack's `.env`, then redeploy. For example:
 
 ```sh
 CROFFLE_WEB_PUSH_SUBJECT=mailto:operator@example.com
@@ -2435,8 +2455,9 @@ get alerts after quitting, finish the Apple push setup below, then turn
 
 **Apple push setup.** The engine and app must use the same HTTPS
 notification gateway. If both name different gateways, registration is
-refused. Only the [development engine](#development-with-pnpm-dev)
-has a preset gateway. This is a separate service, **not in
+refused. Dokploy and the [development engine](#development-with-pnpm-dev)
+default to `https://gw.croffle.app` when `CROFFLE_GATEWAY_URL` is unset.
+An explicit empty value disables gateway sends. The gateway is a separate service, **not in
 this repository**. It must have the publisher's Apple credentials for the
 team and topic `app.croffle.client`, support `reply_finished` and
 `answer_needed`, and use the [current token contract](docs/adr/0121-send-tokens-that-carry-the-phones-address.md).

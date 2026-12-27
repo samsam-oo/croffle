@@ -72,6 +72,10 @@ services:
       DATABASE_URL: postgres://croffle_engine:${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD}@postgres:5432/croffle
       CROFFLE_TRAEFIK_HOST: ${CROFFLE_DOMAIN:?set CROFFLE_DOMAIN}
       CROFFLE_ALLOW_PUBLIC: ${CROFFLE_ALLOW_PUBLIC:-0}
+      # Safari Web Push requires a public mailto: contact for the operator.
+      CROFFLE_WEB_PUSH_SUBJECT: ${CROFFLE_WEB_PUSH_SUBJECT:-}
+      # Used only after opt-in. Match the signed app's gateway or set empty to disable it.
+      CROFFLE_GATEWAY_URL: ${CROFFLE_GATEWAY_URL-https://gw.croffle.app}
     labels:
       - traefik.docker.network=dokploy-network
     volumes:

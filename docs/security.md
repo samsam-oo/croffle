@@ -1705,6 +1705,14 @@ action to enable it requests permission; starting the app, synchronizing
 or renewing does not. A refusal requires changing the site's or app's
 permission, not repeated prompts. The AI cannot enable notifications.
 
+- **Gateway selection.** The Dokploy template and `pnpm dev` supply
+  `https://gw.croffle.app` when `CROFFLE_GATEWAY_URL` is unset. Regular
+  Compose has no default gateway. An explicit empty value disables gateway
+  sends. The configured origin must match the signed native app. The
+  default alone causes no gateway traffic without device opt-in. The
+  gateway sees the push token, alert kind and timing. [Web Push](#web-push)
+  bypasses it, including over HTTPS through [Dokploy ingress](#dokploy-ingress).
+
 - **Delivery preferences.** Paired `GET`/`POST /api/inbox/alerts` reads
   or changes this device's categories and up to 4096 chat or room
   overrides. Each override applies to all categories. Read marks shared
