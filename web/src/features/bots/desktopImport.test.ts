@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -8,7 +8,10 @@ import {
   loadDesktopBot,
 } from "./desktopImport";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  isTauri: vi.fn(() => false),
+}));
 
 const bot = { id: "hermes", label: "Hermes Agent" };
 const encoder = new TextEncoder();
@@ -41,17 +44,71 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete document.documentElement.dataset["croffleBotImport"];
+  const markers = document.documentElement.dataset;
+  delete markers["croffleBotImport"];
+  delete markers["croffleDesktop"];
+  delete markers["croffleAndroid"];
+  delete markers["croffleIos"];
   vi.mocked(invoke).mockReset();
+  vi.mocked(isTauri).mockReset();
+  vi.unstubAllGlobals();
 });
 
 describe("desktop bot discovery", () => {
-  it("never invokes a desktop command without the app marker", async () => {
+  it("never invokes a desktop command in a browser", async () => {
     delete document.documentElement.dataset["croffleBotImport"];
     expect(hasDesktopImport()).toBe(false);
     await expect(discoverDesktopBots()).rejects.toThrow();
     await expect(loadDesktopBot(bot, false)).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each(["croffleAndroid", "croffleIos"])(
+    "does not search a mobile shell marked %s",
+    async (marker) => {
+      delete document.documentElement.dataset["croffleBotImport"];
+      document.documentElement.dataset[marker] = "true";
+      vi.mocked(isTauri).mockReturnValue(true);
+      await expect(discoverDesktopBots()).rejects.toThrow("unavailable");
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["Linux; Android 15", 5],
+    ["iPhone", 5],
+    ["Macintosh; Intel Mac OS X", 5],
+  ] as const)("does not probe unmarked mobile Tauri (%s)", (ua, touch) => {
+    delete document.documentElement.dataset["croffleBotImport"];
+    vi.mocked(isTauri).mockReturnValue(true);
+    vi.stubGlobal("navigator", { userAgent: ua, maxTouchPoints: touch });
+    expect(hasDesktopImport()).toBe(false);
+  });
+
+  it("discovers without the import marker and only loads on request", async () => {
+    delete document.documentElement.dataset["croffleBotImport"];
+    vi.mocked(isTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockResolvedValueOnce(["hermes"]);
+    await expect(discoverDesktopBots()).resolves.toEqual([bot]);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("discover_local_bots");
+
+    vi.mocked(invoke).mockResolvedValueOnce(bundle(record("SOUL.md")));
+    await expect(loadDesktopBot(bot, false)).resolves.toMatchObject([
+      { name: "SOUL.md" },
+    ]);
+  });
+
+  it("distinguishes unavailable discovery from finding no matches", async () => {
+    delete document.documentElement.dataset["croffleBotImport"];
+    document.documentElement.dataset["croffleDesktop"] = "true";
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("command missing"));
+    const problem = await discoverDesktopBots().catch((reason: unknown) =>
+      desktopImportProblem(reason, "discovery"),
+    );
+    expect(problem).toMatch(/update and relaunch/iu);
+    expect(problem).not.toMatch(/command missing/u);
+    vi.mocked(invoke).mockResolvedValueOnce([]);
+    await expect(discoverDesktopBots()).resolves.toEqual([]);
   });
 
   it("distinguishes both OpenManus installs without loading either", async () => {
@@ -84,6 +141,15 @@ describe("desktop bot discovery", () => {
 });
 
 describe("desktop bot preview", () => {
+  it("returns no files for a history-only installation before opt-in", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(new ArrayBuffer(0));
+    await expect(loadDesktopBot(bot, false)).resolves.toEqual([]);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("load_local_bot", {
+      bot: "hermes",
+      history: false,
+    });
+  });
+
   it("keeps UTF-8 names, empty files and opaque database bytes separate", async () => {
     const raw = new Uint8Array([255, 0, 1, 2]);
     vi.mocked(invoke).mockResolvedValueOnce(
@@ -137,7 +203,8 @@ describe("desktop bot preview", () => {
     const valid = record("SOUL.md");
     for (const reply of [
       Array.from(valid),
-      new ArrayBuffer(0),
+      new ArrayBuffer(1),
+      [],
       invalidName.buffer,
       bundle(valid, valid),
       bundle(valid, valid.subarray(0, 7)),

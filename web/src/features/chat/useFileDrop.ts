@@ -10,17 +10,6 @@ function hasFiles(transfer: DataTransfer | null): boolean {
   return transfer?.types.includes("Files") === true;
 }
 
-/** Refuses files dropped anywhere else, for which the browser leaves the app. */
-function refuse(event: globalThis.DragEvent): void {
-  if (event.defaultPrevented || !hasFiles(event.dataTransfer)) {
-    return;
-  }
-  event.preventDefault();
-  if (event.dataTransfer !== null) {
-    event.dataTransfer.dropEffect = "none";
-  }
-}
-
 /**
  * Lets files be dropped on the element that gets `bind` while `enabled`, and
  * tells whether some are held over it. Dragged text and rows stay as they
@@ -30,9 +19,25 @@ export function useFileDrop(
   enabled: boolean,
   onFiles: (files: readonly File[]) => void,
 ): { readonly over: boolean; readonly bind: FileDropProps } {
+  return useTransferDrop(enabled, (event) => {
+    onFiles(Array.from(event.dataTransfer.files));
+  });
+}
+
+/** Directory drops need access to the transfer during the drop event. */
+export function useTransferDrop(
+  enabled: boolean,
+  onDrop: FileDropProps["onDrop"],
+): { readonly over: boolean; readonly bind: FileDropProps } {
   const [over, setOver] = useState(false);
 
   useEffect(() => {
+    // Closing an import dialog must not unregister the composer's guard.
+    function refuse(event: globalThis.DragEvent) {
+      if (event.defaultPrevented || !hasFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "none";
+    }
     window.addEventListener("dragover", refuse);
     window.addEventListener("drop", refuse);
     return () => {
@@ -61,7 +66,7 @@ export function useFileDrop(
         setOver(false);
         if (enabled && hasFiles(event.dataTransfer)) {
           event.preventDefault();
-          onFiles(Array.from(event.dataTransfer.files));
+          onDrop(event);
         }
       },
     },

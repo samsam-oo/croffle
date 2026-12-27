@@ -110,7 +110,7 @@ export function DesktopImportSource({
         </>
       ) : problem === null ? (
         <p role="status" className="text-muted-foreground">
-          No local bots found. Choose a folder or files instead.
+          No local bots found.
         </p>
       ) : null}
       <Problem>{problem}</Problem>

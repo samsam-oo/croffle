@@ -473,22 +473,23 @@ reject imported messages with pictures. Start with one profile or
 project and keep the original files.
 
 **Source** lists **Local** and each online computer with **Files**
-access by name. Opening the list doesn't search any computer.
+access by name. Opening the list doesn't search any computer. Selecting
+**Local** never opens a file or folder picker automatically.
 
-- **Local in the desktop app** (macOS, Windows or Linux) checks only
-  `.hermes`, `.openclaw`,
+- **Local in the desktop app** (macOS, Windows or Linux). For automatic
+  detection, update both the engine (server) and the app on this computer,
+  then open croffle in the app, not a browser. It checks only `.hermes`, `.openclaw`,
   `OpenManus` and `.openmanus` in your home folder. Choose a **Detected bot**,
   optionally turn on **Include chat history**, then click **Load bot**.
   The page served by your engine can see which installations matched.
   Only after you confirm in the desktop app does it receive the matching
   files for review, including whole logs or databases if you chose history.
-  For a different location, use **Can't find your bot?** If discovery is
-  unavailable (including in older apps), fails or finds nothing, choose
-  a folder or files manually. You don't need a node for local discovery.
-- **Local in a browser or on mobile** opens the folder picker. As with
-  manual selection on desktop, the app searches only your selection.
-  If several bots match, choose a bot folder. Use **Choose folder** to
-  reopen the picker or **Choose files instead** for individual files.
+  You don't need a node for local discovery.
+- **Local in a browser, on mobile or in an older desktop app** can't
+  search your disk automatically. Drop exported files or a folder where
+  supported, or choose individual files. croffle looks for bots only in
+  what you provide. These options also work if desktop detection misses
+  your bot. Use **Choose folder** only if you prefer a folder picker.
 - **Choose a computer by name** to search that node automatically.
   The node checks its shared root and folders up to two
   levels below it. Only matching folder paths and whether the search was
@@ -535,7 +536,7 @@ standalone `state.db` with all changes written to it. A nonempty
 `state.db-wal` alongside it can prevent import; copying just the database
 from a running agent can leave recent messages out.
 
-If folder selection is unavailable, pick individual Markdown files,
+You can import individual Markdown files,
 `manus.py`, `state.db` or JSON/JSONL transcripts on this device. Choose
 only files you trust. The importer doesn't run Python, install tools or
 copy account settings, credentials or the shared USER profile.
