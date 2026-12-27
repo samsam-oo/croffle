@@ -1155,7 +1155,7 @@ describe("Shared conversation", () => {
     });
   });
 
-  it("edits only the selected bot’s sharing instructions in a group", async () => {
+  it("opens the group roster without private instructions and returns to the same draft", async () => {
     const { props, user } = setup();
     const submit = vi.fn();
     render(
@@ -1179,37 +1179,40 @@ describe("Shared conversation", () => {
         submit={submit}
       />,
     );
-    const title = screen.getByRole("button", { name: /Members & sharing$/u });
+    const message = screen.getByRole("textbox", { name: "Message everyone" });
+    await user.type(message, "Lunch on Friday?");
+    const title = screen.getByRole("button", {
+      name: /Weekend.*3 people.*5 bots.*Chat details/u,
+    });
     await user.click(title);
-    await user.tab();
-    expect(
-      screen.getByRole("region", { name: "Members & sharing" }),
-    ).toHaveFocus();
-    await user.click(title);
-    await user.tab();
-    expect(screen.getByRole("log")).toHaveFocus();
-    await user.click(title);
-    const instructions = { name: "Sharing instructions" };
-    expect(screen.queryByRole("textbox", instructions)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("radio", { name: "Echo (1)" }));
-    const echo = screen.getByRole("textbox", instructions);
-    expect(echo).toHaveValue("Discuss dates only.");
-    await user.type(echo, " Never share locations.");
-    await user.click(screen.getByRole("radio", { name: "Note" }));
-    const note = screen.getByRole("textbox", instructions);
-    expect(note).toHaveValue("Share lunch plans.");
-    await user.type(note, " Exclude prices.");
-    await user.click(screen.getByRole("button", { name: "Save instructions" }));
-    expect(submit).toHaveBeenCalledExactlyOnceWith(
-      {
-        op: "rules",
-        room: "room",
-        revision: 1,
-        bot_id: 2,
-        rules: "Share lunch plans. Exclude prices.",
-      },
-      expect.any(Function),
+    const details = within(
+      screen.getByRole("region", { name: "Chat details" }),
     );
+    expect(screen.queryByRole("log")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByText(/Sharing instructions/u)).toBeNull();
+    expect(
+      screen.queryByDisplayValue(/Discuss dates only|Share lunch plans/u),
+    ).toBeNull();
+    const members = within(details.getByRole("list", { name: "Members" }));
+    expect(members.getByText("Echo (1)").closest("li")).toHaveTextContent(
+      "Lea",
+    );
+    expect(members.getByText("Echo (2)").closest("li")).toHaveTextContent(
+      "Kai",
+    );
+    expect(members.getByText("Scout").closest("p")).toHaveTextContent(
+      "Answers you and your bots",
+    );
+    expect(members.getByText("Echo (2)").closest("p")).toHaveTextContent(
+      "Answers you, not your bots",
+    );
+    await user.click(details.getByRole("button", { name: "Back to chat" }));
+    expect(
+      await screen.findByRole("textbox", { name: "Message everyone" }),
+    ).toHaveValue("Lunch on Friday?");
+    expect(title).toHaveFocus();
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it("keeps private cards out of the thread and preserves the public draft during a review", async () => {
@@ -1243,7 +1246,11 @@ describe("Shared conversation", () => {
     await user.click(screen.getByRole("button", { name: /Private requests/ }));
     expect(screen.getByDisplayValue(pending.draft)).toBeInTheDocument();
     expect(screen.getByRole("log")).not.toHaveTextContent(pending.question);
-    await user.click(screen.getByRole("button", { name: "Decline" }));
+    await user.click(screen.getByRole("button", { name: /Chat details/u }));
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+    expect(screen.queryByDisplayValue(local.rules)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back to chat" }));
+    await user.click(await screen.findByRole("button", { name: "Decline" }));
     expect(message).toHaveValue("Public note");
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
       op: "resolve",

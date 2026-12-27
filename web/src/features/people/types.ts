@@ -270,13 +270,6 @@ export type Action =
   | { op: "join"; code: string; bot_id: number | null; allow_bots: boolean }
   | { op: "invite" | "start" | "close"; room: string }
   | {
-      op: "rules";
-      room: string;
-      rules: string;
-      revision: number;
-      bot_id?: number;
-    }
-  | {
       op: "send";
       room: string;
       target: string | null;

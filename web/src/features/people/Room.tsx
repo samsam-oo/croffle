@@ -1,14 +1,15 @@
-import { ChevronDown, Copy, LockKeyhole } from "lucide-react";
 import {
-  useId,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+  Bot as BotIcon,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  LockKeyhole,
+} from "lucide-react";
+import { useId, useRef, useState, type ReactNode } from "react";
 
-import { Button, Choice, cn, composes, Input, Textarea } from "../../ui";
+import { Button, cn, Input } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { ChatDetails, useChatDetails } from "../chat/ChatDetails";
 import { PlainText } from "../chat/PlainText";
 import type { Bot } from "../connection";
 import { handle } from "./address";
@@ -25,12 +26,9 @@ import { ThreadAvatar } from "./ThreadAvatar";
 import type { SharedThread } from "./threads";
 import {
   activeMembers,
-  bytes,
   isDirectReview,
   memberLabel,
   roomBots,
-  roomRules,
-  type Member,
   type PeopleApi,
   type RoomProps,
   type Submit,
@@ -56,11 +54,11 @@ function Members({
               : "Chat history"}
         </span>
       </div>
-      <ul className="flex flex-col gap-3">
+      <ul aria-label="Members" className="divide-y divide-border/60">
         {members.map((member) => {
           const peer = thread.peers?.find((peer) => peer.id === member.id);
           return (
-            <li key={member.id} className="flex items-center gap-3">
+            <li key={member.id} className="flex items-start gap-3 py-3">
               <ProfileAvatar name={member.name} avatar={peer?.avatar ?? ""} />
               <div className="min-w-0 flex-1 wrap-anywhere">
                 <div className="flex flex-wrap items-baseline gap-x-2">
@@ -85,10 +83,14 @@ function Members({
                 {roomBots(member).map((bot) => (
                   <p
                     key={bot.id ?? "single"}
-                    className="text-sm text-muted-foreground"
+                    className="
+                      mt-2 flex flex-wrap items-center gap-x-2 text-sm
+                      text-muted-foreground
+                    "
                   >
-                    Bot{" "}
-                    <bdi className="font-medium text-foreground">
+                    <BotIcon aria-hidden="true" className="size-4 shrink-0" />
+                    <span className="sr-only">Bot</span>
+                    <bdi className="min-w-0 font-medium text-foreground">
                       <PlainText
                         text={roomBotLabel(
                           local.room.members,
@@ -98,17 +100,20 @@ function Members({
                         strict
                       />
                     </bdi>
-                    {status === "closed"
-                      ? null
-                      : !local.local
-                        ? bot.allow_bots
-                          ? " · Answers people and bots"
-                          : " · Answers people only"
-                        : member.id === local.me
-                          ? " · Shared with everyone here"
-                          : bot.allow_bots
-                            ? " · Answers you and your bots"
-                            : " · Answers you, not your bots"}
+                    {status !== "closed" ? (
+                      <span className="text-xs">
+                        Answers{" "}
+                        {!local.local
+                          ? bot.allow_bots
+                            ? "people and bots"
+                            : "people only"
+                          : member.id === local.me
+                            ? "everyone here"
+                            : bot.allow_bots
+                              ? "you and your bots"
+                              : "you, not your bots"}
+                      </span>
+                    ) : null}
                   </p>
                 ))}
               </div>
@@ -221,162 +226,6 @@ function Lobby({
   );
 }
 
-function Sharing({
-  owner,
-  expanded,
-  ...controls
-}: Controls & { readonly owner: Member; readonly expanded: boolean }) {
-  const [selected, setSelected] = useState<number>();
-  const heading = useId();
-  const picker = useId();
-  const { members } = controls.local.room;
-  return (
-    <div
-      className="
-        flex min-w-0 flex-col items-start gap-2 border-t border-border/60 pt-3
-      "
-    >
-      {expanded ? (
-        <>
-          <h3 id={heading} className="font-semibold">
-            Sharing instructions
-          </h3>
-          {owner.bots ? (
-            <fieldset className="w-full min-w-0">
-              <legend className="mb-2 text-sm font-medium">Your bot</legend>
-              <div
-                className="
-                  grid grid-cols-2 gap-2
-                  sm:grid-cols-3
-                "
-              >
-                {owner.bots.map(({ id }) => (
-                  <Choice
-                    key={id}
-                    type="radio"
-                    name={picker}
-                    checked={selected === id}
-                    disabled={controls.busy}
-                    label={
-                      <bdi>
-                        <PlainText
-                          text={roomBotLabel(members, owner.id, id)}
-                          strict
-                        />
-                      </bdi>
-                    }
-                    onCheckedChange={() => {
-                      setSelected(id);
-                    }}
-                  />
-                ))}
-              </div>
-            </fieldset>
-          ) : null}
-        </>
-      ) : null}
-      {roomBots(owner).map(({ id }) => (
-        <Instructions
-          key={id ?? "single"}
-          {...controls}
-          botId={id}
-          heading={heading}
-          expanded={expanded && id === selected}
-        />
-      ))}
-    </div>
-  );
-}
-
-function Instructions({
-  local,
-  busy,
-  submit,
-  botId,
-  heading,
-  expanded,
-}: Controls & {
-  readonly botId: number | undefined;
-  readonly heading: string;
-  readonly expanded: boolean;
-}) {
-  // Keep the draft with its revision across polls and disclosure changes,
-  // but keep the private text out of the collapsed chat.
-  const [draft, setDraft] = useState<{ revision: number; text: string } | null>(
-    null,
-  );
-  const hint = useId();
-  if (!expanded) return null;
-  const saved = roomRules(local, botId);
-  const rules = draft?.text ?? saved;
-  const changed = draft !== null && draft.revision !== local.revision;
-  const long = bytes(rules) > 4096;
-  return (
-    <>
-      <p id={hint} className="text-sm wrap-anywhere text-muted-foreground">
-        Your AI provider sees these rules, not other members.{" "}
-        {local.local ? "Friend rules still apply. " : ""}
-        Privacy isn’t guaranteed.
-      </p>
-      <Textarea
-        aria-labelledby={heading}
-        aria-describedby={hint}
-        rows={2}
-        maxLength={4097}
-        placeholder="What can this bot share here?"
-        value={rules}
-        disabled={busy}
-        aria-invalid={long}
-        autoComplete="off"
-        onChange={(event) => {
-          setDraft({
-            revision: draft?.revision ?? local.revision,
-            text: event.currentTarget.value,
-          });
-        }}
-      />
-      {long ? (
-        <p role="alert" className="text-sm text-destructive">
-          Use at most 4,096 bytes.
-        </p>
-      ) : null}
-      {changed ? (
-        <>
-          <p role="alert">Sharing changed. Copy your edits before reloading.</p>
-          <Button
-            variant="secondary"
-            onClick={() => {
-              setDraft(null);
-            }}
-          >
-            Reload instructions
-          </Button>
-        </>
-      ) : (
-        <Button
-          disabled={busy || long || rules === saved}
-          onClick={() => {
-            submit(
-              {
-                op: "rules",
-                room: local.room.id,
-                ...(botId === undefined ? {} : { bot_id: botId }),
-                rules,
-                revision: local.revision,
-              },
-              () => {
-                setDraft(null);
-              },
-            );
-          }}
-        >
-          Save instructions
-        </Button>
-      )}
-    </>
-  );
-}
-
 function DirectDetails({
   bots,
 }: {
@@ -384,11 +233,8 @@ function DirectDetails({
 }) {
   return (
     <div className="flex flex-col gap-2 text-sm wrap-anywhere">
-      {bots.length > 1 ? (
-        <ul
-          aria-label="Bots in this chat"
-          className="flex flex-wrap gap-x-4 gap-y-2"
-        >
+      {bots.length > 0 ? (
+        <ul aria-label="Bots in this chat" className="flex flex-col gap-3">
           {bots.map(({ key, label }) => (
             <li key={key} className="flex min-w-0 items-center gap-2">
               <BotAvatar name={label} size="sm" />
@@ -506,31 +352,19 @@ export function Room({
 }) {
   const { local, pending, busy } = props;
   const { room } = local;
-  const [details, setDetails] = useState(false);
+  const details = useChatDetails();
   const title = useRef<HTMLButtonElement>(null);
   const titleId = useId();
-  const detailsId = useId();
   const reviewId = useId();
   const controls = { local, busy, submit };
   const members = activeMembers(room.members);
   const active = room.status === "active";
   const owner = active ? members.find(({ id }) => id === local.me) : undefined;
-  const sharing =
-    !room.direct && owner !== undefined && roomBots(owner).length > 0;
-  const detailsLabel = sharing ? "Members & sharing" : "Chat details";
   const requests = pending.reduce(
     (count, item) => (pendingForBot(local, item) ? count + 1 : count),
     0,
   );
   const reviewing = review && requests > 0;
-  const expanded = details && !reviewing;
-  function dismissDetails(event: KeyboardEvent<HTMLElement>) {
-    if (!expanded || event.key !== "Escape" || composes(event.nativeEvent))
-      return;
-    event.stopPropagation();
-    setDetails(false);
-    title.current?.focus();
-  }
   const people = members.length;
   const participants = roomParticipants(room.members);
   const bots = participants.length;
@@ -542,177 +376,165 @@ export function Room({
   );
 
   return (
-    <>
-      <header
-        className="
-          flex shrink-0 items-center
-          max-lg:pane-header
-          lg:gap-3 lg:titlebar-pt-3 lg:pr-6 lg:pb-3 lg:pl-5
-        "
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div
+        className="contents"
+        inert={details.open}
+        aria-hidden={details.open || undefined}
       >
-        {navigation}
-        <h2 aria-labelledby={titleId} className="min-w-0 flex-1">
-          {room.status === "open" ? (
-            <span className="flex min-h-10 items-center gap-2">
-              <ThreadAvatar thread={thread} large />
-              {name}
-            </span>
-          ) : (
-            <Button
-              ref={title}
-              variant="ghost"
-              aria-expanded={expanded}
-              aria-controls={detailsId}
-              onKeyDown={dismissDetails}
-              className="
-                -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
-                sm:gap-3
-              "
-              onClick={() => {
-                if (review) onReview(false);
-                setDetails(!expanded);
-              }}
-            >
-              <ThreadAvatar thread={thread} large />
-              <span className="flex min-w-0 flex-col">
-                <span className="flex items-center gap-1">
-                  {name}
+        <header
+          className="
+            flex shrink-0 items-center
+            max-lg:pane-header
+            lg:gap-3 lg:titlebar-pt-3 lg:pr-6 lg:pb-3 lg:pl-5
+          "
+        >
+          {navigation}
+          <h2 aria-labelledby={titleId} className="min-w-0 flex-1">
+            {room.status === "open" ? (
+              <span className="flex min-h-10 items-center gap-2">
+                <ThreadAvatar thread={thread} large />
+                {name}
+              </span>
+            ) : (
+              <Button
+                ref={title}
+                variant="ghost"
+                className="
+                  -mx-1 max-w-full gap-2 rounded-xl px-1 text-left
+                  text-foreground
+                  sm:gap-3
+                "
+                onClick={details.show}
+              >
+                <ThreadAvatar thread={thread} large />
+                <span className="flex min-w-0 flex-col">
+                  <span className="flex items-center gap-1">
+                    {name}
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
+                  </span>
+                  {thread.directOwner !== undefined ? (
+                    <span
+                      className="
+                        truncate text-xs font-normal text-muted-foreground
+                      "
+                    >
+                      Private · {bots > 1 ? `${String(bots)} bots · ` : null}
+                      Shared by{" "}
+                      <bdi>
+                        <PlainText text={thread.directOwner} strict />
+                      </bdi>
+                    </span>
+                  ) : counts ? (
+                    <span
+                      className="
+                        truncate text-xs font-normal text-muted-foreground
+                      "
+                    >
+                      {people} {people === 1 ? "person" : "people"}
+                      {bots > 0
+                        ? ` · ${String(bots)} ${bots === 1 ? "bot" : "bots"}`
+                        : null}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="sr-only">Chat details</span>
+              </Button>
+            )}
+          </h2>
+          {active && local.local && owner && !isDirectReview(local) && api ? (
+            <ExpandPicker
+              key={room.id}
+              api={api}
+              local={local}
+              bots={available}
+              blocked={(busy || api.busy) && !posting}
+            />
+          ) : null}
+          {notifications}
+        </header>
+        {!details.open ? notice : null}
+        {room.status === "open" ? (
+          <div
+            className="
+              mx-auto flex min-h-0 w-full thread-width flex-1 flex-col gap-4
+              overflow-y-auto overscroll-contain px-3 pt-2 pb-4
+              sm:px-6
+            "
+          >
+            <Lobby {...controls} thread={thread} />
+            <CloseRoom {...controls} />
+          </div>
+        ) : (
+          <>
+            {requests > 0 ? (
+              <div
+                className="
+                  mx-auto flex w-full thread-width shrink-0 px-3
+                  sm:px-6
+                "
+              >
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="gap-2 text-sm text-foreground"
+                  aria-expanded={reviewing}
+                  aria-controls={reviewing ? reviewId : undefined}
+                  onClick={() => {
+                    onReview(!reviewing);
+                  }}
+                >
+                  <LockKeyhole
+                    aria-hidden="true"
+                    className="size-4 text-waiting"
+                  />
+                  Private requests ({requests})
                   <ChevronDown
                     aria-hidden="true"
                     className={cn(
-                      "size-4 shrink-0 text-muted-foreground",
-                      expanded && "rotate-180",
+                      "size-4 text-muted-foreground",
+                      reviewing && "rotate-180",
                     )}
                   />
-                </span>
-                {thread.directOwner !== undefined ? (
-                  <span
-                    className="
-                      truncate text-xs font-normal text-muted-foreground
-                    "
-                  >
-                    Private · {bots > 1 ? `${String(bots)} bots · ` : null}
-                    Shared by{" "}
-                    <bdi>
-                      <PlainText text={thread.directOwner} strict />
-                    </bdi>
-                  </span>
-                ) : counts ? (
-                  <span
-                    className="
-                      truncate text-xs font-normal text-muted-foreground
-                    "
-                  >
-                    {people} {people === 1 ? "person" : "people"}
-                    {bots > 0
-                      ? ` · ${String(bots)} ${bots === 1 ? "bot" : "bots"}`
-                      : null}
-                  </span>
-                ) : null}
-              </span>
-              <span className="sr-only">{detailsLabel}</span>
-            </Button>
-          )}
-        </h2>
-        {active && local.local && owner && !isDirectReview(local) && api ? (
-          <ExpandPicker
-            key={room.id}
-            api={api}
-            local={local}
-            bots={available}
-            blocked={(busy || api.busy) && !posting}
-          />
-        ) : null}
-        {notifications}
-      </header>
-      {notice}
-      {room.status === "open" ? (
-        <div
-          className="
-            mx-auto flex min-h-0 w-full thread-width flex-1 flex-col gap-4
-            overflow-y-auto overscroll-contain px-3 pt-2 pb-4
-            sm:px-6
-          "
-        >
-          <Lobby {...controls} thread={thread} />
-          <CloseRoom {...controls} />
-        </div>
-      ) : (
-        <>
-          {requests > 0 ? (
-            <div
-              className="
-                mx-auto flex w-full thread-width shrink-0 px-3
-                sm:px-6
-              "
-            >
-              <Button
-                variant="ghost"
-                size="sm"
-                className="gap-2 text-sm text-foreground"
-                aria-expanded={reviewing}
-                aria-controls={reviewing ? reviewId : undefined}
-                onClick={() => {
-                  setDetails(false);
-                  onReview(!reviewing);
-                }}
-              >
-                <LockKeyhole
-                  aria-hidden="true"
-                  className="size-4 text-waiting"
-                />
-                Private requests ({requests})
-                <ChevronDown
-                  aria-hidden="true"
-                  className={cn(
-                    "size-4 text-muted-foreground",
-                    reviewing && "rotate-180",
-                  )}
-                />
-              </Button>
-            </div>
-          ) : null}
-          <Conversation
-            {...props}
-            message={message ?? null}
-            panelLabel={
-              reviewing
-                ? "Private requests"
-                : expanded
-                  ? detailsLabel
-                  : undefined
-            }
-          >
-            {reviewing ? (
-              <div id={reviewId} className="py-2">
-                <Inbox {...props} request={request ?? null} />
+                </Button>
               </div>
             ) : null}
-            <div
-              id={detailsId}
-              hidden={!expanded}
-              className="
-                flex min-w-0 flex-col gap-4 border-b border-border/60 pt-2 pb-3
-              "
-              onKeyDown={dismissDetails}
+            <Conversation
+              {...props}
+              message={message ?? null}
+              panelLabel={reviewing ? "Private requests" : undefined}
             >
-              {expanded ? (
-                room.direct ? (
-                  <DirectDetails bots={participants} />
-                ) : (
-                  <Members local={local} thread={thread} />
-                )
+              {reviewing ? (
+                <div id={reviewId} className="py-2">
+                  <Inbox {...props} request={request ?? null} />
+                </div>
               ) : null}
-              {sharing ? (
-                <Sharing {...controls} owner={owner} expanded={expanded} />
-              ) : null}
-              {expanded && owner ? (
-                <CloseRoom key={people} {...controls} group={people > 2} />
-              ) : null}
+            </Conversation>
+          </>
+        )}
+      </div>
+      {details.open ? (
+        <ChatDetails
+          title={thread.title}
+          onBack={details.close}
+          returnFocus={title}
+        >
+          {room.direct ? (
+            <DirectDetails bots={participants} />
+          ) : (
+            <Members local={local} thread={thread} />
+          )}
+          {notice}
+          {owner ? (
+            <div className="flex flex-col border-t border-border pt-4">
+              <CloseRoom key={people} {...controls} group={people > 2} />
             </div>
-          </Conversation>
-        </>
-      )}
-    </>
+          ) : null}
+        </ChatDetails>
+      ) : null}
+    </div>
   );
 }
