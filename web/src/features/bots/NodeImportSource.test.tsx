@@ -15,9 +15,7 @@ function binary(body: string) {
 const desk = { id: 3, name: "Desk", online: true, scopes: 3, effective: 2 };
 const laptop = { ...desk, id: 4, name: "Laptop" };
 const source = () => screen.getByRole("combobox", { name: "Source" });
-const detected = () =>
-  screen.findByRole("combobox", { name: "Detected folder" });
-const manual = () => screen.findByRole("textbox", { name: "Folder on node" });
+const detected = () => screen.findByRole("combobox", { name: "Detected bot" });
 const history = () =>
   screen.getByRole("checkbox", { name: "Include chat history" });
 
@@ -72,6 +70,7 @@ async function chooseNode(reply = discovery(["Exports"])) {
   picker.fetcher.mockResolvedValueOnce(reply);
   await pickOption(picker.user, source(), "Node · Desk");
   await screen.findByRole("button", { name: "Load from node" });
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   return picker;
 }
 
@@ -103,7 +102,10 @@ describe("node import", () => {
     expect(onLocalChange).not.toHaveBeenCalled();
     fetcher.mockResolvedValueOnce(discovery(["Exports/OpenClaw"]));
     await pickOption(user, source(), "Node · Desk");
-    expect(await detected()).toHaveTextContent("Exports/OpenClaw");
+    expect(await screen.findByText("OpenClaw")).toBeVisible();
+    expect(screen.queryByText(/Exports\//)).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("combobox")).toEqual([source()]);
     expect(
       await screen.findByText(/Files pass through the engine/),
     ).toBeVisible();
@@ -125,11 +127,11 @@ describe("node import", () => {
       discovery(["", "Exports", ".hermes"], true),
     );
     const select = await detected();
-    expect(select).toHaveTextContent("Choose a folder");
+    expect(select).toHaveTextContent("Choose a bot");
     expect(screen.getByText(/Search limit reached/)).toBeVisible();
     expect(load()).toBeDisabled();
     expect(history()).toBeDisabled();
-    await pickOption(user, select, ".hermes");
+    await pickOption(user, select, "Hermes Agent");
     expect(history()).not.toBeChecked();
     await user.click(history());
     onSourceChange.mockClear();
@@ -173,7 +175,8 @@ describe("node import", () => {
 
   it("distinguishes the shared root from a missing choice and keeps history opt-in", async () => {
     const { fetcher, user } = await chooseNode(discovery([""]));
-    expect(await detected()).toHaveTextContent("Shared folder");
+    expect(screen.getByText("Shared folder")).toBeVisible();
+    expect(screen.getAllByRole("combobox")).toEqual([source()]);
     fetcher.mockResolvedValueOnce(Response.json({ files: [] }));
     await user.click(load());
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -187,50 +190,61 @@ describe("node import", () => {
     );
   });
 
-  it("lets a user enter another path, rejects protected folders and clears consent on edits", async () => {
-    const { fetcher, user } = await chooseNode();
-    await user.click(history());
-    await pickOption(user, await detected(), "Other folder…");
-    const input = await manual();
-    expect(history()).not.toBeChecked();
-    await user.click(history());
-    await user.type(input, "secrets");
-    expect(history()).not.toBeChecked();
-    expect(load()).toBeDisabled();
-    expect(screen.getByRole("alert")).toHaveTextContent("unprotected");
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    await user.clear(input);
-    await user.type(input, "old/exports/profile");
+  it("keeps duplicate bot names distinct without exposing or changing their paths", async () => {
+    const { fetcher, user } = await chooseNode(
+      discovery(["one/.openclaw", "two/OpenClaw", "OpenClaw (1)"]),
+    );
+    const select = await detected();
+    await user.click(select);
+    expect(
+      screen.getAllByRole("option").map((item) => item.textContent),
+    ).toEqual(["Choose a bot", "OpenClaw (2)", "OpenClaw (3)", "OpenClaw (1)"]);
+    await pickOption(user, select, "OpenClaw (3)");
     fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
     await user.click(load());
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "visible folder",
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Files access");
     expect(fetcher).toHaveBeenLastCalledWith(
       "/api/nodes/3/bot-import",
       expect.objectContaining({
-        body: JSON.stringify({ folder: "old/exports/profile", history: false }),
+        body: JSON.stringify({ folder: "two/OpenClaw", history: false }),
       }),
     );
   });
 
   it.each([
-    { status: 200, message: "No bot folders found" },
-    { status: 503, message: "Automatic search unavailable" },
+    { reply: discovery([]), message: "No bots found" },
+    { reply: discovery([], true), message: "Search limit reached" },
+    {
+      reply: new Response("private details", { status: 503 }),
+      message: "Could not search",
+    },
+    { reply: discovery(["valid", "../home"]), message: "Could not search" },
   ])(
-    "offers manual entry when discovery returns $status without matches",
-    async ({ status, message }) => {
-      const { fetcher } = await chooseNode(
-        status === 200
-          ? discovery([])
-          : new Response("private details", { status }),
-      );
-      expect(await manual()).toHaveValue("");
+    "offers only discovery retry without usable matches (#$#)",
+    async ({ reply, message }) => {
+      const { fetcher, user } = show();
+      fetcher.mockResolvedValueOnce(reply);
+      await pickOption(user, source(), "Node · Desk");
+      const retry = await screen.findByRole("button", { name: "Search again" });
       expect(screen.getByRole("status")).toHaveTextContent(message);
       expect(screen.queryByText(/private details/)).not.toBeInTheDocument();
-      expect(load()).toBeEnabled();
-      expect(history()).not.toBeChecked();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Load from node" }),
+      ).not.toBeInTheDocument();
+      expect(screen.getAllByRole("combobox")).toEqual([source()]);
       expect(fetcher).toHaveBeenCalledTimes(2);
+      fetcher.mockResolvedValueOnce(discovery([".hermes"]));
+      retry.focus();
+      await user.keyboard("{Enter}");
+      expect(await screen.findByText("Hermes Agent")).toBeVisible();
+      expect(history()).not.toBeChecked();
+      expect(load()).toBeEnabled();
+      expect(fetcher).toHaveBeenLastCalledWith(
+        "/api/nodes/3/bot-import",
+        expect.objectContaining({ body: JSON.stringify({ discover: true }) }),
+      );
     },
   );
 
@@ -280,14 +294,14 @@ describe("node import", () => {
     await pickOption(user, source(), "Node · Laptop");
     expect(fetcher.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
     expect(fetcher.mock.calls[2]?.[0]).toBe("/api/nodes/4/bot-import");
-    expect(await detected()).toHaveTextContent("New");
+    expect(await screen.findByText("New")).toBeVisible();
     await user.click(history());
     await search.send({ folders: ["Stale"], truncated: false });
-    expect(await detected()).toHaveTextContent("New");
+    expect(await screen.findByText("New")).toBeVisible();
     expect(history()).toBeChecked();
     fetcher.mockResolvedValueOnce(discovery(["Old"]));
     await pickOption(user, source(), "Node · Desk");
-    expect(await detected()).toHaveTextContent("Old");
+    expect(await screen.findByText("Old")).toBeVisible();
     expect(history()).not.toBeChecked();
   });
 

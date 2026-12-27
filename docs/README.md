@@ -459,6 +459,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0216](adr/0216-optional-bot-import-picker.md) | Make the bot import picker optional | proposed; selecting Local never opens a picker. Drop exports or choose files explicitly. Amends 0213 and 0215 in part |
 | [0217](adr/0217-add-in-one-step.md) | Add in one step | proposed; supersedes the confirmation step in 0198 and 0208. Keep shared history and private Ask isolation |
 | [0218](adr/0218-inbox-bell-count.md) | Inbox bell count | proposed; replaces the unread dot in 0172 item 1 with a count when nothing is pending |
+| [0219](adr/0219-import-detected-node-bots.md) | Import only detected bots from a node | proposed; no path prompt. Select a single match automatically or choose among bots by name. Amends 0206 and 0213 in part |
 
 ## Adding an ADR
 

@@ -2592,6 +2592,9 @@ from creation ([ADR 0201](adr/0201-import-a-bot.md),
   apply across all candidates. No individual filenames, sizes
   or transcripts are sent, but a path can identify a person or project
   to the engine and device, even for a folder you never load.
+  The app offers only detected bots by name, never a path field. This
+  [UI choice](adr/0219-import-detected-node-bots.md) doesn't change the
+  API or file permissions. Discovery isn't required for direct API calls.
 - **Before review.** The app leaves history off by default for node
   previews. With history on, even messages you later deselect, credentials
   inside a log, tool results and unrelated tables in `state.db` can cross

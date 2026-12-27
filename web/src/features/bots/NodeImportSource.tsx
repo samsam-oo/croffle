@@ -4,7 +4,6 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
-  Input,
   SettingsSelect,
   type SettingsSelectProps,
 } from "../../ui";
@@ -17,7 +16,6 @@ import {
   discoverNodeFolders,
   loadNodeFiles,
   nodeImportProblem,
-  validFolder,
 } from "./nodeImport";
 
 interface Props {
@@ -33,24 +31,31 @@ const LOCAL: Options = [
   { value: "", label: "Choose a source", disabled: true },
   { value: "local", label: "Local" },
 ];
-// Neither value can be a relative path. The empty path is the shared root.
-const CHOOSE = "/choose";
-const OTHER = "/other";
-const MENU_LABELS = ["Shared folder", "Other folder…", "Choose a folder"];
 
-function folderOptions(folders: readonly string[]): Options {
-  if (!folders.length) return [];
-  return [
-    { value: CHOOSE, label: "Choose a folder", disabled: true },
-    ...folders.map((folder) => ({
-      value: folder,
-      // Keep real folders distinct from the shared root and menu actions.
-      label: MENU_LABELS.includes(folder)
-        ? `./${folder}`
-        : folder || "Shared folder",
+const CHOOSE = { id: "", value: "", label: "Choose a bot", disabled: true };
+
+function botName(folder: string) {
+  const name = folder.slice(folder.lastIndexOf("/") + 1);
+  if (name === ".hermes") return "Hermes Agent";
+  if (name === ".openclaw") return "OpenClaw";
+  return name || "Shared folder";
+}
+
+function botOptions(folders: readonly string[]): Options {
+  if (folders.length < 2) return [];
+  const options = [
+    CHOOSE,
+    ...folders.map((folder, index) => ({
+      id: String(index),
+      value: String(index),
+      label: botName(folder),
     })),
-    { value: OTHER, label: "Other folder…" },
   ];
+  const labels = displayLabels(options, (option) => option.label);
+  for (const option of options) {
+    if (option !== CHOOSE) option.label = labels.get(option.id) ?? option.label;
+  }
+  return options;
 }
 
 /** Always offer Local, even while waiting on the engine. */
@@ -170,9 +175,9 @@ export function NodeImportSource({
 }: Props) {
   const field = useId();
   const [source, setSource] = useState("");
-  const [folders, setFolders] = useState<Options>([]);
-  const [choice, setChoice] = useState(CHOOSE);
-  const [manual, setManual] = useState("");
+  const [folders, setFolders] = useState<readonly string[]>([]);
+  const [options, setOptions] = useState<Options>([]);
+  const [choice, setChoice] = useState("");
   const [hint, setHint] = useState<string | null>(null);
   const [history, setHistory] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -196,9 +201,10 @@ export function NodeImportSource({
     cancel();
     resetConsent();
     setSource(next);
-    setManual("");
-    setChoice(CHOOSE);
+    setChoice("");
     setFolders([]);
+    setOptions([]);
+    setHint(null);
     if (next === "") return;
     onLocalChange(next === "local");
     if (next === "local") return;
@@ -210,33 +216,35 @@ export function NodeImportSource({
       ({ folders: found, truncated }) => {
         if (controller.signal.aborted) return;
         setBusy(null);
-        setFolders(folderOptions(found));
-        setChoice(found.length > 1 ? CHOOSE : (found[0] ?? OTHER));
+        setFolders(found);
+        setOptions(botOptions(found));
+        setChoice(found.length === 1 ? "0" : "");
         setHint(
           truncated
-            ? "Search limit reached. If your folder is missing, enter its path manually."
+            ? found.length
+              ? "Search limit reached. Some bots may be missing."
+              : "Search limit reached before any bots were found."
             : found.length
               ? null
-              : "No bot folders found. Enter a folder to check it directly.",
+              : "No bots found in this node’s shared folder.",
         );
       },
       () => {
         if (controller.signal.aborted) return;
         setBusy(null);
-        setChoice(OTHER);
         setHint(
-          "Automatic search unavailable. Enter a folder or update the node.",
+          "Could not search for bots. Check that the node is connected and up to date.",
         );
       },
     );
   }
 
   const nodeSelected = source !== "" && source !== "local";
-  const folder = choice === OTHER ? manual : choice;
-  const invalid = choice === OTHER && !validFolder(manual);
+  const selected = choice === "" ? undefined : folders[Number(choice)];
   const loading = busy === "files";
 
   function load() {
+    if (selected === undefined) return;
     const controller = new AbortController();
     active.current = controller;
     setBusy("files");
@@ -245,7 +253,7 @@ export function NodeImportSource({
     void loadNodeFiles(
       engineKey,
       Number(source),
-      folder,
+      selected,
       history,
       controller.signal,
     ).then(
@@ -254,9 +262,7 @@ export function NodeImportSource({
         setBusy(null);
         onPendingChange?.(false);
         if (files.length === 0) {
-          setProblem(
-            "No supported files found. Check the folder or include chat history.",
-          );
+          setProblem("No supported files found for this bot.");
         } else {
           onFiles(files);
         }
@@ -279,11 +285,11 @@ export function NodeImportSource({
       />
       {busy === "search" ? (
         <p role="status" className="text-muted-foreground">
-          Finding bot folders…
+          Finding bots…
         </p>
       ) : nodeSelected ? (
         <>
-          {folders.length ? (
+          {folders.length > 1 ? (
             <div
               className="
                 flex min-w-0 flex-col gap-2
@@ -297,100 +303,83 @@ export function NodeImportSource({
                 "
                 htmlFor={`${field}-detected`}
               >
-                Detected folder
+                Detected bot
               </label>
               <SettingsSelect
                 id={`${field}-detected`}
                 mobileField
                 disabled={loading}
                 value={choice}
-                options={folders}
+                options={options}
                 onValueChange={(value) => {
                   resetConsent();
                   setChoice(value);
                 }}
               />
             </div>
+          ) : selected !== undefined ? (
+            <p className="truncate font-medium">{botName(selected)}</p>
           ) : null}
           {hint === null ? null : (
             <p role="status" className="text-muted-foreground">
               {hint}
             </p>
           )}
-          {choice === OTHER ? (
-            <div className="flex min-w-0 flex-col gap-2">
-              <label
-                className="
-                  text-sm font-medium text-foreground
-                  max-lg:text-base
-                "
-                htmlFor={field}
-              >
-                Folder on node
-              </label>
-              <Input
-                id={field}
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                placeholder="Exports/OpenClaw"
-                value={manual}
-                disabled={loading}
-                aria-invalid={invalid}
-                aria-describedby={`${field}-hint`}
-                onChange={(event) => {
-                  resetConsent();
-                  setManual(event.target.value);
-                }}
-              />
-              <p id={`${field}-hint`} className="text-xs text-muted-foreground">
-                Leave blank for the shared folder. If a folder is protected,
-                copy the export to a visible folder first.
-              </p>
-            </div>
-          ) : null}
-          <div>
-            <Checkbox
-              aria-describedby={`${field}-risk`}
-              className="gap-2"
-              label="Include chat history"
-              checked={history}
-              disabled={loading || choice === CHOOSE || invalid}
-              onCheckedChange={(checked) => {
-                onSourceChange?.();
-                setHistory(checked);
-                setProblem(null);
-              }}
-            />
-            <p id={`${field}-risk`} className="text-xs text-muted-foreground">
-              Files pass through the engine before review. History includes full
-              chats and any Hermes state.db, which may contain secrets.
-            </p>
-          </div>
-          {loading ? (
-            <>
-              <Button size="sm" variant="secondary" onClick={cancel}>
-                Cancel download
-              </Button>
-              <span role="status" className="text-muted-foreground">
-                Loading node files…
-              </span>
-            </>
-          ) : (
+          {folders.length === 0 ? (
             <Button
               size="sm"
               variant="secondary"
-              disabled={choice === CHOOSE || invalid}
-              onClick={load}
+              onClick={() => {
+                chooseSource(source);
+              }}
             >
-              Load from node
+              Search again
             </Button>
+          ) : (
+            <>
+              <div>
+                <Checkbox
+                  aria-describedby={`${field}-risk`}
+                  className="gap-2"
+                  label="Include chat history"
+                  checked={history}
+                  disabled={loading || selected === undefined}
+                  onCheckedChange={(checked) => {
+                    onSourceChange?.();
+                    setHistory(checked);
+                    setProblem(null);
+                  }}
+                />
+                <p
+                  id={`${field}-risk`}
+                  className="text-xs text-muted-foreground"
+                >
+                  Files pass through the engine before review. History includes
+                  full chats and any Hermes state.db, which may contain secrets.
+                </p>
+              </div>
+              {loading ? (
+                <>
+                  <Button size="sm" variant="secondary" onClick={cancel}>
+                    Cancel download
+                  </Button>
+                  <span role="status" className="text-muted-foreground">
+                    Loading node files…
+                  </span>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={selected === undefined}
+                  onClick={load}
+                >
+                  Load from node
+                </Button>
+              )}
+              <Problem>{problem}</Problem>
+            </>
           )}
-          <Problem>
-            {invalid
-              ? "Use a relative path to an unprotected folder inside the shared root."
-              : problem}
-          </Problem>
         </>
       ) : null}
     </div>

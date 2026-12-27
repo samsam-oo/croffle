@@ -493,19 +493,20 @@ access by name. Opening the list doesn't search any computer. Selecting
 - **Choose a computer by name** to search that node automatically.
   The node checks its shared root and folders up to two
   levels below it. Only matching folder paths and whether the search was
-  cut short go through the engine. Check the suggested folder or choose
-  among the matches. If yours is missing or the node doesn't support
-  discovery, enter a path relative to its shared root, for example
-  `Documents/BotExport`.
+  cut short go through the engine. A single match is selected automatically,
+  even at the shared root. If several bots match, choose one by name under
+  **Detected bot**. You can't enter a path. If the search fails or finds
+  nothing, use **Search again**. Update older nodes that don't support
+  discovery.
 
 A `state.db` alone is a match on a node only in a folder named `.hermes`
-or `Hermes`, including a shared root with that name. For a different
-folder name, enter the folder manually and turn on **Include chat history**
-to load the database.
+or `Hermes`, including a shared root with that name. If yours is elsewhere,
+copy the export into a `Hermes` folder within reach of the search, then
+use **Search again**. Turn on **Include chat history** to load the database.
 
 When chosen by name, the [desktop node](security.md#node-in-the-desktop-app) protects hidden
-folders: copy the export to an ordinary folder under your home folder
-instead of pointing to `~/.hermes` or `~/.openclaw`. On a
+folders: it won't find `~/.hermes` or `~/.openclaw`. Copy the export to
+an ordinary folder under your home folder. On a
 [standalone node](../README.md#self-hosted-nodes) the operator sets
 `CROFFLE_NODE_ROOT`.
 
@@ -681,8 +682,9 @@ or paths. For example:
 
 See [ADR 0201](adr/0201-import-a-bot.md),
 [ADR 0206](adr/0206-import-chat-history-and-read-from-a-node.md),
-[ADR 0213](adr/0213-discover-bot-folders.md) and
-[ADR 0215](adr/0215-detect-local-bots-on-desktop.md) (proposed).
+[ADR 0213](adr/0213-discover-bot-folders.md),
+[ADR 0215](adr/0215-detect-local-bots-on-desktop.md) and
+[ADR 0219](adr/0219-import-detected-node-bots.md) (proposed).
 
 ## Bot profile API
 
