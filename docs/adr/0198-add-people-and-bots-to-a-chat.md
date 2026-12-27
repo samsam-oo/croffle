@@ -56,6 +56,10 @@ stay with the room as its audience grows. Closing a room cannot recall
 copies. See [access and history](../security.md#adding-people-and-bots)
 and [review targets](../quality.md#shared-room-checks).
 
+**Implementation note (2026-12-27):** While a message is sending, you
+can still open **+** and change which friends and bots you've selected.
+You can invite them once the message finishes sending.
+
 ## Open questions
 
 None yet.
