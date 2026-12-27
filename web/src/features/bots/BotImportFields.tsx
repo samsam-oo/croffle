@@ -1,10 +1,4 @@
-import {
-  ChevronDown,
-  FileText,
-  FolderOpen,
-  Import,
-  TriangleAlert,
-} from "lucide-react";
+import { ChevronDown, Import, TriangleAlert } from "lucide-react";
 import {
   useCallback,
   useId,
@@ -24,6 +18,7 @@ import {
   type ImportedNote,
 } from "./botImport";
 import { entry, ReviewItem, ReviewPages, type Entry } from "./ImportReview";
+import { discoverLocalImports, type LocalImport } from "./localImport";
 import { NodeImportSource } from "./NodeImportSource";
 
 /** Undefined creates from scratch; null means the import isn't ready. */
@@ -142,6 +137,7 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
   const files = useRef<HTMLInputElement>(null);
   const latest = useRef(0);
   const [nodeKey, setNodeKey] = useState(0);
+  const [local, setLocal] = useState<readonly LocalImport[] | null>(null);
   const [pending, setPending] = useState<"node" | "reading" | null>(null);
   const [entries, setEntries] = useState<readonly Entry[]>([]);
   const [warnings, setWarnings] = useState<readonly string[]>([]);
@@ -200,12 +196,26 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
     [onChange],
   );
 
+  function pickAgain(input: HTMLInputElement | null) {
+    resetSource();
+    setLocal([]);
+    input?.click();
+  }
+
   function choose(event: ChangeEvent<HTMLInputElement>) {
     const picked = event.currentTarget.files;
-    if (!picked?.length) return;
-    setNodeKey((key) => key + 1);
-    load(Array.from(picked));
+    if (!picked?.length || local === null) return;
+    const next = Array.from(picked);
     event.currentTarget.value = "";
+    const matches =
+      event.currentTarget === folder.current ? discoverLocalImports(next) : [];
+    if (matches.length > 1) {
+      resetSource();
+      setLocal(matches);
+      return;
+    }
+    setLocal([]);
+    load(matches[0]?.files ?? next);
   }
 
   const update = useCallback(
@@ -239,11 +249,6 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex min-w-0 flex-col gap-2">
-        <p className="text-xs text-muted-foreground">
-          {entries.length
-            ? "Add files or folders without losing your edits."
-            : "Choose a profile, workspace or exported chats. Close Hermes before selecting state.db."}
-        </p>
         <Input
           ref={folder}
           type="file"
@@ -261,50 +266,83 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
           multiple
           onChange={choose}
         />
-        <div className="grid grid-cols-3 gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            className="flex-col gap-1 px-1 py-3"
-            onClick={() => {
-              folder.current?.click();
+        <div
+          className="contents"
+          onKeyDown={(event) => {
+            // Return in a node path must not submit a previously reviewed import.
+            if (
+              event.key === "Enter" &&
+              event.target instanceof HTMLInputElement &&
+              !event.nativeEvent.isComposing
+            )
+              event.preventDefault();
+          }}
+        >
+          <NodeImportSource
+            key={nodeKey}
+            engineKey={engineKey}
+            onFiles={load}
+            onSourceChange={resetSource}
+            onPendingChange={nodePending}
+            onLocalChange={(active) => {
+              setLocal(active ? [] : null);
+              if (active) folder.current?.click();
             }}
-          >
-            <FolderOpen aria-hidden="true" className="size-5" />
-            Folder
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            className="flex-col gap-1 px-1 py-3"
-            onClick={() => {
-              files.current?.click();
-            }}
-          >
-            <FileText aria-hidden="true" className="size-5" />
-            Files
-          </Button>
-          <div
-            className="contents"
-            onKeyDown={(event) => {
-              // Return in a node path must not submit a previously reviewed import.
-              if (
-                event.key === "Enter" &&
-                event.target instanceof HTMLInputElement &&
-                !event.nativeEvent.isComposing
-              )
-                event.preventDefault();
-            }}
-          >
-            <NodeImportSource
-              key={nodeKey}
-              engineKey={engineKey}
-              onFiles={load}
-              onSourceChange={resetSource}
-              onPendingChange={nodePending}
-            />
-          </div>
+          />
         </div>
+        {local !== null ? (
+          <>
+            <div className="flex flex-wrap items-center gap-1">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  pickAgain(folder.current);
+                }}
+              >
+                Choose folder
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  pickAgain(files.current);
+                }}
+              >
+                Choose files instead
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Files stay on this device until you create the bot. Close Hermes
+              before choosing state.db.
+            </p>
+            {local.length ? (
+              <>
+                <h3 className="text-sm font-medium">Choose a bot folder</h3>
+                <ReviewPages label="bot folders" count={local.length}>
+                  {(start, end) =>
+                    local.slice(start, end).map((match) => (
+                      <Button
+                        key={match.folder}
+                        variant="outline"
+                        className="
+                          justify-start p-2 text-left wrap-anywhere
+                          whitespace-pre-wrap
+                        "
+                        onClick={() => {
+                          setLocal([]);
+                          load(match.files);
+                        }}
+                      >
+                        <PlainText text={match.folder} strict />
+                      </Button>
+                    ))
+                  }
+                </ReviewPages>
+              </>
+            ) : null}
+          </>
+        ) : null}
         {pending === "reading" ? (
           <p role="status" className="text-sm text-muted-foreground">
             Reading files&hellip;
@@ -326,6 +364,7 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
               onClick={() => {
                 resetSource();
                 setNodeKey((key) => key + 1);
+                setLocal(null);
                 setEntries([]);
                 setWarnings([]);
               }}

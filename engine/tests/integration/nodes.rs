@@ -258,6 +258,92 @@ async fn aware(addr: SocketAddr, key: &str, target: &str, body: Option<&str>) ->
 }
 
 #[tokio::test]
+async fn bot_import_discovery_requires_live_files_access_and_never_unlocks_reads() {
+    let (harness, _) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let route = format!("/api/nodes/{}/bot-import", node.id);
+    let discover = r#"{"discover":true}"#;
+    assert_eq!(change(addr, &node.key, &route, discover).await.0, 403);
+    assert_eq!(change(addr, &device.key, &route, discover).await.0, 403);
+    nodes::grant(&pool, node.id, FILES).await.expect("grant");
+    assert_eq!(change(addr, &device.key, &route, discover).await.0, 503);
+    let (mut link, _) = Node::connect(addr, &node.key, FILES).await;
+    let folders = r#"{"folders":["",".hermes",".openclaw","Exports/봇"],"truncated":true}"#;
+    let (response, ()) = tokio::join!(change(addr, &device.key, &route, discover), async {
+        let (id, name, args) = link.task().await;
+        assert_eq!(name, "discover_bot_import");
+        assert_eq!(args, json!({}));
+        link.file_result(id, folders.as_bytes(), None).await;
+    });
+    assert_eq!(response, (200, folders.to_owned()));
+    let read = r#"{"folder":".openclaw","path":"workspace/SOUL.md"}"#;
+    assert_eq!(change(addr, &device.key, &route, read).await.0, 503);
+
+    let (response, ()) = tokio::join!(change(addr, &device.key, &route, discover), async {
+        let (id, _, _) = link.task().await;
+        Auth::new(pool.clone())
+            .revoke(device.id)
+            .await
+            .expect("revoke");
+        link.file_result(id, folders.as_bytes(), None).await;
+    });
+    assert_eq!(response, (401, r#"{"error":"unauthorized"}"#.to_owned()));
+    drop(link);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn bot_import_discovery_rejects_mixed_requests_and_untrusted_folder_lists() {
+    let (harness, _) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let route = format!("/api/nodes/{}/bot-import", node.id);
+    nodes::grant(&pool, node.id, FILES).await.expect("grant");
+    for body in [
+        r#"{"discover":false}"#,
+        r#"{"discover":1}"#,
+        r#"{"discover":true,"folder":""}"#,
+        r#"{"discover":false,"folder":"bot"}"#,
+        r#"{"discover":true,"history":false}"#,
+        r#"{"discover":true,"path":null}"#,
+        r#"{"discover":true,"discover":true}"#,
+    ] {
+        assert_eq!(change(addr, &device.key, &route, body).await.0, 400);
+    }
+    let (mut link, _) = Node::connect(addr, &node.key, FILES).await;
+    let many: Vec<_> = (0..129).map(|i| format!("bot{i}")).collect();
+    for data in [
+        json!([["bot"], false]),
+        json!({"folders":["bot"]}),
+        json!({"folders":[],"truncated":false,"files":[]}),
+        json!({"folders":["",""],"truncated":false}),
+        json!({"folders":["bot","a/b/c"],"truncated":false}),
+        json!({"folders":[".ssh"],"truncated":false}),
+        json!({"folders":["bot/Secrets"],"truncated":false}),
+        json!({"folders":["../bot"],"truncated":false}),
+        json!({"folders":["bot/"],"truncated":false}),
+        json!({"folders":["bot\\file"],"truncated":false}),
+        json!({"folders":["CON"],"truncated":false}),
+        json!({"folders":many,"truncated":true}),
+    ] {
+        let (response, ()) = tokio::join!(
+            change(addr, &device.key, &route, r#"{"discover":true}"#),
+            async {
+                let (id, _, _) = link.task().await;
+                link.file_result(id, data.to_string().as_bytes(), None)
+                    .await;
+            }
+        );
+        assert_eq!(response, (503, r#"{"error":"unavailable"}"#.to_owned()));
+    }
+    drop(link);
+    harness.finish().await;
+}
+
+#[tokio::test]
 async fn bot_import_is_a_device_only_files_preview_on_one_live_link() {
     let (harness, _) = start().await;
     let (addr, pool) = (harness.addr(), harness.pool.clone());

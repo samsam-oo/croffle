@@ -2431,19 +2431,24 @@ describe("api actions", () => {
       target: { value: "  Scout  " },
     });
     fireEvent.click(screen.getByRole("button", { name: /Import a bot/iu }));
+    fireEvent.click(screen.getByRole("combobox", { name: "Source" }));
+    fireEvent.click(screen.getByRole("option", { name: "Local" }));
     fireEvent.change(screen.getByLabelText("Choose files"), {
       target: { files: [new File(["Original"], "MEMORY.md")] },
     });
     await act(settle);
     const trust = { name: "I reviewed and trust the selected content" };
     fireEvent.click(screen.getByRole("checkbox", trust));
-    expect(calls.slice(before)).toEqual([]);
+    expect(calls.slice(before)).toMatchObject([
+      { method: "GET", url: "/api/nodes", authorization: `Bearer ${KEY}` },
+    ]);
+    const saving = calls.length;
     fireEvent.click(button("Create bot"));
     await act(settle);
-    expect(calls.slice(before)).toMatchObject([
+    expect(calls.slice(saving)).toMatchObject([
       { method: "POST", url: path, authorization: `Bearer ${KEY}` },
     ]);
-    expect(JSON.parse(calls[before]?.body ?? "null")).toEqual({
+    expect(JSON.parse(calls[saving]?.body ?? "null")).toEqual({
       name: "Scout",
       memory: "Original",
     });

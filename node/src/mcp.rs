@@ -11,6 +11,7 @@
 //! | `shell`      | `{command}`               | [`SHELL`]       |
 //! | `read_file`  | `{path}`                  | [`FILES`]       |
 //! | `read_file_chunk` | `{path, offset, length}` | [`FILES`]   |
+//! | `discover_bot_import` | `{}`             | [`FILES`]      |
 //! | `list_bot_import` | `{folder, history}`   | [`FILES`]      |
 //! | `write_file` | `{path, content}`         | [`FILES`]       |
 //! | `computer`   | `{action}` (see below)    | [`SCREEN`]      |
@@ -328,6 +329,11 @@ fn tools(scopes: u32, computer_configured: bool, browser_configured: bool) -> Ve
     }
     if scopes & FILES != 0 {
         tools.push(json!({
+            "name": "discover_bot_import",
+            "description": "Find bot import folders at or near the shared root.",
+            "inputSchema": object(json!({}), &[]),
+        }));
+        tools.push(json!({
             "name": "list_bot_import",
             "description": "List recognized bot import sources in a relative directory.",
             "inputSchema": object(json!({
@@ -444,9 +450,11 @@ async fn call(
     let (name, arguments) = tool(params)?;
     let (scope, denied) = match name {
         "shell" => (SHELL, "shell scope is not granted on this node"),
-        "read_file" | "read_file_chunk" | "write_file" | "list_bot_import" => {
-            (FILES, "files scope is not granted on this node")
-        }
+        "read_file"
+        | "read_file_chunk"
+        | "write_file"
+        | "list_bot_import"
+        | "discover_bot_import" => (FILES, "files scope is not granted on this node"),
         "computer" | "computer_observe" => (SCREEN, "screen scope is not granted on this node"),
         "browser" => (BROWSER, "browser scope is not granted on this node"),
         _ => return Err(UNKNOWN_TOOL),
@@ -462,6 +470,12 @@ async fn call(
         "read_file" => {
             let [path] = strings(arguments, ["path"])?;
             Ok(Answer::tool(crate::ops::read(root, path).await))
+        }
+        "discover_bot_import" => {
+            if !arguments.is_empty() {
+                return Err(Fault::Params("invalid bot import arguments"));
+            }
+            Ok(Answer::File(crate::ops::discover_bot_import(root).await))
         }
         "list_bot_import" => {
             if arguments
@@ -769,6 +783,7 @@ mod tests {
         assert_eq!(
             names(&ask(FILES, list.clone(), None).await),
             [
+                "discover_bot_import",
                 "list_bot_import",
                 "read_file_chunk",
                 "read_file",
@@ -782,6 +797,7 @@ mod tests {
             names(&ask(scopes, list.clone(), None).await),
             [
                 "shell",
+                "discover_bot_import",
                 "list_bot_import",
                 "read_file_chunk",
                 "read_file",
@@ -793,6 +809,7 @@ mod tests {
             names(&ask(scopes, list.clone(), Some(&driver)).await),
             [
                 "shell",
+                "discover_bot_import",
                 "list_bot_import",
                 "read_file_chunk",
                 "read_file",
@@ -804,6 +821,7 @@ mod tests {
         assert_eq!(
             names(&ask(SCREEN | FILES, list.clone(), Some(&driver)).await),
             [
+                "discover_bot_import",
                 "list_bot_import",
                 "read_file_chunk",
                 "read_file",
@@ -816,6 +834,7 @@ mod tests {
             names(&ask(SHELL | FILES, list.clone(), Some(&driver)).await),
             [
                 "shell",
+                "discover_bot_import",
                 "list_bot_import",
                 "read_file_chunk",
                 "read_file",
@@ -829,6 +848,7 @@ mod tests {
     fn the_browser_needs_its_scope_and_backend() {
         let files = [
             "shell",
+            "discover_bot_import",
             "list_bot_import",
             "read_file_chunk",
             "read_file",
@@ -928,6 +948,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bot_import_discovery_takes_no_arguments_and_returns_only_folders() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        std::fs::write(root.join("history.json"), "private").expect("history");
+        let request = tools_call("discover_bot_import", json!({}));
+        let answer = respond(&root, FILES, 7, &request.to_string(), None).await;
+        assert!(answer.file);
+        assert_eq!(
+            parse(&answer.text)["result"]["content"][0]["text"],
+            answer.image.len().to_string()
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer.image).expect("discovery"),
+            json!({"folders": [""], "truncated": false})
+        );
+        for args in [
+            json!({"folder": ""}),
+            json!({"history": true}),
+            json!({"path": "history.json"}),
+        ] {
+            let request = tools_call("discover_bot_import", args);
+            let failed = respond(&root, FILES, 7, &request.to_string(), None).await;
+            assert!(failed.image.is_empty());
+            assert_eq!(parse(&failed.text)["error"]["code"], -32602);
+        }
+    }
+
+    #[tokio::test]
     async fn bot_import_uses_file_frames_and_requires_explicit_history() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let root = Root::new(dir.path());
@@ -1005,6 +1053,12 @@ mod tests {
             (
                 "read_file",
                 json!({"path": "a.txt"}),
+                FILES,
+                "files scope is not granted on this node",
+            ),
+            (
+                "discover_bot_import",
+                json!({}),
                 FILES,
                 "files scope is not granted on this node",
             ),

@@ -36,6 +36,7 @@ beforeEach(() => {
   };
   asked = [];
   vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+    if (path === "/api/nodes") return Promise.resolve(Response.json([]));
     if (path !== "/api/ai/models" || typeof init.body !== "string") {
       return Promise.reject(new TypeError("offline"));
     }
@@ -85,15 +86,41 @@ async function open(user: UserEvent) {
   await user.type(screen.getByRole("textbox", { name: "Bot name" }), "Scout");
 }
 
+const sourcePicker = () => screen.getByRole("combobox", { name: "Source" });
+
 async function startImport(user: UserEvent) {
   await open(user);
   await user.click(screen.getByRole("button", { name: /Import a bot/iu }));
+  await pickOption(user, sourcePicker(), "Local");
 }
 
 function folderFile(path: string, text: string) {
   const file = new File([text], path.slice(path.lastIndexOf("/") + 1));
   Object.defineProperty(file, "webkitRelativePath", { value: path });
   return file;
+}
+
+function manualNode() {
+  return vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json([
+        { id: 3, name: "Desk", online: true, scopes: 2, effective: 2 },
+      ]),
+    )
+    .mockResolvedValueOnce(Response.json({ folders: [], truncated: false }));
+}
+
+function delayRead(file: File) {
+  const stream = new TransformStream<Uint8Array>();
+  const read = new Response(stream.readable).arrayBuffer();
+  vi.spyOn(file, "arrayBuffer").mockReturnValueOnce(read);
+  return async () => {
+    const writer = stream.writable.getWriter();
+    await writer.write(new TextEncoder().encode("Private"));
+    await writer.close();
+    await read;
+  };
 }
 
 const review = () =>
@@ -122,6 +149,51 @@ describe("CreateBotDialog", () => {
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     await create(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined);
+  });
+
+  it("opens the local folder picker on choice and still offers individual files after cancellation", async () => {
+    const user = userEvent.setup();
+    show([]);
+    await open(user);
+    await user.click(screen.getByRole("button", { name: /Import a bot/iu }));
+    const folder = vi.spyOn(screen.getByLabelText("Choose folder"), "click");
+    const files = vi.spyOn(screen.getByLabelText("Choose files"), "click");
+    expect(folder).not.toHaveBeenCalled();
+    await pickOption(user, sourcePicker(), "Local");
+    expect(folder).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "Choose folder" }));
+    expect(folder).toHaveBeenCalledTimes(2);
+    await user.click(
+      screen.getByRole("button", { name: "Choose files instead" }),
+    );
+    expect(files).toHaveBeenCalledOnce();
+  });
+
+  it("reads only the chosen bot when an export contains multiple folders", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([]);
+    await startImport(user);
+    const other = folderFile("Exports/Old/Scout/MEMORY.md", "Private");
+    const chosen = folderFile("Exports/New/Scout/SOUL.md", "Current");
+    const readOther = vi.spyOn(other, "arrayBuffer");
+    const readChosen = vi.spyOn(chosen, "arrayBuffer");
+    await user.upload(screen.getByLabelText("Choose folder"), [other, chosen]);
+    expect(
+      screen.getByRole("button", { name: "Exports/Old/Scout" }),
+    ).toBeVisible();
+    expect(readOther).not.toHaveBeenCalled();
+    expect(readChosen).not.toHaveBeenCalled();
+    expect(submit()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Exports/New/Scout" }));
+    expect(
+      await screen.findByRole("textbox", { name: "Personality" }),
+    ).toHaveValue("Current");
+    expect(readOther).not.toHaveBeenCalled();
+    await user.click(review());
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
+      soul: "Current",
+    });
   });
 
   it("reviews a folder locally and imports only the selected, edited text", async () => {
@@ -341,20 +413,13 @@ describe("CreateBotDialog", () => {
     const { onCreate } = show([]);
     await startImport(user);
     const picker = screen.getByLabelText("Choose files");
-    const stream = new TransformStream<Uint8Array>();
-    const slowRead = new Response(stream.readable).arrayBuffer();
     const slow = new File(["Private"], "MEMORY.md");
-    vi.spyOn(slow, "arrayBuffer").mockReturnValueOnce(slowRead);
+    const finish = delayRead(slow);
     await user.upload(picker, slow);
     await user.upload(picker, new File(["Current"], "SOUL.md"));
     await screen.findByRole("textbox", { name: "Personality" });
     await user.click(review());
-    await act(async () => {
-      const writer = stream.writable.getWriter();
-      await writer.write(new TextEncoder().encode("Private"));
-      await writer.close();
-      await slowRead;
-    });
+    await act(finish);
     expect(
       screen.queryByRole("checkbox", { name: "Include memory" }),
     ).not.toBeInTheDocument();
@@ -364,23 +429,29 @@ describe("CreateBotDialog", () => {
     });
   });
 
+  it("ignores a local read that finishes after switching to a node", async () => {
+    const user = userEvent.setup();
+    show([]);
+    vi.stubGlobal("fetch", manualNode());
+    await startImport(user);
+    const slow = folderFile("Exports/Bot/SOUL.md", "Private");
+    const finish = delayRead(slow);
+    await user.upload(screen.getByLabelText("Choose folder"), slow);
+    expect(screen.getByText("Reading files…")).toBeVisible();
+    await pickOption(user, sourcePicker(), "Node · Desk");
+    await screen.findByRole("textbox", { name: "Folder on node" });
+    await act(finish);
+    expect(screen.queryByText("Reading files…")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Personality" }),
+    ).not.toBeInTheDocument();
+    expect(submit()).toBeDisabled();
+  });
+
   it("requires new consent when node files are added to a local selection", async () => {
     const user = userEvent.setup();
     const { onCreate } = show([]);
-    await startImport(user);
-    await user.upload(
-      screen.getByLabelText("Choose files"),
-      new File(["Local"], "SOUL.md"),
-    );
-    await screen.findByRole("textbox", { name: "Personality" });
-    await user.click(review());
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        Response.json([
-          { id: 3, name: "Desk", online: true, scopes: 2, effective: 2 },
-        ]),
-      )
+    const fetcher = manualNode()
       .mockResolvedValueOnce(
         Response.json({ files: [{ path: "MEMORY.md", size: 4 }] }),
       )
@@ -390,18 +461,23 @@ describe("CreateBotDialog", () => {
         }),
       );
     vi.stubGlobal("fetch", fetcher);
-    await user.click(screen.getByRole("button", { name: "From node" }));
-    expect(submit()).toBeDisabled();
-    await pickOption(
-      user,
-      await screen.findByRole("combobox", { name: "Node" }),
-      "Desk",
+    await startImport(user);
+    await user.upload(
+      screen.getByLabelText("Choose files"),
+      new File(["Local"], "SOUL.md"),
+    );
+    await user.type(
+      await screen.findByRole("textbox", { name: "Personality" }),
+      " edit",
     );
     await user.click(review());
-    await user.type(
-      screen.getByRole("textbox", { name: "Folder on node" }),
-      "Export{Enter}",
-    );
+    await pickOption(user, sourcePicker(), "Node · Desk");
+    expect(submit()).toBeDisabled();
+    const manual = await screen.findByRole("textbox", {
+      name: "Folder on node",
+    });
+    await user.click(review());
+    await user.type(manual, "Export{Enter}");
     expect(onCreate).not.toHaveBeenCalled();
     expect(review()).not.toBeChecked();
     await user.click(review());
@@ -414,16 +490,16 @@ describe("CreateBotDialog", () => {
     await user.click(review());
     await create(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
-      soul: "Local",
+      soul: "Local edit",
       memory: "Node",
     });
   });
 
   it("discards a reviewed import on Cancel without sending it on later creation", async () => {
     const user = userEvent.setup();
-    const requests = vi.spyOn(globalThis, "fetch");
     const { onCreate } = show([]);
     await startImport(user);
+    const requests = vi.spyOn(globalThis, "fetch");
     await user.upload(
       screen.getByLabelText("Choose files"),
       new File(["Local notes"], "MEMORY.md"),

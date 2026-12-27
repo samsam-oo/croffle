@@ -7,21 +7,34 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::{FILES, TASK_TIMEOUT};
+use super::{FILES, Hub, TASK_TIMEOUT};
 use crate::auth::Kind;
 use crate::http::{self, AppState};
 use crate::{Fault, api};
 
 #[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Preview {
+    Discover {
+        discover: bool,
+    },
+    Folder {
+        folder: String,
+        #[serde(default)]
+        history: bool,
+        path: Option<String>,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Preview {
-    folder: String,
-    #[serde(default)]
-    history: bool,
-    path: Option<String>,
+struct Discovery {
+    folders: Vec<String>,
+    truncated: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -37,8 +50,8 @@ struct Entry {
     size: usize,
 }
 
-/// `POST /api/nodes/{id}/bot-import`. Omit `path` to list recognized
-/// files; otherwise return the raw file for local review. No bot is involved.
+/// `POST /api/nodes/{id}/bot-import`. Discover candidate folders, list
+/// recognized files in a chosen folder or read one file for local review.
 pub(crate) async fn bot_import(
     State(state): State<AppState>,
     node: Result<Path<i64>, PathRejection>,
@@ -62,17 +75,83 @@ pub(crate) async fn bot_import(
 
 impl Preview {
     async fn preview(self, state: &AppState, device: i64, node: i64) -> Result<Response, Fault> {
-        let folder = self.folder.as_str();
-        if !folder.is_empty()
-            && (folder.len() > 1024 || folder.matches('/').count() >= 32 || !portable(folder, true))
-        {
-            return Err(Fault::Invalid);
-        }
         let hub = &state.nodes;
-        let conn = hub.file_link(&state.pool, node).await?;
-        let response = if let Some(mut path) = self.path {
-            let limit = file_limit(folder, &path, self.history).ok_or(Fault::Invalid)?;
-            if !hub
+        let (conn, response) = match self {
+            Self::Discover { discover: false } => return Err(Fault::Invalid),
+            Self::Discover { discover: true } => {
+                let conn = hub.file_link(&state.pool, node).await?;
+                let params = json!({"name": "discover_bot_import", "arguments": {}});
+                let discovery: Discovery = hub.import_metadata(node, conn, params).await?;
+                if discovery.folders.len() > 128 {
+                    return Err(Fault::Unavailable);
+                }
+                let mut seen = HashSet::with_capacity(discovery.folders.len());
+                for folder in &discovery.folders {
+                    if !seen.insert(folder)
+                        || !folder.is_empty()
+                            && (folder.matches('/').count() > 1 || !portable(folder, true))
+                    {
+                        return Err(Fault::Unavailable);
+                    }
+                }
+                (conn, api::respond(StatusCode::OK, &discovery))
+            }
+            Self::Folder {
+                folder,
+                history,
+                path,
+            } => {
+                if !folder.is_empty()
+                    && (folder.len() > 1024
+                        || folder.matches('/').count() >= 32
+                        || !portable(&folder, true))
+                {
+                    return Err(Fault::Invalid);
+                }
+                let conn = hub.file_link(&state.pool, node).await?;
+                let response = hub
+                    .import_preview(node, conn, &folder, history, path)
+                    .await?;
+                (conn, response)
+            }
+        };
+        state.auth.check(device, Kind::Device).await?;
+        hub.allowed(&state.pool, node, FILES).await?;
+        hub.current(node, conn, FILES)?;
+        Ok(response)
+    }
+}
+
+impl Hub {
+    async fn import_metadata<T: DeserializeOwned>(
+        &self,
+        node: i64,
+        conn: u64,
+        params: Value,
+    ) -> Result<T, Fault> {
+        let (sent, _) = self
+            .send_on(node, Some(conn), FILES, "tools/call", Some(params))
+            .await?;
+        let (_, data, size) = sent.answer(TASK_TIMEOUT).await?.file()?;
+        if size != data.len() as u64 || !data.trim_ascii_start().starts_with(b"{") {
+            return Err(Fault::Unavailable);
+        }
+        // The wire bounds a file_result to 512 KiB. Re-encode only the
+        // checked fields, never forward the node's response verbatim.
+        serde_json::from_slice(&data).map_err(|_| Fault::Unavailable)
+    }
+
+    async fn import_preview(
+        &self,
+        node: i64,
+        conn: u64,
+        folder: &str,
+        history: bool,
+        path: Option<String>,
+    ) -> Result<Response, Fault> {
+        if let Some(mut path) = path {
+            let limit = file_limit(folder, &path, history).ok_or(Fault::Invalid)?;
+            if !self
                 .table()
                 .links
                 .get(&node)
@@ -83,47 +162,33 @@ impl Preview {
             if !folder.is_empty() {
                 path = format!("{folder}/{path}");
             }
-            let bytes = hub.file_chunks(node, conn, &path, limit).await?;
-            ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response()
-        } else {
-            let params = json!({
-                "name": "list_bot_import",
-                "arguments": {"folder": folder, "history": self.history},
-            });
-            let (sent, _) = hub
-                .send_on(node, Some(conn), FILES, "tools/call", Some(params))
-                .await?;
-            let (_, data, size) = sent.answer(TASK_TIMEOUT).await?.file()?;
-            if size != data.len() as u64 || !data.trim_ascii_start().starts_with(b"{") {
+            let bytes = self.file_chunks(node, conn, &path, limit).await?;
+            return Ok(
+                ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+            );
+        }
+        let params = json!({
+            "name": "list_bot_import",
+            "arguments": {"folder": folder, "history": history},
+        });
+        let manifest: Manifest = self.import_metadata(node, conn, params).await?;
+        if manifest.files.len() > 4096 {
+            return Err(Fault::Unavailable);
+        }
+        let mut seen = HashSet::with_capacity(manifest.files.len());
+        for entry in &manifest.files {
+            let limit = file_limit(folder, &entry.path, history).ok_or(Fault::Unavailable)?;
+            if entry.size > limit || !seen.insert(&entry.path) {
                 return Err(Fault::Unavailable);
             }
-            // The wire bounds a file_result to 512 KiB. Re-encode only the
-            // checked fields, never forward the node's response verbatim.
-            let manifest: Manifest =
-                serde_json::from_slice(&data).map_err(|_| Fault::Unavailable)?;
-            if manifest.files.len() > 4096 {
-                return Err(Fault::Unavailable);
-            }
-            let mut seen = HashSet::with_capacity(manifest.files.len());
-            for entry in &manifest.files {
-                let limit =
-                    file_limit(folder, &entry.path, self.history).ok_or(Fault::Unavailable)?;
-                if entry.size > limit || !seen.insert(&entry.path) {
-                    return Err(Fault::Unavailable);
-                }
-            }
-            hub.table()
-                .links
-                .get_mut(&node)
-                .filter(|link| link.conn == conn)
-                .ok_or(Fault::Unavailable)?
-                .import_capable = true;
-            api::respond(StatusCode::OK, &manifest)
-        };
-        state.auth.check(device, Kind::Device).await?;
-        hub.allowed(&state.pool, node, FILES).await?;
-        hub.current(node, conn, FILES)?;
-        Ok(response)
+        }
+        self.table()
+            .links
+            .get_mut(&node)
+            .filter(|link| link.conn == conn)
+            .ok_or(Fault::Unavailable)?
+            .import_capable = true;
+        Ok(api::respond(StatusCode::OK, &manifest))
     }
 }
 
