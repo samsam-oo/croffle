@@ -1,4 +1,4 @@
-import { ChevronLeft, MessageCircle } from "lucide-react";
+import { ChevronLeft, MessageCircle, X } from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -93,7 +93,7 @@ import {
   viewerPage,
 } from "./navigation";
 import { Notice } from "./Notice";
-import { OfflineServer } from "./OfflineServer";
+import { OfflineServer, useOfflineServer } from "./OfflineServer";
 import { PaneColumns } from "./PaneColumns";
 import { useWide } from "./useWide";
 
@@ -466,32 +466,39 @@ function useChatPhoto(key: string, online: boolean, bot: Bot | null): string {
   return loaded?.key === key && loaded.id === bot?.id ? loaded.photo : "";
 }
 
-/** Only a banner above the panes has to clear the screen edges itself. */
-function Problem({
-  tone,
-  atEdge,
-  children,
-}: {
-  readonly tone: "warning" | "destructive";
-  readonly atEdge: boolean;
-  readonly children: ReactNode;
-}) {
-  return (
-    <p
-      data-slot={atEdge ? "workspace-problem" : undefined}
-      role={tone === "warning" ? "status" : "alert"}
-      className={cn(
-        `
-          shrink-0 px-5 py-2 text-center text-sm wrap-anywhere text-foreground
-          motion-safe:animate-fade-in
-        `,
-        atEdge && "edge-top edge-right edge-left",
-        tone === "warning" ? "bg-warning/10" : "bg-destructive/10",
-      )}
-    >
-      {children}
-    </p>
-  );
+/** Dismissing a report here must not clear the error for other consumers. */
+function useWorkspaceProblem({ key, status, error, errorId = 0 }: Engine) {
+  const warning = status === "offline";
+  const server = useOfflineServer(warning && canChangeServer());
+  const [dismissed, setDismissed] = useState<{
+    key: string;
+    error: string;
+    errorId: number;
+    warning: boolean;
+  } | null>(null);
+  if (
+    dismissed !== null &&
+    (dismissed.key !== key ||
+      dismissed.error !== error ||
+      dismissed.errorId !== errorId ||
+      dismissed.warning !== warning)
+  ) {
+    setDismissed(null);
+  }
+  // Routine reconnection has its own progress indicator.
+  const message =
+    dismissed === null && error !== MESSAGES.unreachable ? error : null;
+  return {
+    message,
+    warning,
+    showServer: server.visible,
+    dismiss: () => {
+      if (message !== null) {
+        setDismissed({ key, error: message, errorId, warning });
+      }
+      if (server.visible) server.dismiss();
+    },
+  };
 }
 
 /**
@@ -853,18 +860,30 @@ export function Workspace({
       : null,
   );
   const [revisit, setRevisit] = useState(0);
-  // Reconnecting already has its own indicator. Only the mobile list and
-  // Settings need a banner outside the main pane, which they cover.
-  const abovePanes = !wide && (shown === "list" || settingsTab);
-  const banner =
-    engine.error === null || engine.error === MESSAGES.unreachable ? null : (
-      <Problem
-        tone={status === "offline" ? "warning" : "destructive"}
-        atEdge={abovePanes}
-      >
-        {engine.error}
-      </Problem>
-    );
+  const problem = useWorkspaceProblem(engine);
+  const banner = useRef<HTMLDivElement>(null);
+
+  // Leave the normal tab order intact. A report can also arrive while a
+  // covered control already has focus; uncover it on the next key then.
+  function uncover(event: React.SyntheticEvent<HTMLDivElement>) {
+    const strip = banner.current;
+    const target = event.target;
+    if (
+      !strip ||
+      !(target instanceof HTMLElement) ||
+      target.tabIndex < 0 ||
+      strip.contains(target) ||
+      !event.currentTarget.contains(target)
+    )
+      return;
+    if (
+      target === search.current ||
+      navigationBar?.contains(target) ||
+      target.getBoundingClientRect().top < strip.getBoundingClientRect().bottom
+    ) {
+      problem.dismiss();
+    }
+  }
 
   useEffect(() => {
     drafting.current = page === "new";
@@ -923,8 +942,9 @@ export function Workspace({
       }
       searching.current = false;
     } else if (activePane.current?.contains(document.activeElement) !== true) {
-      // A new chat or a mouse selection may already have focused the field.
-      (chatBack.current ?? activePane.current)?.focus({ preventScroll: true });
+      // Don't dismiss a report by automatically focusing Back underneath it.
+      const button = banner.current === null ? chatBack.current : null;
+      (button ?? activePane.current)?.focus({ preventScroll: true });
     }
   }, [activePane, page, route, shown, focusView, wide]);
 
@@ -970,6 +990,7 @@ export function Workspace({
   });
 
   useWorkspaceShortcut("searchChats", () => {
+    problem.dismiss();
     if (wide || focusView === "list") {
       // Escape can close the desktop results without blurring the field.
       // Focusing that same field again would not fire another focus event.
@@ -1234,7 +1255,6 @@ export function Workspace({
     </Button>
   );
 
-  const showServer = status === "offline" && canChangeServer();
   const titlebar = wide && inMacApp();
   const dragRegion = titlebar ? "" : undefined;
   const navigation = wide ? (
@@ -1291,7 +1311,6 @@ export function Workspace({
           engine={engine}
           asking={asking}
           preview={!inInbox}
-          banner={inInbox && !settingsTab ? banner : null}
           back={wide ? back : null}
           position={wide ? null : inboxPosition}
           remember={wide ? undefined : setInboxPosition}
@@ -1302,11 +1321,57 @@ export function Workspace({
       </PaneContent>
     ) : null;
   const content = (
-    <div ref={workspace} className="relative flex min-h-0 flex-1 flex-col">
+    <div
+      ref={workspace}
+      className="relative flex min-h-0 flex-1 flex-col"
+      onFocusCapture={uncover}
+      onKeyDownCapture={uncover}
+    >
+      {problem.message !== null || problem.showServer ? (
+        <div
+          ref={banner}
+          data-slot="workspace-problem"
+          data-tauri-drag-region={dragRegion}
+          className={cn(
+            `
+              workspace-banner absolute inset-x-0 top-0 z-overlay grid
+              items-center overflow-y-auto edge-top edge-right edge-left
+              text-center text-sm wrap-anywhere
+              max-lg:text-base
+            `,
+            problem.warning ? "text-warning" : "text-destructive",
+          )}
+        >
+          <div
+            className="
+              col-start-2 min-w-0 py-1
+              max-lg:py-2
+            "
+          >
+            {problem.message !== null && (
+              <p
+                key={engine.errorId}
+                role={problem.warning ? "status" : "alert"}
+                className="font-medium"
+              >
+                {problem.message}
+              </p>
+            )}
+            {problem.showServer && <OfflineServer />}
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Dismiss banner"
+            className="mr-1 justify-self-end text-foreground"
+            onClick={problem.dismiss}
+          >
+            <X aria-hidden="true" className="size-4" />
+          </Button>
+        </div>
+      ) : null}
       <ConnectionStatus status={status} />
       {titlebar ? navigation : null}
-      {showServer ? <OfflineServer /> : null}
-      {abovePanes ? banner : null}
       <PaneColumns wide={wide} rosterId={rosterId}>
         {titlebar ? null : navigation}
         {/* On phones the rail and footer are separate grid rows. The footer
@@ -1550,7 +1615,6 @@ export function Workspace({
               "motion-safe:animate-pane-back",
           )}
         >
-          {abovePanes || inInbox ? null : banner}
           {inInbox ? (
             inboxActive ? null : (
               inboxContent

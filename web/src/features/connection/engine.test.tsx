@@ -2757,6 +2757,23 @@ describe("api actions", () => {
     expect(calls).toHaveLength(before);
   });
 
+  it("distinguishes a second failed request from updates to the same error", async () => {
+    route("POST", "/api/ai/cancel", 503, `{"error":"unavailable"}`);
+    const { engine, state, socket } = await online();
+    await expect(engine.cancel(1n, 6n)).resolves.toBe(false);
+    const first = state().errorId;
+    socket.receive(event(1n, "chat_tree", { sessionId: 0n }));
+    await settle();
+    expect(state()).toMatchObject({
+      error: MESSAGES.unavailable,
+      errorId: first,
+    });
+
+    await expect(engine.cancel(1n, 6n)).resolves.toBe(false);
+    expect(state().error).toBe(MESSAGES.unavailable);
+    expect(state().errorId).not.toBe(first);
+  });
+
   it("tells of unanswered reads while online until they succeed, and keeps what it has", async () => {
     const { state, socket } = await online();
     const respond = vi.mocked(fetch).getMockImplementation();

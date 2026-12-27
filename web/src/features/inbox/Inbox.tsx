@@ -217,8 +217,6 @@ interface Props {
   readonly remember?: ((position: InboxPosition) => void) | undefined;
   /** Inert under a back swipe. No editors or additional requests. */
   readonly preview?: boolean;
-  /** Workspace error for the open Inbox, never its swipe preview. */
-  readonly banner?: ReactNode;
   /** Null on mobile, where the bottom bar replaces the back button. */
   readonly back: ReactNode;
   readonly onOpen: (item: Item) => void;
@@ -420,7 +418,6 @@ const empty = {
 
 export function Inbox({
   state,
-  banner,
   back,
   onOpen,
   asking,
@@ -567,13 +564,10 @@ export function Inbox({
     <section
       ref={list}
       aria-labelledby={titleId}
-      className={cn(
-        `
-          min-h-0 flex-1 overflow-y-auto overscroll-contain
-          max-lg:bg-sidebar
-        `,
-        banner ? "scroll-pt-24" : "scroll-pt-16",
-      )}
+      className="
+        min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain
+        max-lg:bg-sidebar
+      "
     >
       <div
         className="
@@ -582,13 +576,11 @@ export function Inbox({
         "
       >
         <header
-          className={cn(
-            `
-              sticky top-0 z-sticky bg-sidebar
-              lg:bg-background
-            `,
-            !banner && "max-lg:-mb-2",
-          )}
+          className="
+            sticky top-0 z-sticky bg-sidebar
+            max-lg:-mb-2
+            lg:bg-background
+          "
         >
           <div
             className="
@@ -639,7 +631,6 @@ export function Inbox({
               </Button>
             )}
           </div>
-          {banner}
         </header>
         <div
           className="

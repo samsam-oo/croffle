@@ -264,9 +264,12 @@ chat opens at once and stays open even if the chat list could not be
 reloaded yet, and "No bots yet" shows only once the bots are known.
 Checking a connected account's models again keeps the choices loaded
 before in the chat and under General → Helper model until the answer comes.
-Reads that get no answer while the app is online show an error until they
-succeed. General request errors appear in a banner across the full width
-of the active pane. In Inbox, it sits below the title and above the filters.
+If a read gets no answer while the app is online, the error clears when
+the read succeeds. General request errors appear as alerts and lost
+connections as warnings. On every page, the banner spans the full width
+of the workspace at the very top, covering the title and search row
+without moving the page. Select X ("Dismiss banner") to uncover the
+controls. This dismisses only the current alert or warning.
 
 During startup, pairing, connection and reconnection, mobile
 shows three dots centered below the top safe-area inset. They stay still

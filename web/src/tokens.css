@@ -404,6 +404,47 @@
   left: env(safe-area-inset-left);
 }
 
+/* Cover the first row without changing the safe edges or moving its controls.
+ * Mix with an opaque surface: no part of the search field may show through. */
+@utility workspace-banner {
+  --side: 3.5rem;
+  grid-template-columns: var(--side) minmax(0, 1fr) var(--side);
+  min-height: calc(var(--edge-top) + 3.5rem);
+  max-height: var(--viewport-height);
+  background-color: color-mix(in srgb, currentColor 10%, var(--background));
+
+  /* Match the 40px navigation row plus its top padding. */
+  @media (width >= 64rem) and (pointer: fine) {
+    min-height: calc(var(--edge-top) + 3.25rem);
+  }
+
+  /* Wide Mac windows put the controls beside the traffic lights, not below. */
+  &[data-tauri-drag-region] {
+    --edge-top: 0px;
+    --side: 6rem;
+    min-height: 2rem;
+
+    /* Tauri checks the hit element, not its ancestors. Let the whole title
+     * bar drag, including empty space around the server action. */
+    & > div {
+      pointer-events: none;
+    }
+
+    & [data-slot="button"] {
+      pointer-events: auto;
+
+      &:focus-visible {
+        outline-offset: -2px;
+      }
+    }
+  }
+
+  /* Even an already expanded search belongs below the banner. */
+  & ~ :is([data-slot="workspace-titlebar"], .grid) {
+    isolation: isolate;
+  }
+}
+
 /*
  * A pane header's top padding, as `pt-*`, less the title bar already
  * reserved above it. Everywhere outside the macOS app this is plain `pt-*`.
@@ -455,9 +496,7 @@
   height: var(--titlebar-height);
 }
 
-/* The search field holds its place while its surface expands down. Measure
- * the space from the field itself where anchors are available, so connection
- * notices above the toolbar take their actual height, even when they wrap. */
+/* The search field holds its place while its surface expands down. */
 @utility workspace-search-anchor {
   anchor-name: --workspace-search;
 }
@@ -483,12 +522,6 @@
       calc(var(--keyboard-inset) + var(--search-gap)) auto;
     width: anchor-size(width);
     height: auto;
-  }
-
-  @supports not (anchor-name: --workspace-search) {
-    [data-slot="workspace-problem"] ~ * & {
-      --search-gap: 8rem;
-    }
   }
 }
 
@@ -2155,9 +2188,8 @@
     --safe-top: var(--titlebar-height);
   }
 
-  /* Only the first title bar or connection banner clears the top edge. */
-  [data-slot="workspace-titlebar"] ~ *,
-  [data-slot="workspace-problem"] ~ * {
+  /* Only the in-flow title bar has already cleared the top edge. */
+  [data-slot="workspace-titlebar"] ~ * {
     --titlebar-height: 0px;
     --edge-top: 0px;
   }
