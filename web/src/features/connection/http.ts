@@ -32,7 +32,7 @@ import {
   isImageId,
   isKey,
 } from "./protocol";
-import { isPlacement } from "./tree";
+import { isPlacement, validFolders } from "./tree";
 
 /** Largest response body read. */
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -328,6 +328,9 @@ function folder(value: Json): ChatFolder {
   const fields = record(value);
   return {
     id: id(fields["id"]),
+    ...(fields["parent_id"] === undefined
+      ? {}
+      : { parentId: id(fields["parent_id"]) }),
     title: text(fields["title"]),
     archived: flag(fields["archived"]),
   };
@@ -714,9 +717,11 @@ export async function loadTree(key: string): Promise<ChatTree> {
     await request("GET", "/api/chat/tree", key, undefined, MAX_TREE_BYTES),
   );
   const arranged = order(fields["order"]);
+  const folders = list(fields["folders"] ?? null, MAX_TREE_FOLDERS).map(folder);
+  if (!validFolders(folders)) throw invalid();
   return {
     chats: list(fields["chats"] ?? null).map(room),
-    folders: list(fields["folders"] ?? null, MAX_TREE_FOLDERS).map(folder),
+    folders,
     ...(arranged === null ? {} : { order: arranged }),
   };
 }

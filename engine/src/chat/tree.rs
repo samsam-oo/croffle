@@ -7,7 +7,8 @@
 //! its lead. Chats with the same members are independent of each other. The
 //! kind and bots of a chat never change.
 //!
-//! Folders hold any chats and never nest; a chat lies in at most one.
+//! Folders hold any chats and nest up to eight deep. Each nested folder
+//! includes its `parent_id` in the response; roots omit it.
 //! `archived` marks only the item itself: clients hide what lies in an
 //! archived folder, and an archived chat stays usable. Nothing is deleted.
 //!
@@ -35,7 +36,7 @@
 //!   message with text instead, so the title follows that message without a
 //!   write. Imported titles are always literal, even [`NEW_CHAT`].
 //!   `order` lists every chat and folder once, those in a folder or
-//!   archived included: the ones created since the last `reorder` first,
+//!   archived included: the ones created since the last order was saved first,
 //!   the newest leading, then the others as placed.
 //! - `POST /api/chat/tree` takes one change and answers `{"id":n}`, the
 //!   new or changed item:
@@ -45,17 +46,17 @@
 //!   - `{"op":"folder","title":"…"}` creates a folder;
 //!   - `{"op":"rename","kind":"chat"|"folder","id":n,"title":"…"}`; renaming
 //!     a chat, to any title, ends its [automatic title](#automatic-titles);
-//!   - `{"op":"move","kind":"chat","id":n,"folder_id":n|null}` moves a chat
-//!     into a folder or out of any, and marks it placed by hand, so that
-//!     `organize` leaves it where it is;
+//!   - `{"op":"move","kind":"chat"|"folder","id":n,"folder_id":n|null}`
+//!     moves a chat or folder into a folder or back to the root. A chat
+//!     moved by hand is never filed by `organize`;
 //!   - `{"op":"reorder","kind":"chat"|"folder","id":n,"target_kind":"chat"|
 //!     "folder","target_id":n,"after":bool}` places an item just after or
 //!     before another one in `order` and keeps the whole order. It moves
 //!     nothing into or out of a folder;
 //!   - `{"op":"pin","id":n,"pinned":bool}` pins a chat;
 //!   - `{"op":"archive","kind":"chat"|"folder","id":n,"archived":bool}`;
-//!   - `{"op":"organize"}` files loose chats into folders and answers the
-//!     ID that undoes it, or 0 when it changed nothing; and
+//!   - `{"op":"organize"}` files loose chats and puts folders first at
+//!     each level. It answers the undo ID, or 0 when it changed nothing;
 //!     `{"op":"undo_organize","id":n}` undoes it (module `organize`).
 //!
 //!   Each change commits with a `chat_tree` event (bot, session, and
@@ -151,7 +152,7 @@ const CHATS: &str = concat!(
     " AS activity FROM croffle.sessions s WHERE NOT s.channel_only ORDER BY s.id",
 );
 
-const FOLDERS: &str = "SELECT id, title, archived FROM croffle.chat_folders ORDER BY id";
+const FOLDERS: &str = "SELECT id, title, archived, parent_id FROM croffle.chat_folders ORDER BY id";
 
 /// Every listed chat and folder once, as (is a folder, ID): those missing in
 /// `chat_order`, the newest first, then the others in their order.
@@ -184,6 +185,8 @@ struct Folder {
     id: i64,
     title: String,
     archived: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_id: Option<i64>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -289,6 +292,26 @@ const MOVE: &str = "UPDATE croffle.sessions SET folder_id = $2, placed_by_hand =
      WHERE id = $1 AND NOT channel_only";
 const PIN: &str = "UPDATE croffle.sessions SET pinned = $2 WHERE id = $1 AND NOT channel_only";
 
+/// Under the tree lock, a non-root move must reach a root from the proposed
+/// parent without crossing the moving folder. Count the whole subtree, not
+/// just its root, against the eight levels. An invalid move updates no row.
+const MOVE_FOLDER: &str = "\
+    WITH RECURSIVE ancestors(id, parent_id, depth) AS ( \
+        SELECT id, parent_id, 1 FROM croffle.chat_folders WHERE id = $2 AND id <> $1 \
+        UNION ALL \
+        SELECT f.id, f.parent_id, a.depth + 1 FROM croffle.chat_folders f \
+        JOIN ancestors a ON f.id = a.parent_id WHERE f.id <> $1 \
+    ), subtree(id, height) AS ( \
+        SELECT id, 1 FROM croffle.chat_folders WHERE id = $1 \
+        UNION ALL \
+        SELECT f.id, s.height + 1 FROM croffle.chat_folders f \
+        JOIN subtree s ON f.parent_id = s.id \
+    ) \
+    UPDATE croffle.chat_folders SET parent_id = $2 WHERE id = $1 AND ( \
+        $2 IS NULL OR (SELECT depth FROM ancestors WHERE parent_id IS NULL) \
+            + (SELECT max(height) FROM subtree) <= 8 \
+    )";
+
 /// A nullable field that must still be present: with `deserialize_with`,
 /// serde reports a missing field instead of defaulting to `None`.
 fn required<'de, D: Deserializer<'de>>(value: D) -> Result<Option<i64>, D::Error> {
@@ -383,6 +406,11 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
             check_folder(&mut tx, folder_id).await?;
             update(&mut tx, MOVE, id, folder_id).await?
         }
+        Change::Move {
+            kind: Item::Folder,
+            id,
+            folder_id,
+        } => update(&mut tx, MOVE_FOLDER, id, folder_id).await?,
         Change::Reorder {
             kind,
             id,
@@ -400,12 +428,8 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
         Change::Archive { kind, id, archived } => {
             update(&mut tx, kind.archive(), id, archived).await?
         }
-        // Folders never nest, and `post` runs the last two itself.
-        Change::Move {
-            kind: Item::Folder, ..
-        }
-        | Change::Organize {}
-        | Change::UndoOrganize { .. } => return Err(Fault::Invalid),
+        // `post` runs these itself.
+        Change::Organize {} | Change::UndoOrganize { .. } => return Err(Fault::Invalid),
     };
     events::append_in(&mut tx, device, notice()).await?;
     tx.commit().await?;
@@ -693,6 +717,12 @@ async fn reorder(
         .position(|entry| *entry == target)
         .ok_or(Fault::Invalid)?;
     order.insert(to + usize::from(after), item);
+    save_order(tx, &order).await?;
+    Ok(item.id)
+}
+
+/// Replaces the whole order under the tree lock.
+async fn save_order(tx: &mut Transaction<'_, Postgres>, order: &[Entry]) -> Result<(), Fault> {
     let (chats, folders): (Vec<Option<i64>>, Vec<Option<i64>>) = order
         .iter()
         .map(|entry| match entry.kind {
@@ -708,7 +738,7 @@ async fn reorder(
         .bind(folders)
         .execute(&mut **tx)
         .await?;
-    Ok(item.id)
+    Ok(())
 }
 
 /// Every listed chat and folder once, in order (see [`ORDER`]).

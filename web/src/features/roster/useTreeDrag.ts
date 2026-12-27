@@ -26,7 +26,7 @@ import {
 const LONG_PRESS_MS = 400;
 /** How far a finger may wander before the press counts as a scroll. */
 const SLOP_PX = 8;
-/** How long a dragged chat rests on a collapsed folder before it opens. */
+/** How long a dragged item rests on a collapsed folder before it opens. */
 const HOVER_OPEN_MS = 600;
 /** A touch drag this close to the list's top or bottom edge scrolls it. */
 const EDGE_PX = 48;
@@ -123,32 +123,22 @@ function titleOf(explorer: Explorer, item: ChatRoot): string | null {
   return shown.get(item.id)?.title ?? null;
 }
 
-/** Where `held` would land with the pointer at `y` over the row of `item`. */
-function markAt(
-  row: Element,
-  y: number,
-  held: ChatRoot,
-  item: ChatRoot,
-  open: boolean,
-): Mark {
+/** Where a drop lands with the pointer at `y` over the row of `item`. */
+function markAt(row: Element, y: number, item: ChatRoot, open: boolean): Mark {
   const rect = row.getBoundingClientRect();
   const at = (y - rect.top) / rect.height;
-  if (held.kind === "folder" || item.kind === "chat") {
-    return at < 0.5 ? "before" : "after";
-  }
+  if (item.kind === "chat") return at < 0.5 ? "before" : "after";
   if (at < BESIDE_FOLDER) return "before";
-  // Below an open folder's row its own chats begin.
+  // Below an open folder's row its contents begin.
   return at >= 1 - BESIDE_FOLDER && !open ? "after" : "into";
 }
 
 /**
- * Where a paste on the row of `item` lands `held`: a chat in a folder, or,
- * on the folder it is in already, out of it, just below; else below the row.
+ * Paste into a folder, or out of it on the folder it is in already;
+ * otherwise paste below the row.
  */
 function pasteMark(explorer: Explorer, held: ChatRoot, item: ChatRoot): Mark {
-  return held.kind === "chat" &&
-    item.kind === "folder" &&
-    explorer.sectionOf(held) !== item.id
+  return item.kind === "folder" && explorer.sectionOf(held) !== item.id
     ? "into"
     : "after";
 }
@@ -245,9 +235,9 @@ function placeOf(explorer: Explorer, section: Section, item: ChatRoot): number {
 /**
  * Moves chats and folders by dragging their rows: a mouse drags natively, a
  * finger after a long press (a quick swipe still scrolls). A drop lands
- * above or below the row it rests on, and so in that row's section, or, for
- * a chat on the middle of a folder's row, in the folder. On an area marked by
- * `bindPin` a chat is only pinned or unpinned. A chat resting on a
+ * above or below the row it rests on, and so in that row's section, or
+ * in the folder when dropped on the middle of its row. On an area marked by
+ * `bindPin` a chat is only pinned or unpinned. An item resting on a
  * collapsed folder opens it after a moment. The keyboard cuts the focused
  * row with Ctrl/Cmd+X and pastes it on another with Ctrl/Cmd+V (see
  * `pasteMark`), and moves it up or down within its section with Alt+ArrowUp
@@ -267,7 +257,7 @@ export function useTreeDrag({
   readonly list: RefObject<HTMLElement | null>;
   readonly explorer: Explorer;
   readonly canChange: boolean;
-  /** Whether a folder shows its chats. */
+  /** Whether a folder shows its contents. */
   readonly isOpen: (folderId: number) => boolean;
   readonly expand: (folderId: number) => void;
   readonly apply: (changes: readonly TreeChange[]) => void;
@@ -356,20 +346,13 @@ export function useTreeDrag({
     );
   };
 
-  /** Opens the collapsed folder a chat rests on after a moment. */
-  const hoverOn = (item: ChatRoot | null, held: ChatRoot) => {
+  /** Opens a collapsed folder after an item rests on a valid drop into it. */
+  const hoverOn = (item: ChatRoot | null) => {
     const box = pending.current;
     const key = item === null ? null : itemKey(item);
     if (box.hover?.key === key) return;
     clearHover(box);
-    if (
-      item?.kind !== "folder" ||
-      key === null ||
-      held.kind === "folder" ||
-      latest.current.isOpen(item.id)
-    ) {
-      return;
-    }
+    if (item === null || key === null || latest.current.isOpen(item.id)) return;
     box.hover = {
       key,
       timer: window.setTimeout(() => {
@@ -456,7 +439,6 @@ export function useTreeDrag({
           ?.closest("[data-drop-line]")
           ?.querySelector<HTMLElement>("[data-drop-key]") ?? null;
       const item = keyItem(under?.dataset["dropKey"]);
-      hoverOn(item, held);
       at = null;
       if (pinned !== null) {
         if (
@@ -467,11 +449,12 @@ export function useTreeDrag({
         }
       } else if (under !== null && item !== null) {
         const open = item.kind === "folder" && now.isOpen(item.id);
-        const mark = markAt(under, y, held, item, open);
+        const mark = markAt(under, y, item, open);
         if (changesOn(now.explorer, held, item, mark).length > 0) {
           at = { item, mark };
         }
       }
+      hoverOn(typeof at === "object" && at?.mark === "into" ? at.item : null);
       restOn(
         at === null || typeof at === "boolean"
           ? at
@@ -614,21 +597,15 @@ export function useTreeDrag({
     const markOf = (event: DragEvent<HTMLElement>): Mark | null => {
       if (live?.by !== "mouse") return null;
       const open = item.kind === "folder" && isOpen(item.id);
-      const mark = markAt(
-        event.currentTarget,
-        event.clientY,
-        live.held,
-        item,
-        open,
-      );
+      const mark = markAt(event.currentTarget, event.clientY, item, open);
       return changesOn(explorer, live.held, item, mark).length > 0
         ? mark
         : null;
     };
     const onDragOver = (event: DragEvent<HTMLElement>) => {
       if (live?.by !== "mouse") return;
-      hoverOn(item, live.held);
       const mark = markOf(event);
+      hoverOn(mark === "into" ? item : null);
       if (mark === null) {
         leaveRow(key);
         return;

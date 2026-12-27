@@ -58,6 +58,7 @@ import {
   checkChange,
   isPlacement,
   place,
+  validFolderMoves,
 } from "./tree";
 
 /** Maximum time to hold a link here. The server counts from issue. */
@@ -726,6 +727,9 @@ export class EngineClient {
     const key = this.#key;
     if (key === "") {
       throw new api.RequestError(0, "stale");
+    }
+    if (!validFolderMoves(this.#shownTree()?.folders ?? [], steps)) {
+      throw api.invalid();
     }
     let changed = 0;
     if (steps.every(isPlacement)) {

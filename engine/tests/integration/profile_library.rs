@@ -287,6 +287,30 @@ async fn sources_are_navigable_and_skill_activation_requires_the_exact_version()
     assert_eq!(messages[0]["session_id"], session);
     assert_eq!(messages[0]["preview"], "The first part");
     assert_eq!(messages[1]["preview"], "/run");
+
+    // An unarchived chat in an unarchived folder is still unreachable
+    // while the folder's parent is archived.
+    let parent: i64 = sqlx::query_scalar(
+        "WITH outer_folder AS ( \
+             INSERT INTO croffle.chat_folders (title, archived) VALUES ('Private', true) RETURNING id \
+         ), inner_folder AS ( \
+             INSERT INTO croffle.chat_folders (title, parent_id) \
+             SELECT 'Notes', id FROM outer_folder RETURNING id, parent_id \
+         ) UPDATE croffle.sessions s SET folder_id = f.id FROM inner_folder f \
+         WHERE s.id = $1 RETURNING f.parent_id",
+    )
+    .bind(session)
+    .fetch_one(pool)
+    .await
+    .expect("file under an archived ancestor");
+    assert_eq!(lib.ok(PROFILE, sources.clone()).await, json!({"items":[]}));
+    sqlx::query("UPDATE croffle.chat_folders SET archived = false WHERE id = $1")
+        .bind(parent)
+        .execute(pool)
+        .await
+        .expect("restore ancestor");
+    assert_eq!(lib.ok(PROFILE, sources.clone()).await, response);
+
     sqlx::query("UPDATE croffle.sessions SET archived=true WHERE id=$1")
         .bind(session)
         .execute(pool)

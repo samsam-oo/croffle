@@ -223,6 +223,13 @@ impl Env {
         self.change(json!({"op": "folder", "title": title})).await
     }
 
+    async fn subfolder(&self, title: &str, parent: i64) -> i64 {
+        let id = self.folder(title).await;
+        self.change(json!({"op": "move", "kind": "folder", "id": id, "folder_id": parent}))
+            .await;
+        id
+    }
+
     async fn rename(&self, kind: &str, id: i64, title: &str) {
         self.change(json!({"op": "rename", "kind": kind, "id": id, "title": title}))
             .await;
@@ -435,6 +442,85 @@ fn by_id(items: &Value) -> BTreeMap<i64, Value> {
         .iter()
         .map(|item| (item["id"].as_i64().expect("ID"), item.clone()))
         .collect()
+}
+
+/// Check sibling order without prescribing how different branches are
+/// interleaved in the single persisted order.
+fn assert_order(tree: &Value, expected: &[(&str, i64)]) {
+    let actual: Vec<_> = tree["order"]
+        .as_array()
+        .expect("order")
+        .iter()
+        .map(|item| {
+            (
+                item["kind"].as_str().expect("kind"),
+                item["id"].as_i64().expect("ID"),
+            )
+        })
+        .filter(|item| expected.contains(item))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
+async fn organize_sorts_each_level_once_without_filing() {
+    let env = Env::start().await;
+    let alpha = env.folder("Alpha").await;
+    let inner = env.subfolder("Inner", alpha).await;
+    let deep = env.subfolder("Deep", inner).await;
+    let first = env.chat("First", Some(inner)).await;
+    let second = env.chat("Second", Some(alpha)).await;
+    let early_pin = env.chat("Pinned first", None).await;
+    env.pin(early_pin).await;
+    let loose = env.chat("Loose", None).await;
+    env.place(loose, Some(alpha)).await;
+    env.place(loose, None).await;
+    let zebra = env.folder("Zebra").await;
+    let other = env.subfolder("Other", alpha).await;
+    let last = env.chat("Last", Some(alpha)).await;
+    let pinned = env.chat("Pinned", None).await;
+    env.pin(pinned).await;
+    let before = env.tree().await;
+    let events = env.tree_events().await;
+    let id = env.change(json!({"op": "organize"})).await;
+    assert!(id > 0);
+    assert!(env.prompts().is_empty());
+    let sorted = env.tree().await;
+    assert_eq!(sorted["chats"], before["chats"]);
+    assert_eq!(sorted["folders"], before["folders"]);
+    assert_order(
+        &sorted,
+        &[
+            ("folder", zebra),
+            ("folder", alpha),
+            ("chat", loose),
+            ("chat", env.primary),
+        ],
+    );
+    assert_order(
+        &sorted,
+        &[
+            ("folder", other),
+            ("folder", inner),
+            ("chat", last),
+            ("chat", second),
+        ],
+    );
+    assert_order(&sorted, &[("folder", deep), ("chat", first)]);
+    assert_order(&sorted, &[("chat", pinned), ("chat", early_pin)]);
+    env.organize().await.assert_json(200, UNCHANGED);
+    assert_eq!(env.tree_events().await, events + 1);
+    assert_eq!(env.undo(id).await.status, 200);
+    assert_eq!(env.tree().await, before);
+
+    let id = env.change(json!({"op": "organize"})).await;
+    assert!(id > 0);
+    env.change(json!({"op": "reorder", "kind": "chat", "id": first,
+        "target_kind": "folder", "target_id": deep, "after": false}))
+        .await;
+    assert_order(&env.tree().await, &[("chat", first), ("folder", deep)]);
+    env.undo_refused(id).await;
+    env.finish().await;
 }
 
 /// Only loose chats reach the model, those with a title first and then the
@@ -972,6 +1058,7 @@ async fn organize_sends_only_the_users_own_words() {
 async fn organize_files_a_single_chat_into_an_existing_folder() {
     let env = Env::start().await;
     let travel = env.folder("Travel").await;
+    let nested = env.subfolder("Excursions", travel).await;
     env.folder("Unused").await;
     env.folder("Misc").await;
     let archived = env.folder("Archived").await;
@@ -1028,7 +1115,11 @@ async fn organize_files_a_single_chat_into_an_existing_folder() {
         env.folders_of([jeju, used, pinned, old]).await,
         [Some(travel); 4]
     );
-    assert_eq!(env.titles().await.len(), 4, "no new folder");
+    assert_eq!(env.titles().await.len(), 5, "no new folder");
+    assert_order(
+        &env.tree().await,
+        &[("folder", nested), ("chat", jeju), ("chat", used)],
+    );
     assert_eq!(env.tree_events().await, events + 1);
 
     assert_eq!(env.undo(id).await.status, 200);
@@ -1041,10 +1132,10 @@ async fn organize_files_a_single_chat_into_an_existing_folder() {
 #[tokio::test]
 async fn organize_leaves_a_single_chat_whose_folder_is_gone() {
     let env = Env::start().await;
-    let archived = env.folder("Travel").await;
-    let renamed = env.folder("Cooking").await;
     let bread = env.chat("Sourdough starter", None).await;
     let jeju = env.chat("Trip to Jeju", None).await;
+    let archived = env.folder("Travel").await;
+    let renamed = env.folder("Cooking").await;
     env.fakes.review(
         &json!({"folders": [
             {"title": "Travel", "chats": [1]},

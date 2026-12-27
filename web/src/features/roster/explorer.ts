@@ -7,7 +7,7 @@ import type {
   ChatTree,
   TreeChange,
 } from "../connection";
-import { PRIMARY_TITLE } from "../connection/tree";
+import { canMoveFolder, PRIMARY_TITLE } from "../connection/tree";
 import { searchKey } from "./TreeDialogModel";
 
 /** Row keys of the explorer, unique among its rows: `c:` a chat, `f:` a folder. */
@@ -78,13 +78,24 @@ const busyRank: Readonly<Record<Busy, number>> = {
   waiting: 4,
 };
 
-/**
- * What archiving hides: an archived folder hides itself and the chats in
- * it, an archived chat itself. Hidden items stay out of the explorer until
- * restored from Settings.
- */
+/** The folder at `id`, then its ancestors up to the root. */
+export function* folderChain(
+  folders: ReadonlyMap<number, ChatFolder>,
+  id: number | null | undefined,
+): Iterable<ChatFolder> {
+  while (id !== null && id !== undefined) {
+    const folder = folders.get(id);
+    if (folder === undefined) return;
+    yield folder;
+    id = folder.parentId;
+  }
+}
+
+/** An archived folder hides its whole subtree until restored in Settings. */
 export interface ArchiveIndex {
-  /** Whether a folder is archived. */
+  /** The nearest archived folder at or above `id`, if any. */
+  readonly archivedBy: (id: number | null) => number | undefined;
+  /** Whether a folder is archived or lies below one that is. */
   readonly hiddenFolder: (id: number | null) => boolean;
   /** Whether a chat is archived or lies in an archived folder. */
   readonly hiddenChat: (chat: ChatRoom) => boolean;
@@ -92,10 +103,24 @@ export interface ArchiveIndex {
 
 /** What archiving hides among `folders` and the chats in them. */
 export function archiveIndex(folders: readonly ChatFolder[]): ArchiveIndex {
-  const archived = new Set<number>();
-  for (const folder of folders) if (folder.archived) archived.add(folder.id);
-  const hiddenFolder = (id: number | null) => id !== null && archived.has(id);
+  const hidden = new Map<number, number>();
+  if (folders.some((folder) => folder.archived)) {
+    const byId = new Map<number, ChatFolder>();
+    for (const folder of folders) byId.set(folder.id, folder);
+    for (const { id } of folders) {
+      for (const folder of folderChain(byId, id)) {
+        if (folder.archived) {
+          hidden.set(id, folder.id);
+          break;
+        }
+      }
+    }
+  }
+  const archivedBy = (id: number | null) =>
+    id === null ? undefined : hidden.get(id);
+  const hiddenFolder = (id: number | null) => archivedBy(id) !== undefined;
   return {
+    archivedBy,
     hiddenFolder,
     hiddenChat: (chat) => chat.archived || hiddenFolder(chat.folderId),
   };
@@ -116,6 +141,8 @@ export interface Explorer {
   readonly items: (section: Section) => readonly ChatRoot[];
   /** Where an item shows; null when it does not. */
   readonly sectionOf: (item: ChatRoot) => Section | null;
+  /** Checks depth and cycles against the full tree, including hidden children. */
+  readonly canMoveFolder: (id: number, parentId: number | null) => boolean;
   /** The busy state of each folder with a busy chat, by folder ID. */
   readonly busy: ReadonlyMap<number, Busy>;
 }
@@ -131,7 +158,7 @@ export function explore(
   bots: readonly Bot[],
   states: ReadonlyMap<number, ChatState | undefined>,
 ): Explorer {
-  const { hiddenChat } = archiveIndex(tree.folders);
+  const { hiddenChat, hiddenFolder } = archiveIndex(tree.folders);
   const folders = new Map<number, ChatFolder>();
   const chats = new Map<number, ChatRoom>();
   const place = new Map<RowKey, number>();
@@ -143,7 +170,7 @@ export function explore(
     shown.push({ item, at: place.get(itemKey(item)) ?? -1 });
   };
   for (const folder of tree.folders) {
-    if (folder.archived) continue;
+    if (hiddenFolder(folder.id)) continue;
     folders.set(folder.id, folder);
     add({ kind: "folder", id: folder.id });
   }
@@ -155,7 +182,10 @@ export function explore(
   shown.sort((a, b) => a.at - b.at || b.item.id - a.item.id);
 
   const sectionOf = (item: ChatRoot): Section | null => {
-    if (item.kind === "folder") return folders.has(item.id) ? "loose" : null;
+    if (item.kind === "folder") {
+      const folder = folders.get(item.id);
+      return folder === undefined ? null : (folder.parentId ?? "loose");
+    }
     const chat = chats.get(item.id);
     if (chat === undefined) return null;
     if (chat.pinned) return "pinned";
@@ -169,7 +199,7 @@ export function explore(
     const list = sections.get(section);
     if (list === undefined) sections.set(section, [item]);
     else list.push(item);
-    if (typeof section !== "number") continue;
+    if (item.kind !== "chat" || typeof section !== "number") continue;
     const state = states.get(item.id);
     if (
       state !== "thinking" &&
@@ -179,9 +209,10 @@ export function explore(
     ) {
       continue;
     }
-    const known = busy.get(section);
-    if (known === undefined || busyRank[state] > busyRank[known]) {
-      busy.set(section, state);
+    for (const { id } of folderChain(folders, section)) {
+      const known = busy.get(id);
+      if (known !== undefined && busyRank[known] >= busyRank[state]) break;
+      busy.set(id, state);
     }
   }
   return {
@@ -189,6 +220,7 @@ export function explore(
     chats,
     items: (section) => sections.get(section) ?? NONE,
     sectionOf,
+    canMoveFolder: (id, parentId) => canMoveFolder(tree.folders, id, parentId),
     busy,
   };
 }
@@ -207,7 +239,6 @@ export function sameArrangement(a: Explorer, b: Explorer): boolean {
     );
   };
   if (a === b) return true;
-  // The same loose items include the same folders.
   if (!same("pinned") || !same("loose")) return false;
   for (const id of a.folders.keys()) if (!same(id)) return false;
   return true;
@@ -234,7 +265,7 @@ export interface Landing {
  * The changes that land `item` as asked, to apply one after another: it is
  * pinned or unpinned and changes folder as its new section needs, then
  * takes its place there. Empty when it is there already or may not go
- * there: folders stay among the loose chats. The engine checks again.
+ * there. Only chats may be pinned. The engine checks again.
  */
 export function landingChanges(
   explorer: Explorer,
@@ -244,7 +275,7 @@ export function landingChanges(
   const from = explorer.sectionOf(item);
   if (
     from === null ||
-    (item.kind === "folder" && section !== "loose") ||
+    (item.kind === "folder" && section === "pinned") ||
     (typeof section === "number" && !explorer.folders.has(section)) ||
     (beside !== null &&
       (sameItem(beside, item) || explorer.sectionOf(beside) !== section))
@@ -252,20 +283,21 @@ export function landingChanges(
     return [];
   }
   const changes: TreeChange[] = [];
-  const chat = item.kind === "chat" ? explorer.chats.get(item.id) : undefined;
-  if (chat !== undefined && from !== section) {
-    const pinned = section === "pinned";
-    if (chat.pinned !== pinned) {
-      changes.push({ op: "pin", id: chat.id, pinned });
-    }
+  if (from !== section) {
     const folder = typeof section === "number" ? section : null;
-    if (!pinned && folderOf(explorer.folders, chat) !== folder) {
-      changes.push({
-        op: "move",
-        kind: "chat",
-        id: chat.id,
-        folder_id: folder,
-      });
+    if (item.kind === "folder") {
+      if (!explorer.canMoveFolder(item.id, folder)) return [];
+      changes.push({ op: "move", ...item, folder_id: folder });
+    } else {
+      const chat = explorer.chats.get(item.id);
+      if (chat === undefined) return [];
+      const pinned = section === "pinned";
+      if (chat.pinned !== pinned) {
+        changes.push({ op: "pin", id: chat.id, pinned });
+      }
+      if (!pinned && folderOf(explorer.folders, chat) !== folder) {
+        changes.push({ op: "move", ...item, folder_id: folder });
+      }
     }
   }
   if (beside !== null) {
@@ -302,15 +334,13 @@ export function search(
   const found: ChatRoom[] = [];
   for (const chat of explorer.chats.values()) {
     if (words !== null) {
-      const folder =
-        chat.folderId === null
-          ? undefined
-          : explorer.folders.get(chat.folderId);
-      const text = searchKey(
-        [chat.title, ...recipients(chat, names), folder?.title ?? ""].join(
-          "\n",
-        ),
-      );
+      const fields = [chat.title, ...recipients(chat, names)];
+      if (chat.folderId !== null) {
+        for (const folder of folderChain(explorer.folders, chat.folderId)) {
+          fields.push(folder.title);
+        }
+      }
+      const text = searchKey(fields.join("\n"));
       if (!words.every((word) => text.includes(word))) continue;
     }
     found.push(chat);

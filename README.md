@@ -933,22 +933,23 @@ like tabs, in an order you set and your devices share (proposed
 - **Order, pins, and folders:** drag a chat above or below another, into
   "Pinned", or onto a folder (after a long press on a phone). From the
   keyboard, Alt+Up and Alt+Down reorder, and Ctrl+X and Ctrl+V (⌘X and
-  ⌘V) move a chat into or out of a folder. "New folder" is optional;
-  folders only sort, and one folder can hold chats with different bots.
+  ⌘V) move a chat into or out of a folder. "New folder" creates a
+  top-level folder. Move a folder into or out of another the same way,
+  up to eight levels deep. A folder can hold chats with different bots.
   A line separates "Pinned" from the other chats: drop a chat just above
   it to pin, just below it to unpin. With nothing pinned yet, "Pinned"
   and its line appear while you drag a chat. Dropped at the line, a chat
   keeps its folder: a pinned one returns there when you unpin it.
-- **Organize** sorts related chats outside folders into new folders or ones
-  you already have. The first press moves no chats and sends nothing: the
-  button only widens to the left to show "Organize", and pressing it again
-  starts. Escape or a press anywhere else cancels. Organize can group
-  different projects under a broader topic. It uses the helper model
-  (see below) and leaves alone what is already in a folder, what is pinned,
-  what you have moved yourself, and what does not belong together; if
-  that is everything, it says "No related chats found" for three
-  seconds. "Undo" takes the last one back for an hour, unless you changed
-  its result.
+- **Organize** puts folders above chats in the main list and inside
+  every folder, even when no chats need filing. "Pinned" stays first.
+  Folders keep their order relative to one another, as do chats. You can
+  drag them into a different order afterward.
+  The first press only reveals "Organize"; press again to run it, or
+  press Escape or elsewhere to cancel. Organize also files related loose
+  chats into existing or new top-level folders using the helper model
+  (see below). It doesn't refile chats already in folders, pinned chats
+  or chats you moved yourself. "Undo" reverses both filing and ordering,
+  even if only the order changed. Use it before the notice disappears.
 - **Archive**, the archive icon on a chat's row or, on a phone or touch
   screen, "Archive" in the chat's "Actions for <title>" menu, takes the
   chat out of the list and search; it is never deleted. "Undo" in the
@@ -997,8 +998,8 @@ its quota:
 - for Organize, up to 150 loose chats' titles, up to 3 bot names per chat,
   and the start of the first and up to 2 latest messages you wrote, at
   most 200 characters each. The helper also gets topic keywords from
-  across those chats, your folder titles and keywords from the titles of
-  recent chats in each folder, not those chats' messages.
+  across those chats, top-level folder titles and keywords from the
+  titles of recent chats directly in those folders, not their messages.
 
 The engine saves up to 6 keywords per loose chat to reuse until you write
 again. It picks them from your messages locally, without another AI request
@@ -1011,7 +1012,8 @@ messages that look like they hold a password or key, but not other personal
 content. Choose a fixed account under Helper model to control where this
 goes; if it is signed out, chats are not named and no other account is
 used. Without a working helper, Organize still files chats whose titles
-clearly share topic words, and shows an error only when it files none.
+clearly share topic words. It reports a helper error only if neither
+filing nor order changed.
 
 On a phone, open **Settings** to disconnect or choose **General** to
 change the theme. On wide screens, Settings, the theme switch and

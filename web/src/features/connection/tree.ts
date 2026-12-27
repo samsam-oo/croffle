@@ -1,4 +1,4 @@
-import type { Bot, ChatRoot, ChatTree, TreeChange } from "./types";
+import type { Bot, ChatFolder, ChatRoot, ChatTree, TreeChange } from "./types";
 
 /** Title of each bot's primary direct chat. */
 export const PRIMARY_TITLE = "General";
@@ -33,6 +33,59 @@ export function primaryTree(bots: readonly Bot[]): ChatTree {
   };
 }
 
+/** Every parent chain must reach the root in at most eight steps. */
+function validParents(parents: ReadonlyMap<number, number | null>): boolean {
+  for (const id of parents.keys()) {
+    let current: number | null = id;
+    for (let depth = 0; current !== null; depth++) {
+      if (depth === 8) return false;
+      const parent = parents.get(current);
+      if (parent === undefined) return false;
+      current = parent;
+    }
+  }
+  return true;
+}
+
+function parentMap(folders: readonly ChatFolder[]) {
+  const parents = new Map<number, number | null>();
+  for (const folder of folders) parents.set(folder.id, folder.parentId ?? null);
+  return parents;
+}
+
+export function validFolders(folders: readonly ChatFolder[]): boolean {
+  const parents = parentMap(folders);
+  return parents.size === folders.length && validParents(parents);
+}
+
+/** Check the resulting depth of the whole subtree, not just the moved row. */
+export function canMoveFolder(
+  folders: readonly ChatFolder[],
+  id: number,
+  parentId: number | null,
+): boolean {
+  const parents = parentMap(folders);
+  if (parents.size !== folders.length || !parents.has(id)) return false;
+  parents.set(id, parentId);
+  return validParents(parents);
+}
+
+/** Validate successive moves against the preceding steps of the same drop. */
+export function validFolderMoves(
+  folders: readonly ChatFolder[],
+  steps: readonly TreeChange[],
+): boolean {
+  let parents: Map<number, number | null> | undefined;
+  for (const step of steps) {
+    if (step.op !== "move" || step.kind !== "folder") continue;
+    parents ??= parentMap(folders);
+    if (!parents.has(step.id)) return false;
+    parents.set(step.id, step.folder_id);
+    if (!validParents(parents)) return false;
+  }
+  return true;
+}
+
 /** A change that only puts an item in another place. */
 export type Placement = Extract<
   TreeChange,
@@ -63,6 +116,24 @@ export function place(tree: ChatTree, change: Placement): ChatTree {
     arranged.splice(from, 1);
     arranged.splice(to, 0, item);
     return { ...tree, order: arranged };
+  }
+  if (change.op === "move" && change.kind === "folder") {
+    const { id, folder_id: parentId } = change;
+    const at = tree.folders.findIndex((folder) => folder.id === id);
+    const folder = tree.folders[at];
+    if (
+      folder === undefined ||
+      (folder.parentId ?? null) === parentId ||
+      !canMoveFolder(tree.folders, id, parentId)
+    ) {
+      return tree;
+    }
+    const folders = tree.folders.slice();
+    folders[at] =
+      parentId === null
+        ? { id, title: folder.title, archived: folder.archived }
+        : { ...folder, parentId };
+    return { ...tree, folders };
   }
   const at = tree.chats.findIndex((chat) => chat.id === change.id);
   const chat = tree.chats[at];
@@ -163,14 +234,14 @@ export function checkChange(change: TreeChange): TreeChange | null {
             after: change.after,
           };
     case "move":
-      // Folders are one level: only chats move, whatever a caller passes.
-      return (change.kind as unknown) !== "chat" ||
+      return !isKind(change.kind) ||
         !isId(change.id) ||
-        !isPlace(change.folder_id)
+        !isPlace(change.folder_id) ||
+        (change.kind === "folder" && change.id === change.folder_id)
         ? null
         : {
             op: "move",
-            kind: "chat",
+            kind: change.kind,
             id: change.id,
             folder_id: change.folder_id,
           };

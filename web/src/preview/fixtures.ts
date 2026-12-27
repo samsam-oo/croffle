@@ -21,7 +21,12 @@ import {
   type TreeChange,
 } from "../features/connection";
 import { RequestError } from "../features/connection/http";
-import { MAX_TITLE_CHARS, checkChange } from "../features/connection/tree";
+import {
+  MAX_TITLE_CHARS,
+  checkChange,
+  place,
+  validFolderMoves,
+} from "../features/connection/tree";
 import { addBotAi } from "./ai";
 import { MANAGED, MANAGER, connectManaged, type ManagedChats } from "./manage";
 
@@ -77,6 +82,7 @@ const FOLDERS: readonly ChatFolder[] = [
   { id: 1, title: "Operations", archived: false },
   { id: 2, title: "Launch", archived: false },
   { id: 3, title: "2025 cleanup", archived: true },
+  { id: 4, title: "Monitoring", parentId: 1, archived: false },
 ];
 /**
  * Every bot's primary chat, Sage's still unused, then the rest: two pinned
@@ -112,6 +118,7 @@ const ORDER: readonly ChatRoot[] = [
     kind: "chat" as const,
     id,
   })),
+  { kind: "folder", id: 4 },
 ];
 
 /** Where Organize files each chat that is still loose, by folder title. */
@@ -234,6 +241,55 @@ interface Applied {
   readonly id: number;
 }
 
+/** Only exchange visible siblings' slots in the shared manual order. */
+function foldersFirst(
+  order: readonly ChatRoot[],
+  folders: readonly ChatFolder[],
+  chats: readonly ChatRoom[],
+): readonly ChatRoot[] {
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  const rooms = new Map(chats.map((chat) => [chat.id, chat]));
+  const visible = (parent: number | null) => {
+    while (parent !== null) {
+      const folder = byId.get(parent);
+      if (!folder || folder.archived) return false;
+      parent = folder.parentId ?? null;
+    }
+    return true;
+  };
+  const slots = new Map<number | null, number[]>();
+  for (const [at, item] of order.entries()) {
+    let parent: number | null;
+    if (item.kind === "folder") {
+      const folder = byId.get(item.id);
+      if (!folder || folder.archived) continue;
+      parent = folder.parentId ?? null;
+    } else {
+      const chat = rooms.get(item.id);
+      if (!chat || chat.archived || chat.pinned) continue;
+      parent = chat.folderId;
+    }
+    if (!visible(parent)) continue;
+    const siblings = slots.get(parent);
+    if (siblings) siblings.push(at);
+    else slots.set(parent, [at]);
+  }
+  let arranged: ChatRoot[] | undefined;
+  for (const siblings of slots.values()) {
+    const sorted = siblings
+      .map((at) => order[at])
+      .sort((a, b) => Number(a?.kind === "chat") - Number(b?.kind === "chat"));
+    for (const [index, at] of siblings.entries()) {
+      const item = sorted[index];
+      if (item && order[at] !== item) {
+        arranged ??= order.slice();
+        arranged[at] = item;
+      }
+    }
+  }
+  return arranged ?? order;
+}
+
 /**
  * Files the loose chats of `FILING`, into a folder it creates where none
  * has the title. Pinned chats and those a person placed stay where they are;
@@ -254,9 +310,13 @@ function organize(demo: Demo): Applied {
     );
     if (loose.length === 0) continue;
     let folderId = folders.find(
-      (folder) => folder.title === title && !folder.archived,
+      (folder) =>
+        folder.parentId === undefined &&
+        folder.title === title &&
+        !folder.archived,
     )?.id;
     if (folderId === undefined) {
+      if (loose.length < 2) continue;
       folderId = nextId(folders);
       created.push(folderId);
       folders = [...folders, { id: folderId, title, archived: false }];
@@ -268,7 +328,8 @@ function organize(demo: Demo): Applied {
       loose.includes(chat) ? { ...chat, folderId: target } : chat,
     );
   }
-  if (moved.size === 0) return { demo, id: 0 };
+  order = foldersFirst(order, folders, chats);
+  if (moved.size === 0 && order === demo.order) return { demo, id: 0 };
   const id = demo.organized + 1;
   return {
     demo: {
@@ -277,7 +338,7 @@ function organize(demo: Demo): Applied {
       folders,
       order,
       organized: id,
-      undo: { id, moved, created },
+      undo: { id, moved, created, before: demo.order, order, folders },
     },
     id,
   };
@@ -387,6 +448,13 @@ function applyChange(
     case "pin":
       return edit(change.id, { pinned: change.pinned });
     case "move": {
+      if (change.kind === "folder") {
+        if (!validFolderMoves(folders, [change])) return "invalid";
+        return {
+          demo: { ...demo, folders: place(demo, change).folders },
+          id: change.id,
+        };
+      }
       if (!isFolder(change.folder_id)) return "invalid";
       const moved = edit(change.id, { folderId: change.folder_id });
       return moved === "invalid"
@@ -402,6 +470,8 @@ function applyChange(
       const { undo } = demo;
       if (
         undo?.id !== change.id ||
+        undo.order !== order ||
+        undo.folders !== folders ||
         chats.some(
           (chat) =>
             (undo.moved.get(chat.id) ?? chat.folderId) !== chat.folderId,
@@ -412,18 +482,22 @@ function applyChange(
       const restored = chats.map((chat) =>
         undo.moved.has(chat.id) ? { ...chat, folderId: null } : chat,
       );
-      // A folder it created goes again, unless something else is in it now.
-      const gone = undo.created.filter(
-        (id) => !restored.some((chat) => chat.folderId === id),
-      );
+      if (
+        restored.some(
+          (chat) =>
+            chat.folderId !== null && undo.created.includes(chat.folderId),
+        )
+      ) {
+        return "conflict";
+      }
       return {
         demo: {
           ...demo,
           chats: restored,
-          folders: folders.filter((folder) => !gone.includes(folder.id)),
-          order: order.filter(
-            (item) => item.kind === "chat" || !gone.includes(item.id),
+          folders: folders.filter(
+            (folder) => !undo.created.includes(folder.id),
           ),
+          order: undo.before,
           undo: null,
         },
         id: change.id,
@@ -717,12 +791,15 @@ interface Demo
   readonly organized: number;
   /**
    * What the last Organize changed, until undone: the folder each chat went
-   * to, and the folders it created.
+   * to, the folders it created and the order before and after sorting.
    */
   readonly undo: {
     readonly id: number;
     readonly moved: ReadonlyMap<number, number>;
     readonly created: readonly number[];
+    readonly before: readonly ChatRoot[];
+    readonly order: readonly ChatRoot[];
+    readonly folders: readonly ChatFolder[];
   } | null;
 }
 

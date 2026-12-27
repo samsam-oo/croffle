@@ -3811,13 +3811,10 @@ describe("chat tree", () => {
       { op: "chat", bot_id: 1, members: [1, 2], title: "Duo", folder_id: 0 },
       { op: "folder", title: " " },
       { op: "undo_organize", id: 0 },
-      // Folders never nest.
-      {
-        op: "move",
-        kind: "folder",
-        id: 4,
-        folder_id: 5,
-      } as unknown as TreeChange,
+      { op: "move", kind: "folder", id: 4, folder_id: 4 },
+      { op: "move", kind: "folder", id: 4, folder_id: -1 },
+      { op: "move", kind: "folder", id: 4, folder_id: 5 },
+      { op: "move", kind: "bot", id: 4, folder_id: 5 } as unknown as TreeChange,
       {
         op: "reorder",
         kind: "chat",
@@ -3875,6 +3872,32 @@ describe("chat tree", () => {
     expect((await loadTree(KEY)).folders).toHaveLength(10_001);
     route("GET", TREE, 200, treeReply([], folders(1024 + 4096 * 8 + 1)));
     await expect(loadTree(KEY)).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("reads eight folder levels in any order and rejects broken chains", async () => {
+    const root = { id: 1, title: "Work", archived: false };
+    const chain = Array.from({ length: 7 }, (_, i) => ({
+      ...root,
+      id: i + 2,
+      parent_id: i + 1,
+    }));
+    route("GET", TREE, 200, treeReply([], [...chain, root]));
+    const tree = await loadTree(KEY);
+    expect(tree.folders.at(-1)).toStrictEqual(root);
+    expect(tree.folders[6]).toStrictEqual({ ...root, id: 8, parentId: 7 });
+    for (const folders of [
+      [root, root],
+      [{ ...root, parent_id: null }],
+      [{ ...root, parent_id: 0 }],
+      [{ ...root, parent_id: "1" }],
+      [{ ...root, parent_id: 1 }],
+      [{ ...root, parent_id: 2 }],
+      [{ ...root, parent_id: 2 }, ...chain],
+      [root, ...chain, { ...root, id: 9, parent_id: 8 }],
+    ]) {
+      route("GET", TREE, 200, treeReply([], folders));
+      await expect(loadTree(KEY)).rejects.toMatchObject({ code: "invalid" });
+    }
   });
 
   it("refuses tree replies that break the contract", async () => {
@@ -4049,6 +4072,51 @@ describe("dropping chats before the engine answers", () => {
       shown: () => written(state().tree),
     };
   }
+
+  it("moves folders optimistically without moving the same-numbered chat or allowing cycles", async () => {
+    const root = { id: 1, title: "Work", archived: false };
+    const children = Array.from({ length: 7 }, (_, i) => ({
+      ...root,
+      id: i + 2,
+      parent_id: i + 1,
+    }));
+    const other = { ...root, id: 9 };
+    const chats = [chatRow(1), chatRow(9)];
+    const initial = treeReply(chats, [root, ...children, other]);
+    route("GET", TREE, 200, initial);
+    const { engine, state } = await online();
+    const posts = hold("POST");
+    const move = (id: number, folder_id: number | null) =>
+      ({ op: "move", kind: "folder", id, folder_id }) as const;
+    // The root has seven levels below it. Even one extra level is too many.
+    expect(await outcome(engine.changeTree(move(1, 9)))).toBe("invalid");
+    expect(await outcome(engine.changeTree(move(1, 2)))).toBe("invalid");
+    expect(await outcome(engine.changeTree(move(9, 10)))).toBe("invalid");
+    expect(posts).toHaveLength(0);
+
+    const nest = move(9, 7);
+    const moved = outcome(engine.changeTree(nest));
+    expect(state().tree?.folders.at(-1)).toEqual({ ...other, parentId: 7 });
+    expect(state().tree?.chats[1]?.folderId).toBeNull();
+    expect(await outcome(engine.changeTree(move(7, 9)))).toBe("invalid");
+    await settle();
+    expect(posts.map(({ body }) => body)).toEqual([nest]);
+    route(
+      "GET",
+      TREE,
+      200,
+      treeReply(chats, [root, ...children, { ...other, parent_id: 7 }]),
+    );
+    await posts[0]?.answer(200, `{"id":9}`);
+    expect(await moved).toBe("9");
+
+    const back = outcome(engine.changeTree(move(9, null)));
+    expect(state().tree?.folders.at(-1)).toStrictEqual(other);
+    await settle();
+    route("GET", TREE, 200, initial);
+    await posts[1]?.answer(200, `{"id":9}`);
+    expect(await back).toBe("9");
+  });
 
   it("shows a whole drop at once and never a step of it, however the tree is read meanwhile", async () => {
     const dropped = "c4 f5 c9/5 c7/5 c1";
