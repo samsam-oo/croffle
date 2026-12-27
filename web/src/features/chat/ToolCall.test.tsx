@@ -707,6 +707,66 @@ describe("ToolCall with what the engine logs about it", () => {
     expect(facts(details)).toContain(`Memory: ${name}`);
   });
 
+  it("shows the web query and sources without timing the log writes", () => {
+    const details = show([
+      [
+        "ai_tool",
+        '/web search {"query":"서울 날씨","sources":["example.com","www.example.org"]}',
+        AT,
+      ],
+      ["result", "ok", AT],
+    ]);
+    expect(summary(details).textContent).toBe("Searched the web 서울 날씨");
+    expect(facts(details)).toEqual([
+      "Action: Search the web",
+      "Query: 서울 날씨",
+      "Sources: example.com, www.example.org",
+      "Status: Done",
+    ]);
+    expect(details.outerHTML).not.toMatch(/\/web|[{}]|href=/u);
+  });
+
+  it("names the page's site even when the provider could not read it", () => {
+    const call = [
+      "ai_tool",
+      '/web read {"sources":["example.com"]}',
+      AT,
+    ] as const;
+    const failed = show([call, ["error", "unavailable", AT + 10]]);
+    expect(summary(failed).textContent).toBe(
+      "Couldn't read a web page example.com",
+    );
+    expect(facts(failed)).toEqual([
+      "Action: Read a web page",
+      "Sources: example.com",
+      "Status: Failed",
+    ]);
+    expect(body(failed)).toHaveTextContent("Unavailable. Try again shortly.");
+    expect(summary(show([call, ["result", "ok"]])).textContent).toBe(
+      "Read a web page example.com",
+    );
+  });
+
+  it("keeps web steps plain without safe details or a known result", () => {
+    expectPlain(show([["ai_tool", "/web search"]]), "Searching the web…");
+    expectPlain(
+      show([
+        ["ai_tool", '/web search {"query":"unsafe@example.com"}', AT],
+        ["result", "ok", AT],
+      ]),
+      "Searched the web",
+    );
+    for (const kind of ["result", "error"]) {
+      expectPlain(
+        show([
+          ["ai_tool", "/web read not JSON"],
+          [kind, '{"body":"private"}'],
+        ]),
+        "Couldn't read a web page",
+      );
+    }
+  });
+
   it("names the site a browser step was on, also when it failed", () => {
     const action = '/browser@3 open {"host":"example.com"}';
     const opened = show([

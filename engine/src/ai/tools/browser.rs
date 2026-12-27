@@ -316,17 +316,19 @@ fn with_host(label: String, action: &Value) -> String {
 /// a further label may name a person, an organization, or a machine. So is
 /// one that may be an address, an ID, or a secret. It decides what is
 /// logged, never what a browser may open.
-fn public_host(url: &str) -> Option<String> {
+pub(in crate::ai) fn public_host(url: &str) -> Option<String> {
     let url = Url::parse(url).ok()?;
     let Some(Host::Domain(name)) = url.host() else {
         return None;
     };
     let name = name.strip_suffix('.').unwrap_or(name);
     let (site, end) = name.strip_prefix("www.").unwrap_or(name).split_once('.')?;
-    let public = end.len() > 1
+    let public = (2..=63).contains(&end.len())
         && end.bytes().all(|b| b.is_ascii_lowercase())
         && !INTERNAL_ENDS.contains(&end);
     let plain = (1..MIN_HANDLE).contains(&site.len())
+        && !site.starts_with('-')
+        && !site.ends_with('-')
         && site
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

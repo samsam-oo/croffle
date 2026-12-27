@@ -118,6 +118,11 @@
 //! or JPEG within the limits of a chat is left out. Any other turn drops
 //! them all, and only such a turn lets Codex generate images.
 //!
+//! Provider web search and source reading are available only in a paired
+//! user's app chat with automatic Computer use at launch. The CLI does not
+//! wait for approval, so a [`Piece::Web`] reports a completed operation,
+//! never a request to execute one (module `web`).
+//!
 //! Every chat turn has the same `croffle` tool and actions, described in one
 //! of two ways ([`Turn::offered`]). A turn of a direct or group chat gets the
 //! memory skill, which names the built-in guide of each action, so its tool
@@ -186,6 +191,7 @@ mod review;
 pub(crate) mod steer;
 pub mod tools;
 mod warm;
+mod web;
 
 /// Absolute directory holding the account profiles.
 pub const HOME: &str = "CROFFLE_AI_HOME";
@@ -294,6 +300,9 @@ pub enum Piece {
         action: String,
         reply: oneshot::Sender<Result<ToolOutput, Fault>>,
     },
+    /// A provider-native web operation, already performed. Only the safe
+    /// event label and outcome reach the receiver.
+    Web { label: String, failed: bool },
     /// Pictures the model itself produced, 1 to [`MAX_IMAGES`] in order,
     /// shown as one gallery. Only in a turn of an app chat
     /// ([`steer::Stream`]).
@@ -558,7 +567,7 @@ impl Ai {
             tx,
             inbox: None,
             images: Arc::default(),
-            app_chat: false,
+            app_fallback: None,
         };
         self.run_interactive(pool, bot, session, prompt, model, stream)
             .await
@@ -582,7 +591,7 @@ impl Ai {
             tx,
             inbox: None,
             images: Arc::default(),
-            app_chat: false,
+            app_fallback: None,
         };
         self.run_attempts(
             pool,
@@ -615,7 +624,7 @@ impl Ai {
         model: Option<&ModelOverride>,
         stream: steer::Stream,
     ) -> Result<Option<compact::Completion>, Fault> {
-        let app_chat = stream.app_chat;
+        let app_chat = stream.app_fallback.is_some();
         if prompt.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
@@ -692,8 +701,9 @@ impl Ai {
             tx,
             inbox,
             images,
-            app_chat,
+            app_fallback,
         } = stream;
+        let app_chat = app_fallback.is_some();
         let mut last = Fault::Unauthorized;
         // Accounts found signed out during this turn: their later steps
         // are skipped without asking the CLI again.
@@ -775,6 +785,9 @@ impl Ai {
                 turn.detached = resume.detached()
                     || matches!(&source, Source::Direct(context) if context.detached());
                 turn.channel = matches!(source, Source::Channel);
+                if let Some(fallback) = app_fallback {
+                    turn.web = web::enabled(pool, bot, fallback).await?;
+                }
                 let run = async {
                     if resume.app && resume.keep_warm && !recovering {
                         self.interactive_attempt(&profile, bot, session, &turn)
@@ -1241,6 +1254,8 @@ struct Turn<'a> {
     /// A turn of an app chat ([`steer::Stream`]): the model's own pictures
     /// are handed on, and Codex may generate some.
     app_chat: bool,
+    /// Allow native public web search and source reading for this launch.
+    web: bool,
     /// Empty for the CLI's default model.
     model: &'a str,
     /// `None` for the CLI's default effort; a level as the CLI names it.
@@ -1312,6 +1327,7 @@ impl<'a> Turn<'a> {
             prompt,
             images: &[],
             app_chat: false,
+            web: false,
             model,
             effort: None,
             fast: false,

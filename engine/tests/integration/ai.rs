@@ -780,8 +780,8 @@ async fn claude_streams_resumes_and_answers_its_control_requests() {
         "--setting-sources=",
         "--disable-slash-commands",
         "--permission-mode=dontAsk",
-        "--tools=",
-        "--allowedTools=mcp__croffle__croffle",
+        "--tools=WebSearch,WebFetch",
+        "--allowedTools=mcp__croffle__croffle,WebSearch,WebFetch",
         "--strict-mcp-config",
         r#"--mcp-config={"mcpServers":{"croffle":{"type":"sdk","name":"croffle"}}}"#,
         "--replay-user-messages",
@@ -2006,6 +2006,88 @@ fn tool_reply(env: &Env, provider: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Native web requests leave ordinary ordered tool steps, not the pages
+/// themselves. A new approval policy applies even to a resumed session.
+#[tokio::test(flavor = "multi_thread")]
+async fn native_web_steps_follow_computer_approval_on_start_and_resume() {
+    let env = Env::start().await;
+    for (provider, remote) in [("codex", CODEX_ALPHA), ("claude", CLAUDE_ALPHA)] {
+        let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+        let (bravo, _) = env.signed_in(provider, "Bravo", TOKEN_B).await;
+        env.choose(env.bot, &[(provider, alpha, ""), (provider, bravo, "")])
+            .await;
+        env.fakes.plan(provider, TOKEN_A, "web");
+        let turn = env.say("check the calendar").await;
+        turn.assert_reply("Checking.\n\nDone.");
+        let steps: Vec<_> = turn
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.kind.as_str(),
+                    "ai_boundary" | "ai_tool" | "result" | "error"
+                )
+            })
+            .map(|event| (event.kind.as_str(), event.text.as_str()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("ai_boundary", "9"),
+                (
+                    "ai_tool",
+                    r#"/web search {"query":"lunar calendar","sources":["example.com","example.org"]}"#,
+                ),
+                ("result", "ok"),
+                ("ai_tool", r#"/web read {"sources":["example.com"]}"#),
+                ("result", "ok"),
+                ("ai_tool", "/web search"),
+                ("error", "unavailable"),
+            ],
+            "{provider}"
+        );
+        assert!(turn.events.iter().all(|event| event.approval_id == 0));
+
+        // Claude's usage reading also makes the session eligible for a
+        // prepared next process. Its old allowlist must not survive.
+        crate::chat::store_approvals(&env.pool, env.device, env.bot, &["computer"]).await;
+        env.fakes.plan(provider, TOKEN_A, "tool");
+        env.fakes.action(r#"/web search {\"query\":\"forged\"}"#);
+        let denied = env.say("try a croffle action instead").await;
+        denied.assert_reply("tool done");
+        assert!(denied.texts("ai_tool").is_empty());
+        assert!(tool_reply(&env, provider).contains("invalid"));
+
+        // Commands are a separate gate. Even before the first result or
+        // word, a search stops the next account repeating the request.
+        crate::chat::store_approvals(&env.pool, env.device, env.bot, &["commands"]).await;
+        env.fakes.plan(provider, TOKEN_A, "webfail");
+        let failed = env.say("check again").await;
+        failed.assert_failed("limited");
+        assert!(failed.fallbacks().is_empty());
+        assert_eq!(
+            env.fakes.lines(&format!("web-{provider}-alpha")),
+            ["live", "disabled", "live"]
+        );
+        assert_eq!(
+            env.fakes.lines(&format!("threads-{provider}")),
+            [
+                format!("alpha start {remote} -"),
+                format!("alpha resume {remote} -"),
+                format!("alpha resume {remote} -"),
+            ]
+        );
+    }
+    env.finish(&[
+        "web-path-marker",
+        "web-title-marker",
+        "web-body-marker",
+        "web-prompt-marker",
+        "web-error-marker",
+    ])
+    .await;
+}
+
 /// Tool calls of both CLIs go through the croffle tool gate: node actions
 /// are recorded and dispatched, risky ones wait for an approval of this
 /// turn, and anything else is refused with a fault code only.
@@ -2021,6 +2103,10 @@ async fn tool_calls_go_through_the_gate() {
         env.fakes.action("/run ls");
         let turn = env.say("list files").await;
         turn.assert_reply("tool done");
+        assert_eq!(
+            last_line(&env, &format!("web-{provider}-alpha")),
+            "disabled"
+        );
         assert_eq!(turn.texts("ai_tool"), ["/shell list"], "{provider}");
         assert_eq!(turn.texts("error"), ["unavailable"], "{provider}");
         let reply = tool_reply(&env, provider);

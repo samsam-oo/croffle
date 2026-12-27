@@ -10,6 +10,9 @@ export interface ToolDetail {
   readonly scope?: string;
   /** The site a browser opened. */
   readonly host?: string;
+  /** A public web search and the sites reported by the provider. */
+  readonly query?: string;
+  readonly sources?: readonly string[];
   /** Which page of an MCP server's tools, from 1. */
   readonly page?: number;
   /** A later page of the tools whose number is not known. */
@@ -18,7 +21,7 @@ export interface ToolDetail {
 
 /** The labels the engine writes more after, and whatever follows them. */
 const DETAILED =
-  /^(\/mcp (?:list|tools|call)|\/memory (?:read|edit|link)|\/doc context|\/browser(?:@[1-9][0-9]*)? [a-z_]+) ([\s\S]*)$/u;
+  /^(\/mcp (?:list|tools|call)|\/memory (?:read|edit|link)|\/doc context|\/browser(?:@[1-9][0-9]*)? [a-z_]+|\/web (?:search|read)) ([\s\S]*)$/u;
 
 /** What each label may carry, the browser's without its node. */
 const FIELDS: Readonly<Record<string, readonly (keyof ToolDetail)[]>> = {
@@ -30,6 +33,8 @@ const FIELDS: Readonly<Record<string, readonly (keyof ToolDetail)[]>> = {
   "/doc context": ["scope"],
   "/browser open": ["host"],
   "/browser new_tab": ["host"],
+  "/web search": ["query", "sources"],
+  "/web read": ["sources"],
 };
 
 const MAX_SERVICE_BYTES = 64;
@@ -53,6 +58,47 @@ function isService(value: string): boolean {
   );
 }
 
+/** Web labels contain neither addresses in the query nor private site names. */
+const HIDDEN =
+  /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+const ADDRESS = /[@/\\:]|\S\.\S|localhost/iu;
+const SENSITIVE =
+  /password|passwd|secret|token|api[ _-]?key|private[ _-]?key|credential|authorization|bearer|-----begin|[a-f0-9]{64}/iu;
+const SOURCE = /^(?:www\.)?[a-z0-9-]{1,19}\.[a-z]{2,63}$/u;
+const RESERVED =
+  /\.(?:alt|arpa|corp|example|home|internal|intranet|invalid|lan|local|localdomain|localhost|onion|test)$/u;
+
+function isQuery(value: string): boolean {
+  return (
+    value !== "" &&
+    value === value.trim() &&
+    byteLength(value) <= 200 &&
+    !HIDDEN.test(value) &&
+    !ADDRESS.test(value) &&
+    !SENSITIVE.test(value) &&
+    !value
+      .split(/[^a-z0-9_+=]/iu)
+      .some(
+        (word) =>
+          word.length >= 24 &&
+          /[A-Z]/u.test(word) &&
+          /[a-z]/u.test(word) &&
+          /[0-9]/u.test(word),
+      )
+  );
+}
+
+function isSource(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    SOURCE.test(value) &&
+    HOST.test(value) &&
+    !RESERVED.test(value) &&
+    !SENSITIVE.test(value) &&
+    !/(?:\D*\d){4}/u.test(value)
+  );
+}
+
 function isValid(
   action: string,
   field: keyof ToolDetail,
@@ -69,6 +115,15 @@ function isValid(
         : typeof value === "string" && SCOPE.test(value);
     case "host":
       return typeof value === "string" && HOST.test(value);
+    case "query":
+      return typeof value === "string" && isQuery(value);
+    case "sources":
+      return (
+        Array.isArray(value) &&
+        value.length > 0 &&
+        value.length <= 5 &&
+        value.every((host, i) => isSource(host) && value.indexOf(host) === i)
+      );
     case "page":
       return Number.isSafeInteger(value) && Number(value) >= 1;
     case "continued":
@@ -92,13 +147,7 @@ function parseDetail(
   } catch {
     return null;
   }
-  // Written back the same, it is compact and names no field twice.
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    Array.isArray(value) ||
-    JSON.stringify(value) !== json
-  ) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return null;
   }
   const entries = Object.entries(value);
@@ -106,7 +155,9 @@ function parseDetail(
     entries.every(([field, given]) =>
       fields.some((known) => known === field && isValid(action, known, given)),
     ) &&
-    !(Object.hasOwn(value, "page") && Object.hasOwn(value, "continued"))
+    !(Object.hasOwn(value, "page") && Object.hasOwn(value, "continued")) &&
+    // Only serialize checked fields: compact, with no field named twice.
+    JSON.stringify(value) === json
     ? value
     : null;
 }

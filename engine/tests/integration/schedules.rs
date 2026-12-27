@@ -768,6 +768,7 @@ async fn a_scheduled_turn_cannot_rename_the_bot_in_a_private_chat() {
     env.fakes.plan("codex", TOKEN_A, "tools");
     env.fakes.actions(&[format!("/doc {rename}")]);
     assert_eq!(env.pass().await, 1);
+    assert_eq!(env.fakes.lines("web-codex-alpha"), ["disabled"]);
     let answers = env.answers();
     assert_eq!(answers.len(), 1);
     assert!(

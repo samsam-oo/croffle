@@ -7,8 +7,9 @@ use std::sync::{Mutex, PoisonError};
 
 use sqlx::{PgPool, Postgres, Transaction};
 
-use super::{Ai, Hold, Profile, Turn, context, data};
+use super::{Ai, Hold, Profile, Turn, context, data, web};
 use crate::Fault;
+use crate::config::ApprovalMode;
 
 /// Same access boundary at admission, publication and foreground resume.
 /// `s` is the session row, `$1` the requested chat.
@@ -288,14 +289,14 @@ impl Completion {
     }
 
     /// Never start idle work for an uncommitted reply or a guessed reading.
-    pub(crate) fn committed(
+    pub(crate) async fn committed(
         self,
         ai: &Ai,
         pool: &PgPool,
-        bot: i64,
-        session: i64,
+        (bot, session): (i64, i64),
         turn: i64,
         (auto, keep): (bool, bool),
+        fallback: ApprovalMode,
     ) {
         let Some(used) = self.reading.used else {
             return;
@@ -309,8 +310,18 @@ impl Completion {
                 &self.attempt,
                 (turn, used, self.reading.window),
             );
-        if keep && !imminent {
-            ai.prepare_next(&self.profile, bot, session, &self.attempt, &self.remote);
+        if keep
+            && !imminent
+            && let Ok(web) = web::enabled(pool, bot, fallback).await
+        {
+            ai.prepare_next(
+                &self.profile,
+                bot,
+                session,
+                &self.attempt,
+                &self.remote,
+                web,
+            );
         }
     }
 }

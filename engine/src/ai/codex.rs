@@ -68,9 +68,11 @@
 //! [`ARGS`] switch off the shell, unified exec, file viewing, apps, plugins,
 //! browsers, computer use, and hooks; threads use the read-only
 //! sandbox, the `never` approval policy, no execution environments (so
-//! nested tools such as `apply_patch` have nowhere to run), and no web
-//! search, so it cannot run the `croffle` helper command either; their
-//! configuration also turns off sub-agents. The model
+//! nested tools such as `apply_patch` have nowhere to run), and no
+//! sub-agents. Only turns with [`Turn::web`](super::Turn) get live native
+//! web search, never Search MCP. Starting a `webSearch` item rules out
+//! retry; its completion reports the search or page read once per item
+//! through [`Turn::web_step`](super::Turn::web_step). The model
 //! reaches the node and the chat's linked rooms only through the `croffle`
 //! dynamic tool, whose `item/tool/call` requests go to
 //! [`Turn::tool`](super::Turn::tool) and so through the risk gate and
@@ -441,11 +443,15 @@ impl<'t, 'a> Rpc<'t, 'a> {
         let mut params = Map::new();
         params.insert("sandbox".into(), "read-only".into());
         params.insert("approvalPolicy".into(), "never".into());
+        // Select native routing, not the Apps connector. Set the mode
+        // afresh on resume, including a manual compaction.
+        params.insert("useSearchMcp".into(), false.into());
+        let search = if self.turn.web { "live" } else { "disabled" };
         // `agents.enabled` removes the sub-agent (collaboration) tools,
         // which `--disable multi_agent` leaves in place.
         params.insert(
             "config".into(),
-            json!({"web_search": "disabled", "agents": {"enabled": false}}),
+            json!({"web_search": search, "agents": {"enabled": false}}),
         );
         if !self.turn.model.is_empty() {
             params.insert("model".into(), self.turn.model.into());
@@ -499,6 +505,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
         // The running image generations by item id, and the finished ones.
         let mut generating = HashMap::new();
         let mut generated = HashSet::new();
+        let mut searched = HashSet::new();
         let mut failure = None;
         // Question cards that wait for the user. The model no longer waits
         // for one still open when the turn completes.
@@ -591,6 +598,23 @@ impl<'t, 'a> Rpc<'t, 'a> {
                         final_text.push_str(delta);
                     } else {
                         self.turn.text(delta).await?;
+                    }
+                }
+                "item/started" | "item/completed"
+                    if current && turn.web && params["item"]["type"] == "webSearch" =>
+                {
+                    turn.web_started();
+                    if method == "item/completed" {
+                        let item = &params["item"];
+                        let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
+                            continue;
+                        };
+                        if id.len() > 256 {
+                            return Err(Fault::Unavailable);
+                        }
+                        if searched.insert(id.to_owned()) {
+                            web_step(turn, item).await?;
+                        }
                     }
                 }
                 "item/started" if params["item"]["type"] == GENERATED => {
@@ -949,6 +973,34 @@ fn data_url(image: Image) -> String {
     url
 }
 
+/// A v2 `webSearch` item describes one operation. On a page read `query`
+/// can include both the find pattern and the URL; use only the target.
+/// Results are optional even on success. The pinned CLI has no required
+/// status, so only an explicit failure counts, never missing links or prose.
+async fn web_step(turn: &Turn<'_>, item: &Value) -> Result<(), Fault> {
+    let action = &item["action"];
+    let (op, query, target) = match action["type"].as_str() {
+        Some("openPage" | "findInPage") => ("read", None, action["url"].as_str()),
+        _ => {
+            let query = action["query"]
+                .as_str()
+                .filter(|query| !query.is_empty())
+                .or_else(|| action["queries"][0].as_str())
+                .or_else(|| item["query"].as_str());
+            ("search", query, None)
+        }
+    };
+    let failed = item["status"] == "failed" || item["success"] == false || !item["error"].is_null();
+    let urls = item["results"]
+        .as_array()
+        .filter(|_| !failed)
+        .into_iter()
+        .flatten()
+        .filter_map(|result| result["url"].as_str());
+    turn.web_step(op, query, target.into_iter().chain(urls), failed)
+        .await
+}
+
 /// A started item can fail. Count only the v2 completed item or the
 /// corresponding legacy notification.
 fn compaction(method: &str, params: &Value) -> bool {
@@ -1025,6 +1077,7 @@ mod tests {
             while let Some(piece) = rx.recv().await {
                 match piece {
                     Piece::Text(text) => seen.push(text),
+                    Piece::Web { label, .. } => seen.push(label),
                     Piece::Tool { action, reply } => {
                         let outcome = if action == "/run ls" {
                             Ok("listing".to_owned().into())
@@ -1176,6 +1229,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
                         }));
                     }
                     Piece::Text(text) => seen.push(text),
+                    Piece::Web { label, .. } => seen.push(label),
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
                     Piece::Fallback(next) => seen.push(next),
                     Piece::Steered(steered) => {
@@ -1391,6 +1445,7 @@ read -r l
                         let _sent = reply.send(Ok("listing".to_owned().into()));
                     }
                     Piece::Text(text) => seen.push(text),
+                    Piece::Web { label, .. } => seen.push(label),
                     Piece::Steered(steered) => {
                         seen.push(format!("steered:{}", steered.user()));
                         steered.accept();
@@ -1554,6 +1609,74 @@ read -r l
             PICTURES.map(|data| format!("images:{data}"))
         );
         assert_eq!(generate(false).await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn reports_native_web_items_once_on_the_resumed_turn() {
+        let script = HANDSHAKE.to_owned() + &r#"
+read -r l; case $l in *'"method":"thread/resume"'*'"web_search":"live"'*) ;; *) exit 1 ;; esac
+case $l in *'"useSearchMcp":false'*) ;; *) exit 1 ;; esac
+case $l in *'"agents":{"enabled":false}'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"id":3,"result":{"thread":{"id":"@THREAD@"}}}'
+read -r l; printf '%s\n' '{"id":4,"result":{"turn":{"id":"t1"}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"other","turnId":"t1","item":{"type":"webSearch","id":"s","query":"wrong thread"}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"@THREAD@","turnId":"old","item":{"type":"webSearch","id":"s","query":"old"}}}'
+printf '%s\n' '{"method":"item/started","params":{"threadId":"@THREAD@","turnId":"t1","item":{"type":"webSearch","id":"s","query":"","action":null,"results":null}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"@THREAD@","turnId":"t1","item":{"type":"webSearch","id":"s","query":"rain ...","action":{"type":"search","query":null,"queries":["rain","snow"]},"results":[{"type":"text_result","url":"https://example.com/a","title":"ignored","snippet":"ignored"},"ignored"]}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"@THREAD@","turnId":"t1","item":{"type":"webSearch","id":"s","query":"duplicate"}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"@THREAD@","turnId":"t1","item":{"type":"webSearch","id":"o","query":"ignored","action":{"type":"openPage","url":"https://example.org/path?q=value"},"results":null}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"@THREAD@","turnId":"t1","item":{"type":"webSearch","id":"f","query":"ignored","action":{"type":"findInPage","url":null,"pattern":"ignored"}}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"@THREAD@","turnId":"t1","item":{"type":"webSearch","id":"a","action":null,"query":"wind"}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"@THREAD@","turnId":"t1","item":{"type":"webSearch","id":"e","action":{"type":"search","query":"fog"},"status":"failed","error":{"message":"ignored"},"results":[{"url":"https://example.net/ignored"}]}}}'
+printf '%s\n' '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn":{"id":"t1","status":"completed"}}}'
+"#.replace("@THREAD@", THREAD);
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut turn = Turn::new("hi", "", Some(THREAD), &tx, IDLE);
+        turn.app_chat = true;
+        turn.web = true;
+        assert_eq!(run(fake(&script), &turn).await, Ok(THREAD.to_owned()));
+        for (expected, error) in [
+            (
+                r#"/web search {"query":"rain","sources":["example.com"]}"#,
+                false,
+            ),
+            (r#"/web read {"sources":["example.org"]}"#, false),
+            ("/web read", false),
+            (r#"/web search {"query":"wind"}"#, false),
+            (r#"/web search {"query":"fog"}"#, true),
+        ] {
+            let Piece::Web { label, failed } = rx.try_recv().expect("step") else {
+                panic!("web step expected")
+            };
+            assert_eq!(label, expected);
+            assert_eq!(failed, error);
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn only_a_live_web_start_on_this_turn_prevents_retry_after_a_crash() {
+        for (web, thread, active, acted) in [
+            (true, THREAD, "t1", true),
+            (true, THREAD, "old", false),
+            (true, "other", "t1", false),
+            (false, THREAD, "t1", false),
+        ] {
+            let script = format!(
+                r#"{started}
+printf '%s\n' '{{"method":"item/started","params":{{"threadId":"{thread}","turnId":"{active}","item":{{"id":"w","type":"webSearch","action":null,"query":"","results":null}}}}}}'
+exit 1
+"#,
+                started = started(),
+            );
+            let (tx, mut rx) = mpsc::channel(1);
+            let mut turn = test_turn(&tx);
+            turn.app_chat = true;
+            turn.web = web;
+            assert_eq!(run(fake(&script), &turn).await, Err(Fault::Unavailable));
+            assert_eq!(turn.acted(), acted);
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[tokio::test]
@@ -1990,6 +2113,7 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn"
         let resume = r#"
 case " $* " in *" --disable image_generation "*) ;; *) exit 1 ;; esac
 read -r l; case $l in *'"method":"thread/resume"'*'"approvalPolicy":"never"'*'"excludeTurns":true'*'"model":"gpt-x"'*'"sandbox":"read-only"'*'"threadId":"@THREAD@"'*) ;; *) exit 1 ;; esac
+case $l in *'"web_search":"disabled"'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"id":3,"result":{"thread":{"id":"@THREAD@"},"reasoningEffort":"high"}}'
 read -r l; case $l in *'"method":"thread/compact/start"'*'"params":{"threadId":"@THREAD@"}'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"method":"turn/started","params":{"threadId":"@THREAD@","turn":{"id":"tc","status":"inProgress"}}}'

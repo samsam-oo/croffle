@@ -94,10 +94,12 @@ case "$cli" in
         has ClientRequest.json initialize account/read thread/start thread/resume \
             turn/start turn/steer turn/interrupt
         has ServerRequest.json item/tool/call
-        has ServerNotification.json item/agentMessage/delta item/completed turn/completed error
+        has ServerNotification.json item/agentMessage/delta item/started item/completed turn/completed error
         jq -e '.definitions
             | (.ThreadStartParams.properties | has("dynamicTools") and has("environments")
-                and has("ephemeral") and has("sandbox") and has("approvalPolicy"))
+                and has("ephemeral") and has("sandbox") and has("approvalPolicy")
+                and has("useSearchMcp"))
+            and (.ThreadResumeParams.properties | has("useSearchMcp"))
             and (.TurnStartParams.properties | has("environments") and has("additionalContext"))
             and (.TurnSteerParams.required | index("expectedTurnId") != null
                 and index("input") != null and index("threadId") != null)

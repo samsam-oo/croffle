@@ -234,7 +234,7 @@ use crate::settings::{self, Approvals};
 
 pub(crate) mod asking;
 mod bots;
-mod browser;
+pub(super) mod browser;
 mod channel;
 mod focus;
 mod friends;

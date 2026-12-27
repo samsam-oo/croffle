@@ -647,6 +647,19 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
         "assistant",
         "Yes, the new disk arrives Friday. I couldn't open the attached invoice.",
       ],
+      ["user", "How do I recycle the old disk?"],
+      ["ai_started"],
+      ...step(
+        '/web search {"query":"hard drive recycling and secure disposal","sources":["example.com","example.org"]}',
+        0,
+      ),
+      ...step('/web read {"sources":["example.com"]}', 0),
+      ["ai_tool", '/web read {"sources":["example.org"]}'],
+      ["error", "unavailable", SELF, undefined, 0],
+      [
+        "assistant",
+        "Erase it first, then take it to an electronics recycler. See the [disposal guide](https://example.com/guide).",
+      ],
       ["user", "How much disk is left?"],
       ["ai_started"],
       ...step("/nodes list", 31),
@@ -719,7 +732,8 @@ interface Demo
  * under its count: three show running in Atlas, done in Wren, and with a
  * failure in Quill; a single call shows in Juniper and Wren. Atlas also has
  * a run that reads and updates each kind of memory, and one that pages
- * through Gmail's tools, calls two, and opens a site. Juniper's pinned
+ * through Gmail's tools, calls two, and opens a site, then a web search
+ * with one successful and one failed page read. Juniper's pinned
  * Weekly report waits for a choice of Gmail accounts (see `HELD` and
  * api.ts), and each chat of `MANAGED` for its change to be approved.
  */

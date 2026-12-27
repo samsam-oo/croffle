@@ -221,7 +221,7 @@ implemented. Start with [CONTEXT.md](../CONTEXT.md).
 | [security.md](security.md) | Threat-model notes, security rules, and M1 to M7 boundaries, MCP servers, also through a node, their OAuth sign-in, integrations, channel connections, connected apps, and notifications included (living skeleton). |
 | [documents.md](documents.md) | [Bot profile and memory browser](documents.md#bot-profile), bot documents and the shared USER profile: the `POST /api/bots/profile`, `POST /api/documents` and `/doc` reference, where something belongs, the built-in memory skill and guides, the agent's `/history`, `/task`, `/thread` (notes for one chat), `/ask` (questions to the user), `/skill`, `/nodes`, `/schedule` (with `POST /api/schedules`), `/bots`, `/room call`, `/mcp`, and `/manage` (the AI setting up croffle itself, with its permission per bot), search, the embedding service, Capture, Consolidation, [Dream](documents.md#dream), and Skill Learning with their settings per bot, upgrades, cost, and verification limits. |
 | [channels.md](channels.md) | Discord and Slack bots and webhooks: setup, per-bot tool permissions, attachment uploads and downloads, memory and profile, who is speaking, what the bot learns from Discord, raw API scope and approval behavior, who may talk to a bot and where, answer/context rules, and the agent's `/discord`, `/slack`, and `/webhook` tools (proposed). |
-| [ai-engines.md](ai-engines.md) | Operating the Codex and Claude Code CLIs: signing in from chat, accounts, models, [context usage, compaction and recovery](ai-engines.md#context-in-long-chats), upgrade, the sign-in start check, and the manual real-CLI check. |
+| [ai-engines.md](ai-engines.md) | Operating the Codex and Claude Code CLIs: signing in from chat, accounts, models, [provider web search](ai-engines.md#provider-web-search), [context usage, compaction and recovery](ai-engines.md#context-in-long-chats), upgrade, the sign-in start check, and the manual real-CLI check. |
 | [SECURITY.md](../SECURITY.md) | How to report a vulnerability. |
 | [adr/0000-template.md](adr/0000-template.md) | Template for new decision records. |
 
@@ -430,6 +430,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0196](adr/0196-ask-several-of-a-friends-bots.md) | Ask several of a friend's bots | proposed; extend 0193 to several bots from one friend, with separate history and consent per bot |
 | [0197](adr/0197-apple-previews-on-private-ips.md) | Apple previews on private IPs | proposed; automatic preview key handoff over private HTTP on iOS and macOS. Supersedes 0194 and amends 0130 item 5 |
 | [0198](adr/0198-add-people-and-bots-to-a-chat.md) | Add people and bots to a chat | proposed; owner chose full shared history without unanimous approval. Supersedes fixed local membership in 0163, 0187 and 0190; extends 0193 and 0196 without sharing private Ask history |
+| [0199](adr/0199-provider-web-search.md) | Provider web search and source reading | proposed; owner chose provider research with visible queries and sources alongside the interactive browser. Amends 0021 and 0023 for these tools only |
 
 
 ## Adding an ADR

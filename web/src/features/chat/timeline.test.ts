@@ -1306,6 +1306,9 @@ describe("buildTimeline with tool details", () => {
       ["/browser open", { host: "example.com" }],
       ["/browser@3 open", { host: "www.example.com" }],
       ["/browser@12 new_tab", { host: "xn--bcher-kva.de" }],
+      ["/web search", { query: "가".repeat(66) + "ab" }],
+      ["/web search", { sources: ["example.com"] }],
+      ["/web read", { sources: ["www.example.com"] }],
     ] as const) {
       expect(step(`${action} ${JSON.stringify(detail)}`)).toEqual([
         action,
@@ -1361,6 +1364,27 @@ describe("buildTimeline with tool details", () => {
       ["/browser open", `{"host":"dana@example.com"}`],
       ["/browser open", `{"host":"127.0.0.1"}`],
       ["/browser open", `{"host":"localhost"}`],
+      ["/web read", `{"query":"${secret}"}`],
+      ["/web read", `{"sources":"example.com"}`],
+      ["/web read", `{"sources":["example.com"],"url":"${secret}"}`],
+      ["/web read", `{"sources":["example.com","example.com"]}`],
+      ["/web search", `{"query":"${secret}","sources":[]}`],
+      ["/web search", `{"query":"${secret}","sources":[1]}`],
+      ["/web search", `{"query":"${secret}","sources":["example.com/path"]}`],
+      ["/web search", `{"sources":["office.internal"]}`],
+      ["/web search", `{"sources":["tenant.example.com"]}`],
+      ["/web search", `{"sources":["127.0.0.1"]}`],
+      [
+        "/web search",
+        `{"sources":["a.co","b.co","c.co","d.co","e.co","f.co"]}`,
+      ],
+      ["/web search", `{"query":"${"가".repeat(67)}"}`],
+      ["/web search", `{"query":"${secret}\\nline"}`],
+      ["/web search", `{"query":"${secret}\u202e"}`],
+      ["/web search", `{"query":"${secret}\u034f"}`],
+      ["/web search", `{"query":"${secret}@example.com"}`],
+      ["/web search", `{"query":"https://example.com/${secret}"}`],
+      ["/web search", `{"query":"token=${secret}"}`],
     ] as const) {
       expect(step(`${action} ${rest}`), rest).toEqual([action, undefined]);
     }

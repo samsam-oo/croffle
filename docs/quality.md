@@ -787,8 +787,13 @@ understand a screen stays unverified until people are tested with it.
   or value and an unknown bot without storing anything, node and
   revoked keys refused, a stored policy winning over the fallback in
   both directions, each category gating only its own actions, a change
-  applying to the next action of a running turn, and a switch to auto
-  leaving pending approvals pending. Since the proposed
+  applying to the next engine action of a running turn, and a switch to
+  auto leaving pending approvals pending. For [provider web search](adr/0199-provider-web-search.md)
+  (proposed), use offline CLI fixtures: distinguish Auto from Manual
+  at launch and on resume, including a policy change and ineligible
+  turns. Check that a reported start prevents fallback, that a completed
+  search or read appears once in chat and on replay, and that unsafe
+  queries, full URLs and raw results stay out of the step. Since the proposed
   [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
   it also means a policy saved with the earlier seven fields reading `mcp`
   as its `commands` and `mcp_setup` as `manual`, the seven-field body

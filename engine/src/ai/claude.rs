@@ -15,7 +15,9 @@
 //! ([`Turn::pictures`](super::Turn::pictures)); those in `user` messages
 //! only echo the user's pictures or tool results and are never forwarded.
 //!
-//! Built-in tools, filesystem settings, slash commands, and every MCP server
+//! Only a web-enabled chat gets built-ins: WebSearch and WebFetch. Their
+//! calls and results are paired by [`web`] and reported as tool steps, not
+//! chat text. Filesystem settings, slash commands, and every MCP server
 //! except one are switched off, so the CLI has no shell (and cannot run the
 //! `croffle` helper command). It reaches nodes and the linked channel rooms
 //! only through the `croffle` tool of an SDK-type MCP server that this module
@@ -75,6 +77,7 @@ use crate::images::Picture;
 
 mod fork;
 mod usage;
+mod web;
 
 pub(super) use fork::compact;
 
@@ -85,24 +88,38 @@ const INIT: &str = "croffle-init";
 /// closes, so the CLI can finish writing the session before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
-/// Flags of every turn, in order. `--tools=` disables every built-in tool,
-/// `--setting-sources=` ignores settings files (and their hooks), and
-/// `dontAsk` refuses any tool that is not pre-allowed instead of prompting.
-pub(super) const ARGS: [&str; 13] = [
-    "-p",
-    "--verbose",
-    "--input-format",
-    "stream-json",
-    "--output-format",
-    "stream-json",
-    "--include-partial-messages",
-    "--setting-sources=",
-    "--disable-slash-commands",
-    "--permission-mode=dontAsk",
-    "--tools=",
-    "--allowedTools=mcp__croffle__croffle",
-    "--strict-mcp-config",
-];
+/// Also used for model discovery and `/compact`: no built-ins.
+pub(super) const ARGS: [&str; 13] = args(false);
+
+/// `--tools` selects built-ins; `--allowedTools` alone would only grant
+/// permission. Never enable the default set. Ignore filesystem settings
+/// and hooks, and refuse any other permission request without prompting.
+const fn args(web: bool) -> [&'static str; 13] {
+    [
+        "-p",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+        "--setting-sources=",
+        "--disable-slash-commands",
+        "--permission-mode=dontAsk",
+        if web {
+            "--tools=WebSearch,WebFetch"
+        } else {
+            "--tools="
+        },
+        if web {
+            "--allowedTools=mcp__croffle__croffle,WebSearch,WebFetch"
+        } else {
+            "--allowedTools=mcp__croffle__croffle"
+        },
+        "--strict-mcp-config",
+    ]
+}
+
 const MCP_CONFIG: &str =
     r#"--mcp-config={"mcpServers":{"croffle":{"type":"sdk","name":"croffle"}}}"#;
 /// Echoes each user message as the CLI takes it, including the task
@@ -167,6 +184,7 @@ pub(super) async fn run_child(
     let mut reader = BufReader::new(process.stdout().take().ok_or(Fault::Unavailable)?);
     turn.send(&mut stdin, &initialize()).await?;
     let mut usage = usage::Usage::default();
+    let mut web = web::Web::default();
     let mut session = None;
     let mut started = false;
     let mut awaiting_failure = false;
@@ -230,6 +248,9 @@ pub(super) async fn run_child(
                 Some("result") => return Err(result_fault(&message)),
                 _ => return Err(Fault::Unavailable),
             }
+        }
+        if turn.web && started {
+            web.observe(&message, turn).await?;
         }
         match message["type"].as_str() {
             Some("control_response") if message["response"]["request_id"] == INIT => {
@@ -570,7 +591,7 @@ fn canonical(text: &str) -> bool {
 /// flag settings, which `--setting-sources=` leaves in place.
 fn configure(command: &mut Command, turn: &Turn<'_>, warm: bool) {
     if turn.has_tool() {
-        command.args(ARGS).arg(MCP_CONFIG);
+        command.args(args(turn.web)).arg(MCP_CONFIG);
     } else {
         command.args(
             ARGS.iter()
@@ -708,6 +729,48 @@ mod tests {
                 .iter()
                 .any(|arg| arg.to_string_lossy().starts_with("--settings"))
         );
+    }
+
+    #[test]
+    fn web_is_an_explicit_pair_of_built_ins_even_on_warm_resume() {
+        let (tx, _rx) = mpsc::channel(1);
+        let mut turn = Turn::new("hi", "", Some(SESSION), &tx, crate::ai::IDLE);
+        turn.app_chat = true;
+        for warm in [false, true] {
+            for web in [false, true] {
+                turn.web = web;
+                let mut command = Command::new("claude");
+                configure(&mut command, &turn, warm);
+                let args: Vec<_> = command
+                    .as_std()
+                    .get_args()
+                    .filter_map(|a| a.to_str())
+                    .collect();
+                let tools: Vec<_> = args
+                    .iter()
+                    .copied()
+                    .filter(|a| a.starts_with("--tools") || a.starts_with("--allowedTools"))
+                    .collect();
+                let expected = if web {
+                    [
+                        "--tools=WebSearch,WebFetch",
+                        "--allowedTools=mcp__croffle__croffle,WebSearch,WebFetch",
+                    ]
+                } else {
+                    ["--tools=", "--allowedTools=mcp__croffle__croffle"]
+                };
+                assert_eq!(tools, expected);
+                for fixed in [
+                    MCP_CONFIG,
+                    "--strict-mcp-config",
+                    "--permission-mode=dontAsk",
+                    "--setting-sources=",
+                    "--disable-slash-commands",
+                ] {
+                    assert!(args.contains(&fixed));
+                }
+            }
+        }
     }
 
     /// Every app chat turn, new or resumed, carries this build's skill with
@@ -943,6 +1006,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_i
                     Piece::Text(text) => seen.push(text),
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
                     Piece::Fallback(next) => seen.push(next),
+                    Piece::Web { label, .. } => seen.push(label),
                     Piece::Steered(steered) => {
                         seen.push(format!("^{}", steered.user()));
                         steered.accept();
@@ -1200,6 +1264,30 @@ printf '%s\n' '{"type":"system","subtype":"init","session_id":"@SESSION@"}'
 "#;
 
     #[tokio::test]
+    async fn an_interrupted_web_call_prevents_fallback_before_its_input_arrives() {
+        let script = format!(
+            "{PRELUDE}{}",
+            r#"
+echo '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"WebSearch","id":"s","input":{}}}}'
+echo '{"type":"result","subtype":"error_during_execution","is_error":true,"api_error_status":429}'
+"#
+        );
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(script.replace("@SESSION@", SESSION))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut turn = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
+        turn.app_chat = true;
+        turn.web = true;
+        assert_eq!(run(command, &turn).await, Err(Fault::Limited));
+        assert!(turn.acted());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn an_opaque_assistant_error_can_precede_the_structured_overflow_reason() {
         use std::process::Stdio;
 
@@ -1274,6 +1362,7 @@ echo '{"type":"result","subtype":"error_during_execution","is_error":true,"termi
                     }
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
                     Piece::Fallback(next) => seen.push(next),
+                    Piece::Web { label, .. } => seen.push(label),
                 }
                 if let Some(input) = input.take() {
                     let _offered = sender.send(input).await;

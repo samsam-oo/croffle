@@ -293,9 +293,17 @@ model=$(printf '%s\n' "$line" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
 case "$line" in *'"effort"'*|*'"serviceTier'*) exit 3 ;; esac
 case "$line" in
 *'"method":"model/list"'*) remember "$@"; catalog ;;
+*'"web_search":"live"'*) web=live ;;
+*'"web_search":"disabled"'*) web=disabled ;;
+*) exit 3 ;;
+esac
+need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"agents":{"enabled":false}' '"useSearchMcp":false'
+# Isolated runs, including lookups with a dynamic tool, have no helper.
+[ -n "$CROFFLE_HELPER_SESSION" ] || [ "$web" = disabled ] || exit 3
+case "$line" in
 *'"method":"thread/resume"'*)
   remember "$@"
-  need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"web_search":"disabled"' '"agents":{"enabled":false}' '"excludeTurns":true'
+  need '"excludeTurns":true'
   # A resumed thread keeps the empty execution environments it started with.
   case "$line" in *'"environments":['[!]]*) exit 3 ;; esac
   asked=$(printf '%s\n' "$line" | sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p')
@@ -316,12 +324,12 @@ case "$line" in
     # tool, is `$REC/start-codex-<tag>`.
     remember "$@"
     printf '%s\n' "$line" > "$REC/start-codex-$tag"
-    need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"web_search":"disabled"' '"agents":{"enabled":false}' '"environments":[]' '"name":"croffle"'
+    need '"environments":[]' '"name":"croffle"'
     printf '%s start %s %s\n' "$tag" "$thread" "${model:--}" >> "$REC/threads-codex" ;;
   *'"ephemeral":true'*)
     # A one-shot review: a throwaway thread without the croffle tool. It
     # is recorded once its request shows that it names no chat.
-    need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"web_search":"disabled"' '"agents":{"enabled":false}' '"environments":[]'
+    need '"web_search":"disabled"' '"environments":[]'
     review=1
     plan=review ;;
   *) exit 3 ;;
@@ -337,6 +345,7 @@ say "{\"method\":\"thread/started\",\"params\":{\"thread\":{\"id\":\"$thread\"}}
 take
 case "$line" in
 *'"method":"thread/compact/start"'*)
+  [ "$web" = disabled ] || exit 3
   need "\"threadId\":\"$thread\""
   printf '%s\n' "$line" >> "$REC/compact-codex-$tag"
   case "$plan" in
@@ -383,6 +392,7 @@ if [ "$plan" != title ]; then
   if [ "$plan" = review ]; then
     printf '%s\n' "$line" >> "$REC/review-codex-$tag"
   else
+    printf '%s\n' "$web" >> "$REC/web-codex-$tag"
     printf '%s\n' "$line" > "$REC/turn-codex-$tag"
   fi
 fi
@@ -403,6 +413,22 @@ reply)
   delta m1 "$tag"
   delta m2 'Bye.'
   say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m2\",\"text\":\"Bye.\"}}}"
+  finish ;;
+web|webfail)
+  [ "$plan" = webfail ] || delta m1 'Checking.'
+  item() { say "{\"method\":\"item/$1\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"webSearch\",\"id\":\"$2\",$3}}}"; }
+  search='"query":"lunar calendar","action":{"type":"search","query":"lunar calendar","queries":["lunar calendar"]}'
+  item started w1 "$search"
+  if [ "$plan" = webfail ]; then fail '"usageLimitExceeded"'; exit 0; fi
+  results='[{"type":"text_result","url":"https://example.com/web-path-marker?q=1","title":"web-title-marker","snippet":"web-body-marker"},{"type":"text_result","url":"https://EXAMPLE.com/other"},{"type":"text_result","url":"https://localhost/private"},{"type":"text_result","url":"https://example.org/info"}]'
+  item completed w1 "$search,\"results\":$results"
+  page='"query":"web-path-marker","action":{"type":"openPage","url":"https://example.com/web-path-marker?q=1"}'
+  item started w2 "$page"
+  item completed w2 "$page"
+  bad="\"query\":\"Bearer $token\",\"action\":{\"type\":\"search\",\"query\":\"Bearer $token\"}"
+  item started w3 "$bad"
+  item completed w3 "$bad,\"status\":\"failed\",\"error\":\"web-error-marker\""
+  delta m2 'Done.'
   finish ;;
 measured|auto-native)
   say "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"tokenUsage\":{\"last\":{\"totalTokens\":12345},\"total\":{\"totalTokens\":987654},\"modelContextWindow\":200000}}}"
@@ -611,10 +637,14 @@ args=" $* "
 settings=
 effort=-
 fast=-
+tools=
+allowed=
 want=
 for arg in "$@"; do
   if [ -n "$want" ]; then effort=$arg; want=; continue; fi
   case "$arg" in
+  --tools=*) tools=$arg ;;
+  --allowedTools=*) allowed=$arg ;;
   --effort) want=1; effort= ;;
   --effort=*) effort=${arg#--effort=} ;;
   --settings=*)
@@ -636,6 +666,16 @@ case "$effort" in
   exit 1 ;;
 esac
 case "$tag" in alpha) session=@CLAUDE_ALPHA@ ;; *) session=@CLAUDE_BRAVO@ ;; esac
+# The only allowed addition to the croffle server is the pair of web
+# tools. A lookup may have the server, but like a review has no helper.
+web=disabled
+case "$tools $allowed" in
+'--tools= '|'--tools= --allowedTools=mcp__croffle__croffle') ;;
+'--tools=WebSearch,WebFetch --allowedTools=mcp__croffle__croffle,WebSearch,WebFetch')
+  [ -n "$CROFFLE_HELPER_SESSION" ] || exit 3
+  web=live ;;
+*) exit 3 ;;
+esac
 # A one-shot review runs without the croffle server and keeps no session.
 fork=
 case "$args" in
@@ -645,11 +685,10 @@ case "$args" in
   case "$args" in *' --mcp-config='*|*' --no-session-persistence '*|*' --allowedTools='*) exit 3 ;; esac
   fork=1
   review= ;;
-*' --mcp-config='*) review=; remember "$@" ;;
+*' --mcp-config='*) [ -n "$allowed" ] || exit 3; review=; remember "$@" ;;
 *)
   review=1
   case "$args" in *' --allowedTools='*) exit 3 ;; esac
-  case "$args" in *' --tools= '*) ;; *) exit 3 ;; esac
   case "$args" in *' --no-session-persistence '*) ;; *) exit 3 ;; esac
   [ -z "$resume" ] || exit 3 ;;
 esac
@@ -736,10 +775,13 @@ elif [ -n "$review" ]; then
 else
   # The last turn of the account, and this run's alone, which runs of
   # the account at the same time do not overwrite.
+  printf '%s\n' "$web" >> "$REC/web-claude-$tag"
   printf '%s\n' "$line" > "$REC/turn-claude-$tag"
   printf '%s\n' "$line" > "$REC/run-claude-$tag-$$-turn"
 fi
-say "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\",\"tools\":[\"mcp__croffle__croffle\"],\"mcp_servers\":[{\"name\":\"croffle\",\"status\":\"connected\"}],\"model\":\"fake\"}"
+native=
+[ "$web" != live ] || native=',"WebSearch","WebFetch"'
+say "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\",\"tools\":[\"mcp__croffle__croffle\"$native],\"mcp_servers\":[{\"name\":\"croffle\",\"status\":\"connected\"}],\"model\":\"fake\"}"
 event() { say "{\"type\":\"stream_event\",\"session_id\":\"$session\",\"uuid\":\"3c1d1f2e-0000-4000-8000-000000000001\",\"parent_tool_use_id\":$1,\"event\":$2}"; }
 delta() { event null "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$1\"}}"; }
 finish() { say "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":1,\"num_turns\":1,\"result\":\"$1\",\"session_id\":\"$session\"}"; }
@@ -761,6 +803,19 @@ limit)
   say '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}'
   say "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"limit reached for $token\"}]},\"error\":\"rate_limit\",\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
   fail 429 ;;
+web|webfail)
+  [ "$plan" = webfail ] || delta 'Checking.'
+  use_web() { say "{\"type\":\"assistant\",\"session_id\":\"$session\",\"parent_tool_use_id\":null,\"message\":{\"role\":\"assistant\",\"model\":\"fake\",\"usage\":{\"input_tokens\":100},\"content\":[{\"type\":\"tool_use\",\"id\":\"$1\",\"name\":\"$2\",\"input\":$3}]}}"; }
+  result() { say "{\"type\":\"user\",\"session_id\":\"$session\",\"parent_tool_use_id\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$1\",\"is_error\":$2,\"content\":\"$3\"}]},\"tool_use_result\":$4}"; }
+  use_web toolu_1 WebSearch '{"query":"lunar calendar"}'
+  if [ "$plan" = webfail ]; then fail 429; exit 0; fi
+  result toolu_1 false web-body-marker '{"query":"lunar calendar","results":[{"tool_use_id":"srvtoolu_1","content":[{"url":"https://example.com/web-path-marker?q=1","title":"web-title-marker"},{"url":"https://EXAMPLE.com/other"},{"url":"https://localhost/private"},{"url":"https://example.org/info"}]}]}'
+  use_web toolu_2 WebFetch '{"url":"https://example.com/web-path-marker?q=1","prompt":"web-prompt-marker"}'
+  result toolu_2 false web-body-marker '{"code":200,"result":"web-body-marker","url":"https://example.com/web-path-marker?q=1"}'
+  use_web toolu_3 WebSearch "{\"query\":\"Bearer $token\"}"
+  result toolu_3 true web-error-marker null
+  delta '\n\nDone.'
+  finish 'Done.' ;;
 hot)
   delta 'answer seven'
   say "{\"type\":\"assistant\",\"message\":{\"model\":\"fake\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer seven\"}],\"usage\":{\"input_tokens\":5000,\"cache_creation_input_tokens\":400,\"cache_read_input_tokens\":160000,\"output_tokens\":32}},\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
@@ -1067,8 +1122,8 @@ impl Fakes {
     /// [`Fakes::actions`]), `parallel` (runs [`Fakes::actions`] all at
     /// once, taking steering meanwhile), `loop` (runs [`Fakes::action`] over
     /// and over without end), `heed` (the same until a call fails, then
-    /// ends the reply), `pictures` (answers
-    /// [`Fakes::pictures`]),
+    /// ends the reply), `pictures` (answers [`Fakes::pictures`]), `web`
+    /// (search, read, failed search), `webfail` (limit after search starts),
     /// `helper` (runs [`Fakes::helper`]), `deltas`
     /// (Claude only, streams [`Fakes::deltas`]), `leak`, or `lost`
     /// (forgets the resumed session). `overflow` exceeds a resumed

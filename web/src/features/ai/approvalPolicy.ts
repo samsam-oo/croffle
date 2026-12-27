@@ -4,7 +4,8 @@
  * without a stored policy follows the engine's `CROFFLE_APPROVAL_MODE`,
  * except that `mcp_setup` starts on `manual`; the engine reports every bot's
  * effective policy, with every kind also for a policy stored before `mcp` and
- * `mcp_setup` existed, and a stored one applies from the bot's next action.
+ * `mcp_setup` existed. Changes apply from the bot's next action, or its
+ * next reply for direct web access under `computer`.
  * Loaded and saved by policyAutosave.ts.
  */
 import { invalid, record, type Json } from "../connection/http";

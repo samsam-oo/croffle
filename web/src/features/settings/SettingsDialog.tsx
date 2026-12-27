@@ -320,7 +320,7 @@ const BOT_ITEMS: readonly SettingsShellItem[] = [
     id: APPROVALS_ID,
     title: "Approvals",
     keywords:
-      "approval mode auto manual ask confirm risky commands files mcp tools setup servers add connect computer use channel messages soul skills schedules bot handoffs delegate",
+      "approval mode auto manual ask confirm risky commands files mcp tools setup servers add connect computer use browser web search read pages channel messages soul skills schedules bot handoffs delegate",
   },
   {
     id: PERMISSIONS_ID,
