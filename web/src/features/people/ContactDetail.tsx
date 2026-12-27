@@ -18,9 +18,12 @@ import {
   type QuickAction,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { PickerChoice, PickerFrame, usePickerSearch } from "../chat/Picker";
 import { reveal } from "../chat/text";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
+import { searchKey } from "../roster/TreeDialogModel";
+import { useWide } from "../shell/useWide";
 import { BotAccess, type Shared } from "./BotAccess";
 import { PersonHeading } from "./ProfileAvatar";
 import {
@@ -160,21 +163,54 @@ function ShareBots({
   contact,
   choices,
 }: Pick<Props, "api" | "contact"> & { readonly choices: readonly Choice[] }) {
+  const wide = useWide();
+  const filter = usePickerSearch(wide);
   const trigger = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState<readonly Choice[] | null>(null);
   if (selected === null && choices.length === 0) return null;
 
   // Never silently submit a subset or substitute a newly numbered namesake.
+  const sameChoice = (a: Choice, b: Choice) =>
+    a.id === b.id && a.name === b.name && a.label === b.label;
   const stale =
-    selected?.some(
-      (bot) =>
-        !choices.some(
-          (item) =>
-            item.id === bot.id &&
-            item.name === bot.name &&
-            item.label === bot.label,
-        ),
-    ) ?? false;
+    selected?.some((bot) => !choices.some((item) => sameChoice(item, bot))) ??
+    false;
+  const term = selected ? searchKey(filter.query) : "";
+  const matches = !term
+    ? choices
+    : choices.filter(({ label }) => searchKey(label).includes(term));
+  const hidden =
+    term || stale
+      ? selected?.filter(
+          (bot) => !matches.some((item) => sameChoice(item, bot)),
+        )
+      : null;
+  function cancel() {
+    if (!api.busy) setSelected(null);
+  }
+  function rows(items: readonly Choice[], selection: readonly Choice[]) {
+    return items.map((bot) => {
+      const checked = selection.some((item) => sameChoice(item, bot));
+      return (
+        <PickerChoice
+          key={bot.id}
+          label={bot.label}
+          avatar={<BotAvatar name={bot.name} />}
+          checked={checked}
+          disabled={
+            api.busy || stale || (!checked && selection.length >= MAX_ROOM_BOTS)
+          }
+          onSelect={() => {
+            setSelected(
+              checked
+                ? selection.filter(({ id }) => id !== bot.id)
+                : [...selection, bot],
+            );
+          }}
+        />
+      );
+    });
+  }
   async function share(selection: readonly Choice[]) {
     try {
       await api.social({
@@ -197,6 +233,7 @@ function ShareBots({
           aria-haspopup="dialog"
           disabled={api.busy}
           onClick={() => {
+            filter.searchFor("");
             setSelected([]);
           }}
         >
@@ -206,92 +243,89 @@ function ShareBots({
       <Dialog
         open={selected !== null}
         onOpenChange={(shown) => {
-          if (!shown) setSelected(null);
+          if (!shown) cancel();
         }}
       >
         {selected ? (
-          <DialogContent
-            className="wrap-anywhere"
-            onCloseAutoFocus={(event) => {
-              if (trigger.current?.isConnected) {
-                event.preventDefault();
-                trigger.current.focus({ preventScroll: true });
-              }
-            }}
-          >
-            <DialogHeader>
-              <DialogTitle>Share bots with @{contact.username}</DialogTitle>
-              <DialogDescription>
+          <PickerFrame
+            title={`Share bots with @${contact.username}`}
+            count={
+              <span role="status">
+                {selected.length}/{MAX_ROOM_BOTS} selected
+              </span>
+            }
+            description={
+              <>
                 Only @{contact.username} can ask. Replies use your AI quota and
                 may reveal private memory. Stop sharing anytime.
-              </DialogDescription>
-            </DialogHeader>
+              </>
+            }
+            group="Bots to share"
+            wide={wide}
+            disabled={api.busy}
+            rowCount={choices.length}
+            searchLabel="Search bots"
+            filter={filter}
+            onBack={cancel}
+            trigger={trigger}
+            rows={
+              <>
+                {matches.length > 0 ? (
+                  <ul aria-label="My bots">{rows(matches, selected)}</ul>
+                ) : (
+                  <p
+                    role="status"
+                    className="
+                      px-2 py-4 text-center text-base text-muted-foreground
+                    "
+                  >
+                    {choices.length ? "No matching bots" : "No bots available"}
+                  </p>
+                )}
+                {hidden?.length ? (
+                  <>
+                    <p className="px-2 py-1 text-base text-muted-foreground">
+                      Selected bots
+                    </p>
+                    <ul aria-label="Selected bots">{rows(hidden, selected)}</ul>
+                  </>
+                ) : null}
+              </>
+            }
+          >
             <div
               className="
-                flex max-h-1/2 scroll-p-1 flex-col gap-1 overflow-y-auto p-1
+                shrink-0 border-t border-border px-4 py-3
+                phone-stage:py-1
+                recipient-short:max-lg:py-0
               "
             >
-              {choices.map((bot) => {
-                const pressed = selected.some(({ id }) => id === bot.id);
-                return (
-                  <Button
-                    key={bot.id}
-                    variant="ghost"
-                    className="
-                      gap-3 text-left whitespace-normal
-                      aria-pressed:bg-secondary aria-pressed:text-foreground
-                      aria-pressed:hover:bg-muted
-                      aria-pressed:hover:text-foreground
-                      aria-pressed:active:bg-secondary
-                    "
-                    aria-pressed={pressed}
-                    disabled={
-                      api.busy ||
-                      stale ||
-                      (!pressed && selected.length >= MAX_ROOM_BOTS)
-                    }
-                    onClick={() => {
-                      setSelected(
-                        pressed
-                          ? selected.filter(({ id }) => id !== bot.id)
-                          : [...selected, bot],
-                      );
-                    }}
-                  >
-                    <BotAvatar name={bot.name} />
-                    <bdi className="min-w-0 flex-1 wrap-anywhere">
-                      {bot.label}
-                    </bdi>
-                    {pressed ? (
-                      <Check aria-hidden="true" className="size-5 shrink-0" />
-                    ) : null}
-                  </Button>
-                );
-              })}
+              {stale && !api.busy ? (
+                <p role="alert" className="pb-2 text-base text-destructive">
+                  Your selection changed. Cancel and choose again.
+                </p>
+              ) : null}
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  className="text-base"
+                  variant="secondary"
+                  disabled={api.busy}
+                  onClick={cancel}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  className="text-base"
+                  disabled={api.busy || stale || selected.length === 0}
+                  onClick={() => {
+                    void share(selected);
+                  }}
+                >
+                  Share
+                </Button>
+              </div>
             </div>
-            {stale && !api.busy ? (
-              <p role="alert">
-                Your selection changed. Cancel and choose again.
-              </p>
-            ) : choices.length > MAX_ROOM_BOTS ? (
-              <p className="text-sm text-muted-foreground">
-                Up to {MAX_ROOM_BOTS} bots
-              </p>
-            ) : null}
-            <DialogFooter>
-              <DialogClose asChild>
-                <Button variant="secondary">Cancel</Button>
-              </DialogClose>
-              <Button
-                disabled={api.busy || stale || selected.length === 0}
-                onClick={() => {
-                  void share(selected);
-                }}
-              >
-                Share
-              </Button>
-            </DialogFooter>
-          </DialogContent>
+          </PickerFrame>
         ) : null}
       </Dialog>
     </>

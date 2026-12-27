@@ -31,7 +31,7 @@ const UNCHOSEN = "Choose an account";
  */
 export const STEP_ROW = `
   col-span-3 col-start-1 min-w-0
-  sm:col-span-2 sm:col-start-2
+  lg:col-span-2 lg:col-start-2
 `;
 
 /** The models of a step's account: null while loading, empty if unknown. */
@@ -124,7 +124,7 @@ export function retuned(models: Models, tuning: Tuning, model: string): Tuning {
  * focus leaving the button and the list (Tab), closes it without moving the
  * focus.
  *
- * Its box is an item of the card's three-column grid: from `sm` up, the
+ * Its box is an item of the card's three-column grid: from `lg` up, the
  * header line's middle cell; on a phone, a full row under the header line,
  * so a long account name stays readable beside the step's actions.
  */
@@ -176,7 +176,7 @@ export function AccountPicker({
       ref={root}
       className="
         relative col-span-3 col-start-1 row-start-2 flex min-w-0
-        sm:col-span-1 sm:col-start-2 sm:row-start-1
+        lg:col-span-1 lg:col-start-2 lg:row-start-1
       "
       data-settings-escape={shown ? "" : undefined}
       onKeyDown={onKeyDown}
@@ -197,22 +197,47 @@ export function AccountPicker({
           else setOpen(true);
         }}
         className={cn(
-          "max-w-full min-w-0 shrink px-2 text-sm",
+          `
+            max-w-full min-w-0 shrink px-2 text-sm
+            max-lg:py-1 max-lg:text-left max-lg:text-lg max-lg:wrap-anywhere
+            max-lg:whitespace-normal
+          `,
           picked === null ? "text-muted-foreground" : "text-foreground",
         )}
       >
         {picked === null || picked.account === null ? (
-          <span className="min-w-0 truncate">{current}</span>
+          <span
+            className="
+              min-w-0
+              lg:truncate
+            "
+          >
+            {current}
+          </span>
         ) : (
-          <>
-            {/* The visible text reads as the name ends: "Work (Codex)". */}
-            <span className="min-w-0 truncate">
+          <span
+            className="
+              min-w-0
+              lg:contents
+            "
+          >
+            <span
+              className="
+                min-w-0
+                lg:truncate
+              "
+            >
               {picked.account.label}
             </span>{" "}
-            <span className="shrink-0 font-normal text-muted-foreground">
+            <span
+              className="
+                shrink-0 font-normal text-muted-foreground
+                max-lg:text-base
+              "
+            >
               {`(${PROVIDER_NAMES[picked.provider]})`}
             </span>
-          </>
+          </span>
         )}
         <ChevronDownIcon
           aria-hidden="true"
@@ -251,6 +276,8 @@ export function AccountPicker({
                 aria-pressed={pressed}
                 className="
                   w-full min-w-0 justify-start px-2 text-sm font-normal
+                  max-lg:gap-2 max-lg:py-1 max-lg:text-left max-lg:text-lg
+                  max-lg:wrap-anywhere max-lg:whitespace-normal
                 "
                 onClick={() => {
                   close();
@@ -261,7 +288,14 @@ export function AccountPicker({
                   aria-hidden="true"
                   className={cn("size-4 shrink-0", !pressed && "invisible")}
                 />
-                <span className="min-w-0 truncate">{choice.name}</span>
+                <span
+                  className="
+                    min-w-0
+                    lg:truncate
+                  "
+                >
+                  {choice.name}
+                </span>
               </Button>
             );
           })}
@@ -322,6 +356,7 @@ export function ModelPicker({
   return (
     <SettingsSelect
       data-model={number}
+      mobileField
       aria-label={`Model ${String(number)}`}
       disabled={disabled}
       value={custom ? CUSTOM : model}
@@ -377,6 +412,7 @@ export function CustomModel({
     <div className="flex min-w-0 flex-col gap-1">
       <Input
         data-custom={number}
+        className="max-lg:text-lg"
         aria-label={`Custom model ID ${String(number)}`}
         aria-invalid={invalid !== null}
         aria-describedby={invalid === null ? undefined : problemId}
@@ -406,12 +442,20 @@ export function CustomModel({
         <span
           id={problemId}
           role="alert"
-          className="px-1 text-sm text-destructive"
+          className="
+            px-1 text-sm text-destructive
+            max-lg:text-base
+          "
         >
           {invalid}
         </span>
       ) : typing === null ? null : (
-        <span className="px-1 text-sm text-muted-foreground">
+        <span
+          className="
+            px-1 text-sm text-muted-foreground
+            max-lg:text-base
+          "
+        >
           {remote
             ? "Changed on another device. Press Enter to keep yours."
             : `Any model ID ${name} accepts. Saved on Enter or when you leave the field.`}

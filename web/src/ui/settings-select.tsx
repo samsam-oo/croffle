@@ -34,6 +34,8 @@ export type SettingsSelectProps = Omit<
 > & {
   readonly value: string | number;
   readonly options: readonly SettingsSelectOption[];
+  /** Use input-sized text and let long selected values wrap below `lg`. */
+  readonly mobileField?: boolean;
   /** Another option was picked; its value as a string, as a select's is. */
   readonly onValueChange: (value: string) => void;
 };
@@ -108,6 +110,7 @@ export function SettingsSelect({
   value,
   options,
   onValueChange,
+  mobileField = false,
   onKeyDown,
   ...props
 }: SettingsSelectProps) {
@@ -362,25 +365,36 @@ export function SettingsSelect({
             event.preventDefault();
           }
         }}
-        className="
-          inline-flex min-h-8 max-w-full min-w-0 cursor-pointer items-center
-          gap-1 rounded-lg bg-input py-1 pr-2 pl-3 text-left text-base
-          text-foreground transition-colors duration-150 ease-standard
-          select-none
-          hover:bg-muted
-          focus-visible:outline-2 focus-visible:outline-offset-2
-          focus-visible:outline-ring
-          disabled:cursor-not-allowed disabled:opacity-50
-          aria-expanded:bg-muted
-          aria-invalid:inset-ring-2 aria-invalid:inset-ring-destructive
-          pointer-coarse:min-h-11 pointer-coarse:text-lg
-        "
+        className={cn(
+          `
+            inline-flex min-h-8 max-w-full min-w-0 cursor-pointer items-center
+            gap-1 rounded-lg bg-input py-1 pr-2 pl-3 text-left text-base
+            text-foreground transition-colors duration-150 ease-standard
+            select-none
+            hover:bg-muted
+            focus-visible:outline-2 focus-visible:outline-offset-2
+            focus-visible:outline-ring
+            disabled:cursor-not-allowed disabled:opacity-50
+            aria-expanded:bg-muted
+            aria-invalid:inset-ring-2 aria-invalid:inset-ring-destructive
+            pointer-coarse:min-h-11 pointer-coarse:text-lg
+          `,
+          mobileField && "max-lg:text-lg",
+        )}
       >
         <span
-          className="
-            min-w-0 truncate
-            max-sm:wrap-break-word max-sm:whitespace-normal
-          "
+          className={cn(
+            "min-w-0",
+            mobileField
+              ? `
+                max-lg:wrap-anywhere max-lg:whitespace-normal
+                lg:truncate
+              `
+              : `
+                truncate
+                max-sm:wrap-break-word max-sm:whitespace-normal
+              `,
+          )}
         >
           {selected?.label}
         </span>
@@ -435,6 +449,7 @@ export function SettingsSelect({
                     data-active:bg-popover-active
                     pointer-coarse:min-h-11 pointer-coarse:text-lg
                   `,
+                  mobileField && "max-lg:text-lg",
                   chosen && "font-medium",
                 )}
               >

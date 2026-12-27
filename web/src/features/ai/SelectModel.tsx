@@ -59,7 +59,11 @@ export function SelectModelButton({ onOpen }: { readonly onOpen: () => void }) {
         variant="ghost"
         size="sm"
         aria-haspopup="dialog"
-        className="max-w-full min-w-0 shrink rounded-full px-2 text-sm"
+        className="
+          max-w-full min-w-0 shrink rounded-full px-2 text-base
+          whitespace-normal
+          lg:text-sm
+        "
         onClick={(event) => {
           // Safari does not focus a pressed button, and closing the dialog
           // gives the focus back to what had it.
@@ -67,7 +71,14 @@ export function SelectModelButton({ onOpen }: { readonly onOpen: () => void }) {
           onOpen();
         }}
       >
-        <span className="min-w-0 truncate">Select model</span>
+        <span
+          className="
+            min-w-0 wrap-anywhere
+            lg:truncate
+          "
+        >
+          Select model
+        </span>
         <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0" />
       </Button>
     </div>
@@ -121,7 +132,13 @@ function AccountModels({
         sm:max-lg:pointer-coarse:landscape:gap-1
       "
     >
-      <div id={nameId} className="text-sm font-medium wrap-anywhere">
+      <div
+        id={nameId}
+        className="
+          text-lg font-medium wrap-anywhere
+          lg:text-sm
+        "
+      >
         {name}
       </div>
       {options.map(({ id, label }) => (
@@ -130,7 +147,7 @@ function AccountModels({
           type="radio"
           name={radioName}
           value={`${String(accountId)}:${id}`}
-          label={label}
+          label={<span className="max-lg:text-lg">{label}</span>}
           checked={picked?.model === id}
           disabled={disabled}
           onCheckedChange={() => {
@@ -144,7 +161,12 @@ function AccountModels({
         />
       ))}
       {signedIn && (models === null || models.length === 0) ? (
-        <p className="text-xs text-muted-foreground">
+        <p
+          className="
+            text-base text-muted-foreground
+            lg:text-xs
+          "
+        >
           {models === null
             ? "Loading models…"
             : "Models unavailable. Auto can still be used."}
@@ -298,7 +320,7 @@ export function SelectModelDialog({
       <DialogContent
         className="
           max-h-full overflow-hidden
-          max-lg:gap-3 max-lg:p-4
+          max-lg:gap-3 max-lg:overflow-y-auto max-lg:p-4
           sm:max-lg:pointer-coarse:w-full
           sm:max-lg:pointer-coarse:landscape:gap-0
           sm:max-lg:pointer-coarse:landscape:py-2
@@ -316,20 +338,36 @@ export function SelectModelDialog({
           className="
             -mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain
             p-1
+            max-lg:min-h-12
             sm:max-lg:pointer-coarse:landscape:gap-1
           "
         >
-          <DialogDescription>
+          <DialogDescription
+            className="
+              wrap-anywhere
+              max-lg:text-base
+            "
+          >
             {`Set the default account and model for ${bot.name} across all chats.`}
           </DialogDescription>
           {slower ? (
-            <p className="text-xs text-muted-foreground">
+            <p
+              className="
+                text-base text-muted-foreground
+                lg:text-xs
+              "
+            >
               The accounts it used so far stay as fallbacks, without Fast mode.
               You can turn it on again in Settings once they are signed in.
             </p>
           ) : null}
           {groups.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
+            <p
+              className="
+                text-base text-muted-foreground
+                lg:text-xs
+              "
+            >
               No AI account is signed in. Sign in to one in Settings → AI
               Accounts first.
             </p>
@@ -374,15 +412,20 @@ export function SelectModelDialog({
               className="
                 max-h-24 min-w-0 overflow-y-auto text-sm wrap-anywhere
                 text-destructive
+                max-lg:text-base
                 sm:max-lg:flex-1
                 sm:max-lg:pointer-coarse:landscape:max-h-12
-                sm:max-lg:pointer-coarse:landscape:text-xs
               "
             >
               {problem}
             </p>
           )}
-          <DialogFooter>
+          <DialogFooter
+            className="
+              max-lg:flex-row max-lg:flex-wrap max-lg:justify-end
+              max-lg:*:text-base
+            "
+          >
             <DialogClose asChild>
               <Button variant="secondary" disabled={saving}>
                 Cancel

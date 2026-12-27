@@ -116,7 +116,8 @@ export function usePeople(
     import.meta.env.DEV && window.location.hash === "#design-preview-app";
   const online = engine.status === "online" && !preview;
   const opened = /^shared\/([a-f0-9]{32})$/.exec(route ?? "")?.[1] ?? null;
-  const members = isMembers(useRouteParam("settings"));
+  const settings = useRouteParam("settings");
+  const members = isMembers(settings);
   const home = route === HOME;
   // Contact details have their own Back button, not the root navigation.
   const linked =
@@ -396,7 +397,17 @@ export function usePeople(
     back: route === OTHER ? backToSettings : external ? backToEngines : null,
     contactPage,
     showContact,
-    entry: <FriendsButton home={home} pending={pending} />,
+    entry: (
+      <FriendsButton
+        home={home && settings === null}
+        pending={pending}
+        open={() => {
+          // Settings can also be opened by shortcut from a contact detail.
+          if (settings !== null) showContact("home");
+          navigate("workspace", HOME);
+        }}
+      />
+    ),
     notice: members ? null : notice,
     membersNotice: members ? notice : null,
   };
@@ -405,14 +416,13 @@ export function usePeople(
 function FriendsButton({
   home,
   pending,
+  open,
 }: {
   readonly home: boolean;
   readonly pending: number;
+  readonly open: () => void;
 }) {
   const mobile = useContext(MobileNavigation);
-  const open = () => {
-    show(HOME);
-  };
   const count = pending > 0 ? `${String(pending)} pending` : null;
   if (mobile) {
     return (
@@ -542,9 +552,9 @@ export function PeoplePane({
         >
           <header
             className="
-              flex min-h-12 shrink-0 items-center gap-2 px-3 titlebar-pt-1
-              sm:px-6
-              lg:titlebar-pt-3
+              flex shrink-0 items-center
+              max-lg:pane-header
+              lg:min-h-12 lg:gap-2 lg:px-6 lg:titlebar-pt-3
             "
           >
             {navigation}
@@ -578,7 +588,13 @@ export function PeoplePane({
       >
         {data === null || local === null || thread === undefined ? (
           <>
-            <header className="flex min-h-12 shrink-0 items-center gap-2 px-3">
+            <header
+              className="
+                flex shrink-0 items-center
+                max-lg:pane-header
+                lg:min-h-12 lg:gap-2 lg:px-3
+              "
+            >
               {navigation}
               <h2 className="text-lg font-semibold">Shared chat</h2>
             </header>
@@ -622,6 +638,7 @@ export function PeoplePane({
   }
 
   const home = route === HOME;
+  const root = home && (api === null || people.contactPage === "home");
   const title = home
     ? "Friends"
     : route === OTHER
@@ -667,23 +684,23 @@ export function PeoplePane({
   return (
     <section
       aria-label={title}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+      className={cn(
+        "min-h-0 flex-1 overflow-y-auto overscroll-contain",
+        root && "max-lg:bg-sidebar",
+      )}
     >
       <div
         className={cn(
           `
-            mx-auto flex w-full thread-width flex-col gap-4 px-4
-            sm:px-6
+            mx-auto flex w-full flex-col gap-4 px-4
+            lg:thread-width lg:px-6 lg:pt-8
           `,
-          home && (api === null || people.contactPage === "home")
+          root
             ? `
-              pt-2 pb-4
-              lg:pt-8 lg:safe-bottom
+              pb-4
+              lg:safe-bottom
             `
-            : `
-              pt-3 safe-bottom
-              sm:pt-8
-            `,
+            : "safe-bottom",
         )}
       >
         {home && api !== null ? (
@@ -699,12 +716,23 @@ export function PeoplePane({
           />
         ) : (
           <>
-            <div className="flex min-h-12 items-center gap-2">
+            <div
+              className={cn(
+                `
+                  flex items-center
+                  max-lg:-mx-4
+                  lg:min-h-12 lg:gap-2
+                `,
+                home ? "max-lg:tab-header" : "max-lg:pane-header",
+              )}
+            >
               {navigation}
               <h2
                 className={cn(
                   "text-xl font-semibold",
-                  home && "max-lg:text-2xl max-lg:tracking-tight",
+                  home
+                    ? "max-lg:text-2xl max-lg:tracking-tight"
+                    : "max-lg:text-lg",
                 )}
               >
                 {title}

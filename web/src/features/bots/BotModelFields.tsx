@@ -126,15 +126,24 @@ function SelectField({
   const noteId = useId();
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 items-center justify-between gap-3">
+      <div
+        className="
+          flex min-w-0 items-center justify-between gap-3
+          max-lg:flex-wrap max-lg:gap-y-1
+        "
+      >
         <label
           htmlFor={fieldId}
-          className="shrink-0 text-sm font-medium text-foreground"
+          className="
+            shrink-0 text-sm font-medium text-foreground
+            max-lg:text-base
+          "
         >
           {label}
         </label>
         <SettingsSelect
           id={fieldId}
+          mobileField
           value={value}
           options={options}
           disabled={disabled}
@@ -146,11 +155,24 @@ function SelectField({
         />
       </div>
       {problem !== null ? (
-        <p id={noteId} role="alert" className="text-xs text-destructive">
+        <p
+          id={noteId}
+          role="alert"
+          className="
+            text-xs wrap-anywhere text-destructive
+            max-lg:text-base
+          "
+        >
           {problem}
         </p>
       ) : hint === null ? null : (
-        <p id={noteId} className="text-xs text-muted-foreground">
+        <p
+          id={noteId}
+          className="
+            text-xs text-muted-foreground
+            max-lg:text-base
+          "
+        >
           {hint}
         </p>
       )}
@@ -167,7 +189,12 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
     value;
   if (choice === null && accounts.length === 0) {
     return loaded ? (
-      <p className="text-xs text-muted-foreground">
+      <p
+        className="
+          text-xs text-muted-foreground
+          max-lg:text-base
+        "
+      >
         No AI account is signed in yet.
       </p>
     ) : null;

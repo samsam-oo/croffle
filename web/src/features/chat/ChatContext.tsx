@@ -347,18 +347,33 @@ export function ChatContext({
       >
         <DialogHeader>
           <DialogTitle>Context</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="max-lg:text-base">
             Compacting makes room for new messages. The AI may lose details, but
             your chat history stays intact.
           </DialogDescription>
         </DialogHeader>
         {reading !== null && meter !== null ? (
           <>
-            <div className="flex flex-col gap-2 rounded-xl bg-muted p-4 text-sm">
-              <div className="flex items-center gap-2 font-medium">
+            <div
+              className="
+                flex flex-col gap-2 rounded-xl bg-muted p-4 text-base
+                wrap-anywhere
+                lg:text-sm
+              "
+            >
+              <div
+                className="
+                  flex items-center gap-2 font-medium
+                  max-lg:text-lg
+                "
+              >
                 <Meter reading={reading} fraction={meter.fraction} />
-                {name ??
-                  (account === undefined ? "This chat" : "Account unavailable")}
+                <span className="min-w-0">
+                  {name ??
+                    (account === undefined
+                      ? "This chat"
+                      : "Account unavailable")}
+                </span>
               </div>
               <p className="tabular-nums">{meter.label}</p>
               {reading.kind !== null ? (
@@ -375,7 +390,10 @@ export function ChatContext({
               ) : null}
               <p role="status">{status}</p>
               <Button
-                className="self-start"
+                className="
+                  self-start
+                  max-lg:text-base
+                "
                 disabled={
                   locked ||
                   replying ||
@@ -389,12 +407,22 @@ export function ChatContext({
                 Compact now
               </Button>
             </div>
-            <div className="flex flex-col gap-3 text-sm">
+            <div
+              className="
+                flex flex-col gap-3 text-lg wrap-anywhere
+                lg:text-sm
+              "
+            >
               <h3 className="font-medium">Private chats with {bot}</h3>
               <div className="flex items-center justify-between gap-3">
                 <div>
                   Auto Compact
-                  <p className="text-muted-foreground">
+                  <p
+                    className="
+                      text-muted-foreground
+                      max-lg:text-base
+                    "
+                  >
                     Shorten long conversations while idle. Like manual
                     compaction, this can use paid AI quota.
                   </p>
@@ -411,7 +439,12 @@ export function ChatContext({
               <div className="flex items-center justify-between gap-3">
                 <div>
                   Keep Warm
-                  <p className="text-muted-foreground">
+                  <p
+                    className="
+                      text-muted-foreground
+                      max-lg:text-base
+                    "
+                  >
                     Keep a process ready briefly for a faster reply. Uses
                     memory, not AI quota.
                   </p>
@@ -435,12 +468,23 @@ export function ChatContext({
           </p>
         ) : null}
         {error === null ? null : (
-          <p role="alert" className="text-sm text-destructive">
+          <p
+            role="alert"
+            className="
+              text-base text-destructive
+              lg:text-sm
+            "
+          >
             {error}
           </p>
         )}
         {error !== null || (waiting && poll >= POLLS) ? (
-          <Button variant="secondary" disabled={locked} onClick={refresh}>
+          <Button
+            variant="secondary"
+            disabled={locked}
+            onClick={refresh}
+            className="max-lg:text-base"
+          >
             Refresh context
           </Button>
         ) : null}

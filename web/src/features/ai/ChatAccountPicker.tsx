@@ -67,11 +67,12 @@ function Choice({
       size="sm"
       aria-pressed={pressed}
       className={cn(`
-        w-full justify-start gap-2 rounded-lg px-2 py-1 text-left text-sm
-        font-normal whitespace-normal text-foreground
+        w-full justify-start gap-2 rounded-lg px-2 py-1 text-left text-lg
+        font-normal wrap-anywhere whitespace-normal text-foreground
         aria-pressed:bg-transparent aria-pressed:text-foreground
         aria-pressed:hover:bg-muted aria-pressed:hover:text-foreground
         aria-pressed:active:bg-secondary
+        lg:text-sm
       `)}
       {...props}
     >
@@ -98,7 +99,10 @@ function Hint({
     <span
       id={id}
       aria-hidden="true"
-      className="min-w-0 text-xs wrap-break-word text-muted-foreground"
+      className="
+        min-w-0 text-base wrap-anywhere text-muted-foreground
+        lg:text-xs
+      "
     >
       {children}
     </span>
@@ -114,6 +118,7 @@ function AccountsStep({
   accounts,
   account,
   active,
+  model,
   returned,
   savedName,
   providers,
@@ -124,6 +129,8 @@ function AccountsStep({
   readonly accounts: readonly Account[];
   readonly account: Account;
   readonly active: boolean;
+  /** Current model label, including a pinned custom ID. */
+  readonly model: string;
   /** Whether it takes the place of the models, in a list already open. */
   readonly returned: boolean;
   /** The saved account and model: "Work · Opus". */
@@ -141,7 +148,10 @@ function AccountsStep({
     <div className={cn("flex flex-col gap-0.5", returned && "animate-fade-in")}>
       <div
         aria-hidden="true"
-        className="px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground"
+        className="
+          px-2 pt-1 pb-0.5 text-base font-medium text-muted-foreground
+          lg:text-xs
+        "
       >
         Account
       </div>
@@ -150,7 +160,7 @@ function AccountsStep({
         aria-describedby={defaultHintId}
         onClick={onDefault}
       >
-        <span className="flex min-w-0 flex-col items-start">
+        <span className="flex min-w-0 flex-col">
           <span>Default</span>
           <Hint id={defaultHintId}>{savedName}</Hint>
         </span>
@@ -167,11 +177,26 @@ function AccountsStep({
               onOpen(entry);
             }}
           >
-            <span className="min-w-0 grow wrap-break-word">
+            <span className="min-w-0 grow wrap-anywhere">
               {entry.label}
-              <span className="text-muted-foreground">
+              <span
+                className="
+                  text-muted-foreground
+                  max-lg:text-base
+                "
+              >
                 {` · ${PROVIDER_NAMES[entry.provider]}`}
               </span>
+              {active && entry.id === account.id ? (
+                <span
+                  className="
+                    block text-base text-muted-foreground
+                    lg:hidden
+                  "
+                >
+                  {model}
+                </span>
+              ) : null}
             </span>
             <ChevronRightIcon
               aria-hidden="true"
@@ -192,12 +217,21 @@ function AccountsStep({
               aria-hidden="true"
               className="size-4 shrink-0 text-muted-foreground"
             />
-            <span className="flex min-w-0 flex-col items-start">
-              <span className="wrap-break-word">
-                {`Sign in ${entry.label} again`}
-              </span>
+            <span className="flex min-w-0 flex-col">
+              <span>{`Sign in ${entry.label} again`}</span>
               {active && entry.id === account.id ? (
-                <Hint>This chat's account is signed out</Hint>
+                <>
+                  <Hint>This chat's account is signed out</Hint>
+                  <span
+                    aria-hidden="true"
+                    className="
+                      text-base text-muted-foreground
+                      lg:hidden
+                    "
+                  >
+                    {model}
+                  </span>
+                </>
               ) : null}
             </span>
           </Choice>
@@ -290,7 +324,10 @@ function ModelsStep({
           variant="ghost"
           size="sm"
           aria-label="Back to accounts"
-          className="shrink-0 rounded-lg px-2 text-sm"
+          className="
+            shrink-0 rounded-lg px-2 text-base
+            lg:text-sm
+          "
           onClick={onBack}
         >
           <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" />
@@ -299,8 +336,9 @@ function ModelsStep({
         <span
           aria-hidden="true"
           className="
-            min-w-0 pr-2 text-xs font-medium wrap-break-word
+            min-w-0 pr-2 text-base font-medium wrap-anywhere
             text-muted-foreground
+            lg:text-xs
           "
         >
           {`${account.label} · ${PROVIDER_NAMES[account.provider]}`}
@@ -315,12 +353,25 @@ function ModelsStep({
             onPick(choice.id);
           }}
         >
-          <span className="min-w-0 grow wrap-break-word">{choice.label}</span>
-          {saved === choice.id ? <Hint>Saved</Hint> : null}
+          <span
+            className="
+              flex min-w-0 grow flex-col
+              lg:flex-row lg:items-center lg:gap-2
+            "
+          >
+            <span className="min-w-0 grow wrap-anywhere">{choice.label}</span>
+            {saved === choice.id ? <Hint>Saved</Hint> : null}
+          </span>
         </Choice>
       ))}
       {status === null ? null : (
-        <p role="status" className="px-2 py-1 text-sm text-muted-foreground">
+        <p
+          role="status"
+          className="
+            px-2 py-1 text-base text-muted-foreground
+            lg:text-sm
+          "
+        >
           {status}
         </p>
       )}
@@ -331,8 +382,8 @@ function ModelsStep({
 /**
  * The account and model one chat answers with: a quiet button under the
  * message field naming both ("Work · Opus", filled while the chat has its
- * own), whose list floats 4px above it (`composer-account-popover`) within
- * the message form, so nothing in the flow moves.
+ * own). On mobile the model has the button to itself; opening it shows the
+ * full account and model together. The list floats 4px above the button.
  *
  * The list starts with the accounts: Default (the bot's saved account and
  * model from Settings, clearing the chat's whole pick), every signed-in
@@ -542,7 +593,10 @@ export function ChatAccountPicker({
   return (
     <span
       ref={root}
-      className="composer-account-anchor flex max-w-full min-w-0"
+      className="
+        composer-account-anchor flex max-w-full min-w-0
+        max-lg:self-stretch
+      "
       onKeyDown={onKeyDown}
       onBlur={onBlur}
     >
@@ -563,30 +617,51 @@ export function ChatAccountPicker({
           }
         }}
         className={cn(
-          "max-w-full min-w-0 shrink rounded-full px-2 text-sm",
+          `
+            max-w-full min-w-0 shrink rounded-xl px-1 text-base
+            lg:rounded-full lg:px-2 lg:text-sm
+          `,
           active && "bg-surface text-foreground",
         )}
       >
-        {/* Leave room for the model and context even on the smallest phones. */}
         <span
           className={cn(
             `
-              max-w-24 min-w-0 truncate
-              sm:max-w-full
+              hidden max-w-full min-w-0 truncate
+              lg:block
             `,
             signedOut && "text-destructive line-through",
           )}
         >
           {account.label}
         </span>
-        <span className="shrink-0">·</span>
-        <span className="min-w-0 truncate">{modelText}</span>
+        <span
+          className="
+            hidden shrink-0
+            lg:block
+          "
+        >
+          ·
+        </span>
+        <span
+          className={cn(
+            `
+              min-w-0
+              max-lg:composer-label
+              lg:truncate
+            `,
+            signedOut && "max-lg:text-destructive max-lg:line-through",
+          )}
+        >
+          {modelText}
+        </span>
         <ChevronDownIcon
           aria-hidden="true"
           className={cn(
             `
               size-4 shrink-0 text-muted-foreground transition-transform
               duration-150 ease-standard
+              composer-tight:hidden
             `,
             shown && "rotate-180",
           )}
@@ -605,9 +680,9 @@ export function ChatAccountPicker({
           // Focusable, so a press on its padding keeps the focus inside.
           tabIndex={-1}
           className="
-            composer-account-popover z-overlay flex origin-bottom animate-pop-in
-            flex-col overflow-y-auto overscroll-contain rounded-xl
-            bg-surface-raised p-1 text-foreground shadow-md
+            composer-menu composer-account-popover z-overlay flex origin-bottom
+            animate-pop-in flex-col overflow-y-auto overscroll-contain
+            rounded-xl bg-surface-raised p-1 text-foreground shadow-md
             focus-visible:outline-none
           "
         >
@@ -616,6 +691,7 @@ export function ChatAccountPicker({
               accounts={accounts}
               account={account}
               active={active}
+              model={modelText}
               returned={view.step === "accounts" && view.returned}
               savedName={`${savedAccount.label} · ${savedText}`}
               providers={providers}

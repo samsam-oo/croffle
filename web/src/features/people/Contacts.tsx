@@ -91,7 +91,10 @@ function Directory({
           placeholder="Search by name or @username"
           autoComplete="off"
           spellCheck={false}
-          className="rounded-xl pl-10"
+          className="
+            rounded-xl pl-10
+            max-lg:text-lg
+          "
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
@@ -100,7 +103,12 @@ function Directory({
       </div>
       {!key ? (
         <section className="flex flex-col gap-1">
-          <h3 className="text-sm font-medium text-muted-foreground">
+          <h3
+            className="
+              text-sm font-medium text-muted-foreground
+              max-lg:text-base
+            "
+          >
             My profile
           </h3>
           <PersonRow
@@ -114,7 +122,12 @@ function Directory({
       ) : null}
       {!key && incoming.length > 0 ? (
         <section className="flex flex-col gap-2">
-          <h3 className="flex items-center gap-2 text-sm font-medium">
+          <h3
+            className="
+              flex items-center gap-2 text-sm font-medium
+              max-lg:text-base
+            "
+          >
             Friend requests
             <span className="rounded-full bg-secondary px-2">
               {incoming.length}
@@ -136,12 +149,16 @@ function Directory({
                 aria-label={`Request from @${person.username}`}
                 className="
                   flex gap-2 pl-12
+                  max-lg:flex-wrap
                   sm:pl-0
                 "
               >
                 <Button
                   size="sm"
-                  className="text-sm"
+                  className="
+                    text-sm
+                    max-lg:text-base
+                  "
                   disabled={api.busy}
                   onClick={() => {
                     respond(person.id, "accept");
@@ -152,7 +169,10 @@ function Directory({
                 <Button
                   size="sm"
                   variant="secondary"
-                  className="text-sm"
+                  className="
+                    text-sm
+                    max-lg:text-base
+                  "
                   disabled={api.busy}
                   onClick={() => {
                     respond(person.id, "reject");
@@ -166,7 +186,12 @@ function Directory({
         </section>
       ) : null}
       <section className="flex flex-col gap-1">
-        <h3 className="text-sm font-medium text-muted-foreground">
+        <h3
+          className="
+            text-sm font-medium text-muted-foreground
+            max-lg:text-base
+          "
+        >
           Friends · {friends.length}
         </h3>
         {friends.map((person) => (
@@ -177,12 +202,18 @@ function Directory({
             role="status"
             className="flex flex-col items-center gap-1 py-6 text-center"
           >
-            <p className="font-medium">
+            <p
+              className="
+                font-medium
+                max-lg:text-lg
+              "
+            >
               {key ? "No matching friends" : "No friends yet"}
             </p>
             {key ? (
               <Button
                 variant="ghost"
+                className="max-lg:text-base"
                 onClick={() => {
                   setQuery("");
                 }}
@@ -201,7 +232,10 @@ function Directory({
                 key={relation}
                 variant="secondary"
                 size="sm"
-                className="rounded-full text-sm"
+                className="
+                  rounded-full text-sm
+                  max-lg:text-base
+                "
                 onClick={() => {
                   show(relation);
                 }}
@@ -285,7 +319,16 @@ export function Contacts({
   }, [destination]);
   return (
     <div key={title} className="flex min-w-0 flex-col gap-4">
-      <header className="flex min-h-12 items-center gap-2">
+      <header
+        className={cn(
+          `
+            flex items-center
+            max-lg:-mx-4
+            lg:min-h-12 lg:gap-2
+          `,
+          destination === "home" ? "max-lg:tab-header" : "max-lg:pane-header",
+        )}
+      >
         {destination === "home" ? (
           navigation
         ) : (
@@ -293,6 +336,7 @@ export function Contacts({
             variant="ghost"
             size="icon"
             aria-label="Back to Friends"
+            className="max-lg:pane-back"
             onClick={() => {
               show("home");
             }}
@@ -308,7 +352,9 @@ export function Contacts({
               min-w-0 flex-1 text-xl font-semibold
               focus:outline-none
             `,
-            destination === "home" && "max-lg:text-2xl max-lg:tracking-tight",
+            destination === "home"
+              ? "max-lg:text-2xl max-lg:tracking-tight"
+              : "max-lg:text-lg",
           )}
         >
           {title}
@@ -318,6 +364,7 @@ export function Contacts({
             size="sm"
             className="
               rounded-full px-2 text-sm
+              max-lg:text-base
               sm:px-3
             "
             onClick={() => {

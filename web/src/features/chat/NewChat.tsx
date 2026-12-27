@@ -186,8 +186,7 @@ export function NewChat({
     >
       <div
         className="
-          flex min-h-12 shrink-0 items-center px-3 py-1
-          sm:px-6
+          flex shrink-0 items-center pane-header
           lg:hidden
         "
       >
@@ -195,8 +194,8 @@ export function NewChat({
       </div>
       <div
         className="
-          flex min-h-0 new-chat-offset flex-1 flex-col overflow-y-auto
-          overscroll-contain px-3
+          flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3
+          new-chat-offset
           max-lg:flex-col-reverse
           sm:px-6
         "
@@ -211,10 +210,9 @@ export function NewChat({
           <div
             className="
               flex items-center justify-between gap-2
-              new-chat-short:absolute new-chat-short:top-0
-              new-chat-short:right-3 new-chat-short:left-16 new-chat-short:h-12
-              new-chat-short:sm:right-6 new-chat-short:sm:left-20
-              new-chat-short:pointer-coarse:top-1
+              new-chat-short:absolute new-chat-short:top-1
+              new-chat-short:right-3 new-chat-short:left-12 new-chat-short:ml-3
+              new-chat-short:h-12
             "
           >
             <h2

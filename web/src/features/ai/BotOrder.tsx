@@ -582,6 +582,7 @@ export function BotOrder({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <Button
               data-add
+              className="max-lg:text-base"
               variant="secondary"
               disabled={!canAdd}
               onClick={() => {
@@ -593,7 +594,12 @@ export function BotOrder({
               Add model
             </Button>
             {full ? (
-              <span className="text-sm text-muted-foreground">
+              <span
+                className="
+                  text-sm text-muted-foreground
+                  max-lg:text-base
+                "
+              >
                 {`Up to ${String(api.MAX_STEPS)} models.`}
               </span>
             ) : null}
@@ -617,7 +623,7 @@ const GRIP_SLOT = `
 /**
  * One step of the order as a card on a three-column grid. The header line
  * holds the step's place (drag handle, number, "Primary" or "Fallback"),
- * the account button from `sm` up (on a phone it takes the next row, for
+ * the account button from `lg` up (on mobile it takes the next row, for
  * room), and the actions flush right. Under it, each a row of `STEP_ROW`:
  * the account tray when open, the model line (model, effort, Fast mode)
  * wrapping as room requires, the custom model field, and notes. In the
@@ -708,7 +714,12 @@ function StepCard({
         lifted && "shadow-md",
       )}
     >
-      <span className="col-start-1 row-start-1 flex items-center gap-1">
+      <span
+        className="
+          col-start-1 row-start-1 flex min-w-0 items-center gap-1
+          max-lg:col-span-2 max-lg:flex-wrap
+        "
+      >
         {grip}
         <span
           aria-hidden="true"
@@ -724,10 +735,11 @@ function StepCard({
         >
           {number}
         </span>
-        {/* One width for both words, so every card's columns line up. */}
+        {/* Keep desktop columns aligned regardless of the step's role. */}
         <span
           className="
-            w-16 shrink-0 px-1 text-xs font-medium text-muted-foreground
+            px-1 text-base font-medium wrap-anywhere text-muted-foreground
+            lg:w-16 lg:shrink-0 lg:text-xs
           "
         >
           {primary ? "Primary" : "Fallback"}
@@ -741,7 +753,15 @@ function StepCard({
         defaultOpen={defaultOpen}
         onChange={onAccount}
       />
-      <div className={cn(STEP_ROW, "flex flex-wrap items-center gap-1")}>
+      <div
+        className={cn(
+          STEP_ROW,
+          `
+            flex flex-wrap items-center gap-2
+            lg:gap-1
+          `,
+        )}
+      >
         <ModelPicker
           number={number}
           disabled={provider === null}
@@ -759,7 +779,12 @@ function StepCard({
         {provider === null ? null : (
           <>
             {/* They wrap together, so Fast mode never has its own line. */}
-            <span className="flex max-w-full min-w-0 items-center gap-1">
+            <span
+              className="
+                flex max-w-full min-w-0 items-center gap-2
+                lg:gap-1
+              "
+            >
               <EffortPicker
                 label={`Effort ${label}`}
                 models={models}
@@ -780,16 +805,21 @@ function StepCard({
               ) : null}
             </span>
             {models === null || models.length > 0 ? null : (
-              <span className="px-1 text-sm text-muted-foreground">
+              <span
+                className="
+                  px-1 text-sm text-muted-foreground
+                  max-lg:text-base
+                "
+              >
                 Models unavailable.
               </span>
             )}
-            {/* Only the room left on the line, never a line of its own
-                that would go away again once the models arrive. */}
+            {/* Use only spare space on desktop; on mobile let the status wrap. */}
             {models === null ? (
               <span
                 className="
-                  min-w-0 flex-1 truncate px-1 text-sm text-muted-foreground
+                  min-w-0 px-1 text-base text-muted-foreground
+                  lg:flex-1 lg:truncate lg:text-sm
                 "
               >
                 Loading models…
@@ -817,14 +847,28 @@ function StepCard({
         </div>
       ) : null}
       {note === null ? null : (
-        <p className={cn(STEP_ROW, "px-1 text-sm text-muted-foreground")}>
+        <p
+          className={cn(
+            STEP_ROW,
+            `
+              px-1 text-base text-muted-foreground
+              lg:text-sm
+            `,
+          )}
+        >
           {note}
         </p>
       )}
       {alert === null ? null : (
         <p
           role="alert"
-          className={cn(STEP_ROW, "px-1 text-sm text-destructive")}
+          className={cn(
+            STEP_ROW,
+            `
+              px-1 text-base text-destructive
+              lg:text-sm
+            `,
+          )}
         >
           {alert}
         </p>

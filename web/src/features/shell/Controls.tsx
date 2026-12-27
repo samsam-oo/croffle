@@ -15,8 +15,8 @@ import { ThemeToggle } from "./ThemeToggle";
 
 /**
  * In the rail, keep the pending node count together with Settings as the
- * controls spread out. In the bottom bar, Settings opens the rest of the
- * controls, including the shortcut to pending nodes.
+ * controls spread out. The Settings tab holds the rest of the controls,
+ * including the shortcut to pending nodes.
  */
 export function Controls({
   engine,

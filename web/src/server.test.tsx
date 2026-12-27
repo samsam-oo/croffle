@@ -65,6 +65,15 @@ function open(patch: Partial<Engine>, props: ComponentProps<typeof App> = {}) {
   };
 }
 
+function stubPhone() {
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    media,
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+}
+
 function changeServer() {
   return screen.queryByRole("button", { name: "Change server…" });
 }
@@ -221,20 +230,27 @@ describe("an app that can change its server", () => {
     expect(changeServer()).toBeDisabled();
   });
 
-  it("opens its setup from Settings while offline, passing nothing", async () => {
-    const user = userEvent.setup();
-    open({ status: "offline" });
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
-    await user.click(within(dialog).getByRole("button", { name: "Server" }));
-    const page = within(dialog).getByRole("region", { name: "Server" });
-    expect(within(page).getByText(window.location.origin)).toBeVisible();
+  it.each(["desktop", "phone"])(
+    "opens its setup from Settings offline on %s, passing nothing",
+    async (layout) => {
+      if (layout === "phone") stubPhone();
+      const user = userEvent.setup();
+      open({ status: "offline" });
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      const role = layout === "phone" ? "region" : "dialog";
+      const settings = within(
+        await screen.findByRole(role, { name: "Settings" }),
+      );
+      await user.click(settings.getByRole("button", { name: "Server" }));
+      const page = settings.getByRole("region", { name: "Server" });
+      expect(within(page).getByText(window.location.origin)).toBeVisible();
 
-    await user.click(
-      within(page).getByRole("button", { name: "Change server…" }),
-    );
-    expect(commands()).toEqual([["server_ready"], ["show_server_setup"]]);
-  });
+      await user.click(
+        within(page).getByRole("button", { name: "Change server…" }),
+      );
+      expect(commands()).toEqual([["server_ready"], ["show_server_setup"]]);
+    },
+  );
 
   it("shows the setting that a search or a link names", async () => {
     window.history.replaceState(null, "", "/settings/server/items/server");
@@ -272,12 +288,7 @@ describe("an app that can change its server", () => {
   });
 
   it("can retry server setup without leaving an open chat on a phone", async () => {
-    vi.stubGlobal("matchMedia", (media: string) => ({
-      media,
-      matches: false,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }));
+    stubPhone();
     window.history.replaceState(null, "", "/chats/11");
     const chat = {
       bots: [{ id: 1, name: "Research", sessionId: 11n }],

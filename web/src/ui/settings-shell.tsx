@@ -6,6 +6,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -17,7 +18,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 
 import { Button } from "./button";
 import { cn } from "./cn";
@@ -431,7 +432,7 @@ function RailEntry({
         ENTRY,
         `
           gap-3 text-base
-          max-md:min-h-12
+          max-md:min-h-12 max-md:text-lg
         `,
         result ? "py-2" : "py-1",
         current ? SELECTED : IDLE,
@@ -544,7 +545,7 @@ function RailPages({
                 ENTRY,
                 `
                   gap-3 py-1 text-base
-                  max-md:min-h-12
+                  max-md:min-h-12 max-md:text-lg
                 `,
                 selected ? SELECTED : IDLE,
               )}
@@ -578,7 +579,7 @@ function RailPages({
               IDLE,
               `
                 gap-3 py-1 text-sm text-muted-foreground
-                max-md:min-h-12
+                max-md:min-h-12 max-md:text-base
               `,
             )}
           >
@@ -597,18 +598,59 @@ function RailPages({
   );
 }
 
-interface ListActions {
+interface ShellOptions {
   /** Extra actions before and after the sections, outside search results. */
   readonly listHeader?: ReactNode;
   readonly listFooter?: ReactNode;
+  /** In the workspace, use a tab instead of a dialog on narrow screens. */
+  readonly inline?: boolean;
+  /** Leave the tab from its list or split view. */
+  readonly onExit?: (() => void) | undefined;
+}
+
+function focusSettings(panel: HTMLElement | null, inline: boolean) {
+  const body = panel?.querySelector<HTMLElement>('[data-slot="settings-body"]');
+  let first: HTMLElement | null | undefined;
+  if (body?.dataset["settingsStart"] === "page") {
+    // Missing while the page is still loading.
+    first = body.querySelector<HTMLElement>(
+      '[data-slot="settings-page-title"]',
+    );
+  } else if (!inline && mediaMatches(WIDE, true)) {
+    // Desktop starts in search; a phone keeps its keyboard closed.
+    first = body?.querySelector<HTMLElement>("[data-settings-search]");
+  }
+  // The page may have scrolled to what a link opens on it.
+  (first ?? body)?.focus({ preventScroll: true });
+}
+
+/** Give a field its own Escape, otherwise commit its edit before leaving. */
+function leaveOnEscape(
+  event: globalThis.KeyboardEvent,
+  panel: HTMLElement | null,
+) {
+  const { target } = event;
+  if (
+    target instanceof Element &&
+    target.closest("[data-settings-escape]") !== null
+  ) {
+    event.preventDefault();
+    return false;
+  }
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement && panel?.contains(focused) === true) {
+    focused.blur();
+  }
+  return true;
 }
 
 /**
  * The Settings window: a rail with search and the sections by group beside
- * the shown page, each scrolling on its own. Render it inside a `Dialog`; it
- * brings its own panel, the visible "Settings" title (the dialog's name), and
- * the close button. Its state lives inside the panel, which unmounts on
- * close, so every opening starts with an empty search.
+ * the shown page, each scrolling on its own. Inside a `Dialog` it brings
+ * its own panel, title and close button. With `inline` it fills its place
+ * in the workspace instead, without opening a dialog. A responsive caller
+ * mounts the shell only while Settings is visible, passing `inline` on both
+ * layouts so changes of width keep the same search and unfinished forms.
  *
  * `place` is the page shown, null for the list (without a list beside it,
  * the first page), and `onPlaceChange` asks for another. Both together let
@@ -650,10 +692,9 @@ export function SettingsShell({
   sections,
   place,
   onPlaceChange,
-  listHeader,
-  listFooter,
   children,
-}: ListActions & {
+  ...options
+}: ShellOptions & {
   readonly sections: readonly SettingsShellSection[];
   readonly children: (id: string, subpageId?: number) => ReactNode;
 } & (
@@ -665,71 +706,82 @@ export function SettingsShell({
   )) {
   const contentRef = useRef<HTMLDivElement>(null);
   const descriptionId = useId();
+  const inline = options.inline === true;
+  // Move the portal's container, not its children. Changing the portal
+  // target on resize would remount the page and discard edits. Mount only
+  // once the slot exists, so jumps and focus see a connected document.
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const attach = useCallback(
+    (slot: HTMLDivElement | null) => {
+      if (slot === null) return;
+      if (host === null) {
+        const container = document.createElement("div");
+        container.className = "contents";
+        slot.replaceChildren(container);
+        setHost(container);
+      } else if (host.parentElement !== slot) {
+        slot.append(host);
+      }
+    },
+    [host],
+  );
+  useLayoutEffect(() => {
+    if (host?.isConnected === true) focusSettings(host, inline);
+  }, [host, inline]);
+
+  const body =
+    place === undefined ? (
+      <OwnPlaceBody panelRef={contentRef} sections={sections} {...options}>
+        {children}
+      </OwnPlaceBody>
+    ) : (
+      <SettingsBody
+        panelRef={contentRef}
+        sections={sections}
+        place={place}
+        onPlaceChange={onPlaceChange}
+        {...options}
+      >
+        {children}
+      </SettingsBody>
+    );
+  const slot = <div ref={attach} className="contents" />;
+  const standalone = options.inline === undefined && host === null;
   return (
-    <SettingsDialogContent
-      ref={contentRef}
-      aria-describedby={descriptionId}
-      onOpenAutoFocus={(event) => {
-        // Desktop starts in search; a phone keeps its keyboard closed.
-        event.preventDefault();
-        const body = contentRef.current?.querySelector<HTMLElement>(
-          '[data-slot="settings-body"]',
-        );
-        let first: HTMLElement | null | undefined;
-        if (body?.dataset["settingsStart"] === "page") {
-          // Missing while the page is still loading.
-          first = body.querySelector<HTMLElement>(
-            '[data-slot="settings-page-title"]',
-          );
-        } else if (mediaMatches(WIDE, true)) {
-          first = body?.querySelector<HTMLElement>("[data-settings-search]");
-        }
-        // The page may have scrolled to what a link opens on it.
-        (first ?? body)?.focus({ preventScroll: true });
-      }}
-      onEscapeKeyDown={(event) => {
-        const { target: origin } = event;
-        if (
-          origin instanceof Element &&
-          origin.closest("[data-settings-escape]") !== null
-        ) {
-          event.preventDefault();
-          return;
-        }
-        const focused = document.activeElement;
-        if (
-          focused instanceof HTMLElement &&
-          contentRef.current?.contains(focused) === true
-        ) {
-          focused.blur();
-        }
-      }}
-    >
-      <DialogDescription id={descriptionId} className="sr-only">
-        Choose a section or search for a setting.
-      </DialogDescription>
-      {place === undefined ? (
-        <OwnPlaceBody
-          panelRef={contentRef}
-          sections={sections}
-          listHeader={listHeader}
-          listFooter={listFooter}
-        >
-          {children}
-        </OwnPlaceBody>
+    <>
+      {inline ? (
+        slot
       ) : (
-        <SettingsBody
-          panelRef={contentRef}
-          sections={sections}
-          listHeader={listHeader}
-          listFooter={listFooter}
-          place={place}
-          onPlaceChange={onPlaceChange}
+        <SettingsDialogContent
+          ref={contentRef}
+          aria-describedby={descriptionId}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            focusSettings(contentRef.current, false);
+          }}
+          onCloseAutoFocus={(event) => {
+            // The panel became a tab; focus belongs there, not on the trigger.
+            if (host?.isConnected === true) event.preventDefault();
+          }}
+          onPointerDownOutside={(event) => {
+            // The body is inside the panel in the DOM, but not in React's tree.
+            const target = event.detail.originalEvent.target;
+            if (target instanceof Node && host?.contains(target) === true) {
+              event.preventDefault();
+            }
+          }}
+          onEscapeKeyDown={(event) => {
+            leaveOnEscape(event, contentRef.current);
+          }}
         >
-          {children}
-        </SettingsBody>
+          <DialogDescription id={descriptionId} className="sr-only">
+            Choose a section or search for a setting.
+          </DialogDescription>
+          {standalone ? body : slot}
+        </SettingsDialogContent>
       )}
-    </SettingsDialogContent>
+      {host === null ? null : createPortal(body, host)}
+    </>
   );
 }
 
@@ -739,7 +791,7 @@ function OwnPlaceBody({
   sections,
   children,
   ...actions
-}: ListActions & {
+}: ShellOptions & {
   readonly panelRef: RefObject<HTMLDivElement | null>;
   readonly sections: readonly SettingsShellSection[];
   readonly children: (id: string, subpageId?: number) => ReactNode;
@@ -765,8 +817,10 @@ function SettingsBody({
   onPlaceChange,
   listHeader,
   listFooter,
+  inline = false,
+  onExit,
   children,
-}: ListActions & {
+}: ShellOptions & {
   /** The whole window, which a swipe back on the list moves off the app. */
   readonly panelRef: RefObject<HTMLDivElement | null>;
   readonly sections: readonly SettingsShellSection[];
@@ -999,11 +1053,10 @@ function SettingsBody({
       back(true);
     });
   });
-  useEdgeBack(panelRef, !wide && !detailOpen, () => {
-    // The dialog around the shell closes only through its close button,
-    // whether it keeps its own state or the caller does.
+  useEdgeBack(panelRef, wide ? inline : !detailOpen, () => {
     flushSync(() => {
-      closeRef.current?.click();
+      if (inline) onExit?.();
+      else closeRef.current?.click();
     });
   });
 
@@ -1260,20 +1313,41 @@ function SettingsBody({
 
   return (
     <div
+      ref={inline ? panelRef : undefined}
+      role={inline ? "region" : undefined}
+      aria-label={inline ? "Settings" : undefined}
       data-slot="settings-body"
-      data-settings-start={start}
+      data-settings-start={inline ? (detailOpen ? "page" : "list") : start}
       tabIndex={-1}
       onKeyDown={(event) => {
+        // A dialog opened from this page has its own keys, outside the tab.
+        if (inline && !event.currentTarget.contains(event.target as Node))
+          return;
         if (matchesShortcut(event.nativeEvent, "searchSettings")) {
           event.preventDefault();
           focusSearch();
+        } else if (
+          inline &&
+          event.key === "Escape" &&
+          !event.defaultPrevented &&
+          !event.repeat &&
+          !event.nativeEvent.isComposing &&
+          leaveOnEscape(event.nativeEvent, event.currentTarget)
+        ) {
+          event.preventDefault();
+          if (!wide && detailOpen) back(false);
+          else onExit?.();
         }
       }}
-      className="
-        relative flex min-h-0 flex-1 flex-col
-        focus:outline-none
-        md:flex-row
-      "
+      className={cn(
+        `
+          relative flex min-h-0 flex-1 flex-col
+          focus:outline-none
+          md:flex-row
+        `,
+        inline && "min-w-0 overflow-hidden",
+        inline && (pageShown ? "bg-background" : "bg-sidebar"),
+      )}
     >
       {/* Below md the list and the page share one place, the hidden one kept
           laid out: the list keeps its scroll and shows under a swipe back. */}
@@ -1282,30 +1356,47 @@ function SettingsBody({
         className={cn(
           `
             edge-back-under flex min-h-0 w-full flex-1 flex-col bg-sidebar
-            max-md:absolute max-md:inset-0 max-md:safe-inset
+            max-md:absolute max-md:inset-0
             md:settings-rail-compact md:flex-none
             lg:settings-rail
           `,
+          inline
+            ? `
+              edge-top edge-left
+              max-md:edge-right
+            `
+            : "max-md:safe-inset",
           detailOpen
             ? "max-md:invisible"
             : traded && view.swiped !== true && "max-md:animate-pane-back",
         )}
       >
-        <div
-          className="
-            flex settings-bar shrink-0 items-center px-6 pr-16
-            md:px-5
-          "
-        >
-          <DialogTitle
+        {inline ? (
+          <div
             className="
-              text-xl
-              md:text-lg
+              flex shrink-0 items-center
+              max-lg:tab-header
             "
           >
-            Settings
-          </DialogTitle>
-        </div>
+            <h2 className="text-2xl font-semibold tracking-tight">Settings</h2>
+          </div>
+        ) : (
+          <div
+            className="
+              flex settings-bar shrink-0 items-center px-6 pr-16
+              md:px-5
+            "
+          >
+            <DialogTitle
+              className="
+                text-xl
+                md:text-lg
+              "
+            >
+              Settings
+            </DialogTitle>
+          </div>
+        )}
         <div
           className="
             shrink-0 px-4 pb-1
@@ -1483,31 +1574,47 @@ function SettingsBody({
             flex min-h-0 min-w-0 flex-1 flex-col
             data-edge-back:shadow-md
             max-md:absolute max-md:inset-0 max-md:bg-background
-            max-md:safe-inset
           `,
+          inline
+            ? `
+              edge-top edge-right
+              max-md:edge-bottom max-md:edge-left max-md:nav-bottom
+            `
+            : "max-md:safe-inset",
           detailOpen ? traded && "max-md:animate-pane-in" : "max-md:invisible",
         )}
       >
         <div
-          className="
-            flex settings-bar shrink-0 items-center gap-1 px-2 pr-16
-            md:px-6 md:pr-16
-          "
+          className={cn(
+            "flex shrink-0 items-center",
+            inline
+              ? `
+                max-md:pane-header
+                md:settings-bar md:px-6
+              `
+              : `
+                settings-bar gap-1 px-2 pr-16
+                md:px-6 md:pr-16
+              `,
+          )}
         >
           <Button
             variant="ghost"
-            size="sm"
+            size={inline ? "icon" : "sm"}
             aria-label="Back to settings"
             onClick={() => {
               back(false);
             }}
-            className="
-              gap-0.5 pr-3 pl-1 text-sm text-foreground
-              md:hidden
-            "
+            className={cn(
+              `
+                text-foreground
+                md:hidden
+              `,
+              inline ? "max-md:pane-back" : "gap-0.5 pr-3 pl-1 text-sm",
+            )}
           >
             <ChevronLeftIcon aria-hidden="true" className="size-5" />
-            Settings
+            {inline ? null : "Settings"}
           </Button>
           <span
             aria-hidden="true"
@@ -1555,19 +1662,21 @@ function SettingsBody({
           </div>
         )}
       </div>
-      <div
-        className="
-          absolute top-2 right-2 z-sticky flex
-          max-md:edge-top max-md:edge-right
-          pointer-coarse:top-0 pointer-coarse:right-0
-        "
-      >
-        <DialogClose ref={closeRef} asChild>
-          <Button variant="ghost" size="icon" aria-label="Close">
-            <XIcon aria-hidden="true" className="size-4" />
-          </Button>
-        </DialogClose>
-      </div>
+      {inline ? null : (
+        <div
+          className="
+            absolute top-2 right-2 z-sticky flex
+            max-md:edge-top max-md:edge-right
+            pointer-coarse:top-0 pointer-coarse:right-0
+          "
+        >
+          <DialogClose ref={closeRef} asChild>
+            <Button variant="ghost" size="icon" aria-label="Close">
+              <XIcon aria-hidden="true" className="size-4" />
+            </Button>
+          </DialogClose>
+        </div>
+      )}
     </div>
   );
 }

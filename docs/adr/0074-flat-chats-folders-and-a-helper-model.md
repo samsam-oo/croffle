@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-22
 - Deciders: project owner
+- Proposed [0202](0202-mobile-tabs-and-new-chat.md) amends item 4:
+  on mobile the draft sits at the bottom instead of in the center.
 - Extended by [0163](0163-local-accounts-and-friends.md) (proposed):
   Chats also shows shared rooms, and New chat can address friends.
   The private bot sessions below stay within one account.

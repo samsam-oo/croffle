@@ -204,14 +204,16 @@ export function CreateBotDialog({
             size="sm"
             disabled={disabled}
             className="
-              min-w-0 shrink gap-2 px-2 text-base
+              min-w-min shrink gap-2 px-2 text-base
+              max-sm:max-w-max max-sm:grow max-sm:basis-0 max-sm:gap-1
+              max-sm:px-1
               sm:max-lg:pointer-coarse:phone-stage:w-12
             "
           >
             <Bot aria-hidden="true" className="size-5 shrink-0" />
             <span
               className="
-                truncate
+                whitespace-normal
                 sm:max-lg:pointer-coarse:phone-stage:sr-only
               "
             >

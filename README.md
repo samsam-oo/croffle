@@ -76,9 +76,10 @@ M7 also
 fixes the login for the pinned CLIs and adds a script that starts and
 cancels the real logins in a locally built image, which passed once
 against the M7 image; completing a real sign-in is still unverified.
-Settings is a large window with a side rail, a search for settings, and
-no Save button: each change is stored as you make it (proposed
-[ADR 0026](docs/adr/0026-settings-window-and-autosave.md)). A model is
+Settings has its own tab on phones and a window with a side rail on wide
+screens. Both offer search and save each change as you make it (proposed
+[ADR 0026](docs/adr/0026-settings-window-and-autosave.md) and
+[ADR 0202](docs/adr/0202-mobile-tabs-and-new-chat.md)). A model is
 "Auto" (the CLI's own default) unless Settings sets one, and a small
 "Model for this chat" choice under the message field changes the first
 one for one direct chat on that device only (proposed
@@ -858,6 +859,13 @@ in Settings" under the message field
 
 On a phone, the bottom icons are **Friends**, **Chats**, **Inbox** and
 **Settings**, from left to right. The solid icon marks the current screen.
+On supported devices each tab tap requests light feedback, even if you
+tap the current tab again. All four screens use the same background
+and consistent text sizes for headings and lists.
+Look for **Back** at the top left of conversations and detail pages.
+**Settings** opens a list above the bar. Choose a
+page for a full-screen view, then tap **Back to settings** to switch pages
+or tabs (proposed [ADR 0202](docs/adr/0202-mobile-tabs-and-new-chat.md)).
 In **Chats**, search the list or tap
 **New chat**. Opening a conversation, including a shared chat, gives it
 the full screen. Go back to the list to switch screens.
@@ -873,8 +881,10 @@ like tabs, in an order you set and your devices share (proposed
   [ADR 0101](docs/adr/0101-new-chat-keeps-the-bots-of-the-open-group.md));
   with no chat open, it starts with the bot you used last. **To** opens
   the list of friends and bots with the draft's bots checked. **Add people**
-  opens the same list with nothing checked. If no bot is selected, you
-  start in the recipient list. A message you had not sent
+  opens the same list with nothing checked. On a phone, both open a sheet
+  at the bottom. You write the first message at the bottom of the screen,
+  just as in an existing chat. If no bot is selected, you start in the
+  recipient list. A message you had not sent
   yet stays, with the bots and model chosen for it. The chat is
   created when you send the first message, and it is always a new one
   with its own history, even if you already have a chat with the same
@@ -1371,9 +1381,10 @@ pages you opened. Each address starts with your engine's own, for example
 Earlier links to individual pages and settings still open the corresponding
 section, including `/settings/notifications` and `/settings/mcp`.
 
-Settings opens over your chat, and closing it brings that chat back. Its
-address does not name the chat, so in a new window croffle picks the page
-behind it.
+On wide screens, Settings opens over your chat, and closing it brings
+that chat back. On a phone, Settings is a separate screen. A back swipe
+from its list returns to the previous screen. A Settings link names only
+the setting or page, not the chat you came from.
 
 When you open one channel, node, device, AI account, MCP server, or
 connected Integrations account in Settings, the address names it and the
@@ -1419,6 +1430,12 @@ Opening the link shows the chat at that message and marks it for a
 moment. An older message is loaded from the chat's history first. If it
 cannot be loaded you can retry, and if it is not found croffle says so.
 "Jump to latest" returns to the end of the chat.
+
+If the chat is archived or inside an archived folder, the notice tells
+you which to restore. Choose **Archived chats**, restore the chat or
+folder, then open the link again. If croffle can't identify the chat,
+it shows **Message unavailable** without guessing why. The link never
+restores anything or opens a different chat instead.
 
 Like every address here, the link works only in a browser paired with the
 same account at the same address: one copied from `http://localhost:8080`
@@ -1563,15 +1580,17 @@ area around the page, the status bar, and the keyboard follow the app's
 light or dark theme. The page as a whole neither bounces nor, unless you
 zoom in, scrolls, while lists in it do. A long press on a
 chat or folder picks it up; its "…" button and the menu button of the
-chat list open their menus on a tap or a long press. A short haptic marks
-only a message you send, a chat or folder picked up, a menu opened by
-touch, and the first pairing; the one for picking up is the firmest. The
+chat list open their menus on a tap or a long press. The iPhone app asks
+for selection feedback on each bottom tab tap. Other haptics mark a
+message you send, a chat or folder picked up, a menu opened by touch,
+and the first pairing; the one for picking up is the firmest. The
 Swift code for this is in `native/ios/` and needs iOS 15 or later. In the
 iOS 26.5 simulator the bar was gone, a tap on an empty area and a swipe
 down closed the keyboard, and the keyboard followed the theme both ways.
 The simulator plays no haptics. On a real iPhone, an earlier, fainter
-haptic for picking up a row could not be felt; the firmer one has not been
-tried on an iPhone yet. The screenshot above is of an earlier build.
+haptic for picking up a row could not be felt. Neither the firmer one nor
+tab feedback has been tried on an iPhone yet. The screenshot above is of
+an earlier build.
 
 The Tauri CLI merges `native/Info.plist` into both the macOS and the iOS
 app, and `native/Info.ios.plist`, which holds only the iOS window (scene)
@@ -1927,8 +1946,8 @@ stored, and no chat.
 
 Choose **Inbox** on the bottom bar or the bell beside Friends on wide
 screens to see what needs you, even with
-[notifications](#notifications-optional) off. **Unread only** works
-with any of these views:
+[notifications](#notifications-optional) off. On a phone, **Unread only**
+sits beside the **Inbox** title. It works with any of these views:
 
 - **All** includes activity you've read.
 - **Needs attention** shows everything still waiting, including bot
@@ -2276,11 +2295,12 @@ always has at least one step: until an account is chosen it shows
 another account for it), and removing an account removes its steps,
 leaving that same step when none is left. Whether a model or effort
 works for a turn is still up to the provider. Under the message field of
-a direct chat, never of a group chat, one "<account> · <model>" button
-(for example "Work · Auto") opens the
-signed-in accounts ("Default" first, which follows the saved order),
-then the chosen account's models; "Effort for this chat" and Fast mode
-sit beside it. These choices last for that conversation in this page's
+a direct chat, never of a group chat, tap the model to see the signed-in
+accounts ("Default" first, which follows the saved order), then the
+chosen account's models. "Effort for this chat" and Fast mode sit beside
+the model. On phones, the model and effort labels fit without being cut
+off. Open the picker to see account names.
+These choices last for that conversation in this page's
 memory only; they save nothing and other devices keep the saved order.
 A model picked there runs on that account alone: if it is signed out
 or removed, the message fails instead of reaching another account, and
@@ -2549,9 +2569,12 @@ without its owner joining, use [Ask in Friends](#ask-a-friends-bot-one-to-one).
    Use [Ask multiple bots](#ask-multiple-bots) to talk to several together.
 
 **To share bots without starting a chat**, open your friend's profile in
-**Friends** and choose **Share bots**. Select one to eight of your bots,
-check the `@username` and your choices, then choose **Share**. This option
-appears only if you have bots you haven't shared with this friend.
+**Friends** and choose **Share bots**. This option appears only if you
+have bots you haven't shared with this friend. Like **New chat**, it
+opens a bottom sheet on phones and a compact dialog on desktop. Search
+your bots and check one to eight. Review the selection count, your
+friend's `@username` and the warning about AI use and private memory,
+then choose **Share** to confirm.
 
 Your friend can ask those bots right away. Their bots can't. Replies use
 your AI account and can reveal information from private memory. You can

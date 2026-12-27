@@ -202,6 +202,7 @@ function groupItems(
 
 interface Props {
   readonly state: InboxState;
+  /** Null on mobile, where the bottom bar replaces the back button. */
   readonly back: ReactNode;
   readonly onOpen: (item: Item) => void;
   readonly asking: AskingView;
@@ -262,11 +263,13 @@ const Summary = memo(function Summary({
           className="
             flex items-baseline justify-between gap-2 text-xs
             text-muted-foreground
+            max-lg:flex-wrap max-lg:gap-y-0
           "
         >
           {!read && <span className="sr-only">Unread</span>}
           <span
             className={cn(
+              "max-lg:text-base",
               failure && "text-destructive",
               pending && !failure && "text-waiting",
             )}
@@ -284,7 +287,15 @@ const Summary = memo(function Summary({
           )}
         </span>
         <span id={labelId} className="flex min-w-0 flex-col gap-0.5">
-          <bdi className={cn("truncate text-base", !read && "font-semibold")}>
+          <bdi
+            className={cn(
+              `
+                truncate text-base
+                max-lg:text-lg
+              `,
+              !read && "font-semibold",
+            )}
+          >
             <PlainText text={title} strict />
           </bdi>
           {body !== "" && (
@@ -330,6 +341,7 @@ function Row({
         className="
           w-full items-start rounded-xl p-3 text-left whitespace-normal
           text-foreground
+          max-lg:text-base
         "
         onClick={() => {
           onOpen(item);
@@ -364,6 +376,7 @@ function Row({
             <Button
               size="sm"
               variant="secondary"
+              className="max-lg:text-base"
               aria-describedby={labelId}
               disabled={!online}
               onClick={() => {
@@ -394,6 +407,7 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
   const today = useToday();
   const [filter, setFilter] = useState<Filter>("All");
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const mobile = back === null;
   const { pending, unread } = useTotals(items);
   const { groups, yesterday } = useMemo(
     () => groupItems(items, today, filter, unreadOnly),
@@ -416,13 +430,20 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
         >
           <EmptyIcon aria-hidden="true" className="size-6" />
         </span>
-        <p role="status" className="text-base font-medium">
+        <p
+          role="status"
+          className="
+            text-base font-medium
+            max-lg:text-lg
+          "
+        >
           {unreadOnly ? "No unread items" : empty[filter]}
         </p>
         {filtered && (
           <Button
             variant="secondary"
             size="sm"
+            className="max-lg:text-base"
             onClick={() => {
               setFilter("All");
               setUnreadOnly(false);
@@ -435,12 +456,48 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
     );
   }, [online, error, loading, none, filtered, filter, unreadOnly]);
 
+  const unreadFilter = (
+    <Checkbox
+      className={cn(
+        `
+          gap-2 px-2
+          max-lg:text-base
+        `,
+        mobile
+          ? `
+            rounded-lg font-medium
+            hover:bg-muted
+            aria-checked:bg-selected
+          `
+          : "ml-auto",
+      )}
+      label="Unread only"
+      checked={unreadOnly}
+      onCheckedChange={setUnreadOnly}
+    />
+  );
+
+  function markAllRead() {
+    // All means the whole Inbox, not just this filter. Resolving
+    // work is always a separate, explicit action.
+    const ids: string[] = [];
+    for (const item of items) {
+      if (!item.read) ids.push(item.id);
+    }
+    state.markRead(ids);
+  }
+
   function activity(heading: Heading) {
     const rows = groups[heading];
     if (rows.length === 0) return null;
     return (
       <div key={heading}>
-        <h3 className="px-2 py-2 text-sm font-semibold text-muted-foreground">
+        <h3
+          className="
+            px-2 py-2 text-sm font-semibold text-muted-foreground
+            max-lg:text-base max-lg:font-medium
+          "
+        >
           {heading}
         </h3>
         <ol aria-label={heading} className="flex flex-col gap-1">
@@ -463,19 +520,22 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
   return (
     <section
       aria-labelledby={titleId}
-      className="min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain"
+      className="
+        min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain
+        max-lg:bg-sidebar
+      "
     >
       <div
         className="
-          mx-auto flex w-full thread-width flex-col gap-3 px-4 pt-2 pb-4
-          sm:px-6
-          lg:pt-4 lg:safe-bottom
+          mx-auto flex w-full flex-col gap-3 px-4 pb-4
+          lg:thread-width lg:px-6 lg:pt-4 lg:safe-bottom
         "
       >
         <header
           className="
-            sticky top-0 z-sticky flex min-h-12 items-center gap-2 bg-background
-            py-1
+            sticky top-0 z-sticky flex items-center gap-2 bg-sidebar
+            max-lg:-mx-4 max-lg:-mb-2 max-lg:tab-header
+            lg:min-h-12 lg:bg-background lg:py-1
           "
         >
           {back}
@@ -488,23 +548,37 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
           >
             Inbox
           </h2>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={!online || unread === 0}
-            onClick={() => {
-              // All means the whole Inbox, not just this filter. Resolving
-              // work is always a separate, explicit action.
-              const ids: string[] = [];
-              for (const item of items) {
-                if (!item.read) ids.push(item.id);
-              }
-              state.markRead(ids);
-            }}
-          >
-            <CheckCheck aria-hidden="true" className="size-4" />
-            Mark all read
-          </Button>
+          {mobile && unreadFilter}
+          {mobile ? (
+            <Tooltip label="Mark all read" align="end" placement="below">
+              {(trigger) => (
+                <Button
+                  {...trigger}
+                  variant="ghost"
+                  size="sm"
+                  className="
+                    text-base
+                    max-sm:w-12 max-sm:px-0
+                  "
+                  disabled={!online || unread === 0}
+                  onClick={markAllRead}
+                >
+                  <CheckCheck aria-hidden="true" className="size-5" />
+                  <span className="max-sm:hidden">Mark all read</span>
+                </Button>
+              )}
+            </Tooltip>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!online || unread === 0}
+              onClick={markAllRead}
+            >
+              <CheckCheck aria-hidden="true" className="size-4" />
+              Mark all read
+            </Button>
+          )}
         </header>
         <div
           className="
@@ -516,7 +590,7 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
             aria-label="Inbox filters"
             className="
               flex max-w-full rounded-xl bg-muted p-1
-              max-sm:w-full
+              max-sm:w-full max-sm:flex-wrap
             "
           >
             {filters.map((label) => (
@@ -525,11 +599,17 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
                 size="sm"
                 variant="ghost"
                 aria-pressed={filter === label}
-                className="
-                  min-w-0 flex-auto rounded-lg px-2 whitespace-normal
-                  hover:bg-secondary
-                  sm:px-3 sm:text-sm
-                "
+                className={cn(
+                  `
+                    min-w-0 flex-auto rounded-lg px-1 whitespace-normal
+                    hover:bg-secondary
+                    max-lg:text-base
+                    max-sm:min-w-min max-sm:basis-0
+                    sm:px-3
+                    lg:text-sm
+                  `,
+                  label === "Needs attention" && "max-sm:grow-2",
+                )}
                 onClick={() => {
                   setFilter(label);
                 }}
@@ -541,18 +621,16 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
               </Button>
             ))}
           </div>
-          <Checkbox
-            className="
-              ml-auto gap-2 px-2 text-xs
-              sm:text-sm
-            "
-            label="Unread only"
-            checked={unreadOnly}
-            onCheckedChange={setUnreadOnly}
-          />
+          {!mobile && unreadFilter}
         </div>
         {!online ? (
-          <p role="status" className="px-2 text-sm text-muted-foreground">
+          <p
+            role="status"
+            className="
+              px-2 text-sm text-muted-foreground
+              max-lg:text-base
+            "
+          >
             Inbox will update when you reconnect.
           </p>
         ) : error ? (
@@ -562,17 +640,31 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
               bg-surface p-3
             "
           >
-            <p role="alert" className="text-sm text-destructive">
+            <p
+              role="alert"
+              className="
+                text-sm text-destructive
+                max-lg:text-base
+              "
+            >
               Could not update Inbox. Changes may not have been saved.
             </p>
-            <Button size="sm" variant="secondary" onClick={state.refresh}>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="max-lg:text-base"
+              onClick={state.refresh}
+            >
               Try again
             </Button>
           </div>
         ) : loading && items.length === 0 ? (
           <p
             role="status"
-            className="py-8 text-center text-sm text-muted-foreground"
+            className="
+              py-8 text-center text-sm text-muted-foreground
+              max-lg:text-base
+            "
           >
             Loading Inbox…
           </p>

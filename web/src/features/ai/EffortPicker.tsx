@@ -31,7 +31,7 @@ const DEFAULT_LABEL = "Default";
  * (`step-popover`), capped to what the Settings pane shows, with the current
  * level scrolled into view. With `chat`, the button shows only the gauge and
  * the level, and the list floats just above it (`composer-popover`), kept
- * within its nearest positioned ancestor (the message form). Either way
+ * within the model row or message form. Either way
  * nothing in the flow moves.
  */
 export function EffortPicker({
@@ -97,13 +97,22 @@ export function EffortPicker({
         pick(next);
       }}
       className="
-        w-full justify-between gap-3 rounded-lg px-2 text-sm font-normal
+        w-full justify-between gap-3 rounded-lg px-2 text-left text-sm
+        font-normal
         aria-pressed:bg-transparent aria-pressed:text-foreground
         aria-pressed:hover:bg-muted aria-pressed:hover:text-foreground
         aria-pressed:active:bg-secondary
+        max-lg:py-1 max-lg:text-lg max-lg:whitespace-normal
       "
     >
-      <span className="truncate">{name}</span>
+      <span
+        className="
+          min-w-0 wrap-anywhere
+          lg:truncate
+        "
+      >
+        {name}
+      </span>
       <CheckIcon
         aria-hidden="true"
         className={cn("size-4 shrink-0", !pressed && "invisible")}
@@ -117,10 +126,12 @@ export function EffortPicker({
     <span
       ref={root}
       className={cn(
-        // In the chat it keeps its width, at most a 5rem level: the
-        // account and model beside it give way instead.
+        // Bound the effort's share, including the gauge, not the model.
         chat
-          ? "composer-popover-anchor flex shrink-0"
+          ? `
+            composer-popover-anchor flex shrink-0
+            max-lg:max-w-2/5 max-lg:self-stretch
+          `
           : "relative flex max-w-full min-w-0",
       )}
       data-settings-escape={shown ? "" : undefined}
@@ -142,18 +153,29 @@ export function EffortPicker({
         }}
         className={cn(
           "max-w-full min-w-0 shrink rounded-full px-2 text-sm",
+          chat
+            ? "max-lg:rounded-xl max-lg:px-1 max-lg:text-base"
+            : "max-lg:text-lg max-lg:whitespace-normal",
           changed && "bg-surface text-foreground",
         )}
       >
-        <GaugeIcon aria-hidden="true" className="size-4 shrink-0" />
+        <GaugeIcon
+          aria-hidden="true"
+          className="
+            size-4 shrink-0
+            composer-tight:hidden
+          "
+        />
         <span
           className={cn(
-            "truncate",
+            `
+              min-w-0 wrap-anywhere
+              lg:truncate
+            `,
             chat &&
               `
-                max-w-12
-                sm:max-w-20
-                chat-flat:max-w-12
+                max-lg:composer-label
+                lg:max-w-20
               `,
           )}
         >
@@ -183,7 +205,7 @@ export function EffortPicker({
           tabIndex={-1}
           className={cn(
             chat
-              ? "composer-popover origin-bottom"
+              ? "composer-menu composer-popover origin-bottom"
               : "step-popover step-effort-width",
             `
               z-overlay flex animate-pop-in flex-col overflow-y-auto
@@ -196,10 +218,13 @@ export function EffortPicker({
           <div
             aria-hidden="true"
             className="
-              px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground
+              px-2 pt-1 pb-0.5 text-base font-medium wrap-anywhere
+              text-muted-foreground
+              lg:text-xs
             "
           >
             Effort
+            {chat ? <span className="lg:hidden">{` · ${text}`}</span> : null}
           </div>
           {chat
             ? choice(

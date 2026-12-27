@@ -1545,22 +1545,18 @@ export function Conversation({
       className="flex min-h-0 flex-1 flex-col bg-background chat-pane"
     >
       {/* Framed chats get py-3 around a 40px row. On macOS the space
-          reserved for dragging the window replaces the top padding. A narrow
-          touch screen keeps the header to 56px around a 48px row. */}
+          reserved for dragging the window replaces the top padding. */}
       <div
         className="
-          shrink-0 px-3 titlebar-pt-1 pb-1
-          sm:px-6
-          lg:titlebar-pt-3 lg:pb-3 lg:pl-5
-          sm:max-lg:pointer-fine:titlebar-pt-4 sm:max-lg:pointer-fine:pb-4
+          shrink-0
+          lg:titlebar-pt-3 lg:pr-6 lg:pb-3 lg:pl-5
         "
       >
         <header
           className="
-            flex min-h-12 items-center gap-2
-            sm:gap-3
-            lg:min-h-10
-            sm:pointer-fine:min-h-10
+            flex items-center
+            max-lg:pane-header
+            lg:min-h-10 lg:gap-3
           "
         >
           {navigation}

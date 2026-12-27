@@ -396,6 +396,26 @@
   );
 }
 
+/* Single-pane tabs and details start at the safe edge. Keep Back pinned
+ * to the first row even when a status or description wraps. */
+@utility tab-header {
+  min-height: calc(16 * var(--spacing));
+  padding: calc(2 * var(--spacing)) calc(3 * var(--spacing))
+    calc(2 * var(--spacing)) calc(4 * var(--spacing));
+}
+
+@utility pane-header {
+  gap: calc(2 * var(--spacing));
+  padding: var(--spacing) calc(3 * var(--spacing));
+}
+
+@utility pane-back {
+  align-self: flex-start;
+  width: calc(12 * var(--spacing));
+  height: calc(12 * var(--spacing));
+  margin-left: calc(-2 * var(--spacing));
+}
+
 /*
  * The drag strip reserved by `edge-top` replaces the gap above a wide
  * chat, never the space inside its frame. Keep notch insets separate.
@@ -569,7 +589,7 @@
   }
 }
 
-/* Every other phone held upright: they stand beside the field. */
+/* Keep Attach clear of the field while the other buttons fit beside it. */
 @custom-variant composer-beside {
   @media (pointer: coarse) and (22.5rem <= width < 40rem) {
     @slot;
@@ -649,33 +669,19 @@
 }
 
 /*
- * Centers a new chat's fields by a fixed room below them, so a growing
- * message pushes its top up and never its controls down. On a narrow screen
- * the room gives way once the fields need it; there the box is a reversed
- * column, so what still does not fit scrolls off its top, never the message
- * field and its controls. The lists over those controls (`composer-popover`)
- * leave `--composer-taken` out: that room and a narrow screen's header
- * (3.5rem), under which they would be cut off. So do the participant
- * suggestions over the form (`mention-list`), through `--mention-room`.
+ * Center the desktop draft with room below it. On mobile the reversed
+ * column keeps the composer at the bottom as it grows. Its popovers and
+ * suggestions must still clear the fixed header above the scroll area.
  */
 @utility new-chat-offset {
-  --new-chat-below: max(0rem, var(--viewport-height) / 2 - 10rem);
-  --composer-taken: var(--new-chat-below);
-
   @media (width >= 64rem) {
-    padding-bottom: var(--new-chat-below);
+    --composer-taken: max(0rem, var(--viewport-height) / 2 - 10rem);
+    padding-bottom: var(--composer-taken);
   }
 
   @media (width < 64rem) {
-    --composer-taken: calc(3.5rem + var(--new-chat-below));
-    --mention-room: calc(
-      var(--viewport-height) - 16.75rem - var(--new-chat-below)
-    );
-
-    &::before {
-      flex: 0 1 var(--new-chat-below);
-      content: "";
-    }
+    --composer-taken: 3.5rem;
+    --mention-room: calc(var(--viewport-height) - 16.75rem);
   }
 }
 
@@ -684,30 +690,46 @@
   max-width: 36rem;
 }
 
-/* Size to the roster, not the filtered results. The dialog scrim extends
- * under the keyboard, so center the picker in the visible part only. */
+/* Size to the roster, not the filtered results. On mobile the sheet's
+ * scrim already excludes the keyboard; the inline picker fills its pane. */
 @utility recipient-panel {
-  max-width: 27rem;
+  --picker-disclosure: 0rem;
   height: 33rem;
-  max-height: min(85%, calc(var(--viewport-height) - 2rem));
   container: recipients / size;
 
+  &[data-disclosure] {
+    --picker-disclosure: 6rem;
+  }
+
   &[data-compact="small"] {
-    height: 18rem;
+    height: calc(18rem + var(--picker-disclosure));
   }
 
   &[data-compact="medium"] {
-    height: 24rem;
+    height: calc(24rem + var(--picker-disclosure));
   }
 
   &[data-reviewing] {
     height: auto;
-    max-height: min(33rem, 85%, calc(var(--viewport-height) - 2rem));
     container-type: normal;
   }
 
-  &[data-slot="dialog-content"] {
-    bottom: calc(var(--keyboard-inset) / 2);
+  @media (width >= 64rem) {
+    max-width: 27rem;
+    max-height: min(85%, calc(var(--viewport-height) - 2rem));
+
+    &[data-reviewing] {
+      max-height: min(33rem, 85%, calc(var(--viewport-height) - 2rem));
+    }
+
+    &[data-slot="dialog-content"] {
+      bottom: calc(var(--keyboard-inset) / 2);
+    }
+  }
+
+  /* A busy sheet cannot dismiss. Don't let the handle drag it offscreen. */
+  &[aria-busy="true"] > [aria-hidden="true"] {
+    pointer-events: none;
   }
 }
 
@@ -742,90 +764,121 @@
   max-height: clamp(1.5rem, var(--viewport-height) * 0.2, 6rem);
 }
 
+/* At enlarged text sizes even the decorative icons can crowd out a name. */
+@custom-variant composer-tight {
+  @container chat (width < 19rem) {
+    @slot;
+  }
+}
+
 /*
- * A list floating 4px above a composer control (the chat's effort levels),
- * over the message field. The control carries `composer-popover-anchor`;
- * the list, 10rem wide (the form's width when narrower), centers on it and
- * shifts to stay within the form, its containing block. Without anchor
- * positioning the control's own box holds the list instead, centered above
- * it.
- *
- * At most 22rem tall, so every level fits when there is room, and never
- * taller than the visible viewport above the control: its toolbar, at most
- * 3rem, the 4px gap and the home indicator (or the keyboard), so its top
- * stays on screen.
+ * Two lines fit the mobile toolbar without moving the field. Allow two
+ * more on taller screens. Even an exceptional CLI label cannot take over
+ * the composer: it scrolls beyond that, and opens in full in the list.
  */
+@utility composer-label {
+  overflow-y: auto;
+  max-height: 4lh;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+
+  @container chat (height < 26rem) {
+    max-height: 2lh;
+  }
+}
+
+/*
+ * Float both lists 4px above their buttons. On mobile the chat container
+ * already excludes the safe areas and keyboard. Leave room for the taller
+ * label, the bottom padding and, in a draft, its fixed header. On short
+ * screens only two lines fit the toolbar, even beside the field.
+ */
+@utility composer-menu {
+  position: absolute;
+  bottom: anchor(top);
+  margin-bottom: 0.25rem;
+  --composer-room: calc(var(--viewport-height) - 3.25rem);
+  max-height: min(
+    22rem,
+    max(
+      2.75rem,
+      var(--composer-room) - var(--composer-taken, 0rem) -
+        max(env(safe-area-inset-bottom) - var(--keyboard-inset), 1rem)
+    )
+  );
+
+  @media (width < 64rem) {
+    --composer-room: calc(100cqh - 5.5rem);
+
+    @container chat (height < 26rem) {
+      --composer-room: calc(100cqh - 3.5rem);
+    }
+  }
+}
+
+/* Center the effort list on its button, within the form or mobile row. */
 @utility composer-popover-anchor {
   anchor-name: --composer-popover;
 
   @supports not (anchor-name: --composer-popover) {
-    position: relative;
+    @media (width >= 64rem) {
+      position: relative;
+    }
   }
 }
 
 @utility composer-popover {
-  position: absolute;
+  --effort-width: 10rem;
   position-anchor: --composer-popover;
-  bottom: anchor(top);
-  left: clamp(0px, anchor(center) - 5rem, 100% - 10rem);
-  width: min(10rem, 100%);
-  margin-bottom: 0.25rem;
-  max-height: min(
-    22rem,
-    max(
-      5rem,
-      var(--viewport-height) - 3.25rem - var(--composer-taken, 0rem) -
-        max(env(safe-area-inset-bottom) - var(--keyboard-inset), 1rem)
-    )
+  left: clamp(
+    0px,
+    anchor(center) - var(--effort-width) / 2,
+    100% - var(--effort-width)
   );
+  width: min(var(--effort-width), 100%);
+
+  @media (width < 64rem) {
+    --effort-width: 14rem;
+  }
 
   @supports not (anchor-name: --composer-popover) {
     bottom: 100%;
     left: calc(50% - 5rem);
     width: 10rem;
+
+    @media (width < 64rem) {
+      left: 0;
+      width: 100%;
+    }
   }
 }
 
-/*
- * The chat's account and model choices, floating 4px above their composer
- * control over the message field, from its left edge. The control carries
- * `composer-account-anchor`, a name of its own so the effort list never
- * lines up with it. The list, 18rem wide (the form's width when narrower),
- * shifts left to stay within the form, its containing block. Without anchor
- * positioning the control's own box holds the list instead, from its left
- * edge and never wider than the viewport with its margins.
- *
- * As tall as `composer-popover` allows, and scrolling inside: never taller
- * than the viewport above the control, so its top stays on screen.
- */
+/* The model list starts at its button, the first item in the mobile row. */
 @utility composer-account-anchor {
   anchor-name: --composer-account;
 
   @supports not (anchor-name: --composer-account) {
-    position: relative;
+    @media (width >= 64rem) {
+      position: relative;
+    }
   }
 }
 
 @utility composer-account-popover {
-  position: absolute;
   position-anchor: --composer-account;
-  bottom: anchor(top);
   left: clamp(0px, anchor(left), 100% - min(18rem, 100%));
   width: min(18rem, 100%);
-  margin-bottom: 0.25rem;
-  max-height: min(
-    22rem,
-    max(
-      5rem,
-      var(--viewport-height) - 3.25rem - var(--composer-taken, 0rem) -
-        max(env(safe-area-inset-bottom) - var(--keyboard-inset), 1rem)
-    )
-  );
 
   @supports not (anchor-name: --composer-account) {
     bottom: 100%;
     left: 0;
     width: min(18rem, calc(100vw - 2rem));
+  }
+
+  @media (width < 64rem) {
+    left: 0;
+    width: min(22rem, 100%);
   }
 }
 

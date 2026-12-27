@@ -1,10 +1,16 @@
 import type { LucideIcon } from "lucide-react";
 import { createContext, useId, type ReactNode } from "react";
 
+import { haptic, inIosApp } from "../../ios";
 import { Badge, Button, cn, type ButtonProps } from "../../ui";
 
 /** The same controls stay mounted in the rail and in the bottom bar. */
 export const MobileNavigation = createContext(false);
+
+/** A stable home for Settings outside the bar, even when the bar is hidden. */
+export const SettingsPane = createContext<(body: ReactNode) => ReactNode>(
+  (body) => body,
+);
 
 /** The full column is the target; the filled icon marks the current page. */
 export function NavigationButton({
@@ -13,6 +19,7 @@ export function NavigationButton({
   current = false,
   indicator,
   description,
+  onClick,
   ...props
 }: ButtonProps & {
   readonly icon: LucideIcon;
@@ -39,6 +46,11 @@ export function NavigationButton({
         current && "text-foreground",
       )}
       {...props}
+      onClick={(event) => {
+        if (inIosApp()) haptic("selection");
+        else if (typeof navigator.vibrate === "function") navigator.vibrate(10);
+        onClick?.(event);
+      }}
     >
       <span className="relative flex">
         <Icon

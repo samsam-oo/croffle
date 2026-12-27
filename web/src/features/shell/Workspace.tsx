@@ -7,10 +7,9 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import type { AiView } from "../ai/ChatAi";
 import { pickFor, useChatModels } from "../ai/ChatAiModel";
 import {
@@ -59,12 +58,23 @@ import { Roster } from "../roster/Roster";
 import { chatPageLabel } from "../roster/WorkspaceHistory";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
+import { ARCHIVE_ID } from "../settings/ArchivePage";
 import { settingsPageTitle } from "../settings/SettingsDialog";
 import { inMacApp } from "../../nativeNotifications";
 import { canChangeServer } from "../../server";
-import { Button, cn, useEdgeBack, useWorkspaceShortcut } from "../../ui";
+import {
+  Button,
+  cn,
+  useEdgeBack,
+  usePhoneLayout,
+  useWorkspaceShortcut,
+} from "../../ui";
 import { ConnectionStatus } from "./ConnectionStatus";
-import { MobileNavigation, NavigationButton } from "./MobileNavigation";
+import {
+  MobileNavigation,
+  NavigationButton,
+  SettingsPane,
+} from "./MobileNavigation";
 import {
   currentRoute,
   messagePage,
@@ -84,6 +94,7 @@ import {
 import { Notice } from "./Notice";
 import { OfflineServer } from "./OfflineServer";
 import { PaneColumns } from "./PaneColumns";
+import { useWide } from "./useWide";
 
 /** Which pane a narrow screen shows; wide screens show both. */
 type View = "list" | "chat";
@@ -127,29 +138,6 @@ function PaneContent({
     >
       {children}
     </div>
-  );
-}
-
-/** The side-by-side layout starts at the `lg` breakpoint in tokens.css. */
-const WIDE = "(min-width: 64rem)";
-
-function subscribeWide(onChange: () => void): () => void {
-  if (!("matchMedia" in window)) {
-    return () => undefined;
-  }
-  const list = window.matchMedia(WIDE);
-  list.addEventListener("change", onChange);
-  return () => {
-    list.removeEventListener("change", onChange);
-  };
-}
-
-/** Whether the panes show side by side; without matchMedia, assume a desktop. */
-function useWide(): boolean {
-  return useSyncExternalStore(
-    subscribeWide,
-    () => ("matchMedia" in window ? window.matchMedia(WIDE).matches : true),
-    () => true,
   );
 }
 
@@ -251,6 +239,26 @@ function Unavailable({
       </section>
     </PaneContent>
   );
+}
+
+/** Settings lists an archived folder before any archived chat inside it. */
+function archiveExplanation(
+  tree: ChatTree,
+  bots: readonly Bot[],
+  linked: number | null,
+): string | null {
+  const chat = tree.chats.find(({ id }) => id === linked);
+  if (chat === undefined || !bots.some(({ id }) => id === chat.botId)) {
+    return null;
+  }
+  const archive = archiveIndex(tree.folders);
+  if (!archive.hiddenChat(chat)) return null;
+  if (archive.hiddenFolder(chat.folderId)) {
+    return chat.archived
+      ? "This chat and its folder are archived. Restore the folder first, then the chat in Settings."
+      : "This chat is in an archived folder. Restore the folder in Settings to open the chat.";
+  }
+  return "This chat is archived. Restore it in Settings to open it.";
 }
 
 /** Focuses the search field, with its text selected to type over. */
@@ -554,6 +562,8 @@ export function Workspace({
     });
   }
   const wide = useWide();
+  const phone = usePhoneLayout();
+  const [settingsPane, setSettingsPane] = useState<HTMLDivElement | null>(null);
   const rosterId = useId();
   const rail = useRef<HTMLDivElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
@@ -567,7 +577,7 @@ export function Workspace({
   const chatBack = useRef<HTMLButtonElement>(null);
   const composerTarget = useRef<string | null>(null);
   // A root screen and a conversation can occupy the same pane.
-  const viewed = useRef<View | "inbox" | "friends" | null>(null);
+  const viewed = useRef<View | "inbox" | "friends" | "settings" | null>(null);
   const { status, bots } = engine;
   const { tree, active } = chat;
   const route = useRouteParam("chat");
@@ -576,6 +586,7 @@ export function Workspace({
   const profiles = useProfileNavigation(bots, status === "online");
   const profileBot = profiles.active;
   const settings = useRouteParam("settings");
+  const settingsTab = !wide && settings !== null;
   const covered = useCovered(chatPane);
   const exposed = !covered && settings === null && profileBot === null;
   const people = usePeople(engine, route, destination, exposed);
@@ -661,6 +672,7 @@ export function Workspace({
     setVisited(reached);
   }
   const missing = tree !== null && linked !== reached;
+  const explanation = missing ? archiveExplanation(tree, bots, linked) : null;
   const page =
     tree === null || missing || people.active || inInbox
       ? route
@@ -696,9 +708,19 @@ export function Workspace({
     inInbox || people.active || page === "new" || parseRouteId(page) !== null
       ? "chat"
       : "list";
-  const focusView = inInbox ? "inbox" : friends ? "friends" : shown;
+  const focusView = settingsTab
+    ? "settings"
+    : inInbox
+      ? "inbox"
+      : friends
+        ? "friends"
+        : shown;
+  const chatPaneRoot = inInbox || (friends && !contactDetail);
   const bar =
-    !wide && (shown === "list" || inInbox || (friends && !contactDetail));
+    !wide &&
+    (settingsTab
+      ? !phone || settings === "list"
+      : shown === "list" || chatPaneRoot);
   const browserMoved = useBrowserMoved();
   const [arrival, setArrival] = useState<Arrival>({
     page,
@@ -717,7 +739,7 @@ export function Workspace({
   }
   const slides = arrival.motion === "slide";
   // Behind the list of a narrow screen the chat stays mounted, only hidden.
-  const chatVisible = wide || shown === "chat";
+  const chatVisible = wide || (!settingsTab && shown === "chat");
   // The chat in the pane, unless something else stands in its place.
   const selectedId =
     composing || missing || nobody || peoplePane || inInbox ? null : roomId;
@@ -830,7 +852,12 @@ export function Workspace({
     }
     const before = viewed.current;
     viewed.current = focusView;
-    if (wide || before === null || before === focusView) {
+    if (
+      wide ||
+      focusView === "settings" ||
+      before === null ||
+      before === focusView
+    ) {
       return;
     }
     if (shown === "list") {
@@ -848,7 +875,7 @@ export function Workspace({
 
   // The back button's way, with the list already in sight: its arrival is
   // settled along with the page, so that nothing moves in after the finger.
-  useEdgeBack(chatPane, !wide && shown === "chat", () => {
+  useEdgeBack(chatPane, !wide && chatVisible, () => {
     flushSync(() => {
       if (contactDetail) {
         people.showContact("home");
@@ -860,7 +887,7 @@ export function Workspace({
   });
 
   useWorkspaceShortcut("searchChats", () => {
-    if (wide || shown === "list") {
+    if (wide || focusView === "list") {
       // Escape can close the desktop results without blurring the field.
       // Focusing that same field again would not fire another focus event.
       if (wide && search.current === document.activeElement)
@@ -869,7 +896,7 @@ export function Workspace({
     } else {
       // Hidden, the field takes no focus yet; the effect above gives it.
       searching.current = true;
-      navigate("chat", "list");
+      navigate("workspace", "list");
     }
   });
 
@@ -894,15 +921,12 @@ export function Workspace({
     if (kept === null && drafts.texts.has(NEW_SESSION)) {
       kept = present(newChat.to, bots);
     }
-    if (kept !== null) {
-      navigate("chat", newChatPage(kept));
-      return;
-    }
-    const everyone = usual();
+    const everyone = kept ?? usual();
     if (everyone !== null) {
-      chooseNew(everyone);
+      if (kept === null) newChat.choose(everyone);
+      navigate("workspace", newChatPage(everyone));
     } else if (hasFriends) {
-      navigate("chat", "new");
+      navigate("workspace", "new");
     }
   };
   // A message on its way keeps the draft, and who it is to, until it is sent.
@@ -910,8 +934,11 @@ export function Workspace({
     setAsked((count) => count + 1);
     chooseNew([id]);
   });
-  // Back and Forward leave for another page, as choosing a chat does.
+  // Another tab or history entry leaves the pending bot where it started.
   const forgetBot = useEffectEvent(newBot.forget);
+  useEffect(() => {
+    if (settingsTab || (!wide && friends)) forgetBot();
+  }, [settingsTab, wide, friends]);
   useEffect(() => {
     const onTravel = () => {
       forgetBot();
@@ -1122,7 +1149,10 @@ export function Workspace({
         else navigate("chat", "list");
       }}
       className={cn(
-        "-ml-2 shrink-0 rounded-full",
+        `
+          max-lg:pane-back
+          lg:-ml-2
+        `,
         backTo === null && "lg:hidden",
       )}
     >
@@ -1163,10 +1193,10 @@ export function Workspace({
   const inboxButton = (
     <InboxButton
       state={inbox}
-      active={inInbox}
+      active={inInbox && !settingsTab}
       onOpen={() => {
         newBot.forget();
-        navigate("chat", "inbox");
+        navigate("workspace", "inbox");
       }}
     />
   );
@@ -1198,6 +1228,8 @@ export function Workspace({
           <div
             ref={rail}
             id={rosterId}
+            inert={settingsTab}
+            aria-hidden={settingsTab || undefined}
             // Takes the focus when it shows again without an open chat's row.
             tabIndex={-1}
             className={cn(
@@ -1315,28 +1347,38 @@ export function Workspace({
                 <NavigationButton
                   icon={MessageCircle}
                   label="Chats"
-                  current={shown === "list"}
+                  current={focusView === "list"}
                   onClick={() => {
                     newBot.forget();
-                    navigate("chat", "list");
+                    navigate("workspace", "list");
                   }}
                 />
               )}
               {wide ? null : inboxButton}
-              {controls(
-                peoplePane || inInbox
-                  ? undefined
-                  : composing
-                    ? lead?.id
-                    : bot?.id,
-                people.api,
-                people.membersNotice,
-              )}
+              <SettingsPane
+                value={(body) =>
+                  settingsPane === null
+                    ? null
+                    : createPortal(body, settingsPane)
+                }
+              >
+                {controls(
+                  peoplePane || inInbox
+                    ? undefined
+                    : composing
+                      ? lead?.id
+                      : bot?.id,
+                  people.api,
+                  people.membersNotice,
+                )}
+              </SettingsPane>
             </MobileNavigation>
           </div>
         </div>
         <main
           ref={chatPane}
+          inert={settingsTab}
+          aria-hidden={settingsTab || undefined}
           tabIndex={-1}
           className={cn(
             `
@@ -1348,6 +1390,8 @@ export function Workspace({
               lg:visible lg:col-start-2 lg:row-start-2 lg:bg-sidebar
             `,
             !bar && "edge-bottom",
+            chatPaneRoot && "max-lg:bg-sidebar",
+            settingsTab && "isolate",
             shown !== "chat"
               ? "invisible"
               : slides && "motion-safe:animate-pane-in",
@@ -1401,12 +1445,7 @@ export function Workspace({
               {/* A link opened on a phone, still loading or to what is
                   gone. */}
               {wide || shown === "list" ? null : (
-                <div
-                  className="
-                    flex min-h-12 shrink-0 items-center px-3 py-1
-                    sm:px-6
-                  "
-                >
+                <div className="flex shrink-0 items-center pane-header">
                   {back}
                 </div>
               )}
@@ -1421,9 +1460,18 @@ export function Workspace({
                   }
                 >
                   <p className="text-center text-sm text-muted-foreground">
-                    The chat this link points to was deleted or archived. Choose
-                    another one in the chat list.
+                    {explanation ??
+                      "We can’t find this chat. Choose another chat from the list."}
                   </p>
+                  {explanation !== null && (
+                    <Button
+                      onClick={() => {
+                        navigate("settings", ARCHIVE_ID);
+                      }}
+                    >
+                      Open archived chats
+                    </Button>
+                  )}
                 </Unavailable>
               ) : nobody ? (
                 <Unavailable title="Bot unavailable">
@@ -1491,12 +1539,21 @@ export function Workspace({
             </PaneContent>
           )}
         </main>
+        {/* Keep the previous pane in place under a swipe out of Settings. */}
+        <div
+          ref={setSettingsPane}
+          hidden={!settingsTab}
+          className={cn(
+            settingsTab &&
+              "isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col",
+          )}
+        />
       </PaneColumns>
       <ChannelApprovals
         engine={engine}
-        inbox={inInbox}
+        inbox={inInbox || settingsTab}
         target={
-          inInbox && destination?.kind === "approval"
+          !settingsTab && inInbox && destination?.kind === "approval"
             ? destination.target
             : null
         }

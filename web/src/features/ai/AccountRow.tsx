@@ -78,6 +78,7 @@ function RenameField({
     <Input
       ref={field}
       aria-label="New name"
+      className="max-lg:text-lg"
       aria-invalid={problemId !== undefined}
       aria-describedby={problemId}
       aria-busy={busy}
@@ -137,19 +138,34 @@ function Confirm({
       aria-labelledby={questionId}
       className="mx-3 mb-2 flex flex-col gap-2 rounded-lg bg-surface-sunken p-3"
     >
-      <p id={questionId} className="text-sm wrap-break-word text-foreground">
+      <p
+        id={questionId}
+        className="
+          text-sm wrap-break-word text-foreground
+          max-lg:text-base
+        "
+      >
         Remove {account.label}? Its sign-in files are deleted from the engine.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
           variant="destructive"
           size="sm"
+          className="
+            max-lg:max-w-full max-lg:text-base max-lg:whitespace-normal
+          "
           disabled={busy}
           onClick={onRemove}
         >
           Remove account
         </Button>
-        <Button ref={keep} variant="outline" size="sm" onClick={onKeep}>
+        <Button
+          ref={keep}
+          variant="outline"
+          size="sm"
+          className="max-lg:text-base"
+          onClick={onKeep}
+        >
           Keep
         </Button>
       </div>
@@ -242,7 +258,12 @@ export function AccountRow({
       onKeyDown={escape}
       className="flex flex-col"
     >
-      <div className="flex settings-row items-center gap-2 px-3 py-1">
+      <div
+        className="
+          flex settings-row items-center gap-2 px-3 py-1
+          max-lg:flex-wrap max-lg:py-2
+        "
+      >
         <span
           aria-hidden="true"
           className="
@@ -252,7 +273,12 @@ export function AccountRow({
         >
           <UserRound className="size-4" />
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div
+          className="
+            flex min-w-0 flex-1 flex-col gap-0.5
+            max-lg:basis-1/2
+          "
+        >
           {view === "rename" ? (
             <RenameField
               account={account}
@@ -265,14 +291,19 @@ export function AccountRow({
               onCancel={close}
             />
           ) : (
-            <span className="truncate text-base font-medium text-foreground">
+            <span
+              className="
+                text-lg font-medium wrap-anywhere text-foreground
+                lg:truncate lg:text-base
+              "
+            >
               {label}
             </span>
           )}
           <span
             className="
               flex min-w-0 items-center gap-2 text-sm text-muted-foreground
-              max-sm:items-start
+              max-lg:items-start max-lg:text-base
             "
           >
             <span
@@ -280,63 +311,67 @@ export function AccountRow({
               className={cn(
                 `
                   h-2 w-2 shrink-0 rounded-full
-                  max-sm:mt-1
+                  max-lg:mt-1
                 `,
                 dot,
               )}
             />
             <span
               className="
-                truncate
-                max-sm:min-w-0 max-sm:wrap-break-word max-sm:whitespace-normal
+                min-w-0 wrap-anywhere
+                lg:truncate
               "
             >
               {pendingText ?? statusLine(account)}
             </span>
           </span>
         </div>
-        {signedOut ? (
+        <div className="ml-auto flex items-center gap-2">
+          {signedOut ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="max-lg:text-base"
+              aria-label={`Sign in ${label}`}
+              disabled={locked}
+              onClick={onSignIn}
+            >
+              <LogIn
+                aria-hidden="true"
+                className="
+                  size-4
+                  max-sm:hidden
+                "
+              />
+              Sign in
+            </Button>
+          ) : null}
           <Button
-            variant="secondary"
-            size="sm"
-            aria-label={`Sign in ${label}`}
-            disabled={locked}
-            onClick={onSignIn}
+            ref={trigger}
+            variant="ghost"
+            size="icon"
+            aria-label={`Actions for ${label}`}
+            aria-expanded={view === "actions"}
+            aria-controls={view === "actions" ? panelId : undefined}
+            onClick={() => {
+              if (view === "actions") {
+                onView(null);
+              } else {
+                haptic("selection");
+                onView("actions");
+              }
+            }}
           >
-            <LogIn
-              aria-hidden="true"
-              className="
-                size-4
-                max-sm:hidden
-              "
-            />
-            Sign in
+            <Ellipsis aria-hidden="true" className="size-4" />
           </Button>
-        ) : null}
-        <Button
-          ref={trigger}
-          variant="ghost"
-          size="icon"
-          aria-label={`Actions for ${label}`}
-          aria-expanded={view === "actions"}
-          aria-controls={view === "actions" ? panelId : undefined}
-          onClick={() => {
-            if (view === "actions") {
-              onView(null);
-            } else {
-              haptic("selection");
-              onView("actions");
-            }
-          }}
-        >
-          <Ellipsis aria-hidden="true" className="size-4" />
-        </Button>
+        </div>
       </div>
       {view === "actions" ? (
         <div id={panelId} className="flex flex-wrap gap-2 px-3 pb-2">
           <Button
             variant="outline"
             size="sm"
+            className="max-lg:text-base"
             aria-label={`Check ${label}`}
             disabled={locked}
             onClick={() => {
@@ -351,6 +386,7 @@ export function AccountRow({
             <Button
               variant="outline"
               size="sm"
+              className="max-lg:text-base"
               aria-label={`Sign in ${label}`}
               disabled={locked}
               onClick={() => {
@@ -365,6 +401,7 @@ export function AccountRow({
           <Button
             variant="outline"
             size="sm"
+            className="max-lg:text-base"
             aria-label={`Rename ${label}`}
             disabled={locked}
             onClick={() => {
@@ -377,6 +414,7 @@ export function AccountRow({
           <Button
             variant="outline"
             size="sm"
+            className="max-lg:text-base"
             aria-label={`Remove ${label}`}
             disabled={locked}
             onClick={() => {
@@ -401,7 +439,10 @@ export function AccountRow({
           <p
             id={problemId}
             role="alert"
-            className="min-w-0 flex-1 text-sm wrap-break-word text-destructive"
+            className="
+              min-w-0 flex-1 text-sm wrap-break-word text-destructive
+              max-lg:text-base
+            "
           >
             {failure.text}
           </p>
@@ -410,6 +451,7 @@ export function AccountRow({
               variant="outline"
               size="sm"
               disabled={locked}
+              className="max-lg:text-base"
               onClick={failure.retry}
             >
               Try again

@@ -742,7 +742,12 @@ export function Roster({
       >
         {open ? (
           children.length === 0 ? (
-            <li className="p-2 text-xs text-muted-foreground">
+            <li
+              className="
+                p-2 text-xs text-muted-foreground
+                max-lg:text-base
+              "
+            >
               {tree.chats.some(
                 (chat) =>
                   chat.folderId === folder.id && explorer.chats.has(chat.id),
@@ -910,6 +915,7 @@ export function Roster({
             `
               flex flex-1 items-center rounded-t-md px-2 text-xs font-medium
               transition-colors duration-100 ease-standard
+              max-lg:text-base
             `,
             pinning ? "bg-muted text-foreground" : "text-muted-foreground",
           )}
@@ -921,7 +927,12 @@ export function Roster({
     ) : null;
 
   const listActions = (
-    <div className="relative flex shrink-0 items-center">
+    <div
+      className="
+        relative flex shrink-0 items-center
+        max-lg:ml-auto
+      "
+    >
       <OrganizeButton
         busy={organizing}
         disabled={!canChange}
@@ -995,7 +1006,6 @@ export function Roster({
         className="
           flex shrink-0 flex-col gap-1 px-3 titlebar-pt-2 pb-2
           lg:gap-2 lg:pt-3
-          sm:max-lg:pointer-fine:titlebar-pt-4
           sm:max-lg:pointer-coarse:phone-stage:flex-row
           sm:max-lg:pointer-coarse:phone-stage:flex-wrap
           sm:max-lg:pointer-coarse:phone-stage:items-center
@@ -1005,7 +1015,6 @@ export function Roster({
           className="
             flex min-h-12 items-center pl-1
             lg:min-h-10 lg:pl-2
-            sm:pointer-fine:min-h-10
           "
         >
           {wide ? (
@@ -1037,6 +1046,7 @@ export function Roster({
         <div
           className="
             relative flex min-w-0 items-center justify-between
+            max-lg:flex-wrap
             lg:z-sticky lg:gap-2
             sm:max-lg:pointer-coarse:phone-stage:w-5/12
           "
@@ -1088,7 +1098,10 @@ export function Roster({
                   searchFor(event.target.value);
                 }}
                 className={cn(
-                  "rounded-xl pl-10",
+                  `
+                    rounded-xl pl-10
+                    max-lg:text-lg
+                  `,
                   query === "" &&
                     `
                       pr-12
@@ -1119,6 +1132,7 @@ export function Roster({
               flex w-full min-w-0 items-start gap-2 rounded-xl bg-accent py-1
               pr-1 pl-3 text-xs text-foreground shadow-sm
               motion-safe:animate-fade-in
+              max-lg:text-base
             "
           >
             <CircleAlert
@@ -1169,7 +1183,12 @@ export function Roster({
         >
           {results !== null ? (
             results.length === 0 && !hasShared ? (
-              <p className="px-3 py-2 text-sm text-muted-foreground">
+              <p
+                className="
+                  px-3 py-2 text-sm text-muted-foreground
+                  max-lg:text-lg
+                "
+              >
                 No matching chats
               </p>
             ) : (
@@ -1196,7 +1215,10 @@ export function Roster({
                     <h3
                       {...drag.bindPin(true)}
                       className={cn(
-                        "px-2 pt-2 pb-1 text-xs font-medium",
+                        `
+                          px-2 pt-2 pb-1 text-xs font-medium
+                          max-lg:text-base
+                        `,
                         pinning ? "text-foreground" : "text-muted-foreground",
                       )}
                     >
@@ -1229,7 +1251,12 @@ export function Roster({
                     {loose}
                   </ul>
                 ) : pinned.length > 0 || !online || !loaded ? null : (
-                  <p className="px-3 py-2 text-sm text-muted-foreground">
+                  <p
+                    className="
+                      px-3 py-2 text-sm text-muted-foreground
+                      max-lg:text-lg
+                    "
+                  >
                     {bots.length === 0 ? "No bots yet" : "No chats yet"}
                   </p>
                 )}
@@ -1284,11 +1311,19 @@ export function Roster({
               overflow-hidden rounded-full bg-sidebar-raised py-0.5 pr-0.5 pl-3
               text-xs text-foreground shadow-md
               motion-safe:animate-rise-in
+              max-lg:text-base
             `,
           (drag.draggingChat || drag.over !== null) && "pointer-events-none",
         )}
       >
-        <p role="status" className="min-w-0 flex-1 truncate">
+        <p
+          role="status"
+          className="
+            min-w-0 flex-1
+            max-lg:wrap-anywhere
+            lg:truncate
+          "
+        >
           {outcome === null ? null : (
             <span title={outcome.text}>{outcome.text}</span>
           )}
@@ -1314,7 +1349,10 @@ export function Roster({
                 onClick={() => {
                   if (outcome.undo !== undefined) undo(outcome.undo);
                 }}
-                className="rounded-full px-2 text-foreground"
+                className="
+                  rounded-full px-2 text-foreground
+                  max-lg:text-base
+                "
               >
                 Undo
               </Button>
