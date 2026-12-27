@@ -31,8 +31,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && install -D -m 0755 -t /out target/release/croffle-browser
 
 # agent-browser (Vercel, Apache-2.0): the native binary from its GitHub
-# release, checked against the asset digest published there. Changing the
-# version needs both digests.
+# release, checked against the asset digest published there. Update both
+# digests, the licenses and the bundled axe-core source link together.
 FROM scratch AS agent-browser-amd64
 ADD --checksum=sha256:5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087 \
     https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/agent-browser-linux-x64 /agent-browser
@@ -42,6 +42,20 @@ ADD --checksum=sha256:dcdab91ae7ce8ee3bd6a189e3e5ce41b8f713e4b07c25cb18506b98496
     https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/agent-browser-linux-arm64 /agent-browser
 
 FROM agent-browser-${TARGETARCH} AS agent-browser
+
+# The native binary embeds axe.min.js. Keep its MPL and third-party notices
+# alongside agent-browser's own license, for either architecture.
+ADD --checksum=sha256:014bb31e83d5c2e76aea1cc6e82217346ab41362f32cb355ad0f5c10aa0aeaff \
+    https://raw.githubusercontent.com/vercel-labs/agent-browser/v0.45.0/LICENSE /licenses/LICENSE
+ADD --checksum=sha256:af175b9d96ee93c21a036152e1b905b0b95304d4ae8c2c921c7609100ba8df7e \
+    https://raw.githubusercontent.com/vercel-labs/agent-browser/v0.45.0/cli/src/native/a11y/LICENSE-axe-core.txt /licenses/LICENSE-axe-core.txt
+ADD --checksum=sha256:cadf92d5df0bf94bb4d74f906d5207f6198923e4f96aff0b6793d793f5f80e77 \
+    https://raw.githubusercontent.com/vercel-labs/agent-browser/v0.45.0/cli/src/native/a11y/LICENSE-axe-core-THIRD-PARTY.txt /licenses/LICENSE-axe-core-THIRD-PARTY.txt
+COPY <<EOF /licenses/NOTICE
+agent-browser includes an unmodified build of axe-core 4.12.1.
+Copyright (c) 2015 - 2026 Deque Systems, Inc.
+Source code under MPL-2.0: https://github.com/dequelabs/axe-core/tree/v4.12.1
+EOF
 
 # Same Debian release as the builder, so the glibc the binary links matches.
 FROM debian:trixie-slim
@@ -71,6 +85,18 @@ COPY --from=agent-browser --chown=0:0 --chmod=0755 /agent-browser /usr/local/bin
 COPY --chown=0:0 --chmod=0755 deploy/browser/chromium.sh /usr/local/bin/croffle-chromium
 # No local files, downloads, or file dialogs, whoever drives the browser.
 COPY --chown=0:0 --chmod=0644 deploy/browser/policy.json /etc/chromium/policies/managed/croffle.json
+
+# Compose reads seccomp on the host. Ship the profile for operators to
+# extract without starting a container, not for the browser to apply.
+COPY --chown=0:0 --chmod=0644 deploy/browser/seccomp.json /usr/share/croffle/browser-seccomp.json
+COPY --chown=0:0 --chmod=0644 node/LICENSE /usr/share/doc/croffle-browser/LICENSE
+COPY --from=agent-browser --chown=0:0 --chmod=0644 /licenses/* /usr/share/doc/agent-browser/
+COPY <<EOF /usr/share/doc/croffle-browser/NOTICE
+croffle-browser is licensed under Apache-2.0.
+The seccomp profile is adapted from Moby's Apache-2.0 default profile
+(https://github.com/moby/profiles/tree/9ee3204f0d0c) with three additional
+rules marked "croffle:" for Chromium's sandbox.
+EOF
 
 # Docker copies the owner and mode of /cache/croffle-browser and of the
 # profile directory into a fresh named volume mounted there.

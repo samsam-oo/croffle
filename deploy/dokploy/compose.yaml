@@ -1,7 +1,9 @@
 # Dokploy → Docker Compose → Raw (Compose 2.23.1+, Linux amd64).
 # Run `openssl rand -hex 32` separately for POSTGRES_PASSWORD and CROFFLE_DB_PASSWORD.
 # Keep both across deploys. Set CROFFLE_DOMAIN to the bare DNS hostname and
-# CROFFLE_ENGINE_IMAGE to a build with direct Traefik support (e.g. croffle-engine:dokploy-traefik).
+# CROFFLE_ENGINE_IMAGE to ghcr.io/samsam-oo/croffle-engine:preview-ca7fd76ed7.
+# Before first deploy, install /usr/share/croffle/browser-seccomp.json from the
+# browser image at /etc/croffle/browser-seccomp.json on the host running Compose.
 # Domains: HTTPS only → engine:3000 (HTTP). Leave isolated deployments off;
 # Dokploy should attach only engine to dokploy-network. Only trusted workloads
 # may reach engine: forwarded headers are not authenticated. Traefik must be
@@ -87,6 +89,13 @@ services:
           nocopy: true
       - ai-profiles:/var/lib/croffle/ai
       - engine-secrets:/var/lib/croffle/ai.secrets
+      - type: volume
+        source: browser-socket
+        target: /cache/croffle-browser
+        read_only: true
+        volume:
+          # Only the browser image initializes socket directory permissions.
+          nocopy: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
       - /usr/bin:ro,nosuid,nodev,noexec
@@ -95,6 +104,28 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+
+  browser:
+    image: ${CROFFLE_BROWSER_IMAGE:-ghcr.io/samsam-oo/croffle-engine:browser-ca7fd76ed7}
+    restart: unless-stopped
+    hostname: croffle-browser
+    init: true
+    stop_grace_period: 30s
+    shm_size: 1gb
+    labels:
+      - traefik.enable=false
+    volumes:
+      - browser-socket:/cache/croffle-browser
+      - browser-profiles:/var/lib/croffle-node/profiles
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777
+      - /home/croffle:rw,nosuid,nodev,noexec,size=64m,uid=65532,gid=65532,mode=0700
+    networks: [browser]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp:/etc/croffle/browser-seccomp.json
 
 configs:
   postgres-hba:
@@ -115,9 +146,12 @@ networks:
   backend:
     internal: true
   egress: {}
+  browser: {}
 
 volumes:
   postgres-data: {}
   ai-clis: {}
   ai-profiles: {}
   engine-secrets: {}
+  browser-socket: {}
+  browser-profiles: {}

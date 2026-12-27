@@ -282,17 +282,36 @@ Caddy stack with an isolated engine network instead.
 1. Point your hostname directly at Dokploy's Traefik. It must terminate
    TLS, preserve `Host` and replace untrusted forwarding headers with
    the actual client IP, host and scheme. Don't put another proxy or CDN
-   in front. From the current checkout on the Dokploy host, build the
-   image for both `ai-clis` and `engine`:
+   in front.
+2. Install the browser's seccomp profile once on the host **where Dokploy
+   runs Docker Compose**. Compose reads this file before creating the
+   container. These commands copy it from the public browser image
+   without starting it. No checkout or second Compose file is needed.
 
    ```sh
-   docker build -f deploy/engine.Dockerfile -t croffle-engine:dokploy-traefik .
+   (
+     set -eu
+     image=ghcr.io/samsam-oo/croffle-engine:browser-ca7fd76ed7
+     docker pull "$image"
+     tmp=$(mktemp -d)
+     trap 'if [ -n "${cid:-}" ]; then docker rm -v "$cid"; fi; rm -rf "$tmp"' EXIT
+     cid=$(docker create "$image")
+     docker cp "$cid:/usr/share/croffle/browser-seccomp.json" "$tmp/profile.json"
+     sudo install -D -m 0644 "$tmp/profile.json" /etc/croffle/browser-seccomp.json
+   )
    ```
 
-2. In **Environment**, set `CROFFLE_ENGINE_IMAGE` to
-   `croffle-engine:dokploy-traefik` or supply a trusted compatible image
-   instead of building locally. Older previews such as `preview-7af502fffa`
-   don't support direct Traefik ingress. Set `CROFFLE_DOMAIN` to one bare
+   The [default browser](#browser-for-bots) serves only the original
+   owner's workspace. It isn't a node. It publishes no port and runs
+   alone on its own bridge. Outbound traffic can still reach private
+   addresses. Before use, firewall the `<project>_browser` subnet from
+   sensitive host, LAN and cloud metadata endpoints.
+3. In **Environment**, set `CROFFLE_ENGINE_IMAGE` to
+   `ghcr.io/samsam-oo/croffle-engine:preview-ca7fd76ed7` for both `engine`
+   and `ai-clis`. Leave `CROFFLE_BROWSER_IMAGE` unset to use the matching
+   public `ghcr.io/samsam-oo/croffle-engine:browser-ca7fd76ed7` image.
+   Older previews such as `preview-7af502fffa` don't support direct
+   Traefik ingress. Set `CROFFLE_DOMAIN` to one bare
    DNS hostname, e.g. `engine.example.com` (no scheme or port). The
    template sets `CROFFLE_TRAEFIK_HOST` from it. Run `openssl rand -hex 32`
    twice and set `POSTGRES_PASSWORD` and `CROFFLE_DB_PASSWORD` to different
@@ -301,11 +320,11 @@ Caddy stack with an isolated engine network instead.
    intentional public access. Unlike the old Dokploy template, this one
    uses the same approval defaults as other deployments. See the
    [upgrade warning](#status) before redeploying.
-3. In **Domains**, set **Host** to the same hostname, **Path** to `/`,
+4. In **Domains**, set **Host** to the same hostname, **Path** to `/`,
    **Service** to `engine`, **Container Port** to `3000` and enable
    **HTTPS** with a trusted certificate. Use that one hostname for HTTPS
    and WSS. Traefik forwards to `engine:3000` over HTTP.
-4. Deploy. Once the engine is healthy, run this directly on the Docker
+5. Deploy. Once the engine is healthy, run this directly on the Docker
    host, substituting the engine container name and your hostname.
    Don't open a shell in the engine. Open the private first-owner link
    within five minutes.
@@ -315,7 +334,10 @@ Caddy stack with an isolated engine network instead.
    ```
 
 Keep the secrets and named volumes across redeploys; back up the database,
-AI profiles and engine key before upgrades.
+AI profiles, browser profiles (including site sign-ins) and engine key
+before upgrades. To switch versions, set both image variables to a
+matching pair and repeat step 2 with `image` set to the new browser
+reference before redeploying.
 See [Dokploy ingress](docs/security.md#dokploy-ingress).
 
 **Dokploy notifications.** Browsers use Web Push over the HTTPS address
@@ -4415,7 +4437,9 @@ for `linux/amd64` and `linux/arm64`. Read
 runs, every bot can use it, and by default a bot acts on every site it is
 signed in to without asking.
 
-`pnpm dev` starts it by itself. For the Compose stack, add its overlay,
+`pnpm dev` starts it by itself. Dokploy's Raw template includes it;
+follow the [quick start](#quick-start) for setup and upgrades.
+For ordinary Docker Compose, add its overlay,
 from the repository root, with the stack's `.env` filled in:
 
 ```sh
@@ -4457,7 +4481,7 @@ local files; no sound, and only a few pictures per second. A browser
 closes after 10 minutes without use; its profile stays, its open tabs may
 not. A site can still end a sign-in on its own.
 
-**Update.** After updating croffle, rebuild both images with
+**Update local builds.** After updating croffle, rebuild both images with
 `dc up --build -d`; the engine and the browser belong together. Chromium
 comes from Debian and is not pinned, so also rebuild it regularly for
 security updates: `dc build --no-cache --pull browser`, then `dc up -d`.
@@ -4482,7 +4506,8 @@ Prefer the default browser: there it is apart from your own files.
 
 | What you see | What to check |
 |---|---|
-| "No browser to show. The browser service is not running." | Is `deploy/compose.browser.yaml` passed? Then `dc ps browser` and `dc logs browser`; with `pnpm dev`, its output says whether the browser started. |
+| Dokploy can't read the seccomp profile | Repeat step 2 on the Compose host. If Compose itself runs in a container, mount `/etc/croffle/browser-seccomp.json` read-only there at the same path, not in `browser`. Don't disable seccomp or Chromium's sandbox. |
+| "No browser to show. The browser service is not running." | In Dokploy, check `browser` logs and that `engine` and `browser` mount the same `browser-socket` volume at `/cache/croffle-browser`. For local Compose, pass `deploy/compose.browser.yaml`, then check `dc ps browser` and `dc logs browser`; with `pnpm dev`, its output says whether the browser started. |
 | "… the node allowed to use Browser does not offer one." | Besides the service above: `CROFFLE_NODE_SCOPES` on that node lacks `browser`, or the paths it needs are not set. |
 | "… no node allowed to use Browser is online." | Besides the service above: that node is not running or not connected. |
 | The view never shows a page | Chromium may not start where the host forbids unprivileged user namespaces, which its sandbox needs. |

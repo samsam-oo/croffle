@@ -34,6 +34,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   Dokploy's Traefik without Caddy. It requires a compatible engine image
   and sets `CROFFLE_TRAEFIK_HOST` from `CROFFLE_DOMAIN`. Only trusted
   workloads may reach the engine; public clients are off by default.
+  The template includes the original workspace's default [browser
+  service](docs/adr/0079-browser-for-bots-on-a-node.md) (proposed 0079),
+  not a node. Before deploying, install its seccomp profile on the
+  [Compose host](docs/security.md#browsers-for-bots). Only the engine
+  shares its control socket. Protect the bots' saved sign-ins and
+  restrict the browser network's LAN access with a host firewall.
 
 - **Public web research** (proposed [0199](docs/adr/0199-provider-web-search.md)):
   in direct and group chats a paired user starts with their own bots,
