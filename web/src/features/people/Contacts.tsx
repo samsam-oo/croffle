@@ -41,19 +41,18 @@ type Show = (page: Destination) => void;
 
 function DirectorySection({
   title,
-  divided = false,
   children,
 }: {
   readonly title: ReactNode;
-  readonly divided?: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <section className={cn(divided && "border-t border-border pt-4")}>
+    <section>
       <h3
         className="
-          mb-1 flex min-h-6 items-center text-sm font-medium
+          mb-1 flex min-h-6 items-center gap-3 text-sm font-medium
           text-muted-foreground
+          after:flex-1 after:border-t after:border-border
           max-lg:text-base
         "
       >
@@ -68,20 +67,40 @@ function ContactRow({
   person,
   show,
   address = true,
+  children,
 }: {
   readonly person: Contact;
   readonly show: Show;
   readonly address?: boolean;
+  readonly children?: ReactNode;
 }) {
   return (
-    <PersonRow
-      person={person}
-      showAddress={address}
-      desktopActions={person.relation === "incoming"}
-      onClick={() => {
-        show({ contact: person.id });
-      }}
-    />
+    <div
+      className={cn(
+        `
+          relative
+          after:pointer-events-none after:absolute after:right-0 after:bottom-0
+          after:left-10 after:ml-3 after:border-t after:border-border/50
+          last:after:hidden
+        `,
+        children &&
+          `
+            grid gap-1
+            max-lg:not-last:pb-3
+            lg:flex lg:items-center lg:gap-3
+          `,
+      )}
+    >
+      <PersonRow
+        person={person}
+        showAddress={address}
+        desktopActions={person.relation === "incoming"}
+        onClick={() => {
+          show({ contact: person.id });
+        }}
+      />
+      {children}
+    </div>
   );
 }
 
@@ -153,7 +172,6 @@ function Directory({
       ) : null}
       {!key && incoming.length > 0 ? (
         <DirectorySection
-          divided
           title={
             <span>
               Friend requests <span aria-hidden="true">·</span>{" "}
@@ -162,15 +180,7 @@ function Directory({
           }
         >
           {incoming.map((person) => (
-            <div
-              key={person.id}
-              className="
-                grid gap-1
-                max-lg:not-last:mb-3
-                lg:flex lg:items-center lg:gap-3
-              "
-            >
-              <ContactRow person={person} show={show} />
+            <ContactRow key={person.id} person={person} show={show}>
               <div
                 role="group"
                 aria-label={`Request from ${handle(person.username)}`}
@@ -204,15 +214,12 @@ function Directory({
                   Decline
                 </Button>
               </div>
-            </div>
+            </ContactRow>
           ))}
         </DirectorySection>
       ) : null}
       {friends.length > 0 ? (
-        <DirectorySection
-          title={<>Friends · {friends.length}</>}
-          divided={!key}
-        >
+        <DirectorySection title={<>Friends · {friends.length}</>}>
           {friends.map((person) => (
             <ContactRow
               key={person.id}

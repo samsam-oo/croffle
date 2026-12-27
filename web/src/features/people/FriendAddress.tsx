@@ -126,6 +126,14 @@ export function FriendAddress({
   );
 }
 
+function FriendActions({ children }: { readonly children: ReactNode }) {
+  return (
+    <div className="grid w-full grid-cols-2 gap-2 border-t border-border pt-4">
+      {children}
+    </div>
+  );
+}
+
 function ShareAddress({
   me,
   address,
@@ -178,7 +186,7 @@ function ShareAddress({
         alt={`Friend link for ${address}`}
         className="aspect-square w-2/3 self-center rounded-xl"
       />
-      <div className="grid w-full grid-cols-2 gap-2">
+      <FriendActions>
         <Button
           variant="secondary"
           className="min-w-0 rounded-xl px-2 whitespace-normal"
@@ -208,7 +216,7 @@ function ShareAddress({
             <Share2 aria-hidden="true" className="size-4" /> Share link
           </Button>
         ) : null}
-      </div>
+      </FriendActions>
       {manual ? (
         <Input
           key={manual}
@@ -331,7 +339,7 @@ export function FriendRequest({
             )}
           </div>
         </div>
-        <div className="grid w-full grid-cols-2 gap-2">
+        <FriendActions>
           <Button
             variant="secondary"
             className="min-w-0 rounded-xl px-2 whitespace-normal"
@@ -349,7 +357,7 @@ export function FriendRequest({
           >
             Send request
           </Button>
-        </div>
+        </FriendActions>
       </form>
     </FriendPanel>
   );
