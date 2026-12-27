@@ -304,6 +304,9 @@ describe("Conversation history", () => {
     scrollTo(0);
     const first = firstShown();
     expect(first).toHaveTextContent("message 46");
+    expect(first).toBeVisible();
+    expect(log()).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByText("Loading messages")).toBeNull();
     expect(first?.getBoundingClientRect().top).toBe(0);
     const scroller = log();
     scroller.scrollTop -= 60;
@@ -684,15 +687,49 @@ describe("Conversation history", () => {
     expect(log().scrollTop).toBe(11 * ROW - VIEW);
   });
 
+  it("stops announcing a blank log as busy on failure and shows the first page after retry", async () => {
+    const engine: Engine = {
+      ...engineWith([{ ...event(2n, "user"), sessionId: 11n }]),
+      tail: 2n,
+      history: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Offline"))
+        .mockResolvedValue({ events: messages(1, 1), more: false }),
+    };
+    render(<Conversation engine={engine} bot={bot} />);
+    expect(log()).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText("Loading earlier messages")).toHaveRole("status");
+    expect(screen.queryByText("No messages yet")).toBeNull();
+
+    await act(() => Promise.resolve());
+    expect(log()).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByText("Loading earlier messages")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Could not load earlier messages",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry loading earlier messages" }),
+    );
+    expect(log()).toHaveAttribute("aria-busy", "true");
+    await act(() => Promise.resolve());
+    expect(within(log()).getByText("message 1")).toBeVisible();
+    expect(log()).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("calls a chat empty only once the log's replay is known", () => {
-    history({});
-    const engine = engineWith();
+    const { engine } = replay([]);
     const { rerender } = render(
       <Conversation engine={{ ...engine, tail: null }} bot={bot} />,
     );
     expect(screen.queryByText("No messages yet")).toBeNull();
+    expect(log()).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText("Loading messages")).toHaveRole("status");
 
-    rerender(<Conversation engine={{ ...engine, tail: 0n }} bot={bot} />);
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(log()).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByText("Loading messages")).toBeNull();
     expect(screen.getByText("No messages yet")).toBeInTheDocument();
   });
 

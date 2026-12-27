@@ -59,6 +59,7 @@ import {
   shownMentions,
   type Participant,
 } from "./mention";
+import { MessageSkeleton } from "./MessageSkeleton";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
 import { Outcome } from "./Outcome";
 import { PlainText } from "./PlainText";
@@ -1124,9 +1125,15 @@ export function Conversation({
       : engine.tail === null
         ? "loading"
         : (sought ?? (linked === null ? "missing" : null));
+  const replaying =
+    engine.tail === null &&
+    (online || engine.status === "connecting") &&
+    engine.error === null;
+  const opening =
+    seeking === "loading" && (engine.tail === null ? replaying : online);
   // A chat opened by the link shows nothing before its message, so the
   // latest ones never flash by.
-  const veiled = seeking === "loading" && !visit.opened;
+  const veiled = opening && !visit.opened;
   const question =
     destination?.kind === "question" && destination.target !== null
       ? `ask:${destination.target}`
@@ -1199,10 +1206,17 @@ export function Conversation({
   ) {
     setExpecting(null);
   }
+  const blank = items.length === 0 && asks.length === 0;
+  // A page filling space above visible entries needs only the edge indicator.
+  const loadingPage = online && seeking === null && history.loading !== null;
+  const loadingMessages =
+    (blank || veiled) &&
+    expecting === null &&
+    (replaying || opening || loadingPage);
   // Before the log's first replay (`tail` null) nothing is known of the chat.
   const empty =
-    items.length === 0 &&
-    asks.length === 0 &&
+    blank &&
+    history.loading === null &&
     !history.older &&
     !history.newer &&
     engine.tail !== null &&
@@ -1849,7 +1863,7 @@ export function Conversation({
                 ? `Conversation in ${title}`
                 : `Conversation with ${bot.name}`
             }
-            aria-busy={reply !== null || seeking === "loading"}
+            aria-busy={reply !== null || opening || loadingMessages}
             onScroll={(event) => {
               const element = event.currentTarget;
               // A view of another size, as when a phone turns or its keyboard
@@ -1943,7 +1957,7 @@ export function Conversation({
                 data-slot="history-runway"
                 className="flex h-3/4 shrink-0 items-center justify-center"
               >
-                {history.loading === "older" ? (
+                {history.loading === "older" && !loadingMessages ? (
                   <span
                     aria-hidden="true"
                     className="text-xs text-muted-foreground"
@@ -1967,7 +1981,7 @@ export function Conversation({
                 sm:pointer-fine:py-6
               "
             >
-              {items.length === 0 && asks.length === 0 ? (
+              {blank ? (
                 empty ? (
                   <div className="flex flex-1 items-center justify-center">
                     <div
@@ -2116,20 +2130,23 @@ export function Conversation({
               )}
             </div>
           </div>
+          {loadingMessages ? <MessageSkeleton /> : null}
           <p role="status" className="sr-only">
-            {seeking === "loading"
+            {opening
               ? "Opening the linked message"
               : history.loading === "older"
                 ? "Loading earlier messages"
                 : history.loading === "newer"
                   ? "Loading newer messages"
-                  : held !== undefined
-                    ? `${nameOf(held.botId)} needs to know which account to use`
-                    : lastAsk !== undefined
-                      ? `${nameOf(BigInt(lastAsk.bot_id))} asks a question`
-                      : null}
+                  : loadingMessages
+                    ? "Loading messages"
+                    : held !== undefined
+                      ? `${nameOf(held.botId)} needs to know which account to use`
+                      : lastAsk !== undefined
+                        ? `${nameOf(BigInt(lastAsk.bot_id))} asks a question`
+                        : null}
           </p>
-          {history.loading === "older" || seeking === "loading" ? (
+          {!loadingMessages && (history.loading === "older" || opening) ? (
             <div
               aria-hidden="true"
               className="
@@ -2137,7 +2154,7 @@ export function Conversation({
               "
             />
           ) : null}
-          {history.loading === "newer" ? (
+          {!loadingMessages && history.loading === "newer" ? (
             <div
               aria-hidden="true"
               className="
@@ -2170,6 +2187,8 @@ export function Conversation({
                         className="rounded-full"
                         aria-label="Retry loading the linked message"
                         onClick={() => {
+                          // Keep the messages revealed by the failure in view.
+                          setVisit({ ...visit, opened: true });
                           history.retryTarget?.();
                           // The button goes away; the log keeps the
                           // keyboard's place.
