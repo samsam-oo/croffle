@@ -1764,12 +1764,15 @@ export async function checkChatExplorer(page, kit) {
   const participants = page
     .getByRole("region", { name: groupTitle, exact: true })
     .getByRole("button", {
-      name: `${groupTitle} 2 bots Show participants`,
+      name: `${groupTitle} 2 bots Chat details`,
       exact: true,
     });
   await participants.click();
-  const sheet = await visible(dialog(page, groupTitle));
-  const bots = sheet
+  const details = await visible(
+    page.getByRole("region", { name: "Chat details", exact: true }),
+  );
+  await visible(details.getByText(groupTitle, { exact: true }));
+  const bots = details
     .getByRole("list", { name: "Participants", exact: true })
     .getByRole("listitem");
   await visible(bots.first().getByText(LEAD, { exact: true }));
@@ -1777,8 +1780,10 @@ export async function checkChatExplorer(page, kit) {
   await visible(bots.last().getByText(OTHER, { exact: true }));
   await fits(page, "the group participants (narrow)");
   await axe(page, "the group participants (narrow)");
-  await sheet.getByRole("button", { name: "Close", exact: true }).click();
-  await gone(sheet);
+  await details
+    .getByRole("button", { name: "Back to chat", exact: true })
+    .click();
+  await gone(details);
   await until("focus back on the group title", () => focused(participants));
   const chatInset = await composerInset(page);
   // A phone shows every suggestion for a leading @ within the screen.

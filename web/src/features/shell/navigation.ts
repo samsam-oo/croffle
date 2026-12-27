@@ -18,6 +18,7 @@
  */
 import {
   createContext,
+  useContext,
   useLayoutEffect,
   useMemo,
   useState,
@@ -60,6 +61,8 @@ interface EntryState {
   readonly backgroundChat?: unknown;
   /** An overlay for this workspace mount only, never part of a copied link. */
   botProfile?: { readonly mount: string; readonly id: number };
+  /** Opaque: only this workspace knows which chat the details belong to. */
+  chatDetails?: string;
   /** Only opaque IDs. A decision's text never belongs in browser history. */
   inbox?: InboxDestination;
 }
@@ -253,6 +256,15 @@ const listeners = new Set<RouteListener>();
 /** Browser history and uncovering the page under Settings need no entrance. */
 let revealed = false;
 
+/** A second Back press before popstate must not skip the underlying chat. */
+let moving = false;
+
+function travel(distance: number): void {
+  if (moving) return;
+  moving = true;
+  window.history.go(distance);
+}
+
 function subscribe(onChange: RouteListener): () => void {
   if (listeners.size === 0) window.addEventListener("popstate", changed);
   listeners.add(onChange);
@@ -264,6 +276,7 @@ function subscribe(onChange: RouteListener): () => void {
 
 /** `pushState` and `replaceState` fire no event, so `writePage` calls this. */
 function changed(event?: PopStateEvent, uncover = false): void {
+  moving = false;
   revealed = event !== undefined || uncover;
   for (const notify of listeners) {
     notify(event !== undefined);
@@ -273,6 +286,7 @@ function changed(event?: PopStateEvent, uncover = false): void {
 interface Visit extends Route {
   readonly key: string;
   readonly profileId: number | null;
+  readonly details: boolean;
 }
 
 interface WorkspaceHistory {
@@ -328,11 +342,10 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
     const key = historyMarker();
     const state = window.history.state as EntryState | null;
     window.history.replaceState({ ...state, workspaceEntry: key }, "");
-    pages.push({ ...route, key, profileId: null });
+    pages.push({ ...route, key, profileId: null, details: false });
   }
 
   let index = pages.length - 1;
-  let moving = false;
 
   function publish() {
     const here = pages[index];
@@ -341,11 +354,9 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
       return;
     }
     const go = (to: number, page: Visit) => () => {
-      // A second click before popstate could go past the first entry. A
-      // stale menu item must not travel on a new branch or after unmount.
+      // A stale menu item must not travel on a new branch or after unmount.
       const state = window.history.state as EntryState | null;
       if (
-        moving ||
         pages[index] !== here ||
         pages[to] !== page ||
         state?.workspaceEntry !== here.key ||
@@ -353,14 +364,14 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
       ) {
         return;
       }
-      moving = true;
-      window.history.go(to - index);
+      travel(to - index);
     };
     const seen = new Set([destination(here)]);
     const recent = [];
     for (let i = pages.length - 1; i >= 0 && recent.length < 10; i--) {
       const page = pages[i];
-      if (page === undefined) continue;
+      // Recent chats should open the conversation, not its same-address details.
+      if (page === undefined || page.details) continue;
       const name = destination(page);
       if (seen.has(name)) continue;
       seen.add(name);
@@ -393,9 +404,8 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
     publish();
   };
 
-  const unsubscribe = subscribe((travel) => {
-    if (!travel) return;
-    moving = false;
+  const unsubscribe = subscribe((traveled) => {
+    if (!traveled) return;
     const state = window.history.state as EntryState | null;
     index = pages.findIndex(
       (page) => page.key === state?.workspaceEntry && atVisit(page),
@@ -432,11 +442,61 @@ function writePage(
   if (key !== null) {
     recordVisit?.(
       from,
-      { ...currentRoute(), key, profileId: state.botProfile?.id ?? null },
+      {
+        ...currentRoute(),
+        key,
+        profileId: state.botProfile?.id ?? null,
+        details:
+          state.chatDetails !== undefined && state.botProfile === undefined,
+      },
       push,
     );
   }
   changed(undefined, uncover);
+}
+
+interface DetailsHistory {
+  readonly current: () => boolean;
+  readonly show: () => void;
+  readonly close: () => void;
+}
+
+/**
+ * One marker per caller, held across chat switches but not a reload or
+ * pairing change. Neither the URL nor the Inbox target changes on this step.
+ */
+function detailsHistory(): DetailsHistory {
+  const markers = new Map<string | null, string>();
+  const current = () => {
+    const marker = (window.history.state as EntryState | null)?.chatDetails;
+    if (marker === undefined) return false;
+    const { chat, settings } = currentRoute();
+    return settings === null && markers.get(chat) === marker;
+  };
+  return {
+    current,
+    show() {
+      if (current()) return;
+      const { chat } = currentRoute();
+      const marker = markers.get(chat) ?? historyMarker();
+      markers.set(chat, marker);
+      const state = window.history.state as EntryState | null;
+      writePage({ ...state, chatDetails: marker }, true);
+    },
+    close() {
+      if (current()) travel(-1);
+    },
+  };
+}
+
+export const ChatDetailsContext = createContext<DetailsHistory | null>(null);
+
+/** A standalone conversation owns its own history for its lifetime. */
+export function useChatDetailsHistory() {
+  const workspace = useContext(ChatDetailsContext);
+  const history = useMemo(() => workspace ?? detailsHistory(), [workspace]);
+  const open = useSyncExternalStore(subscribe, history.current);
+  return { history, open };
 }
 
 interface ProfileNavigation {
@@ -686,6 +746,7 @@ export function navigate(
     before.chat === chat &&
     before.settings === settings &&
     previous?.botProfile === undefined &&
+    previous?.chatDetails === undefined &&
     (inbox === undefined ||
       (previous?.inbox?.mount === inbox.mount &&
         previous.inbox.source === inbox.source &&
@@ -707,6 +768,7 @@ export function navigate(
   };
   if (!isAppPage(before)) delete state.workspaceEntry;
   delete state.botProfile;
+  delete state.chatDetails;
   if (name !== "settings") {
     if (inbox === undefined) delete state.inbox;
     else state.inbox = inbox;

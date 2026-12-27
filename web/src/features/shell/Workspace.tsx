@@ -77,12 +77,14 @@ import {
   SettingsPane,
 } from "./MobileNavigation";
 import {
+  ChatDetailsContext,
   currentRoute,
   messagePage,
   navigate,
   newChatPage,
   parseRouteId,
   ProfileContext,
+  useChatDetailsHistory,
   useInboxNavigation,
   useMessageCursor,
   useNewChatRecipients,
@@ -613,14 +615,32 @@ export function Workspace({
   const settings = useRouteParam("settings");
   const settingsTab = !wide && settings !== null;
   const covered = useCovered(workspace);
-  const exposed = !covered && settings === null && profileBot === null;
-  const people = usePeople(engine, route, destination, exposed);
+  const details = useChatDetailsHistory();
+  const uncovered = !covered && settings === null && profileBot === null;
+  const people = usePeople(
+    engine,
+    route,
+    destination,
+    uncovered && !details.open,
+  );
   const admin = canAdminister(people.api);
   const peoplePane = people.active || people.room !== null;
   const friends = route === "people";
   const contactDetail =
     friends && people.api !== null && people.contactPage !== "home";
   const directReview = people.local !== null && isDirectReview(people.local);
+  // An archived chat can already have a replacement while the old URL is
+  // still current. Don't cover the replacement or a missing room's notice.
+  const hasDetails =
+    people.room !== null
+      ? people.local !== null &&
+        !directReview &&
+        people.local.room.status !== "open"
+      : active !== null &&
+        route === String(active.room.id) &&
+        active.room.members.length > 0;
+  const detailsOpen = hasDetails && details.open;
+  const exposed = uncovered && !detailsOpen;
   const fromInbox = destination?.source === "inbox";
   const reviewSource =
     fromInbox && destination.kind === "request" ? "inbox" : "people";
@@ -796,8 +816,9 @@ export function Workspace({
   // The chat behind a list or overlay stays mounted but doesn't name the tab.
   const overlayTitle = useMemo(() => {
     if (profileBot !== null) return `Profile · ${profileBot.name}`;
+    if (detailsOpen) return "Chat details";
     return settings === null ? null : settingsPageTitle(settings, bots, admin);
-  }, [admin, profileBot, settings, bots]);
+  }, [admin, profileBot, settings, bots, detailsOpen]);
   const pageTitle =
     overlayTitle ??
     (!chatVisible
@@ -1729,10 +1750,9 @@ export function Workspace({
                 }
                 visible={chatVisible}
                 navigation={back}
-                // Unmounted while a narrow screen shows the list instead, so
-                // no hidden chat shows a screen; keyed with the chat.
+                // A screen floats outside the chat, even if its header is inert.
                 actions={
-                  chatVisible ? (
+                  chatVisible && !detailsOpen ? (
                     <>
                       <ChatNotifications
                         engineKey={engine.key}
@@ -1789,7 +1809,9 @@ export function Workspace({
   };
   return (
     <ProfileContext value={profiles}>
-      {content}
+      <ChatDetailsContext value={hasDetails ? details.history : null}>
+        {content}
+      </ChatDetailsContext>
       {profileBot === null ? null : (
         <BotProfile
           key={profileBot.id}
