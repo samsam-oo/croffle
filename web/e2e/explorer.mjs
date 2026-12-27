@@ -1926,16 +1926,50 @@ export async function checkChatExplorer(page, kit) {
   await none("a cut mark after a paste", nav.locator('[data-source="true"]'));
   log("explorer: Ctrl+X and Ctrl+V move a chat; Escape keeps it");
 
+  // The list actions share the title row; New chat floats above the tabs.
+  const main = page.getByRole("navigation", { name: "Main", exact: true });
+  const newChat = nav.getByRole("button", { name: "New chat", exact: true });
+  const heading = await boxOf(
+    nav.getByRole("heading", { name: "Chats", exact: true }),
+    "Chats",
+  );
+  const middle = heading.y + heading.height / 2;
+  let right = heading.x + heading.width;
+  const actions = ["Organize", "New bot", "New folder", "Chat list options"];
+  for (const name of actions) {
+    const action = await boxOf(
+      nav.getByRole("button", { name, exact: true }),
+      name,
+    );
+    check(
+      action.x >= right &&
+        action.y <= middle &&
+        action.y + action.height >= middle &&
+        action.x + action.width <= NARROW.width,
+      `${name} overlaps or leaves the Chats title row`,
+    );
+    right = action.x + action.width;
+  }
+  const floating = await boxOf(newChat, "New chat (narrow)");
+  const tabs = await boxOf(main, "Main navigation");
+  const bottomGap = tabs.y - floating.y - floating.height;
+  const rightGap = NARROW.width - floating.x - floating.width;
+  check(
+    bottomGap > 0 &&
+      bottomGap < floating.height &&
+      rightGap > 0 &&
+      rightGap < floating.height,
+    "New chat is not clear of the tabs at the bottom right of Chats",
+  );
+
   // A finger: a quick swipe over a row scrolls the list between the
   // pinned search field and the main navigation, never dragging the row.
-  const main = page.getByRole("navigation", { name: "Main", exact: true });
   const tripRow = row(ideasContents, "Trip plans").first();
   const finger = await touchscreen(page);
   try {
     await finger.down(tripRow);
     const before = await listScroll(tripRow);
     const searchBefore = await boxOf(search, "Search chats before a swipe");
-    const barBefore = await boxOf(main, "Main navigation before a swipe");
     const { x, y } = finger.where();
     await finger.slide({ x, y: before === 0 ? y - 160 : y + 160 }, 6);
     await finger.up();
@@ -1948,9 +1982,14 @@ export async function checkChatExplorer(page, kit) {
       const searchAfter = await boxOf(search, "Search chats after a swipe");
       const barAfter = await boxOf(main, "Main navigation after a swipe");
       check(
-        Math.abs(barAfter.y - barBefore.y) <= 1 &&
+        Math.abs(barAfter.y - tabs.y) <= 1 &&
           barAfter.y >= searchAfter.y + searchAfter.height,
         "Main navigation moved with the chat list or overlapped search",
+      );
+      const after = await boxOf(newChat, "New chat after a swipe");
+      check(
+        Math.abs(after.y - floating.y) <= 1,
+        "New chat moved with the scrolling list",
       );
       await kit.inView(page, "after scrolling Chats", { Navigation: main });
       check(
@@ -1985,6 +2024,7 @@ export async function checkChatExplorer(page, kit) {
     await finger.down(organize);
     await finger.up();
     await visible(confirm);
+    await visible(nav.getByRole("button", { name: "New bot", exact: true }));
     await visible(nav.getByRole("button", { name: "New folder", exact: true }));
     await visible(
       nav.getByRole("button", { name: "Chat list options", exact: true }),
