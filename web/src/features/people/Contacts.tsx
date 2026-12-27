@@ -1,10 +1,4 @@
-import {
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Search,
-  UserPlus,
-} from "lucide-react";
+import { Check, ChevronLeft, Search, UserPlus } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -49,10 +43,12 @@ function ContactRow({
   person,
   show,
   address = true,
+  children,
 }: {
   readonly person: Contact;
   readonly show: Show;
   readonly address?: boolean;
+  readonly children?: ReactNode;
 }) {
   return (
     <PersonRow
@@ -62,10 +58,7 @@ function ContactRow({
         show({ contact: person.id });
       }}
     >
-      <ChevronRight
-        aria-hidden="true"
-        className="size-4 shrink-0 text-muted-foreground"
-      />
+      {children}
     </PersonRow>
   );
 }
@@ -129,7 +122,7 @@ function Directory({
           >
             My profile
           </h3>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1">
             <div className="flex min-w-0 flex-1 flex-col">
               <PersonRow
                 profile
@@ -160,22 +153,13 @@ function Directory({
             </span>
           </h3>
           {incoming.map((person) => (
-            <div
-              key={person.id}
-              className="
-                flex min-w-0 flex-col
-                sm:flex-row sm:items-center sm:gap-4
-              "
-            >
-              <div className="flex min-w-0 flex-1 flex-col">
-                <ContactRow person={person} show={show} />
-              </div>
+            <ContactRow key={person.id} person={person} show={show}>
               <div
                 role="group"
                 aria-label={`Request from ${handle(person.username)}`}
                 className="
-                  flex gap-2
-                  max-sm:pl-12
+                  col-span-2 col-start-2 grid grid-cols-2 gap-2
+                  sm:justify-self-start
                 "
               >
                 <Button
@@ -183,7 +167,6 @@ function Directory({
                   className="
                     rounded-full px-4 text-sm
                     max-lg:text-base
-                    max-sm:flex-1
                   "
                   disabled={api.busy}
                   onClick={() => {
@@ -198,7 +181,6 @@ function Directory({
                   className="
                     rounded-full px-4 text-sm
                     max-lg:text-base
-                    max-sm:flex-1
                   "
                   disabled={api.busy}
                   onClick={() => {
@@ -208,7 +190,7 @@ function Directory({
                   Decline
                 </Button>
               </div>
-            </div>
+            </ContactRow>
           ))}
         </section>
       ) : null}
@@ -410,7 +392,9 @@ export function Contacts({
             max-lg:-mx-4
             lg:min-h-12 lg:gap-2
           `,
-          destination === "home" ? "max-lg:tab-header" : "max-lg:pane-header",
+          destination === "home"
+            ? "max-lg:tab-header max-lg:pr-4"
+            : "max-lg:pane-header",
         )}
       >
         {destination === "home" ? (

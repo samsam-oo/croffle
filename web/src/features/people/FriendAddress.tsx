@@ -40,37 +40,48 @@ function FriendPanel({
   readonly children: ReactNode;
 }) {
   const wide = useWide();
-  const panel = (
+  const header = (
     <>
-      <DialogTitle className="pr-10 text-xl">{title}</DialogTitle>
+      <DialogTitle
+        className="
+          col-start-1 row-start-1 flex min-h-8 items-center pr-12 text-xl
+          max-lg:ml-4
+        "
+      >
+        {title}
+      </DialogTitle>
       <DialogDescription className="sr-only">{description}</DialogDescription>
-      {children}
     </>
   );
   if (wide)
     return (
-      <DialogContent className="mcp-dialog-width gap-4">{panel}</DialogContent>
+      <DialogContent className="mcp-dialog-width gap-4 pt-4">
+        {header}
+        {children}
+      </DialogContent>
     );
   return (
     <BottomSheetContent onDismiss={close} className="detail-sheet-height">
-      <div
-        className="
-          flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-5
-          py-3
-        "
-      >
-        {panel}
+      <div className="grid min-h-0 grid-cols-1">
+        {header}
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-4 py-3">
+          {children}
+        </div>
+        {/* Keep Close beside the title but after the form in focus order. */}
+        <DialogClose asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Close"
+            className="
+              col-start-1 row-start-1 mr-2 self-center justify-self-end
+              pointer-coarse:mr-0
+            "
+          >
+            <X aria-hidden="true" className="size-4" />
+          </Button>
+        </DialogClose>
       </div>
-      <DialogClose asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Close"
-          className="absolute top-5 right-3"
-        >
-          <X aria-hidden="true" className="size-5" />
-        </Button>
-      </DialogClose>
     </BottomSheetContent>
   );
 }
@@ -160,12 +171,12 @@ function ShareAddress({
       <img
         src={qr}
         alt={`Friend link for ${address}`}
-        className="w-2/3 rounded-xl"
+        className="aspect-square w-2/3 rounded-xl"
       />
       <div className="grid w-full grid-cols-2 gap-2">
         <Button
           variant="secondary"
-          className="rounded-xl px-2 whitespace-normal"
+          className="min-w-0 rounded-xl px-2 whitespace-normal"
           onClick={() => {
             void copy(address);
           }}
@@ -175,7 +186,7 @@ function ShareAddress({
         <Button
           variant="secondary"
           aria-label="Copy friend link"
-          className="rounded-xl px-2 whitespace-normal"
+          className="min-w-0 rounded-xl px-2 whitespace-normal"
           onClick={() => {
             void copy(link);
           }}
@@ -208,7 +219,7 @@ function ShareAddress({
       <p
         role="status"
         className="
-          text-sm text-muted-foreground
+          text-center text-sm text-muted-foreground
           empty:sr-only
         "
       >
@@ -315,11 +326,10 @@ export function FriendRequest({
             )}
           </div>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button
-            size="sm"
             variant="ghost"
-            className="-ml-2 gap-2 px-2 text-sm"
+            className="px-0"
             onClick={() => {
               close();
               navigate("chat", "people/join");
@@ -329,7 +339,7 @@ export function FriendRequest({
           </Button>
           <Button
             type="submit"
-            className="rounded-full px-5"
+            className="ml-auto rounded-full px-5"
             disabled={api.busy || username === null}
           >
             Send request

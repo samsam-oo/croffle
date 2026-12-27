@@ -390,33 +390,32 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
             Use at most 80 bytes for the display name.
           </p>
         ) : null}
-        <label className="flex w-full flex-col gap-2 font-medium">
-          Username
-          <Input
-            disabled={busy}
-            value={handle}
-            maxLength={34}
-            required
-            placeholder="@username"
-            aria-describedby={hint}
-            autoCapitalize="none"
-            autoCorrect="off"
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={handle !== "" && !valid}
-            onChange={(event) => {
-              setHandle(event.target.value);
-            }}
-          />
-        </label>
-        <p
-          id={hint}
-          className="-mt-3 text-sm wrap-anywhere text-muted-foreground"
-        >
-          {domain && valid
-            ? `${username}@${domain}`
-            : "3–32 letters (a–z), digits or underscores"}
-        </p>
+        <div className="flex w-full flex-col gap-2">
+          <label className="flex flex-col gap-2 font-medium">
+            Username
+            <Input
+              disabled={busy}
+              value={handle}
+              maxLength={34}
+              required
+              placeholder="@username"
+              aria-describedby={hint}
+              autoCapitalize="none"
+              autoCorrect="off"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={handle !== "" && !valid}
+              onChange={(event) => {
+                setHandle(event.target.value);
+              }}
+            />
+          </label>
+          <p id={hint} className="text-sm wrap-anywhere text-muted-foreground">
+            {domain && valid
+              ? `${username}@${domain}`
+              : "3–32 letters (a–z), digits or underscores"}
+          </p>
+        </div>
         <label className="flex w-full flex-col gap-2 font-medium">
           Status
           <Input

@@ -201,7 +201,11 @@ function Policy({
     >
       <SettingsSection
         id={FEDERATION_ID}
-        description="Other servers can keep copies of shared messages."
+        description={
+          <p className="px-2">
+            Other servers can keep copies of shared messages.
+          </p>
+        }
       >
         <Problem>{error}</Problem>
         <SettingsGroup>
@@ -225,18 +229,19 @@ function Policy({
         <SettingsSection>
           <SettingsGroup>
             {pinned || !draft.enabled ? (
-              <dl
-                className="
-                  flex flex-wrap items-baseline justify-between gap-2 px-3 py-2
-                "
-              >
-                <dt className="text-base font-medium">Public domain</dt>
-                <dd
-                  dir="ltr"
-                  className="text-base wrap-anywhere text-muted-foreground"
-                >
-                  {saved.domain}
-                </dd>
+              <dl className="grid settings-row items-center px-3 py-2">
+                <div className="flex items-baseline gap-4 text-base">
+                  <dt className="shrink-0 font-medium">Public domain</dt>
+                  <dd
+                    dir="ltr"
+                    className="
+                      min-w-0 flex-1 text-right wrap-anywhere
+                      text-muted-foreground
+                    "
+                  >
+                    {saved.domain}
+                  </dd>
+                </div>
               </dl>
             ) : (
               <div className="flex min-w-0 flex-col gap-1 px-3 py-2">
@@ -271,20 +276,31 @@ function Policy({
               aria-controls={expanded ? accessId : undefined}
               aria-describedby={`${accessId}-summary`}
               className="
-                w-full justify-start gap-2 rounded-xl px-3 py-2 text-left
-                text-base whitespace-normal text-foreground
+                w-full justify-start gap-2 rounded-xl px-3 text-left text-base
+                whitespace-normal text-foreground
                 hover:bg-secondary
               "
               onClick={() => {
                 setExpanded(!expanded);
               }}
             >
-              <span className="flex-1">Domain access</span>
               <span
-                id={`${accessId}-summary`}
-                className="text-right text-sm font-normal text-muted-foreground"
+                className="
+                  flex settings-row min-w-0 flex-1 flex-col justify-center py-2
+                "
               >
-                {summary}
+                <span className="flex items-baseline gap-4">
+                  <span className="shrink-0">Domain access</span>
+                  <span
+                    id={`${accessId}-summary`}
+                    className="
+                      min-w-0 flex-1 text-right text-sm font-normal
+                      wrap-anywhere text-muted-foreground
+                    "
+                  >
+                    {summary}
+                  </span>
+                </span>
               </span>
               <ChevronRight
                 aria-hidden="true"
