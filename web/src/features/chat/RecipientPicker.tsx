@@ -301,23 +301,12 @@ export function RecipientPicker({
               {mine.map(({ id, name }) => {
                 const checked = to.includes(id);
                 const lead = !shared && to.length > 1 && id === to[0];
-                const fromDraft = friends.length > 0 && inherited.includes(id);
                 return (
                   <PickerChoice
                     key={id}
                     label={labels.get(id) ?? name}
                     avatar={<BotAvatar name={name} />}
-                    note={
-                      lead && fromDraft ? (
-                        <>
-                          <span>Lead</span> · <span>Private draft only</span>
-                        </>
-                      ) : fromDraft ? (
-                        "Private draft only"
-                      ) : lead ? (
-                        "Lead"
-                      ) : undefined
-                    }
+                    note={lead ? "Lead" : undefined}
                     checked={checked}
                     disabled={disabled || (!checked && botCount >= botLimit)}
                     onSelect={() => {
