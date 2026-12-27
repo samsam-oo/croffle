@@ -620,12 +620,14 @@ describe("without a model that answers", () => {
     );
     await user.type(screen.getByRole("textbox", { name: "Message" }), text);
     await user.click(screen.getByRole("button", { name: "To Helper" }));
+    const picker = within(screen.getByRole("dialog", { name: "New chat" }));
     await user.click(
-      within(screen.getByRole("dialog", { name: "New chat" })).getByRole(
-        "button",
-        { name: "Second" },
-      ),
+      picker.getByRole("checkbox", { name: "Helper", checked: true }),
     );
+    await user.click(
+      picker.getByRole("checkbox", { name: "Second", checked: false }),
+    );
+    await user.click(picker.getByRole("button", { name: "Write message" }));
   }
 
   it("sets the default model of the chat's own bot without leaving the chat", async () => {
@@ -1662,27 +1664,26 @@ describe("model for one chat", () => {
     await pick(user, "Home · Claude Code", "Fake Dusk");
     await chosen("Home · Fake Dusk");
 
-    async function editRecipients(name: string) {
+    async function toggleSecond() {
       await user.click(screen.getByRole("button", { name: /^To Helper/ }));
       const picker = within(screen.getByRole("dialog", { name: "New chat" }));
-      await user.click(picker.getByRole("button", { name: "Select multiple" }));
-      await user.click(picker.getByRole("button", { name }));
+      await user.click(picker.getByRole("checkbox", { name: "Second" }));
     }
 
-    await editRecipients("Add Second");
+    await toggleSecond();
     await user.keyboard("{Escape}");
     await chosen("Home · Fake Dusk");
 
-    await editRecipients("Add Second");
+    await toggleSecond();
     await user.click(screen.getByRole("button", { name: "Write message" }));
     expectNoChoices();
     // Back to one bot, which answers with its saved choice again.
-    await editRecipients("Remove Second");
+    await toggleSecond();
     await user.click(screen.getByRole("button", { name: "Write message" }));
     await chosen("Home · Auto");
     expect(note()).not.toBeInTheDocument();
 
-    await editRecipients("Add Second");
+    await toggleSecond();
     await user.click(screen.getByRole("button", { name: "Write message" }));
     const field = screen.getByRole("textbox", { name: "Message" });
     await user.type(field, "@Second hello");

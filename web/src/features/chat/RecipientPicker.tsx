@@ -1,4 +1,4 @@
-import { Check, ChevronRight, SearchIcon, XIcon } from "lucide-react";
+import { Check, SearchIcon, XIcon } from "lucide-react";
 import {
   useId,
   useMemo,
@@ -39,7 +39,6 @@ import { SharedStart } from "./SharedStart";
 const SEARCH = "Search friends and bots";
 
 function Choice({
-  action,
   label,
   avatar,
   owner,
@@ -48,12 +47,11 @@ function Choice({
   disabled,
   onSelect,
 }: {
-  readonly action: string | undefined;
   readonly label: string;
   readonly avatar: ReactNode;
   readonly owner?: string;
-  readonly note: string | undefined;
-  readonly checked: boolean | undefined;
+  readonly note: ReactNode;
+  readonly checked: boolean;
   readonly disabled: boolean;
   readonly onSelect: () => void;
 }) {
@@ -65,56 +63,49 @@ function Choice({
         className="
           min-w-0 flex-1 justify-start gap-3 px-2 py-1 text-left text-base
           font-normal text-foreground
-          aria-pressed:bg-muted aria-pressed:text-foreground
-          aria-pressed:hover:bg-secondary aria-pressed:hover:text-foreground
-          aria-pressed:active:bg-secondary
+          aria-checked:bg-muted aria-checked:text-foreground
+          aria-checked:hover:bg-secondary aria-checked:hover:text-foreground
+          aria-checked:active:bg-secondary
         "
-        aria-describedby={note && action ? noteId : undefined}
+        role="checkbox"
+        aria-checked={checked}
+        aria-describedby={note ? noteId : undefined}
         title={label}
-        aria-pressed={checked}
         disabled={disabled}
         onClick={onSelect}
       >
         <span className="shrink-0 py-1">{avatar}</span>
         <span className="flex min-w-0 flex-1 flex-col">
-          {action ? <span className="sr-only">{action}</span> : null}{" "}
           <bdi className="truncate font-medium">
             <PlainText text={label} strict />
           </bdi>{" "}
           {owner ? <span className="sr-only">({owner})</span> : null}
           {owner || note ? (
-            <span className="truncate text-xs text-muted-foreground">
-              {owner ? <span aria-hidden="true">{owner}</span> : null}
+            <span
+              aria-hidden="true"
+              className="truncate text-xs text-muted-foreground"
+            >
+              {owner}
+              {owner && note ? " · " : null}
               {note ? (
-                <span id={noteId} aria-hidden={action !== undefined}>
-                  {owner ? " · " : null}
+                <span id={noteId} aria-hidden="true">
                   {note}
                 </span>
               ) : null}
             </span>
           ) : null}
         </span>
-        {checked === undefined ? (
-          <ChevronRight
-            aria-hidden="true"
-            className="size-4 shrink-0 text-muted-foreground"
-          />
-        ) : (
-          <span
-            aria-hidden="true"
-            className={cn(
-              `
-                flex h-5 w-5 shrink-0 items-center justify-center rounded-sm
-                border
-              `,
-              checked
-                ? "border-primary bg-primary text-primary-foreground"
-                : "border-muted-foreground/60",
-            )}
-          >
-            {checked ? <Check className="size-4" /> : null}
-          </span>
-        )}
+        <span
+          aria-hidden="true"
+          className={cn(
+            "flex size-5 shrink-0 items-center justify-center rounded-sm border",
+            checked
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-muted-foreground/60",
+          )}
+        >
+          {checked ? <Check className="size-4" /> : null}
+        </span>
       </Button>
     </li>
   );
@@ -149,7 +140,6 @@ export function RecipientPicker({
   labels,
   people,
   initial,
-  multiple,
   privateDraft,
   wide,
   onBack,
@@ -160,7 +150,6 @@ export function RecipientPicker({
   readonly labels: ReadonlyMap<number, string>;
   readonly people: PeopleApi | null;
   readonly initial: Recipients;
-  readonly multiple: boolean;
   readonly privateDraft: boolean;
   readonly wide: boolean;
   readonly onBack: (() => void) | undefined;
@@ -171,7 +160,6 @@ export function RecipientPicker({
   const friends = useMemo(() => friendRecipients(contacts ?? []), [contacts]);
   const [inherited, setInherited] = useState(initial);
   const [picked, setPicked] = useState<Recipients>([]);
-  const [group, setGroup] = useState(multiple);
   const [picks, setPicks] = useState<readonly FriendPick[]>([]);
   const [title, setTitle] = useState("");
   const [reviewing, setReviewing] = useState(false);
@@ -214,10 +202,7 @@ export function RecipientPicker({
     if (query !== "") searchFor("");
   };
   const select = (pick: FriendPick) => {
-    if (!shared) {
-      setInherited([]);
-      setGroup(true);
-    }
+    if (inherited.length > 0) setInherited([]);
     const next = toggleFriend(picks, pick);
     setPicks(next);
     if (next.filter(({ key, owner }) => key === owner).length < 2) setTitle("");
@@ -229,7 +214,6 @@ export function RecipientPicker({
     } else {
       setPicked(picked.filter((bot) => bot !== id));
     }
-    setGroup(true);
     continueSearch();
   };
   const inSearch = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -272,7 +256,6 @@ export function RecipientPicker({
             <Choice
               key={key}
               label={label}
-              action={checked ? "Remove" : "Add"}
               avatar={
                 bot === null ? (
                   <ProfileAvatar name={friend.name} avatar={friend.avatar} />
@@ -465,28 +448,27 @@ export function RecipientPicker({
                   const checked = to.includes(id);
                   const lead = !shared && to.length > 1 && id === to[0];
                   const fromDraft =
-                    group && friends.length > 0 && inherited.includes(id);
-                  const toggle = checked ? "Remove" : shared ? "Bring" : "Add";
+                    friends.length > 0 && inherited.includes(id);
                   return (
                     <Choice
                       key={id}
                       label={labels.get(id) ?? name}
-                      action={group ? toggle : undefined}
                       avatar={<BotAvatar name={name} />}
                       note={
-                        fromDraft
-                          ? "Private draft only"
-                          : lead
-                            ? "Lead"
-                            : undefined
+                        lead && fromDraft ? (
+                          <>
+                            <span>Lead</span> · <span>Private draft only</span>
+                          </>
+                        ) : fromDraft ? (
+                          "Private draft only"
+                        ) : lead ? (
+                          "Lead"
+                        ) : undefined
                       }
-                      checked={group ? checked : undefined}
-                      disabled={
-                        disabled || (group && !checked && botCount >= botLimit)
-                      }
+                      checked={checked}
+                      disabled={disabled || (!checked && botCount >= botLimit)}
                       onSelect={() => {
-                        if (!group) onChoose([id]);
-                        else if (checked) removeBot(id);
+                        if (checked) removeBot(id);
                         else {
                           setPicked([...picked, id]);
                           continueSearch();
@@ -519,7 +501,7 @@ export function RecipientPicker({
           onName={setTitle}
           onReviewChange={setReviewing}
         />
-      ) : group || onBack || bots.length > 1 ? (
+      ) : (
         <div
           className="
             shrink-0 border-t border-border px-4 py-3
@@ -533,18 +515,13 @@ export function RecipientPicker({
                 : "A recipient is no longer available. Remove them to continue."}
             </p>
           ) : null}
-          <div
-            className={cn(
-              "grid gap-2",
-              onBack && !shared && (group || bots.length > 1) && "grid-cols-2",
-            )}
-          >
+          <div className={cn("grid gap-2", onBack && !shared && "grid-cols-2")}>
             {onBack ? (
               <Button variant="secondary" disabled={disabled} onClick={onBack}>
                 Cancel
               </Button>
             ) : null}
-            {shared ? null : group ? (
+            {shared ? null : (
               <Button
                 className="min-w-0 px-2 whitespace-normal"
                 disabled={disabled || to.length === 0 || unavailable.length > 0}
@@ -554,21 +531,10 @@ export function RecipientPicker({
               >
                 Write message
               </Button>
-            ) : bots.length > 1 ? (
-              <Button
-                className="min-w-0 px-2 whitespace-normal"
-                disabled={disabled}
-                onClick={() => {
-                  setGroup(true);
-                  continueSearch();
-                }}
-              >
-                Select multiple
-              </Button>
-            ) : null}
+            )}
           </div>
         </div>
-      ) : null}
+      )}
     </div>
   );
 

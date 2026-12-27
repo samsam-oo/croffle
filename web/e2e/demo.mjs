@@ -6224,10 +6224,17 @@ async function checkSetDefault(page, name, shots) {
     .click();
   const draft = await visible(newChatDraft(page));
   await draft.getByRole("button", { name: /^To / }).click();
-  await page
-    .getByRole("dialog", { name: "New chat", exact: true })
-    .getByRole("button", { name, exact: true })
+  const choices = page.getByRole("dialog", { name: "New chat", exact: true });
+  await choices
+    .getByRole("checkbox", { name: LEAD, exact: true, checked: true })
     .click();
+  await choices
+    .getByRole("checkbox", { name, exact: true, checked: false })
+    .click();
+  await choices
+    .getByRole("button", { name: "Write message", exact: true })
+    .click();
+  await gone(choices);
   await visible(draft.getByRole("button", { name: `To ${name}`, exact: true }));
   const text = "e2e kept draft";
   await messageField(page).fill(text);

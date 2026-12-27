@@ -273,11 +273,21 @@ async function openRecipients(user: UserEvent, names: string) {
   return within(screen.getByRole("dialog", { name: "New chat" }));
 }
 
+async function switchDraftBot(user: UserEvent, current: string, next: string) {
+  const picker = await openRecipients(user, current);
+  await user.click(
+    picker.getByRole("checkbox", { name: current, checked: true }),
+  );
+  await user.click(
+    picker.getByRole("checkbox", { name: next, checked: false }),
+  );
+  await user.click(picker.getByRole("button", { name: "Write message" }));
+}
+
 /** Keeps the current recipients and adds a bot to the private draft. */
 async function addBotToDraft(user: UserEvent, current: string, name: string) {
   const picker = await openRecipients(user, current);
-  await user.click(picker.getByRole("button", { name: "Select multiple" }));
-  await user.click(picker.getByRole("button", { name: `Add ${name}` }));
+  await user.click(picker.getByRole("checkbox", { name, checked: false }));
   await user.click(picker.getByRole("button", { name: "Write message" }));
 }
 
@@ -2848,11 +2858,7 @@ describe("new chat", () => {
     fake.set(engine);
     render(<App />);
 
-    await user.click(
-      (await openRecipients(user, "Research")).getByRole("button", {
-        name: "Inbox",
-      }),
-    );
+    await switchDraftBot(user, "Research", "Inbox");
     await user.type(messageField(), "hello{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent(/^Not sent\./);
     expect(messageField()).toHaveValue("hello");
@@ -3084,16 +3090,16 @@ describe("new chat", () => {
     const picker = within(screen.getByRole("dialog", { name: "New chat" }));
     // Private bots are offered individually, never a previous chat's group.
     const bots = within(picker.getByRole("list", { name: "My bots" }));
-    expect(bots.getAllByRole("button")).toHaveLength(2);
+    expect(bots.getAllByRole("checkbox", { checked: false })).toHaveLength(2);
     const write = picker.getByRole("button", { name: "Write message" });
     expect(write).toBeDisabled();
-    await user.click(bots.getByRole("button", { name: "Add Research" }));
-    await user.click(
-      bots.getByRole("button", { name: "Remove Research", pressed: true }),
-    );
+    const research = bots.getByRole("checkbox", { name: "Research" });
+    await user.click(research);
+    expect(research).toBeChecked();
+    await user.click(research);
     expect(write).toBeDisabled();
-    await user.click(bots.getByRole("button", { name: "Add Research" }));
-    await user.click(bots.getByRole("button", { name: "Add Inbox" }));
+    await user.click(research);
+    await user.click(bots.getByRole("checkbox", { name: "Inbox" }));
     await user.click(write);
     expect(recipients("Research, Inbox")).toBeInTheDocument();
     await user.type(messageField(), "hi both{Enter}");
@@ -3112,10 +3118,15 @@ describe("new chat", () => {
 
     await startNew(user);
     const list = await openRecipients(user, "Research");
+    await user.click(
+      list.getByRole("checkbox", { name: "Research", checked: true }),
+    );
     await user.type(
       list.getByRole("searchbox", { name: "Search friends and bots" }),
       "inb{Enter}",
     );
+    expect(list.getByRole("checkbox", { name: "Inbox" })).toBeChecked();
+    await user.click(list.getByRole("button", { name: "Write message" }));
     expect(
       screen.queryByRole("dialog", { name: "New chat" }),
     ).not.toBeInTheDocument();
@@ -3890,15 +3901,11 @@ describe("design preview chats", () => {
     renderPreview();
 
     await startNew(user);
-    await user.click(
-      within(screen.getByRole("region", { name: "New chat" })).getByRole(
-        "button",
-        { name: /^To / },
-      ),
-    );
+    await user.click(screen.getByRole("button", { name: "Add people" }));
     const list = within(screen.getByRole("dialog", { name: "New chat" }));
-    await user.click(list.getByRole("button", { name: "Atlas" }));
-    await addBotToDraft(user, "Atlas", "Quill");
+    await user.click(list.getByRole("checkbox", { name: "Atlas" }));
+    await user.click(list.getByRole("checkbox", { name: "Quill" }));
+    await user.click(list.getByRole("button", { name: "Write message" }));
     await user.type(messageField(), "night shift{Enter}");
 
     // Listed under its first message until it is named.
@@ -4818,12 +4825,11 @@ describe("the page in the address", () => {
       await user.type(messageField(), "for later");
       expect(pushed).not.toHaveBeenCalled();
 
-      const list = await openRecipients(user, "Research");
-      await user.click(list.getByRole("button", { name: "Inbox" }));
+      await switchDraftBot(user, "Research", "Inbox");
       expect(address()).toBe("/chats/new?bots=2");
       await user.click(screen.getByRole("button", { name: "Add people" }));
-      await user.click(screen.getByRole("button", { name: "Add Inbox" }));
-      await user.click(screen.getByRole("button", { name: "Add Research" }));
+      await user.click(screen.getByRole("checkbox", { name: "Inbox" }));
+      await user.click(screen.getByRole("checkbox", { name: "Research" }));
       expect(address()).toBe("/chats/new?bots=2");
       await user.click(screen.getByRole("button", { name: "Write message" }));
       expect(address()).toBe("/chats/new?bots=2,1");
@@ -4896,8 +4902,7 @@ describe("the page in the address", () => {
       const engine = makeEngine({ changeTree });
       fake.set(engine);
       openAt("/chats/new?bots=1");
-      const list = await openRecipients(user, "Research");
-      await user.click(list.getByRole("button", { name: "Inbox" }));
+      await switchDraftBot(user, "Research", "Inbox");
       await user.type(messageField(), "hello{Enter}");
 
       // The page to another bot never shows the message sent to this one.

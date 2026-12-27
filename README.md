@@ -871,9 +871,10 @@ like tabs, in an order you set and your devices share (proposed
   the bot of the chat you have open, or with all bots of an open group chat, its lead
   first (proposed
   [ADR 0101](docs/adr/0101-new-chat-keeps-the-bots-of-the-open-group.md));
-  with no chat open, it starts with the bot you used last. Select **To**
-  to switch bots or **Add people** to choose a group. If no bot is
-  selected, you start in the recipient list. A message you had not sent
+  with no chat open, it starts with the bot you used last. **To** opens
+  the list of friends and bots with the draft's bots checked. **Add people**
+  opens the same list with nothing checked. If no bot is selected, you
+  start in the recipient list. A message you had not sent
   yet stays, with the bots and model chosen for it. The chat is
   created when you send the first message, and it is always a new one
   with its own history, even if you already have a chat with the same
@@ -1157,7 +1158,8 @@ question; those brought in answer once and bring in no one further
 [ADR 0054](docs/adr/0054-one-visible-question-between-group-members.md)).
 To start a private group, choose **New chat → Add people**, select two
 or more of **My bots**, then choose **Write message**. The first bot
-leads. To edit the bots in a private group draft, choose **To → Select multiple**.
+leads. To change a private draft's recipients, choose **To**, check or
+uncheck bots, then choose **Write message** even if you want just one bot.
 Ordinary chat messages show basic Markdown: bold `**`, italic `*`,
 strikethrough `~~`, inline code `` ` ``, quotes `>`, lists, headings, and
 fenced code, with line breaks kept; only `http` and `https` links become
@@ -2558,13 +2560,16 @@ eight bots**. You can bring several of your own, include bots from
 different friends or chat without any bots. Everyone must be friends
 with everyone else. Each bot must be shared with every other person.
 
-1. Choose **New chat**. If a private draft opens, choose **Add people**.
+1. Choose **New chat**. If a private draft opens, choose **Add people**
+   to start with nothing checked or **To** to edit the current selection.
    Search or scroll through **Friends**, **My bots** and **Shared bots**.
    Select them in any order. A check mark shows who's selected.
    Choosing a friend's bot includes its owner too. Check the owner's
    `@username` if names match. Removing a bot keeps its owner in the
    group; removing a person removes their bots too.
-2. To include the bot from your private draft, select it under **My bots**.
+2. If you opened **To**, adding the first friend clears the checkboxes
+   that were already checked for your private draft. Check any of those
+   bots you want in the shared chat under **My bots**.
    Your private history, draft text, attachments and model choice stay
    out of the room.
 3. Choose **Message** or **Start group chat**. If you see **Continue**,
