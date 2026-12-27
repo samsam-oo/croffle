@@ -50,6 +50,7 @@ import {
   PrivateRequests,
   usePeople,
 } from "../people/People";
+import type { SharedThread } from "../people/threads";
 import { isDirectReview, type PeopleApi } from "../people/types";
 import { loadPhoto } from "../profile/api";
 import { BotProfile } from "../profile/BotProfile";
@@ -58,7 +59,7 @@ import { Roster } from "../roster/Roster";
 import { chatPageLabel } from "../roster/WorkspaceHistory";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
-import { ARCHIVE_ID } from "../settings/ArchivePage";
+import { ARCHIVE_ID, ClosedChats } from "../settings/ArchivePage";
 import { canAdminister, settingsPageTitle } from "../settings/SettingsDialog";
 import { inIosApp } from "../../ios";
 import { inMacApp } from "../../nativeNotifications";
@@ -623,6 +624,15 @@ export function Workspace({
     destination,
     uncovered && !details.open,
   );
+  const { rosterThreads, closedThreads } = useMemo(() => {
+    const rosterThreads: SharedThread[] = [];
+    const closedThreads: SharedThread[] = [];
+    for (const thread of people.threads) {
+      if (thread.closed) closedThreads.push(thread);
+      else rosterThreads.push(thread);
+    }
+    return { rosterThreads, closedThreads };
+  }, [people.threads]);
   const admin = canAdminister(people.api);
   const peoplePane = people.active || people.room !== null;
   const friends = route === "people";
@@ -1451,7 +1461,7 @@ export function Workspace({
               tree={tree ?? NO_TREE}
               selectedId={selectedId}
               shared={{
-                threads: people.threads,
+                threads: rosterThreads,
                 selected: people.room,
                 hasFriends,
                 admin,
@@ -1569,15 +1579,17 @@ export function Workspace({
                       : createPortal(body, settingsPane)
                   }
                 >
-                  {controls(
-                    peoplePane || inInbox
-                      ? undefined
-                      : composing
-                        ? lead?.id
-                        : bot?.id,
-                    people.api,
-                    people.membersNotice,
-                  )}
+                  <ClosedChats value={closedThreads}>
+                    {controls(
+                      peoplePane || inInbox
+                        ? undefined
+                        : composing
+                          ? lead?.id
+                          : bot?.id,
+                      people.api,
+                      people.membersNotice,
+                    )}
+                  </ClosedChats>
                 </SettingsPane>
               </MobileNavigation>
             </div>

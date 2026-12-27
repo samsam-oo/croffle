@@ -1,5 +1,5 @@
 import { UserRoundPlus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   Button,
@@ -12,7 +12,6 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-  Tooltip,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { MAX_FRIENDS } from "../chat/recipients";
@@ -115,11 +114,11 @@ function Picker({
   blocked: locked,
   known,
   reload,
-  close,
+  complete,
 }: Props & {
   readonly known: readonly Seat[];
   readonly reload: () => void;
-  readonly close: () => void;
+  readonly complete: (separate: boolean) => void;
 }) {
   const { room, me } = local;
   const { contacts } = api;
@@ -205,7 +204,7 @@ function Picker({
           : { op: "expand", room: room.id, known, members, history: true },
         setError,
       );
-      close();
+      complete(separate);
     } catch {
       setSaving(false);
     }
@@ -330,11 +329,19 @@ function Picker({
 }
 
 type Load =
-  { status: "loading" | "failed" } | { status: "ready"; known: Seat[] };
+  | { status: "loading" | "failed" | "expanded" }
+  | { status: "ready"; known: Seat[] };
 
-export function ExpandPicker(props: Props) {
+export function ExpandPicker({
+  onExpanded,
+  ...props
+}: Props & { readonly onExpanded: () => void }) {
   const { local, api, blocked } = props;
   const [load, setLoad] = useState<Load | null>(null);
+  // Only return from details if the same picker is still open on success.
+  useEffect(() => {
+    if (load?.status === "expanded") onExpanded();
+  }, [load, onExpanded]);
   function open() {
     const request = { status: "loading" } as const;
     setLoad(request);
@@ -352,21 +359,18 @@ export function ExpandPicker(props: Props) {
   }
   return (
     <Dialog
-      open={load !== null}
+      open={load !== null && load.status !== "expanded"}
       onOpenChange={(show) => {
         if (show) open();
         else setLoad(null);
       }}
     >
-      <Tooltip label="Add people or bots" placement="below" align="end">
-        {(trigger) => (
-          <DialogTrigger asChild>
-            <Button {...trigger} size="icon" variant="ghost" disabled={blocked}>
-              <UserRoundPlus aria-hidden="true" className="size-5" />
-            </Button>
-          </DialogTrigger>
-        )}
-      </Tooltip>
+      <DialogTrigger asChild>
+        <Button className="self-start" variant="secondary" disabled={blocked}>
+          <UserRoundPlus aria-hidden="true" className="size-4" />
+          Add people or bots
+        </Button>
+      </DialogTrigger>
       <DialogContent className="gap-3">
         <DialogHeader>
           <DialogTitle>Add people or bots</DialogTitle>
@@ -376,8 +380,14 @@ export function ExpandPicker(props: Props) {
             {...props}
             known={load.known}
             reload={open}
-            close={() => {
-              setLoad((pending) => (pending === load ? null : pending));
+            complete={(separate) => {
+              setLoad((pending) =>
+                pending !== load
+                  ? pending
+                  : separate
+                    ? null
+                    : { status: "expanded" },
+              );
             }}
           />
         ) : load?.status === "failed" ? (

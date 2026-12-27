@@ -90,7 +90,12 @@ function Members({
                   >
                     <BotIcon aria-hidden="true" className="size-4 shrink-0" />
                     <span className="sr-only">Bot</span>
-                    <bdi className="min-w-0 font-medium text-foreground">
+                    <bdi
+                      className="
+                        min-w-0 font-medium text-foreground
+                        max-lg:text-lg
+                      "
+                    >
                       <PlainText
                         text={roomBotLabel(
                           local.room.members,
@@ -100,20 +105,6 @@ function Members({
                         strict
                       />
                     </bdi>
-                    {status !== "closed" ? (
-                      <span className="text-xs">
-                        Answers{" "}
-                        {!local.local
-                          ? bot.allow_bots
-                            ? "people and bots"
-                            : "people only"
-                          : member.id === local.me
-                            ? "everyone here"
-                            : bot.allow_bots
-                              ? "you and your bots"
-                              : "you, not your bots"}
-                      </span>
-                    ) : null}
                   </p>
                 ))}
               </div>
@@ -228,17 +219,37 @@ function Lobby({
 
 function DirectDetails({
   bots,
+  owner,
 }: {
   readonly bots: readonly RoomParticipant[];
+  readonly owner: string | undefined;
 }) {
   return (
-    <div className="flex flex-col gap-2 text-sm wrap-anywhere">
+    <div
+      className="
+        flex flex-col gap-2 text-sm wrap-anywhere
+        max-lg:text-base
+      "
+    >
+      {owner ? (
+        <p>
+          Bot owner:{" "}
+          <bdi className="font-medium">
+            <PlainText text={owner} strict />
+          </bdi>
+        </p>
+      ) : null}
       {bots.length > 0 ? (
         <ul aria-label="Bots in this chat" className="flex flex-col gap-3">
           {bots.map(({ key, label }) => (
             <li key={key} className="flex min-w-0 items-center gap-2">
               <BotAvatar name={label} size="sm" />
-              <bdi className="font-medium">
+              <bdi
+                className="
+                  font-medium
+                  max-lg:text-lg
+                "
+              >
                 <PlainText text={label} strict />
               </bdi>
             </li>
@@ -260,65 +271,37 @@ function CloseRoom({
   submit,
   group = false,
 }: Controls & { readonly group?: boolean }) {
-  const [confirm, setConfirm] = useState(false);
-  const host = local.room.host === local.me;
-  const direct = local.room.direct;
-  const action = direct
-    ? "Close chat"
-    : !local.local
-      ? "Close for everyone"
-      : group
-        ? "Leave chat"
-        : "Close for both";
-  return confirm ? (
-    <div className="flex flex-col gap-3 text-sm">
-      <p>
-        {direct
-          ? "Close this chat? Past messages stay readable."
+  const { room } = local;
+  const description = useId();
+  return (
+    <div className="flex flex-col gap-2">
+      <p id={description} className="text-sm text-muted-foreground">
+        {room.direct
+          ? "Past messages stay readable."
           : !local.local
-            ? "Close for everyone? Messaging and bot access end here. Past copies remain."
+            ? "Closing ends messaging and bot access for everyone. Past copies remain."
             : group
-              ? "Leave this chat? You and your bots will leave. Others can keep chatting. You can still read earlier messages."
-              : "Leaving closes this chat for both of you. Earlier messages stay readable."}
+              ? "You and your bots will leave. Others can keep chatting."
+              : "Leaving ends this chat for both of you."}
       </p>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="secondary"
-          disabled={busy}
-          onClick={() => {
-            setConfirm(false);
-          }}
-        >
-          Cancel
-        </Button>
-        <Button
-          variant="destructive"
-          disabled={busy}
-          onClick={() => {
-            submit({ op: "close", room: local.room.id });
-          }}
-        >
-          {action}
-        </Button>
-      </div>
+      <Button
+        className="self-start text-destructive"
+        variant="ghost"
+        aria-describedby={description}
+        disabled={busy}
+        onClick={() => {
+          submit({ op: "close", room: room.id });
+        }}
+      >
+        {room.direct
+          ? "Close chat"
+          : local.local
+            ? "Leave chat"
+            : room.host === local.me
+              ? "Close for everyone"
+              : "Leave room"}
+      </Button>
     </div>
-  ) : (
-    <Button
-      className="self-start text-destructive"
-      variant="ghost"
-      disabled={busy}
-      onClick={() => {
-        setConfirm(true);
-      }}
-    >
-      {direct
-        ? "Close chat"
-        : local.local
-          ? "Leave chat"
-          : host
-            ? "Close room"
-            : "Leave room"}
-    </Button>
   );
 }
 
@@ -368,7 +351,7 @@ export function Room({
   const people = members.length;
   const participants = roomParticipants(room.members);
   const bots = participants.length;
-  const counts = people > 2 || bots > 0;
+  const counts = room.direct ? bots > 1 : people > 2 || bots > 0;
   const name = (
     <bdi id={titleId} className="truncate text-lg font-semibold">
       <PlainText text={thread.title} strict />
@@ -415,45 +398,27 @@ export function Room({
                       aria-hidden="true"
                       className="size-4 shrink-0 text-muted-foreground"
                     />
-                  </span>
-                  {thread.directOwner !== undefined ? (
+                  </span>{" "}
+                  {counts ? (
                     <span
                       className="
                         truncate text-xs font-normal text-muted-foreground
                       "
                     >
-                      Private · {bots > 1 ? `${String(bots)} bots · ` : null}
-                      Shared by{" "}
-                      <bdi>
-                        <PlainText text={thread.directOwner} strict />
-                      </bdi>
-                    </span>
-                  ) : counts ? (
-                    <span
-                      className="
-                        truncate text-xs font-normal text-muted-foreground
-                      "
-                    >
-                      {people} {people === 1 ? "person" : "people"}
+                      {!room.direct
+                        ? `${String(people)} ${people === 1 ? "person" : "people"}`
+                        : null}
+                      {!room.direct && bots > 0 ? " · " : null}
                       {bots > 0
-                        ? ` · ${String(bots)} ${bots === 1 ? "bot" : "bots"}`
+                        ? `${String(bots)} ${bots === 1 ? "bot" : "bots"}`
                         : null}
                     </span>
                   ) : null}
-                </span>
+                </span>{" "}
                 <span className="sr-only">Chat details</span>
               </Button>
             )}
           </h2>
-          {active && local.local && owner && !isDirectReview(local) && api ? (
-            <ExpandPicker
-              key={room.id}
-              api={api}
-              local={local}
-              bots={available}
-              blocked={(busy || api.busy) && !posting}
-            />
-          ) : null}
           {notifications}
         </header>
         {!details.open ? notice : null}
@@ -522,15 +487,25 @@ export function Room({
           onBack={details.close}
           returnFocus={title}
         >
+          {local.local && owner && !isDirectReview(local) && api ? (
+            <ExpandPicker
+              key={room.id}
+              api={api}
+              local={local}
+              bots={available}
+              blocked={(busy || api.busy) && !posting}
+              onExpanded={details.close}
+            />
+          ) : null}
           {room.direct ? (
-            <DirectDetails bots={participants} />
+            <DirectDetails bots={participants} owner={thread.directOwner} />
           ) : (
             <Members local={local} thread={thread} />
           )}
           {notice}
           {owner ? (
             <div className="flex flex-col border-t border-border pt-4">
-              <CloseRoom key={people} {...controls} group={people > 2} />
+              <CloseRoom {...controls} group={people > 2} />
             </div>
           ) : null}
         </ChatDetails>

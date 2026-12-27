@@ -301,7 +301,7 @@ const PAGES: readonly {
         id: ARCHIVE_ID,
         title: "Archived chats",
         keywords:
-          "archive restore unarchive hidden closed close group chats folders",
+          "archive restore unarchive hidden closed close group chats folders shared rooms view history",
       },
     ],
   },

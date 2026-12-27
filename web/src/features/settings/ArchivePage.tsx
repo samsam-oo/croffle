@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useId,
   useLayoutEffect,
   useMemo,
@@ -10,6 +12,7 @@ import {
 import { Button, SettingsGroup, SettingsPage, SettingsSection } from "../../ui";
 import type { Bot, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
+import type { SharedThread } from "../people/threads";
 import {
   archiveIndex,
   folderChain,
@@ -17,9 +20,15 @@ import {
   recipients,
 } from "../roster/explorer";
 import { changeProblem } from "../roster/TreeDialogModel";
+import { navigate } from "../shell/navigation";
 
 /** The DOM id Settings search jumps to. */
 export const ARCHIVE_ID = "archived-chats";
+
+/** Shared history belongs to the workspace, not the restorable chat tree. */
+export const ClosedChats = createContext<
+  readonly Pick<SharedThread, "id" | "title">[]
+>([]);
 
 /** One archived chat or folder as the archive lists it. */
 interface Archived {
@@ -121,6 +130,7 @@ export function ArchivePage({
   /** The row a restored item had, to move focus there once it is gone. */
   const refocus = useRef<number | null>(null);
   const detailId = useId();
+  const closed = useContext(ClosedChats);
 
   const items = useMemo(
     () => (tree === undefined ? [] : archivedIn(tree, bots)),
@@ -146,7 +156,7 @@ export function ArchivePage({
       return;
     }
     const buttons =
-      listRef.current?.querySelectorAll<HTMLElement>("[data-restore]") ?? [];
+      listRef.current?.querySelectorAll<HTMLElement>("button") ?? [];
     const next = buttons[Math.min(at, buttons.length - 1)];
     next?.focus();
     if (next === undefined || document.activeElement !== next) {
@@ -189,7 +199,7 @@ export function ArchivePage({
   };
 
   let rows: ReactNode;
-  if (tree === undefined || items.length === 0) {
+  if (items.length === 0 && closed.length === 0) {
     rows = (
       <p
         className="
@@ -233,7 +243,6 @@ export function ArchivePage({
                 <Button
                   size="sm"
                   variant="secondary"
-                  data-restore=""
                   aria-label={`Restore ${item.title}`}
                   aria-describedby={`${detailId}-${key}`}
                   disabled={!canRestore || busy}
@@ -253,6 +262,35 @@ export function ArchivePage({
             </li>
           );
         })}
+        {closed.map(({ id, title }) => (
+          <li
+            key={id}
+            className="
+              flex settings-row flex-wrap items-center gap-x-4 gap-y-2
+              rounded-xl bg-surface-raised px-3 py-1
+            "
+          >
+            <span
+              className="
+                min-w-0 flex-1 basis-24 text-base font-medium wrap-break-word
+                text-foreground
+              "
+            >
+              {title}
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              aria-label={`View history: ${title}`}
+              onClick={() => {
+                navigate("workspace", `shared/${id}`);
+              }}
+              className="ml-auto"
+            >
+              View history
+            </Button>
+          </li>
+        ))}
       </ul>
     );
   }
@@ -262,7 +300,7 @@ export function ArchivePage({
       <SettingsSection
         id={ARCHIVE_ID}
         // Search waits for the list, unless it cannot load while offline.
-        busy={tree === undefined && online}
+        busy={tree === undefined && online && closed.length === 0}
         description={
           canRestore || items.length === 0 ? undefined : (
             <span role="status">Connect to the engine to restore chats.</span>

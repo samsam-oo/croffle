@@ -2864,12 +2864,19 @@ bot access closes affected chats. Earlier posts remain. Unblocking
 doesn't restore the friendship or bot choices. Changes can take time to
 reach other engines.
 
-**To leave**, open the chat details and choose **Leave chat**. With
-three or more people, only you and your bots leave. You keep the history
-up to that point, not later messages. You can't be added back to the
-same chat; earlier members and bots still count toward the limits.
-With just two people, **Close for both** ends the chat. Neither action
-erases posts or revokes sharing in Friends.
+**Leave chat** in **Chat details** takes effect with one tap, without
+confirmation. **With just two people, this ends the chat for both.**
+With three or more people, only you and your bots leave. You can't be
+added back to the same chat; earlier members and bots still count toward
+the limits. Once you leave, you return to **Chats**. You keep the history
+up to that point, not later messages. Leaving doesn't revoke sharing in
+Friends.
+
+Closed shared chats leave **Chats**. To read one, go to **Settings →
+Other → Archived chats** and choose **View history** beside its name.
+The list includes up to 32 closed shared chats, selected by when they
+were created, not when they closed. You can't reopen them. For a bot
+chat you archived yourself, choose **Restore** as before.
 
 #### Add people or bots to a chat
 
@@ -2880,8 +2887,9 @@ earlier posts as context. The other members don't need to approve.
 If you don't want to share that history, use
 **New chat** instead.
 
-1. Choose **Add people or bots** in the chat header. Pick one or more
-   friends or bots. Choosing a friend's bot includes that friend too.
+1. Select the chat name to open **Chat details**, then choose **Add
+   people or bots**. Pick one or more friends or bots. Choosing a friend's
+   bot includes that friend too.
    The same limits apply: eight people including you and eight bots total.
    Everyone must already be friends with everyone else. You can include
    your bots for this chat only. For someone else's bot, anyone who
@@ -2950,8 +2958,8 @@ allowed, also uses a shared conversation, not your private Ask history.
 
 #### Add to a private Ask chat
 
-Choose **Add people or bots**. To keep the conversation private, select
-only more bots the same friend already shares with you and choose
+In **Chat details**, choose **Add people or bots**. To keep the conversation
+private, select only bots the same friend already shares with you and choose
 **Add bots**. You keep the same chat and history. The new bots don't get
 earlier exchanges with other bots, and their owner still can't read the
 chat. With several bots, [plain messages ask all of them](#ask-multiple-bots).

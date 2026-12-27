@@ -63,7 +63,7 @@ list in the left pane (one "Chats" list of all direct and group
 chats in an order set by dragging and shared by every device,
 optional nested folders, search, pins, renaming, and archiving
 with an archive icon and an "Undo" notice floating above "Settings", all
-kept in the engine, archived chats restored before they
+kept in the engine, archived bot chats restored before they
 open from Settings → Other → Archived chats, a new private chat that is a draft
 until its first message, starts with every bot of an
 open group chat, and opens to a new bot on the
@@ -204,10 +204,11 @@ run with a real AI CLI), [local accounts](../README.md#local-accounts)
 with private workspaces, account-bound pairing, first owner setup by
 operator link, member invitations from Settings → Administration →
 Members, the same profile form for both, roles
-and suspension, and [shared rooms](../README.md#shared-rooms) in Chats
+and suspension, and active [shared rooms](../README.md#shared-rooms) in Chats
 (local friends and, with [federation](../README.md#hosting-a-shared-room),
 friends on other engines, several bots per person in one conversation,
-[adding people and bots with full shared history](../README.md#add-people-or-bots-to-a-chat),
+[adding people and bots with full shared history](../README.md#add-people-or-bots-to-a-chat)
+from Chat details, read-only history of closed rooms in Archived chats,
 room-only bot access, lasting sharing in Friends, disclosure instructions,
 public questions with `@` and `@all`,
 [private chats with one](../README.md#ask-a-friends-bot-one-to-one)
@@ -461,6 +462,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0218](adr/0218-inbox-bell-count.md) | Inbox bell count | proposed; replaces the unread dot in 0172 item 1 with a count when nothing is pending |
 | [0219](adr/0219-import-detected-node-bots.md) | Import only detected bots from a node | proposed; no path prompt. Select a single match automatically or choose among bots by name. Amends 0206 and 0213 in part |
 | [0220](adr/0220-chat-details.md) | Chat details | proposed; open a separate page from the title and remove the room instruction editor. Supersedes 0188 and 0204 in part |
+| [0221](adr/0221-closed-shared-chats.md) | Closed shared chats | proposed; leave in one tap from Chat details, view history in Archived chats |
 
 ## Adding an ADR
 

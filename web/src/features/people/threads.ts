@@ -25,6 +25,7 @@ export interface SharedThread {
   directOwner?: string | undefined;
   summary: string;
   search: string;
+  closed?: boolean;
   pending: boolean;
   unread: number;
 }
@@ -87,12 +88,7 @@ function thread(
     avatar: room.direct ? "" : (peer?.avatar ?? ""),
     peers: room.direct ? [] : peers,
     bots,
-    summary:
-      room.status === "closed"
-        ? `Closed · ${preview}`
-        : local.local
-          ? preview
-          : `Invite room · ${preview}`,
+    summary: preview,
     search: searchKey(
       [title, ...names, ...handles, ...bots, preview].join("\n"),
     ),
@@ -139,9 +135,10 @@ export function useThreads(
   const threads: SharedThread[] = [];
   for (const local of people.rooms) {
     if (isDirectReview(local)) continue;
-    const { id, messages } = local.room;
+    const { id, messages, status } = local.room;
+    const closed = status === "closed";
     const before =
-      last.people === null || reading === id
+      closed || last.people === null || reading === id
         ? messages.length
         : (last.counts.get(id) ??
           // A first delivery can contain both history and new posts.
@@ -165,7 +162,8 @@ export function useThreads(
     }
     threads.push({
       ...thread(local, friends, repeated),
-      pending: pending.has(id),
+      closed,
+      pending: !closed && pending.has(id),
       unread,
     });
   }

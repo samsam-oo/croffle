@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { Button, cn, Tooltip } from "../../ui";
 import type { Bot, Engine } from "../connection";
@@ -145,11 +146,13 @@ export function usePeople(
           null),
     [rooms.data, candidate],
   );
-  // A review is an Inbox destination, not a conversation to keep behind the list.
-  const dismissReview =
-    route === "list" && current !== null && isDirectReview(current);
-  const local = dismissReview ? null : current;
-  const room = dismissReview ? null : candidate;
+  // Only live conversations keep a draft behind the list.
+  const dismiss =
+    route === "list" &&
+    current !== null &&
+    (isDirectReview(current) || current.room.status === "closed");
+  const local = dismiss ? null : current;
+  const room = dismiss ? null : candidate;
   const [inbox, setInbox] = useState<string | null>(
     request === null ? null : room,
   );
@@ -226,21 +229,33 @@ export function usePeople(
       setPendingWrite(null);
     }
   };
-  const run = (action: Action) =>
-    change(
+  const run = (action: Action) => {
+    // Details and the conversation share an address but not a history entry.
+    const entry: unknown = window.history.state;
+    return change(
       async () => {
         const reply = await post(key, action);
+        // Leaving switches polling to the list, which refreshes immediately.
+        if (action.op === "close" && window.history.state === entry)
+          return reply;
         if (action.op !== "preview" && action.op !== "invite")
           await rooms.refresh();
         return reply;
       },
       (reason) => problem(reason, action),
       ({ room }) => {
-        if (room !== undefined) openThread(room);
+        if (action.op === "close" && window.history.state === entry) {
+          // The wide layout resolves the list from its selection synchronously.
+          flushSync(() => {
+            setSelected({ room: null, request: null });
+            navigate("workspace", "list", "replace");
+          });
+        } else if (room !== undefined) openThread(room);
       },
       setError,
       action.op === "send" ? action.room : null,
     );
+  };
   const submit: Submit = (action, done) => {
     // Errors are already announced by change; leave the form intact.
     run(action).then(done, () => undefined);
@@ -338,12 +353,21 @@ export function usePeople(
       (reason) => directoryProblem(reason, action),
     );
   };
+  const requests = useMemo(() => {
+    const data = rooms.data;
+    if (!data?.pending.length) return 0;
+    let count = 0;
+    for (const item of data.pending) {
+      if (data.rooms.some((local) => pendingForBot(local, item))) count++;
+    }
+    return count;
+  }, [rooms.data]);
   const pending =
-    (rooms.data?.pending.length ?? 0) +
+    requests +
     (social.data?.filter(({ relation }) => relation === "incoming").length ??
       0);
   const failed = directory ? users.failed || social.failed : rooms.failed;
-  const subject = members ? "Members" : home ? "Friends" : "shared chats";
+  const subject = members ? "Members" : home ? "Friends" : "chats";
   const message =
     error ||
     ((active || members) && !online
@@ -545,7 +569,7 @@ export function PeoplePane({
   const loading = people.notice === null &&
     (route === HOME ? api === null : data === null) && (
       <p role="status" className="text-muted-foreground">
-        {route === HOME ? "Loading Friends" : "Loading shared chats"}&#8230;
+        {route === HOME ? "Loading Friends" : "Loading chat"}&#8230;
       </p>
     );
 
@@ -592,7 +616,7 @@ export function PeoplePane({
     return (
       <section
         key={room}
-        aria-label={thread?.title ?? "Shared chat"}
+        aria-label={thread?.title ?? "Chat"}
         className="flex min-h-0 min-w-0 flex-1 flex-col chat-pane"
       >
         {data === null || local === null || thread === undefined ? (
@@ -605,7 +629,7 @@ export function PeoplePane({
               "
             >
               {navigation}
-              <h2 className="text-lg font-semibold">Shared chat</h2>
+              <h2 className="text-lg font-semibold">Chat</h2>
             </header>
             {people.notice}
             <div className="px-4">
@@ -672,7 +696,8 @@ export function PeoplePane({
         )}
       {home &&
         data?.rooms.map((local) => {
-          if (!isDirectReview(local)) return null;
+          if (!isDirectReview(local) || local.room.status !== "active")
+            return null;
           const { id, members } = local.room;
           const requester = members.find((member) => member.id !== local.me);
           if (!requester) return null;

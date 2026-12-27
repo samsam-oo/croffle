@@ -125,7 +125,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   allow or stop questions from that friend's bots
   ([0192](docs/adr/0192-share-bots-when-starting-a-chat.md), proposed).
   In rooms with other people everyone sees every post. Select the title
-  to see members on the **Chat details** page. There's no **Sharing
+  to see members and bot owners or add people and bots on the
+  **Chat details** page. There's no **Sharing
   instructions** editor there. Mention a bot to ask for something in the
   conversation, not to change private rules. Any member of an active
   shared room can [add people and bots](README.md#add-people-or-bots-to-a-chat)
@@ -136,6 +137,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   other people's bots need prior sharing in Friends. Existing access and
   room rules stay in force for the larger audience
   ([0198](docs/adr/0198-add-people-and-bots-to-a-chat.md), proposed).
+  **Leave chat** in Chat details needs no confirmation and returns to
+  Chats on success. It ends a two-person chat for both; in larger groups
+  only you and your bots leave. You keep earlier history.
+  Closed shared chats disappear from Chats. Settings → Other → Archived
+  chats offers **View history** for up to 32 closed shared chats, chosen
+  by creation date rather than closure date. They can't be restored
+  ([0221](docs/adr/0221-closed-shared-chats.md), proposed).
   Ordinary posts ask no bots. Leading `@` mentions ask bots for just
   that message. Tap a bot's reply avatar to prefix its mention and
   continue writing without sending. In chats with friends, mention several
@@ -1646,7 +1654,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   loose chat and from saved titles of recent chats directly in those folders. Migration
   `0095_organize_topics.sql` stores chat keywords for reuse. Organize excludes
   bots' replies, tool output, channel text, commands, connected apps'
-  messages and text the secret guard refuses. All archived chats
+  messages and text the secret guard refuses. All archived bot chats
   are listed, to restore, in Settings → Other → Archived chats.
   Migration `0039_flat_chats.sql` keeps every chat, member, and history
   and flattens the folders; `0040_chat_organized.sql` stores the last
@@ -3222,6 +3230,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Item | State | Notes |
 |---|---|---|
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
+| Closed shared chats | proposed | [0221](docs/adr/0221-closed-shared-chats.md): read history in Archived chats without restoring access. |
 | Chat details | proposed | Owner direction, 2026-12-27: open a separate page from the group title and remove the room instruction editor. [0220](docs/adr/0220-chat-details.md) supersedes 0188 and 0204 in part. |
 | Mobile conversation details and selection review | proposed | [0204](docs/adr/0204-mobile-conversation-details.md) drafts the group participant list, return to a filtered Inbox and Selected in New chat and Share bots. |
 | Mobile tabs and New chat | proposed | Owner direction, 2026-12-27: a Settings tab, light feedback on every tab tap, better placement for Unread only and a bottom-aligned new chat. [0202](docs/adr/0202-mobile-tabs-and-new-chat.md) drafts the layouts and feedback. |

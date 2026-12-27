@@ -960,6 +960,7 @@ describe("Friends", () => {
     messages: readonly unknown[],
     ask?: "direct" | "delegated" | "shared",
     id = shared,
+    status: "active" | "closed" = "active",
   ) {
     return Response.json({
       profile,
@@ -975,7 +976,7 @@ describe("Friends", () => {
             host: guest.id,
             ...(ask === "direct" ? { direct: true } : {}),
             title: "Jo and Bo",
-            status: "active",
+            status,
             messages,
             members: [
               {
@@ -1198,6 +1199,57 @@ describe("Friends", () => {
     expectCurrentTab("Chats");
   });
 
+  it.each([true, false])(
+    "opens read-only history from a direct archive link without bots (wide: %s)",
+    async (wide) => {
+      stubViewport(wide);
+      const user = userEvent.setup();
+      fake.set(makeEngine({ bots: [], tree: { chats: [], folders: [] } }));
+      const message = {
+        id: "d".repeat(32),
+        author: guest.id,
+        kind: "message",
+        target: null,
+        reply_to: null,
+        text: "Our last meeting",
+        via_bot: false,
+      };
+      vi.stubGlobal("fetch", (path: string) =>
+        path === "/api/people"
+          ? Promise.resolve(friendChat([message], undefined, shared, "closed"))
+          : directory(path),
+      );
+      window.history.replaceState(null, "", "/settings/archived-chats");
+      render(<App />);
+      const archive = within(
+        await screen.findByRole("region", { name: "Archived chats" }),
+      );
+      const view = await archive.findByRole("button", {
+        name: "View history: Bo",
+      });
+      expect(archive.queryByText("No archived chats.")).toBeNull();
+      expect(archive.queryByText("Restore")).toBeNull();
+      expect(archive.queryByText(message.text)).toBeNull();
+      await user.click(view);
+      expect(window.location.pathname).toBe(`/chats/shared/${shared}`);
+      expect(
+        screen.queryByRole("region", { name: "Archived chats" }),
+      ).toBeNull();
+      expect(
+        await screen.findByRole("log", { name: "Room messages" }),
+      ).toHaveTextContent(message.text);
+      expect(
+        screen.queryByRole("textbox", { name: "Message everyone" }),
+      ).toBeNull();
+      if (!wide) {
+        await user.click(screen.getByRole("button", { name: "Back to chats" }));
+      }
+      expect(
+        within(explorer()).queryByRole("button", { name: "Bo" }),
+      ).toBeNull();
+    },
+  );
+
   it("searches a shared chat by handle and marks new messages read on opening it", async () => {
     stubViewport(false);
     const user = userEvent.setup();
@@ -1260,12 +1312,14 @@ describe("Friends", () => {
       return null;
     });
     const messages: unknown[] = [];
+    let status: "active" | "closed" = "active";
     vi.stubGlobal("fetch", (path: string) => {
       if (path === "/api/notifications")
         return Promise.resolve(
           Response.json({ gateway: null, enabled: false }),
         );
-      if (path === "/api/people") return Promise.resolve(friendChat(messages));
+      if (path === "/api/people")
+        return Promise.resolve(friendChat(messages, undefined, shared, status));
       return directory(path);
     });
     const reply = (cursor: bigint, sessionId: bigint) =>
@@ -1327,6 +1381,19 @@ describe("Friends", () => {
     await waitFor(() => {
       expect(badges.at(-1)).toEqual({ count: 0 });
     });
+
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    messages.push({ ...post, id: "f".repeat(32), author: guest.id });
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => {
+      expect(badges.at(-1)).toEqual({ count: 1 });
+    });
+    status = "closed";
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => {
+      expect(badges.at(-1)).toEqual({ count: 0 });
+    });
+    expect(rail.queryByRole("button", { name: /^Bo,/u })).toBeNull();
   });
 
   it.each(["one bot", "multiple bots"])(
@@ -1754,11 +1821,11 @@ describe("Friends", () => {
     });
     window.history.replaceState(null, "", `/chats/shared/${shared}`);
     render(<App />);
-    const open = await screen.findByRole("button", {
-      name: "Add people or bots",
-    });
-    const title = screen.getByRole("heading", {
+    const title = await screen.findByRole("heading", {
       name: direct ? "Scout" : "Bo · Scout",
+    });
+    const details = within(title).getByRole("button", {
+      name: direct ? "Scout Chat details" : /Chat details/u,
     });
     if (sending) {
       await user.type(
@@ -1775,9 +1842,16 @@ describe("Friends", () => {
           text: "On my way",
         }),
       ]);
-      expect(open).toBeEnabled();
     }
-    await user.click(open);
+    await user.click(details);
+    const panel = within(screen.getByRole("region", { name: "Chat details" }));
+    if (direct) {
+      expect(panel.getByText(/Bot owner:/u)).toHaveTextContent("Bot owner: Bo");
+      expect(panel.getByText(/owner sees only questions/u)).toBeVisible();
+    }
+    await user.click(
+      await panel.findByRole("button", { name: "Add people or bots" }),
+    );
     return {
       user,
       title,
@@ -1830,8 +1904,9 @@ describe("Friends", () => {
     resolve("forbidden");
     await screen.findByText(/bots are available to everyone in the chat/u);
     await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Back to chat" }));
     expect(
-      screen.getByRole("log", { name: "Room messages" }),
+      await screen.findByRole("log", { name: "Room messages" }),
     ).toHaveTextContent("On my way");
   });
 
@@ -1847,9 +1922,10 @@ describe("Friends", () => {
     });
     expect(sent).toEqual([{ op: "roster", room: shared }]);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByRole("textbox", { name: "Message Scout" })).toHaveValue(
-      "On my way",
-    );
+    await user.click(screen.getByRole("button", { name: "Back to chat" }));
+    expect(
+      await screen.findByRole("textbox", { name: "Message Scout" }),
+    ).toHaveValue("On my way");
   });
 
   it.each(["expand", "forbidden"] as const)(
@@ -1890,7 +1966,10 @@ describe("Friends", () => {
         expect(title).toHaveTextContent("Bo · Scout");
         expect(sent).toHaveLength(2);
       } else {
-        await screen.findByRole("heading", { name: "Jo, Bo and Eli" });
+        await screen.findByRole("textbox", { name: "Message everyone" });
+        expect(
+          screen.getByRole("heading", { name: "Jo, Bo and Eli" }),
+        ).toBeVisible();
       }
       expect(window.location.pathname).toBe(`/chats/shared/${shared}`);
       expect(document.body).toHaveTextContent("Earlier question");
@@ -1922,6 +2001,9 @@ describe("Friends", () => {
     ]);
     resolve("expand");
     await screen.findByRole("textbox", { name: "Message all 2 bots" });
+    expect(
+      screen.getByRole("button", { name: "Scout, Guide 2 bots Chat details" }),
+    ).toBeVisible();
     expect(window.location.pathname).toBe(`/chats/shared/${shared}`);
     expect(
       screen.getByRole("log", { name: "Direct messages" }),
@@ -2742,21 +2824,26 @@ describe("Friends", () => {
     expect(settings.queryByRole("button", { name: "Members" })).toBeNull();
   });
 
-  it("requires fresh consent to close for both when a third person leaves during confirmation", async () => {
+  it("shows who will leave, keeps a failed attempt open and returns to Chats on one successful press", async () => {
+    const resize = stubViewport(false);
     const user = userEvent.setup();
     const sent: unknown[] = [];
     let departed = false;
+    let left = false;
     vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
       if (path !== "/api/people") return directory(path);
       if (typeof init.body === "string") {
         sent.push(JSON.parse(init.body));
+        if (!departed)
+          return Promise.resolve(new Response(null, { status: 503 }));
+        left = true;
         return Promise.resolve(Response.json({}));
       }
       const room = {
         id: shared,
         host: profile.id,
         title: "Weekend",
-        status: "active",
+        status: left ? "closed" : "active",
         messages: [],
         members: [
           { ...profile, bot: null, allow_bots: false },
@@ -2792,17 +2879,27 @@ describe("Friends", () => {
       await screen.findByRole("button", { name: /Chat details/u }),
     );
     const panel = within(screen.getByRole("region", { name: "Chat details" }));
-    await user.click(panel.getByRole("button", { name: "Leave chat" }));
     expect(panel.getByText(/Others can keep chatting/u)).toBeVisible();
+    const close = { op: "close", room: shared };
+    await user.click(panel.getByRole("button", { name: "Leave chat" }));
+    expect(await panel.findByRole("alert")).toBeVisible();
+    expect(sent).toEqual([close]);
+    expect(window.location.pathname).toBe(`/chats/shared/${shared}`);
     departed = true;
     fireEvent(document, new Event("visibilitychange"));
     await panel.findByText(/Left the chat:/u);
     expect(panel.queryByText("Scout")).toBeNull();
-    expect(panel.queryByRole("button", { name: "Close for both" })).toBeNull();
+    expect(panel.getByText(/for both of you/u)).toBeVisible();
     await user.click(panel.getByRole("button", { name: "Leave chat" }));
-    expect(sent).toEqual([]);
-    await user.click(panel.getByRole("button", { name: "Close for both" }));
-    expect(sent).toEqual([{ op: "close", room: shared }]);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/chats");
+    });
+    expect(sent).toEqual([close, close]);
+    expect(phoneButton("Chats")).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByRole("region", { name: "Chat details" })).toBeNull();
+    resize(true);
+    expect(window.location.pathname).not.toContain("/shared/");
+    expect(screen.queryByRole("log", { name: "Room messages" })).toBeNull();
   });
 
   it("returns from a pending room invitation to Friends", async () => {
