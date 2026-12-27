@@ -5,10 +5,11 @@ import { cn } from "./cn";
 /** Closes the tooltip shown now, so a hovered and a focused one never overlap. */
 let closeShown: (() => void) | null = null;
 
-/** What the trigger takes from its tooltip: its name, and its shortcut. */
+/** The trigger's name, shortcut and dismissal on activation. */
 export interface TooltipTriggerProps {
   readonly "aria-labelledby": string;
   readonly "aria-describedby"?: string;
+  readonly onClickCapture: () => void;
 }
 
 /**
@@ -18,9 +19,9 @@ export interface TooltipTriggerProps {
  * description, so both are read even while the tooltip is hidden. It opens
  * on hover with a mouse or pen and on visible focus (not on focus a press
  * leaves behind, such as after closing a dialog), stays while the pointer is
- * over it, and Escape or another tooltip opening closes it until the next
- * hover or focus. It floats above the trigger, centered, or with `align` in
- * line with the trigger's start or end, for one beside that edge of the
+ * over it, and activation, Escape or another tooltip opening closes it until
+ * the next hover or focus. It floats above the trigger, centered, or with
+ * `align` in line with the trigger's start or end, for one beside that edge of the
  * window. `placement` can put it below the trigger. `stacked` puts the
  * shortcut under the label, for a narrower one.
  * `className` sizes the box around the trigger.
@@ -95,11 +96,15 @@ export function Tooltip({
         setFocused(false);
       }}
     >
-      {children(
-        shortcut === undefined
-          ? { "aria-labelledby": labelId }
-          : { "aria-labelledby": labelId, "aria-describedby": shortcutId },
-      )}
+      {children({
+        "aria-labelledby": labelId,
+        ...(shortcut === undefined ? {} : { "aria-describedby": shortcutId }),
+        // The pointer can stay on the trigger while its action moves focus
+        // elsewhere. Keep the hint off the newly available controls.
+        onClickCapture: () => {
+          setDismissed(true);
+        },
+      })}
       {/* A zero-height strip on the trigger's top edge stacks the tooltip
           upward. Its padding bridges the gap, so moving onto it keeps it. */}
       <span

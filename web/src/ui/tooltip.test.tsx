@@ -38,6 +38,28 @@ describe("Tooltip", () => {
     expect(screen.getByRole("tooltip")).toBeVisible();
   });
 
+  it("dismisses on click until the pointer returns", async () => {
+    const user = userEvent.setup();
+    const button = renderTool();
+    await user.hover(button);
+    expect(screen.getByRole("tooltip")).toBeVisible();
+    await user.click(button);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await user.unhover(button);
+    await user.hover(button);
+    expect(screen.getByRole("tooltip")).toBeVisible();
+  });
+
+  it("dismisses on keyboard activation even if focus stays on the trigger", async () => {
+    const user = userEvent.setup();
+    const button = renderTool();
+    await user.tab();
+    expect(screen.getByRole("tooltip")).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(button).toHaveFocus();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("stays open while the pointer moves onto it", async () => {
     const user = userEvent.setup();
     const button = renderTool();
