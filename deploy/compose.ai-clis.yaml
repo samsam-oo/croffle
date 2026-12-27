@@ -1,15 +1,18 @@
 # Shared by compose.yaml and compose.dev.yaml via extends. Each project
-# supplies its own image reference, egress network and ai-clis volume.
+# supplies its engine image, egress network and ai-clis volume.
 services:
   ai-clis:
-    build:
-      context: ..
-      dockerfile: deploy/engine.Dockerfile
-      target: ai-clis
     pull_policy: never
+    entrypoint:
+      - /usr/local/libexec/install-ai-clis.sh
+    healthcheck:
+      disable: true
     user: "65532:65532"
     restart: "no"
     environment:
+      HOME: /tmp
+      # Never resolve installer tools from the cache or the dev toolchain.
+      PATH: /usr/local/bin:/usr/bin:/bin
       INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-1}
       INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-1}
     # No credentials, profiles, application data or backend network. The

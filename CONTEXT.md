@@ -371,8 +371,15 @@ tied to a single bot: one node holds separate sessions for several bots.
     (proposed), production and development Compose fetch and verify
     pinned releases on first startup by default and reuse a dedicated
     volume mounted read-only by the engine. A failed download leaves
-    that CLI unavailable without preventing engine startup. The offline
-    VM disables both downloads;
+    that CLI unavailable without preventing engine startup;
+  - `engine` and the one-shot `ai-clis` service use one image, not one
+    container ([0228](docs/adr/0228-one-engine-image.md), proposed).
+    Only `ai-clis` writes the CLI volume; it gets no engine credentials
+    or account profiles. Production uses `CROFFLE_ENGINE_IMAGE` (default
+    `croffle-engine:local`) for both. The VM bundles that local image
+    once and disables both downloads for offline Compose startup.
+    Development shares its own
+    `croffle-engine:dev` image between the two services;
   - the engine has outbound network access in the default Compose stack,
     with `deploy/compose.isolated.yaml` as the optional no-egress
     override;

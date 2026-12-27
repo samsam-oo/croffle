@@ -129,7 +129,7 @@ make_artifacts() {
 	local dir=$1
 	mkdir -p "$dir/images" "$dir/deploy/caddy" "$dir/deploy/postgres/initdb" "$dir/LICENSES" "$dir/source"
 	fake_binary "$dir/croffle" bundle
-	for name in engine ai-clis postgres caddy; do
+	for name in engine postgres caddy; do
 		printf 'fake %s image archive\n' "$name" >"$dir/images/$name.tar"
 	done
 	printf 'name: croffle\n' >"$dir/deploy/compose.yaml"
@@ -182,11 +182,14 @@ seed_fails 'seed: symlink in artifacts refused' 'symbolic link' "$work/a-link"
 make_artifacts "$work/a-missing"
 rm "$work/a-missing/VERSION"
 seed_fails 'seed: missing required file refused' 'required file missing: VERSION' "$work/a-missing"
-for required in images/ai-clis.tar deploy/compose.ai-clis.yaml; do
-	make_artifacts "$work/a-installer"
-	rm "$work/a-installer/$required"
-	seed_fails "seed: offline startup requires $required" "required file missing: $required" "$work/a-installer"
+for required in images/engine.tar images/postgres.tar images/caddy.tar deploy/compose.ai-clis.yaml; do
+	make_artifacts "$work/a-offline"
+	rm "$work/a-offline/$required"
+	seed_fails "seed: offline startup requires $required" "required file missing: $required" "$work/a-offline"
 done
+make_artifacts "$work/a-extra-image"
+printf 'unexpected image\n' >"$work/a-extra-image/images/extra.tar"
+seed_fails 'seed: extra image refused even with a matching manifest' 'not allowed' "$work/a-extra-image"
 make_artifacts "$work/a-nosource"
 rm "$work/a-nosource"/source/*
 seed_fails 'seed: missing corresponding source refused' 'source archive is missing' "$work/a-nosource"
@@ -277,7 +280,9 @@ artifacts_fails() {
 printf '# reviewed pins\n%s@%s\n' "$pg_ref" "$digest" >"$work/pins"
 artifacts_fails 'pins: missing pin refused' "missing pin for $caddy_ref"
 printf '%s@%s\n' "$caddy_ref" "$digest" >"$work/pins"
-artifacts_fails 'pins: local builds need no operator pin' "missing pin for $pg_ref"
+artifacts_fails 'pins: shared engine image needs no operator pin' "missing pin for $pg_ref"
+printf '%s@%s\n%s@%s\ncroffle-engine:local@%s\n' "$pg_ref" "$digest" "$caddy_ref" "$digest" "$digest" >"$work/pins"
+artifacts_fails 'pins: operator cannot replace the shared engine build' 'does not use: croffle-engine:local'
 printf '%s@%s\n%s@%s\n%s@%s\n' "$pg_ref" "$digest" "$caddy_ref" "$digest" "$pg_ref" "$digest" >"$work/pins"
 artifacts_fails 'pins: duplicate pin refused' "duplicate pin: $pg_ref"
 printf '%s\n%s@%s\n' "$pg_ref" "$caddy_ref" "$digest" >"$work/pins"

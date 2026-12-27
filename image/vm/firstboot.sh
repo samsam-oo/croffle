@@ -20,7 +20,7 @@
 #         that user with a fixed environment, for the operator;
 #       - the Compose bundle in /opt/croffle, a fresh /etc/croffle/engine.env
 #         (0600, random secrets generated on this VM, engine on loopback),
-#         the loaded engine, AI CLI installer, PostgreSQL and Caddy images, and
+#         the loaded engine, PostgreSQL and Caddy images, and
 #         /usr/local/sbin/croffle-compose; then starts the engine stack.
 #     Never pairs, approves, or starts the node.
 set -eu
@@ -28,6 +28,7 @@ umask 077
 
 readonly installed_marker=/var/lib/croffle/installed
 readonly node_home=/var/lib/croffle-node
+readonly image_archives='images/engine.tar images/postgres.tar images/caddy.tar'
 
 scratch=""
 cleanup() {
@@ -67,8 +68,13 @@ allowed_path() {
 	'' | /* | */ | *//* | .* | */.* | -* | */-*) return 1 ;;
 	*[!A-Za-z0-9._/-]*) return 1 ;;
 	croffle | SOURCE | VERSION) return 0 ;;
-	images/*/* | LICENSES/*/* | source/*/*) return 1 ;;
-	images/*.tar | LICENSES/*.txt | source/*.tar.gz | deploy/*) return 0 ;;
+	images/*)
+		case " $image_archives " in
+		*" $1 "*) return 0 ;;
+		esac
+		;;
+	LICENSES/*/* | source/*/*) return 1 ;;
+	LICENSES/*.txt | source/*.tar.gz | deploy/*) return 0 ;;
 	esac
 	return 1
 }
@@ -112,7 +118,7 @@ verify() {
 	cmp -s "$listed" "$present" || fail 'the bundle has files that SHA256SUMS does not list'
 
 	for required in croffle SOURCE VERSION deploy/compose.yaml deploy/compose.ai-clis.yaml \
-		images/engine.tar images/ai-clis.tar images/postgres.tar images/caddy.tar \
+		$image_archives \
 		LICENSES/AGPL-3.0-or-later.txt LICENSES/Apache-2.0.txt; do
 		grep -Fqx "$required" "$listed" || fail "required file missing: $required"
 	done
@@ -147,7 +153,7 @@ CROFFLE_PROXY_KEY=$(random_hex)
 # trusted internal interface and run: croffle-compose up -d
 CROFFLE_BIND_ADDR=127.0.0.1
 CROFFLE_ALLOW_PUBLIC=0
-# Neither image includes Codex or Claude Code. Keep both downloads off at
+# The engine image includes neither CLI. Keep both downloads off at
 # Compose startup; AI sign-in and replies are unavailable on this VM.
 CROFFLE_AI=
 INSTALL_CODEX_CLI=0
@@ -211,8 +217,8 @@ install_engine() {
 	else
 		fail 'Docker Compose is not installed'
 	fi
-	for archive in "$bundle"/images/*.tar; do
-		docker load --quiet --input "$archive" >/dev/null
+	for archive in $image_archives; do
+		docker load --quiet --input "$bundle/$archive" >/dev/null
 	done
 	cat >/usr/local/sbin/croffle-compose <<EOF
 #!/bin/sh
@@ -224,7 +230,7 @@ EOF
 	chmod 0755 /usr/local/sbin/croffle-compose
 	# Shell variables override --env-file. Use only the verified images and
 	# the VM's download policy at first boot.
-	unset CROFFLE_ENGINE_IMAGE CROFFLE_AI_CLIS_IMAGE INSTALL_CODEX_CLI INSTALL_CLAUDE_CLI
+	unset CROFFLE_ENGINE_IMAGE INSTALL_CODEX_CLI INSTALL_CLAUDE_CLI
 	/usr/local/sbin/croffle-compose up --detach --no-build --pull never
 }
 

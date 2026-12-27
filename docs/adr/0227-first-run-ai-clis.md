@@ -6,6 +6,9 @@
 - Supersedes the build-time default in
   [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md) item 1
   and the private-image approach noted in [0010](0010-licensing-and-contributions.md).
+- Clarification (2026-12-27): [0228](0228-one-engine-image.md) (proposed)
+  uses one image for the two services in item 1. Their privileges and
+  the first-run download policy are unchanged.
 
 ## Context
 

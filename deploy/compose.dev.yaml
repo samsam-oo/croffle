@@ -60,10 +60,10 @@
 # without it fails because the default directory does not exist (nothing
 # is created on the host).
 #
-# The engine image is the `dev` target of deploy/engine.Dockerfile. Before
-# the engine starts, `pnpm dev` runs the same CLI installer as production
-# with a separate `croffle-hot_ai-clis` volume. Neither image includes the
-# CLIs. Set INSTALL_CODEX_CLI or INSTALL_CLAUDE_CLI to 0 in the shell to
+# `pnpm dev` builds the `dev` target of deploy/engine.Dockerfile once for
+# both services. Before the engine starts, `ai-clis` runs the installer
+# with a separate `croffle-hot_ai-clis` volume. The image includes neither
+# CLI. Set INSTALL_CODEX_CLI or INSTALL_CLAUDE_CLI to 0 in the shell to
 # disable that CLI, even if cached. Never redistribute the volume.
 
 name: croffle-hot
@@ -107,13 +107,15 @@ services:
     extends:
       file: compose.ai-clis.yaml
       service: ai-clis
-    image: croffle-ai-clis:local
+    image: croffle-engine:dev
 
   engine:
     build:
       context: ..
       dockerfile: deploy/engine.Dockerfile
       target: dev
+    image: croffle-engine:dev
+    pull_policy: never
     depends_on:
       postgres:
         condition: service_healthy
