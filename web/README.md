@@ -183,6 +183,9 @@ that order changed meanwhile. The "New bot" dialog in `src/features/bots/`
 has its own, optional account and model fields
 ([ADR 0092](../docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md),
 proposed).
+The same dialog lets you [import a bot](../docs/documents.md#import-a-bot)
+from local files. Review and edits stay on the device until creation.
+Only the selected text goes to the engine with the name and optional model.
 
 What is already loaded stays on screen while it is loaded again. A new
 chat opens at once and stays open even if the chat list could not be

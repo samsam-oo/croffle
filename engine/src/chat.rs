@@ -254,6 +254,7 @@ use crate::api;
 use crate::auth::{Auth, Kind};
 use crate::channels::Channels;
 use crate::config::ApprovalMode;
+use crate::documents::import::BotImport;
 use crate::events::{self, Events};
 use crate::guard;
 use crate::http::{self, AppState};
@@ -454,6 +455,18 @@ impl Chat {
         name: &str,
         ai: Option<BotModel>,
     ) -> Result<i64, Fault> {
+        self.create_seeded(device, name, ai, None).await
+    }
+
+    /// Create the bot and its primary chat, including any reviewed documents
+    /// in the same transaction. No other device can see a partial import.
+    pub(crate) async fn create_seeded(
+        &self,
+        device: i64,
+        name: &str,
+        ai: Option<BotModel>,
+        import: Option<BotImport>,
+    ) -> Result<i64, Fault> {
         let name = bot_name(name)?;
         self.active(device).await?;
         let mut tx = self.roster().await?;
@@ -467,11 +480,19 @@ impl Chat {
         // settings writer holds these locks while it waits for the log.
         let choice = match ai {
             Some(ai) => Some(data::lock_new_choice(&mut tx, device, ai).await?),
-            None => None,
+            None => {
+                if import.is_some() {
+                    settings::lock_writer(&mut tx, device).await?;
+                }
+                None
+            }
         };
         let (bot, session) = add_bot(&mut tx, device, name).await?;
         if let Some(choice) = choice {
             settings::put(&mut tx, device, &settings::bot_key(bot), &choice, false).await?;
+        }
+        if let Some(import) = import {
+            import.write(&mut tx, bot, device).await?;
         }
         self.commit(tx).await?;
         Ok(session)

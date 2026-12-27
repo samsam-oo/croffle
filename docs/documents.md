@@ -176,11 +176,11 @@ with status `superseded` and a link to its successor.
 
 ### SOUL and MEMORY
 
-Every bot has exactly one SOUL and one MEMORY document. Both start
-empty, titled `SOUL` and `MEMORY`, and are created with the bot (by the
-migration for bots that already existed). Their role comes
-from the bot, not from the title. Each holds at most 8 KiB and cannot be
-archived or renamed.
+Every bot has exactly one SOUL and one MEMORY document, titled `SOUL`
+and `MEMORY`. Both are created with the bot (by the migration for bots
+that already existed) and start empty unless [imported](#import-a-bot).
+Their role comes from the bot, not from the title. Each holds at most
+8 KiB and cannot be archived or renamed.
 
 - **SOUL** changes only when the bot's identity changes. A paired device
   may edit it; the agent may too, needing an approval for each change
@@ -463,6 +463,67 @@ proposed). For a plain answer it reads none.
 - **Without app tools there are no guides.** The bot then has only the few
   lookups for channel messages, if any. Webhooks and other platform bots never
   get app tools.
+
+## Import a bot
+
+In **New bot**, choose **Import from Hermes or OpenManus**. Select one
+profile or project folder, or pick individual files by the names below.
+The app reads UTF-8 text locally. It does not run Python or install tools.
+
+| Within the selected folder | What to review |
+|---|---|
+| `SOUL.md` | Personality → SOUL |
+| `MEMORY.md` or `memories/MEMORY.md` | Core memories → MEMORY |
+| `SKILL.md` or `skills/**/SKILL.md` | One skill per file. Check the title and summary taken from `name` and `description` in the front matter. A missing summary defaults to the title. |
+| OpenManus `app/prompt/manus.py` | Literal `SYSTEM_PROMPT` → SOUL; literal `NEXT_STEP_PROMPT` → a skill. Computed prompts aren't evaluated. |
+
+For example, choose your Hermes profile folder, not the parent of several
+profiles. If folder selection is unavailable, pick `SOUL.md`, `MEMORY.md`,
+`SKILL.md` or `manus.py` directly. A selection can contain at most
+100,000 files, including unrelated files. Preview limits are 512 matching
+files, 128 KiB per file and 8 MiB total. If needed, pick fewer files.
+
+Review the text, edit it and deselect anything you don't want. Keep at
+most one personality and one memory, and rename or deselect duplicate
+skills. Remove secrets and unsafe instructions **before** creating the
+bot: SOUL and MEMORY can affect its first reply. Choose a name and
+optionally an account and model. Creating the bot sends the selection
+and opens the usual private draft. Review disabled skills under
+[Profile → Skills](#checking-learned-skills) before asking the bot to
+enable them. Tools mentioned in a procedure don't come with it.
+
+### Import API
+
+`POST /api/bots/import` takes up to 1 MiB of JSON from a paired device
+in its own workspace. Use the [documents API](#http-api) authentication
+and origin rules. For example:
+
+```json
+{
+  "name": "Bell",
+  "soul": "Explain unfamiliar terms.",
+  "memory": "The garden faces east.",
+  "skills": [
+    {"title": "Garden log", "summary": "Record a planting", "content": "Ask for the date and bed number."}
+  ]
+}
+```
+
+- `name` and optional `ai` (`account_id`, `model`, with `""` for Auto)
+  follow `POST /api/bots`. Include at least one of `soul`, `memory` or a
+  skill. Supplied document and skill fields must not be blank. Byte
+  limits count UTF-8.
+- `soul` and `memory` each take at most 8,192 bytes. `skills` takes up
+  to 64 entries. Each needs a one-line `title` (1–180 characters, unique
+  after trimming, case-sensitive), `summary` (up to 512 bytes) and
+  `content` (up to 8,192 bytes).
+- The engine applies its secret checks and saves the bot, primary chat,
+  optional model and documents together or not at all. Success returns
+  `201` with `session_id`. No source files, shared USER, credentials,
+  configuration, tools or chat history are imported. There is no sync
+  with the source or merge into an existing bot.
+
+See [ADR 0201](adr/0201-import-a-bot.md) (proposed).
 
 ## Bot profile API
 
@@ -909,8 +970,8 @@ paged `content` and `updated_at`.
   skill, an old version, or a draft is never an instruction.
   [Skill Learning](#skill-learning) adds skills too. Only those may
   [become active by themselves](#when-a-learned-skill-becomes-active); one
-  the agent creates or the user saves from a [Dream idea](#ideas) stays
-  disabled until enabled.
+  the agent creates or the user [imports](#import-a-bot) or saves from
+  a [Dream idea](#ideas) stays disabled until enabled.
 - **Enable.** `version` must be the current one (`conflict`). An empty
   summary or body is `invalid`, and a summary over 512 bytes or a body
   over 8 KiB is `limited`; both are possible for a skill made with

@@ -1,4 +1,5 @@
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
+import type { BotImport } from "../bots/botImport";
 
 export type { Event as ChatEvent } from "../../generated/croffle/v1/envelope_pb";
 
@@ -381,14 +382,16 @@ export interface Engine {
    * as its model, or not at all; without it, the bot follows the engine's
    * default. Once the engine created it, calls `onCreated` with its primary
    * session's ID, usually before `bots` holds the bot; never when the
-   * request failed or this device was unpaired meanwhile. A failure is in
-   * `error`.
+   * request failed or this device was unpaired meanwhile. Ordinary creation
+   * reports failures in `error`. An import resolves to null on success or
+   * a message to show alongside the reviewed text on failure.
    */
   createBot: (
     name: string,
     onCreated: (sessionId: bigint) => void,
     ai?: BotModel,
-  ) => void;
+    imported?: BotImport,
+  ) => Promise<string | null> | undefined;
   refresh: () => void;
   /**
    * The chat tree, once it and `bots` loaded after `Ready`; it stays across

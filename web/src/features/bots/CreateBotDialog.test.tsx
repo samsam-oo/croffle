@@ -1,10 +1,10 @@
 import { render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { openOptions, pickOption } from "../../test/select";
 import type { Account } from "../ai/api";
-import type { BotModel } from "../connection";
 import { CreateBotDialog } from "./CreateBotDialog";
 
 /** Not a real key. */
@@ -57,7 +57,7 @@ beforeEach(() => {
 });
 
 function show(accounts: Account[]) {
-  const onCreate = vi.fn<(name: string, model?: BotModel) => void>();
+  const onCreate = vi.fn<ComponentProps<typeof CreateBotDialog>["onCreate"]>();
   const view = (now: Account[]) => (
     <CreateBotDialog
       engineKey={KEY}
@@ -85,10 +85,27 @@ async function open(user: UserEvent) {
   await user.type(screen.getByRole("textbox", { name: "Bot name" }), "Scout");
 }
 
+async function startImport(user: UserEvent) {
+  await open(user);
+  await user.click(
+    screen.getByRole("button", { name: "Import from Hermes or OpenManus" }),
+  );
+}
+
+function folderFile(path: string, text: string) {
+  const file = new File([text], path.slice(path.lastIndexOf("/") + 1));
+  Object.defineProperty(file, "webkitRelativePath", { value: path });
+  return file;
+}
+
+const review = () =>
+  screen.getByRole("checkbox", {
+    name: "I reviewed and trust the selected text",
+  });
+const submit = () => screen.getByRole("button", { name: "Create bot" });
 const account = () => screen.getByRole("combobox", { name: "AI account" });
 const model = () => screen.getByRole("combobox", { name: "Model" });
-const create = (user: UserEvent) =>
-  user.click(screen.getByRole("button", { name: "Create bot" }));
+const create = (user: UserEvent) => user.click(submit());
 
 /** The options `trigger` offers, as they read; closes its list again. */
 async function offered(user: UserEvent, trigger: HTMLElement) {
@@ -105,6 +122,87 @@ describe("CreateBotDialog", () => {
 
     await open(user);
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined);
+  });
+
+  it("reviews a folder locally and imports only the selected, edited text", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([WORK]);
+    await startImport(user);
+    await pickOption(user, account(), "Work (Codex)");
+    await pickOption(user, model(), "Fake Beta");
+    const requests = vi.spyOn(globalThis, "fetch");
+    expect(submit()).toBeDisabled();
+    await user.upload(screen.getByLabelText("Choose folder"), [
+      folderFile("hermes/SOUL.md", "Be brief."),
+      folderFile("hermes/memories/MEMORY.md", "Keep this local."),
+      folderFile("hermes/memories/USER.md", "Shared profile"),
+      folderFile("hermes/config.yaml", "ignored: true"),
+      folderFile(
+        "hermes/skills/maps/SKILL.md",
+        "---\nname: maps\ndescription: Map a route\n---\nUse roads.",
+      ),
+    ]);
+
+    expect(await screen.findByRole("textbox", { name: "Memory" })).toHaveValue(
+      "Keep this local.",
+    );
+    expect(screen.getByRole("textbox", { name: "Personality" })).toHaveValue(
+      "Be brief.",
+    );
+    const skill = screen.getByRole("textbox", { name: "Skill content" });
+    expect(skill).toHaveValue("Use roads.");
+    expect(submit()).toBeDisabled();
+    await user.click(review());
+    expect(submit()).toBeEnabled();
+    await user.click(screen.getByRole("checkbox", { name: "Include memory" }));
+    expect(review()).not.toBeChecked();
+    expect(submit()).toBeDisabled();
+    await user.click(review());
+    await user.clear(skill);
+    await user.type(skill, "Use trails.");
+    expect(review()).not.toBeChecked();
+    expect(submit()).toBeDisabled();
+    await user.click(review());
+    expect(requests).not.toHaveBeenCalled();
+    expect(onCreate).not.toHaveBeenCalled();
+
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(
+      "Scout",
+      { accountId: 3, model: "fake-beta" },
+      {
+        soul: "Be brief.",
+        skills: [
+          { title: "maps", summary: "Map a route", content: "Use trails." },
+        ],
+      },
+    );
+  });
+
+  it("discards a reviewed import on Cancel without sending it on later creation", async () => {
+    const user = userEvent.setup();
+    const requests = vi.spyOn(globalThis, "fetch");
+    const { onCreate } = show([]);
+    await startImport(user);
+    await user.upload(
+      screen.getByLabelText("Choose files"),
+      new File(["Local notes"], "MEMORY.md"),
+    );
+    const include = await screen.findByRole("checkbox", {
+      name: "Include memory",
+    });
+    await user.click(include);
+    expect(submit()).toBeDisabled();
+    await user.click(include);
+    await user.click(review());
+    expect(submit()).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(requests).not.toHaveBeenCalled();
+
+    await open(user);
     await create(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined);
   });

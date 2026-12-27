@@ -112,6 +112,7 @@ macro_rules! dream_topic {
 
 pub(crate) mod embeddings;
 pub mod idle;
+pub(crate) mod import;
 pub(crate) mod profile;
 pub(crate) mod search;
 mod store;
@@ -286,11 +287,27 @@ pub(crate) async fn draft_skill(
     summary: &str,
     content: &str,
 ) -> Result<i64, Fault> {
-    let actor = Actor::Device(device);
+    let request = skill_draft(title, summary, content)?;
+    write_device_document(tx, bot, device, request).await
+}
+
+fn skill_draft(title: &str, summary: &str, content: &str) -> Result<Value, Fault> {
     let request = crate::ai::tools::skill::draft(title, summary, content)?;
     guarded(&request)?;
+    Ok(request)
+}
+
+/// The caller has checked the text and locked the device and bot.
+async fn write_device_document(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    device: i64,
+    request: Value,
+) -> Result<i64, Fault> {
+    let actor = Actor::Device(device);
+    let expected = request.get("version").and_then(Value::as_i64);
     let document = store::write(tx, bot, actor, request).await?;
-    announce(tx, bot, actor, None, &document).await?;
+    announce(tx, bot, actor, expected, &document).await?;
     document["id"].as_i64().ok_or(Fault::Unavailable)
 }
 

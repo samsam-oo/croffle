@@ -885,6 +885,13 @@ like tabs, in an order you set and your devices share (proposed
   sent yet stays and is now addressed to the new bot. The list shows a
   chat with the bot once you send the first message. Other paired devices
   stay on the page they show.
+- **Moving from Hermes Agent or OpenManus?** In **New bot**, choose
+  **Import from Hermes or OpenManus**. Pick local files or a folder,
+  review the personality, memories and skills, and remove secrets or
+  instructions you don't trust. Only the items you select are sent when
+  you create the bot. Personality and memories can shape its first reply;
+  skills start disabled. This makes a new croffle bot, not a live link.
+  See [supported files and limits](docs/documents.md#import-a-bot).
 - **Titles** are made in the background from that first message. Rename a
   chat with F2 or from "Actions for <title>"; your name always stays.
 - **Order, pins, and folders:** drag a chat above or below another, into

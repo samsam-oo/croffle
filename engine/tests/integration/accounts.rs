@@ -16,6 +16,7 @@ use crate::fakes::Fakes;
 use crate::mcp::pair;
 use crate::support::{self, Harness, RawResponse, TestDb, TestServer};
 
+mod bot_import;
 mod owner;
 mod social;
 

@@ -63,9 +63,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   New owner and member workspaces start with no bots or private chats.
   Pairing, `GET /api/bots`, `GET /api/chat/tree` and connecting to `/ws`
   never create one. Friends can message each other without a bot.
-  "Create a bot" uses `POST /api/bots`, which returns the primary chat's
-  `session_id`. Existing bots, including earlier defaults, keep their
-  chats and history.
+  `POST /api/bots` creates a bot from scratch. **New bot** also offers
+  [import from Hermes Agent or OpenManus](docs/documents.md#import-a-bot):
+  `POST /api/bots/import` creates a new bot with selected SOUL, MEMORY
+  or disabled skills. Both return the primary chat's `session_id`.
+  Existing bots, including earlier defaults, keep their chats and history.
 - **Friends and Chats** (proposed [0159](docs/adr/0159-independent-accounts.md),
   [0163](docs/adr/0163-local-accounts-and-friends.md) and
   [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md)): Friends is for
@@ -1057,8 +1059,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   front matter in columns (title, summary, tags, aliases, status, JSON
   metadata) beside a Markdown body, links by document ID, versions with
   a version check on every write, and sources pointing at events. Every
-  bot has an empty SOUL and MEMORY linked through `croffle.bot_contexts`;
-  both are given to each new Codex or Claude Code session and refreshed
+  bot has SOUL and MEMORY linked through `croffle.bot_contexts`. They
+  start empty unless imported. Both are given to each new Codex or
+  Claude Code session and refreshed
   in a resumed one after a change. Devices use `POST /api/documents`; the
   agent uses `/doc` through its `croffle` tool, only for its own bot, and
   changes SOUL only with an approval in manual mode (see the approval
@@ -3100,6 +3103,7 @@ These items are not decided. Do not treat any of them as a requirement.
 
 | Item | State | Notes |
 |---|---|---|
+| Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime. [0201](docs/adr/0201-import-a-bot.md) drafts local review and explicit creation with disabled skills. |
 | Mobile messenger navigation | proposed | Owner direction, 2026-12-27: separate mobile screens with a navigation bar. [0200](docs/adr/0200-mobile-messenger-navigation.md) drafts the bottom bar and message previews by default below 64rem. |
 | Provider web search and source reading | proposed | Owner direction, 2026-12-27: enable provider research with visible queries and sources, keeping approvals, audit and the interactive browser. [0199](docs/adr/0199-provider-web-search.md) drafts the launch policy and log limits. Open: separate permission. |
 | Dream across chats | proposed | Independent nightly review per bot, richer evidence, note maintenance and actions on ideas endorsed as a direction 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md), [0164](docs/adr/0164-dream-evidence-and-ideas.md)); defaults, limits and approval flow drafted. |
