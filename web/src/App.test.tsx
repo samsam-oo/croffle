@@ -3861,7 +3861,10 @@ describe("HTTP tab notifications", () => {
     body: "Which day works best?",
   };
 
-  function alerts(preview: (body: string) => Promise<Response>) {
+  function alerts(
+    preview: (body: string) => Promise<Response>,
+    photos?: ReadonlyMap<number, string>,
+  ) {
     const requests: string[] = [];
     vi.stubGlobal("fetch", (path: string, init: RequestInit = {}) => {
       if (
@@ -3876,6 +3879,20 @@ describe("HTTP tab notifications", () => {
       ) {
         requests.push(init.body);
         return preview(init.body);
+      }
+      if (
+        photos &&
+        path === "/api/bots/profile" &&
+        typeof init.body === "string"
+      ) {
+        const { bot_id, op } = JSON.parse(init.body) as {
+          bot_id: number;
+          op: string;
+        };
+        if (op === "photo")
+          return Promise.resolve(
+            Response.json({ photo: photos.get(bot_id) ?? "" }),
+          );
       }
       if (path === "/api/notifications/binding") {
         return Promise.resolve(Response.json({ binding }));
@@ -3898,6 +3915,54 @@ describe("HTTP tab notifications", () => {
     });
     return requests;
   }
+
+  it("shows the same lead-first photos in a chat row and its alert even for identically named bots", async () => {
+    localStorage.setItem("croffle.tab-notifications", "true");
+    window.history.replaceState(null, "", "/chats/11");
+    fake.set(
+      makeEngine({
+        bots: makeEngine().bots.map((bot) => ({ ...bot, name: "Scout" })),
+        tree: {
+          folders: [],
+          chats: [...TREE.chats, teamRoom(31, "Planning", { members: [1, 2] })],
+        },
+      }),
+    );
+    alerts(
+      () =>
+        Promise.resolve(
+          Response.json({
+            ...reply,
+            session_id: "31",
+            title: "Scout · Planning",
+          }),
+        ),
+      new Map([
+        [1, "/9j/AAAA"],
+        [2, "/9j/BBBB"],
+      ]),
+    );
+    render(<App />);
+    act(() => {
+      notifyLive(1n);
+    });
+    const alert = await screen.findByRole("button", {
+      name: /Open chat.*itinerary/u,
+    });
+    const row = chatRow("Scout, Scout", "Planning");
+    await waitFor(() => {
+      for (const target of [row, alert]) {
+        expect(
+          within(target)
+            .getAllByAltText("")
+            .map((image) => image.getAttribute("src")),
+        ).toEqual([
+          "data:image/jpeg;base64,/9j/BBBB",
+          "data:image/jpeg;base64,/9j/AAAA",
+        ]);
+      }
+    });
+  });
 
   it("fetches only opted-in live cursors, dismisses alerts and opens their own chat", async () => {
     const user = userEvent.setup();

@@ -678,6 +678,7 @@ export function Roster({
     const key = section === null ? `r:${String(chat.id)}` : itemKey(item);
     const summary = summaries.get(chat.id);
     const talksTo = recipients(chat, names);
+    const owner = talksTo.names.join(", ");
     const folder =
       section === null && chat.folderId !== null
         ? explorer.folders.get(chat.folderId)
@@ -688,16 +689,16 @@ export function Roster({
         rowKey={key}
         parentKey={typeof section === "number" ? folderKey(section) : undefined}
         title={chat.title}
-        owner={talksTo.join(", ")}
+        owner={owner}
         state={states.get(chat.id)}
         details={compact ? undefined : summary}
         unread={unread.get(chat.id)}
-        icon={<ChatAvatar names={talksTo} large={!compact} />}
+        icon={<ChatAvatar {...talksTo} large={!compact} />}
         current={chat.id === selectedId}
         selectedRef={selectedRef}
         description={[
           summary?.preview ?? "No messages yet",
-          ...(chat.members.length === 0 ? [] : [`With ${talksTo.join(", ")}`]),
+          ...(chat.members.length === 0 ? [] : [`With ${owner}`]),
           ...(folder === undefined ? [] : [`In ${folder.title}`]),
         ].join(". ")}
         {...(section === null ? {} : dragOf(item))}
@@ -806,11 +807,11 @@ export function Roster({
     return (
       <LiftedRow
         ref={drag.cardRef}
-        icon={<ChatAvatar names={talksTo} large={!compact} />}
+        icon={<ChatAvatar {...talksTo} large={!compact} />}
         title={chat.title}
         detail={
           details === undefined
-            ? talksTo.join(", ")
+            ? talksTo.names.join(", ")
             : (details.preview ?? "No messages yet")
         }
       />
@@ -933,7 +934,7 @@ export function Roster({
       names,
       text.trim() === "" ? null : text,
     )) {
-      const owner = recipients(chat, names).join(", ");
+      const owner = recipients(chat, names).names.join(", ");
       const folder =
         chat.folderId === null
           ? undefined

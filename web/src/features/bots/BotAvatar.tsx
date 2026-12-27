@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { cn } from "../../ui";
+import { useBotPhoto } from "./BotPhotos";
 
 /**
  * Bot avatars are small round landscape prints: paper, a tinted sky, and
@@ -161,17 +162,27 @@ function hash(name: string): number {
  */
 export function BotAvatar({
   name,
-  photo = "",
+  botId,
+  photo: override,
   size = "md",
 }: {
   readonly name: string;
+  /** Only the paired user's own bot, never a remote room member's ID. */
+  readonly botId?: number | undefined;
   /** Only an inline JPEG from the paired engine or the profile editor. */
   readonly photo?: string;
   readonly size?: "sm" | "md" | "lg" | "xl" | "header";
 }) {
+  const target = useRef<HTMLSpanElement>(null);
+  const cached = useBotPhoto(
+    override === undefined ? botId : undefined,
+    target,
+  );
+  const photo = override ?? cached;
   const h = photo === "" ? hash(name) : 0;
   return (
     <span
+      ref={target}
       aria-hidden="true"
       className={cn(
         "flex shrink-0 overflow-hidden rounded-full select-none",

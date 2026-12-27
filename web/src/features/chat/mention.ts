@@ -4,6 +4,8 @@ import { leadFirst } from "./recipients";
 /** A bot of a group chat that a message can be addressed to. */
 export interface Participant {
   readonly id: number;
+  /** In a shared room `id` is a negative mention slot; only our own bot has a local ID. */
+  readonly botId?: number | undefined;
   /** Its name as the engine matches it; empty for a bot that is gone. */
   readonly name: string;
   /** What to call it: its name, numbered where several bots share it. */

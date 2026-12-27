@@ -230,7 +230,7 @@ export function NewChat({
               }}
             >
               <span className="font-normal text-muted-foreground">To</span>{" "}
-              <BotAvatar name={lead.name} />
+              <BotAvatar name={lead.name} botId={lead.id} />
               <bdi className="truncate">
                 <PlainText text={names} strict />
               </bdi>

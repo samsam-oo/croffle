@@ -7,7 +7,6 @@ import {
   Link2,
   MessageSquareQuote,
   TextSelect,
-  Users,
 } from "lucide-react";
 import {
   useCallback,
@@ -28,6 +27,7 @@ import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Item as InboxItem } from "../inbox/api";
 import { botLabels, displayLabels } from "../labels";
+import { ChatAvatar } from "../roster/ChatAvatar";
 import { useScreenshots, type Shot } from "../screen/shots";
 import {
   messageUrl,
@@ -37,7 +37,7 @@ import {
   useRouteParam,
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
-import { Badge, Button, cn, useQuickActions } from "../../ui";
+import { Button, cn, useQuickActions } from "../../ui";
 import { AccountChoiceCard } from "./AccountChoiceCard";
 import { actorName } from "./actors";
 import { captureAnchors, restoreAnchors, type Anchor } from "./anchor";
@@ -49,7 +49,12 @@ import { AskSummary } from "./asking/AskSummary";
 import type { AskRequest, Submission } from "./asking/types";
 import type { AskingView } from "./asking/useAsking";
 import { AutomationNote } from "./AutomationNote";
-import { ChatDetails, useChatDetails } from "./ChatDetails";
+import {
+  ChatDetails,
+  DetailList,
+  DetailMember,
+  useChatDetails,
+} from "./ChatDetails";
 import { unanswered, useAccountChoices } from "./choices";
 import { Composer, type ComposerHandle } from "./Composer";
 import { DayDivider } from "./DayDivider";
@@ -278,27 +283,6 @@ function worded({ text }: { readonly text: string }): boolean {
   return text.trim() !== "";
 }
 
-/** A group chat's icon: several bots answer there, not one. */
-function GroupAvatar() {
-  return (
-    <span
-      aria-hidden="true"
-      className="
-        flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted
-        text-muted-foreground
-        sm:h-10 sm:w-10
-      "
-    >
-      <Users
-        className="
-          size-4
-          sm:size-5
-        "
-      />
-    </span>
-  );
-}
-
 function StatusLine({ status }: { readonly status: ActivityState }) {
   return (
     <span
@@ -377,32 +361,37 @@ function GroupParticipants({
   readonly status: ActivityState | null;
 }) {
   return (
-    <>
-      <p className="text-sm text-muted-foreground">
-        {participants.length} bots. The lead answers by default.
-      </p>
-      {status ? (
-        <p className="text-base wrap-anywhere text-muted-foreground">
-          <PlainText text={status.label} strict />
-        </p>
-      ) : null}
-      <ul aria-label="Participants" className="flex flex-col gap-1 font-medium">
-        {participants.map(({ id, name, label }, index) => (
-          <li key={id} className="flex items-center gap-3 py-2">
-            <BotAvatar name={name || "Unknown bot"} size="lg" />
-            <bdi className="min-w-0 flex-1 text-lg wrap-anywhere">
-              <PlainText text={label} strict />
-            </bdi>
-            {index === 0 ? (
-              <>
-                {" "}
-                <Badge variant="secondary">Lead</Badge>
-              </>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-    </>
+    <DetailList
+      title="Participants"
+      label="Participants"
+      footer={
+        <>
+          <p>The lead answers by default.</p>
+          {status ? (
+            <p className="mt-1 flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className={cn("h-2 w-2 shrink-0 rounded-full", status.dot)}
+              />
+              <bdi>
+                <PlainText text={status.label} strict />
+              </bdi>
+            </p>
+          ) : null}
+        </>
+      }
+    >
+      {participants.map(({ id, name, label }, index) => (
+        <DetailMember
+          key={id}
+          avatar={
+            <BotAvatar name={name || "Unknown bot"} botId={id} size="lg" />
+          }
+          name={label}
+          badge={index === 0 ? "Lead" : null}
+        />
+      ))}
+    </DetailList>
   );
 }
 
@@ -410,7 +399,6 @@ function Entry({
   item,
   tools,
   bot,
-  photo,
   speaker,
   nameOf,
   labels,
@@ -434,7 +422,6 @@ function Entry({
   /** The tool calls shown as one group, `item` the first; else empty. */
   readonly tools: readonly Tool[];
   readonly bot: Bot;
-  readonly photo: string;
   /** The bot of the chat with this ID: the one asked or answering. */
   readonly speaker: (botId: bigint) => Bot;
   /** What that bot is called, told apart from others of the same name. */
@@ -606,7 +593,6 @@ function Entry({
         <Reply
           reply={item}
           bot={group ? speaker(item.botId) : bot}
-          photo={photo}
           name={group ? nameOf(item.botId) : bot.name}
           accounts={accounts}
           engine={engine}
@@ -642,7 +628,7 @@ function Entry({
             effect="fade"
             className="w-8 shrink-0 pt-1"
           >
-            {start ? <BotAvatar name={by.name} photo={photo} /> : null}
+            {start ? <BotAvatar name={by.name} botId={by.id} /> : null}
           </Arrival>
           <Arrival
             arriving={arriving}
@@ -724,7 +710,7 @@ function Entry({
                 `,
             )}
           >
-            {start ? <BotAvatar name={by.name} photo={photo} /> : null}
+            {start ? <BotAvatar name={by.name} botId={by.id} /> : null}
           </Arrival>
           {/* A group of calls never moves as it first shows. */}
           <Arrival
@@ -853,7 +839,6 @@ function Entry({
 export function Conversation({
   engine,
   bot,
-  photo = "",
   room,
   drafts,
   histories,
@@ -871,8 +856,6 @@ export function Conversation({
   readonly engine: Engine;
   /** The direct chat's bot, or the group's lead, with the chat's session. */
   readonly bot: Bot;
-  /** The visible direct chat's photo; empty for groups. */
-  readonly photo?: string;
   /** The chat shown; absent, the bot's own chat without a title. */
   readonly room?: ChatRoom | undefined;
   /** Unsent drafts by session, kept above the chat for this page only. */
@@ -964,6 +947,17 @@ export function Conversation({
     [room, bot.id, engine.bots],
   );
   const group = participants !== undefined;
+  const groupAvatar = useMemo(
+    () =>
+      participants && (
+        <ChatAvatar
+          names={participants.map(({ name }) => name || "Unknown bot")}
+          botIds={participants.map(({ id }) => id)}
+          large
+        />
+      ),
+    [participants],
+  );
   const labels = useMemo(() => botLabels(engine.bots), [engine.bots]);
   const accounts = ai?.state?.accounts;
   const accountLabels = useMemo(
@@ -1777,7 +1771,7 @@ export function Conversation({
                 <span className="sr-only">Open profile for</span>{" "}
                 <HeadingLines
                   avatar={
-                    <BotAvatar name={bot.name} photo={photo} size="header" />
+                    <BotAvatar name={bot.name} botId={bot.id} size="header" />
                   }
                   title={
                     <span className="flex items-center gap-1">
@@ -1812,7 +1806,17 @@ export function Conversation({
                 "
               >
                 <HeadingLines
-                  avatar={<GroupAvatar />}
+                  avatar={
+                    <span
+                      className="
+                        flex items-center justify-center
+                        max-sm:h-8 max-sm:w-8
+                        max-sm:*:scale-80
+                      "
+                    >
+                      {groupAvatar}
+                    </span>
+                  }
                   title={
                     <bdi className="truncate text-lg font-semibold">
                       {title}
@@ -1834,7 +1838,7 @@ export function Conversation({
             </h2>
           ) : (
             <>
-              <GroupAvatar />
+              {groupAvatar}
               <div className="flex min-w-0 flex-1 flex-col">
                 <h2 id={headingId} aria-label={title}>
                   <Button
@@ -2043,8 +2047,8 @@ export function Conversation({
                           <>
                             <BotAvatar
                               name={bot.name}
+                              botId={bot.id}
                               size="lg"
-                              photo={photo}
                             />
                             <span
                               className="
@@ -2074,7 +2078,8 @@ export function Conversation({
                                 "
                               >
                                 <BotAvatar
-                                  name={speaker(BigInt(participant.id)).name}
+                                  name={participant.name || "Unknown bot"}
+                                  botId={participant.id}
                                   size="lg"
                                 />
                               </span>
@@ -2116,7 +2121,6 @@ export function Conversation({
                         nameOf={nameOf}
                         labels={labels}
                         group={group}
-                        photo={photo}
                         participants={participants}
                         accounts={accountLabels}
                         engine={engine}
@@ -2460,7 +2464,13 @@ export function Conversation({
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {chat}
       {details.open && participants !== undefined ? (
-        <ChatDetails title={title} onBack={details.close} returnFocus={trigger}>
+        <ChatDetails
+          title={title}
+          avatar={groupAvatar}
+          summary={<>{participants.length} bots</>}
+          onBack={details.close}
+          returnFocus={trigger}
+        >
           <GroupParticipants participants={participants} status={status} />
         </ChatDetails>
       ) : null}

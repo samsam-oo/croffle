@@ -58,7 +58,10 @@ export function MentionSuggestions(props: SuggestionProps<MentionTarget>) {
             <Users className="size-4" />
           </span>
         ) : (
-          <BotAvatar name={target.name} />
+          <BotAvatar
+            name={target.name}
+            botId={target.id > 0 ? target.id : target.botId}
+          />
         )
       }
     />

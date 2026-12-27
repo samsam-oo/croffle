@@ -420,8 +420,13 @@ export function ChoiceInput({
         {shown.map((option) =>
           choice(option, {
             media:
-              question.entity === "bot" ? (
-                <BotAvatar name={option.label} size="sm" />
+              // Only entity_select gets its options from the engine's own roster.
+              type === "entity_select" && question.entity === "bot" ? (
+                <BotAvatar
+                  name={option.label}
+                  botId={Number(option.id)}
+                  size="sm"
+                />
               ) : question.entity === "node" ? (
                 <Monitor
                   aria-hidden="true"

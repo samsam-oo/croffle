@@ -697,7 +697,7 @@ the one exception to document ownership, not to workspace scope.
 | `op` | Other fields | Answer |
 |---|---|---|
 | `get` | none | Profile: `name`, `bio`, `photo`, `created_at`, and documents `soul`, `user`, `memory` |
-| `photo` | none | `{"photo":…}` only, for the chat header |
+| `photo` | none | `{"photo":…}` only, for your bot's avatar throughout your workspace |
 | `save` | `name`, `bio`, `photo`, `soul` (body text), `version` (from `soul.version`) | Updated profile |
 | `list` | `section` (`memories` or `skills`), `q`, `offset`, `limit`, optional `linked_to` for memories | Page of entries |
 | `activity` | `offset`, `limit` | Page of `{id,title,version,updated_at}` for visible memories and skills, newest change first |

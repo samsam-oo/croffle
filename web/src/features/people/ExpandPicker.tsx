@@ -1,4 +1,4 @@
-import { UserRoundPlus } from "lucide-react";
+import { ChevronRight, UserRoundPlus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -42,7 +42,7 @@ interface Person {
   readonly id: string;
   readonly handle: string;
   readonly name: string;
-  readonly avatar: string;
+  readonly avatar?: string;
   readonly labels: ReadonlyMap<number, string>;
 }
 
@@ -85,7 +85,6 @@ function options(
     id: me,
     handle: "You",
     name: "You",
-    avatar: "",
     labels: labels(me, bots),
   });
   for (const friend of contacts) {
@@ -220,7 +219,12 @@ function Picker({
       choices.push(
         <CheckboxRow
           key={user}
-          media={<ProfileAvatar name={name} avatar={person.avatar} />}
+          media={
+            <ProfileAvatar
+              name={name}
+              avatar={current.get(user)?.avatar ?? ""}
+            />
+          }
           label={`${name} · ${handle}`}
           detail={
             owner && initial
@@ -247,7 +251,13 @@ function Picker({
       choices.push(
         <CheckboxRow
           key={`${user}:${String(id)}`}
-          media={<BotAvatar name={label} size="sm" />}
+          media={
+            <BotAvatar
+              name={label}
+              botId={user === me ? id : undefined}
+              size="sm"
+            />
+          }
           label={`${label} · ${handle}`}
           checked={checked}
           disabled={blocked || full || (!checked && count >= botLimit)}
@@ -366,9 +376,29 @@ export function ExpandPicker({
       }}
     >
       <DialogTrigger asChild>
-        <Button className="self-start" variant="secondary" disabled={blocked}>
-          <UserRoundPlus aria-hidden="true" className="size-4" />
-          Add people or bots
+        <Button
+          className="
+            w-full gap-3 rounded-t-2xl px-4 py-3 text-left text-lg
+            whitespace-normal text-foreground
+          "
+          variant="ghost"
+          disabled={blocked}
+        >
+          <span
+            className="
+              flex h-10 w-10 shrink-0 items-center justify-center rounded-full
+              bg-primary/10 text-primary
+            "
+          >
+            <UserRoundPlus aria-hidden="true" className="size-5" />
+          </span>
+          <span className="min-w-0 flex-1 wrap-anywhere">
+            Add people or bots
+          </span>
+          <ChevronRight
+            aria-hidden="true"
+            className="size-5 shrink-0 text-muted-foreground"
+          />
         </Button>
       </DialogTrigger>
       <DialogContent className="gap-3">

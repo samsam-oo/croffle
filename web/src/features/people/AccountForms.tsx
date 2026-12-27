@@ -268,7 +268,16 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
   const [name, setName] = useState(me.name);
   const [handle, setHandle] = useState(me.username);
   const [status, setStatus] = useState(me.status);
-  const [avatar, setAvatar] = useState(me.avatar);
+  // Keep receiving photo changes until this device actually edits the photo.
+  const [avatarEdit, setAvatarEdit] = useState<{
+    original: string;
+    value: string;
+  } | null>(null);
+  const avatar = avatarEdit?.value ?? me.avatar;
+  function editAvatar(value: string) {
+    setAvatarEdit({ original: avatarEdit?.original ?? me.avatar, value });
+    setPhoto(null);
+  }
   const [photo, setPhoto] = useState<"loading" | "invalid" | null>(null);
   const [link, setLink] = useState<{
     token: string | null;
@@ -285,7 +294,7 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
     original.name !== me.name ||
     original.username !== me.username ||
     original.status !== me.status ||
-    original.avatar !== me.avatar;
+    (avatarEdit !== null && avatarEdit.original !== me.avatar);
   const unchanged =
     name.trim() === me.name &&
     username === me.username &&
@@ -375,15 +384,9 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
                 event.target.value = "";
                 if (!file) return;
                 setPhoto("loading");
-                cropPhoto(file).then(
-                  (image) => {
-                    setAvatar(image);
-                    setPhoto(null);
-                  },
-                  () => {
-                    setPhoto("invalid");
-                  },
-                );
+                cropPhoto(file).then(editAvatar, () => {
+                  setPhoto("invalid");
+                });
               }}
             />
             <Button
@@ -402,8 +405,7 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
                 size="sm"
                 disabled={busy}
                 onClick={() => {
-                  setAvatar("");
-                  setPhoto(null);
+                  editAvatar("");
                 }}
               >
                 Remove photo
@@ -493,7 +495,7 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
                 setName(me.name);
                 setHandle(me.username);
                 setStatus(me.status);
-                setAvatar(me.avatar);
+                setAvatarEdit(null);
                 setPhoto(null);
               }}
             >

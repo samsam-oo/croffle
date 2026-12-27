@@ -14,6 +14,7 @@ import {
   usePhoneLayout,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { useBotPhotoSaved } from "../bots/BotPhotos";
 import { PlainText } from "../chat/PlainText";
 import { ChannelPanel, ChannelTabs } from "../settings/ChannelTabs";
 import { Problem } from "../settings/Problem";
@@ -42,6 +43,7 @@ export function BotProfile(props: Props) {
 
 function ProfileSheet(props: Props) {
   const { bot, engine, onClose, onSettings, canStart = true } = props;
+  const photoSaved = useBotPhotoSaved();
   const [tab, setTab] = useState<Tab>("about");
   const {
     panel,
@@ -193,6 +195,7 @@ function ProfileSheet(props: Props) {
                 }}
                 onReload={accept}
                 onSaved={(saved) => {
+                  photoSaved?.(bot.id, saved.photo);
                   accept(saved);
                   setEditing(false);
                 }}

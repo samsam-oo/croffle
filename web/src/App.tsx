@@ -3,6 +3,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { inDesktopApp, subscribeShowNode } from "./desktop";
 import { useAiState } from "./features/ai/ChatAi";
+import { BotPhotos } from "./features/bots/BotPhotos";
 
 import { forgetManageFlows } from "./features/chat/manageFlow";
 import { ConsentPage } from "./features/connect/ConsentPage";
@@ -50,15 +51,16 @@ import { Button, Input, WindowDragStrip } from "./ui";
  * The bots of the chat a live alert is about, named as in the chat list, the
  * lead first; none while the tree loads or without that chat.
  */
-function alertNames(
-  sessionId: string,
+function alertRecipients(
+  sessionId: string | undefined,
   tree: ChatTree | null,
   bots: readonly Bot[],
-): readonly string[] {
-  const id = parseRouteId(sessionId);
-  const chat = tree?.chats.find((entry) => entry.id === id);
+) {
+  const id = parseRouteId(sessionId ?? null);
+  const chat =
+    id === null ? undefined : tree?.chats.find((entry) => entry.id === id);
   return chat === undefined
-    ? []
+    ? { names: [], botIds: [] }
     : recipients(chat, new Map(bots.map((bot) => [bot.id, bot.name])));
 }
 
@@ -104,15 +106,16 @@ export default function App({
   }, [session.generation, session.key]);
 
   return (
-    <Session
-      key={session.generation}
-      engine={engine}
-      theme={theme}
-      offer={offer}
-      notifications={notifications}
-      connectRequest={session.generation === 0 ? connectRequest : null}
-      notificationLink={session.generation === 0 ? notificationLink : null}
-    />
+    <BotPhotos key={session.generation} engine={engine}>
+      <Session
+        engine={engine}
+        theme={theme}
+        offer={offer}
+        notifications={notifications}
+        connectRequest={session.generation === 0 ? connectRequest : null}
+        notificationLink={session.generation === 0 ? notificationLink : null}
+      />
+    </BotPhotos>
   );
 }
 
@@ -258,11 +261,8 @@ function Session({
   const chat = useOpenChat(engine);
   const { banner } = notifications;
   const alertChat = banner?.session_id;
-  const bannerNames = useMemo(
-    () =>
-      alertChat === undefined
-        ? []
-        : alertNames(alertChat, chat.tree, engine.bots),
+  const bannerRecipients = useMemo(
+    () => alertRecipients(alertChat, chat.tree, engine.bots),
     [alertChat, chat.tree, engine.bots],
   );
   const ai = useAiState(
@@ -364,7 +364,7 @@ function Session({
           hold={(held) => {
             notifications.hold(banner, held);
           }}
-          names={bannerNames}
+          {...bannerRecipients}
           engine={engine}
           isCurrent={isCurrent}
         />

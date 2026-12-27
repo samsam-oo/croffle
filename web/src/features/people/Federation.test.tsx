@@ -2,14 +2,17 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { BotPhotos } from "../bots/BotPhotos";
 import { searchRecipients } from "../chat/recipientSearch";
 import { friendRecipients } from "../chat/recipients";
 import type { Engine } from "../connection";
+import { AccountForm } from "./AccountForms";
 import { accounts, contacts, load, roster } from "./api";
+import { ExpandPicker } from "./ExpandPicker";
 import { PeoplePane, usePeople } from "./People";
-import type { Contact, Local } from "./types";
+import type { Contact, Local, PeopleApi, User } from "./types";
 
-const me = {
+const me: User = {
   id: "a".repeat(32),
   username: "mina",
   name: "Mina",
@@ -328,6 +331,119 @@ describe("Pair another device", () => {
 });
 
 describe("Friends snapshots", () => {
+  function directory(): PeopleApi {
+    return {
+      accounts: { me, members: [], can_invite: false },
+      contacts: [friend],
+      busy: false,
+      account: vi.fn().mockResolvedValue({}),
+      roster: vi.fn(),
+      social: vi.fn(),
+    };
+  }
+
+  it("updates an untouched photo without losing a status draft or overwriting an explicit removal", async () => {
+    const user = userEvent.setup();
+    const api = directory();
+    const form = (avatar: string) => (
+      <AccountForm
+        api={{ ...api, accounts: { ...api.accounts, me: { ...me, avatar } } }}
+        domain={null}
+        onPair={vi.fn()}
+        done={vi.fn()}
+      />
+    );
+    const { rerender } = render(form(""));
+    const status = screen.getByRole("textbox", { name: "Status" });
+    await user.type(status, "Busy");
+    const photo = "data:image/png;base64,AQID";
+    rerender(form(photo));
+    expect(screen.getByAltText("")).toHaveAttribute("src", photo);
+    expect(status).toHaveValue("Busy");
+    await user.click(screen.getByRole("button", { name: "Save profile" }));
+    expect(api.account).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "Busy", avatar: photo }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Remove photo" }));
+    rerender(form("data:image/png;base64,BAUG"));
+    expect(screen.queryByAltText("")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Reload profile" }),
+    ).toBeEnabled();
+  });
+
+  it("keeps an expansion selection while updating a contact photo and never uses my photo for their matching bot ID", async () => {
+    const user = userEvent.setup();
+    const api = directory();
+    const [scout] = friend.bots;
+    if (!scout) throw new Error("Missing shared bot");
+    const shared = [scout, { ...scout, id: 2, name: "Owl" }];
+    const bots = [{ id: scout.id, name: scout.name, sessionId: 1n }];
+    const local: Local = {
+      local: true,
+      me: me.id,
+      revision: 0,
+      bot_id: null,
+      rules: "",
+      room: {
+        id: "d".repeat(32),
+        host: me.id,
+        status: "active",
+        direct: true,
+        title: "",
+        members: [
+          { id: me.id, name: me.name, bot: null, allow_bots: false },
+          { id: friend.id, name: friend.name, bot: "Owl", allow_bots: false },
+        ],
+        messages: [],
+      },
+    };
+    api.roster = vi.fn().mockResolvedValue([
+      { user: me.id, bot_ids: [] },
+      { user: friend.id, bot_ids: [2] },
+    ]);
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(Response.json({ photo: "/9j/AAAA" })),
+    );
+    const picker = (avatar: string) => (
+      <BotPhotos engine={{ key: "device", status: "online", events: [], bots }}>
+        <ExpandPicker
+          local={local}
+          bots={bots}
+          api={{
+            ...api,
+            contacts: [{ ...friend, avatar, bots: shared }],
+          }}
+          blocked={false}
+          onExpanded={vi.fn()}
+        />
+      </BotPhotos>
+    );
+    const { rerender } = render(picker(""));
+    await user.click(
+      screen.getByRole("button", { name: "Add people or bots" }),
+    );
+    const owner = await screen.findByRole("checkbox", { name: /River ·/u });
+    await user.click(owner);
+    const mine = screen.getByRole("checkbox", { name: "Scout · You" });
+    expect(await within(mine).findByAltText("")).toHaveAttribute(
+      "src",
+      "data:image/jpeg;base64,/9j/AAAA",
+    );
+    const theirs = screen.getByRole("checkbox", {
+      name: `Scout · ${friend.username}`,
+    });
+    expect(within(theirs).queryByAltText("")).toBeNull();
+    const avatar = "data:image/png;base64,AQID";
+    rerender(picker(avatar));
+    expect(within(owner).getByAltText("")).toHaveAttribute("src", avatar);
+    expect(owner).toBeChecked();
+    rerender(picker(""));
+    expect(within(owner).queryByAltText("")).toBeNull();
+    expect(owner).toBeChecked();
+  });
+
   it("admits remote contacts beyond the local member count but never as a login identity", async () => {
     const directory = Array.from({ length: 16 }, (_, index) => ({
       ...friend,

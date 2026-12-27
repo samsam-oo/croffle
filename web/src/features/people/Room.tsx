@@ -1,15 +1,20 @@
 import {
-  Bot as BotIcon,
   ChevronDown,
   ChevronRight,
   Copy,
   LockKeyhole,
+  LogOut,
 } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 
 import { Button, cn, Input } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
-import { ChatDetails, useChatDetails } from "../chat/ChatDetails";
+import {
+  ChatDetails,
+  DetailList,
+  DetailMember,
+  useChatDetails,
+} from "../chat/ChatDetails";
 import { PlainText } from "../chat/PlainText";
 import type { Bot } from "../connection";
 import { handle } from "./address";
@@ -17,18 +22,14 @@ import { Conversation } from "./Conversation";
 import { ExpandPicker } from "./ExpandPicker";
 import { Inbox, pendingForBot } from "./Inbox";
 import { ProfileAvatar } from "./ProfileAvatar";
-import {
-  roomBotLabel,
-  roomParticipants,
-  type RoomParticipant,
-} from "./roomMentions";
+import { chatParticipants, type RoomParticipant } from "./roomMentions";
 import { ThreadAvatar } from "./ThreadAvatar";
 import type { SharedThread } from "./threads";
 import {
   activeMembers,
   isDirectReview,
   memberLabel,
-  roomBots,
+  type Member,
   type PeopleApi,
   type RoomProps,
   type Submit,
@@ -36,97 +37,125 @@ import {
 
 type Controls = Pick<RoomProps, "local" | "busy"> & { readonly submit: Submit };
 
+interface MemberProfiles {
+  readonly thread: SharedThread;
+  readonly me: PeopleApi["accounts"]["me"] | undefined;
+  readonly members: readonly Member[];
+  readonly bots: readonly RoomParticipant[];
+}
+
 function Members({
   local,
   thread,
-}: Pick<Controls, "local"> & { readonly thread: SharedThread }) {
-  const { host, status } = local.room;
-  const members = activeMembers(local.room.members);
+  me,
+  members,
+  bots,
+  action,
+}: Pick<Controls, "local"> & MemberProfiles & { readonly action?: ReactNode }) {
+  const { room } = local;
+  const self = members.find(({ id }) => id === local.me);
+  function person(member: Member) {
+    const mine = member.id === local.me;
+    const profile = mine
+      ? me
+      : local.local
+        ? thread.peers?.find((peer) => peer.id === member.id)
+        : undefined;
+    const host = !local.local && member.id === room.host;
+    return (
+      <DetailMember
+        key={member.id}
+        avatar={
+          <ProfileAvatar
+            name={member.name}
+            avatar={profile?.avatar ?? ""}
+            size="lg"
+          />
+        }
+        name={memberLabel(member, room.members)}
+        subtitle={
+          profile?.username ? (
+            <bdi dir="ltr">{handle(profile.username)}</bdi>
+          ) : null
+        }
+        badge={mine ? (host ? "You · Host" : "You") : host ? "Host" : null}
+      />
+    );
+  }
+
+  const label = room.direct ? "Bots in this chat" : "Members";
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-baseline gap-x-2">
-        <h3 className="font-semibold">Members</h3>
-        <span className="text-sm text-muted-foreground">
-          {status === "open"
-            ? `${String(members.length)} of 8`
-            : status === "active"
-              ? "Everyone here can read the full history"
-              : "Chat history"}
-        </span>
-      </div>
-      <ul aria-label="Members" className="divide-y divide-border/60">
-        {members.map((member) => {
-          const peer = thread.peers?.find((peer) => peer.id === member.id);
-          return (
-            <li key={member.id} className="flex items-start gap-3 py-3">
-              <ProfileAvatar name={member.name} avatar={peer?.avatar ?? ""} />
-              <div className="min-w-0 flex-1 wrap-anywhere">
-                <div className="flex flex-wrap items-baseline gap-x-2">
-                  <bdi className="font-medium">
-                    <PlainText
-                      text={memberLabel(member, local.room.members)}
-                      strict
-                    />
-                  </bdi>
-                  {peer?.username ? (
-                    <bdi dir="ltr" className="text-sm text-muted-foreground">
-                      {handle(peer.username)}
-                    </bdi>
-                  ) : null}
-                  {member.id === local.me ? (
-                    <span className="text-xs text-muted-foreground">You</span>
-                  ) : null}
-                  {!local.local && member.id === host ? (
-                    <span className="text-xs text-muted-foreground">Host</span>
-                  ) : null}
-                </div>
-                {roomBots(member).map((bot) => (
-                  <p
-                    key={bot.id ?? "single"}
-                    className="
-                      mt-2 flex flex-wrap items-center gap-x-2 text-sm
-                      text-muted-foreground
-                    "
-                  >
-                    <BotIcon aria-hidden="true" className="size-4 shrink-0" />
-                    <span className="sr-only">Bot</span>
-                    <bdi
-                      className="
-                        min-w-0 font-medium text-foreground
-                        max-lg:text-lg
-                      "
-                    >
-                      <PlainText
-                        text={roomBotLabel(
-                          local.room.members,
-                          member.id,
-                          bot.id,
-                        )}
-                        strict
-                      />
-                    </bdi>
-                  </p>
-                ))}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-      {members.length !== local.room.members.length ? (
-        <p className="text-sm wrap-anywhere text-muted-foreground">
-          Left the chat:{" "}
-          <bdi>
-            <PlainText
-              text={local.room.members
-                .filter((member) => member.left_after !== undefined)
-                .map((member) => memberLabel(member, local.room.members))
-                .join(", ")}
-              strict
-            />
-          </bdi>
-        </p>
-      ) : null}
-    </div>
+    <DetailList
+      title={
+        !room.direct && bots.length > 0 && room.status !== "open"
+          ? `Members (${String(members.length + bots.length)})`
+          : label
+      }
+      label={label}
+      action={action}
+      footer={
+        room.direct ? (
+          <>
+            {thread.directOwner ? (
+              <span className="block">
+                Bot owner:{" "}
+                <bdi>
+                  <PlainText text={thread.directOwner} strict />
+                </bdi>
+              </span>
+            ) : null}
+            {bots.length > 1 ? "Each bot sees only its own exchanges. " : null}
+            The owner’s AI processes messages, but the owner sees only questions
+            you approve.
+          </>
+        ) : (
+          <>
+            <span className="block">
+              {room.status === "open"
+                ? `${String(members.length)} of 8 people`
+                : room.status === "active"
+                  ? "Everyone here can read the full history"
+                  : "Chat history"}
+            </span>
+            {members.length !== room.members.length ? (
+              <span className="block">
+                Left the chat:{" "}
+                <bdi>
+                  <PlainText
+                    text={room.members
+                      .filter((member) => member.left_after !== undefined)
+                      .map((member) => memberLabel(member, room.members))
+                      .join(", ")}
+                    strict
+                  />
+                </bdi>
+              </span>
+            ) : null}
+          </>
+        )
+      }
+    >
+      {bots.map(({ key, name, label, botId, ownerLabel }) => (
+        <DetailMember
+          key={key}
+          avatar={<BotAvatar name={name} botId={botId} size="lg" />}
+          name={label}
+          subtitle={
+            room.direct ? null : (
+              <>
+                Bot ·{" "}
+                <bdi>
+                  <PlainText text={ownerLabel} strict />
+                </bdi>
+              </>
+            )
+          }
+        />
+      ))}
+      {!room.direct && self ? person(self) : null}
+      {!room.direct &&
+        members.map((member) => (member === self ? null : person(member)))}
+    </DetailList>
   );
 }
 
@@ -186,10 +215,7 @@ function Invitation({ local, busy, submit }: Controls) {
   );
 }
 
-function Lobby({
-  thread,
-  ...props
-}: Controls & { readonly thread: SharedThread }) {
+function Lobby(props: Controls & MemberProfiles) {
   const { local, busy, submit } = props;
   const { room } = local;
   const host = room.host === local.me;
@@ -201,10 +227,10 @@ function Lobby({
           : "Waiting for the host to start. Others can still join."}
       </p>
       {host && room.members.length < 8 ? <Invitation {...props} /> : null}
-      <Members local={local} thread={thread} />
+      <Members {...props} />
       {host ? (
         <Button
-          className="self-start"
+          className="w-full rounded-2xl py-4 text-lg leading-tight"
           disabled={busy || room.members.length < 2}
           onClick={() => {
             submit({ op: "start", room: room.id });
@@ -214,54 +240,6 @@ function Lobby({
         </Button>
       ) : null}
     </>
-  );
-}
-
-function DirectDetails({
-  bots,
-  owner,
-}: {
-  readonly bots: readonly RoomParticipant[];
-  readonly owner: string | undefined;
-}) {
-  return (
-    <div
-      className="
-        flex flex-col gap-2 text-sm wrap-anywhere
-        max-lg:text-base
-      "
-    >
-      {owner ? (
-        <p>
-          Bot owner:{" "}
-          <bdi className="font-medium">
-            <PlainText text={owner} strict />
-          </bdi>
-        </p>
-      ) : null}
-      {bots.length > 0 ? (
-        <ul aria-label="Bots in this chat" className="flex flex-col gap-3">
-          {bots.map(({ key, label }) => (
-            <li key={key} className="flex min-w-0 items-center gap-2">
-              <BotAvatar name={label} size="sm" />
-              <bdi
-                className="
-                  font-medium
-                  max-lg:text-lg
-                "
-              >
-                <PlainText text={label} strict />
-              </bdi>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <p className="text-muted-foreground">
-        {bots.length > 1 ? "Each bot sees only its own exchanges. " : null}
-        The owner’s AI processes messages, but the owner sees only questions you
-        approve.
-      </p>
-    </div>
   );
 }
 
@@ -275,17 +253,13 @@ function CloseRoom({
   const description = useId();
   return (
     <div className="flex flex-col gap-2">
-      <p id={description} className="text-sm text-muted-foreground">
-        {room.direct
-          ? "Past messages stay readable."
-          : !local.local
-            ? "Closing ends messaging and bot access for everyone. Past copies remain."
-            : group
-              ? "You and your bots will leave. Others can keep chatting."
-              : "Leaving ends this chat for both of you."}
-      </p>
       <Button
-        className="self-start text-destructive"
+        className="
+          w-full rounded-2xl bg-background px-4 py-4 text-lg leading-tight
+          whitespace-normal text-destructive
+          hover:text-destructive
+          active:text-destructive
+        "
         variant="ghost"
         aria-describedby={description}
         disabled={busy}
@@ -293,6 +267,7 @@ function CloseRoom({
           submit({ op: "close", room: room.id });
         }}
       >
+        <LogOut aria-hidden="true" className="size-5 shrink-0" />
         {room.direct
           ? "Close chat"
           : local.local
@@ -301,6 +276,18 @@ function CloseRoom({
               ? "Close for everyone"
               : "Leave room"}
       </Button>
+      <p
+        id={description}
+        className="px-4 text-center text-base text-muted-foreground"
+      >
+        {room.direct
+          ? "Past messages stay readable."
+          : !local.local
+            ? "Closing ends messaging and bot access for everyone. Past copies remain."
+            : group
+              ? "You and your bots will leave. Others can keep chatting."
+              : "Leaving ends this chat for both of you."}
+      </p>
     </div>
   );
 }
@@ -349,9 +336,27 @@ export function Room({
   );
   const reviewing = review && requests > 0;
   const people = members.length;
-  const participants = roomParticipants(room.members);
+  const participants = chatParticipants(local);
+  const me = api?.accounts.me;
+  const profiles = {
+    thread,
+    me: me?.id === local.me ? me : undefined,
+    members,
+    bots: participants,
+  };
   const bots = participants.length;
   const counts = room.direct ? bots > 1 : people > 2 || bots > 0;
+  const summary = (
+    <>
+      {!room.direct
+        ? `${String(people)} ${people === 1 ? "person" : "people"}`
+        : null}
+      {!room.direct && bots > 0 ? " · " : null}
+      {room.direct || bots > 0
+        ? `${String(bots)} ${bots === 1 ? "bot" : "bots"}`
+        : null}
+    </>
+  );
   const name = (
     <bdi id={titleId} className="truncate text-lg font-semibold">
       <PlainText text={thread.title} strict />
@@ -405,13 +410,7 @@ export function Room({
                         truncate text-xs font-normal text-muted-foreground
                       "
                     >
-                      {!room.direct
-                        ? `${String(people)} ${people === 1 ? "person" : "people"}`
-                        : null}
-                      {!room.direct && bots > 0 ? " · " : null}
-                      {bots > 0
-                        ? `${String(bots)} ${bots === 1 ? "bot" : "bots"}`
-                        : null}
+                      {summary}
                     </span>
                   ) : null}
                 </span>{" "}
@@ -425,13 +424,18 @@ export function Room({
         {room.status === "open" ? (
           <div
             className="
-              mx-auto flex min-h-0 w-full thread-width flex-1 flex-col gap-4
-              overflow-y-auto overscroll-contain px-3 pt-2 pb-4
-              sm:px-6
+              min-h-0 flex-1 overflow-y-auto overscroll-contain bg-sidebar
             "
           >
-            <Lobby {...controls} thread={thread} />
-            <CloseRoom {...controls} />
+            <div
+              className="
+                mx-auto flex w-full thread-width flex-col gap-6 px-4 pt-4
+                safe-bottom
+              "
+            >
+              <Lobby {...controls} {...profiles} />
+              <CloseRoom {...controls} />
+            </div>
           </div>
         ) : (
           <>
@@ -469,6 +473,7 @@ export function Room({
             ) : null}
             <Conversation
               {...props}
+              peers={thread.authors ?? thread.peers}
               message={message ?? null}
               panelLabel={reviewing ? "Private requests" : undefined}
             >
@@ -484,30 +489,29 @@ export function Room({
       {details.open ? (
         <ChatDetails
           title={thread.title}
+          avatar={<ThreadAvatar thread={thread} large />}
+          summary={summary}
           onBack={details.close}
           returnFocus={title}
         >
-          {local.local && owner && !isDirectReview(local) && api ? (
-            <ExpandPicker
-              key={room.id}
-              api={api}
-              local={local}
-              bots={available}
-              blocked={(busy || api.busy) && !posting}
-              onExpanded={details.close}
-            />
-          ) : null}
-          {room.direct ? (
-            <DirectDetails bots={participants} owner={thread.directOwner} />
-          ) : (
-            <Members local={local} thread={thread} />
-          )}
+          <Members
+            local={local}
+            {...profiles}
+            action={
+              local.local && owner && !isDirectReview(local) && api ? (
+                <ExpandPicker
+                  key={room.id}
+                  api={api}
+                  local={local}
+                  bots={available}
+                  blocked={(busy || api.busy) && !posting}
+                  onExpanded={details.close}
+                />
+              ) : null
+            }
+          />
           {notice}
-          {owner ? (
-            <div className="flex flex-col border-t border-border pt-4">
-              <CloseRoom {...controls} group={people > 2} />
-            </div>
-          ) : null}
+          {owner ? <CloseRoom {...controls} group={people > 2} /> : null}
         </ChatDetails>
       ) : null}
     </div>

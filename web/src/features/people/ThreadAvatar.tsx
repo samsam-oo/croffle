@@ -12,7 +12,9 @@ export function ThreadAvatar({
   readonly large?: boolean;
 }) {
   if (thread.directOwner !== undefined && thread.bots !== undefined)
-    return <ChatAvatar names={thread.bots} large={large} />;
+    return (
+      <ChatAvatar names={thread.bots} botIds={thread.botIds} large={large} />
+    );
   const { peers } = thread;
   const bot = thread.bots?.[0];
   const first = peers?.[0];
@@ -31,7 +33,7 @@ export function ThreadAvatar({
       }
       second={
         bot !== undefined ? (
-          <BotAvatar name={bot} size={size} />
+          <BotAvatar name={bot} botId={thread.botIds?.[0]} size={size} />
         ) : second !== undefined ? (
           <ProfileAvatar
             name={second.name}

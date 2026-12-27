@@ -199,7 +199,7 @@ function ShareBots({
         <PickerChoice
           key={bot.id}
           label={bot.label}
-          avatar={<BotAvatar name={bot.name} />}
+          avatar={<BotAvatar name={bot.name} botId={bot.id} />}
           checked={checked}
           disabled={
             api.busy || stale || (!checked && selection.length >= MAX_ROOM_BOTS)

@@ -101,6 +101,7 @@ function banner(
       dismiss={dismiss}
       hold={vi.fn()}
       names={[]}
+      botIds={[]}
       engine={{ key: KEY, status: "online", send }}
       isCurrent={isCurrent}
     />
