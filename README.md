@@ -485,8 +485,8 @@ Compose stack above.
   user and group, sees `engine/`, `proto/`, `native/`, and `node/`
   read-only (never the repository root, so not `.env`, `.env.hot`, or
   `.git`), and gets only the environment `deploy/compose.dev.yaml` sets,
-  so channels, the notification gateway, telemetry reports, and
-  semantic search stay off. HTTP tabs can still show in-page notices. It
+  so channels, telemetry reports, and semantic search stay off.
+  HTTP tabs can still show in-page notices. It
   keeps its state in `croffle-hot` under `~/.local/share` (or
   `XDG_DATA_HOME`), outside the repository, created with mode `0700`:
   - `ai/` is the engine's AI account directory, with your CLI logins;
@@ -498,6 +498,14 @@ Compose stack above.
     clean build;
   - `workspace/` holds only copies of the root `Cargo.toml` and
     `Cargo.lock`, which `pnpm dev` keeps in step with the repository.
+- **Notification gateway.** Only the `pnpm dev` engine defaults to
+  `https://gw.croffle.app`. The regular Compose stack and app builds have
+  no default gateway. For push, use a signed app built with the same
+  gateway and turn on [“Notify this device”](#notifications-optional).
+  To change the gateway, stop `pnpm dev` and restart it from your shell
+  with `CROFFLE_GATEWAY_URL=https://notify.example.com pnpm dev`.
+  An explicit empty value (`CROFFLE_GATEWAY_URL='' pnpm dev`) disables
+  gateway sends.
 - **Browser.** The bots' default browser, in a container of the same
   project. It needs no setup; see
   [Browser in `pnpm dev`](#browser-in-pnpm-dev).
@@ -1730,8 +1738,10 @@ app `app.croffle.client` in Firebase. Put its client configuration at
 `native/android/google-services.json` (ignored; never commit it). Do not
 put service account credentials in the app or engine. The separate
 [gateway needs FCM HTTP v1](docs/security.md#android-push) for that same
-Firebase project. Configure `CROFFLE_GATEWAY_URL` in the engine's `.env`,
-restart the engine, then rebuild from `native/` with the same gateway:
+Firebase project. For regular Compose, set `CROFFLE_GATEWAY_URL` in the
+engine's `.env` and restart the stack. For [development](#development-with-pnpm-dev),
+use the gateway selected by `pnpm dev`. Rebuild from `native/` with
+the same gateway:
 
 ```sh
 CROFFLE_ENGINE_ORIGIN=https://engine.example.com \
@@ -2343,7 +2353,8 @@ get alerts after quitting, finish the Apple push setup below, then turn
 
 **Apple push setup.** The engine and app must use the same HTTPS
 notification gateway. If both name different gateways, registration is
-refused. None is preset. This is a separate service, **not in
+refused. Only the [development engine](#development-with-pnpm-dev)
+has a preset gateway. This is a separate service, **not in
 this repository**. It must have the publisher's Apple credentials for the
 team and topic `app.croffle.client`, support `reply_finished` and
 `answer_needed`, and use the [current token contract](docs/adr/0121-send-tokens-that-carry-the-phones-address.md).

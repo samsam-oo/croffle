@@ -2717,7 +2717,9 @@ tied to a single bot: one node holds separate sessions for several bots.
     **notification gateway** of
     [0107](docs/adr/0107-phone-notifications-without-an-account.md), without
     an OLLO account. The engine and signed app build need the same
-    `CROFFLE_GATEWAY_URL`, unset by default. A timely event acknowledgment
+    `CROFFLE_GATEWAY_URL`. Only the `pnpm dev` engine defaults to
+    `https://gw.croffle.app` when the variable is unset. An explicit empty
+    value disables gateway sends. A timely event acknowledgment
     suppresses duplicate push on Mac. Phones register for push even if
     connected (`push_only`). `GET`/`POST /api/notifications`, migrations
     `0061` and `0071`. The gateway keeps no device address in its database:
