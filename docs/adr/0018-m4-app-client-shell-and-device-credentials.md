@@ -79,6 +79,9 @@
   supersedes item 4 on macOS only: the device key is in a private file, not in
   the Keychain. It also amends item 6 on macOS and Windows with two commands
   for three view settings. The text below is unchanged.
+- Note (2026-12-27): [0212](0212-windows-desktop-and-screen.md)
+  (proposed) extends item 6 on Windows with a setup-only pairing link
+  paste command and native live notification commands.
 
 ## Context
 

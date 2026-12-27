@@ -551,6 +551,14 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
             {aiControl ? " and AI screen control" : ""} can go beyond it.
           </p>
           {aiControl ? <AiControlSetup /> : null}
+          {os === "windows" ? (
+            <p className="text-xs text-muted-foreground">
+              To share this PC’s main display, include screen in{" "}
+              <code>CROFFLE_NODE_SCOPES</code> before starting and grant Screen
+              under Nodes. Approve each viewing and control session on the PC.
+              Press Ctrl+Alt+F8 there to stop built-in sharing.
+            </p>
+          ) : null}
           <Command
             label={
               aiControl

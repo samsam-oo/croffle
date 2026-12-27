@@ -1,6 +1,7 @@
 name: windows-app
 
-# Unsigned x64 installers for manual testing. No release, secrets or publishing.
+# Never give an installed-app test runner a signing key. Trusted operators
+# can sign separately with native/windows/package.ps1 on their own builder.
 on:
   workflow_dispatch:
 
@@ -32,25 +33,41 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Install pnpm (version from package.json packageManager)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Install locked web and smoke dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the engine's production web client
+        run: pnpm --dir web run build
+
       - name: Test the native app on Windows
         run: cargo test --locked -p croffle-native
+
+      - name: Test the Windows screen code without accessing the desktop
+        run: 'cargo test --locked -p croffle-node --lib screen::windows::'
 
       - name: Install the Tauri CLI
         run: cargo install tauri-cli --version 2.13.1 --locked
 
-      - name: Build the app with its linked node
-        working-directory: native
-        run: cargo tauri build --no-sign --target x86_64-pc-windows-msvc --config tauri.node.conf.json --bundles msi,nsis -- --locked
+      - name: Build unsigned installers with the linked node
+        run: ./native/windows/package.ps1
 
-      - name: Check both installers and write SHA-256 checksums
+      - name: Check the MSI image and install NSIS on the disposable runner
         run: |
           $bundle = 'target/x86_64-pc-windows-msvc/release/bundle'
           $msi = Get-Item "$bundle/msi/*.msi"
           $nsis = Get-Item "$bundle/nsis/*-setup.exe"
           if ($msi.Count -ne 1 -or $nsis.Count -ne 1) { throw 'Expected one MSI and one NSIS installer' }
 
-          # Inspect an administrative image of the MSI and a silent NSIS install
-          # on this disposable runner. Never start the app or pair a node.
+          $staged = 'native/binaries/licenses/third-party.txt'
+          foreach ($crate in 'xcap', 'winsafe', 'xkeysym', 'flate2', 'image', 'png') {
+            if (!(Select-String -LiteralPath $staged -Pattern "^==== $crate v" -Quiet)) {
+              throw "Missing Windows screen dependency notice: $crate"
+            }
+          }
+          $noticeHash = (Get-FileHash -LiteralPath $staged).Hash
           $image = "$env:RUNNER_TEMP\msi"
           $install = "$env:RUNNER_TEMP\nsis"
           $extract = Start-Process msiexec.exe -ArgumentList "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$image`"" -Wait -PassThru
@@ -65,12 +82,28 @@ jobs:
               $file = Get-Item "$dir/licenses/croffle-node/$name"
               if (!$file.Length) { throw "Empty notice: $file" }
             }
+            if ((Get-FileHash -LiteralPath "$dir/licenses/croffle-node/third-party.txt").Hash -ne $noticeHash) {
+              throw "Bundled notices differ from the staged notices in $dir"
+            }
             $version = & "$dir/croffle-node.exe" node --version
             if ($LASTEXITCODE -ne 0 -or $version -cnotmatch '^croffle [0-9][0-9A-Za-z.+-]*$') {
               throw "Bundled node failed in $dir"
             }
           }
 
+      - name: Pair and restart the installed WebView2 app
+        timeout-minutes: 5
+        env:
+          CROFFLE_SMOKE_RUNNER: ${{ runner.environment }}
+        run: |
+          $app = Get-ChildItem "$env:RUNNER_TEMP/nsis" -Recurse -File -Filter croffle-native.exe
+          node native/windows/smoke.mjs $app.FullName
+
+      - name: Write SHA-256 checksums for the tested packages
+        run: |
+          $bundle = 'target/x86_64-pc-windows-msvc/release/bundle'
+          $msi = Get-Item "$bundle/msi/*.msi"
+          $nsis = Get-Item "$bundle/nsis/*-setup.exe"
           $package = New-Item -ItemType Directory "$env:RUNNER_TEMP/package"
           Move-Item $msi.FullName, $nsis.FullName -Destination $package
           Get-FileHash "$package/*.msi", "$package/*.exe" -Algorithm SHA256 | ForEach-Object {

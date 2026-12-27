@@ -11,6 +11,8 @@
   alternative of native capture and input there. Cua Driver for the
   agent's actions, VNC for the OLLO Linux VM image, and the rest of this
   ADR stand.
+- Superseded in part by [0212](0212-windows-desktop-and-screen.md)
+  (proposed) for viewing and takeover on Windows, not AI control.
 
 ## Context
 

@@ -21,26 +21,64 @@
       <div class="resume-progress" aria-hidden="true"></div>
     </main>
 
+    <main id="startup" class="setup windows" hidden>
+      <div class="recovery">
+        <span class="mark" aria-hidden="true"></span>
+        <h1>croffle couldn’t start</h1>
+        <p class="lead" role="alert">
+          Setup couldn’t reach the Windows app. Try again. If this keeps
+          happening, quit croffle from the system tray, repair Microsoft Edge
+          WebView2 Runtime in Windows Settings → Apps, then reopen croffle.
+        </p>
+        <button id="retry" class="connect" type="button">Try again</button>
+      </div>
+    </main>
+
     <main id="setup" class="setup" hidden>
       <div class="panel">
-        <span class="mark" aria-hidden="true"></span>
-        <h1 id="title"></h1>
-        <p id="lead" class="lead"></p>
+        <div class="identity">
+          <span class="mark" aria-hidden="true"></span>
+          <span class="windows wordmark">croffle</span>
+          <span class="windows platform">for Windows</span>
+        </div>
 
         <form id="form" novalidate>
+          <h1 id="title"></h1>
+          <p id="lead" class="lead"></p>
           <label for="address">Server address</label>
-          <input
-            id="address"
-            type="text"
-            inputmode="url"
-            enterkeyhint="go"
-            placeholder="https://example.com/#pair=…"
-            autocomplete="off"
-            autocapitalize="none"
-            autocorrect="off"
-            spellcheck="false"
-            aria-describedby="error hint"
-          />
+          <div class="address-row">
+            <input
+              id="address"
+              type="text"
+              inputmode="url"
+              enterkeyhint="go"
+              placeholder="https://example.com/#pair=…"
+              autocomplete="off"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              aria-describedby="error hint"
+            />
+            <button id="paste-link" class="windows paste" type="button">
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="5.5" y="1.5" width="5" height="3" rx="1" />
+                <path
+                  d="M5 3H4a1.5 1.5 0 0 0-1.5 1.5V13A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V4.5A1.5 1.5 0 0 0 12 3h-1M6 8h4m-4 3h3"
+                />
+              </svg>
+              Paste link
+            </button>
+          </div>
           <div class="help">
             <p id="error" class="error" role="alert"></p>
             <p id="hint" class="hint"></p>
@@ -66,6 +104,66 @@
           </button>
           <p id="status" class="sr-only" role="status"></p>
         </form>
+        <aside class="windows guide" aria-labelledby="guide-title">
+          <svg
+            class="pairing"
+            viewBox="0 0 320 204"
+            aria-hidden="true"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <ellipse
+              class="shade"
+              cx="158"
+              cy="178"
+              rx="136"
+              ry="9"
+              stroke="none"
+            />
+            <path stroke-dasharray="3 6" d="M65 99C47 20 135 4 196 47" />
+            <path d="m194 38 4 10-11 2M267 26v14m-7-7h14M91 15v8m-4-4h8" />
+            <rect class="case" x="82" y="57" width="202" height="113" rx="10" />
+            <rect class="screen" x="90" y="65" width="186" height="96" rx="4" />
+            <image href="/mark.svg" x="154" y="84" width="58" height="58" />
+            <path class="case" d="M68 166h230v3q0 9-12 9H80q-12 0-12-9Z" />
+            <path d="M159 166q0 5 6 5h36q6 0 6-5" />
+            <g transform="rotate(-9 70 131)">
+              <rect
+                class="case"
+                x="40"
+                y="80"
+                width="60"
+                height="100"
+                rx="11"
+              />
+              <rect
+                class="screen"
+                x="45"
+                y="85"
+                width="50"
+                height="90"
+                rx="7"
+              />
+              <path d="M63 90h14m-13 79h12" />
+              <path
+                class="bubble"
+                d="M56 115a6 6 0 0 1 6-6h16a6 6 0 0 1 6 6v9a6 6 0 0 1-6 6H67l-7 5v-5a6 6 0 0 1-4-6Z"
+              />
+              <path d="M64 119h12m-12 5h7" />
+              <path d="M62 146h17m-11 5h11" opacity=".55" />
+            </g>
+          </svg>
+          <h2 id="guide-title">Need a pairing link?</h2>
+          <p>
+            On a paired device, open your profile and choose
+            <strong>Pair another device</strong>. New here? Ask your server
+            admin for an invitation.
+          </p>
+          <p>Use only a link you trust. It works once, within 5 minutes.</p>
+        </aside>
       </div>
     </main>
   </body>

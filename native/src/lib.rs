@@ -3,7 +3,8 @@
 //!
 //! The page never leads the window away from that origin: other navigations,
 //! new windows, and downloads are refused, and so are web permission requests
-//! other than notifications. The page gets no Tauri API except three commands
+//! other than notifications (also refused on Windows). The page gets no
+//! Tauri API except three commands
 //! that keep the device key in the credential store of [`keystore`], one
 //! that opens a Composio page in the system browser, two that start and
 //! cancel signing in to an MCP server there, on macOS, iOS and Windows two
@@ -11,6 +12,7 @@
 //! two that drag and zoom the window, one that presents a local alert, and
 //! one that shows and helps to allow what the screen needs,
 //! on iOS two that match the window to the page's theme and play a haptic,
+//! on Windows commands for live alerts, taps, and the taskbar badge,
 //! and on Apple platforms and Android commands for registration, sharing a
 //! preview key with the engine, setting the app icon's unread count, and
 //! taking a notification tap or, on Mac, a response typed in a notification.
@@ -23,20 +25,20 @@
 //!
 //! On macOS, iOS and Windows the user chooses the engine on the launcher,
 //! a page inside the app, by its address or a pairing link. Only that page
-//! can name an engine; see [`shell`].
+//! can name an engine, or on Windows paste a pairing link; see [`shell`].
 
 #[cfg(target_os = "android")]
 mod android;
 pub mod composio;
 #[cfg(any(target_os = "macos", windows, test))]
 mod desktop;
+#[cfg(any(target_os = "macos", windows, test))]
+mod desktop_update;
 #[cfg(any(target_vendor = "apple", windows, test))]
 mod file;
 #[cfg(target_os = "ios")]
 pub mod ios;
 pub mod keystore;
-#[cfg(any(target_os = "macos", test))]
-mod mac_update;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", windows, test))]
@@ -51,6 +53,10 @@ mod preferences;
 #[cfg(any(target_vendor = "apple", windows, test))]
 mod server;
 pub mod shell;
+#[cfg(any(windows, test))]
+mod windows_alerts;
+#[cfg(windows)]
+mod windows_window;
 
 use std::sync::Arc;
 
@@ -58,7 +64,9 @@ use std::sync::Arc;
 use tauri::Webview;
 use tauri::ipc::{CapabilityBuilder, CommandArg, CommandItem, InvokeError};
 use tauri::utils::acl::ExecutionContext;
-use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
+#[cfg(not(windows))]
+use tauri::webview::PermissionKind;
+use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{AppHandle, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
@@ -106,6 +114,15 @@ const NOTIFICATION_PERMISSIONS: [&str; 3] = [
     "allow-notification-key",
     "allow-notification-open",
     "allow-set-unread-count",
+];
+
+/// Windows has local live alerts, not registration or preview keys.
+#[cfg(windows)]
+const WINDOWS_PERMISSIONS: [&str; 4] = [
+    "allow-windows-notifications",
+    "allow-windows-notify",
+    "allow-set-unread-count",
+    "allow-notification-open",
 ];
 
 /// The permissions of the launcher.
@@ -179,12 +196,32 @@ const PAIRING_MARKER: &str = "document.documentElement.dataset.crofflePairingAdd
 /// before there is a root element. Mark it and seed the theme as soon as
 /// it appears, before the page's modules run.
 #[cfg(windows)]
-fn windows_markers(theme: Option<&str>) -> String {
+fn windows_markers(origin: Option<&str>, theme: Option<tauri::Theme>) -> String {
+    // WebView2 follows the native window's resolved theme, also on later
+    // navigations. Only hint at a saved override on its own origin.
+    let seed = match (origin, theme) {
+        (Some(origin), Some(theme)) => {
+            let name = if theme == tauri::Theme::Dark {
+                "dark"
+            } else {
+                "light"
+            };
+            format!(
+                "if (location.origin === '{origin}' && dark === {}) \
+                 document.documentElement.dataset.croffleTheme = '{name}';",
+                theme == tauri::Theme::Dark
+            )
+        }
+        _ => String::new(),
+    };
     [
         r"(() => {
   if (window !== window.top) return;
-  const mark = () => {",
-        theme.unwrap_or_default(),
+  const mark = () => {
+    document.documentElement.dataset.croffleWindows = 'true';
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    if (dark) document.documentElement.classList.add('dark');",
+        &seed,
         MCP_MARKER,
         SERVER_MARKER,
         PAIRING_MARKER,
@@ -380,6 +417,10 @@ async fn save_key(
     #[cfg(any(target_os = "macos", windows, test))]
     let saving = desktop::change_key(&_app, saving);
     let saved = saving.await;
+    #[cfg(windows)]
+    if saved.is_ok() {
+        windows_alerts::forget(&_app, &caller.0);
+    }
     #[cfg(target_os = "android")]
     if saved.is_ok() {
         // A replacement pairing must opt in for itself.
@@ -419,6 +460,8 @@ async fn clear_key(
             .unpair(&engine.origin)
             .await;
         blocking(move || engine.keys.clear()).await?;
+        #[cfg(windows)]
+        windows_alerts::forget(&_app, &caller.0);
         #[cfg(any(target_os = "macos", windows, test))]
         desktop::forget(&_app, &caller.0).await?;
         Ok::<_, String>(())
@@ -502,6 +545,37 @@ async fn server_info(
     shell.info().ok_or(FORBIDDEN)
 }
 
+/// Called by the setup page's Paste button. A clipboard owner may take
+/// time to supply the text. Never return it to a page opened in the meantime.
+#[cfg(windows)]
+#[tauri::command]
+async fn paste_pairing_link(
+    _caller: LauncherCaller,
+    window: tauri::WebviewWindow,
+    shell: State<'_, Arc<Shell>>,
+) -> Result<String, &'static str> {
+    if shell.session().is_some() || !window.is_visible().unwrap_or(false) {
+        return Err(FORBIDDEN);
+    }
+    let text = tauri::async_runtime::spawn_blocking(|| {
+        use clipboard_win::{Clipboard, formats, get, size};
+
+        let _clipboard = Clipboard::new().map_err(|_| UNAVAILABLE)?;
+        // Bound the UTF-16 allocation before decoding, under the same lock.
+        if size(formats::CF_UNICODETEXT).is_none_or(|bytes| bytes.get() > 2048) {
+            return Err(INVALID);
+        }
+        let text: String = get(formats::Unicode).map_err(|_| UNAVAILABLE)?;
+        Ok(Zeroizing::new(text))
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)??;
+    if !window.url().is_ok_and(|url| shell::is_launcher(&url)) || shell.session().is_some() {
+        return Err(FORBIDDEN);
+    }
+    server::pairing_link(&text)
+}
+
 /// Checks that a croffle engine answers at `address` and opens its page, with
 /// the token if `address` is a pairing link; see [`server::admit`]. A later
 /// call replaces one that is still running. Only the origin is remembered,
@@ -522,6 +596,8 @@ async fn connect_server(
     let session = shell
         .open(attempt, address.origin, offer, grant)
         .ok_or(UNAVAILABLE)?;
+    #[cfg(windows)]
+    windows_window::select(&app, &session).await;
     if !show(&app, page.as_str()) {
         expire(&app, &session);
         return Err(UNAVAILABLE);
@@ -544,9 +620,8 @@ async fn show_server_setup(
     if !shell.leave(&caller.0, pairing) {
         return Ok(());
     }
-    // The node stops before the window can open another engine.
     #[cfg(any(target_os = "macos", windows))]
-    desktop::revoke(&app);
+    leave_engine(&app);
     if show(&app, shell::LAUNCHER) {
         Ok(())
     } else {
@@ -618,13 +693,25 @@ fn show(app: &AppHandle, url: &str) -> bool {
         .is_some_and(|main| main.navigate(url).is_ok())
 }
 
+/// The node stops before the window can open another engine. The launcher
+/// has no unread count or alerts and always follows the system theme.
+#[cfg(any(target_os = "macos", windows))]
+fn leave_engine(app: &AppHandle) {
+    desktop::revoke(app);
+    #[cfg(windows)]
+    {
+        windows_alerts::reset(app);
+        windows_window::apply(app, None);
+    }
+}
+
 /// Ends `session` if its page has not started, and the node with it.
 #[cfg(any(target_vendor = "apple", windows))]
 fn expire(app: &AppHandle, session: &Session) -> bool {
     let expired = app.state::<Arc<Shell>>().expire(session);
     #[cfg(any(target_os = "macos", windows))]
     if expired {
-        desktop::revoke(app);
+        leave_engine(app);
     }
     expired
 }
@@ -734,12 +821,12 @@ async fn macos_notifications(
     native_notifications(caller, &notifications, action, &gateway).await
 }
 
-/// All arguments of `macos_notify` together. Anything malformed rejects the
+/// The arguments of a desktop live alert. Anything malformed rejects the
 /// call with `invalid`.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 struct LiveAlert(notifications::Alert);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl<'de, R: Runtime> CommandArg<'de, R> for LiveAlert {
     fn from_command(item: CommandItem<'de, R>) -> Result<Self, InvokeError> {
         match item.message.payload() {
@@ -873,6 +960,10 @@ fn engine_capability(origin: &EngineOrigin) -> CapabilityBuilder {
         .fold(capability, CapabilityBuilder::permission);
     #[cfg(target_os = "android")]
     let capability = capability.permission("allow-android-notifications");
+    #[cfg(windows)]
+    let capability = WINDOWS_PERMISSIONS
+        .into_iter()
+        .fold(capability, CapabilityBuilder::permission);
     #[cfg(any(target_vendor = "apple", windows))]
     let capability = SERVER_PERMISSIONS
         .into_iter()
@@ -902,6 +993,8 @@ fn launcher_capability() -> CapabilityBuilder {
     let capability = LAUNCHER_PERMISSIONS
         .into_iter()
         .fold(capability, CapabilityBuilder::permission);
+    #[cfg(windows)]
+    let capability = capability.permission("allow-paste-pairing-link");
     #[cfg(target_os = "macos")]
     let capability = WINDOW_PERMISSIONS
         .into_iter()
@@ -939,6 +1032,10 @@ fn start() -> Result<(), String> {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         desktop::show(app);
     }));
+    #[cfg(windows)]
+    let builder = builder
+        .manage(windows_alerts::Alerts::default())
+        .on_window_event(windows_window::on_event);
     #[cfg(target_vendor = "apple")]
     let builder = builder.on_web_content_process_terminate(recover);
     // Register before UIApplicationMain: a cold tap arrives with the scene
@@ -970,6 +1067,8 @@ fn start() -> Result<(), String> {
             server_info,
             #[cfg(any(target_vendor = "apple", windows))]
             connect_server,
+            #[cfg(windows)]
+            paste_pairing_link,
             #[cfg(any(target_vendor = "apple", windows))]
             show_server_setup,
             #[cfg(any(target_vendor = "apple", windows))]
@@ -982,6 +1081,14 @@ fn start() -> Result<(), String> {
             set_unread_count,
             #[cfg(target_os = "android")]
             android_notifications,
+            #[cfg(windows)]
+            windows_alerts::windows_notifications,
+            #[cfg(windows)]
+            windows_alerts::windows_notify,
+            #[cfg(windows)]
+            windows_alerts::set_unread_count,
+            #[cfg(windows)]
+            windows_alerts::notification_open,
             #[cfg(target_os = "ios")]
             ios_theme,
             #[cfg(target_os = "ios")]
@@ -1053,6 +1160,7 @@ fn start() -> Result<(), String> {
                 adopt(app.handle(), session);
             }
             let navigation = Arc::clone(&shell);
+            #[cfg(not(windows))]
             let permissions = Arc::clone(&shell);
             app.manage(shell);
             app.manage(mcp::SignIns::default());
@@ -1068,17 +1176,22 @@ fn start() -> Result<(), String> {
                 .disable_drag_drop_handler()
                 .on_navigation(move |url| navigation.allows(url))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
-                .on_download(|_, _| false)
-                .on_permission_request(move |webview, kind| {
-                    let engine_page = permissions.session().is_some_and(|session| {
-                        let origin = &session.engine().origin;
-                        webview.url().is_ok_and(|page| origin.allows(&page))
-                    });
-                    match kind {
-                        PermissionKind::Notifications if engine_page => PermissionResponse::Default,
-                        _ => PermissionResponse::Deny,
-                    }
+                .on_download(|_, _| false);
+            // Windows alerts require the native opt-in, not a second
+            // independent notification permission in WebView2.
+            #[cfg(windows)]
+            let window = window.on_permission_request(|_, _| PermissionResponse::Deny);
+            #[cfg(not(windows))]
+            let window = window.on_permission_request(move |webview, kind| {
+                let engine_page = permissions.session().is_some_and(|session| {
+                    let origin = &session.engine().origin;
+                    webview.url().is_ok_and(|page| origin.allows(&page))
                 });
+                match kind {
+                    PermissionKind::Notifications if engine_page => PermissionResponse::Default,
+                    _ => PermissionResponse::Deny,
+                }
+            });
             #[cfg(not(any(target_os = "android", windows)))]
             let window = window.initialization_script(MCP_MARKER);
             #[cfg(target_os = "android")]
@@ -1091,7 +1204,23 @@ fn start() -> Result<(), String> {
                 .min_inner_size(360.0, 560.0);
             // Before the saved engine paints, match --background in
             // web/src/tokens.css (sRGB). The launcher follows the system.
-            #[cfg(any(target_os = "macos", windows, test))]
+            #[cfg(windows)]
+            let window = {
+                use tauri::window::{Effect, EffectsBuilder};
+
+                let origin = initial
+                    .as_ref()
+                    .map(|session| session.engine().origin.as_str());
+                let theme = origin.and_then(|origin| preferences::windows_theme(&dir, origin));
+                // Keep the native caption, resize handles, and Snap menu.
+                // Mica is best effort; the content stays opaque on every OS.
+                window
+                    .theme(theme)
+                    .effects(EffectsBuilder::new().effect(Effect::Mica).build())
+                    .background_color(windows_window::background(theme))
+                    .initialization_script(windows_markers(origin, theme))
+            };
+            #[cfg(any(target_os = "macos", all(test, not(windows))))]
             let window = {
                 use tauri::webview::Color;
 
@@ -1111,11 +1240,6 @@ fn start() -> Result<(), String> {
                     Some(_) => (window.background_color(Color(255, 255, 255, 255)), None),
                     None => (window, None),
                 };
-                #[cfg(windows)]
-                {
-                    window.initialization_script(windows_markers(theme.as_deref()))
-                }
-                #[cfg(not(windows))]
                 match theme {
                     Some(script) => window.initialization_script(script),
                     None => window,
@@ -1146,6 +1270,11 @@ fn start() -> Result<(), String> {
             let window = window
                 .with_input_accessory_view_builder(|_| None)
                 .initialization_script(IOS_MARKER);
+            #[cfg(windows)]
+            if tauri::webview_version().is_err() || window.build().is_err() {
+                windows_window::recover(app.handle());
+            }
+            #[cfg(not(windows))]
             window.build()?;
             #[cfg(target_os = "android")]
             if let Some(session) = &initial {
@@ -1166,7 +1295,13 @@ fn start() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     app.manage(macos::MacPlugin::install(app.handle(), gateway));
     #[cfg(any(target_os = "macos", windows, test))]
-    app.run(|app, event| desktop::on_event(app, &event));
+    app.run(|app, event| {
+        #[cfg(windows)]
+        if matches!(event, tauri::RunEvent::Exit) {
+            windows_alerts::reset(app);
+        }
+        desktop::on_event(app, &event);
+    });
     #[cfg(not(any(target_os = "macos", windows, test)))]
     app.run(|_, _| {});
     Ok(())

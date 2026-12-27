@@ -51,9 +51,15 @@ rustix = { version = "1.1.6", default-features = false, features = ["fs", "std",
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = { version = "0.25.0", features = ["catalina", "highsierra"] }
-flate2 = "1.1.11"
 macos-accessibility-client = "0.0.2"
 screencapturekit = { version = "12.0.2", features = ["macos_14_0"] }
+
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "0.0.29", features = ["user"] }
+xcap = { version = "0.11.0", default-features = false }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+flate2 = "1.1.11"
 xkeysym = "0.2.1"
 
 [dev-dependencies]

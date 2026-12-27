@@ -8,9 +8,12 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { inWindowsApp } from "./windows";
+
 /** All that the app keeps; its commands take and return exactly this. */
 export interface Preferences {
-  readonly theme: "light" | "dark";
+  /** Only the Windows app offers and keeps "system". */
+  readonly theme: "light" | "dark" | "system";
   readonly compact: boolean;
   /** The bot list's width in CSS px, or null for its default. */
   readonly roster: number | null;
@@ -49,7 +52,9 @@ async function read(): Promise<Preferences> {
   if (typeof answer === "object" && answer !== null) {
     const { theme, compact, roster } = answer as Record<string, unknown>;
     if (
-      (theme === "light" || theme === "dark") &&
+      (theme === "light" ||
+        theme === "dark" ||
+        (theme === "system" && inWindowsApp())) &&
       typeof compact === "boolean" &&
       (roster === null || isWidth(roster))
     ) {
@@ -65,9 +70,16 @@ async function read(): Promise<Preferences> {
  * theme and uses the defaults for the other choices.
  */
 export async function loadPreferences(): Promise<void> {
-  // The Mac window can seed the saved server's theme before the page paints.
-  // An answer in time supersedes that seed, even if it now says light.
-  if (document.documentElement.classList.contains("dark")) {
+  // A Windows window can be dark without a saved Dark choice. Keep only
+  // explicit hints; an answer in time supersedes the window's initial theme.
+  const root = document.documentElement;
+  if (inWindowsApp()) {
+    const hint = root.dataset["croffleTheme"];
+    current = {
+      ...current,
+      theme: hint === "dark" || hint === "light" ? hint : "system",
+    };
+  } else if (root.classList.contains("dark")) {
     current = { ...current, theme: "dark" };
   }
   window.addEventListener("pagehide", saveBeforeLeaving);

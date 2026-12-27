@@ -4,6 +4,7 @@ import { browserPushSupported, disableBrowserPush } from "../../browserPush";
 import {
   nativeNotificationPlatform,
   nativeNotifications,
+  windowsNotifications,
   type NativeNotificationPlatform,
 } from "../../nativeNotifications";
 import { setNotifications } from "./api";
@@ -47,6 +48,9 @@ export function saveTabNotifications(on: boolean): void {
  */
 export function disconnectNotifications(key: string, revoked = false): void {
   switch (notificationPlatform()) {
+    case "windows":
+      void windowsNotifications("disable");
+      break;
     case "android":
     case "ios":
     case "mac":

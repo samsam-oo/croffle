@@ -24,6 +24,7 @@ import {
 
 import { inDesktopApp, subscribeShowNode, useNodeState } from "../../desktop";
 import { canChangeServer } from "../../server";
+import { inWindowsApp } from "../../windows";
 import {
   Badge,
   Button,
@@ -65,7 +66,7 @@ import {
   useRouteParam,
 } from "../shell/navigation";
 import { NODE_STATES } from "../shell/nodeStates";
-import type { Theme } from "../theme/theme";
+import type { ThemeChoice } from "../theme/theme";
 import { AppearancePage } from "./AppearancePage";
 import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
 import { BotChannelPermissions } from "./BotChannelPermissions";
@@ -134,7 +135,10 @@ const PAGES: readonly {
       {
         id: "theme",
         title: "Theme",
-        keywords: "light dark mode color colour night appearance look",
+        get keywords() {
+          const colors = "light dark mode color colour night appearance look";
+          return inWindowsApp() ? `${colors} system windows` : colors;
+        },
       },
       {
         id: "reports",
@@ -146,7 +150,7 @@ const PAGES: readonly {
         id: "reply-finished",
         title: "Notify this device",
         keywords:
-          "push notifications notify alert phone iphone ios mac macos browser tab permission reply replies finished done question ask answer needed approval approve request review gateway inbox important activity scheduled mentions",
+          "push notifications notify alert phone iphone ios mac macos windows taskbar badge browser tab permission reply replies finished done question ask answer needed approval approve request review gateway inbox important activity scheduled mentions",
       },
       {
         id: HELPER_ID,
@@ -539,7 +543,7 @@ export function SettingsDialog({
   botId,
   onAccountsChanged,
   theme,
-  onToggleTheme,
+  onChooseTheme,
   nodesEngine,
   deviceProps,
   tree,
@@ -577,8 +581,8 @@ export function SettingsDialog({
   readonly botId?: number | undefined;
   /** Called after the accounts changed here, so other views reload. */
   readonly onAccountsChanged?: (() => void) | undefined;
-  readonly theme: Theme;
-  readonly onToggleTheme: () => void;
+  readonly theme: ThemeChoice;
+  readonly onChooseTheme: (theme: ThemeChoice) => void;
   readonly nodesEngine: NodesEngine;
   readonly deviceProps: ComponentProps<typeof DevicesList>;
   /** The engine's chat tree, for Archived chats; undefined until loaded. */
@@ -786,7 +790,7 @@ export function SettingsDialog({
         if (id === "ai-accounts") return ai;
         return (
           <SettingsPage title="General">
-            <AppearancePage theme={theme} onToggleTheme={onToggleTheme} />
+            <AppearancePage theme={theme} onChooseTheme={onChooseTheme} />
             <PrivacyPage telemetry={telemetry} />
             <NotificationsPage
               notifications={notifications}

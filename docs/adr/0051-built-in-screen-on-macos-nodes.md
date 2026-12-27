@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- [0212](0212-windows-desktop-and-screen.md) (proposed) supersedes
+  item 1's Windows exclusion. Linux still needs a VNC server.
 - Supersedes, in part: [0008](0008-screen-control-and-viewing.md) for
   macOS nodes only: its open question on the macOS viewing approach is
   answered, and its rejected alternative "native screen capture and input

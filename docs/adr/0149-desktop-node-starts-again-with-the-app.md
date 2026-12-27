@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-24
 - Deciders: project owner
+- [0212](0212-windows-desktop-and-screen.md) (proposed) supersedes
+  item 4 only for starting the Windows app at login by explicit choice.
+  The node still follows its own remembered on or off state.
 - User direction, 2026-12-24 (summarized from Korean):
   - once the node was turned on, it starts by itself when the app is opened;
   - once it was turned off, it stays off, however often the app is closed and

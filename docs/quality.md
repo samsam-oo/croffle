@@ -312,16 +312,16 @@ prints a summary of the gates that passed. Gates, in order:
   [ADR 0152](adr/0152-pair-with-the-server-address.md), proposed, which pairing
   links are taken and that only the origin is saved), and compile it for the host. On
   Linux that leaves out platform-specific code for macOS, iOS, and Windows, such as the
-  commands for choosing the server and their time limit, and no gate opens
-  the setup page (`native/launcher/`). No gate bundles it with the Tauri
+  commands for choosing the server and their time limit. No `pnpm quality`
+  gate opens the setup page (`native/launcher/`), bundles it with the Tauri
   CLI, signs it, builds a mobile target, or starts it; a manual run of the
   release build on Linux under Xvfb with a throwaway Secret Service is
   recorded in [security.md](security.md#implementation-boundaries).
 - **Pairing with the server address**
   ([ADR 0152](adr/0152-pair-with-the-server-address.md), proposed). Web tests
   cover the page's side against a stand-in for the app: a link redeemed once,
-  consent when a key is stored, and the return to the app's setup. No gate runs
-  the setup page with the app. By hand on iPhone, Mac, and Windows, with a throwaway
+  consent when a key is stored, and the return to the app's setup.
+  By hand on iPhone, Mac, and Windows, with a throwaway
   link that is never put into a report: pasting an ordinary device link pairs
   in one step; [first owner setup and member invitations](#shared-room-checks)
   open the same profile form on the engine's page without asking for the
@@ -331,22 +331,9 @@ prints a summary of the gates that passed. Gates, in order:
   device lead back there with the origin alone in the field; a second link for
   a paired server asks first, and declining keeps the pairing; and no token is
   left in the field or, after a restart, in the saved address.
-- **Windows x64** ([ADR 0179](adr/0179-windows-app.md), proposed). The manual
-  [windows-app](../.github/workflows/windows-app.yml) workflow runs the native
-  tests, builds both installers and checks their contents; it does not run
-  the installed app.
-  On separate clean Windows profiles with WebView2, try each
-  [installer](../README.md#windows-x64). Check first launch with no address
-  and with a build-time hint. Run the pairing checks above. Quit from the
-  tray, reopen directly with the saved theme as the initial background,
-  then try a run-time override and quit again: the
-  saved server must still open. Check a bad health response, redirect, and
-  a page that never signals ready (back to setup after 12 seconds).
-  Switch between two engines: check Credential Manager and view settings
-  stay separate, the old node stops, and Back cannot revive a page with
-  access to the other server. Check the tray, bundled node and local review
-  below, including Quit and relaunch. Record the Windows and WebView2 versions,
-  installer type and results, never keys or pairing links.
+- **Windows x64.** The separate [Windows desktop](#windows-desktop)
+  workflow exercises the installed app. It does not replace the checks
+  above with real engines or the desktop checks below.
 - **Mac credential files and saved view settings**
   ([ADR 0150](adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md),
   proposed). The shell's tests run the Mac app's file store on Linux in
@@ -379,7 +366,7 @@ prints a summary of the gates that passed. Gates, in order:
   a stand-in for the app, "This computer" in Settings → Connections → Nodes:
   setup, start, and stop, the review of a node with another folder,
   a declined confirmation, an unfinished setup, and a home folder or server that
-  is not available. Engine tests cover the link and its tokens. No gate shows
+  is not available. Engine tests cover the link and its tokens. No `pnpm quality` gate shows
   the bundled [review window](adr/0165-people-and-node-controls.md) or
   runs a tray, a real credential store, the Nodes page inside the desktop
   app, `native/scripts/stage-node.mjs` or a package. Check those by hand
@@ -944,6 +931,67 @@ cannot establish what the icon shows. On Android 7 expect alerts only.
    that notification. Try disabling its channel and delivering the same
    authenticated reply twice; the duplicate must not add to the count.
 
+### Windows desktop
+
+The manual [windows-app](../.github/workflows/windows-app.yml) workflow
+runs `cargo test --locked -p croffle-native` and
+`cargo test --locked -p croffle-node --lib screen::windows::`, then builds
+unsigned [x64 installers](../README.md#windows-x64). It checks the MSI
+administrative image, installs NSIS and launches that installed app.
+
+The pairing check is restricted to a disposable GitHub-hosted runner.
+Playwright connects to WebView2 through a local debugging port enabled
+for the test process. Two loopback test servers serve the built web app,
+not Rust engines. The check pairs by one-use link, rejects the second
+origin's address alone before pairing there, and checks Credential
+Manager entry names and `/ws` authentication per origin. The saved
+address must be just the origin, never the token. It forcibly stops
+and reopens the app without pairing again. This does not test tray Quit.
+
+These are separate checks on Windows, not results of that workflow.
+Record OS and WebView2 versions, installer type, app version and results,
+never keys, pairing links, previews or desktop contents. Use disposable
+profiles and data, with no debugger attached:
+
+1. Install each format on a clean profile. Check setup with no address
+   and with a build-time hint. Try keyboard navigation, Ctrl+V, a complete
+   link and unrelated clipboard text with **Paste link**. Nothing should
+   connect before **Connect**. Neither the engine nor the node review
+   may call `paste_pairing_link`. Check the pairing cases above with real
+   engines. Try a bad health response, redirect and a page not ready in
+   12 seconds. Check retry. Separately test missing or broken WebView2:
+   the native recovery dialog should offer Microsoft's page, a restart
+   and a way out, without an automatic restart loop.
+2. Change Windows appearance at runtime, including on setup. Check the
+   title bar, Snap, keyboard focus and the page. Set an explicit theme,
+   switch servers and quit from the tray. Reopen with and without a
+   run-time override. Check the initial background, saved origin,
+   credentials and choices stay separate; the old node stops and Back
+   cannot give the old page access to the new origin.
+3. Try setup, cancellation and [access edits](adr/0177-apply-desktop-node-access.md).
+   Check both tray and Settings: a manual start needs the local review,
+   Stop works offline and survives relaunch. Check login startup is off
+   initially. Decline then enable it. Sign out and in with the node left
+   off and then left on. Disable startup and check it leaves another
+   program's startup entry alone.
+4. With the installed shortcut, check alerts start off, Windows denial,
+   opt-in, focused chat suppression, minimizing to the tray, notification
+   clicks and the taskbar total through 99+. Check zero, opt-out, server
+   changes, Disconnect and a click after re-pairing. Check lock-screen
+   visibility. Quit, send a message and reconnect: no push or catch-up.
+5. On an unlocked PC check both node types, including a missing local or
+   server Screen grant. Decline and time out before allowing a stream.
+   Check the primary display, mixed scaling, preview without input,
+   takeover, hand-back with keys held and refusal of a second viewer.
+   Test Ctrl+Alt+F8 at the PC, lock, resolution change, revocation and
+   connection loss. A new stream needs new consent. Check an explicit
+   loopback VNC port and an invalid one separately.
+6. For signed builds check the expected signer, trusted chain and
+   timestamp on the app, bundled node and both installers. Check a
+   mismatched thumbprint and altered file are refused. Test a real
+   upgrade separately as below. A checksum or a runner installing an
+   unsigned artifact says nothing about certificate trust or SmartScreen.
+
 ### Native app updates
 
 Use [supporting builds](../README.md#native-app-updates) and test
@@ -972,6 +1020,16 @@ Host checks alone cannot demonstrate store delivery or bundle replacement.
    asset redirects. Confirm an upgrade, then check restart, version, pairing
    and the linked node's saved start choice. Repeat with the current version:
    no reinstall.
+4. From `native/`, run `node --test windows/feed.test.mjs`. With an
+   authorized [signed Windows test build](../README.md#signing-windows-installers-and-updates)
+   check one startup request and a manual tray check on an NSIS install.
+   Check no request for MSI, an unpackaged app or a build without the
+   feed and public key. Try offline startup, the current version and
+   declining an update. No installer should download. Test the redirect,
+   signature and version failures above with a Windows installer; none
+   should stop the running node or run an installer. Accept a valid
+   upgrade and check installer handoff, installed version, pairing and
+   the remembered node setting after reopening.
 
 ### Android pairing and push
 

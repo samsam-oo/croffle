@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-19
 - Deciders: project owner
+- [0212](0212-windows-desktop-and-screen.md) (proposed) amends item 7
+  on Windows only: local consent and built-in viewing when no VNC port
+  is set. The standalone node's default scopes do not change.
 - Note: on 2026-12-19 the project owner approved as M3 defaults the node
   trust model (items 4 to 6: a paired node stays pending until it is
   approved in the app per [0007](0007-pairing-and-authentication.md), all

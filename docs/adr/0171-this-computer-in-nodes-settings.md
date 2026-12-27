@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-26
 - Deciders: project owner (details pending)
+- [0212](0212-windows-desktop-and-screen.md) (proposed) also offers
+  Start and Stop in the Windows tray. The status entry still opens Nodes.
 - User direction: put the desktop node in Settings instead of a popup and
   keep internal IDs out of the app. The placement and navigation below are
   drafted.

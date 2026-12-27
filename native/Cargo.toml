@@ -46,12 +46,7 @@ dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rus
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Reject a malformed updater key before showing the menu. These are the
-# decoders the plugin uses. reqwest above supplies TLS on all platforms.
-base64 = "0.23.1"
-minisign-verify = "0.3.2"
 rfd = { version = "0.18.0", default-features = false }
-tauri-plugin-updater = { version = "2.14.1", default-features = false }
 # The credential store on macOS is files, opened relative to their folder and
 # named by a digest.
 rustix = { version = "1.1.6", features = ["fs", "process"] }
@@ -71,12 +66,21 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 webpki-roots = "1.0.11"
 
 [target.'cfg(windows)'.dependencies]
+clipboard-win = "5.5.1"
+rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
+windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
+winreg = "0.56.0"
 
 # The app in the menu bar or tray, and the node that it runs.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
+# Reject a malformed updater key before showing the menu. These are the
+# decoders the plugin uses. reqwest above supplies TLS on all platforms.
+base64 = "0.23.1"
+minisign-verify = "0.3.2"
 tauri = { version = "2.13.1", default-features = false, features = ["tray-icon"] }
 tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-updater = { version = "2.14.1", default-features = false }
 tokio = { version = "1.54.2", features = ["process"] }
 
 # The same as above, so that the tests of that code run on every platform.

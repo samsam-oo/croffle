@@ -8,7 +8,14 @@ pub(super) enum Action {
     Open,
     /// Opens the page's view of the node, which has everything about it.
     Node,
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(windows, test))]
+    Start,
+    #[cfg(any(windows, test))]
+    Stop,
+    #[cfg(windows)]
+    LoginOn,
+    #[cfg(windows)]
+    LoginOff,
     Update,
     Quit,
 }
@@ -17,7 +24,14 @@ impl Action {
     const ALL: &[Self] = &[
         Self::Open,
         Self::Node,
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(any(windows, test))]
+        Self::Start,
+        #[cfg(any(windows, test))]
+        Self::Stop,
+        #[cfg(windows)]
+        Self::LoginOn,
+        #[cfg(windows)]
+        Self::LoginOff,
         Self::Update,
         Self::Quit,
     ];
@@ -26,7 +40,14 @@ impl Action {
         match self {
             Self::Open => "croffle-open",
             Self::Node => "croffle-node",
-            #[cfg(any(target_os = "macos", test))]
+            #[cfg(any(windows, test))]
+            Self::Start => "croffle-node-start",
+            #[cfg(any(windows, test))]
+            Self::Stop => "croffle-node-stop",
+            #[cfg(windows)]
+            Self::LoginOn => "croffle-login-on",
+            #[cfg(windows)]
+            Self::LoginOff => "croffle-login-off",
             Self::Update => "croffle-update",
             Self::Quit => "croffle-quit",
         }
@@ -38,7 +59,7 @@ impl Action {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
     Text(&'static str),
     Action(Action, &'static str),
@@ -79,9 +100,8 @@ pub(super) fn badge(state: &str) -> Badge {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn update(step: Option<crate::mac_update::Step>) -> Option<Item> {
-    use crate::mac_update::Step;
+pub(super) fn update(step: Option<crate::desktop_update::Step>) -> Option<Item> {
+    use crate::desktop_update::Step;
 
     match step? {
         Step::Idle => Some(Item::Action(Action::Update, "Check for Updates…")),
@@ -92,7 +112,30 @@ pub(super) fn update(step: Option<crate::mac_update::Step>) -> Option<Item> {
     }
 }
 
-pub(super) fn items(state: &str, update: Option<Item>) -> impl Iterator<Item = Item> {
+#[derive(Default)]
+pub(super) struct Shortcuts {
+    pub node: Option<Item>,
+    pub login: Option<Item>,
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn control(state: &str, starting: bool) -> Item {
+    if starting || running(state) {
+        return Item::Action(Action::Stop, "Stop node");
+    }
+    let text = match state {
+        "stopped" | "error" => "Start node…",
+        "orphan" => "Review node…",
+        _ => "Set up node…",
+    };
+    Item::Action(Action::Start, text)
+}
+
+pub(super) fn items(
+    state: &str,
+    update: Option<Item>,
+    shortcuts: Shortcuts,
+) -> impl Iterator<Item = Item> {
     let node = status(state);
     let node = if state == "unsupported" {
         // There is nothing to open.
@@ -109,9 +152,11 @@ pub(super) fn items(state: &str, update: Option<Item>) -> impl Iterator<Item = I
         Item::Action(Action::Open, "Open croffle"),
         Item::Separator,
         node,
-        Item::Separator,
     ]
     .into_iter()
+    .chain(shortcuts.node)
+    .chain([Item::Separator])
+    .chain(shortcuts.login)
     .chain(update)
     .chain([Item::Action(Action::Quit, quit)])
 }
@@ -134,7 +179,7 @@ mod tests {
             ("removed", "Quit croffle"),
             ("orphan", "Quit croffle"),
         ] {
-            let items: Vec<_> = items(state, None).collect();
+            let items: Vec<_> = items(state, None, Shortcuts::default()).collect();
             let node = Item::Action(Action::Node, status(state));
             assert!(items.contains(&node), "{state}");
             assert!(items.contains(&Item::Action(Action::Quit, quit)), "{state}");
@@ -143,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_system_without_the_node_only_says_so() {
-        let items: Vec<_> = items("unsupported", None).collect();
+        let items: Vec<_> = items("unsupported", None, Shortcuts::default()).collect();
         assert!(items.contains(&Item::Text("Node: Needs macOS 14 or later")));
         assert!(
             !items
@@ -154,7 +199,7 @@ mod tests {
 
     #[test]
     fn update_checks_are_optional_and_cannot_be_started_twice() {
-        use crate::mac_update::Step;
+        use crate::desktop_update::Step;
 
         for step in [
             None,
@@ -163,14 +208,47 @@ mod tests {
             Some(Step::Installing),
         ] {
             assert!(
-                !items("ready", update(step))
+                !items("ready", update(step), Shortcuts::default())
                     .any(|item| matches!(item, Item::Action(Action::Update, _)))
             );
         }
         // The app can still update on a Mac too old for the node.
         assert!(
-            items("unsupported", update(Some(Step::Idle)))
-                .any(|item| matches!(item, Item::Action(Action::Update, _)))
+            items(
+                "unsupported",
+                update(Some(Step::Idle)),
+                Shortcuts::default()
+            )
+            .any(|item| matches!(item, Item::Action(Action::Update, _)))
+        );
+    }
+
+    #[test]
+    fn stop_is_available_during_a_review_and_even_without_a_usable_grant() {
+        for (state, starting) in [
+            ("stopped", true),
+            ("connecting", false),
+            ("waiting", false),
+            ("denied", false),
+            ("busy", false),
+            ("ready", false),
+        ] {
+            let shortcuts = Shortcuts {
+                node: Some(control(state, starting)),
+                login: None,
+            };
+            let items: Vec<_> = items(state, None, shortcuts).collect();
+            assert!(items.contains(&Item::Action(Action::Node, status(state))));
+            assert!(items.contains(&Item::Action(Action::Stop, "Stop node")));
+            assert!(
+                !items
+                    .iter()
+                    .any(|item| matches!(item, Item::Action(Action::Start, _)))
+            );
+        }
+        assert_eq!(
+            control("stopped", false),
+            Item::Action(Action::Start, "Start node…")
         );
     }
 

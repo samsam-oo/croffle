@@ -159,7 +159,10 @@ pub(crate) fn dismiss(app: &AppHandle, label: &str) {
 
 impl Desktop {
     pub(super) fn cancel_question(&self) {
-        lock(&self.prompt).take_if(|current| !current.notice);
+        let mut prompt = lock(&self.prompt);
+        #[cfg(any(windows, test))]
+        self.tray_start.send_replace(());
+        prompt.take_if(|current| !current.notice);
     }
 
     pub(super) fn dismiss_notice(&self) {
@@ -180,8 +183,7 @@ impl Desktop {
             }
             caller.answer(Ok(()))
         };
-        self.present(app, question, valid).await?;
-        valid()
+        self.present(app, question, valid).await
     }
 
     pub(super) async fn notice(&self, app: &AppHandle, question: Question) {
@@ -194,14 +196,19 @@ impl Desktop {
         let _ = self.present(app, question, hidden).await;
     }
 
-    async fn present(
+    pub(super) async fn present(
         &self,
         app: &AppHandle,
         question: Question,
-        valid: impl FnOnce() -> Result<(), &'static str>,
+        valid: impl Fn() -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let notice = question.accept.is_none();
+        let title = if question.details.is_empty() {
+            "croffle"
+        } else {
+            "croffle — Node"
+        };
         let (id, loaded, reply) = {
             let mut pending = lock(&self.prompt);
             // Check inside the lock, so invalidation either precedes this
@@ -221,9 +228,10 @@ impl Desktop {
             });
             (id, loaded, reply)
         };
-        let result = interact(app, &id, notice, loaded, reply).await;
+        let result = interact(app, &id, title, notice, loaded, reply).await;
         dismiss(app, &id);
-        result
+        result?;
+        valid()
     }
 }
 
@@ -239,6 +247,7 @@ impl Drop for Dialog {
 async fn interact(
     app: &AppHandle,
     id: &str,
+    title: &'static str,
     notice: bool,
     loaded: oneshot::Receiver<()>,
     mut reply: oneshot::Receiver<bool>,
@@ -248,10 +257,11 @@ async fn interact(
     let load = async {
         // WebView2 can deadlock when built inside a command or event handler
         // on the UI thread. This applies to the first tray notice too.
-        let window = tauri::async_runtime::spawn_blocking(move || build(&app, label, notice))
-            .await
-            .map_err(|_| CANCELLED)?
-            .map_err(|_| CANCELLED)?;
+        let window =
+            tauri::async_runtime::spawn_blocking(move || build(&app, label, title, notice))
+                .await
+                .map_err(|_| CANCELLED)?
+                .map_err(|_| CANCELLED)?;
         loaded.await.map_err(|_| CANCELLED)?;
         Ok::<_, &'static str>(window)
     };
@@ -268,7 +278,7 @@ async fn interact(
     }
 }
 
-fn build(app: &AppHandle, label: String, notice: bool) -> tauri::Result<Dialog> {
+fn build(app: &AppHandle, label: String, title: &str, notice: bool) -> tauri::Result<Dialog> {
     let (width, height) = if notice {
         (420.0, 250.0)
     } else {
@@ -276,11 +286,7 @@ fn build(app: &AppHandle, label: String, notice: bool) -> tauri::Result<Dialog> 
     };
     let first = AtomicBool::new(true);
     WebviewWindowBuilder::new(app, label, WebviewUrl::App("node.html".into()))
-        .title(if notice {
-            "croffle"
-        } else {
-            "croffle — Node"
-        })
+        .title(title)
         .inner_size(width, height)
         .min_inner_size(340.0, 240.0)
         .resizable(true)

@@ -213,7 +213,7 @@ function Harness({
       channelsRevision={channelsRevision}
       botId={1}
       theme="light"
-      onToggleTheme={() => undefined}
+      onChooseTheme={() => undefined}
       nodesEngine={{
         status: "online",
         error: null,

@@ -42,8 +42,7 @@ import {
 } from "./features/shell/navigation";
 import { ThemeToggle } from "./features/shell/ThemeToggle";
 import { Workspace, useOpenChat } from "./features/shell/Workspace";
-import type { Theme } from "./features/theme/theme";
-import { useTheme } from "./features/theme/useTheme";
+import { useTheme, type ThemeControls } from "./features/theme/useTheme";
 import { setupTakesPairingLink, useServerReady } from "./server";
 import { Button, Input, WindowDragStrip } from "./ui";
 
@@ -209,14 +208,14 @@ function NodePairingNotice() {
 
 function Session({
   engine,
-  theme: { theme, toggleTheme },
+  theme: appearance,
   offer,
   notifications,
   connectRequest,
   notificationLink,
 }: {
   readonly engine: Engine;
-  readonly theme: { readonly theme: Theme; readonly toggleTheme: () => void };
+  readonly theme: ThemeControls;
   readonly offer: OpenedLink;
   readonly notifications: Notifications;
   readonly connectRequest: string | null;
@@ -301,7 +300,12 @@ function Session({
           error={engine.error}
           connecting={connecting !== null}
           onPair={engine.pair}
-          corner={<ThemeToggle theme={theme} onToggle={toggleTheme} />}
+          corner={
+            <ThemeToggle
+              theme={appearance.theme}
+              onToggle={appearance.toggleTheme}
+            />
+          }
         />
       ) : connecting !== null ? (
         <ConsentPage
@@ -346,8 +350,7 @@ function Session({
               onAccountsChanged={() => {
                 void ai.reload();
               }}
-              theme={theme}
-              onToggleTheme={toggleTheme}
+              theme={appearance}
             />
           )}
         />

@@ -95,6 +95,17 @@ impl Address {
     }
 }
 
+/// Only a whole pairing link may leave the Windows clipboard reader. Return
+/// the validated page, not arbitrary clipboard text or different parse errors.
+#[cfg(any(windows, test))]
+pub(crate) fn pairing_link(text: &str) -> Result<String, &'static str> {
+    let address = Address::typed(text).map_err(|_| INVALID)?;
+    if !address.pairs() {
+        return Err(INVALID);
+    }
+    Ok(address.page().into())
+}
+
 /// Decides whether `attempt` may open the engine typed as `text`: one that
 /// answers and that this device has a key for, unless `text` is a pairing
 /// link. The engine that the launcher connects to by itself opens without a
@@ -427,6 +438,25 @@ mod tests {
         let bare = Address::typed("engine.example.com").expect("address");
         assert!(!bare.pairs());
         assert_eq!(bare.page().as_str(), "https://engine.example.com/");
+    }
+
+    #[test]
+    fn paste_only_returns_a_complete_pairing_link() {
+        let token = "ab".repeat(32);
+        let link = format!("https://engine.example.com/#pair={token}");
+        assert_eq!(
+            pairing_link(&format!(" HTTPS://Engine.example.com:443#pair={token} ")),
+            Ok(link.clone())
+        );
+        for text in [
+            token.clone(),
+            "engine.example.com".to_owned(),
+            "https://engine.example.com/".to_owned(),
+            format!("http://engine.example.com/#pair={token}"),
+            format!("{link}\r\nmore text"),
+        ] {
+            assert_eq!(pairing_link(&text), Err(INVALID));
+        }
     }
 
     #[cfg(windows)]

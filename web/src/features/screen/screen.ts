@@ -19,13 +19,14 @@ import { PROTOCOL, authenticateFrame } from "../connection";
 const READY = new TextEncoder().encode("ready");
 /** Largest refusal decoded before `ready`; an `Error` envelope is tiny. */
 const MAX_REFUSAL = 1024;
-/** Desktop name the macOS node's built-in screen sends in `ServerInit`. */
-const BUILT_IN_DESKTOP = "croffle macOS";
+/** Desktop names the built-in screens send in `ServerInit`. */
+const MAC_DESKTOP = "croffle macOS";
+const WINDOWS_DESKTOP = "croffle Windows";
 /**
- * X11 `VoidSymbol`. Released on the built-in screen, it lets go of every
- * key and button still held there.
+ * X11 `VoidSymbol`. Release lets go of all held inputs. Windows also
+ * waits for its press before accepting any takeover input.
  */
-const RELEASE_ALL = 0x00ff_ffff;
+const TAKEOVER_KEY = 0x00ff_ffff;
 
 export type Credential = "username" | "password";
 
@@ -172,7 +173,7 @@ export function openScreen({
   let socket: WebSocket | null = null;
   let client: RFB | null = null;
   let interactive = false;
-  let builtIn = false;
+  let builtIn: string | null = null;
   let failure: string | null = null;
   /** Keysyms of the keys held down on the node, by physical key. */
   const held = new Map<string, number>();
@@ -198,7 +199,7 @@ export function openScreen({
     closed = true;
     if (client !== null) {
       // The built-in screen lets go of everything when its stream ends.
-      if (!builtIn) {
+      if (builtIn === null) {
         releaseKeys(client);
       }
       client.disconnect();
@@ -253,7 +254,8 @@ export function openScreen({
     // The monitor behind shows around a picture of another shape.
     rfb.background = "transparent";
     rfb.addEventListener("desktopname", (event) => {
-      builtIn = event.detail.name === BUILT_IN_DESKTOP;
+      const { name } = event.detail;
+      builtIn = name === MAC_DESKTOP || name === WINDOWS_DESKTOP ? name : null;
     });
     rfb.addEventListener("connect", () => {
       report({ kind: "live" });
@@ -315,13 +317,16 @@ export function openScreen({
     setInteractive(value) {
       if (client !== null) {
         if (interactive && !value) {
-          if (builtIn) {
-            client.sendKey(RELEASE_ALL, "Unidentified", false);
+          if (builtIn !== null) {
+            client.sendKey(TAKEOVER_KEY, "Unidentified", false);
           } else {
             releaseKeys(client);
           }
         }
         client.viewOnly = !value;
+        if (!interactive && value && builtIn === WINDOWS_DESKTOP) {
+          client.sendKey(TAKEOVER_KEY, "Unidentified", true);
+        }
       }
       interactive = value;
     },

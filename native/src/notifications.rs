@@ -231,7 +231,7 @@ pub struct Target {
 }
 
 /// Whether `id` can name a pairing or a question.
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -336,7 +336,7 @@ pub struct Alert {
 }
 
 impl Alert {
-    /// Reads the arguments of `macos_notify`. Anything else the page sends
+    /// Reads the arguments of a live alert. Anything else the page sends
     /// is left out of the alert.
     pub fn from_page(arguments: &Value) -> Option<Self> {
         #[derive(Deserialize)]
@@ -368,7 +368,7 @@ impl Alert {
         })
     }
 
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         fn line(text: &str, limit: usize) -> bool {
             text.len() <= limit * 4
                 && !text.trim().is_empty()

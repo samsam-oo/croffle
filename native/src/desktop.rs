@@ -6,8 +6,8 @@
 //! The page is not trusted with the node. It can stop it, but what it asks
 //! to start, change, or remove happens only once the user agrees in the
 //! app's own window; see [`confirm`] and [`prompt`]. An agreement holds
-//! for one engine and one device key; see [`consent`]. The menu only opens
-//! the page's own view of the node.
+//! for one engine and one device key; see [`consent`]. On Windows the
+//! tray can also request a reviewed start or stop the node directly.
 //!
 //! A node that the user started starts again with the app, without a
 //! question, until they stop it; see [`resume`]. Whatever else ends the node,
@@ -16,10 +16,14 @@
 mod confirm;
 mod consent;
 mod icon;
+#[cfg(any(windows, test))]
+mod login;
 mod menu;
 pub(crate) mod prompt;
 #[cfg(target_os = "macos")]
 pub(crate) mod screen;
+#[cfg(any(windows, test))]
+mod tray_node;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -89,6 +93,12 @@ pub(crate) struct Desktop {
     shown: Mutex<Option<Shown>>,
     /// Only the current window can answer. A second question is never queued.
     prompt: Mutex<Option<prompt::Pending>>,
+    /// Cancel a tray start even while it is still fetching the review.
+    #[cfg(any(windows, test))]
+    tray_start: tokio::sync::watch::Sender<()>,
+    /// Don't query the registry on every transition between Ready and Busy.
+    #[cfg(windows)]
+    login: Mutex<Item>,
     /// Asks the engine about the node again.
     refresh: Notify,
     /// Redraws just the menu, without sending a node event to the page.
@@ -105,6 +115,10 @@ impl Desktop {
             tray: OnceLock::new(),
             shown: Mutex::default(),
             prompt: Mutex::default(),
+            #[cfg(any(windows, test))]
+            tray_start: tokio::sync::watch::Sender::new(()),
+            #[cfg(windows)]
+            login: Mutex::new(login::item()),
             refresh: Notify::new(),
             menu_changed: Notify::new(),
         }
@@ -176,8 +190,7 @@ fn session(app: &AppHandle) -> Option<Session> {
 
 /// Adds the icon. Without one the app is an ordinary window.
 pub(crate) fn install(app: &AppHandle) {
-    #[cfg(any(target_os = "macos", test))]
-    crate::mac_update::configure(app);
+    crate::desktop_update::configure(app);
     match tray(app) {
         Ok(tray) => {
             let _ = app.state::<Desktop>().tray.set(tray);
@@ -208,18 +221,27 @@ fn tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             if entered.is_none_or(|last| last.elapsed() >= REFRESH_EVERY) {
                 *entered = Some(Instant::now());
                 tray.app_handle().state::<Desktop>().refresh.notify_one();
+                #[cfg(windows)]
+                login::refresh(tray.app_handle());
             }
         })
         .build(app)
 }
 
 fn native_menu(app: &AppHandle, state: &str) -> tauri::Result<Menu<Wry>> {
-    #[cfg(any(target_os = "macos", test))]
-    let update = menu::update(crate::mac_update::step(app));
-    #[cfg(not(any(target_os = "macos", test)))]
-    let update = None;
+    let update = menu::update(crate::desktop_update::step(app));
+    #[cfg(windows)]
+    let shortcuts = menu::Shortcuts {
+        node: Some(menu::control(
+            state,
+            app.state::<Desktop>().tray_start.receiver_count() != 0,
+        )),
+        login: Some(*lock(&app.state::<Desktop>().login)),
+    };
+    #[cfg(not(windows))]
+    let shortcuts = menu::Shortcuts::default();
     let menu = Menu::new(app)?;
-    for item in menu::items(state, update) {
+    for item in menu::items(state, update, shortcuts) {
         match item {
             Item::Text(text) => {
                 menu.append(&MenuItemBuilder::new(text).enabled(false).build(app)?)?;
@@ -268,7 +290,6 @@ async fn keep_state(app: AppHandle) {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn refresh_menu(app: &AppHandle) {
     app.state::<Desktop>().menu_changed.notify_one();
 }
@@ -344,31 +365,56 @@ async fn resume(app: &AppHandle, desktop: &Desktop) {
 fn act(app: &AppHandle, action: Action) {
     match action {
         Action::Open => show(app),
-        Action::Node => {
-            show(app);
-            if let Some(main) = app.get_webview_window(MAIN) {
-                tell(
-                    main.as_ref(),
-                    "window.dispatchEvent(new Event('croffle-show-node'));",
-                );
-            }
-        }
-        #[cfg(any(target_os = "macos", test))]
-        Action::Update => crate::mac_update::check(app),
+        Action::Node => show_node(app),
+        #[cfg(any(windows, test))]
+        Action::Start => tray_node::start(app),
+        #[cfg(any(windows, test))]
+        Action::Stop => tray_node::stop(app),
+        #[cfg(windows)]
+        Action::LoginOn => login::change(app, true),
+        #[cfg(windows)]
+        Action::LoginOff => login::change(app, false),
+        Action::Update => crate::desktop_update::check(app),
         Action::Quit => quit(app),
     }
 }
 
+fn show_node(app: &AppHandle) {
+    show(app);
+    if let Some(main) = app.get_webview_window(MAIN) {
+        tell(
+            main.as_ref(),
+            "window.dispatchEvent(new Event('croffle-show-node'));",
+        );
+    }
+}
+
 fn quit(app: &AppHandle) {
-    #[cfg(any(target_os = "macos", test))]
-    if !crate::mac_update::can_quit(app) {
+    if !crate::desktop_update::can_quit(app) {
         return;
     }
     shutdown(app);
+    #[cfg(windows)]
+    {
+        // A quick Stop followed by Quit must not leave auto-resume enabled.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            saved_stops(&app).await;
+            app.exit(0);
+        });
+    }
+    #[cfg(not(windows))]
     app.exit(0);
 }
 
-fn shutdown(app: &AppHandle) {
+/// Wait for explicit stops to reach the credential store before exiting
+/// via Quit or a Windows update. Quitting itself does not change the choice.
+#[cfg(windows)]
+pub(crate) async fn saved_stops(app: &AppHandle) {
+    app.state::<Desktop>().manager.saved_stops().await;
+}
+
+pub(crate) fn shutdown(app: &AppHandle) {
     let desktop = app.state::<Desktop>();
     desktop.consent.revoke();
     lock(&desktop.prompt).take();
@@ -456,9 +502,8 @@ pub(crate) fn on_event(app: &AppHandle, event: &RunEvent) {
                 show(app);
             }
         }
-        #[cfg(any(target_os = "macos", test))]
         RunEvent::ExitRequested { api, code, .. }
-            if *code != Some(tauri::RESTART_EXIT_CODE) && !crate::mac_update::can_quit(app) =>
+            if *code != Some(tauri::RESTART_EXIT_CODE) && !crate::desktop_update::can_quit(app) =>
         {
             api.prevent_exit();
         }
@@ -591,6 +636,10 @@ fn access<'a>(shown: &'a Snapshot, scopes: u32, bot_ids: Option<&'a [i64]>) -> A
     }
 }
 
+fn start_question(shown: &Snapshot) -> Question {
+    confirm::start(&access(shown, shown.scopes, shown.bot_ids.as_deref()))
+}
+
 /// Sets the node up or changes it with a `setup`; without one, starts the
 /// node that is set up already. Asks the user first.
 #[tauri::command]
@@ -622,7 +671,7 @@ pub(crate) async fn computer_start(
             let access = access(&shown, setup.scopes, setup.bot_ids.as_deref());
             confirm::allow(&access, menu::running(desktop.state()))
         }
-        None => confirm::start(&access(&shown, shown.scopes, shown.bot_ids.as_deref())),
+        None => start_question(&shown),
     };
     desktop.ask(&app, &caller, epoch, question).await?;
     let start = desktop.manager.start(&caller.0, &shown, setup);

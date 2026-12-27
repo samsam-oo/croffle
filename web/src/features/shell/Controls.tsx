@@ -7,7 +7,7 @@ import type { PeopleApi } from "../people/types";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import type { Notifications } from "../settings/useNotifications";
 import type { Telemetry } from "../settings/useTelemetry";
-import type { Theme } from "../theme/theme";
+import type { ThemeControls } from "../theme/useTheme";
 import { deviceName } from "./DevicesList";
 import { useDisconnect } from "./DisconnectDialog";
 import { MobileNavigation } from "./MobileNavigation";
@@ -34,8 +34,7 @@ export function Controls({
   channelsRevision,
   botId,
   onAccountsChanged,
-  theme,
-  onToggleTheme,
+  theme: appearance,
 }: {
   readonly engine: Engine;
   readonly people?: PeopleApi | null;
@@ -53,8 +52,7 @@ export function Controls({
   /** The bot the chat shows, for the AI part of Settings. */
   readonly botId: number | undefined;
   readonly onAccountsChanged: () => void;
-  readonly theme: Theme;
-  readonly onToggleTheme: () => void;
+  readonly theme: ThemeControls;
 }) {
   const mobile = useContext(MobileNavigation);
   const { devices } = engine;
@@ -99,8 +97,8 @@ export function Controls({
           channelsRevision={channelsRevision}
           botId={botId}
           onAccountsChanged={onAccountsChanged}
-          theme={theme}
-          onToggleTheme={onToggleTheme}
+          theme={appearance.choice}
+          onChooseTheme={appearance.chooseTheme}
           nodesEngine={engine}
           deviceProps={deviceProps}
           tree={engine.tree}
@@ -109,7 +107,12 @@ export function Controls({
           online={engine.status === "online"}
         />
       </span>
-      {mobile ? null : <ThemeToggle theme={theme} onToggle={onToggleTheme} />}
+      {mobile ? null : (
+        <ThemeToggle
+          theme={appearance.theme}
+          onToggle={appearance.toggleTheme}
+        />
+      )}
       {disconnect.dialog}
     </>
   );

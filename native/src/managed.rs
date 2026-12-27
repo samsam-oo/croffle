@@ -139,6 +139,13 @@ pub(crate) enum Apply {
 }
 
 impl Snapshot {
+    /// Only a completed setup on this device can be started from the tray.
+    /// Anything else needs the controls in Settings, not a wider permission.
+    #[cfg(any(windows, test))]
+    pub(crate) fn can_start(&self) -> bool {
+        self.resume.is_some() && !self.running && self.home_available && !self.needs_review
+    }
+
     /// What to ask about for a [`Setup::checked`] edit. The editor starts
     /// with the intersection, not either side's limit on its own.
     pub(crate) fn application(&self, setup: &Setup) -> Result<Apply, &'static str> {
@@ -389,9 +396,11 @@ pub(crate) struct Manager {
     home: Option<PathBuf>,
     /// The bundled node.
     program: Option<PathBuf>,
-    /// Held by the one start, edit, cancellation, or removal in progress,
-    /// and while it is stored that the user turned the node off.
+    /// Held by the one start, edit, cancellation, or removal in progress.
     work: Mutex<()>,
+    /// Each receiver represents an outstanding "Stop node" save, including
+    /// one whose task the tray has not yet had a chance to schedule.
+    saving_off: watch::Sender<()>,
     /// Held while a child process exists, so that there is never a second.
     process: Arc<Mutex<()>>,
     /// Held while Cua Driver is looked at, one at a time.
@@ -412,6 +421,7 @@ impl Manager {
             home: home.filter(|home| home.is_absolute()),
             program,
             work: Mutex::default(),
+            saving_off: watch::Sender::new(()),
             process: Arc::default(),
             #[cfg(any(target_os = "macos", all(unix, test)))]
             driver: Mutex::default(),
@@ -553,6 +563,21 @@ impl Manager {
         self.request(session, order, stops).await
     }
 
+    /// A tray click gets its own fresh snapshot. A stop during the lookup
+    /// or review cancels this start too, even before the first async poll.
+    #[cfg(any(windows, test))]
+    pub(crate) async fn start_from_tray(
+        &self,
+        session: &Session,
+        shown: &Snapshot,
+    ) -> Result<(), &'static str> {
+        if !shown.can_start() {
+            return Err(FORBIDDEN);
+        }
+        self.request(session, Order::Start(shown), shown.revision.0)
+            .await
+    }
+
     /// Applies only the change that the user reviewed. Never starts a node
     /// that is off, nor changes whether it will start with the app.
     pub(crate) async fn apply(
@@ -573,9 +598,13 @@ impl Manager {
         order: Order<'_>,
         stops: u64,
     ) -> Result<(), &'static str> {
-        let lock = async { Ok(self.work.lock().await) };
-        let _work = self.until_stopped(session, stops, lock).await?;
+        let _work = self.until_stopped(session, stops, self.turn()).await?;
         self.carry_out(session, order, stops).await
+    }
+
+    async fn turn(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, &'static str> {
+        self.saved_stops().await;
+        Ok(self.work.lock().await)
     }
 
     /// Starts the node again if the user had it on last. Success also when
@@ -584,8 +613,7 @@ impl Manager {
     /// grant.
     pub(crate) async fn resume_on_launch(&self, session: &Session) -> Result<(), &'static str> {
         let stops = self.shared.stops();
-        let lock = async { Ok(self.work.lock().await) };
-        let _work = self.until_stopped(session, stops, lock).await?;
+        let _work = self.until_stopped(session, stops, self.turn()).await?;
         let load = load(session.engine().origin.as_str());
         let stored = self.until_stopped(session, stops, load).await?;
         if !stored.is_some_and(|record| record.resume && record.home) {
@@ -625,12 +653,24 @@ impl Manager {
     /// keeps it from starting with the app until the user starts it again.
     /// Needs no network. After an error the node is off now, but may start
     /// with the app again.
-    pub(crate) async fn stop_by_user(&self, session: &Session) -> Result<(), &'static str> {
+    pub(crate) fn stop_by_user(
+        &self,
+        session: &Session,
+    ) -> impl Future<Output = Result<(), &'static str>> + use<> {
+        // Stop synchronously, before giving control back to the event loop.
+        // Older writes check the stop count under the record lock. Later
+        // starts must wait for this write, even after pairing a new device.
+        let pending = self.saving_off.subscribe();
         self.stop();
-        // In turn, so that whatever starts after this finds it stored.
-        let _work = self.work.lock().await;
         let origin = session.engine().origin.as_str().to_owned();
-        blocking(move || record::keep_off(&origin)).await
+        blocking(move || {
+            let _pending = pending;
+            record::keep_off(&origin)
+        })
+    }
+
+    pub(crate) async fn saved_stops(&self) {
+        self.saving_off.closed().await;
     }
 
     /// Ends the node and any start in progress, for now: whether it starts

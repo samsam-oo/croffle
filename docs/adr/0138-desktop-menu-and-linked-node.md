@@ -5,6 +5,8 @@
 - Deciders: project owner
 - For server choice and pairing on Windows see the proposed
   [0179](0179-windows-app.md).
+- [0212](0212-windows-desktop-and-screen.md) (proposed) amends the
+  Windows tray, login startup and screen prerequisites in items 1 and 6.
 - User request, 2026-12-24 (summarized from Korean): plan a desktop app that
   stays in the macOS menu bar or Windows tray, brings the node with it as an
   option that can be turned on right there, and connects the device with its

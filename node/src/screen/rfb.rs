@@ -43,7 +43,11 @@ const NO_AUTH: u8 = 1;
 /// true colour with 8-bit channels, red at bit 16, green at 8, blue at 0.
 const FORMAT: [u8; 16] = [32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0];
 /// Fixed desktop name; never derived from the machine or its user.
-const NAME: &[u8] = b"croffle macOS";
+const NAME: &[u8] = if cfg!(windows) {
+    b"croffle Windows"
+} else {
+    b"croffle macOS"
+};
 /// Encoding numbers the [`Encoder`] produces.
 const RAW: i32 = 0;
 const ZLIB: i32 = 6;
@@ -532,7 +536,11 @@ mod tests {
             assert_eq!(self.read_u16().await, self.height);
             assert_eq!(self.read(16).await, FORMAT);
             let len = self.read_u32().await as usize;
-            assert_eq!(self.read(len).await, b"croffle macOS");
+            let desktop = self.read(len).await;
+            #[cfg(windows)]
+            assert_eq!(desktop, b"croffle Windows");
+            #[cfg(not(windows))]
+            assert_eq!(desktop, b"croffle macOS");
         }
 
         /// Reads one framebuffer update, applies it to `screen`, and returns

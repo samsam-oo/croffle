@@ -31,11 +31,26 @@ const FILE: &str = "preferences.json";
 /// Far wider than any window, in CSS pixels.
 const MAX_ROSTER: u32 = 1_000_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Theme {
+    #[cfg_attr(not(windows), default)]
     Light,
     Dark,
+    #[cfg(windows)]
+    #[default]
+    System,
+}
+
+#[cfg(windows)]
+impl Theme {
+    fn window_theme(self) -> Option<tauri::Theme> {
+        match self {
+            Self::Light => Some(tauri::Theme::Light),
+            Self::Dark => Some(tauri::Theme::Dark),
+            Self::System => None,
+        }
+    }
 }
 
 /// Every field is required, and no other is accepted.
@@ -52,7 +67,7 @@ pub(crate) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            theme: Theme::Light,
+            theme: Theme::default(),
             compact: true,
             roster: None,
         }
@@ -112,7 +127,10 @@ pub(crate) async fn save_preferences(
 ) -> Result<(), &'static str> {
     let preferences: Preferences = serde_json::from_value(preferences).map_err(|_| INVALID)?;
     let save = move |dir: &Path, origin: &str| save(dir, origin, preferences);
-    turns.run(&app, &caller, save).await
+    turns.run(&app, &caller, save).await?;
+    #[cfg(windows)]
+    crate::windows_window::apply(&app, preferences.theme.window_theme());
+    Ok(())
 }
 
 /// What `dir` holds for `origin`. Missing or damaged values count as the
@@ -124,7 +142,14 @@ fn load(dir: &Path, origin: &str) -> io::Result<Preferences> {
         .unwrap_or_default())
 }
 
+/// The Windows window follows the system unless this origin pins a theme.
+#[cfg(windows)]
+pub(crate) fn windows_theme(dir: &Path, origin: &str) -> Option<tauri::Theme> {
+    load(dir, origin).unwrap_or_default().theme.window_theme()
+}
+
 /// Called before the first webview exists, so no command can be saving yet.
+#[cfg(any(not(windows), test))]
 pub(crate) fn starts_dark(dir: &Path, origin: &str) -> bool {
     load(dir, origin).is_ok_and(|preferences| preferences.theme == Theme::Dark)
 }
@@ -169,10 +194,44 @@ mod tests {
     fn without_a_file_the_page_gets_the_defaults() {
         let root = tempfile::tempdir().expect("directory");
         let preferences = loaded(&root.path().join("new"), HERE);
+        let theme = if cfg!(windows) { "system" } else { "light" };
         assert_eq!(
             serde_json::to_value(preferences).expect("value"),
-            json!({"theme": "light", "compact": true, "roster": null})
+            json!({"theme": theme, "compact": true, "roster": null})
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_starts_with_each_servers_choice_including_explicit_light() {
+        let root = tempfile::tempdir().expect("directory");
+        let dir = root.path();
+        let other = "https://other.example.com";
+        save(dir, HERE, CHOSEN).expect("save dark");
+        assert_eq!(windows_theme(dir, other), None);
+        save(
+            dir,
+            other,
+            Preferences {
+                theme: Theme::Light,
+                ..CHOSEN
+            },
+        )
+        .expect("save light");
+        assert_eq!(windows_theme(dir, HERE), Some(tauri::Theme::Dark));
+        assert_eq!(windows_theme(dir, other), Some(tauri::Theme::Light));
+        save(
+            dir,
+            HERE,
+            Preferences {
+                theme: Theme::System,
+                ..CHOSEN
+            },
+        )
+        .expect("save system");
+        assert_eq!(windows_theme(dir, HERE), None);
+        assert_eq!(loaded(dir, HERE).roster, CHOSEN.roster);
+        assert_eq!(windows_theme(dir, other), Some(tauri::Theme::Light));
     }
 
     #[test]
@@ -217,6 +276,8 @@ mod tests {
             json!({"theme": "dark", "roster": null}),
             json!({"theme": "dark", "compact": true}),
             json!({"theme": "Dark", "compact": true, "roster": null}),
+            #[cfg(not(windows))]
+            json!({"theme": "system", "compact": true, "roster": null}),
             json!({"theme": "blue", "compact": true, "roster": null}),
             json!({"theme": "dark", "compact": "true", "roster": null}),
             json!({"theme": "dark", "compact": true, "roster": 0}),
