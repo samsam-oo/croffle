@@ -3464,9 +3464,10 @@ again; stopping never does, and works while the server is out of reach. No
 other device and no bot can start it. "Quit croffle" stops it too, also when
 the page does not load. "Cancel" discards edits to your choices.
 
-Open **Server access** under "This computer" to see the node's details or
-change only what the server allows. It opens automatically when the node
-needs approval or you follow a link to its details or access settings.
+**This computer** shows permissions and allowed bots together. Under
+**Server access**, choose **Node details** to inspect the node or
+**Edit server access** to change only what the server allows. If the status
+is **Pending approval**, choose **Review request** instead.
 Granting access on the server cannot start the node or override local limits.
 
 **It stays as you left it** (proposed
@@ -3489,7 +3490,7 @@ you start it again. "Quit croffle" alone does not turn it off for next time.
 
 | To | Do this |
 |---|---|
-| Change permissions or bots | Under "This computer", choose "Change access" or, if the server shares nothing, "Review access". Choose **Apply changes** and confirm in the desktop app. |
+| Change permissions or bots | Under "This computer", choose "Change access", even while approval is pending. If you see "This computer and the server allow different permissions", choose "Review access" instead. Choose **Apply changes** and confirm in the desktop app. |
 | Take something away from another device | "Edit access" of the node in Settings → Connections → Nodes. What you did not allow on this computer stays off, whatever is granted there. |
 | Stop sharing for good | Revoke the node in Settings → Connections → Nodes. The app stays paired. |
 | Remove the computer and its node | Revoke the device in Settings → Connections → Devices, from any paired device |

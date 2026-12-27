@@ -2787,8 +2787,9 @@ tied to a single bot: one node holds separate sessions for several bots.
 - This computer in Settings (proposed
   [0171](docs/adr/0171-this-computer-in-nodes-settings.md)): on desktop,
   Settings → Connections → Nodes lists "This computer" once, first, with
-  local controls and a disclosure for "Server access". It opens automatically
-  for a pending request or a link to that node's details or access settings.
+  local controls, permissions and allowed bots. "Server access" shows the
+  approval status and offers "Node details" and either "Edit server access"
+  or "Review request" in the same entry.
   The Nodes entry has a status dot. The icon's menu opens this
   page even after a lost connection; before pairing, the app explains how
   to pair. There is no Node button in Chats or separate setup dialog.
