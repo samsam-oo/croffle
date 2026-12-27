@@ -299,7 +299,6 @@ export function TreeRow({
             !dropping &&
             folder &&
             `
-              bg-muted/40
               focus-within:bg-muted/60
               hover:bg-muted/60
             `,
