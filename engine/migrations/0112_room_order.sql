@@ -21,8 +21,6 @@ FROM croffle.people_rooms;
 CREATE VIEW croffle.roster_rooms AS
 SELECT roster_id, id, created_at FROM croffle.people_rooms
 WHERE NOT direct_owner AND status <> 'closed';
-CREATE INDEX people_rooms_listed ON croffle.people_rooms (roster_id) INCLUDE (id, created_at)
-WHERE NOT direct_owner AND status <> 'closed';
 
 ALTER TABLE croffle.chat_order
     ADD COLUMN room_id bigint UNIQUE REFERENCES croffle.people_rooms (roster_id) ON DELETE CASCADE,
