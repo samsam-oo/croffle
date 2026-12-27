@@ -1,4 +1,9 @@
-import type { LucideIcon } from "lucide-react";
+import {
+  createLucideIcon,
+  Settings,
+  UserRound,
+  type LucideIcon,
+} from "lucide-react";
 import { createContext, useId, type ReactNode } from "react";
 
 import { selectionFeedback } from "../../haptics";
@@ -11,6 +16,58 @@ export const MobileNavigation = createContext(false);
 export const SettingsPane = createContext<(body: ReactNode) => ReactNode>(
   (body) => body,
 );
+
+const SolidUserRound = createLucideIcon({
+  name: "solid-user-round",
+  node: [
+    ["circle", { cx: 12, cy: 7, r: 5, key: "head" }],
+    [
+      "path",
+      {
+        d: "M3 20c0-3.5 4-6.5 9-6.5s9 3 9 6.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
+        key: "shoulders",
+      },
+    ],
+  ],
+});
+
+function NavigationIcon({
+  icon,
+  current,
+}: {
+  readonly icon: LucideIcon;
+  readonly current: boolean;
+}) {
+  const cutout = useId();
+  const Icon = current && icon === UserRound ? SolidUserRound : icon;
+  const gear = current && icon === Settings;
+  return (
+    <Icon
+      aria-hidden="true"
+      stroke={Icon === SolidUserRound ? "none" : "currentColor"}
+      strokeWidth={1.75}
+      className={cn(
+        `
+          size-6 scale-110
+          motion-safe:transition
+          motion-safe:group-active/tab:scale-100
+          motion-safe:group-active/tab:duration-100
+        `,
+        current ? "fill-current" : "fill-transparent",
+      )}
+      clipPath={gear ? `url(#${cutout})` : undefined}
+    >
+      {gear ? (
+        <clipPath id={cutout}>
+          <path
+            clipRule="evenodd"
+            d="M0 0H24V24H0ZM8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0Z"
+          />
+        </clipPath>
+      ) : null}
+    </Icon>
+  );
+}
 
 /** The full column is the target; the filled icon marks the current page. */
 export function NavigationButton({
@@ -52,19 +109,7 @@ export function NavigationButton({
       }}
     >
       <span className="relative flex">
-        <Icon
-          aria-hidden="true"
-          strokeWidth={1.75}
-          className={cn(
-            `
-              size-6 scale-110
-              motion-safe:transition
-              motion-safe:group-active/tab:scale-100
-              motion-safe:group-active/tab:duration-100
-            `,
-            current ? "fill-current" : "fill-transparent",
-          )}
-        />
+        <NavigationIcon icon={Icon} current={current} />
         {indicator === "waiting" || indicator === "unread" ? (
           <span
             aria-hidden="true"
