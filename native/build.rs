@@ -15,6 +15,7 @@ fn main() {
         "cancel_mcp_sign_in",
     ];
     if matches!(os.as_str(), "ios" | "macos" | "windows") {
+        stage_scanner();
         commands.extend([
             "server_info",
             "connect_server",
@@ -76,6 +77,29 @@ fn main() {
     {
         panic!("cannot build the Swift bridge: {error}");
     }
+}
+
+/// Stage the offline scanner before Tauri embeds the launcher, including
+/// when Cargo is invoked without the Tauri CLI.
+fn stage_scanner() {
+    const SCRIPT: &str = "scripts/stage-scanner.mjs";
+    for path in [
+        SCRIPT,
+        "../web/src/features/pairing/scan.ts",
+        "../web/package.json",
+        "../pnpm-lock.yaml",
+        "launcher/scan.js",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    let status = std::process::Command::new("node")
+        .arg(SCRIPT)
+        .status()
+        .expect("cannot stage the launcher scanner: install Node.js 24 on PATH");
+    assert!(
+        status.success(),
+        "cannot stage the launcher scanner; run pnpm install --frozen-lockfile at the repository root"
+    );
 }
 
 /// Build the in-process Swift bridge for the actual target architecture,

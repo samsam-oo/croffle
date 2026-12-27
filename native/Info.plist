@@ -7,6 +7,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>croffle uses the camera to scan a QR code to pair this device.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>croffle connects to your engine on your local network.</string>
 	<key>NSDesktopFolderUsageDescription</key>

@@ -405,6 +405,13 @@ device. **Paste a link** reveals **Pairing link or token**. Pairing on
 the page is also available while an app's connection request waits for
 a decision.
 
+For [device QR pairing](../README.md#local-accounts), **Scan QR code**
+reads a full pairing link locally, not a bare token or friend address.
+On the engine's page, require the current origin and wait for **Pair
+device**. Native server setup instead waits for **Connect** and uses
+the same server checks as a pasted link. Neither flow needs a camera
+to paste a link. See [ADR 0214](../docs/adr/0214-device-pairing-qr.md).
+
 A node that the macOS or Windows app set up on its own computer is linked
 with that device
 ([ADR 0138](../docs/adr/0138-desktop-menu-and-linked-node.md),

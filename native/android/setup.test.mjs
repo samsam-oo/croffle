@@ -84,7 +84,14 @@ test("setup is repeatable before and after Firebase provisioning", (t) => {
   assert.match(app, /minSdk = 24\b/);
   assert.match(app, /rust \{ rootDirRel = "\.\.\/\.\.\/\.\.\/" \}/);
   assert.match(app, /apply\(from = file\("tauri\.build\.gradle\.kts"\)\)/);
-  assert.match(manifest, /POST_NOTIFICATIONS" \/>\s*<application/);
+  const declarations = manifest.slice(0, manifest.indexOf("<application"));
+  assert.match(declarations, /POST_NOTIFICATIONS" \/>/);
+  assert.match(declarations, /<uses-permission android:name="android\.permission\.CAMERA" \/>/);
+  assert.doesNotMatch(manifest, /RECORD_AUDIO|MODIFY_AUDIO_SETTINGS/);
+  for (const feature of ["android.hardware.camera", "android.hardware.camera.autofocus"]) {
+    assert.ok(declarations.includes(`<uses-feature android:name="${feature}" android:required="false" />`));
+  }
+  assert.match(declarations, /<queries>[^]*android\.media\.action\.IMAGE_CAPTURE[^]*<\/queries>/);
   assert.match(manifest, /android\.intent\.action\.MAIN/);
   assert.match(manifest, /androidx\.core\.content\.FileProvider/);
   assert.match(

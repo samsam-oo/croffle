@@ -14,9 +14,9 @@ function fail(reason) {
 
 // Replace just our block on upgrades. Refuse unfamiliar templates rather
 // than silently leaving a build without the service or consent defaults.
-function insertBefore(text, anchor, block, xml = false) {
-  const start = xml ? "<!-- croffle begin -->" : "// croffle begin";
-  const end = xml ? "<!-- croffle end -->" : "// croffle end";
+function insertBefore(text, anchor, block, xml = "") {
+  const start = xml ? `<!-- ${xml} begin -->` : "// croffle begin";
+  const end = xml ? `<!-- ${xml} end -->` : "// croffle end";
   const first = text.indexOf(start);
   const last = text.indexOf(end);
   if (first !== -1 || last !== -1) {
@@ -93,8 +93,21 @@ const permission = '<uses-permission android:name="android.permission.POST_NOTIF
 const withPermission = /<uses-permission\b[^>]*android:name="android\.permission\.POST_NOTIFICATIONS"/.test(manifest)
   ? manifest
   : manifest.replace(/<application\b/, `${permission}\n    <application`);
-const appManifest = insertBefore(
+// CAMERA implies a rear camera and autofocus unless both are optional.
+// Wry resolves the still-camera intent before offering photo capture.
+const withCamera = insertBefore(
   withPermission,
+  "    <application",
+  `    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <queries>
+        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
+    </queries>`,
+  "croffle camera",
+);
+const appManifest = insertBefore(
+  withCamera,
   "    </application>",
   `        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
         <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
@@ -105,7 +118,7 @@ const appManifest = insertBefore(
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>`,
-  true,
+  "croffle",
 );
 
 // Validate all three files before changing any of them.

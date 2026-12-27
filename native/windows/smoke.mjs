@@ -29,6 +29,7 @@ delete process.env.DEBUG;
 delete process.env.PWDEBUG;
 const web = createRequire(new URL("../../web/package.json", import.meta.url));
 const { chromium } = web("playwright");
+const { encode } = web("uqr");
 const config = join(process.env.APPDATA, "dev.croffle.client");
 const saved = join(config, "server");
 const timeout = 30_000;
@@ -136,6 +137,50 @@ async function connect(page, text) {
   await page.locator("#address").fill(text);
   await page.locator("#connect").click();
 }
+async function scan(page, engine) {
+  // No live camera on the runner. Feed the photo picker an in-memory PNG,
+  // never writing the link or its image to the runner's filesystem.
+  const live = await page.evaluate(
+    () => !!navigator.mediaDevices?.getUserMedia,
+  );
+  if (live) {
+    await page.context().grantPermissions([]);
+    await button(page, "Scan QR code").click();
+    await page
+      .locator("#scan-status")
+      .filter({ hasText: /denied|unavailable/i })
+      .waitFor();
+  }
+  const png = await page.evaluate(
+    (rows) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = rows.length * 6;
+      const ctx = canvas.getContext("2d");
+      rows.forEach((row, y) =>
+        row.forEach((black, x) => {
+          ctx.fillStyle = black ? "black" : "white";
+          ctx.fillRect(x * 6, y * 6, 6, 6);
+        }),
+      );
+      return canvas.toDataURL().split(",")[1];
+    },
+    encode(engine.link, { border: 4 }).data,
+  );
+  const [picker] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    button(page, live ? "Use a photo" : "Scan QR code").click(),
+  ]);
+  await picker.setFiles({
+    name: "device.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(png, "base64"),
+  });
+  await setup(page, engine.origin);
+  requireState(
+    (await page.locator("#hint").innerText()).includes(engine.origin),
+  );
+  requireState(!engine.pairs && !engine.sessions && !engine.failed);
+}
 async function changeServer(page, engine) {
   stage = "returning through Settings to the local server chooser";
   await settings(page).click();
@@ -197,6 +242,10 @@ async function smoke() {
       await connect(page, first.link);
       await paired(page, first);
       await changeServer(page, first);
+      stage = "discarding a scanned credential on edit";
+      await scan(page, second);
+      requireState(second.probes === 0);
+      await page.locator("#address").clear();
       stage = "refusing the second origin without its own key";
       await connect(page, second.origin);
       await page
@@ -210,8 +259,9 @@ async function smoke() {
           second.probes > 0,
       );
       requireState(readFileSync(saved, "utf8") === first.origin);
-      stage = "pairing the second origin";
-      await connect(page, second.link);
+      stage = "pairing the second origin after reviewing the QR code";
+      await scan(page, second);
+      await button(page, "Connect").click();
       await paired(page, second);
     });
     const { sessions, probes } = second;

@@ -82,6 +82,9 @@
 - Note (2026-12-27): [0212](0212-windows-desktop-and-screen.md)
   (proposed) extends item 6 on Windows with a setup-only pairing link
   paste command and native live notification commands.
+- Note (2026-12-27): [0214](0214-device-pairing-qr.md) (proposed)
+  extends item 3 with QR pairing and amends item 6 only for camera
+  prompts in native server setup and on Android's fixed HTTPS engine.
 
 ## Context
 

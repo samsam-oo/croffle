@@ -1,5 +1,13 @@
 import { Camera, Copy, Smartphone, UserRoundCog } from "lucide-react";
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { renderSVG } from "uqr";
 
 import { Button, Checkbox, Input } from "../../ui";
 import { pairingToken } from "../connection/protocol";
@@ -44,6 +52,35 @@ async function cropPhoto(file: File): Promise<string> {
   }
 }
 
+function DevicePairingCode({ url }: { readonly url: string }) {
+  const qr = useMemo(() => {
+    // Keep module edges sharp even when the image fits a fractional width.
+    const svg = renderSVG(url, { border: 4, ecc: "M", pixelSize: 1 }).replace(
+      "<svg ",
+      '<svg shape-rendering="crispEdges" ',
+    );
+    return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  }, [url]);
+  return (
+    <>
+      <p>
+        On your other device, open croffle and choose{" "}
+        <strong>Scan QR code</strong>.
+      </p>
+      <img
+        src={qr}
+        alt="Device pairing QR code"
+        draggable={false}
+        className="aspect-square w-2/3 self-center rounded-xl"
+      />
+      <p>
+        Keep this code and link private. Anyone with either can access your
+        account.
+      </p>
+    </>
+  );
+}
+
 /** Keep the one-use credential only on this page. Never pair the issuer. */
 export function PairingLink({
   token,
@@ -80,7 +117,12 @@ export function PairingLink({
     setNotice("Automatic copy failed. Copy the selected link.");
   };
   return (
-    <div className="flex flex-col items-start gap-3 wrap-anywhere">
+    <div
+      className="
+        mx-auto flex w-full pairing-width flex-col items-start gap-3
+        wrap-anywhere
+      "
+    >
       {!invitation && (
         <h3
           ref={heading}
@@ -90,7 +132,7 @@ export function PairingLink({
             focus:outline-none
           "
         >
-          Your pairing link for @{username}
+          Pair another device for @{username}
         </h3>
       )}
       {token === null ? (
@@ -103,10 +145,7 @@ export function PairingLink({
               own username and display name.
             </p>
           ) : (
-            <p>
-              For your devices only. Anyone with this link can access your
-              account.
-            </p>
+            <DevicePairingCode url={url} />
           )}
           <p className="text-sm text-muted-foreground">
             One use · Expires in 5 minutes
@@ -122,6 +161,10 @@ export function PairingLink({
               event.currentTarget.select();
             }}
           />
+        </>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {token !== null && (
           <Button
             onClick={() => {
               if ("clipboard" in navigator) {
@@ -133,20 +176,22 @@ export function PairingLink({
           >
             <Copy aria-hidden="true" className="size-4" /> Copy link
           </Button>
-          <p
-            role="status"
-            className="
-              text-sm text-muted-foreground
-              empty:sr-only
-            "
-          >
-            {notice}
-          </p>
-        </>
+        )}
+        <Button variant="secondary" onClick={close}>
+          Done
+        </Button>
+      </div>
+      {token !== null && (
+        <p
+          role="status"
+          className="
+            text-sm text-muted-foreground
+            empty:sr-only
+          "
+        >
+          {notice}
+        </p>
       )}
-      <Button variant="secondary" onClick={close}>
-        Done
-      </Button>
     </div>
   );
 }

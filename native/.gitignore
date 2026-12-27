@@ -8,3 +8,6 @@ google-services.json
 /ios/.build/
 # croffle-node and its license notices, staged by scripts/stage-node.mjs.
 /binaries/
+# Offline pairing scanner staged by build.rs.
+/launcher/scan.js
+/.scan-*.tmp

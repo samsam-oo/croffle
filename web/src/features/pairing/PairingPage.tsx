@@ -9,6 +9,7 @@ import { Button, Input } from "../../ui";
 import { Problem } from "../settings/Problem";
 import { CroffleMark } from "../shell/CroffleMark";
 import { OpeningLink } from "./LinkEntry";
+import { PairingScanner } from "./PairingScanner";
 
 /**
  * The server this device is about to pair with, and the way to another one.
@@ -60,6 +61,15 @@ export function PairingPage({
   // Opening the link elsewhere would pair a browser instead of the app, or
   // leave behind the connection request this tab is holding.
   const manual = inApp || connecting;
+  const showForm = manual || paste === "open";
+  const keyPlace = inAndroidApp()
+    ? "encrypted on this device"
+    : inIosApp()
+      ? "in Keychain"
+      : "on this computer";
+  const keyNotice = inApp
+    ? `This app keeps its device key ${keyPlace} until you disconnect or revoke it.`
+    : "This browser keeps its device key until you disconnect or revoke it.";
 
   return (
     <main
@@ -92,8 +102,8 @@ export function PairingPage({
             {manual ? (
               <p className="text-base text-muted-foreground">
                 {connecting
-                  ? "An app wants to connect to one of your bots. Paste your link here first, then decide."
-                  : "Paste your sign-up link or a pairing link from another device to sign in to this app."}
+                  ? "An app wants to connect to one of your bots. Scan your pairing code or paste your link here first, then decide."
+                  : "Scan a pairing code or paste your sign-up or pairing link to sign in to this app."}
               </p>
             ) : (
               <div className="flex flex-col gap-2">
@@ -103,15 +113,33 @@ export function PairingPage({
                 <p className="text-sm text-muted-foreground">
                   Need a link? Ask an admin for an invitation. If you already
                   have an account, choose <strong>Pair another device</strong>{" "}
-                  on a signed-in device and open that link here.
+                  on a signed-in device, then scan the code or paste the link
+                  here.
                 </p>
               </div>
             )}
-            {manual || paste === "open" ? (
+            {showForm ? null : <Problem>{error}</Problem>}
+            {manual || paste !== "open" ? (
+              <PairingScanner keyNotice={keyNotice} onPair={onPair}>
+                {manual ? null : (
+                  <Button
+                    className="flex-1"
+                    variant="secondary"
+                    autoFocus={paste === "closed"}
+                    onClick={() => {
+                      setPaste("open");
+                    }}
+                  >
+                    Paste a link
+                  </Button>
+                )}
+              </PairingScanner>
+            ) : null}
+            {showForm ? (
               <LinkForm
                 error={error}
                 onPair={onPair}
-                inApp={inApp}
+                keyNotice={keyNotice}
                 close={
                   manual
                     ? null
@@ -120,20 +148,7 @@ export function PairingPage({
                       }
                 }
               />
-            ) : (
-              <>
-                <Problem>{error}</Problem>
-                <Button
-                  variant="secondary"
-                  autoFocus={paste === "closed"}
-                  onClick={() => {
-                    setPaste("open");
-                  }}
-                >
-                  Paste a link
-                </Button>
-              </>
-            )}
+            ) : null}
             <ServerSetup manual={manual} />
           </>
         )}
@@ -202,12 +217,12 @@ function ServerSetup({ manual }: { readonly manual: boolean }) {
 function LinkForm({
   error,
   onPair,
-  inApp,
+  keyNotice,
   close,
 }: {
   readonly error: string | null;
   readonly onPair: (input: string) => void;
-  readonly inApp: boolean;
+  readonly keyNotice: string;
   readonly close: (() => void) | null;
 }) {
   const [value, setValue] = useState("");
@@ -216,11 +231,6 @@ function LinkForm({
   const hintId = useId();
   const errorId = useId();
   const problem = missing ? "Paste a pairing link or token first." : error;
-  const keyPlace = inAndroidApp()
-    ? "encrypted on this device"
-    : inIosApp()
-      ? "in Keychain"
-      : "on this computer";
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -260,10 +270,7 @@ function LinkForm({
         />
         <Problem id={errorId}>{problem}</Problem>
         <p id={hintId} className="text-xs text-muted-foreground">
-          Links work once and expire after five minutes.{" "}
-          {inApp
-            ? `This app keeps its device key ${keyPlace} until you disconnect or revoke it.`
-            : "This browser keeps its device key until you disconnect or revoke it."}
+          Links work once and expire after five minutes. {keyNotice}
         </p>
       </div>
       <div className="flex flex-wrap gap-3">

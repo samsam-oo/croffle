@@ -9,17 +9,19 @@
  * message repeats what was typed, only the origin read from it.
  */
 
+import { readQrPhoto, scanQr } from "./scan.js";
+
 const PAIRED_HINT = "Already paired? The address is enough.";
 
 const TEXT = {
   setup: {
     title: "Connect to your server",
-    lead: () => "Paste the pairing link from your server.",
+    lead: () => "Scan a QR code or paste your pairing link.",
     hint: PAIRED_HINT,
   },
   edit: {
     title: "Change server",
-    lead: () => "Paste the pairing link from the server.",
+    lead: () => "Scan a QR code or paste your pairing link.",
     hint: PAIRED_HINT,
   },
   failed: {
@@ -29,12 +31,12 @@ const TEXT = {
   },
   pair: {
     title: "Connect to your server",
-    lead: (name) => `Paste a pairing link for ${name}.`,
+    lead: (name) => `Scan a QR code or paste a pairing link for ${name}.`,
     hint: "",
   },
   pair_failed: {
     title: "Couldn’t pair",
-    lead: (name) => `Paste a new pairing link for ${name}.`,
+    lead: (name) => `Scan a new QR code or paste a new link for ${name}.`,
     hint: "",
   },
 };
@@ -64,6 +66,12 @@ const isWindows = () =>
   document.documentElement.dataset.croffleWindows === "true";
 const connectButton = byId("connect");
 const backButton = byId("back");
+const scanButton = byId("scan");
+const scanner = byId("scanner");
+const preview = byId("preview");
+const photo = byId("qr-photo");
+const photoButton = byId("take-photo");
+const cancelScanButton = byId("cancel-scan");
 
 /** @type {"setup" | "resume" | "edit" | "failed" | "pair" | "pair_failed"} */
 let mode = "setup";
@@ -75,6 +83,10 @@ let savedUnpaired = false;
 let pending = false;
 /** An intervening edit or connection cancels the clipboard result. */
 let pasteRequest = null;
+/** Only the origin goes in the field. Any change discards the link. */
+let scanned = null;
+let stopCamera = null;
+let photoRequest = null;
 
 // Async, so a page without the app's interface gets a rejection as well.
 async function invoke(command, args) {
@@ -115,6 +127,10 @@ function shortName(origin) {
 function describe(code, entered) {
   const link = entered?.link === true;
   switch (code) {
+    case "qr_invalid":
+      return "That isn’t a device pairing code. Scan the code from Pair another device.";
+    case "qr_unreadable":
+      return "Couldn’t read a QR code. Try a clearer photo or paste the pairing link.";
     case "clipboard_invalid":
       return "Copy the full link, including the server address and #pair=. For an address alone, use Ctrl+V.";
     case "clipboard_unavailable":
@@ -172,6 +188,11 @@ function showError(code, entered = null) {
 
 /** Follows the field: no old error, where it leads, and the way back. */
 function readField() {
+  if (scanned) {
+    byId("lead").textContent = scanned.previousLead;
+    connectButton.removeAttribute("aria-describedby");
+    scanned = null;
+  }
   if (pasteRequest) {
     pasteRequest = null;
     pasteButton.removeAttribute("aria-disabled");
@@ -225,7 +246,7 @@ function setPending(next, origin) {
   pending = next;
   // Not `disabled`, which would drop the focus.
   field.readOnly = next;
-  for (const button of [connectButton, backButton, pasteButton]) {
+  for (const button of [connectButton, backButton, pasteButton, scanButton]) {
     button.setAttribute("aria-disabled", String(next));
   }
   byId("connect-label").textContent = next ? "Connecting…" : "Connect";
@@ -296,10 +317,100 @@ async function start() {
   if (document.activeElement === field) field.select();
 }
 
+function closeScanner() {
+  stopCamera?.();
+  stopCamera = null;
+  photoRequest = null;
+  scanner.hidden = true;
+  byId("setup").hidden = false;
+  scanButton.focus();
+}
+
+function reviewCode(text) {
+  closeScanner();
+  const entered = text && parse(text);
+  // Pasted links may omit the slash. QR codes must use the full device URL.
+  if (!entered?.link || !text.includes("/#pair=")) {
+    showError(text === null ? "qr_unreadable" : "qr_invalid");
+    return;
+  }
+  field.value = entered.origin;
+  readField();
+  const lead = byId("lead");
+  scanned = {
+    link: text,
+    origin: entered.origin,
+    previousLead: lead.textContent,
+  };
+  lead.textContent = "Check that this is your server before connecting.";
+  byId("hint").textContent = `Pairs with ${entered.origin}`;
+  connectButton.setAttribute("aria-describedby", "hint");
+  connectButton.focus();
+}
+
+function offerPhoto(message) {
+  stopCamera?.();
+  stopCamera = null;
+  preview.hidden = true;
+  byId("scan-status").textContent = message;
+}
+
+scanButton.addEventListener("click", () => {
+  if (pending) return;
+  readField();
+  byId("setup").hidden = true;
+  scanner.hidden = false;
+  photoButton.hidden = false;
+  cancelScanButton.focus();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    offerPhoto("Take a photo of the QR code or cancel to paste a link.");
+    photo.click();
+    return;
+  }
+  preview.hidden = false;
+  byId("scan-status").textContent = "Point the camera at the QR code.";
+  stopCamera = scanQr(preview, (result) => {
+    if ("text" in result) {
+      reviewCode(result.text);
+    } else if (result.error === "cancelled") {
+      closeScanner();
+    } else {
+      offerPhoto(
+        result.error === "denied"
+          ? "Camera access denied. Allow access in Settings, use a photo or cancel to paste a link."
+          : "Camera unavailable. Use a photo or cancel to paste a link.",
+      );
+    }
+  });
+});
+
+photoButton.addEventListener("click", () => {
+  offerPhoto("Use a photo of the QR code or cancel to paste a link.");
+  photo.click();
+});
+
+photo.addEventListener("change", async () => {
+  const file = photo.files[0];
+  if (!file || scanner.hidden) return;
+  photo.value = "";
+  photoButton.hidden = true;
+  byId("scan-status").textContent = "Reading QR code…";
+  const request = readQrPhoto(file);
+  photoRequest = request;
+  const text = await request;
+  if (photoRequest === request) reviewCode(text);
+});
+
+cancelScanButton.addEventListener("click", closeScanner);
+scanner.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeScanner();
+});
+
 byId("form").addEventListener("submit", (event) => {
   event.preventDefault();
-  if (pending) return;
-  const typed = field.value.trim();
+  if (pending || !scanner.hidden) return;
+  const typed =
+    scanned?.origin === field.value ? scanned.link : field.value.trim();
   if (typed === "") {
     showError("empty");
     return;
@@ -330,6 +441,7 @@ byId("retry").addEventListener("click", () => window.location.reload());
 
 pasteButton.addEventListener("click", async () => {
   if (!isWindows() || pending || pasteRequest) return;
+  readField();
   pasteButton.setAttribute("aria-disabled", "true");
   const request = invoke("paste_pairing_link");
   pasteRequest = request;

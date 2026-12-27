@@ -355,6 +355,58 @@ button[aria-disabled="true"] {
   display: block;
 }
 
+.secondary {
+  margin-top: 0.75rem;
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+.secondary[aria-disabled="true"] {
+  opacity: 0.5;
+}
+
+#scanner {
+  display: flex;
+  flex-direction: column;
+}
+
+.scan-panel {
+  flex: none;
+  width: min(26rem, 100% - 3rem);
+  margin: auto;
+  padding: 1rem 0 calc(1rem + env(safe-area-inset-bottom, 0px));
+}
+
+.scan-panel h1 {
+  margin-top: 0;
+}
+
+#preview {
+  display: block;
+  width: 100%;
+  height: min(21rem, 45vh);
+  margin-top: 1rem;
+  border-radius: 1rem;
+  background: var(--muted);
+  object-fit: contain;
+}
+
+@media (max-height: 30rem) and (min-width: 32rem) {
+  .scan-panel:has(#preview:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 1.5rem;
+    width: min(42rem, 100% - 3rem);
+  }
+
+  #preview {
+    grid-area: 1 / 1 / 6;
+    align-self: center;
+    height: min(16rem, 75vh);
+    margin-top: 0;
+  }
+}
+
 .back {
   margin-top: 0.5rem;
   background: transparent;
@@ -465,6 +517,7 @@ html[data-croffle-windows="true"] .paste {
 }
 
 @media (hover: hover) {
+  .secondary:not([aria-disabled="true"]):hover,
   html[data-croffle-windows="true"] .paste:not([aria-disabled="true"]):hover {
     background: color-mix(in oklab, var(--foreground) 15%, var(--background));
   }
