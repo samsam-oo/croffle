@@ -1,5 +1,5 @@
 /*
- * The first React render replaces the progress strip inside #root. If the
+ * The first React render replaces the activity signal inside #root. If the
  * root is empty instead, the problem screen after it takes over. index.html
  * links this file directly, so neither waits for scripts. Until tokens.css
  * arrives, match the chat colors, including the app's light default.
@@ -142,18 +142,85 @@ html[data-croffle-mac="true"] .boot-drag {
   }
 }
 
-/* Match ConnectionStatus without waiting for tokens.css. Keep the title
- * bar draggable and the strip still when the device asks for less motion. */
+/* Keep the title bar draggable even before tokens.css arrives. */
 .boot-progress {
   position: fixed;
   top: env(safe-area-inset-top);
   right: env(safe-area-inset-right);
   left: env(safe-area-inset-left);
-  height: 0.1875rem;
-  overflow: hidden;
   pointer-events: none;
   color: var(--primary, currentColor);
-  background: currentColor;
+}
+
+/* The same three dots before and after React takes over. The middle dot
+ * is the only child; the outer two are generated. */
+@media (width < 64rem) {
+  .boot-progress,
+  .connection-edge > [role="progressbar"] {
+    --dot: var(--spacing, 0.25rem);
+    display: flex;
+    width: fit-content;
+    gap: var(--dot);
+    margin: var(--dot) auto 0;
+
+    &::before,
+    &::after {
+      content: "";
+    }
+
+    &::before,
+    & > span,
+    &::after {
+      width: var(--dot);
+      height: var(--dot);
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      animation: activity-in 150ms ease-out 150ms backwards;
+
+      &::before,
+      & > span,
+      &::after {
+        animation: activity-pulse 1200ms ease-in-out infinite backwards;
+      }
+
+      & > span {
+        animation-delay: 160ms;
+      }
+
+      &::after {
+        animation-delay: 320ms;
+      }
+    }
+  }
+}
+
+@keyframes activity-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes activity-pulse {
+  0%,
+  60%,
+  100% {
+    opacity: 0.4;
+  }
+
+  30% {
+    opacity: 0.9;
+  }
+}
+
+@media (width >= 64rem) {
+  .boot-progress {
+    height: 0.1875rem;
+    overflow: hidden;
+    background: currentColor;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -166,7 +233,9 @@ html[data-croffle-mac="true"] .boot-drag {
   .boot-retry:active {
     translate: 0 1px;
   }
+}
 
+@media (width >= 64rem) and (prefers-reduced-motion: no-preference) {
   .boot-progress {
     background: color-mix(in oklab, currentColor 24%, transparent);
   }
@@ -207,7 +276,8 @@ html[data-croffle-mac="true"] .boot-drag {
     outline-color: Highlight;
   }
 
-  .boot-progress {
+  .boot-progress,
+  .connection-edge > [role="progressbar"] {
     forced-color-adjust: none;
     color: Highlight;
   }

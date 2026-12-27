@@ -170,12 +170,13 @@
  * leaves the engine origin, carries a key in its URL, or sends a usage
  * report.
  *
- * Both short runs pair through the form and create the first bot.
+ * All short runs pair through the form and create the first bot.
  * With CROFFLE_E2E_ONLY=explorer, the run signs in to the fake Claude Code
  * in Settings, opened from the first draft, runs only the chat explorer
  * journey, and ends. With CROFFLE_E2E_ONLY=learning, it runs only the
- * Automatic learning check in Bot settings and ends; that one needs no
- * croffle binary.
+ * Automatic learning check in Bot settings. With CROFFLE_E2E_ONLY=keyboard,
+ * it sends a first message and checks phone search with the on-screen
+ * keyboard. The latter two runs need no croffle binary.
  *
  * Everything runs in a private temporary directory that is deleted at the
  * end, also after a failure; every child process gets an empty HOME inside
@@ -508,10 +509,11 @@ async function preflight() {
     ["release", "debug"].includes(PROFILE),
     "CROFFLE_E2E_PROFILE must be release or debug",
   );
-  const binaries =
-    process.env.CROFFLE_E2E_ONLY === "learning"
-      ? [ENGINE_BIN]
-      : [ENGINE_BIN, NODE_BIN];
+  const binaries = ["learning", "keyboard"].includes(
+    process.env.CROFFLE_E2E_ONLY,
+  )
+    ? [ENGINE_BIN]
+    : [ENGINE_BIN, NODE_BIN];
   for (const binary of binaries) {
     await fs.access(binary, fs.constants.X_OK).catch(() => {
       throw new Error(
@@ -1030,6 +1032,100 @@ async function listReady(page, stage) {
     0,
   );
   await inView(page, stage, controls);
+}
+
+/**
+ * From the first chat and back, use both phone searches. Chromium has no
+ * on-screen keyboard here: shrink the layout for Chats, then just the
+ * visible area for Settings, as on iOS. Neither dismissal blurs the field.
+ */
+async function checkPhoneSearch(page, title) {
+  await page.setViewportSize(NARROW);
+  await backToChats(page);
+  await listReady(page, "before phone search");
+  const main = page.getByRole("navigation", { name: "Main", exact: true });
+  const tab = (name) => main.getByRole("button", { name, exact: true });
+  const height = 500;
+  const resize = (open) =>
+    page.setViewportSize(open ? { width: NARROW.width, height } : NARROW);
+  const overlay = (open) =>
+    page.evaluate(
+      (cover) => {
+        const viewport = globalThis.visualViewport;
+        if (cover === null) {
+          Reflect.deleteProperty(viewport, "height");
+        } else {
+          Object.defineProperty(viewport, "height", {
+            configurable: true,
+            value: cover,
+          });
+        }
+        viewport.dispatchEvent(new Event("resize"));
+      },
+      open ? height : null,
+    );
+
+  async function search(name, query, scroller, result, keyboard) {
+    const field = page.getByRole("searchbox", { name, exact: true });
+    await field.click();
+    await field.fill(query);
+    await visible(result);
+    await animationsEnded(page.locator("body"), name);
+    const rest = await boxOf(field, name);
+    const bar = await boxOf(main, `${name} with focus alone`);
+    const list = await boxOf(scroller, `${name} results`);
+    await keyboard(true);
+    await main.waitFor({ state: "hidden", timeout: STEP_TIMEOUT_MS });
+    const open = await boxOf(scroller, `${name} above the keyboard`);
+    check(
+      Math.abs(open.y + open.height - height) <= 1 &&
+        sameBox(rest, await field.boundingBox()) &&
+        (await focused(field)) &&
+        (await uncovered(result)),
+      `${name}: results do not fill the space below the focused search`,
+    );
+
+    await keyboard(false);
+    await visible(main);
+    check(
+      sameBox(bar, await main.boundingBox()) &&
+        sameBox(list, await scroller.boundingBox()) &&
+        (await focused(field)) &&
+        (await field.inputValue()) === query &&
+        (await result.isVisible()),
+      `${name}: dismissing the keyboard lost the search or bottom bar layout`,
+    );
+  }
+
+  await search(
+    "Search chats",
+    title,
+    chatList(page).locator(".roster-scroll"),
+    chatList(page)
+      .getByRole("list", { name: "Search results", exact: true })
+      .locator('button[aria-current="true"]'),
+    resize,
+  );
+  await tab("Settings").click();
+  const settings = await visibleSettings(page);
+  await settingsTab(page);
+  await search(
+    "Search settings",
+    "model order",
+    settings.locator('[data-slot="settings-nav"]'),
+    settings
+      .getByRole("list", { name: "Search results", exact: true })
+      .getByRole("button", { name: /^Model order\b/ }),
+    overlay,
+  );
+  await tab("Chats").click();
+  await visible(chatList(page));
+  await chatList(page).getByRole("searchbox").fill("");
+  await chatList(page).locator('button[aria-current="true"]').click();
+  await visible(conversation(page));
+  await page.setViewportSize(DESKTOP);
+  await ready(page);
+  log("phone search reclaimed the bottom bar and kept both queries");
 }
 
 /** The chat header's Screen button; hidden with its chat on a narrow list. */
@@ -7392,6 +7488,15 @@ async function demo(work) {
     .click();
   await question.getByRole("button", { name: "Save choice" }).click();
   await gone(question);
+  const unanswered = `e2e unanswered ${tag}`;
+  if (process.env.CROFFLE_E2E_ONLY === "keyboard") {
+    await send(page, unanswered);
+    await visible(conversation(page));
+    await visible(chatRows(page, unanswered));
+    await checkPhoneSearch(page, unanswered);
+    assertNoProblems("after phone search");
+    return;
+  }
   if (process.env.CROFFLE_E2E_ONLY === "explorer") {
     await installFakeClis(tools);
     await signInClaude(page);
@@ -7513,7 +7618,6 @@ async function demo(work) {
   // as signed out, with no answer, and no account or model can be picked.
   // Without an AI to name it, the chat goes by its message.
   const chat = conversation(page);
-  const unanswered = `e2e unanswered ${tag}`;
   await offersAiSetup(page, SIGN_IN_AI, "a draft without a provider");
   await send(page, unanswered);
   await visible(chat);
@@ -7536,6 +7640,7 @@ async function demo(work) {
   await offersAiSetup(page, SIGN_IN_AI, "a chat without a provider");
   await screenshot(page, shots, "not-connected");
   log("the first message made a chat and failed as signed out");
+  await checkPhoneSearch(page, unanswered);
 
   // Only a connected node with the Screen scope offers its preview. The
   // idle window has nothing to manage nodes with, stays while the chat is

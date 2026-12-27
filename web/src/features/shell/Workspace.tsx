@@ -60,6 +60,7 @@ import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
 import { ARCHIVE_ID } from "../settings/ArchivePage";
 import { settingsPageTitle } from "../settings/SettingsDialog";
+import { inIosApp } from "../../ios";
 import { inMacApp } from "../../nativeNotifications";
 import { canChangeServer } from "../../server";
 import {
@@ -117,7 +118,7 @@ interface Arrival {
   readonly surface: Surface;
   readonly wide: boolean;
   /** Tabs are peers. Only the step into or out of a detail has direction. */
-  readonly motion: "tab" | "in" | "back" | "fade" | "none";
+  readonly motion: "in" | "back" | "fade" | "none";
 }
 
 /**
@@ -126,11 +127,9 @@ interface Arrival {
  */
 function PaneContent({
   fades,
-  tab = false,
   children,
 }: {
   readonly fades: boolean;
-  readonly tab?: boolean;
   readonly children: ReactNode;
 }) {
   const [fading] = useState(fades);
@@ -142,43 +141,12 @@ function PaneContent({
           lg:chat-frame-inset lg:overflow-clip lg:rounded-xl lg:border
           lg:border-border/60 lg:bg-background
         `,
-        tab
-          ? "motion-safe:animate-tab-in"
-          : fading && fades && "motion-safe:animate-fade-in",
+        fading && fades && "motion-safe:animate-fade-in",
       )}
     >
       {children}
     </div>
   );
-}
-
-/** Mount a preview only for an actual edge drag. Starting or cancelling
- * one mustn't re-render the conversation moving under the finger. */
-function SwipeBack({
-  pane,
-  enabled,
-  onBack,
-  preview,
-}: {
-  readonly pane: React.RefObject<HTMLElement | null>;
-  readonly enabled: boolean;
-  readonly onBack: () => void;
-  readonly preview: ReactNode;
-}) {
-  const [moving, setMoving] = useState(false);
-  useEdgeBack(pane, enabled, onBack, preview === null ? undefined : setMoving);
-  return moving && preview !== null ? (
-    <div
-      inert
-      aria-hidden="true"
-      className="
-        isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col edge-top
-        edge-right edge-left bg-sidebar
-      "
-    >
-      {preview}
-    </div>
-  ) : null;
 }
 
 /** A modal hides the app from assistive technology, or makes it inert
@@ -535,8 +503,8 @@ function Problem({
  * keeps its scroll position; each chat's unsent draft is kept on this page
  * for the paired engine. The chat header's Browser and Screen are mounted
  * only while that chat shows, so no live view runs out of sight or outlives
- * its chat. The pane that comes in moves a little from its side, and a chat
- * that takes another's place fades in, never both. In the iOS app a swipe
+ * its chat. On phones only the pane coming in from a detail or list moves;
+ * on desktop a chat taking another's place fades in. In the iOS app a swipe
  * from the left edge moves the chat off the list, like its back button. The
  * shortcut to search the chats shows the list there first.
  * New chat takes the chat's place, and stands there by itself while there is
@@ -613,7 +581,12 @@ export function Workspace({
   );
   // The list was asked for to search it, so its field takes the focus.
   const searching = useRef(false);
+  const workspace = useRef<HTMLDivElement>(null);
   const chatPane = useRef<HTMLElement>(null);
+  const inboxPane = useRef<HTMLDivElement>(null);
+  // Contact details share their URL and DOM with Friends. Swap the ref
+  // so a Back tap cancels any pending swipe before it can pop Friends too.
+  const contactPane = useRef<HTMLElement>(null);
   const chatBack = useRef<HTMLButtonElement>(null);
   const composerTarget = useRef<string | null>(null);
   // A root screen and a conversation can occupy the same pane.
@@ -630,7 +603,7 @@ export function Workspace({
   const profileBot = profiles.active;
   const settings = useRouteParam("settings");
   const settingsTab = !wide && settings !== null;
-  const covered = useCovered(chatPane);
+  const covered = useCovered(workspace);
   const exposed = !covered && settings === null && profileBot === null;
   const people = usePeople(engine, route, destination, exposed);
   const peoplePane = people.active || people.room !== null;
@@ -763,31 +736,48 @@ export function Workspace({
       ? !phone || settings === "list"
       : shown === "list" || chatPaneRoot);
   const revealed = usePageRevealed();
+  // A contact detail shares the Friends URL and search, but is a push,
+  // not another tab. The heading in Contacts takes its own focus.
+  const surface = focusView === "friends" && contactDetail ? "chat" : focusView;
   const [arrival, setArrival] = useState<Arrival>({
     page,
-    surface: focusView,
+    surface,
     wide,
-    motion: "fade",
+    motion: wide ? "fade" : "none",
   });
   if (
     arrival.page !== page ||
     arrival.wide !== wide ||
-    arrival.surface !== focusView
+    arrival.surface !== surface
   ) {
-    let motion: Arrival["motion"] = "fade";
-    if (arrival.wide !== wide || revealed) {
-      motion = "none";
-    } else if (!wide && arrival.surface !== focusView) {
-      motion =
-        focusView === "chat"
-          ? "in"
-          : arrival.surface === "chat"
-            ? "back"
-            : "tab";
+    let motion: Arrival["motion"] = "none";
+    if (arrival.wide === wide && !revealed) {
+      if (wide) motion = "fade";
+      else if (surface !== arrival.surface) {
+        if (surface === "chat") motion = "in";
+        else if (arrival.surface === "chat") motion = "back";
+      }
     }
-    setArrival({ page, surface: focusView, wide, motion });
+    setArrival({ page, surface, wide, motion });
   }
-  const tabIn = arrival.motion === "tab";
+  // Only the native edge gesture needs an Inbox layer. Everywhere else
+  // keep the one main pane and remember the list position on unmount.
+  const swipeInbox = !wide && inIosApp();
+  const inboxActive = swipeInbox && inInbox;
+  const mainPane = contactDetail ? contactPane : chatPane;
+  const activePane = inboxActive ? inboxPane : mainPane;
+  useLayoutEffect(() => {
+    if (!inInbox || wide) return;
+    const pane = activePane.current;
+    // A retained row (or the pane on Forward) can still have focus when
+    // the linked message checks whether it may take it in its layout effect.
+    return () => {
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && pane?.contains(focused)) {
+        focused.blur();
+      }
+    };
+  }, [activePane, inInbox, wide]);
   // Behind the list of a narrow screen the chat stays mounted, only hidden.
   const chatVisible = wide || (!settingsTab && shown === "chat");
   // The chat in the pane, unless something else stands in its place.
@@ -853,7 +843,9 @@ export function Workspace({
   const photo = useChatPhoto(
     engine.key,
     status === "online",
-    chatVisible && selectedId !== null && active?.room.members.length === 0
+    (wide || shown === "chat") &&
+      selectedId !== null &&
+      active?.room.members.length === 0
       ? active.bot
       : null,
   );
@@ -914,19 +906,19 @@ export function Workspace({
       if (searching.current) {
         focusSearch(search.current);
       } else {
-        (selectedRow.current ?? rail.current)?.focus();
+        (selectedRow.current ?? rail.current)?.focus({ preventScroll: true });
       }
       searching.current = false;
-    } else if (chatPane.current?.contains(document.activeElement) !== true) {
+    } else if (activePane.current?.contains(document.activeElement) !== true) {
       // A new chat or a mouse selection may already have focused the field.
-      (chatBack.current ?? chatPane.current)?.focus({ preventScroll: true });
+      (chatBack.current ?? activePane.current)?.focus({ preventScroll: true });
     }
-  }, [page, route, shown, focusView, wide]);
+  }, [activePane, page, route, shown, focusView, wide]);
 
   // The same destination for the button and edge swipe. A chat-list
   // shortcut can target exactly the same decision as an Inbox row.
   const backToInbox =
-    !wide && fromInbox && focusView === "chat" && !directReview;
+    !wide && fromInbox && !friends && !inInbox && !directReview;
   const backTo = directReview
     ? {
         label: reviewSource === "inbox" ? "Back to Inbox" : "Back to Friends",
@@ -941,20 +933,28 @@ export function Workspace({
     else navigate("chat", backToInbox ? "inbox" : "list");
   };
 
-  // The finger has already revealed the destination. Don't replay its entrance.
+  // Only uncover the actual destination. A contact or an external room
+  // setup has its own Back action, not a Chats list underneath.
   const revealInbox = backToInbox || (directReview && reviewSource === "inbox");
-  const swipeBack = () => {
+  const revealChats = !contactDetail && backTo === null && !revealInbox;
+  useEdgeBack(activePane, !wide && chatVisible && exposed, () => {
     flushSync(() => {
       goBack();
+      // The finger has already revealed the destination.
       const next = currentRoute();
-      const surface = surfaceOf(
+      const nextSurface = surfaceOf(
         next.chat,
         next.settings !== null,
         next.chat === "list" ? "list" : "chat",
       );
-      setArrival({ page: next.chat, surface, wide, motion: "none" });
+      setArrival({
+        page: next.chat,
+        surface: nextSurface,
+        wide,
+        motion: "none",
+      });
     });
-  };
+  });
 
   useWorkspaceShortcut("searchChats", () => {
     if (wide || focusView === "list") {
@@ -1254,7 +1254,10 @@ export function Workspace({
   // Reserve the bar's real row even under a full-height detail. A swipe
   // reveals the list and bar without resizing them on release.
   const coveredBar = !wide && !bar;
-  const underChat = coveredBar && !settingsTab;
+  // A shortcut can open Settings over a full-height conversation. Keep
+  // that conversation laid out to the bottom even while the tabs show.
+  const fullHeight = !wide && shown === "chat" && !chatPaneRoot;
+  const underChat = fullHeight && !settingsTab;
   const inboxButton = (
     <InboxButton
       state={inbox}
@@ -1265,8 +1268,27 @@ export function Workspace({
       }}
     />
   );
+  // Keep the same mobile Inbox under a conversation opened from it.
+  // Starting, cancelling and completing a swipe don't rebuild its rows.
+  const inboxContent =
+    inInbox || (swipeInbox && revealInbox) ? (
+      <PaneContent key="inbox" fades={arrival.motion === "fade"}>
+        <Inbox
+          state={inbox}
+          engine={engine}
+          asking={asking}
+          preview={!inInbox}
+          back={wide ? back : null}
+          position={wide ? null : inboxPosition}
+          remember={wide ? undefined : setInboxPosition}
+          onOpen={(item) => {
+            openInboxItem(item, "inbox");
+          }}
+        />
+      </PaneContent>
+    ) : null;
   const content = (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div ref={workspace} className="relative flex min-h-0 flex-1 flex-col">
       <ConnectionStatus status={status} />
       {titlebar ? navigation : null}
       {showServer ? <OfflineServer /> : null}
@@ -1280,20 +1302,22 @@ export function Workspace({
         {/* On phones the rail and footer are separate grid rows. The footer
             stays put when either pane scrolls or slides over the other. */}
         <div
+          data-full-height={settingsTab && fullHeight ? "" : undefined}
           className={cn(
             `
-              edge-back-under col-start-1 row-span-full flex min-h-0 min-w-0
-              flex-col edge-top edge-bottom edge-left bg-sidebar
+              col-start-1 row-span-full flex min-h-0 min-w-0 flex-col edge-top
+              edge-bottom edge-left bg-sidebar
               max-lg:contents
               lg:visible
             `,
+            (settingsTab || revealChats || revealInbox) && "edge-back-under",
             shown !== "list" && "invisible",
           )}
         >
           <div
             ref={rail}
             id={rosterId}
-            inert={settingsTab}
+            inert={!wide && focusView !== "list"}
             aria-hidden={settingsTab || undefined}
             // Takes the focus when it shows again without an open chat's row.
             tabIndex={-1}
@@ -1306,7 +1330,6 @@ export function Workspace({
                 max-lg:bg-sidebar
               `,
               revealInbox && "max-lg:invisible",
-              focusView === "list" && tabIn && "motion-safe:animate-tab-in",
               focusView === "list" &&
                 arrival.motion === "back" &&
                 "motion-safe:animate-pane-back",
@@ -1396,84 +1419,99 @@ export function Workspace({
             />
           </div>
           <div
-            role={wide ? "group" : "navigation"}
-            aria-label={wide ? "App controls" : "Main"}
-            inert={coveredBar}
-            aria-hidden={coveredBar || undefined}
             className={cn(
-              wide
-                ? `
-                  flex rail-controls shrink-0 items-center justify-around px-2
-                  pt-2 safe-bottom
-                `
-                : `
-                  col-start-1 row-start-2 grid grid-cols-4 border-t edge-right
-                  edge-bottom edge-left border-t-border/60 bg-sidebar nav-bottom
-                `,
-              (bar || settingsTab) && "visible",
+              `
+                col-start-1 row-start-2 edge-bottom
+                max-lg:isolate
+                lg:contents
+              `,
+              settingsTab && fullHeight && "z-sticky",
             )}
           >
-            <MobileNavigation value={!wide}>
-              {wide ? inboxButton : people.entry}
-              {wide ? (
-                people.entry
-              ) : (
-                <NavigationButton
-                  icon={MessageCircle}
-                  label="Chats"
-                  current={
-                    focusView === "list" ||
-                    (underChat && !revealInbox && !friends)
-                  }
-                  onClick={() => {
-                    newBot.forget();
-                    navigate("workspace", "list");
-                  }}
-                />
+            <div
+              role={wide ? "group" : "navigation"}
+              aria-label={wide ? "App controls" : "Main"}
+              inert={coveredBar}
+              aria-hidden={coveredBar || undefined}
+              className={cn(
+                wide
+                  ? `
+                    flex rail-controls shrink-0 items-center justify-around px-2
+                    pt-2 safe-bottom
+                  `
+                  : `
+                    workspace-tabs grid-cols-4 border-t edge-right edge-left
+                    border-t-border/60 bg-sidebar nav-bottom
+                  `,
+                (bar || settingsTab) && "visible",
               )}
-              {wide ? null : inboxButton}
-              <SettingsPane
-                value={(body) =>
-                  settingsPane === null
-                    ? null
-                    : createPortal(body, settingsPane)
-                }
-              >
-                {controls(
-                  peoplePane || inInbox
-                    ? undefined
-                    : composing
-                      ? lead?.id
-                      : bot?.id,
-                  people.api,
-                  people.membersNotice,
+            >
+              <MobileNavigation value={!wide}>
+                {wide ? inboxButton : people.entry}
+                {wide ? (
+                  people.entry
+                ) : (
+                  <NavigationButton
+                    icon={MessageCircle}
+                    label="Chats"
+                    current={
+                      focusView === "list" ||
+                      (underChat && !revealInbox && !friends)
+                    }
+                    onClick={() => {
+                      newBot.forget();
+                      navigate("workspace", "list");
+                    }}
+                  />
                 )}
-              </SettingsPane>
-            </MobileNavigation>
+                {wide ? null : inboxButton}
+                <SettingsPane
+                  value={(body) =>
+                    settingsPane === null
+                      ? null
+                      : createPortal(body, settingsPane)
+                  }
+                >
+                  {controls(
+                    peoplePane || inInbox
+                      ? undefined
+                      : composing
+                        ? lead?.id
+                        : bot?.id,
+                    people.api,
+                    people.membersNotice,
+                  )}
+                </SettingsPane>
+              </MobileNavigation>
+            </div>
           </div>
         </div>
-        <SwipeBack
-          pane={chatPane}
-          enabled={!wide && chatVisible && exposed}
-          onBack={swipeBack}
-          preview={
-            underChat && revealInbox ? (
-              <Inbox
-                preview
-                state={inbox}
-                engine={engine}
-                asking={asking}
-                position={inboxPosition}
-                back={null}
-                onOpen={(item) => {
-                  openInboxItem(item, "inbox");
-                }}
-              />
-            ) : null
-          }
-        />
+        {swipeInbox && inboxContent !== null ? (
+          <div
+            ref={inboxPane}
+            role={inInbox ? "main" : undefined}
+            inert={!inInbox || settingsTab}
+            aria-hidden={!inInbox || settingsTab || undefined}
+            tabIndex={-1}
+            className={cn(
+              `
+                isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
+                edge-top edge-right edge-left bg-sidebar
+                focus:outline-none
+                data-edge-back:shadow-md
+              `,
+              !inInbox && "edge-back-under invisible",
+              inInbox &&
+                arrival.motion === "back" &&
+                "motion-safe:animate-pane-back",
+            )}
+          >
+            {inboxContent}
+          </div>
+        ) : null}
         <main
-          ref={chatPane}
+          ref={mainPane}
+          hidden={inboxActive}
           inert={settingsTab}
           aria-hidden={settingsTab || undefined}
           tabIndex={-1}
@@ -1486,8 +1524,8 @@ export function Workspace({
               max-lg:edge-top max-lg:edge-left
               lg:visible lg:col-start-2 lg:row-start-2 lg:bg-sidebar
             `,
-            !bar && "edge-bottom",
-            underChat && "max-lg:row-span-2 max-lg:row-start-1",
+            (!bar || fullHeight) && "edge-bottom",
+            fullHeight && "max-lg:row-span-2 max-lg:row-start-1",
             chatPaneRoot && "max-lg:bg-sidebar",
             settingsTab && "isolate",
             shown !== "chat" && "invisible",
@@ -1495,34 +1533,20 @@ export function Workspace({
               arrival.motion === "in" &&
               "motion-safe:animate-pane-in",
             chatPaneRoot &&
+              !inboxActive &&
               !settingsTab &&
               arrival.motion === "back" &&
               "motion-safe:animate-pane-back",
           )}
         >
           {inInbox ? (
-            <PaneContent
-              key="inbox"
-              fades={arrival.motion === "fade"}
-              tab={tabIn && !settingsTab}
-            >
-              <Inbox
-                state={inbox}
-                engine={engine}
-                asking={asking}
-                back={wide ? back : null}
-                position={wide ? null : inboxPosition}
-                remember={wide ? undefined : setInboxPosition}
-                onOpen={(item) => {
-                  openInboxItem(item, "inbox");
-                }}
-              />
-            </PaneContent>
+            inboxActive ? null : (
+              inboxContent
+            )
           ) : peoplePane ? (
             <PaneContent
               key={people.room ?? page}
               fades={arrival.motion === "fade"}
-              tab={tabIn && focusView === "friends"}
             >
               <PeoplePane
                 people={people}
@@ -1657,9 +1681,15 @@ export function Workspace({
           hidden={!settingsTab}
           className={cn(
             settingsTab && "isolate col-start-1 row-start-1 min-h-0 min-w-0",
+            settingsTab && fullHeight && "z-sticky",
             settingsTab &&
               (bar ? "flex flex-col" : "row-span-2 grid grid-rows-subgrid"),
-            settingsTab && tabIn && "motion-safe:animate-tab-in",
+            settingsTab &&
+              bar &&
+              `
+                bg-sidebar
+                has-data-edge-back:bg-transparent
+              `,
           )}
         />
       </PaneColumns>

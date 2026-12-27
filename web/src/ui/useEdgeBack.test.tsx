@@ -10,9 +10,8 @@ const WIDTH = 400;
 
 /** What stands in for one Web Animation; jsdom has none. */
 class Motion {
-  currentTime = 0;
   onfinish: (() => void) | null = null;
-  playing = true;
+  oncancel: (() => void) | null = null;
   canceled = false;
   readonly from: string;
   readonly to: string;
@@ -29,23 +28,15 @@ class Motion {
   /** Velocity in px/ms at the beginning of the slide. */
   get releaseSpeed() {
     const [, x, y] = /^cubic-bezier\(([^,]+),([^,]+)/.exec(this.easing) ?? [];
-    const px = (value: string) => parseFloat(value.replace("translateX(", ""));
+    const px = (value: string) =>
+      parseFloat(value.slice(value.indexOf("(") + 1));
     return (
       ((px(this.to) - px(this.from)) / this.span) * (Number(y) / Number(x))
     );
   }
 
-  pause() {
-    this.playing = false;
-  }
-
   cancel() {
     this.canceled = true;
-  }
-
-  /** How far along it is, 0 to 1. */
-  get progress() {
-    return this.currentTime / this.span;
   }
 }
 
@@ -85,7 +76,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   Reflect.deleteProperty(HTMLElement.prototype, "animate");
   document.documentElement.removeAttribute("data-croffle-ios");
   document.getSelection()?.removeAllRanges();
@@ -134,16 +124,18 @@ const ACROSS: readonly Point[] = [
 function Page({
   enabled = true,
   onBack,
-  onMoving,
+  detail = false,
   children,
 }: {
   readonly enabled?: boolean;
   readonly onBack: () => void;
-  readonly onMoving?: (moving: boolean) => void;
+  readonly detail?: boolean;
   readonly children?: ReactNode;
 }) {
-  const surface = useRef<HTMLElement>(null);
-  useEdgeBack(surface, enabled, onBack, onMoving);
+  const home = useRef<HTMLElement>(null);
+  const active = useRef<HTMLElement>(null);
+  const surface = detail ? active : home;
+  useEdgeBack(surface, enabled, onBack);
   return (
     <main ref={surface}>
       <p>Hello</p>
@@ -175,40 +167,46 @@ function land() {
   motions.at(-1)?.onfinish?.();
 }
 
-/** Expects that a touch left the page alone. */
-function expectUntouched(onBack: () => void, surface: Element) {
-  expect(motions).toHaveLength(0);
+function expectResting(surface: HTMLElement) {
   expect(surface).not.toHaveAttribute("data-edge-back");
+  expect(surface.style.transform).toBe("");
+  expect(surface.style.transitionProperty).toBe("");
+}
+
+/** Expects that a touch left the page alone. */
+function expectUntouched(onBack: () => void, surface: HTMLElement) {
+  expect(motions).toHaveLength(0);
+  expectResting(surface);
   expect(onBack).not.toHaveBeenCalled();
 }
 
 /** Expects that the surface slides home and stays. */
-function expectReturn(onBack: () => void, surface: Element) {
-  expect(motions.at(-1)?.to).toBe("translateX(0px)");
+function expectReturn(onBack: () => void, surface: HTMLElement) {
+  expect(motions.at(-1)?.to).toBe("translate3d(0px, 0px, 0px)");
   land();
   expect(onBack).not.toHaveBeenCalled();
-  expect(surface).not.toHaveAttribute("data-edge-back");
+  expectResting(surface);
   expect(motions.every(({ canceled }) => canceled)).toBe(true);
 }
 
 describe("useEdgeBack", () => {
-  it("moves to the latest point each frame, and goes back once it is off", () => {
-    vi.useFakeTimers();
+  it("tracks each move immediately, then slides off once before going back", () => {
     const { onBack, surface, text } = show();
     touch("touchStart", text, [[5, 300]], 0);
     expect(touch("touchMove", text, [[75, 304]], 8)).toBe(false);
     expect(surface).toHaveAttribute("data-edge-back", "");
-    expect(motions[0]?.playing).toBe(false);
+    expect(surface.style.transitionProperty).toBe("none");
+    expect(surface.style.transform).toBe("translate3d(60px, 0px, 0px)");
     expect(touch("touchMove", text, [[115, 304]], 12)).toBe(false);
-    expect(motions[0]?.progress).toBe(0);
-    vi.advanceTimersToNextFrame();
-    expect(motions[0]?.progress).toBeCloseTo(100 / WIDTH);
+    expect(surface.style.transform).toBe("translate3d(100px, 0px, 0px)");
     touch("touchMove", text, [[315, 304]], 200);
-    vi.advanceTimersToNextFrame();
-    expect(motions[0]?.progress).toBeCloseTo(300 / WIDTH);
+    expect(surface.style.transform).toBe("translate3d(300px, 0px, 0px)");
+    expect(motions).toHaveLength(0);
 
     touch("touchEnd", text, [], 400);
-    expect(motions.at(-1)?.to).toBe("translateX(400px)");
+    expect(motions).toHaveLength(1);
+    expect(motions[0]?.from).toBe("translate3d(300px, 0px, 0px)");
+    expect(motions[0]?.to).toBe("translate3d(400px, 0px, 0px)");
     expect(motions.at(-1)?.releaseSpeed).toBe(0);
     expect(onBack).not.toHaveBeenCalled();
     onBack.mockImplementation(() => {
@@ -218,12 +216,11 @@ describe("useEdgeBack", () => {
     });
     land();
     expect(onBack).toHaveBeenCalledOnce();
-    expect(surface).not.toHaveAttribute("data-edge-back");
-    expect(motions.every(({ canceled }) => canceled)).toBe(true);
+    expectResting(surface);
+    expect(motions[0]?.canceled).toBe(true);
   });
 
-  it("continues a flick between frames without an old frame moving the slide", () => {
-    vi.useFakeTimers();
+  it("continues a flick from the last point reported on lift", () => {
     const { text, onBack } = show();
     touch("touchStart", text, [[5, 300]], 0);
     touch("touchMove", text, [[85, 300]], 80);
@@ -232,10 +229,8 @@ describe("useEdgeBack", () => {
       changedTouches: [{ clientX: 125 } as Touch],
     });
     const slide = motions.at(-1);
-    expect(slide?.from).toBe("translateX(110px)");
+    expect(slide?.from).toBe("translate3d(110px, 0px, 0px)");
     expect(slide?.releaseSpeed).toBeCloseTo(1, 1);
-    vi.advanceTimersToNextFrame();
-    expect(slide?.progress).toBe(0);
     land();
     expect(onBack).toHaveBeenCalledOnce();
   });
@@ -246,16 +241,90 @@ describe("useEdgeBack", () => {
     Object.defineProperty(surface, "getAnimations", {
       value: () => [{ animationName: "pane-in", finish }],
     });
-    vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(12, 0, WIDTH, 800),
-    );
-    swipe(text, [
+    const bounds = vi
+      .spyOn(surface, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(12, 0, WIDTH, 800));
+    const at = drag(text, [
       [5, 300],
+      [40, 300],
       [210, 300],
     ]);
+    expect(bounds).toHaveBeenCalledOnce();
     expect(finish).toHaveBeenCalledOnce();
-    expect(motions.at(-1)?.from).toBe("translateX(207px)");
+    expect(surface.style.transform).toBe("translate3d(207px, 0px, 0px)");
+    touch("touchEnd", text, [], at);
+    expect(motions.at(-1)?.from).toBe("translate3d(207px, 0px, 0px)");
     expectReturn(onBack, surface);
+  });
+
+  it.each([1, 4])(
+    "claims the exposed edge at x=%i on the way in, before any drag",
+    (x) => {
+      const onBack = vi.fn();
+      const { container } = render(<Page onBack={onBack} />);
+      const surface = screen.getByRole("main");
+      const finish = vi.fn();
+      Object.defineProperty(surface, "getAnimations", {
+        value: () => [{ animationName: "pane-in", finish }],
+      });
+      // The pane can catch up to the point hit on its host by the time
+      // touchstart runs. The first move still uses its current position.
+      vi.spyOn(surface, "getBoundingClientRect")
+        .mockReturnValueOnce(new DOMRect(x === 1 ? 16 : 3, 0, WIDTH, 800))
+        .mockReturnValue(new DOMRect(2, 0, WIDTH, 800));
+      touch("touchStart", container, [[x, 300]], 0);
+      expect(touch("touchMove", container, [[x + 58, 300]], 24)).toBe(false);
+      expect(finish).toHaveBeenCalledOnce();
+      expect(surface.style.transform).toBe("translate3d(50px, 0px, 0px)");
+      touch("touchEnd", container, [], 36);
+      land();
+      expect(onBack).toHaveBeenCalledOnce();
+      expectResting(surface);
+    },
+  );
+
+  it("catches a returning pane from the exposed edge without hiding the page behind it", () => {
+    const onBack = vi.fn();
+    const { container } = render(<div data-testid="slot" />);
+    const slot = screen.getByTestId("slot");
+    slot.style.display = "contents";
+    render(<Page onBack={onBack} />, { container: slot });
+    const surface = screen.getByRole("main");
+    swipe(surface, [
+      [5, 300],
+      [150, 300],
+    ]);
+    const returning = motions[0];
+    const bounds = vi.spyOn(surface, "getBoundingClientRect");
+    bounds.mockReturnValueOnce(new DOMRect(90, 0, WIDTH, 800));
+    touch("touchStart", container, [[5, 300]], 220);
+    expect(returning?.canceled).toBe(false);
+    bounds.mockReturnValue(new DOMRect(55, 0, WIDTH, 800));
+    touch("touchMove", container, [[60, 300]], 240);
+    expect(returning?.canceled).toBe(true);
+    expect(surface.style.transform).toBe("translate3d(100px, 0px, 0px)");
+    touch("touchMove", container, [[255, 300]], 300);
+    touch("touchEnd", container, [], 400);
+    returning?.onfinish?.();
+    returning?.oncancel?.();
+    expect(surface).toHaveAttribute("data-edge-back");
+    expect(motions).toHaveLength(2);
+    expect(motions[1]?.from).toBe("translate3d(295px, 0px, 0px)");
+    expect(motions[1]?.canceled).toBe(false);
+    land();
+    expect(onBack).toHaveBeenCalledOnce();
+    expectResting(surface);
+  });
+
+  it("does not start a second swipe over a pane already leaving", () => {
+    const { text, surface, onBack } = show();
+    swipe(text, ACROSS);
+    swipe(text, ACROSS);
+    expect(motions).toHaveLength(1);
+    land();
+    land();
+    expect(onBack).toHaveBeenCalledOnce();
+    expectResting(surface);
   });
 
   it("takes a reversal at lift back home from the final finger position", () => {
@@ -265,7 +334,7 @@ describe("useEdgeBack", () => {
     touch("touchEnd", text, [], 220, {
       changedTouches: [{ clientX: 245 } as Touch],
     });
-    expect(motions.at(-1)?.from).toBe("translateX(230px)");
+    expect(motions.at(-1)?.from).toBe("translate3d(230px, 0px, 0px)");
     expect(motions.at(-1)?.releaseSpeed).toBeLessThan(-1);
     expectReturn(onBack, surface);
   });
@@ -347,20 +416,17 @@ describe("useEdgeBack", () => {
   it.each(["cancel", "blur", "unmount"])(
     "drops the revealed pane on %s",
     (how) => {
-      const onMoving = vi.fn();
-      const onBack = vi.fn();
-      const { unmount } = render(<Page onBack={onBack} onMoving={onMoving} />);
-      const text = screen.getByText("Hello");
+      const { onBack, text, surface, unmount } = show();
       const at = drag(text, ACROSS);
-      expect(onMoving).toHaveBeenCalledExactlyOnceWith(true);
+      expect(surface).toHaveAttribute("data-edge-back");
       if (how === "cancel") {
         touch("touchCancel", text, [], at);
-        expect(onMoving).toHaveBeenCalledOnce();
+        expect(surface).toHaveAttribute("data-edge-back");
         land();
       } else if (how === "blur") {
         fireEvent(window, new Event("blur"));
       } else unmount();
-      expect(onMoving.mock.calls).toEqual([[true], [false]]);
+      expectResting(surface);
       touch("touchEnd", text, [], at);
       land();
       expect(onBack).not.toHaveBeenCalled();
@@ -373,7 +439,7 @@ describe("useEdgeBack", () => {
     touch("touchCancel", text, [], at, {
       changedTouches: [{ clientX: 300 } as Touch],
     });
-    expect(motions.at(-1)?.from).toBe("translateX(285px)");
+    expect(motions.at(-1)?.from).toBe("translate3d(285px, 0px, 0px)");
     expectReturn(onBack, surface);
   });
 
@@ -592,7 +658,61 @@ describe("useEdgeBack", () => {
     const at = drag(text, ACROSS);
     window.history.pushState(null, "", "/chats/3");
     touch("touchEnd", text, [], at);
-    expectReturn(onBack, surface);
+    expectResting(surface);
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
+  it("resets a reused pane before a new route can be moved by the old slide", () => {
+    const onBack = vi.fn();
+    const view = render(<Page onBack={onBack} />);
+    const surface = screen.getByRole("main");
+    swipe(surface, ACROSS);
+    const first = motions[0];
+    window.history.pushState(null, "", "/chats/2");
+    view.rerender(<Page onBack={onBack} />);
+    expectResting(surface);
+    expect(first?.canceled).toBe(true);
+
+    window.history.pushState(null, "", "/");
+    view.rerender(<Page onBack={onBack} />);
+    drag(surface, ACROSS);
+    first?.onfinish?.();
+    first?.oncancel?.();
+    expect(surface.style.transform).toBe("translate3d(265px, 0px, 0px)");
+    expect(onBack).not.toHaveBeenCalled();
+    touch("touchEnd", surface, [], 300);
+    land();
+    expect(onBack).toHaveBeenCalledOnce();
+    expectResting(surface);
+  });
+
+  it("drops a detail's pending Back when its list takes over the same pane and URL", () => {
+    const detailBack = vi.fn();
+    const listBack = vi.fn();
+    const view = render(<Page onBack={detailBack} detail />);
+    const surface = screen.getByRole("main");
+    swipe(surface, ACROSS);
+    view.rerender(<Page onBack={listBack} />);
+    land();
+    expectResting(surface);
+    expect(detailBack).not.toHaveBeenCalled();
+    expect(listBack).not.toHaveBeenCalled();
+    swipe(surface, ACROSS);
+    land();
+    expect(listBack).toHaveBeenCalledOnce();
+  });
+
+  it("restores the original styles if the browser cancels the slide", () => {
+    const { text, surface, onBack } = show();
+    surface.style.transform = "translateX(0px)";
+    surface.style.transitionProperty = "opacity";
+    swipe(text, ACROSS);
+    motions[0]?.oncancel?.();
+    land();
+    expect(surface.style.transform).toBe("translateX(0px)");
+    expect(surface.style.transitionProperty).toBe("opacity");
+    expect(surface).not.toHaveAttribute("data-edge-back");
+    expect(onBack).not.toHaveBeenCalled();
   });
 
   it.each(["disabled", "unmounted"] as const)(
@@ -602,11 +722,10 @@ describe("useEdgeBack", () => {
       const at = drag(text, ACROSS);
       if (how === "disabled") disable();
       else unmount();
-      expect(surface).not.toHaveAttribute("data-edge-back");
+      expectResting(surface);
       touch("touchEnd", text, [], at);
       land();
-      expect(motions).toHaveLength(1);
-      expect(motions[0]?.canceled).toBe(true);
+      expect(motions).toHaveLength(0);
       expect(onBack).not.toHaveBeenCalled();
     },
   );
@@ -620,14 +739,21 @@ describe("useEdgeBack", () => {
     expect(surface).not.toHaveAttribute("data-edge-back");
   });
 
-  it("goes back without a slide when motion is reduced", () => {
+  it("tracks the finger but never slides when motion is reduced", () => {
     reduced = true;
     const { onBack, surface, text } = show();
+    drag(text, ACROSS);
+    expect(surface.style.transform).toBe("translate3d(265px, 0px, 0px)");
+    touch("touchCancel", text, [], 300);
+    expectResting(surface);
+    expect(onBack).not.toHaveBeenCalled();
+    onBack.mockImplementation(() => {
+      expect(surface.style.transform).toBe("translate3d(400px, 0px, 0px)");
+    });
     swipe(text, ACROSS);
     expect(onBack).toHaveBeenCalledOnce();
-    expect(motions).toHaveLength(1);
-    expect(motions[0]?.canceled).toBe(true);
-    expect(surface).not.toHaveAttribute("data-edge-back");
+    expect(motions).toHaveLength(0);
+    expectResting(surface);
   });
 
   it("does nothing outside the iOS app", () => {

@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Search, UserPlus } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, cn, Input } from "../../ui";
+import { Button, cn, LiveSearchInput } from "../../ui";
 import type { Bot } from "../connection";
 import { searchKey } from "../roster/TreeDialogModel";
 import { AccountForm } from "./AccountForms";
@@ -85,16 +85,10 @@ function Directory({
             pointer-events-none absolute left-3 size-4 text-muted-foreground
           "
         />
-        <Input
-          type="search"
+        <LiveSearchInput
           aria-label="Search friends"
           placeholder="Search by name or @username"
-          autoComplete="off"
-          spellCheck={false}
-          className="
-            rounded-xl pl-10
-            max-lg:text-lg
-          "
+          className="rounded-xl pl-10"
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);

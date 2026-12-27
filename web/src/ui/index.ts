@@ -32,7 +32,7 @@ export {
   type BottomSheetContentProps,
   type DialogContentProps,
 } from "./dialog";
-export { Input, type InputProps } from "./input";
+export { Input, LiveSearchInput, type InputProps } from "./input";
 export { place, type Anchor } from "./place";
 export {
   useLongPress,

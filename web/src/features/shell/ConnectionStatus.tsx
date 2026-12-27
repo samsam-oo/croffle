@@ -1,7 +1,7 @@
 import type { Engine } from "../connection";
 import { cn } from "../../ui";
 
-/** What the strip says while the device is not connected; nothing once it is. */
+/** What to show while the device is not connected; nothing once it is. */
 const labels: Readonly<
   Partial<
     Record<Engine["status"], { readonly name: string; readonly tone: string }>
@@ -12,10 +12,8 @@ const labels: Readonly<
 };
 
 /**
- * The connection while it is not up: a thin indeterminate progress strip over
- * the top edge of the workspace, so it takes no space, and a polite status
- * for assistive technology. A connected device shows nothing. Rendered
- * inside a positioned box, so the visually hidden status stays contained.
+ * Dots on narrow screens, a strip on wide ones. The overlay takes no space
+ * and keeps the visually hidden, polite status inside the workspace.
  */
 export function ConnectionStatus({
   status,
@@ -32,8 +30,10 @@ export function ConnectionStatus({
         <div
           role="progressbar"
           aria-label={label.name}
-          className={cn("progress-strip", label.tone)}
-        />
+          className={cn("lg:progress-strip", label.tone)}
+        >
+          <span />
+        </div>
       )}
     </div>
   );

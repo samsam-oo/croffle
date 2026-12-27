@@ -15,6 +15,8 @@
  * falls back to the dynamic viewport.
  */
 
+import { inIosApp } from "./ios";
+
 /** The visual viewport readings used, as `VisualViewport` reports them. */
 export interface VisibleViewport extends EventTarget {
   readonly height: number;
@@ -59,21 +61,25 @@ export function visibleAreaRule(area: VisibleArea) {
  * Hands `write` the rule for the visible area now and whenever the viewport
  * resizes (keyboard, browser bars, rotation) or pans, only when the rule
  * changes and never while pinch-zoomed. Viewport events already arrive once
- * per rendered frame, so the rule is written in the same frame. Returns the
+ * per rendered frame, so the rule is written in the same frame. `resize`
+ * also sees width-only resizes, which don't change the rule. Returns the
  * function that stops listening.
  */
 export function trackVisibleArea(
   viewport: VisibleViewport,
   write: (rule: string) => void,
+  resize?: (height: number) => void,
 ) {
-  let written = "";
-  const update = () => {
+  let written: VisibleArea | null = null;
+  const update = (event?: Event) => {
     const area = visibleArea(viewport);
     if (area === null) return;
-    const rule = visibleAreaRule(area);
-    if (rule === written) return;
-    written = rule;
-    write(rule);
+    if (event?.type === "resize" || area.height !== written?.height) {
+      resize?.(area.height);
+    }
+    if (area.height === written?.height && area.top === written.top) return;
+    written = area;
+    write(visibleAreaRule(area));
   };
   update();
   viewport.addEventListener("resize", update);
@@ -97,11 +103,44 @@ export function showVisibleArea(): (() => void) | null {
   if (!viewport || !("adoptedStyleSheets" in document)) return null;
   const sheet = new CSSStyleSheet();
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-  const stop = trackVisibleArea(viewport, (rule) => {
-    sheet.replaceSync(rule);
-  });
+
+  // No browser bars in the iOS app: ignore only rounding there, so the
+  // tabs don't ride the keyboard through the first or last few frames.
+  const toleratedLoss = inIosApp() ? 2 : 100;
+
+  // Safari can pan by the keyboard's entire height, so compare heights,
+  // not bottom edges. Android can shrink innerHeight too: retain the
+  // pre-keyboard height through successive resizes, but not a rotation.
+  let width = window.innerWidth;
+  let fullHeight = 0;
+  let open = false;
+  const updateKeyboard = (height: number) => {
+    if (width !== window.innerWidth) {
+      width = window.innerWidth;
+      fullHeight = 0;
+    }
+    // Focus allows a keyboard to open, but doesn't tell us when it closes:
+    // blur may come first, or Android's Back may leave the field focused.
+    fullHeight =
+      open || document.activeElement?.matches(":read-write")
+        ? Math.max(fullHeight, window.innerHeight, height)
+        : height;
+    const next = fullHeight - height > toleratedLoss;
+    if (next === open) return;
+    open = next;
+    if (!open) fullHeight = height;
+    document.documentElement.toggleAttribute("data-keyboard-open", open);
+  };
+  const stop = trackVisibleArea(
+    viewport,
+    (rule) => {
+      sheet.replaceSync(rule);
+    },
+    updateKeyboard,
+  );
   return () => {
     stop();
+    document.documentElement.removeAttribute("data-keyboard-open");
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
       (adopted) => adopted !== sheet,
     );
