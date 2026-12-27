@@ -284,6 +284,7 @@ export function Roster({
   if (!wide && request !== undefined) setRequest(undefined);
   if (wide && query !== "") setQuery("");
   const scroller = useRef<HTMLDivElement>(null);
+  const firstPin = useRef<HTMLHeadingElement>(null);
   const scrollEnd = useRef<HTMLDivElement>(null);
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -604,11 +605,13 @@ export function Roster({
         ]
       : [];
 
+  const results = query.trim() === "" ? null : search(explorer, names, query);
   const drag = useTreeDrag({
     list: scroller,
+    firstPin,
     explorer,
-    canChange,
-    isOpen: (folderId) => !closed.has(folderId),
+    canChange: canChange && results === null,
+    closed,
     expand: (folderId) => {
       toggle(folderId, true);
     },
@@ -863,7 +866,6 @@ export function Roster({
     return places;
   };
 
-  const results = query.trim() === "" ? null : search(explorer, names, query);
   const sharedRows =
     shared === undefined
       ? undefined
@@ -937,6 +939,7 @@ export function Roster({
         "
       >
         <h3
+          ref={firstPin}
           {...drag.bindPin(true)}
           className={cn(
             `
@@ -1184,11 +1187,9 @@ export function Roster({
           space, even when the keyboard leaves the whole pane scrolling. */}
       <div
         ref={scroller}
-        data-dragging={drag.dragging ? "" : undefined}
         className={cn(
           `
-            group/roster roster-scroll flex min-h-20 grow basis-0 flex-col
-            overflow-y-auto
+            roster-scroll flex min-h-20 grow basis-0 flex-col overflow-y-auto
             lg:min-h-0
           `,
           !wide

@@ -965,7 +965,9 @@ like tabs, in an order you set and your devices share (proposed
 - **Titles** are made in the background from that first message. Rename a
   chat with F2 or from "Actions for <title>"; your name always stays.
 - **Order, pins, and folders:** drag a chat or folder between chat rows
-  (long press first on a phone). A line shows where it will go.
+  (long press first on a phone). You can drop anywhere across the list,
+  even in the indent beside nested chats. A line shows where it will go.
+  To swap places with an adjacent chat, drop on its center.
   On a folder row, even when expanded,
   drop on the top third to place it before the folder, the middle third
   to move it inside, or the bottom third to place it after the folder

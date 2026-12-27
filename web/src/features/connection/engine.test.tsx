@@ -4395,17 +4395,17 @@ describe("dropping chats before the engine answers", () => {
     const target = chat(4);
     const line = target.closest("[data-drop-line]");
     if (line === null) throw new Error("No drop line for Chat 4");
-    const bounds = vi.spyOn(line, "getBoundingClientRect").mockReturnValue({
-      top: 0,
-      height: 20,
-    } as DOMRect);
-    Object.defineProperty(document, "elementFromPoint", {
-      configurable: true,
-      value: () => target,
-    });
+    const scroller = line.closest(".roster-scroll");
+    if (scroller === null) throw new Error("No roster scroller");
+    const viewport = vi
+      .spyOn(scroller, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 0, 240, 200));
+    const bounds = vi
+      .spyOn(line, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(8, 0, 224, 20));
     onTestFinished(() => {
       bounds.mockRestore();
-      Reflect.deleteProperty(document, "elementFromPoint");
+      viewport.mockRestore();
     });
     const pointer = {
       pointerId: 1,

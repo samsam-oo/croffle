@@ -1003,42 +1003,44 @@ describe("Roster organize", () => {
   });
 });
 
-/** The whole row takes a drop, including the actions at its end. */
-function placeTarget(target: HTMLElement, top = 0) {
-  const line = target.closest("[data-drop-line]") ?? target;
-  vi.spyOn(line, "getBoundingClientRect").mockReturnValue({
-    top,
-    bottom: top + 20,
-    height: 20,
-  } as DOMRect);
+const dropAreas = "[data-drop-line], [data-drop-after], [data-pin-target]";
+
+/**
+ * jsdom has no layout. Stack the targets in document order. The direct
+ * gestures start with the pinned heading, two chats and both strips scrolled
+ * away, putting Standup at y=0. Pin gestures need the whole pane.
+ */
+function layOut(whole = false) {
+  const pane = document.querySelector(".roster-scroll");
+  if (pane === null) throw new Error("No roster scroller");
+  const top = whole ? 40 : 0;
+  vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, top, 320, 300),
+  );
+  let y = whole ? top : -(3 * 20 + 2 * 12);
+  for (const area of document.querySelectorAll<HTMLElement>(dropAreas)) {
+    const gap = area.hasAttribute("data-drop-after");
+    const strip = area.hasAttribute("data-pin-target") && area.tagName !== "H3";
+    const height = gap ? 8 : strip ? 12 : 20;
+    const left = area.closest('[role="group"]') ? 20 : 8;
+    const inside = pane.contains(area);
+    vi.spyOn(area, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(left, inside ? y : top - height, 320 - 2 * left, height),
+    );
+    if (inside) y += height;
+  }
 }
 
-/** jsdom has no layout or hit testing. */
-function hitTest(at: (x: number, y: number) => Element | null) {
-  Object.defineProperty(document, "elementFromPoint", {
-    configurable: true,
-    value: at,
-  });
-}
-
-/** Lays out the open rows from the top, 20 pixels each; none below 80. */
-function layOut() {
-  const rows = [standup(), work(), notes(), trip()];
-  rows.forEach((each, index) => {
-    placeTarget(each, index * 20);
-  });
-  hitTest((_x, y) => rows[Math.floor(y / 20)] ?? null);
-}
-
-function pointAt(target: HTMLElement, top = 0) {
-  placeTarget(target, top);
-  hitTest(() => target);
+function targetY(target: HTMLElement, offset: number) {
+  const area = target.closest(dropAreas) ?? target;
+  return area.getBoundingClientRect().top + offset;
 }
 
 function mouseAt(
   kind: "pointerDown" | "pointerMove" | "pointerUp" | "pointerCancel",
   target: Element,
   y: number,
+  x = 100,
 ) {
   fireEvent[kind](target, {
     pointerId: 1,
@@ -1046,7 +1048,7 @@ function mouseAt(
     isPrimary: true,
     button: 0,
     buttons: kind === "pointerDown" || kind === "pointerMove" ? 1 : 0,
-    clientX: 10,
+    clientX: x,
     clientY: y,
   });
 }
@@ -1061,14 +1063,14 @@ function touchAt(
   kind: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
   target: Element,
   y: number,
-  init: EventInit = {},
+  { x = 100, ...init }: EventInit & { x?: number } = {},
 ): boolean {
   const event = createEvent[kind](target, init);
   Object.defineProperty(event, "touches", {
     value:
       kind === "touchEnd" || kind === "touchCancel"
         ? []
-        : [{ clientX: 0, clientY: y }],
+        : [{ clientX: x, clientY: y }],
   });
   return fireEvent(target, event);
 }
@@ -1085,11 +1087,9 @@ describe("Roster long press", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(haptic).mockClear();
-    hitTest(() => null);
   });
   afterEach(() => {
     vi.useRealTimers();
-    Reflect.deleteProperty(document, "elementFromPoint");
   });
   const wait = (ms: number) => {
     act(() => {
@@ -1212,11 +1212,11 @@ describe("Roster long press", () => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree);
     layOut();
-    hitTest(() => row("Actions for Work"));
+    const y = targetY(row("Actions for Work"), 10);
     touchAt("touchStart", trip(), 70);
     wait(400);
-    touchAt("touchMove", trip(), 30);
-    touchAt("touchEnd", trip(), 30);
+    touchAt("touchMove", trip(), y, { x: 300 });
+    touchAt("touchEnd", trip(), y, { x: 300 });
     expect(changeTree).toHaveBeenCalledExactlyOnceWith(intoWork);
   });
 
@@ -1267,12 +1267,12 @@ describe("Roster long press", () => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree);
     layOut();
-    touchAt("touchStart", trip(), 62);
+    touchAt("touchStart", standup(), 18);
     wait(400);
-    touchAt("touchMove", trip(), 58);
+    touchAt("touchMove", standup(), 22);
     // Nor does letting go open the chat.
-    expect(touchAt("touchEnd", trip(), 58)).toBe(false);
-    expect(trip()).not.toHaveAttribute("data-source");
+    expect(touchAt("touchEnd", standup(), 22)).toBe(false);
+    expect(standup()).not.toHaveAttribute("data-source");
 
     touchAt("touchStart", trip(), 70);
     wait(400);
@@ -1363,10 +1363,6 @@ describe("Roster long press", () => {
 });
 
 describe("Roster moves", () => {
-  afterEach(() => {
-    Reflect.deleteProperty(document, "elementFromPoint");
-  });
-
   const edges = () =>
     Array.from(
       document.querySelectorAll<HTMLElement>("[data-edge]"),
@@ -1560,6 +1556,85 @@ describe("Roster moves", () => {
       vi.useRealTimers();
     });
 
+    it.each([
+      ["chat", trip, 41],
+      ["folder", work, 5],
+    ] as const)(
+      "inserts a %s before a nested chat from the indentation gutter",
+      (kind, source, id) => {
+        const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+        show(changeTree, siblings);
+        const drag = lift(source());
+        drag.over(notes(), 4);
+        expect(edges()).toEqual(["before"]);
+        expect(changeTree).not.toHaveBeenCalled();
+        drag.drop();
+        expect(changeTree).toHaveBeenCalledExactlyOnceWith(
+          { op: "move", kind, id, folder_id: 6 },
+          {
+            op: "reorder",
+            kind,
+            id,
+            target_kind: "chat",
+            target_id: 40,
+            after: false,
+          },
+        );
+      },
+    );
+
+    it("clears the insertion line and cancels outside the pane at the same height", () => {
+      const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+      show(changeTree, siblings);
+      const drag = lift(trip());
+      drag.over(notes(), 4);
+      expect(edges()).toEqual(["before"]);
+      drag.over(notes(), 321);
+      expect(edges()).toEqual([]);
+      drag.drop();
+      expect(changeTree).not.toHaveBeenCalled();
+      expect(lifted()).toBeNull();
+    });
+
+    const adjacent = {
+      ...tree,
+      chats: tree.chats.map((each) => ({ ...each, folderId: null })),
+    };
+
+    it.each([
+      ["up", 10, trip, notes, 41, 40, false],
+      ["down", 10, notes, trip, 40, 41, true],
+      ["down", 9, notes, trip, 40, 41, true],
+    ] as const)(
+      "moves %s when dropped in the middle third of the adjacent chat at offset %i",
+      (_, offset, source, target, id, targetId, after) => {
+        const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+        show(changeTree, adjacent);
+        const drag = lift(source(), offset);
+        drag.over(target());
+        expect(edges()).toEqual([after ? "after" : "before"]);
+        drag.drop();
+        expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+          op: "reorder",
+          kind: "chat",
+          id,
+          target_kind: "chat",
+          target_id: targetId,
+          after,
+        });
+      },
+    );
+
+    it("leaves adjacent chats in place at their existing seam", () => {
+      const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+      show(changeTree, adjacent);
+      const drag = lift(notes(), 1);
+      drag.over(trip());
+      expect(edges()).toEqual([]);
+      drag.drop();
+      expect(changeTree).not.toHaveBeenCalled();
+    });
+
     it("drops after the expanded folder, not inside its last child", () => {
       const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
       show(changeTree, siblings);
@@ -1601,7 +1676,7 @@ describe("Roster moves", () => {
           ],
         });
         const drag = lift(source());
-        drag.over(row("Actions for Trip"));
+        drag.over(row("Actions for Trip"), 300);
         expect(edges()).toEqual(["before"]);
         drag.drop();
         expect(changeTree).toHaveBeenCalledExactlyOnceWith({
@@ -1680,47 +1755,57 @@ describe("Roster moves", () => {
 
 /** A drag under way: it rests on a target, then lets go there or gives up. */
 interface Lifted {
-  readonly over: (target: HTMLElement) => void;
+  readonly over: (target: HTMLElement, x?: number) => void;
   readonly drop: () => void;
   readonly cancel: () => void;
 }
 
-function liftByMouse(source: HTMLElement, y = 5): Lifted {
-  pointAt(source, 90);
-  mouseAt("pointerDown", source, 100);
-  mouseAt("pointerMove", source, 90);
+function liftByMouse(source: HTMLElement, offset = 5): Lifted {
+  layOut(true);
+  let x = 100;
+  let y = targetY(source, 10);
+  mouseAt("pointerDown", source, y);
+  y -= 9;
+  mouseAt("pointerMove", source, y);
   return {
-    over: (target) => {
-      pointAt(target);
-      mouseAt("pointerMove", target, y);
+    over: (target, at = 100) => {
+      layOut(true);
+      x = at;
+      y = targetY(target, offset);
+      mouseAt("pointerMove", document.body, y, x);
     },
     drop: () => {
-      mouseAt("pointerUp", document.body, y);
+      mouseAt("pointerUp", document.body, y, x);
     },
     cancel: () => {
       fireEvent.keyDown(document.body, { key: "Escape" });
-      mouseAt("pointerUp", document.body, y);
+      mouseAt("pointerUp", document.body, y, x);
     },
   };
 }
 
 /** Needs fake timers, for the long press. */
-function liftByFinger(source: HTMLElement, y = 5): Lifted {
-  touchAt("touchStart", source, 100);
+function liftByFinger(source: HTMLElement, offset = 5): Lifted {
+  layOut(true);
+  let x = 100;
+  let y = targetY(source, 10);
+  touchAt("touchStart", source, y);
   act(() => {
     vi.advanceTimersByTime(400);
   });
   return {
-    over: (target) => {
-      pointAt(target);
-      touchAt("touchMove", source, y);
+    over: (target, at = 100) => {
+      layOut(true);
+      x = at;
+      y = targetY(target, offset);
+      touchAt("touchMove", source, y, { x });
     },
     drop: () => {
-      touchAt("touchEnd", source, y);
+      touchAt("touchEnd", source, y, { x });
     },
     cancel: () => {
       fireEvent.keyDown(document.body, { key: "Escape" });
-      touchAt("touchEnd", source, y);
+      touchAt("touchEnd", source, y, { x });
     },
   };
 }
@@ -1731,7 +1816,6 @@ describe("Roster pinned divider", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
-    Reflect.deleteProperty(document, "elementFromPoint");
   });
 
   /** The same tree with only the chats of `ids` pinned. */
