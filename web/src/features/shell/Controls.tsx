@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 
+import { cn } from "../../ui";
 import type { Engine } from "../connection";
 import { displayLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
@@ -8,12 +9,14 @@ import type { Notifications } from "../settings/useNotifications";
 import type { Telemetry } from "../settings/useTelemetry";
 import type { Theme } from "../theme/theme";
 import { deviceName } from "./DevicesList";
-import { DisconnectDialog } from "./DisconnectDialog";
+import { useDisconnect } from "./DisconnectDialog";
+import { MobileNavigation } from "./MobileNavigation";
 import { ThemeToggle } from "./ThemeToggle";
 
 /**
- * The rail footer beside Friends. Keep the pending node count together with
- * Settings as the controls spread out. The count opens Nodes directly.
+ * In the rail, keep the pending node count together with Settings as the
+ * controls spread out. In the bottom bar, Settings opens the rest of the
+ * controls, including the shortcut to pending nodes.
  */
 export function Controls({
   engine,
@@ -53,11 +56,21 @@ export function Controls({
   readonly theme: Theme;
   readonly onToggleTheme: () => void;
 }) {
+  const mobile = useContext(MobileNavigation);
   const { devices } = engine;
   const currentId = engine.deviceId > 0n ? Number(engine.deviceId) : null;
   const linked = devices.find(
     ({ linked_device_id: owner }) => owner === currentId,
   );
+  const disconnect = useDisconnect({
+    mobile,
+    node:
+      linked === undefined
+        ? null
+        : (displayLabels(devices, deviceName).get(linked.id) ??
+          deviceName(linked)),
+    onDisconnect: engine.disconnect,
+  });
   const deviceProps = {
     devices,
     currentId,
@@ -67,8 +80,9 @@ export function Controls({
   };
   return (
     <>
-      <span className="flex items-center">
+      <span className={cn(mobile ? "contents" : "flex items-center")}>
         <SettingsDialog
+          disconnect={disconnect.listButton}
           people={people}
           peopleNotice={peopleNotice}
           telemetry={telemetry}
@@ -95,16 +109,8 @@ export function Controls({
           online={engine.status === "online"}
         />
       </span>
-      <ThemeToggle theme={theme} onToggle={onToggleTheme} />
-      <DisconnectDialog
-        node={
-          linked === undefined
-            ? null
-            : (displayLabels(devices, deviceName).get(linked.id) ??
-              deviceName(linked))
-        }
-        onDisconnect={engine.disconnect}
-      />
+      {mobile ? null : <ThemeToggle theme={theme} onToggle={onToggleTheme} />}
+      {disconnect.dialog}
     </>
   );
 }

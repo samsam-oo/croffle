@@ -775,7 +775,7 @@ function storageSnapshot(page) {
 /**
  * Web storage holds nothing but the preferences saved on this browser: the
  * theme, as `light` or `dark`, and `theme` when given; the bot list's width
- * alone, and none when `panes` is null; and Compact Mode only as `false`.
+ * alone, and none when `panes` is null; and Compact Mode as a boolean.
  */
 function assertOnlyPreferences(storage, stage, theme, panes) {
   check(
@@ -785,8 +785,8 @@ function assertOnlyPreferences(storage, stage, theme, panes) {
     `${stage}: localStorage holds more than the theme, the bot list's width, and Compact Mode`,
   );
   check(
-    storage.compact === null || storage.compact === "false",
-    `${stage}: the saved Compact Mode is not false`,
+    storage.compact === null || ["true", "false"].includes(storage.compact),
+    `${stage}: the saved Compact Mode is neither true nor false`,
   );
   check(
     storage.panes === null || validPaneEntry(storage.panes),
@@ -881,9 +881,11 @@ async function assertNoSignInValues(page, stage) {
   check(!leaked, `${stage}: a sign-in link or code is left in the page`);
 }
 
-/** The app-wide actions at the foot of the roster rail. */
+/** App-wide actions live in the rail on desktop and the bottom bar on phones. */
 function appControls(page) {
-  return page.getByRole("group", { name: "App controls", exact: true });
+  return page
+    .getByRole("group", { name: "App controls", exact: true })
+    .or(page.getByRole("navigation", { name: "Main", exact: true }));
 }
 
 /** The chat list in the roster rail: every bot's chats and folders. */
@@ -1006,10 +1008,14 @@ async function inView(page, stage, controls) {
  * Screen belongs to a bot's chat, so the list offers none.
  */
 async function listReady(page, stage) {
+  const main = page.getByRole("navigation", { name: "Main", exact: true });
   const controls = {
     "New bot": newBot(page),
     "the open chat's row": chatList(page).locator('[aria-current="true"]'),
-    "the app controls": appControls(page),
+    Friends: main.getByRole("button", { name: "Friends", exact: true }),
+    Chats: main.getByRole("button", { name: "Chats", exact: true }),
+    Inbox: main.getByRole("button", { name: "Open Inbox", exact: true }),
+    Settings: main.getByRole("button", { name: "Settings", exact: true }),
   };
   for (const control of Object.values(controls)) {
     await visible(control);
@@ -2631,7 +2637,7 @@ async function checkScreenNav(
 /**
  * On the chat list of a narrow screen: withdraws the scopes of the node
  * from its details in Settings → Nodes, so that it waits for approval
- * again, then opens Nodes straight from the badge beside Settings and
+ * again, then opens Nodes from the badge in the Settings list and
  * approves it.
  */
 async function checkPendingNarrow(page, shots) {
@@ -2664,7 +2670,27 @@ async function checkPendingNarrow(page, shots) {
     NODE_TIMEOUT_MS,
   );
   await settings.close();
-  const { dialog, nodes, close } = await openPendingNodes(page, stage);
+  const button = appControls(page).getByRole("button", {
+    name: "Settings",
+    exact: true,
+  });
+  const count = button.getByText("1", { exact: true });
+  await visible(count, NODE_TIMEOUT_MS);
+  await button.click();
+  const pending = await visible(
+    page
+      .getByRole("dialog", { name: "Settings", exact: true })
+      .getByRole("button", {
+        name: "1 pending node",
+        exact: true,
+      }),
+  );
+  await pending.click();
+  const {
+    dialog,
+    shown: nodes,
+    close,
+  } = await settingsAt(page, "Nodes", stage);
   await settled(dialog, stage);
   await assertNoHorizontalOverflow(page, stage);
   await assertDialogFits(dialog, stage);
@@ -2672,12 +2698,10 @@ async function checkPendingNarrow(page, shots) {
   await screenshot(page, shots, "nodes-pending-narrow");
   await approveNode(page, nodes, stage, shots, "node-review-narrow");
   await close();
-  // The badge that opened Settings is gone; the button beside it stays.
   await until(`${stage}: focus on Settings after closing it`, () =>
-    focused(
-      appControls(page).getByRole("button", { name: "Settings", exact: true }),
-    ),
+    focused(button),
   );
+  await gone(count);
   log("a phone opened the pending node from its badge and approved it");
 }
 
@@ -2947,8 +2971,8 @@ async function settingsAt(page, title, stage) {
 }
 
 /**
- * Opens Settings from the badge of the one pending node: straight on Nodes,
- * also on a narrow screen. The Settings button beside it keeps its name.
+ * Opens Settings from the desktop badge of the one pending node: straight
+ * on Nodes. The Settings button beside it keeps its name.
  * Returns the dialog, its Nodes page, and `close`.
  */
 async function openPendingNodes(page, stage) {
@@ -3105,6 +3129,11 @@ async function openSettings(page) {
     }
   };
   if (narrow) {
+    await countIs(
+      "main navigation over Settings",
+      page.getByRole("navigation", { name: "Main", exact: true }),
+      0,
+    );
     for (const title of SETTINGS_SECTIONS) {
       check(
         (await (await visible(entry(title))).getAttribute("aria-current")) ===

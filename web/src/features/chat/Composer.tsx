@@ -892,7 +892,10 @@ export function Composer({
             place beside it. */}
         <div
           className={cn(
-            "flex flex-wrap items-end gap-x-2",
+            `
+              flex flex-wrap items-end gap-x-1
+              lg:gap-x-2
+            `,
             buttonRow &&
               "pointer-coarse:max-sm:gap-y-1 pointer-coarse:max-sm:pt-1",
           )}
@@ -1260,7 +1263,13 @@ export function Composer({
                   className="size-4 sign-in-spinner"
                 />
               ) : (
-                <ArrowUp aria-hidden="true" className="size-4" />
+                <ArrowUp
+                  aria-hidden="true"
+                  className="
+                    size-5
+                    lg:size-4
+                  "
+                />
               )}
             </Button>
           </div>

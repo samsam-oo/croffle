@@ -16,13 +16,21 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { memo, useId, useMemo, useState, type ReactNode } from "react";
+import {
+  memo,
+  useContext,
+  useId,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { Badge, Button, Checkbox, cn, Tooltip } from "../../ui";
 import type { AskingView } from "../chat/asking/useAsking";
 import { PlainText } from "../chat/PlainText";
 import type { Engine } from "../connection";
 import { chatTime, useToday } from "../roster/chatTime";
+import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
 import type { Item } from "./api";
 import { InboxIdeas } from "./InboxIdeas";
 import { inlineQuestion, QuickAnswer } from "./QuickAnswer";
@@ -53,6 +61,25 @@ export function InboxButton({
 }) {
   const status = useId();
   const { pending, unread } = useTotals(state.items);
+  const counts = (
+    <>
+      {pending > 0 && `${String(pending)} pending, `}
+      {unread} unread
+    </>
+  );
+  const mobile = useContext(MobileNavigation);
+  if (mobile) {
+    return (
+      <NavigationButton
+        icon={Bell}
+        label="Open Inbox"
+        current={active}
+        indicator={pending > 0 ? pending : unread > 0 ? "unread" : undefined}
+        description={counts}
+        onClick={onOpen}
+      />
+    );
+  }
   return (
     <Tooltip label="Open Inbox" align="start">
       {(trigger) => (
@@ -68,8 +95,7 @@ export function InboxButton({
         >
           <Bell aria-hidden="true" className="size-4" />
           <span id={status} className="sr-only">
-            {pending > 0 && `${String(pending)} pending, `}
-            {unread} unread
+            {counts}
           </span>
           {pending > 0 ? (
             <Badge
@@ -441,8 +467,9 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
     >
       <div
         className="
-          mx-auto flex w-full thread-width flex-col gap-3 px-3 safe-bottom
-          sm:px-6 sm:pt-4
+          mx-auto flex w-full thread-width flex-col gap-3 px-4 pt-2 pb-4
+          sm:px-6
+          lg:pt-4 lg:safe-bottom
         "
       >
         <header
@@ -452,7 +479,13 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
           "
         >
           {back}
-          <h2 id={titleId} className="mr-auto text-xl font-semibold">
+          <h2
+            id={titleId}
+            className="
+              mr-auto text-xl font-semibold
+              max-lg:text-2xl max-lg:tracking-tight
+            "
+          >
             Inbox
           </h2>
           <Button

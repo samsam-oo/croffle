@@ -109,8 +109,8 @@ export function Reply({
     <li
       className={cn(
         `
-          flex gap-3 pr-8
-          sm:pr-24
+          flex gap-2 pr-8
+          sm:gap-3 sm:pr-24
         `,
         start && (prompted ? "mt-1" : "mt-4"),
         start && !prompted && "sm:mt-6",
@@ -156,8 +156,11 @@ export function Reply({
               data-slot="reply-waiting"
               aria-hidden="true"
               className={cn(
-                `flex h-10 items-center gap-1 rounded-2xl bg-bubble-other px-4`,
-                start ? null : "rounded-tl-md",
+                `
+                  flex h-10 items-center gap-1 rounded-2xl bg-bubble-other px-3
+                  lg:px-4
+                `,
+                start ? "max-lg:rounded-tl-md" : "rounded-tl-md",
                 end ? null : "rounded-bl-md",
               )}
             >
@@ -180,13 +183,14 @@ export function Reply({
             onQuickActions={onQuickActions}
             className={cn(
               `
-                max-w-full rounded-2xl bg-bubble-other px-4 py-2 text-lg
+                max-w-full rounded-2xl bg-bubble-other px-3 py-2 text-lg
                 leading-normal wrap-break-word whitespace-pre-wrap
                 text-foreground
                 sm:text-base
+                lg:px-4
               `,
               // Bubbles of one group meet with tighter corners.
-              start ? null : "rounded-tl-md",
+              start ? "max-lg:rounded-tl-md" : "rounded-tl-md",
               end ? null : "rounded-bl-md",
             )}
           />

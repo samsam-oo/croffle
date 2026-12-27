@@ -52,6 +52,7 @@ import type { Bot, ChatEvent, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
 import { DevicesList } from "../shell/DevicesList";
+import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
 import {
   currentRoute,
   navigate,
@@ -491,7 +492,8 @@ function DevicesPage(props: ComponentProps<typeof DevicesList>) {
  * or revoking something asks first. The Settings button, whose tooltip shows
  * its shortcut, and the shortcut open the list; the shortcut does nothing
  * while Settings is open. While nodes wait for approval, their count beside
- * the button opens Settings on the Nodes page.
+ * the button opens Settings on the Nodes page. In the bottom bar the count
+ * is a badge instead, with the shortcut at the top of the Settings list.
  * The address says whether it is open and on which page, such as
  * `/settings/general`, and what is open on that page (see
  * `useSettingsDetail`) or which of its settings was opened from a search or
@@ -501,6 +503,7 @@ function DevicesPage(props: ComponentProps<typeof DevicesList>) {
  * after a link.
  */
 export function SettingsDialog({
+  disconnect,
   telemetry,
   people = null,
   peopleNotice,
@@ -526,6 +529,7 @@ export function SettingsDialog({
   changeTree,
   online,
 }: {
+  readonly disconnect?: ReactNode;
   readonly telemetry: Telemetry;
   readonly people?: PeopleApi | null;
   readonly peopleNotice?: ReactNode;
@@ -566,6 +570,7 @@ export function SettingsDialog({
   /** Whether the engine is reachable, so an archived chat can be restored. */
   readonly online: boolean;
 }) {
+  const mobile = useContext(MobileNavigation);
   const route = useRouteParam("settings");
   useEffect(() => {
     if (!inDesktopApp()) return;
@@ -649,6 +654,13 @@ export function SettingsDialog({
   const count = deviceProps.devices.length;
   const nodeCount = nodesEngine.nodes.length;
   const pending = pendingNodes(nodesEngine.nodes);
+  const pendingLabel =
+    pending === 0
+      ? null
+      : `${String(pending)} pending ${pending === 1 ? "node" : "nodes"}`;
+  const showPending = () => {
+    navigate("settings", NODES_ID);
+  };
   // Until the engine's bots and chats loaded, a bot may still turn up, and
   // the chat's bot is unknown. Without `changeTree` there is no tree to wait
   // for.
@@ -874,37 +886,44 @@ export function SettingsDialog({
         navigate("settings", next ? LIST : null);
       }}
     >
-      <Tooltip
-        label="Settings"
-        shortcut={shortcutLabel("settings")}
-        align="start"
-      >
-        {(trigger) => (
-          <DialogTrigger asChild>
-            <Button
-              {...trigger}
-              variant="ghost"
-              size="icon"
-              aria-keyshortcuts={shortcutAria("settings")}
-            >
-              <Settings aria-hidden="true" className="size-4" />
-            </Button>
-          </DialogTrigger>
-        )}
-      </Tooltip>
-      {pending === 0 ? null : (
+      {mobile ? (
+        <DialogTrigger asChild>
+          <NavigationButton
+            icon={Settings}
+            label="Settings"
+            aria-keyshortcuts={shortcutAria("settings")}
+            description={pendingLabel}
+            indicator={pending}
+          />
+        </DialogTrigger>
+      ) : (
         <Tooltip
-          label={`${String(pending)} pending ${pending === 1 ? "node" : "nodes"}`}
+          label="Settings"
+          shortcut={shortcutLabel("settings")}
           align="start"
         >
+          {(trigger) => (
+            <DialogTrigger asChild>
+              <Button
+                {...trigger}
+                variant="ghost"
+                size="icon"
+                aria-keyshortcuts={shortcutAria("settings")}
+              >
+                <Settings aria-hidden="true" className="size-4" />
+              </Button>
+            </DialogTrigger>
+          )}
+        </Tooltip>
+      )}
+      {mobile || pendingLabel === null ? null : (
+        <Tooltip label={pendingLabel} align="start">
           {(trigger) => (
             <Button
               {...trigger}
               variant="ghost"
               size="icon"
-              onClick={() => {
-                navigate("settings", NODES_ID);
-              }}
+              onClick={showPending}
             >
               <Badge
                 variant="warning"
@@ -928,6 +947,24 @@ export function SettingsDialog({
       ) : visible ? (
         <SettingsShell
           sections={sections}
+          listHeader={
+            mobile && pendingLabel !== null ? (
+              <Button
+                variant="ghost"
+                onClick={showPending}
+                className="
+                  w-full justify-start gap-3 rounded-xl bg-warning/10 px-3 py-3
+                  text-base text-warning
+                  hover:text-warning
+                  active:text-warning
+                "
+              >
+                <Monitor aria-hidden="true" className="size-4" />
+                {pendingLabel}
+              </Button>
+            ) : null
+          }
+          listFooter={disconnect}
           place={denied ? null : place}
           onPlaceChange={showPlace}
         >

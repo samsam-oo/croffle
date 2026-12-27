@@ -278,6 +278,7 @@ export function TreeRow({
             transition-colors duration-100 ease-standard
             focus-within:bg-muted
             hover:bg-muted
+            max-lg:rounded-xl
           `,
           !current &&
             !dropping &&
@@ -359,7 +360,8 @@ export function TreeRow({
             details !== undefined &&
               `
                 py-2
-                max-lg:pr-0
+                max-lg:gap-3 max-lg:rounded-xl max-lg:py-3 max-lg:pr-0
+                max-lg:text-lg max-lg:font-semibold
                 pointer-coarse:pr-0
               `,
             // Dimmed by a muted color, not opacity, to keep its contrast.
@@ -378,9 +380,9 @@ export function TreeRow({
               )}
             />
           ) : null}
-          {icon}
           {details === undefined ? (
             <>
+              {icon}
               <span className="flex min-w-0 flex-1 items-baseline gap-2">
                 {/* The title wins the room: the owner gives way first. */}
                 <span title={title} className="max-w-full shrink-0 truncate">
@@ -400,48 +402,60 @@ export function TreeRow({
               {status}
             </>
           ) : (
-            <span className="flex min-w-0 flex-1 flex-col gap-1">
-              {/* One line tall: where the title would get less than 4rem,
-                  the time wraps out of sight and leaves it the line. */}
+            <>
               <span
                 className="
-                  flex h-5 flex-wrap items-baseline gap-x-2 overflow-hidden
+                  shrink-0
+                  max-lg:mx-1 max-lg:scale-125
                 "
               >
-                <span
-                  title={owner === undefined ? title : `${title}, ${owner}`}
-                  className="min-w-16 flex-1 truncate"
-                >
-                  {title}
-                </span>
-                {time === null ? null : (
-                  <time
-                    aria-hidden="true"
-                    dateTime={new Date(details.createdAtMs).toISOString()}
-                    className="
-                      shrink-0 text-xs font-normal text-muted-foreground
-                    "
-                  >
-                    {time}
-                  </time>
-                )}
+                {icon}
               </span>
-              {owner === undefined ? null : (
-                <span className="sr-only">, {owner}</span>
-              )}
-              <span className="flex h-5 items-center gap-2">
+              <span className="flex min-w-0 flex-1 flex-col gap-1">
+                {/* One line tall: where the title would get less than 4rem,
+                  the time wraps out of sight and leaves it the line. */}
                 <span
-                  aria-hidden="true"
                   className="
-                    min-w-0 flex-1 truncate text-xs font-normal
-                    text-muted-foreground
+                    flex h-5 flex-wrap items-baseline gap-x-2 overflow-hidden
+                    max-lg:h-6
                   "
                 >
-                  {details.preview ?? "No messages yet"}
+                  <span
+                    title={owner === undefined ? title : `${title}, ${owner}`}
+                    className="min-w-16 flex-1 truncate"
+                  >
+                    {title}
+                  </span>
+                  {time === null ? null : (
+                    <time
+                      aria-hidden="true"
+                      dateTime={new Date(details.createdAtMs).toISOString()}
+                      className="
+                        shrink-0 text-xs font-normal text-muted-foreground
+                      "
+                    >
+                      {time}
+                    </time>
+                  )}
                 </span>
-                {status}
+                {owner === undefined ? null : (
+                  <span className="sr-only">, {owner}</span>
+                )}
+                <span className="flex h-5 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="
+                      min-w-0 flex-1 truncate text-xs font-normal
+                      text-muted-foreground
+                      max-lg:text-base
+                    "
+                  >
+                    {details.preview ?? "No messages yet"}
+                  </span>
+                  {status}
+                </span>
               </span>
-            </span>
+            </>
           )}
         </Button>
         {/* On one line with a state shown, the tools stop short of its icon,

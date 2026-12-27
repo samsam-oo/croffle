@@ -406,13 +406,23 @@ function Entry({
                 <>
                   <span className="sr-only">You</span>
                   {to === null ? null : (
-                    <span className="px-4 text-xs text-muted-foreground">
+                    <span
+                      className="
+                        px-3 text-xs text-muted-foreground
+                        lg:px-4
+                      "
+                    >
                       To {to}
                     </span>
                   )}
                 </>
               ) : (
-                <span className="px-4 text-xs text-muted-foreground">
+                <span
+                  className="
+                    px-3 text-xs text-muted-foreground
+                    lg:px-4
+                  "
+                >
                   From {actor}
                   {to === null ? null : ` to ${to}`}
                 </span>
@@ -435,13 +445,14 @@ function Entry({
                 onQuickActions={openActions}
                 className={cn(
                   `
-                    max-w-full rounded-2xl bg-bubble-self px-4 py-2 text-lg
+                    max-w-full rounded-2xl bg-bubble-self px-3 py-2 text-lg
                     leading-normal wrap-break-word whitespace-pre-wrap
                     text-bubble-self-foreground
                     sm:text-base
+                    lg:px-4
                   `,
                   // Bubbles of one group meet with tighter corners.
-                  start ? null : "rounded-tr-md",
+                  start ? "max-lg:rounded-tr-md" : "rounded-tr-md",
                   end ? null : "rounded-br-md",
                   command ? "font-mono" : null,
                 )}
@@ -479,8 +490,8 @@ function Entry({
         <li
           className={cn(
             `
-              flex gap-3 pr-8
-              sm:pr-24
+              flex gap-2 pr-8
+              sm:gap-3 sm:pr-24
             `,
             start && (prompted ? "mt-1" : "mt-4"),
             start && !prompted && "sm:mt-6",
@@ -520,13 +531,14 @@ function Entry({
                 onQuickActions={openActions}
                 className={cn(
                   `
-                    max-w-full rounded-2xl bg-bubble-other px-4 py-2 text-lg
+                    max-w-full rounded-2xl bg-bubble-other px-3 py-2 text-lg
                     leading-normal wrap-break-word whitespace-pre-wrap
                     text-foreground
                     sm:text-base
+                    lg:px-4
                   `,
                   // Bubbles of one group meet with tighter corners.
-                  start ? null : "rounded-tl-md",
+                  start ? "max-lg:rounded-tl-md" : "rounded-tl-md",
                   end ? null : "rounded-bl-md",
                 )}
               />
@@ -546,8 +558,8 @@ function Entry({
           className={cn(
             // The group's line and the calls in it need a phone's full width.
             `
-              flex gap-3
-              sm:pr-24
+              flex gap-2
+              sm:gap-3 sm:pr-24
             `,
             start && (prompted ? "mt-1" : "mt-4"),
             start && !prompted && "sm:mt-6",
@@ -598,8 +610,8 @@ function Entry({
       return (
         <li
           className="
-            mt-4 flex gap-3
-            sm:mt-6 sm:pr-12
+            mt-4 flex gap-2
+            sm:mt-6 sm:gap-3 sm:pr-12
           "
         >
           <span aria-hidden="true" className="w-8 shrink-0" />
@@ -617,8 +629,8 @@ function Entry({
       return (
         <li
           className="
-            mt-4 flex gap-3 pr-8
-            sm:mt-6 sm:pr-24
+            mt-4 flex gap-2 pr-8
+            sm:mt-6 sm:gap-3 sm:pr-24
           "
         >
           <span aria-hidden="true" className="w-8 shrink-0" />
@@ -638,8 +650,8 @@ function Entry({
       return (
         <li
           className="
-            mt-2 flex gap-3 pr-8
-            sm:pr-24
+            mt-2 flex gap-2 pr-8
+            sm:gap-3 sm:pr-24
           "
         >
           <span aria-hidden="true" className="w-8 shrink-0" />

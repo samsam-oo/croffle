@@ -793,7 +793,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   returns to the list. The page shows no node ID; nodes of
   the same name are numbered, "Studio (1)" and "Studio (2)".
   Devices still lists them too. While a node waits for approval, a badge
-  beside Settings opens that page directly. "Screen" in the open chat's
+  beside Settings opens that page directly on wide screens. Narrow
+  screens show the count on Settings and a shortcut to Nodes inside
+  Settings. "Screen" in the open chat's
   header, at every width, opens the floating screen over the chat, which
   offers "Preview" and, with several nodes, a choice of node, and shows the
   live screen in the same place once pressed. It is
@@ -1598,16 +1600,21 @@ tied to a single bot: one node holds separate sessions for several bots.
   drafts and recent places. Typing narrows the results without changing
   the sidebar. Narrow screens keep search in the chat list and filter it
   in place (proposed [0185](docs/adr/0185-chat-search-panel.md)).
+- Below 64rem, a bottom bar switches between Friends, Chats and Inbox
+  and opens Settings over the current screen. It stays off detail screens,
+  conversations and new chats (proposed
+  [0200](docs/adr/0200-mobile-messenger-navigation.md)).
 - Compact Mode for the chat list (approved as a feature by the user,
   2026-12-22; storage, tree field, and counting drafted in the proposed
   [0103](docs/adr/0103-compact-mode-for-the-chat-list.md)): "Chat list
-  options" holds one switch, "Compact Mode". On,
-  the default, keeps one line per chat; off shows larger avatars, the title
+  options" holds one switch, "Compact Mode". On keeps one line per
+  chat; off shows larger avatars, the title
   and the latest message's time, and one line of that message. The line
   never shows a command's arguments, tool steps, approvals, or channel
-  messages. The choice is one `localStorage` entry,
-  `croffle.compact-chats` (`false` while off, else absent), kept
-  through Disconnect and never sent to the engine. A chat in
+  messages. With no saved choice the browser defaults to off below
+  64rem and on otherwise. `localStorage` keeps `croffle.compact-chats`
+  (`true` or `false`) across widths and through Disconnect, never sent
+  to the engine. Mac and Windows apps keep their own preference. A chat in
   `GET /api/chat/tree` may have `last_message` (at most 120 characters),
   used only for chats without a message among the events the app
   holds. In both views a badge counts finished replies and other devices'
@@ -2699,7 +2706,7 @@ tied to a single bot: one node holds separate sessions for several bots.
 - Friends and Node controls (proposed
   [0165](docs/adr/0165-people-and-node-controls.md) and
   [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md)): the icon
-  beside Settings opens Friends at `/chats/people`.
+  beside Settings on wide screens opens Friends at `/chats/people`.
   A separate window bundled with the desktop app handles
   local reviews, including Mac screen setup, and the still-open notice.
   The engine page cannot approve requests. macOS still controls privacy
@@ -3092,6 +3099,7 @@ These items are not decided. Do not treat any of them as a requirement.
 
 | Item | State | Notes |
 |---|---|---|
+| Mobile messenger navigation | proposed | Owner direction, 2026-12-27: separate mobile screens with a navigation bar. [0200](docs/adr/0200-mobile-messenger-navigation.md) drafts the bottom bar and message previews by default below 64rem. |
 | Provider web search and source reading | proposed | Owner direction, 2026-12-27: enable provider research with visible queries and sources, keeping approvals, audit and the interactive browser. [0199](docs/adr/0199-provider-web-search.md) drafts the launch policy and log limits. Open: separate permission. |
 | Dream across chats | proposed | Independent nightly review per bot, richer evidence, note maintenance and actions on ideas endorsed as a direction 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md), [0164](docs/adr/0164-dream-evidence-and-ideas.md)); defaults, limits and approval flow drafted. |
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |

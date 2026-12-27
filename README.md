@@ -639,8 +639,8 @@ If an older installation has a [revocation of unknown kind](docs/security.md#fir
 the operator link pairs without signup too. Edit your profile in Friends
 after pairing.
 
-Open **Friends** with the friends icon beside **Settings** at the foot of
-Chats. Choose **My profile** to change your name, local `@username`, picture
+Open **Friends** from the bottom bar on a phone or beside **Settings** at
+the foot of the sidebar. Choose **My profile** to change your name, local `@username`, picture
 or status and **Save profile**. A handle
 is 3–32 letters (`a`–`z`), digits or underscores, stored in lowercase.
 It's how friends find you here, not a way to sign in. Your profile is
@@ -855,11 +855,16 @@ no AI reply until you sign in to an AI (node actions such as `/run` still
 work): after pairing, open Settings → AI Accounts, or press "Sign in to AI
 in Settings" under the message field
 ([details below](#ai-engines-codex-and-claude-code)).
-The list on the left holds the chats with all your bots side by side,
+
+On a phone, the bottom icons are **Friends**, **Chats**, **Inbox** and
+**Settings**, from left to right. The solid icon marks the current screen.
+In **Chats**, search the list or tap
+**New chat**. Opening a conversation, including a shared chat, gives it
+the full screen. Go back to the list to switch screens.
+
+The chat list holds the chats with all your bots side by side,
 like tabs, in an order you set and your devices share (proposed
 [ADR 0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)).
-The icon buttons beside the croffle logo at its top are "Organize" and
-"New folder".
 
 - **New chat** can [start a chat with friends](#shared-rooms) or open an
   empty message to your own bots. For a private chat "To" starts with
@@ -904,7 +909,7 @@ The icon buttons beside the croffle logo at its top are "Organize" and
 - **Archive**, the archive icon on a chat's row or, on a phone or touch
   screen, "Archive" in the chat's "Actions for <title>" menu, takes the
   chat out of the list and search; it is never deleted. "Undo" in the
-  notice above "Settings" or Settings → Other → Archived chats brings it
+  notice or Settings → Other → Archived chats brings it
   back; until then it cannot be opened.
 
 On wide screens, **Back**, **Forward**, **Recent pages** (the clock),
@@ -924,12 +929,13 @@ title. Use Up and Down to highlight a result, Enter to open it, or Esc
 to close the panel. On narrow screens, typing filters the chat list
 itself. Neither search looks inside messages.
 
-The **Chat list options** menu holds one
-switch, **Compact Mode**. On, as at first, each chat takes one line. Turn
-it off for larger avatars, the time of the latest message, and one line of
-its text (proposed
-[ADR 0103](docs/adr/0103-compact-mode-for-the-chat-list.md)). The choice is
-remembered on this browser or device only. In both views a badge counts
+On a phone, chats show larger avatars, the latest message's time and one
+line of its text by default. Wide screens start with one line per chat.
+Use **Chat list options → Compact Mode** to switch it on for one-line
+rows or off for previews. Your choice applies at any width on this browser
+or device only (proposed [ADR 0103](docs/adr/0103-compact-mode-for-the-chat-list.md)
+and [ADR 0200](docs/adr/0200-mobile-messenger-navigation.md)).
+In both views a badge counts
 the bots' new replies, and messages from your other devices, that came in
 since you opened the page; opening the chat clears it. A reload starts
 again at none. The [app icon](#notifications-optional) can also show an
@@ -964,8 +970,10 @@ goes; if it is signed out, chats are not named and no other account is
 used. Without a working helper, Organize still files chats whose titles
 clearly share topic words, and shows an error only when it files none.
 
-Settings, the theme switch, and Disconnect sit at the foot of the list;
-paired devices are in Settings → Devices. The theme you
+On a phone, open **Settings** to disconnect or choose **General** to
+change the theme. On wide screens, Settings, the theme switch and
+Disconnect sit at the foot of the list. Paired devices are in Settings →
+Devices. The theme you
 choose is remembered on this browser or device,
 also after Disconnect. On a desktop you can drag the edge of the chat list
 (or use the arrow keys, Home, and End on it) to make it wider or
@@ -1090,8 +1098,10 @@ screen, and there is no way yet to delete it (proposed
 
 Nodes themselves are managed in Settings → Connections → Nodes, where you
 can also choose [which bots may use each](#which-bots-may-use-a-node); a
-badge beside Settings means that a node waits for your approval, and opens
-that page. In the desktop app, [This computer](#share-this-computer-from-the-desktop-app)
+badge on Settings means that a node waits for your approval. On a phone,
+open **Settings** and tap the pending node count to go straight to **Nodes**.
+On wide screens, use the badge beside Settings instead. In the desktop app,
+[This computer](#share-this-computer-from-the-desktop-app)
 comes first in the list. The app uses names rather than internal node or bot
 numbers. Numbers in parentheses distinguish equal names in a list; they
 are not the numbers to use in commands.
@@ -1901,7 +1911,8 @@ stored, and no chat.
 
 ### Inbox
 
-Choose the bell beside Friends to see what needs you, even with
+Choose **Inbox** on the bottom bar or the bell beside Friends on wide
+screens to see what needs you, even with
 [notifications](#notifications-optional) off. **Unread only** works
 with any of these views:
 
@@ -3246,7 +3257,7 @@ CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run   # foreground; Ctrl-C s
 A paired node is pending until a device approves it under "Review" in Settings →
 Connections → Nodes (every scope and all bots are preselected, so clear what
 you do not want first; scopes can be edited or withdrawn later; a badge
-beside Settings leads there while a node waits),
+beside Settings on wide screens leads there while a node waits),
 which calls `POST /api/nodes/{id}/scopes` `{"scopes":0..31}` (1 `shell`,
 2 `files`, 4 `screen`, 8 `browser`, 16 `mcp`), or the operator runs
 `croffle-engine grant`. The

@@ -9,6 +9,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Search,
   X,
 } from "lucide-react";
 import {
@@ -269,14 +270,14 @@ export function Roster({
   /** Without a tree yet, an empty list says nothing. */
   const loaded = engine.tree !== undefined || changeTree === undefined;
   const quick = useQuickActions();
-  const { compact, setCompact } = useCompactChats();
+  const wide = navigationBar !== undefined;
+  const { compact, setCompact } = useCompactChats(wide);
   const unread = useUnread(engine, readingId);
   const [query, setQuery] = useState("");
   const [request, setRequest] = useState<{ readonly query: string }>();
   // The two search surfaces do not inherit one another's query on resize.
-  if (navigationBar === undefined && request !== undefined)
-    setRequest(undefined);
-  if (navigationBar !== undefined && query !== "") setQuery("");
+  if (!wide && request !== undefined) setRequest(undefined);
+  if (wide && query !== "") setQuery("");
   const scroller = useRef<HTMLDivElement>(null);
   const scrollEnd = useRef<HTMLDivElement>(null);
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
@@ -393,7 +394,7 @@ export function Roster({
     setCompact(action.compact);
   });
   useLocalAction("search_chats", (action) => {
-    if (navigationBar === undefined) searchFor(action.query);
+    if (!wide) searchFor(action.query);
     else setRequest({ query: action.query });
     onReveal?.();
   });
@@ -919,6 +920,68 @@ export function Roster({
       </div>
     ) : null;
 
+  const listActions = (
+    <div className="relative flex shrink-0 items-center">
+      <OrganizeButton
+        busy={organizing}
+        disabled={!canChange}
+        onOrganize={organize}
+      />
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label="New folder"
+        title="New folder"
+        disabled={!canChange}
+        onClick={() => {
+          setDialog({ op: "folder" });
+        }}
+        className="rounded-md"
+      >
+        <FolderPlus aria-hidden="true" className="size-4" />
+      </Button>
+      <ChatListOptions compact={compact} onCompactChange={setCompact} />
+    </div>
+  );
+  const newChat = (
+    <Tooltip
+      label="New chat"
+      shortcut={shortcutLabel("newChat")}
+      align={wide ? "start" : "end"}
+      placement="below"
+      stacked
+      className={cn(wide ? "min-w-0 flex-1" : "z-sticky shrink-0")}
+    >
+      {(trigger) => (
+        <Button
+          {...trigger}
+          variant={wide ? "secondary" : "default"}
+          size={wide ? "sm" : "md"}
+          aria-keyshortcuts={shortcutAria("newChat")}
+          disabled={!canStart}
+          onClick={onNewChat}
+          className={cn(
+            wide
+              ? "w-full min-w-0 px-2"
+              : `
+                rounded-full text-base
+                sm:max-lg:pointer-coarse:phone-stage:px-3
+              `,
+          )}
+        >
+          <MessageSquarePlus
+            aria-hidden="true"
+            className="
+              size-4
+              sm:max-lg:pointer-coarse:phone-stage:hidden
+            "
+          />
+          New chat
+        </Button>
+      )}
+    </Tooltip>
+  );
+
   return (
     <nav
       aria-label="Chats"
@@ -930,98 +993,63 @@ export function Roster({
       {/* Outside the scrolling part, with room for its focus outline. */}
       <div
         className="
-          flex shrink-0 flex-col gap-2 px-3 titlebar-pt-1 pb-2
-          lg:pt-3
+          flex shrink-0 flex-col gap-1 px-3 titlebar-pt-2 pb-2
+          lg:gap-2 lg:pt-3
           sm:max-lg:pointer-fine:titlebar-pt-4
           sm:max-lg:pointer-coarse:phone-stage:flex-row
           sm:max-lg:pointer-coarse:phone-stage:flex-wrap
           sm:max-lg:pointer-coarse:phone-stage:items-center
         "
       >
-        {/* As tall as the chat header's row, so both stand level. The buttons
-            keep to its right edge, also in the narrowest list; in one row
-            with the search its width is fixed, so opening Organize moves
-            nothing beside it. */}
         <div
           className="
-            flex min-h-12 items-center pl-2
-            lg:min-h-10
+            flex min-h-12 items-center pl-1
+            lg:min-h-10 lg:pl-2
             sm:pointer-fine:min-h-10
-            sm:max-lg:pointer-coarse:phone-stage:roster-bar-width
           "
         >
-          <CroffleMark size="sm" />
-          {/* The spacer starts the line so the whole name wraps out of
-              sight when Organize leaves too little room. */}
-          <span
-            className="
-              flex h-6 min-w-0 flex-1 flex-wrap content-start gap-x-2
-              overflow-hidden text-lg font-semibold tracking-tight
-              before:h-6 before:w-0
-            "
-          >
-            Croffle
-          </span>
-          <h2 className="sr-only">Chats</h2>
-          <div className="relative flex shrink-0 items-center">
-            <OrganizeButton
-              busy={organizing}
-              disabled={!canChange}
-              onOrganize={organize}
-            />
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="New folder"
-              title="New folder"
-              disabled={!canChange}
-              onClick={() => {
-                setDialog({ op: "folder" });
-              }}
-              className="rounded-md"
-            >
-              <FolderPlus aria-hidden="true" className="size-4" />
-            </Button>
-            <ChatListOptions compact={compact} onCompactChange={setCompact} />
-          </div>
+          {wide ? (
+            <>
+              <CroffleMark size="sm" />
+              {/* Wrap the brand out of sight when Organize needs the room. */}
+              <span
+                className="
+                  flex h-6 min-w-0 flex-1 flex-wrap content-start gap-x-2
+                  overflow-hidden text-lg font-semibold tracking-tight
+                  before:h-6 before:w-0
+                "
+              >
+                Croffle
+              </span>
+              <h2 className="sr-only">Chats</h2>
+              {listActions}
+            </>
+          ) : (
+            <>
+              <h2 className="flex-1 pr-4 text-2xl font-semibold tracking-tight">
+                Chats
+              </h2>
+              {newChat}
+            </>
+          )}
         </div>
-        {/* Keep the "New chat" hint above chat rows but below the options menu. */}
+        {/* Reserve space for Organize in landscape so search never moves. */}
         <div
           className="
-            relative z-sticky flex min-w-0 gap-2
-            sm:max-lg:pointer-coarse:phone-stage:shrink-0
+            relative flex min-w-0 items-center justify-between
+            lg:z-sticky lg:gap-2
+            sm:max-lg:pointer-coarse:phone-stage:w-5/12
           "
         >
-          <Tooltip
-            label="New chat"
-            shortcut={shortcutLabel("newChat")}
-            align="start"
-            placement="below"
-            stacked
-            className="min-w-0 flex-1"
-          >
-            {(trigger) => (
-              <Button
-                {...trigger}
-                variant="secondary"
-                size="sm"
-                aria-keyshortcuts={shortcutAria("newChat")}
-                disabled={!canStart}
-                onClick={onNewChat}
-                className="w-full min-w-0 px-2"
-              >
-                <MessageSquarePlus aria-hidden="true" className="size-4" />
-                New chat
-              </Button>
-            )}
-          </Tooltip>
+          {wide ? newChat : null}
           <CreateBotDialog
             engineKey={engine.key}
             ai={ai}
             onCreate={onCreateBot}
             disabled={!online}
+            trigger={wide ? "button" : "quiet"}
           />
-          {navigationBar === undefined ? null : pinDrop}
+          {wide ? pinDrop : listActions}
         </div>
         <WorkspaceHistory
           bar={navigationBar}
@@ -1032,7 +1060,7 @@ export function Roster({
           find={find}
           request={request}
         >
-          {navigationBar === undefined ? (
+          {!wide ? (
             <div
               className="
                 relative flex min-w-0 items-center
@@ -1040,6 +1068,13 @@ export function Roster({
                 sm:max-lg:pointer-coarse:phone-stage:flex-1
               "
             >
+              <Search
+                aria-hidden="true"
+                className="
+                  pointer-events-none absolute left-3 size-5
+                  text-muted-foreground
+                "
+              />
               <Input
                 ref={searchRef}
                 type="search"
@@ -1052,14 +1087,12 @@ export function Roster({
                 onChange={(event) => {
                   searchFor(event.target.value);
                 }}
-                // In the narrowest list the hint still clears the placeholder.
                 className={cn(
+                  "rounded-xl pl-10",
                   query === "" &&
                     `
                       pr-12
-                      lg:pointer-none:pr-16
                       pointer-coarse:pr-3
-                      lg:pointer-fine:pr-16
                     `,
                 )}
               />

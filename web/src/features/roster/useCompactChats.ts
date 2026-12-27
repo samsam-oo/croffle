@@ -9,19 +9,20 @@ import {
 /**
  * Whether chats keep to one line, chosen on this device and kept like the
  * theme, by the app or in this origin's localStorage: never sent to the
- * engine, and nothing about the chats themselves. Only `false` is ever
- * written to localStorage; Compact Mode, the default, leaves no entry.
+ * engine, and nothing about the chats themselves. An absent entry leaves
+ * the choice to the current layout.
  */
 const COMPACT_CHATS_ENTRY = "croffle.compact-chats";
 
-/** The saved choice; on unless `false` is saved and can be read. */
-function loadCompact(): boolean {
+function loadCompact(): boolean | undefined {
   if (keepsPreferences()) return currentPreferences().compact;
   try {
-    return localStorage.getItem(COMPACT_CHATS_ENTRY) !== "false";
+    const saved = localStorage.getItem(COMPACT_CHATS_ENTRY);
+    if (saved === "true" || saved === "false") return saved === "true";
   } catch {
-    return true;
+    // Storage denied: follow the layout until the user chooses a view.
   }
+  return undefined;
 }
 
 /** Without storage access the choice still applies, for this page load only. */
@@ -31,21 +32,20 @@ function saveCompact(compact: boolean): void {
     return;
   }
   try {
-    if (compact) localStorage.removeItem(COMPACT_CHATS_ENTRY);
-    else localStorage.setItem(COMPACT_CHATS_ENTRY, "false");
+    localStorage.setItem(COMPACT_CHATS_ENTRY, String(compact));
   } catch {
     // Storage denied or full: nothing is kept.
   }
 }
 
-/** Compact Mode, starting from the saved choice; a change is saved. */
-export function useCompactChats() {
-  const [compact, setShown] = useState(loadCompact);
+/** Before an explicit choice, show previews only in the single-pane layout. */
+export function useCompactChats(wide = true) {
+  const [choice, setChoice] = useState(loadCompact);
 
   const setCompact = (next: boolean) => {
     saveCompact(next);
-    setShown(next);
+    setChoice(next);
   };
 
-  return { compact, setCompact };
+  return { compact: choice ?? wide, setCompact };
 }

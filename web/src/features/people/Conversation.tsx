@@ -426,13 +426,16 @@ function Timeline({
                 <p
                   className={cn(
                     `
-                      max-w-full rounded-2xl px-4 py-2 text-lg leading-normal
+                      max-w-full rounded-2xl px-3 py-2 text-lg leading-normal
                       whitespace-pre-wrap
                       sm:text-base
+                      lg:px-4
                     `,
                     mine
                       ? "bg-bubble-self text-bubble-self-foreground"
                       : "bg-bubble-other",
+                    start &&
+                      (mine ? "max-lg:rounded-tr-md" : "max-lg:rounded-tl-md"),
                     !start && (mine ? "rounded-tr-md" : "rounded-tl-md"),
                     !end && (mine ? "rounded-br-md" : "rounded-bl-md"),
                   )}
