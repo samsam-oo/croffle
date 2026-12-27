@@ -1,6 +1,8 @@
 # 0172 — Personal Inbox
 
 - Status: proposed
+- Unread dot in item 1 superseded by [0218](0218-inbox-bell-count.md)
+  (proposed).
 - Date: 2026-12-26
 - Deciders: project owner (direction agreed, details proposed)
 - Amends [0127](0127-notifications-on-mac-iphone-and-web.md) items 1 and 2

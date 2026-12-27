@@ -2139,8 +2139,11 @@ waiting for: an approval, an answer to a question or a connected-account
 choice. Open the preview to review it. The newest unread request comes
 first. If you've read them all, you'll see the newest still waiting.
 
-The bell's number counts things waiting for you, not messages. A dot
-signals unread activity. Open an item to go to the conversation or review
+The bell counts pending items, even if you've read them. When nothing
+is pending, it counts unread Inbox items instead. A group of replies
+counts once. The badge disappears at zero and shows **99+** for 99 or more.
+
+Open an item to go to the conversation or review
 the request. You can answer a simple question right in Inbox. **Mark all
 read** applies to the whole Inbox, even when filtered. It doesn't answer
 a question, grant permission or clear a failure. Choose **Mark resolved**
