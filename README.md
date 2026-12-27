@@ -662,12 +662,31 @@ recipient can reach; `localhost` is their computer, not yours.
   logs or screenshots. You don't enter a name or reserve an account.
   **Friends → Add friend** is only for existing accounts.
 - **Another device of yours:** choose **Pair another device** in your
-  profile. A device paired this way has your access, including your
-  authority to approve actions and manage devices. **Never use this
-  link or your operator pairing link to invite someone else.**
+  profile. Its QR code and link give the same access to your account,
+  including permission to approve actions and manage devices. **Never
+  share this code, its link or your operator pairing link with anyone else.**
 - **Someone who already has an account:** [add a friend](#shared-rooms)
   instead. For another engine use a [friend address](#friends-on-other-engines),
   never a pairing link. Friendship gives no workspace access.
+
+**Pair your own device by QR code.** On the paired device, open
+**Friends → My profile → Pair another device**. Keep the screen private.
+**My QR code** in Friends shares only your public friend address.
+
+1. On the new device, open the same engine's sign-in page or the app's
+   server setup. Choose **Scan QR code**, allow camera access and point
+   it at the pairing code. Choose **Cancel** to stop.
+2. Check the displayed server address, including `https://` or `http://`
+   and any port. The sign-in page accepts only its own address. If it
+   doesn't match your engine, stop. Otherwise choose **Pair device** on
+   the page or **Connect** in [server setup](#choose-the-server-iphone-mac-and-windows).
+
+Scanning is local. croffle doesn't upload camera images. Live scanning
+usually needs HTTPS or localhost in a browser. If the camera doesn't
+start, take a photo when offered or paste the link instead. Protect any
+saved photo like the link itself. The code and link share **one use
+within five minutes**. If either expires, choose **Pair another device**
+again.
 
 **Joining by invitation?** Check the engine address with the person who
 invited you. Open the link in the browser you want to pair, or paste the
@@ -1486,7 +1505,7 @@ do not share their output.
 `native/` (`croffle-native`) is a Tauri v2 window for one engine at a time
 that keeps the device key itself, never in web storage: on a Mac in a
 [private file](#credentials-and-settings-on-this-computer), elsewhere in the
-OS credential store. On iPhone, Mac, and [Windows](#windows-x64) you paste the engine's pairing link
+OS credential store. On iPhone, Mac, and [Windows](#windows-x64) you scan or paste the engine's pairing link
 into the app; see [Choose the server](#choose-the-server-iphone-and-mac). The runs below
 are of builds from before that. A release build ran on Linux under Xvfb, where
 it paired and stayed paired across a restart with a throwaway Secret
@@ -1497,7 +1516,15 @@ dragging the window by hand are not verified there. On one real iPhone a
 build signed with an Apple Development certificate was installed, and a
 user's screenshot shows its "New chat" screen with the iOS keyboard open;
 pairing and the Keychain are not verified there. Real Windows and Android
-use is unverified. `cargo build --workspace --release` compiles it into
+use is unverified.
+
+**Before building for macOS, iOS or Windows**, including with Cargo
+directly, put Node.js 24 on `PATH` and run `pnpm install --frozen-lockfile`
+from the repository root with dev dependencies. The build bundles the QR
+scanner for server setup automatically. No separate web build is needed
+for that screen.
+
+`cargo build --workspace --release` compiles it into
 `target/release/croffle-native`; to run it on a desktop against an engine
 that serves the app:
 
@@ -1576,7 +1603,7 @@ the window quits. Between the two is the state of the
 ([ADR 0138](docs/adr/0138-desktop-menu-and-linked-node.md)); the current
 version has not been verified on real macOS or Windows.
 
-iOS (macOS with Xcode, Node.js and Tauri CLI 2.13.1):
+iOS (macOS with Xcode, Node.js 24 and Tauri CLI 2.13.1):
 
 ```sh
 cd native
@@ -1659,7 +1686,8 @@ cargo tauri android build
 ```
 
 Run the setup script after each init, or rerun it on an existing project
-to include the adaptive launcher and notification icons. Edit sources in
+to include camera support for pairing and the adaptive launcher and
+notification icons. Edit sources in
 `native/android/`, not the generated project in `native/gen/android/`.
 
 **For push**, use a device with Google Play services. Register the Android
@@ -1864,6 +1892,7 @@ Rust via rustup (MSVC host). From the repository root in PowerShell 7.3
 or later, for unsigned installers:
 
 ```powershell
+pnpm install --frozen-lockfile
 cargo install tauri-cli --version 2.13.1 --locked
 cargo test --locked -p croffle-native
 cd native
@@ -1942,7 +1971,7 @@ and [update checks](docs/quality.md#native-app-updates).
 
 #### Choose the server (iPhone, Mac, and Windows)
 
-The first time you open the iPhone, Mac, or Windows app, paste one pairing link. It chooses
+The first time you open the iPhone, Mac, or Windows app, scan or paste a pairing link. It chooses
 your server and pairs the app; there is no separate step for a token. One build
 works for any engine. Proposed
 ([ADR 0114](docs/adr/0114-choose-the-server-in-the-iphone-and-mac-app.md),
@@ -1961,10 +1990,12 @@ and not yet verified on real hardware.
    ```
 
    On a trusted LAN without HTTPS, use `http://<LAN_IP>:8080` instead.
-2. Copy the whole link, such as `https://engine.example.com/#pair=<PAIRING_TOKEN>`,
-   and paste it into "Server address". Don't open it in a browser if you
-   mean to pair the app. It works once, within 5 minutes.
-3. Choose "Connect". The app checks that a croffle engine with its web app
+2. For an extra device, choose **Scan QR code** and scan the code in
+   [your profile](#local-accounts). Or paste the whole link, such as
+   `https://engine.example.com/#pair=<PAIRING_TOKEN>`, into **Server address**.
+   Don't open it in a browser if you mean to pair the app. It works once,
+   within 5 minutes.
+3. Check the address and choose **Connect**. The app checks that a croffle engine with its web app
    answers there and opens it. For first owner setup or a member invitation,
    choose your username and display name there to finish pairing. Don't
    paste the link again.

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -59,14 +59,22 @@ function openFriends({
   hash = "",
   enabled = true,
   directory = [],
-}: { hash?: string; enabled?: boolean; directory?: Contact[] } = {}) {
+  token,
+}: {
+  hash?: string;
+  enabled?: boolean;
+  directory?: Contact[];
+  token?: string;
+} = {}) {
   const user = userEvent.setup();
   const writes: unknown[] = [];
   vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
     if (typeof init.body === "string") {
       const action: unknown = JSON.parse(init.body);
       writes.push([path, action]);
-      return Promise.resolve(Response.json({}));
+      return Promise.resolve(
+        Response.json(path === "/api/accounts" ? { token } : {}),
+      );
     }
     switch (path) {
       case "/api/accounts":
@@ -235,6 +243,87 @@ describe("Friend addresses", () => {
     expect(
       search("@river Scout").received.map(({ friend }) => friend.id),
     ).toEqual([local.id]);
+  });
+});
+
+describe("Pair another device", () => {
+  const token = "ab".repeat(32);
+  const code = { name: "Device pairing QR code" };
+
+  it("shows a private QR and copyable link for this engine, then clears both on Done", async () => {
+    const { user, writes } = openFriends({ token });
+    await user.click(
+      await screen.findByRole("button", { name: "Edit profile" }),
+    );
+    expect(screen.queryByRole("img", code)).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "Pair another device" }),
+    );
+
+    const qr = await screen.findByRole("img", code);
+    expect(qr).toBeVisible();
+    expect(qr.getAttribute("src")).toMatch(/^data:image\/svg\+xml,/u);
+    expect(
+      screen.getByText(/Anyone with either can access your account/u),
+    ).toBeVisible();
+    const field = screen.getByRole("textbox", { name: "Pairing link" });
+    const url = `${window.location.origin}/#pair=${token}`;
+    expect(field).toHaveValue(url);
+    expect(field).toHaveAttribute("readonly");
+    await user.click(screen.getByRole("button", { name: "Copy link" }));
+    expect(await navigator.clipboard.readText()).toBe(url);
+    expect(window.location.href).not.toContain(token);
+    expect(
+      JSON.stringify([window.history.state, localStorage, sessionStorage]),
+    ).not.toContain(token);
+    expect(writes).toEqual([["/api/accounts", { op: "pair" }]]);
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(qr).not.toBeInTheDocument();
+    expect(field).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Pair another device" }),
+    ).toBeEnabled();
+  });
+
+  it("removes the QR and manual link together after five minutes", async () => {
+    const { user } = openFriends({ token, enabled: false });
+    await user.click(
+      await screen.findByRole("button", { name: "Edit profile" }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Pair another device" }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(5 * 60_000 - 1));
+      expect(screen.getByRole("img", code)).toBeVisible();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByText("Link expired.")).toBeVisible();
+      expect(screen.queryByRole("img", code)).toBeNull();
+      expect(
+        screen.queryByRole("textbox", { name: "Pairing link" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not display a malformed pairing credential", async () => {
+    const { user } = openFriends({ token: `${token}&other=1` });
+    await user.click(
+      await screen.findByRole("button", { name: "Edit profile" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Pair another device" }),
+    );
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByRole("img", code)).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Pairing link" })).toBeNull();
   });
 });
 

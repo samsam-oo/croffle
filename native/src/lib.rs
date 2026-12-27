@@ -3,7 +3,9 @@
 //!
 //! The page never leads the window away from that origin: other navigations,
 //! new windows, and downloads are refused, and so are web permission requests
-//! other than notifications (also refused on Windows). The page gets no
+//! except notifications (not on Windows) and the camera for pairing on
+//! Android. On Apple and Windows only the bundled launcher may request
+//! camera access. The page gets no
 //! Tauri API except three commands
 //! that keep the device key in the credential store of [`keystore`], one
 //! that opens a Composio page in the system browser, two that start and
@@ -64,9 +66,7 @@ use std::sync::Arc;
 use tauri::Webview;
 use tauri::ipc::{CapabilityBuilder, CommandArg, CommandItem, InvokeError};
 use tauri::utils::acl::ExecutionContext;
-#[cfg(not(windows))]
-use tauri::webview::PermissionKind;
-use tauri::webview::{NewWindowResponse, PermissionResponse};
+use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
@@ -1002,6 +1002,35 @@ fn launcher_capability() -> CapabilityBuilder {
     capability
 }
 
+/// Camera prompts belong to the bundled setup page, never to a server
+/// selected there. Check both the visible page and the current shell phase.
+#[cfg(any(not(target_os = "android"), test))]
+fn web_permission(shell: &Shell, page: &Url, kind: PermissionKind) -> PermissionResponse {
+    match kind {
+        PermissionKind::Camera if shell::is_launcher(page) && shell.allows(page) => {
+            PermissionResponse::Default
+        }
+        // Windows alerts require native opt-in, not a WebView2 permission.
+        PermissionKind::Notifications
+            if !cfg!(windows)
+                && shell
+                    .session()
+                    .is_some_and(|session| session.engine().origin.allows(page)) =>
+        {
+            PermissionResponse::Default
+        }
+        _ => PermissionResponse::Deny,
+    }
+}
+
+/// Android has no launcher. Only its fixed HTTPS engine can ask to scan.
+#[cfg(any(target_os = "android", test))]
+fn android_engine_page(shell: &Shell, page: &Url, event: tauri::webview::PageLoadEvent) -> bool {
+    event == tauri::webview::PageLoadEvent::Finished
+        && page.scheme() == "https"
+        && shell.allows(page)
+}
+
 fn start() -> Result<(), String> {
     let runtime = runtime_origin()?;
     let invalid = |error: OriginError| format!("invalid {ORIGIN_VAR}: {error}");
@@ -1160,7 +1189,6 @@ fn start() -> Result<(), String> {
                 adopt(app.handle(), session);
             }
             let navigation = Arc::clone(&shell);
-            #[cfg(not(windows))]
             let permissions = Arc::clone(&shell);
             app.manage(shell);
             app.manage(mcp::SignIns::default());
@@ -1177,21 +1205,37 @@ fn start() -> Result<(), String> {
                 .on_navigation(move |url| navigation.allows(url))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false);
-            // Windows alerts require the native opt-in, not a second
-            // independent notification permission in WebView2.
-            #[cfg(windows)]
-            let window = window.on_permission_request(|_, _| PermissionResponse::Deny);
-            #[cfg(not(windows))]
+            #[cfg(not(target_os = "android"))]
             let window = window.on_permission_request(move |webview, kind| {
-                let engine_page = permissions.session().is_some_and(|session| {
-                    let origin = &session.engine().origin;
-                    webview.url().is_ok_and(|page| origin.allows(&page))
-                });
-                match kind {
-                    PermissionKind::Notifications if engine_page => PermissionResponse::Default,
-                    _ => PermissionResponse::Deny,
-                }
+                webview.url().map_or(PermissionResponse::Deny, |page| {
+                    web_permission(&permissions, &page, kind)
+                })
             });
+            #[cfg(target_os = "android")]
+            let window = {
+                use std::sync::atomic::{AtomicBool, Ordering};
+
+                // Wry dispatches getUrl to the same Android UI thread that
+                // calls this handler. Track main-frame loads instead, clearing
+                // permission at the start of every navigation.
+                let loaded = Arc::new(AtomicBool::new(false));
+                let at_engine = Arc::clone(&loaded);
+                window
+                    .on_page_load(move |_, page| {
+                        loaded.store(
+                            android_engine_page(&permissions, page.url(), page.event()),
+                            Ordering::Relaxed,
+                        );
+                    })
+                    .on_permission_request(move |_, kind| match kind {
+                        PermissionKind::Camera | PermissionKind::Notifications
+                            if at_engine.load(Ordering::Relaxed) =>
+                        {
+                            PermissionResponse::Default
+                        }
+                        _ => PermissionResponse::Deny,
+                    })
+            };
             #[cfg(not(any(target_os = "android", windows)))]
             let window = window.initialization_script(MCP_MARKER);
             #[cfg(target_os = "android")]
@@ -1470,6 +1514,50 @@ mod tests {
         let engine_page = page("http://127.0.0.1:8080/");
         let at_engine = caller(MAIN, MAIN, &engine_page);
         assert!(!launcher_allowed(at_engine, [&local]));
+    }
+
+    #[test]
+    fn camera_prompt_requires_the_launcher_page_and_phase() {
+        let shell = Shell::launcher(None, None, None);
+        let launcher = page(shell::LAUNCHER);
+        let camera = |url: &Url| web_permission(&shell, url, PermissionKind::Camera);
+        assert_eq!(camera(&launcher), PermissionResponse::Default);
+        assert_eq!(
+            web_permission(&shell, &launcher, PermissionKind::Microphone),
+            PermissionResponse::Deny
+        );
+        assert_eq!(
+            camera(&launcher.join("node.html").expect("node page")),
+            PermissionResponse::Deny
+        );
+        let attempt = shell.attempt().expect("attempt");
+        let session = shell
+            .open(attempt, engine().0, false, |_| true)
+            .expect("session");
+        assert_eq!(camera(&launcher), PermissionResponse::Deny);
+        let engine_page = session.engine().origin.url();
+        assert_eq!(camera(engine_page), PermissionResponse::Deny);
+        assert!(shell.leave(&session, None));
+        assert_eq!(camera(engine_page), PermissionResponse::Deny);
+        assert_eq!(camera(&launcher), PermissionResponse::Default);
+    }
+
+    #[test]
+    fn android_camera_requires_a_finished_load_at_the_fixed_https_origin() {
+        use tauri::webview::PageLoadEvent::{Finished, Started};
+
+        let engine = page("https://engine.example.com/");
+        let shell = Shell::fixed(engine_at(engine.as_str()).0).expect("fixed engine");
+        assert!(!android_engine_page(&shell, &engine, Started));
+        assert!(android_engine_page(&shell, &engine, Finished));
+        for other in [
+            "https://engine.example.com:8443/",
+            "https://other.example.com/",
+            "http://engine.example.com/",
+            shell::LAUNCHER,
+        ] {
+            assert!(!android_engine_page(&shell, &page(other), Finished));
+        }
     }
 
     #[test]

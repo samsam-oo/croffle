@@ -54,6 +54,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   Administration → Members. Both kinds of link work once, for five minutes:
   choose a username and display name to finish signup and pair the first
   device. Extra devices pair without a profile step.
+  **Pair another device** shows a private [QR code and link](README.md#local-accounts)
+  for the same account, good once for five minutes. Scanning is optional
+  and local; check the address and confirm on the new device. This is
+  not the public friend code. Camera use on real devices is unverified
+  (proposed [0214](docs/adr/0214-device-pairing-qr.md)).
   The owner can also change roles and transfer ownership. The original
   workspace stays with its first user. Each further user has a fresh
   database. Unless stated otherwise, shared history, settings, USER,

@@ -912,6 +912,27 @@ describe("server membership", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("offers a member invitation as a link without a device pairing QR", async () => {
+    const user = userEvent.setup();
+    const owner = directory("owner");
+    const token = "e".repeat(64);
+    vi.mocked(owner.account).mockResolvedValueOnce({ token });
+    render(<Harness people={owner} />);
+    const dialog = await openSettings(user, "Members");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Invite member" }),
+    );
+    const invite = within(
+      await screen.findByRole("dialog", { name: "Invite member" }),
+    );
+    expect(
+      invite.getByRole("textbox", { name: "Invitation link" }),
+    ).toHaveValue(`${window.location.origin}/#pair=${token}`);
+    expect(invite.queryByRole("img")).toBeNull();
+    expect(invite.queryByText(/Scan QR code/u)).toBeNull();
+    expect(owner.account).toHaveBeenCalledWith({ op: "invite" });
+  });
+
   it("drops a pending transfer when the owner's role changes", async () => {
     const user = userEvent.setup();
     const owner = directory("owner");
