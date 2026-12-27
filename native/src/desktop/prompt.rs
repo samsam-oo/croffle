@@ -13,9 +13,9 @@ use tauri::{AppHandle, Manager, Runtime, State, WebviewUrl, WebviewWindow, Webvi
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use super::confirm::Question;
+use super::question::Question;
 use super::{CANCELLED, Desktop, lock};
-use crate::{Caller, EngineCaller, FORBIDDEN, MAIN, granted_through};
+use crate::{Caller, EngineCaller, FORBIDDEN, MAIN, UNAVAILABLE, granted_through};
 
 const PAGE: &str = if cfg!(windows) {
     "http://tauri.localhost/node.html"
@@ -176,14 +176,8 @@ impl Desktop {
         epoch: u64,
         question: Question,
     ) -> Result<(), &'static str> {
-        let valid = || {
-            self.visible()?;
-            if self.consent.epoch() != epoch {
-                return Err(FORBIDDEN);
-            }
-            caller.answer(Ok(()))
-        };
-        self.present(app, question, valid).await
+        self.present(app, question, || self.check_request(caller, epoch))
+            .await
     }
 
     pub(super) async fn notice(&self, app: &AppHandle, question: Question) {
@@ -204,11 +198,7 @@ impl Desktop {
     ) -> Result<(), &'static str> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let notice = question.accept.is_none();
-        let title = if question.details.is_empty() {
-            "croffle"
-        } else {
-            "croffle — Node"
-        };
+        let title = if notice { "croffle" } else { question.title };
         let (id, loaded, reply) = {
             let mut pending = lock(&self.prompt);
             // Check inside the lock, so invalidation either precedes this
@@ -260,21 +250,22 @@ async fn interact(
         let window =
             tauri::async_runtime::spawn_blocking(move || build(&app, label, title, notice))
                 .await
-                .map_err(|_| CANCELLED)?
-                .map_err(|_| CANCELLED)?;
+                .map_err(|_| UNAVAILABLE)?
+                .map_err(|_| UNAVAILABLE)?;
         loaded.await.map_err(|_| CANCELLED)?;
         Ok::<_, &'static str>(window)
     };
-    let window = timeout(LOAD_TIME, load).await.map_err(|_| CANCELLED)??;
+    let window = timeout(LOAD_TIME, load).await.map_err(|_| UNAVAILABLE)??;
     // A cancellation or an answer before the window could be shown is a no.
     if !matches!(reply.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
         return Err(CANCELLED);
     }
-    window.0.show().map_err(|_| CANCELLED)?;
-    window.0.set_focus().map_err(|_| CANCELLED)?;
+    window.0.show().map_err(|_| UNAVAILABLE)?;
+    window.0.set_focus().map_err(|_| UNAVAILABLE)?;
     match timeout(ANSWER_TIME, reply).await {
         Ok(Ok(true)) => Ok(()),
-        _ => Err(CANCELLED),
+        Ok(_) => Err(CANCELLED),
+        Err(_) => Err(UNAVAILABLE),
     }
 }
 

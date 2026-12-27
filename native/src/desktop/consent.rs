@@ -1,10 +1,12 @@
 //! What the user allows on this computer holds for one engine and one device
 //! key. Every change of either starts a new epoch.
 
+#[cfg(any(target_os = "macos", windows, test))]
 use std::pin::pin;
 
 use tokio::sync::{RwLock, RwLockReadGuard, watch};
 
+#[cfg(any(target_os = "macos", windows, test))]
 use crate::FORBIDDEN;
 
 pub(super) struct Consent {
@@ -31,6 +33,12 @@ impl Consent {
         self.epoch.send_modify(|epoch| *epoch += 1);
     }
 
+    pub(super) async fn revoked(&self, epoch: u64) {
+        let mut epochs = self.epoch.subscribe();
+        // Drop the guard returned by `wait_for` before returning.
+        let _ = epochs.wait_for(|now| *now != epoch).await;
+    }
+
     /// Keeps the device key as it is; `None` when `epoch` has ended.
     pub(super) async fn hold(&self, epoch: u64) -> Option<RwLockReadGuard<'_, ()>> {
         let held = self.key.read().await;
@@ -50,24 +58,20 @@ impl Consent {
 
     /// Runs `work` in `epoch` only. If the epoch ends meanwhile, `stop` tells
     /// the work to end; it is not dropped halfway.
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(super) async fn run<T>(
         &self,
         epoch: u64,
         stop: impl Fn(),
         work: impl Future<Output = Result<T, &'static str>>,
     ) -> Result<T, &'static str> {
-        let mut epochs = self.epoch.subscribe();
         let _held = self.hold(epoch).await.ok_or(FORBIDDEN)?;
-        // Drops what `wait_for` returns: it locks the epoch.
-        let ended = async {
-            let _ = epochs.wait_for(|now| *now != epoch).await;
-        };
         let mut work = pin!(work);
         // The work first: `stop` reaches only what has begun.
         let result = tokio::select! {
             biased;
             result = &mut work => result,
-            () = ended => {
+            () = self.revoked(epoch) => {
                 stop();
                 work.await
             }

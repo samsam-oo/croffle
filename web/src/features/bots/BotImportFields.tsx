@@ -2,6 +2,7 @@ import { ChevronDown, Import, TriangleAlert } from "lucide-react";
 import {
   useCallback,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,6 +18,14 @@ import {
   type ImportedChat,
   type ImportedNote,
 } from "./botImport";
+import {
+  desktopImportProblem,
+  discoverDesktopBots,
+  hasDesktopImport,
+  loadDesktopBot,
+  type DesktopBot,
+} from "./desktopImport";
+import { DesktopImportSource, type DesktopChoice } from "./DesktopImportSource";
 import { entry, ReviewItem, ReviewPages, type Entry } from "./ImportReview";
 import { discoverLocalImports, type LocalImport } from "./localImport";
 import { NodeImportSource } from "./NodeImportSource";
@@ -138,9 +147,19 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
   const latest = useRef(0);
   const [nodeKey, setNodeKey] = useState(0);
   const [local, setLocal] = useState<readonly LocalImport[] | null>(null);
-  const [pending, setPending] = useState<"node" | "reading" | null>(null);
+  const [desktop, setDesktop] = useState<DesktopChoice | null>(null);
+  const [pending, setPending] = useState<
+    "node" | "finding" | "loading" | "reading" | null
+  >(null);
   const [entries, setEntries] = useState<readonly Entry[]>([]);
   const [warnings, setWarnings] = useState<readonly string[]>([]);
+
+  useLayoutEffect(
+    () => () => {
+      latest.current++;
+    },
+    [],
+  );
 
   const resetSource = useCallback(() => {
     latest.current++;
@@ -196,6 +215,70 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
     [onChange],
   );
 
+  function discover() {
+    resetSource();
+    const id = latest.current;
+    setLocal(null);
+    setDesktop(null);
+    setPending("finding");
+
+    function finish(bots: readonly DesktopBot[], problem: string | null) {
+      if (id !== latest.current) return;
+      setPending(null);
+      setDesktop({
+        bots,
+        selected: bots.length === 1 ? bots[0] : undefined,
+        history: false,
+        problem,
+      });
+      if (!bots.length) setLocal([]);
+    }
+
+    void discoverDesktopBots().then(
+      (bots) => {
+        finish(bots, null);
+      },
+      () => {
+        finish(
+          [],
+          "Could not search this computer. Choose a folder or files instead.",
+        );
+      },
+    );
+  }
+
+  function loadBot() {
+    if (!desktop?.selected) return;
+    const choice = desktop;
+    resetSource();
+    const id = latest.current;
+    setPending("loading");
+    setDesktop({ ...choice, problem: null });
+    setLocal(null);
+
+    function finish(problem: string | null) {
+      if (id !== latest.current) return;
+      setPending(null);
+      setDesktop({ ...choice, problem });
+      if (problem !== null) setLocal([]);
+    }
+
+    void loadDesktopBot(desktop.selected, desktop.history).then(
+      (picked) => {
+        if (id !== latest.current) return;
+        if (picked.length) load(picked);
+        else if (choice.history) finish("No supported files found.");
+        else
+          finish(
+            "No profile files found. Turn on Include chat history and load the bot again.",
+          );
+      },
+      (reason: unknown) => {
+        finish(desktopImportProblem(reason));
+      },
+    );
+  }
+
   function pickAgain(input: HTMLInputElement | null) {
     resetSource();
     setLocal([]);
@@ -206,6 +289,7 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
     const picked = event.currentTarget.files;
     if (!picked?.length || local === null) return;
     const next = Array.from(picked);
+    setDesktop(null);
     event.currentTarget.value = "";
     const matches =
       event.currentTarget === folder.current ? discoverLocalImports(next) : [];
@@ -285,11 +369,40 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
             onSourceChange={resetSource}
             onPendingChange={nodePending}
             onLocalChange={(active) => {
-              setLocal(active ? [] : null);
-              if (active) folder.current?.click();
+              if (active && hasDesktopImport()) {
+                discover();
+              } else {
+                setDesktop(null);
+                setLocal(active ? [] : null);
+                if (active) folder.current?.click();
+              }
             }}
           />
         </div>
+        {pending === "finding" ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Finding local bots…
+          </p>
+        ) : null}
+        {desktop !== null ? (
+          <DesktopImportSource
+            choice={desktop}
+            loading={pending === "loading"}
+            disabled={pending !== null}
+            manual={local !== null}
+            onChange={(next) => {
+              resetSource();
+              setLocal(null);
+              setDesktop(next);
+            }}
+            onLoad={loadBot}
+            onManual={() => {
+              resetSource();
+              setLocal([]);
+            }}
+            onRetry={discover}
+          />
+        ) : null}
         {local !== null ? (
           <>
             <div className="flex flex-wrap items-center gap-1">
@@ -312,10 +425,12 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
                 Choose files instead
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Files stay on this device until you create the bot. Close Hermes
-              before choosing state.db.
-            </p>
+            {desktop?.bots.length ? null : (
+              <p className="text-xs text-muted-foreground">
+                Files stay on this device until you create the bot. Close Hermes
+                before choosing state.db.
+              </p>
+            )}
             {local.length ? (
               <>
                 <h3 className="text-sm font-medium">Choose a bot folder</h3>
@@ -364,6 +479,7 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
               onClick={() => {
                 resetSource();
                 setNodeKey((key) => key + 1);
+                setDesktop(null);
                 setLocal(null);
                 setEntries([]);
                 setWarnings([]);

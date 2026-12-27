@@ -939,8 +939,12 @@ like tabs, in an order you set and your devices share (proposed
   chat with the bot once you send the first message. Other paired devices
   stay on the page they show.
 - **Moving from OpenClaw, Hermes Agent or OpenManus?** In **New bot**,
-  open **Import a bot**. Under **Source**, choose **Local** and pick a
-  folder to search on this device, or use **Choose files instead**.
+  open **Import a bot** and choose **Local** under **Source**. The desktop
+  app (macOS, Windows or Linux) checks standard locations and lists detected bots.
+  Choose one, click **Load bot** and confirm on this computer to let
+  the engine's page read the files for review. Use **Can't find your bot?**
+  for other locations. In a browser, on mobile or in an older desktop
+  app without detection, pick a folder or files.
   To search a connected computer with **Files** access, choose its name
   under **Source**. The search sends matching folder names through the
   engine, not files. Check the folder or enter its path by hand.

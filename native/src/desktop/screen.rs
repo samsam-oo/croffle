@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use url::Url;
 
-use super::confirm::{Detail, Question};
+use super::question::{Detail, Question};
 use super::{Desktop, UNSUPPORTED};
 use crate::macos::Permission;
 use crate::managed::{Driver, DriverStep};

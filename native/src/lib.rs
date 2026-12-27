@@ -22,8 +22,10 @@
 //!
 //! On macOS and Windows the app stays in the menu bar or tray, and the page
 //! shows, stops, and proposes to start or change the node on this computer,
-//! which the user confirms in a separate, local-only window; see `desktop`. There
-//! the shell also keeps how the page looks; see `preferences`.
+//! which the user confirms in a separate, local-only window. The shell also
+//! keeps how the page looks; see `preferences`. On both platforms and Linux,
+//! the page can discover standard bot installations and request their files
+//! with a separate confirmation for each load; see `desktop`.
 //!
 //! On macOS, iOS and Windows the user chooses the engine on the launcher,
 //! a page inside the app, by its address or a pairing link. Only that page
@@ -33,6 +35,9 @@
 mod android;
 pub mod composio;
 #[cfg(any(target_os = "macos", windows, test))]
+mod desktop;
+#[cfg(all(target_os = "linux", not(test)))]
+#[path = "desktop/linux.rs"]
 mod desktop;
 #[cfg(any(target_os = "macos", windows, test))]
 mod desktop_update;
@@ -226,6 +231,7 @@ fn windows_markers(origin: Option<&str>, theme: Option<tauri::Theme>) -> String 
         SERVER_MARKER,
         PAIRING_MARKER,
         desktop::MARKER,
+        desktop::import::MARKER,
         preferences::MARKER,
         r"};
   if (document.documentElement) return mark();
@@ -414,7 +420,7 @@ async fn save_key(
     let key = Zeroizing::new(key);
     let engine = Arc::clone(caller.0.engine());
     let saving = blocking(move || engine.keys.save(&key));
-    #[cfg(any(target_os = "macos", windows, test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
     let saving = desktop::change_key(&_app, saving);
     let saved = saving.await;
     #[cfg(windows)]
@@ -466,7 +472,7 @@ async fn clear_key(
         desktop::forget(&_app, &caller.0).await?;
         Ok::<_, String>(())
     };
-    #[cfg(any(target_os = "macos", windows, test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
     let clearing = desktop::change_key(&_app, clearing);
     let cleared = clearing.await;
     // Only now: a sign-in that begins later finds no key.
@@ -973,6 +979,10 @@ fn engine_capability(origin: &EngineOrigin) -> CapabilityBuilder {
         .into_iter()
         .chain(MACOS_PERMISSIONS)
         .fold(capability, CapabilityBuilder::permission);
+    #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+    let capability = desktop::import::PERMISSIONS
+        .into_iter()
+        .fold(capability, CapabilityBuilder::permission);
     #[cfg(any(target_os = "macos", windows, test))]
     let capability = desktop::PERMISSIONS
         .into_iter()
@@ -1140,6 +1150,10 @@ fn start() -> Result<(), String> {
             desktop::computer_stop,
             #[cfg(any(target_os = "macos", windows, test))]
             desktop::computer_cancel,
+            #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+            desktop::import::discover_local_bots,
+            #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+            desktop::import::load_local_bot,
             #[cfg(any(target_os = "macos", windows, test))]
             desktop::prompt::node_prompt,
             #[cfg(any(target_os = "macos", windows, test))]
@@ -1192,10 +1206,11 @@ fn start() -> Result<(), String> {
             let permissions = Arc::clone(&shell);
             app.manage(shell);
             app.manage(mcp::SignIns::default());
+            #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+            app.manage(desktop::Desktop::new());
             #[cfg(any(target_os = "macos", windows, test))]
             {
                 app.add_capability(desktop::prompt::capability())?;
-                app.manage(desktop::Desktop::new());
                 app.manage(preferences::Turns::default());
             }
             let window = WebviewWindowBuilder::new(app, MAIN, page)
@@ -1240,6 +1255,14 @@ fn start() -> Result<(), String> {
             let window = window.initialization_script(MCP_MARKER);
             #[cfg(target_os = "android")]
             let window = window.initialization_script(android::MARKER);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let window = window.initialization_script(desktop::import::MARKER);
+            #[cfg(all(target_os = "linux", not(test)))]
+            let window = window.on_page_load(|window, page| {
+                if page.event() == tauri::webview::PageLoadEvent::Started {
+                    desktop::revoke(window.app_handle());
+                }
+            });
             // iOS would make the window exactly this large instead of filling
             // the screen, leaving most of the page outside it.
             #[cfg(desktop)]
@@ -1338,7 +1361,7 @@ fn start() -> Result<(), String> {
     // when a tap on an old local alert is what launched this process.
     #[cfg(target_os = "macos")]
     app.manage(macos::MacPlugin::install(app.handle(), gateway));
-    #[cfg(any(target_os = "macos", windows, test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
     app.run(|app, event| {
         #[cfg(windows)]
         if matches!(event, tauri::RunEvent::Exit) {
@@ -1346,7 +1369,7 @@ fn start() -> Result<(), String> {
         }
         desktop::on_event(app, &event);
     });
-    #[cfg(not(any(target_os = "macos", windows, test)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows, test)))]
     app.run(|_, _| {});
     Ok(())
 }

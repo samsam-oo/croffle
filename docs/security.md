@@ -2556,6 +2556,19 @@ from creation ([ADR 0201](adr/0201-import-a-bot.md),
 [ADR 0206](adr/0206-import-chat-history-and-read-from-a-node.md) and
 [ADR 0213](adr/0213-discover-bot-folders.md), proposed).
 
+- **Desktop discovery** ([ADR 0215](adr/0215-detect-local-bots-on-desktop.md),
+  proposed). On macOS, Windows and Linux the engine's page can learn which
+  standard installations are present without confirmation. It receives
+  only fixed identifiers, not paths or file contents. The app checks
+  `.hermes`, `.openclaw`, `OpenManus` and `.openmanus` under your home
+  folder, not the rest of the device. The page can't supply another path.
+  Each load requires separate app confirmation for one installation. Approval
+  gives the page matching relative paths and raw files **before review**.
+  History is off by default; enabling it can expose whole logs and
+  `state.db`. Trust the engine serving the page: cancelling import can't
+  undo that disclosure. This grants no additional access to a named node.
+  Browsers, mobile apps and older desktop apps without detection rely
+  on files or folders you pick.
 - **Local preview.** The app reads selected files on the device. It
   doesn't run the source agent, scripts or tools. It reads Hermes
   SQLite data in memory in a worker, with fixed queries against ordinary

@@ -926,8 +926,11 @@ version = "0.0.0"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.23.1",
+ "cap-fs-ext",
+ "cap-std",
  "clipboard-win",
  "dbus-secret-service-keyring-store",
+ "gtk",
  "keyring-core",
  "minisign-verify",
  "reqwest",

@@ -9,8 +9,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use serde::Serialize;
-
+use super::question::{Detail, Question};
 use crate::managed::{Apply, Bot};
 
 /// Every scope and its name on the page.
@@ -39,30 +38,6 @@ const STARTS_WITH_APP: &str = if cfg!(windows) {
 } else {
     "The node also starts whenever you open croffle, until you choose “Stop node”."
 };
-
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub(super) struct Detail {
-    label: &'static str,
-    value: String,
-}
-
-impl Detail {
-    pub(super) fn server(origin: &str) -> Self {
-        Self {
-            label: "Server",
-            value: origin.to_owned(),
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct Question {
-    pub title: &'static str,
-    /// No agreement is possible for a notice.
-    pub accept: Option<&'static str>,
-    pub details: Vec<Detail>,
-    pub paragraphs: Vec<Cow<'static, str>>,
-}
 
 /// Who may use this computer for what.
 pub(super) struct Access<'a> {

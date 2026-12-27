@@ -39,6 +39,9 @@ fn main() {
             "save_preferences",
         ]);
     }
+    if matches!(os.as_str(), "macos" | "windows" | "linux") {
+        commands.extend(["discover_local_bots", "load_local_bot"]);
+    }
     if ios {
         commands.extend(["ios_theme", "ios_haptic", "ios_notifications"]);
     } else if os == "android" {
