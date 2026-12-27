@@ -1098,6 +1098,16 @@ output. Report which scenarios were actually exercised:
   removing the bot keeps the person, removing the person drops their
   bots. Check that a private draft adds nothing automatically and that
   history, text, attachments, model choice and permissions stay private.
+- In [New chat](adr/0203-new-chat-starts-fresh.md), try one and several
+  private bots, two friends with and without bots, and a larger group.
+  Reorder selections. Changing the lead of a private group changes the
+  match; other ordering doesn't. Give an older match newer posts: offer
+  it for private bots, but prefer the more recently created room for
+  friends. Break ties by higher ID. Exclude hidden or archived chats, closed
+  rooms, other owners' bots with the same numbers, private Ask, remote
+  rooms and rooms the caller doesn't belong to. Open without granting,
+  sending or carrying draft content. Start fresh with the same selection
+  and check separate history, also with slow, failed or out-of-order lookups.
 - Mix old and missing grants for different friends on each bot. Review
   names and instructions per bot. Change the people or bots: consent and
   unsaved instructions must reset. Confirm, then check only the listed
@@ -1178,8 +1188,11 @@ output. Report which scenarios were actually exercised:
 - Exercise the [local API](security.md#addressing-bots-on-the-same-engine)
   with eight mutual friends and eight bots, then an extra person or bot
   separately. Try all bots with one owner and repeated numbers and names
-  across owners. Reverse a direct chat's people and reorder the same
-  bots: reuse the room. Change one bot: keep histories separate. Upgrade
+  across owners. Reverse two people's order and reorder the same bots:
+  reuse without `fresh`, create separately with `fresh: true`. Reject
+  `fresh: false`, `fresh: null` and `fresh: true` with `direct: true`.
+  Expect `400` for `suggest` without the caller in `members`.
+  Change one bot: keep histories separate. Upgrade
   existing no-bot and single-bot rooms and check old sends and rules.
 - As a person ask your own bot, then several named bots and `@all`.
   Check keyboard selection with duplicate names and a later `@` in

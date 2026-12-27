@@ -3095,8 +3095,13 @@ Omit it for a room with other people: `title` and `members` naming one
 to seven distinct other people by stable `user` ID. The authenticated
 caller joins automatically. Everyone must be friends with everyone else.
 Include zero to eight bots **in total**, independent of the number of
-people. Each bot must be shared with **every** other person. A two-person
-chat reuses an active room for the same people and bots in any order.
+people. Each bot must be shared with **every** other person.
+**New chat** sends `fresh: true` to create a separate ordinary room even
+for two people with the same bot choices. Reject `fresh` with `direct: true`
+and reject any `fresh` value other than literal `true`. Omitting `fresh`
+keeps the previous behavior: an ordinary two-person chat can reuse an
+active match regardless of order, including through **Friends → Message**.
+Creating a fresh room does not replace the room used by **Message**.
 
 Use the same selection fields at the top level for the caller and inside
 each member for that person's bots:
@@ -3106,7 +3111,20 @@ each member for that person's bots:
   distinct positive IDs. Keep `bot_id` in all forms. Numbers can repeat
   across owners. The engine resolves names; a label is never an address.
 
-In **New chat**, **Continue** opens a review, not a grant. Changing the
+The authenticated `POST /api/social` operation `op: "suggest"` is read-only
+([ADR 0203](adr/0203-new-chat-starts-fresh.md), proposed). Unlike `chat`,
+`members` is the **full** roster including the caller, each entry
+`{user, bot_ids}` with an empty list for no bots. Omitting the caller is
+invalid (`400`), not a lookup with no match. Return `{"room":null}` if
+none matches or `{"room":{"id":"<ROOM_ID>","title":"<TITLE>"}}` for the
+most recently created active ordinary room on this engine that the caller
+belongs to, breaking ties by higher ID. Match the entire current set of
+users and each user's bot IDs regardless of order. Never suggest private
+Ask, closed or remote rooms.
+No draft content or grants are needed for lookup. A suggestion is not
+authorization to post or to create a room.
+
+In **New chat**, **Review sharing** opens a review, not a grant. Changing the
 people, bots or missing grants invalidates the review and clears unsaved
 instructions. Only **Share and start chat** requests grants with the room
 ([ADR 0187](adr/0187-bring-your-bot-to-new-chat.md) and

@@ -878,7 +878,12 @@ like tabs, in an order you set and your devices share (proposed
   yet stays, with the bots and model chosen for it. The chat is
   created when you send the first message, and it is always a new one
   with its own history, even if you already have a chat with the same
-  bots.
+  bots. In the recipient list, choose **Write message** to return to
+  your private draft. To continue instead, choose **Open existing chat**
+  above it. This offers the most recently active visible chat with exactly
+  those bots and the same lead (the first bot you selected), if any.
+  The order of the other bots doesn't matter. Opening it doesn't send
+  or copy your draft.
 - **New bot** creates a bot and opens an empty message to it, ready to
   type. If you like, choose one of your signed-in accounts and its model
   for the bot right there; otherwise it uses the engine's default AI. Both
@@ -2572,8 +2577,12 @@ with everyone else. Each bot must be shared with every other person.
    bots you want in the shared chat under **My bots**.
    Your private history, draft text, attachments and model choice stay
    out of the room.
-3. Choose **Message** or **Start group chat**. If you see **Continue**,
-   review who would gain access to **each** of your bots. A bot can use
+3. Choose **Start new chat** for a separate conversation. To continue
+   instead, choose **Open existing chat** above the main button. It offers
+   the most recently created active chat with exactly these people and
+   their selected bots, in any order. Opening it grants no access.
+4. If you see **Review sharing** instead of **Start new chat**, check
+   who would gain access to **each** of your bots. A bot can use
    private memory and may reveal too much. Add **Private instructions**
    separately for each bot or go **Back** to change your choices.
    **Share and start chat** confirms access. Changing the people or
@@ -2600,10 +2609,10 @@ Scout**. Each change applies to just this bot and friend.
   and stopping sharing permanently close affected chats for everyone.
   Earlier posts remain.
 
-The room opens before you post. A two-person room reopens the active
-conversation for the same people and bot choices, no matter who started
-it. You can add people or bots later. To leave someone out, start a
-different chat.
+The new room opens before you post, even if it's just you and one friend.
+**Friends → Message** still reopens an active chat with that friend when
+available. You can add people or bots later. To leave someone out, start
+a different chat.
 Removing a friend, blocking, suspending an account or withdrawing required
 bot access closes affected local rooms. Earlier posts remain. Unblocking
 doesn't restore the friendship or bot choices.
