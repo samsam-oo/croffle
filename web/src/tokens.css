@@ -448,6 +448,7 @@
     /* Tauri checks the hit element, not its ancestors. Let the whole title
      * bar drag, including empty space around the server action. */
     & > div {
+      padding-block: 0;
       pointer-events: none;
     }
 
