@@ -180,8 +180,8 @@ function treeKeys(
  * "New bot" to create a bot; nothing is created here.
  * "Organize", pressed again to confirm, lets the engine sort loose chats into
  * folders by topic and put folders first at every level. It and archiving
- * can be undone from the notice they leave, which floats over the bottom of
- * the list; that no chats were related goes away by itself.
+ * can be undone from the notice they leave at the bottom of the list;
+ * that no chats were related goes away by itself.
  * Rows open chats; their actions rename, pin, and archive.
  * Dragging reorders rows, moves chats and folders, and pins or unpins
  * chats; see `useTreeDrag`. A line ends the pinned chats: a chat
@@ -196,12 +196,10 @@ function treeKeys(
  * Off, a chat's row also shows its latest message and when it came. Both
  * count the messages that arrived unread since the page loaded.
  *
- * The header, led by the app's mark and name, stays put while everything
- * under it scrolls: `above` and `below` scroll with the list, so a short
- * screen cuts nothing off. On a phone on its side the header is one row. On
- * narrow screens the list keeps room for a row or two, and the pane around it
- * scrolls when that does not fit. A new query shows its results from the
- * first.
+ * The header stays put while `above` and `below` scroll with the list.
+ * On narrow screens New chat floats over the list above any Undo notice.
+ * The list keeps room for a row or two, and the pane around it scrolls
+ * when that does not fit. A new query shows its results from the first.
  */
 export function Roster({
   engine,
@@ -955,18 +953,23 @@ export function Roster({
       </div>
     ) : null;
 
+  const newBot = (
+    <CreateBotDialog
+      engineKey={engine.key}
+      ai={ai}
+      onCreate={onCreateBot}
+      disabled={!online}
+      trigger={wide ? "button" : "quiet"}
+    />
+  );
   const listActions = (
-    <div
-      className="
-        relative flex shrink-0 items-center
-        max-lg:ml-auto
-      "
-    >
+    <div className="relative flex shrink-0 items-center">
       <OrganizeButton
         busy={organizing}
         disabled={!canChange}
         onOrganize={organize}
       />
+      {!wide ? newBot : null}
       <Button
         variant="ghost"
         size="icon"
@@ -983,14 +986,21 @@ export function Roster({
       <ChatListOptions compact={compact} onCompactChange={setCompact} />
     </div>
   );
+  // On phones keep the trigger early in the tab order, but lay it over the
+  // last 4rem of the scroller. A notice below it takes its own height.
   const newChat = (
     <Tooltip
       label="New chat"
       shortcut={shortcutLabel("newChat")}
       align={wide ? "start" : "end"}
-      placement="below"
+      placement={wide ? "below" : "above"}
       stacked
-      className={cn(wide ? "min-w-0 flex-1" : "z-sticky shrink-0")}
+      className={cn(
+        wide
+          ? "min-w-0 flex-1"
+          : "z-sticky order-1 -mt-16 mr-4 mb-4 h-12 shrink-0 self-end",
+        !wide && drag.dragging && "pointer-events-none",
+      )}
     >
       {(trigger) => (
         <Button
@@ -1001,21 +1011,10 @@ export function Roster({
           disabled={!canStart}
           onClick={onNewChat}
           className={cn(
-            wide
-              ? "w-full min-w-0 px-2"
-              : `
-                rounded-full text-base
-                sm:max-lg:pointer-coarse:phone-stage:px-3
-              `,
+            wide ? "w-full min-w-0 px-2" : "rounded-full text-base shadow-md",
           )}
         >
-          <MessageSquarePlus
-            aria-hidden="true"
-            className="
-              size-4
-              sm:max-lg:pointer-coarse:phone-stage:hidden
-            "
-          />
+          <MessageSquarePlus aria-hidden="true" className="size-4" />
           New chat
         </Button>
       )}
@@ -1044,6 +1043,7 @@ export function Roster({
           className="
             flex min-h-12 items-center pl-1
             lg:min-h-10 lg:pl-2
+            sm:max-lg:pointer-coarse:phone-stage:w-3/5
           "
         >
           {wide ? (
@@ -1064,32 +1064,31 @@ export function Roster({
             </>
           ) : (
             <>
-              <h2 className="flex-1 pr-4 text-2xl font-semibold tracking-tight">
-                Chats
+              {/* As with the brand, let Organize borrow the title's space. */}
+              <h2
+                className="
+                  flex h-8 min-w-0 flex-1 flex-wrap content-start
+                  overflow-hidden text-2xl font-semibold tracking-tight
+                  before:h-8 before:w-0
+                "
+              >
+                <span className="pr-2">Chats</span>
               </h2>
-              {newChat}
+              {listActions}
             </>
           )}
         </div>
-        {/* Reserve space for Organize in landscape so search never moves. */}
-        <div
-          className="
-            relative flex min-w-0 items-center justify-between
-            max-lg:flex-wrap
-            lg:z-sticky lg:gap-2
-            sm:max-lg:pointer-coarse:phone-stage:w-5/12
-          "
-        >
-          {wide ? newChat : null}
-          <CreateBotDialog
-            engineKey={engine.key}
-            ai={ai}
-            onCreate={onCreateBot}
-            disabled={!online}
-            trigger={wide ? "button" : "quiet"}
-          />
-          {wide ? pinDrop : listActions}
-        </div>
+        {wide ? (
+          <div
+            className="
+              relative z-sticky flex min-w-0 items-center justify-between gap-2
+            "
+          >
+            {newChat}
+            {newBot}
+            {pinDrop}
+          </div>
+        ) : null}
         <WorkspaceHistory
           admin={shared?.admin === true}
           bar={navigationBar}
@@ -1181,9 +1180,9 @@ export function Roster({
           </div>
         )}
       </div>
-      {/* Rows keep their focus outline in view at either edge. Under the
-          floating notice, room to scroll everything clear of it: the rows
-          stay in place, and `below` moves up where the list is short. */}
+      {wide ? null : newChat}
+      {/* Count the floating button's clearance outside the minimum row
+          space, even when the keyboard leaves the whole pane scrolling. */}
       <div
         ref={scroller}
         data-dragging={drag.dragging ? "" : undefined}
@@ -1193,7 +1192,11 @@ export function Roster({
             overflow-y-auto
             lg:min-h-0
           `,
-          outcome === null ? "scroll-pb-1" : "scroll-pb-16 pb-16",
+          !wide
+            ? "box-content scroll-pb-20 pb-20"
+            : outcome === null
+              ? "scroll-pb-1"
+              : "scroll-pb-16 pb-16",
         )}
       >
         {above}
@@ -1304,8 +1307,8 @@ export function Roster({
         {below}
         <div ref={scrollEnd} aria-hidden="true" data-scroll-end="" />
       </div>
-      {/* Floats over the list. Always there, so its next text is announced;
-          a row dragged over the list passes through it. */}
+      {/* Always mounted so its next text is announced. Only the desktop
+          notice floats over rows; a dragged row passes through it. */}
       <div
         onPointerEnter={(event) => {
           if (event.pointerType !== "touch") setHoveredNotice(outcome);
@@ -1333,11 +1336,13 @@ export function Roster({
           outcome === null
             ? "sr-only"
             : `
-              absolute inset-x-3 bottom-2 z-sticky flex items-center gap-1
-              overflow-hidden rounded-full bg-sidebar-raised py-0.5 pr-0.5 pl-3
-              text-xs text-foreground shadow-md
+              z-sticky flex items-center gap-1 overflow-hidden rounded-full
+              bg-sidebar-raised py-0.5 pr-0.5 pl-3 text-xs text-foreground
+              shadow-md
               motion-safe:animate-rise-in
-              max-lg:text-base
+              max-lg:relative max-lg:order-2 max-lg:mx-3 max-lg:mb-2
+              max-lg:shrink-0 max-lg:text-base
+              lg:absolute lg:inset-x-3 lg:bottom-2
             `,
           drag.dragging && "pointer-events-none",
         )}
@@ -1346,7 +1351,7 @@ export function Roster({
           role="status"
           className="
             min-w-0 flex-1
-            max-lg:wrap-anywhere
+            max-lg:line-clamp-2 max-lg:wrap-anywhere
             lg:truncate
           "
         >

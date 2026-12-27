@@ -1677,7 +1677,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   Settings (proposed [0200](docs/adr/0200-mobile-messenger-navigation.md)
   and [0202](docs/adr/0202-mobile-tabs-and-new-chat.md)). Only the current
   tab has a solid icon. The four main screens share a background and
-  use consistent heading and list text sizes. Detail pages align Back
+  use consistent heading and list text sizes. New bot, Organize, New folder
+  and Chat list options sit beside the Chats heading above search. New chat
+  floats at the bottom right above the bar. Detail pages align Back
   at the top left. The bar stays on the Settings
   list and under the two-pane Settings view, but not on phone detail
   pages, conversations or new chats. When the on-screen keyboard takes

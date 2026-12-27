@@ -742,6 +742,7 @@ describe("Roster organize", () => {
     readonly how: string;
     readonly leave: (user: UserEvent) => unknown;
     readonly returns?: true;
+    readonly wide?: true;
   }>([
     {
       how: "Escape",
@@ -758,7 +759,15 @@ describe("Roster organize", () => {
       leave: () => fireEvent.pointerDown(standup(), { pointerType: "touch" }),
     },
     {
-      how: "the focus moving on",
+      how: "Tab to New bot on a phone",
+      leave: async (user) => {
+        await user.tab();
+        expect(row("New bot")).toHaveFocus();
+      },
+    },
+    {
+      how: "Tab to New folder on desktop",
+      wide: true,
       leave: async (user) => {
         await user.tab();
         expect(row("New folder")).toHaveFocus();
@@ -768,10 +777,12 @@ describe("Roster organize", () => {
       how: "the window losing the focus",
       leave: () => fireEvent.blur(confirm()),
     },
-  ])("takes the question back on $how", async ({ leave, returns }) => {
+  ])("takes the question back on $how", async ({ leave, returns, wide }) => {
     const user = userEvent.setup();
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(7));
-    show(changeTree);
+    show(changeTree, tree, bots, [], undefined, {
+      navigationBar: wide ? null : undefined,
+    });
 
     await user.click(row("Organize"));
     await leave(user);

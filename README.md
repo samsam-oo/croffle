@@ -899,8 +899,10 @@ Look for **Back** at the top left of conversations and detail pages.
 **Settings** opens a list above the bar. Choose a
 page for a full-screen view, then tap **Back to settings** to switch pages
 or tabs (proposed [ADR 0202](docs/adr/0202-mobile-tabs-and-new-chat.md)).
-In **Chats**, search the list or tap
-**New chat**. Opening a conversation, including a shared chat, gives it
+In **Chats**, tap the floating **New chat** button at the bottom right
+above the tab bar. **New bot**, **Organize**, **New folder** and
+**Chat list options** sit beside the **Chats** heading, above search.
+Opening a conversation, including a shared chat, gives it
 the full screen. In a private group chat, tap the title or bot count to
 see every bot's full name and which bot leads. Go back to the list to
 switch screens.

@@ -1,4 +1,4 @@
-import { Bot, Plus } from "lucide-react";
+import { BotPlus, Plus } from "lucide-react";
 import { useCallback, useId, useState, type SubmitEvent } from "react";
 import type { AiView } from "../ai/ChatAi";
 import {
@@ -182,7 +182,7 @@ function CreateBotForm({
  * Asks for a new bot's name and, if the user picks one, the signed-in
  * account and model that answer it, and hands them to `onCreate`. The
  * trigger is a labeled button, or a quiet plus named by `triggerLabel` when
- * `trigger` is "icon".
+ * `trigger` is "icon". The mobile Chats heading uses "quiet" for BotPlus.
  */
 export function CreateBotDialog({
   engineKey,
@@ -223,24 +223,13 @@ export function CreateBotDialog({
         ) : trigger === "quiet" ? (
           <Button
             variant="ghost"
-            size="sm"
+            size="icon"
+            aria-label={triggerLabel}
+            title={triggerLabel}
             disabled={disabled}
-            className="
-              min-w-min shrink gap-2 px-2 text-base
-              max-sm:max-w-max max-sm:grow max-sm:basis-0 max-sm:gap-1
-              max-sm:px-1
-              sm:max-lg:pointer-coarse:phone-stage:w-12
-            "
+            className="ml-auto rounded-md"
           >
-            <Bot aria-hidden="true" className="size-5 shrink-0" />
-            <span
-              className="
-                whitespace-normal
-                sm:max-lg:pointer-coarse:phone-stage:sr-only
-              "
-            >
-              {triggerLabel}
-            </span>
+            <BotPlus aria-hidden="true" className="size-4" />
           </Button>
         ) : (
           <Button variant="outline" size="sm" disabled={disabled}>
