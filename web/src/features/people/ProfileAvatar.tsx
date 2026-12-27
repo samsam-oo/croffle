@@ -44,52 +44,65 @@ export function PersonRow({
   person,
   profile = false,
   showAddress = true,
+  desktopActions = false,
   domain,
   onClick,
-  children,
+  trailing,
 }: {
   readonly person: Person;
   readonly profile?: boolean;
   readonly showAddress?: boolean;
+  readonly desktopActions?: boolean;
   readonly domain?: string | null | undefined;
   readonly onClick: () => void;
-  readonly children?: ReactNode;
+  readonly trailing?: ReactNode;
 }) {
   const identity = useId();
   return (
-    <div className="grid min-w-0 step-columns gap-x-3">
+    <div className="flex min-h-16 min-w-0 flex-1 gap-3">
       <Button
         variant="ghost"
         aria-label={profile ? "Edit profile" : undefined}
         aria-describedby={profile ? identity : undefined}
         className="
-          col-span-full grid min-w-0 grid-cols-subgrid gap-3 rounded-xl px-0
-          py-2 text-left text-foreground
+          min-w-0 flex-1 gap-3 rounded-xl px-0 py-2 text-left text-foreground
           max-lg:text-base
         "
         onClick={onClick}
       >
         <ProfileAvatar name={person.name} avatar={person.avatar} size="lg" />
-        <span id={identity} className="flex min-w-0 flex-col gap-0.5">
-          <bdi
+        <span id={identity} className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex items-center gap-2">
+            <bdi
+              className={cn(
+                `
+                  truncate text-base
+                  max-lg:text-lg
+                `,
+                profile && "font-semibold",
+              )}
+            >
+              <PlainText text={person.name} strict />
+            </bdi>
+            {profile && trailing ? (
+              <Pencil
+                aria-hidden="true"
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+            ) : null}
+          </span>{" "}
+          <span
             className={cn(
               `
-                truncate text-base
-                max-lg:text-lg
+                font-normal wrap-anywhere whitespace-normal
+                text-muted-foreground
               `,
-              profile && "font-semibold",
+              !showAddress && !person.status && "sr-only",
             )}
-          >
-            <PlainText text={person.name} strict />
-          </bdi>{" "}
-          <span
-            className="
-              font-normal wrap-anywhere whitespace-normal text-muted-foreground
-            "
           >
             <span
               className={cn(
-                !showAddress && "sr-only",
+                !showAddress && person.status !== "" && "sr-only",
                 profile && "inline-block max-w-full truncate align-bottom",
               )}
             >
@@ -107,24 +120,29 @@ export function PersonRow({
             ) : null}
           </span>
         </span>
-        <span
-          className="
-            flex h-8 min-w-8 items-center justify-center gap-1
-            text-muted-foreground
-            pointer-coarse:h-12 pointer-coarse:min-w-12
-          "
-        >
-          {profile ? (
-            <>
+        {!trailing ? (
+          <span
+            className={cn(
+              `
+                flex w-12 shrink-0 items-center justify-center
+                text-muted-foreground
+              `,
+              desktopActions && "lg:hidden",
+            )}
+          >
+            {profile ? (
               <Pencil aria-hidden="true" className="size-4" />
-              <span className="max-sm:hidden">Edit</span>
-            </>
-          ) : (
-            <ChevronRight aria-hidden="true" className="size-4" />
-          )}
-        </span>
+            ) : (
+              <ChevronRight aria-hidden="true" className="size-4" />
+            )}
+          </span>
+        ) : null}
       </Button>
-      {children}
+      {trailing ? (
+        <div className="flex w-12 shrink-0 items-center justify-center">
+          {trailing}
+        </div>
+      ) : null}
     </div>
   );
 }

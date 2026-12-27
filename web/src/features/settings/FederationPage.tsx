@@ -23,6 +23,11 @@ import { Problem } from "./Problem";
 
 export const FEDERATION_ID = "federation";
 
+const domainRow = "flex settings-row items-center py-2";
+const domainColumns = "flex min-w-0 flex-1 items-baseline gap-4 text-base";
+const domainValue =
+  "min-w-0 flex-1 text-right font-normal wrap-anywhere text-muted-foreground";
+
 function fields({ enabled, domain, allowed, blocked }: Federation) {
   return {
     enabled,
@@ -229,16 +234,11 @@ function Policy({
         <SettingsSection>
           <SettingsGroup>
             {pinned || !draft.enabled ? (
-              <dl className="grid settings-row items-center px-3 py-2">
-                <div className="flex items-baseline gap-4 text-base">
+              <dl className={cn(domainRow, "px-3")}>
+                {/* Reserve the disclosure's icon and gap without an affordance. */}
+                <div className={cn(domainColumns, "mr-6")}>
                   <dt className="shrink-0 font-medium">Public domain</dt>
-                  <dd
-                    dir="ltr"
-                    className="
-                      min-w-0 flex-1 text-right wrap-anywhere
-                      text-muted-foreground
-                    "
-                  >
+                  <dd dir="ltr" className={cn(domainValue)}>
                     {saved.domain}
                   </dd>
                 </div>
@@ -276,7 +276,7 @@ function Policy({
               aria-controls={expanded ? accessId : undefined}
               aria-describedby={`${accessId}-summary`}
               className="
-                w-full justify-start gap-2 rounded-xl px-3 text-left text-base
+                w-full justify-start gap-2 rounded-xl px-3 text-left
                 whitespace-normal text-foreground
                 hover:bg-secondary
               "
@@ -284,20 +284,10 @@ function Policy({
                 setExpanded(!expanded);
               }}
             >
-              <span
-                className="
-                  flex settings-row min-w-0 flex-1 flex-col justify-center py-2
-                "
-              >
-                <span className="flex items-baseline gap-4">
-                  <span className="shrink-0">Domain access</span>
-                  <span
-                    id={`${accessId}-summary`}
-                    className="
-                      min-w-0 flex-1 text-right text-sm font-normal
-                      wrap-anywhere text-muted-foreground
-                    "
-                  >
+              <span className={cn(domainRow, "min-w-0 flex-1")}>
+                <span className={cn(domainColumns)}>
+                  <span className="shrink-0 font-medium">Domain access</span>
+                  <span id={`${accessId}-summary`} className={cn(domainValue)}>
                     {summary}
                   </span>
                 </span>
@@ -313,7 +303,7 @@ function Policy({
             {expanded ? (
               <div
                 id={accessId}
-                className="flex min-w-0 flex-col gap-3 px-3 py-2"
+                className="flex min-w-0 flex-col gap-4 px-3 py-2"
               >
                 <DomainList
                   label="Allowed domains"
