@@ -4,7 +4,7 @@ import {
   UserRound,
   type LucideIcon,
 } from "lucide-react";
-import { createContext, useId, type ReactNode } from "react";
+import { createContext, useId, type ReactElement, type ReactNode } from "react";
 
 import { selectionFeedback } from "../../haptics";
 import { Badge, Button, cn, type ButtonProps } from "../../ui";
@@ -82,7 +82,7 @@ export function NavigationButton({
   readonly icon: LucideIcon;
   readonly label: string;
   readonly current?: boolean;
-  readonly indicator?: number | "unread" | "waiting" | undefined;
+  readonly indicator?: number | "waiting" | ReactElement | null | undefined;
   readonly description?: ReactNode;
 }) {
   const status = useId();
@@ -110,19 +110,18 @@ export function NavigationButton({
     >
       <span className="relative flex">
         <NavigationIcon icon={Icon} current={current} />
-        {indicator === "waiting" || indicator === "unread" ? (
+        {indicator === "waiting" ? (
           <span
             aria-hidden="true"
-            className={cn(
-              `
-                absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full ring-2
-                ring-sidebar
-                forced-colors:border forced-colors:border-current
-              `,
-              indicator === "waiting" ? "bg-waiting" : "bg-primary",
-            )}
+            className="
+              absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-waiting
+              ring-2 ring-sidebar
+              forced-colors:border forced-colors:border-current
+            "
           />
-        ) : indicator ? (
+        ) : typeof indicator !== "number" ? (
+          indicator
+        ) : indicator > 0 ? (
           <Badge
             aria-hidden="true"
             className="

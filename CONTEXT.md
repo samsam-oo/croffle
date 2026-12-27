@@ -2610,7 +2610,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0172](docs/adr/0172-personal-inbox.md)) is personal to a local account,
   separate from App inbox and the unread message counts in Chats. It
   groups recent replies by conversation, shows seven days of activity
-  and keeps pending items first even when read. Read marks sync across
+  and keeps pending items first even when read. On wide screens and phones,
+  the bell counts pending items or, if none, unread Inbox items. It hides
+  zero and shows **99+** from 99 up (proposed
+  [0218](docs/adr/0218-inbox-bell-count.md)). Read marks sync across
   that account's devices. A focused conversation counts as read; Inbox
   itself does not mark the list read. Neither view needs alerts enabled.
   On phones, Unread only sits beside the Inbox title and filters any view.
@@ -3269,7 +3272,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
 | Device list details and removal on revoke | proposed | Directed by the owner on 2026-12-20 ([0042](docs/adr/0042-device-list-details.md)): details that tell devices apart, such as an IP address or device information; a cleaner Devices list; revoked devices not listed at all and deleted from the database. Drafted, not owner-approved: the added fields and writing them at pairing and at each authenticated `/ws` or `/node` connection, the fixed client labels, keeping only the latest values, the number-only `croffle.actors` table for history, idempotent revoke of a removed number, migration `0023` deleting earlier revoked rows, turning an older engine's revoke into deletion, the `{"id"}` revoke answer, the CLI output, and the layout. Whether every device should see the others' addresses is open. |
 | Android native shell | proposed | Owner-approved direction: fail closed without a secure store (2026-12-20), implement Android pairing and push (2026-12-26). Drafted: Android Keystore, fixed HTTPS engine, data-only FCM through the notification gateway ([0161](docs/adr/0161-android-pairing-and-push.md)). No real Android verification. |
-| Personal Inbox | proposed | Requested 2026-12-26 ([0172](docs/adr/0172-personal-inbox.md)). Keep activity even when looking at the conversation, suppress interruptions and distinguish reading from acting. |
+| Personal Inbox | proposed | Requested 2026-12-26 ([0172](docs/adr/0172-personal-inbox.md)). Keep activity even when looking at the conversation, suppress interruptions and distinguish reading from acting. [0218](docs/adr/0218-inbox-bell-count.md) replaces the unread dot with a count. |
 | Unread messages on app icons | proposed | Requested for iOS, Android and macOS on 2026-12-26 ([0170](docs/adr/0170-unread-messages-on-app-icons.md)). Drafted: use the device's notification choice, the page's total and a temporary estimate from authenticated reply pushes. No engine read positions. Windows adds the live taskbar count only (0212). |
 | Pairing request kind | proposed | `POST /api/pair` takes `{"token","kind"}` with `kind` `device` or `node`, mandatory, no aliases or compatibility mode. Only a member invitation or first owner setup link takes `username` and `name` on submission ([0180](docs/adr/0180-member-invitations-in-settings.md), [0183](docs/adr/0183-first-owner-setup.md)). A token of the other kind gets the same `401` as an invalid one, counts against the rate limits, stays unused, and creates no credential; clients still check the returned kind ([0020](docs/adr/0020-pairing-request-expected-kind.md)). Pre-release breaking change shipped with every client at once; awaiting owner acceptance. |
 | Stored device key lifetime | open | Device keys persist until revoked; expiry, rotation, or a local unlock before use are not decided ([0007](docs/adr/0007-pairing-and-authentication.md)). |

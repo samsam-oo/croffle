@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AskRequest, Question } from "../chat/asking/types";
 import type { AskingView } from "../chat/asking/useAsking";
 import type { Engine } from "../connection";
+import { MobileNavigation } from "../shell/MobileNavigation";
 import type { Item } from "./api";
 import { Inbox, InboxButton } from "./Inbox";
 import type { InboxState } from "./useInbox";
@@ -42,6 +43,17 @@ function request(question: Question): AskRequest {
   };
 }
 
+function inboxState(items: Item[]): InboxState {
+  return {
+    items,
+    loading: false,
+    error: false,
+    markRead: vi.fn(),
+    resolve: vi.fn(),
+    refresh: vi.fn(),
+  };
+}
+
 function show(
   items: Item[],
   requests: AskRequest[] = [],
@@ -73,14 +85,7 @@ function show(
     reload: vi.fn(),
     submit: vi.fn().mockResolvedValue(undefined),
   };
-  const state: InboxState = {
-    items,
-    loading: false,
-    error: false,
-    markRead: vi.fn(),
-    resolve: vi.fn(),
-    refresh: vi.fn(),
-  };
+  const state = inboxState(items);
   const user = userEvent.setup();
   const onOpen = vi.fn();
   const openInbox = vi.fn();
@@ -114,6 +119,51 @@ function show(
 
 const section = (name: string) => within(screen.getByRole("list", { name }));
 const bell = () => screen.getByRole("button", { name: "Open Inbox" });
+
+describe.each(["wide", "mobile"])("%s Inbox bell", (layout) => {
+  it.each([
+    [0, 0, null, "0 unread"],
+    [1, 0, "1", "1 unread"],
+    [98, 0, "98", "98 unread"],
+    [99, 0, "99+", "99 unread"],
+    [123, 0, "99+", "123 unread"],
+    [5, 2, "2", "2 pending, 5 unread"],
+    [1, 99, "99+", "99 pending, 1 unread"],
+    [1, 123, "99+", "123 pending, 1 unread"],
+  ] as const)(
+    "shows the badge for %i unread and %i pending",
+    (unread, pending, badge, description) => {
+      const state = inboxState([
+        item("reply", "Earlier", { read: true }),
+        ...Array.from({ length: unread }, (_, i) =>
+          item("reply", "Plans", { id: `reply-${String(i)}`, count: 12 }),
+        ),
+        ...Array.from({ length: pending }, (_, i) =>
+          item("approval", "Photos", {
+            id: `approval-${String(i)}`,
+            pending: true,
+            read: true,
+          }),
+        ),
+      ]);
+      render(
+        <MobileNavigation value={layout === "mobile"}>
+          <InboxButton active={false} state={state} onOpen={vi.fn()} />
+        </MobileNavigation>,
+      );
+
+      const button = bell();
+      expect(button).toHaveAccessibleDescription(description);
+      const indicator = within(button).queryByText(/^\d+\+?$/);
+      if (badge === null) {
+        expect(indicator).not.toBeInTheDocument();
+      } else {
+        expect(indicator).toBeVisible();
+        expect(indicator?.textContent).toBe(badge);
+      }
+    },
+  );
+});
 
 describe("personal Inbox", () => {
   const bots = [{ id: 1, name: "Scout", sessionId: 10n }];

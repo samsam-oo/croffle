@@ -458,6 +458,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0215](adr/0215-detect-local-bots-on-desktop.md) | Detect local bots on desktop | proposed; show detected bots instead of a folder picker on desktop by request. Fixed locations and separate app confirmation on macOS, Windows and Linux drafted. Amends 0213 and 0018 in part |
 | [0216](adr/0216-optional-bot-import-picker.md) | Make the bot import picker optional | proposed; selecting Local never opens a picker. Drop exports or choose files explicitly. Amends 0213 and 0215 in part |
 | [0217](adr/0217-add-in-one-step.md) | Add in one step | proposed; supersedes the confirmation step in 0198 and 0208. Keep shared history and private Ask isolation |
+| [0218](adr/0218-inbox-bell-count.md) | Inbox bell count | proposed; replaces the unread dot in 0172 item 1 with a count when nothing is pending |
 
 ## Adding an ADR
 

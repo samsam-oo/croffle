@@ -40,8 +40,7 @@ import { InboxIdeas } from "./InboxIdeas";
 import { inlineQuestion, QuickAnswer } from "./QuickAnswer";
 import type { InboxState } from "./useInbox";
 
-/** The bell counts outstanding decisions, not messages. Reading one never
- * clears that count. Ordinary unread activity gets a dot instead. */
+/** Reading an item clears its unread mark, not an outstanding decision. */
 function useTotals(items: readonly Item[]) {
   return useMemo(() => {
     let pending = 0;
@@ -72,13 +71,35 @@ export function InboxButton({
     </>
   );
   const mobile = useContext(MobileNavigation);
+  const count = pending > 0 ? pending : unread;
+  const badge =
+    count > 0 ? (
+      <Badge
+        aria-hidden="true"
+        className={cn(
+          `
+            absolute min-w-4 justify-center rounded-full px-1 py-0 tabular-nums
+            ring-2 ring-sidebar
+          `,
+          mobile
+            ? "-top-2 left-4"
+            : `
+              -top-1 left-5
+              pointer-coarse:top-1 pointer-coarse:left-6
+            `,
+          pending > 0 && "bg-warning text-warning-foreground",
+        )}
+      >
+        {count >= 99 ? "99+" : count}
+      </Badge>
+    ) : null;
   if (mobile) {
     return (
       <NavigationButton
         icon={Bell}
         label="Open Inbox"
         current={active}
-        indicator={pending > 0 ? pending : unread > 0 ? "unread" : undefined}
+        indicator={badge}
         description={counts}
         onClick={onOpen}
       />
@@ -101,27 +122,7 @@ export function InboxButton({
           <span id={status} className="sr-only">
             {counts}
           </span>
-          {pending > 0 ? (
-            <Badge
-              aria-hidden="true"
-              className="
-                absolute -top-1 -right-1 min-w-4 justify-center rounded-full
-                px-1 py-0 tabular-nums
-                pointer-coarse:top-1 pointer-coarse:right-0
-              "
-            >
-              {pending > 99 ? "99+" : pending}
-            </Badge>
-          ) : unread > 0 ? (
-            <span
-              aria-hidden="true"
-              className="
-                absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-primary
-                forced-colors:border forced-colors:border-current
-                pointer-coarse:top-2 pointer-coarse:right-2
-              "
-            />
-          ) : null}
+          {badge}
         </Button>
       )}
     </Tooltip>
