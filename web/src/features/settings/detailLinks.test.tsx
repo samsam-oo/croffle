@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import {
   act,
   fireEvent,
@@ -8,13 +9,19 @@ import {
   type ByRoleOptions,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { NO_NOTIFICATIONS } from "../../test/notifications";
 import type { Bot, Device } from "../connection";
+import type { Computer } from "../shell/computer";
 import * as api from "./channels";
 import { SettingsDialog } from "./SettingsDialog";
 import type { Telemetry } from "./useTelemetry";
+
+vi.mock(import("@tauri-apps/api/core"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  invoke: vi.fn(),
+}));
 
 /** Not a real key; only proves which device the requests belong to. */
 const KEY = "fake-device-key-for-tests-only";
@@ -707,6 +714,69 @@ describe.each(["desktop", "phone"])("a device and its node on a %s", (kind) => {
     ).toBeVisible();
     expect(engine.changes).toEqual([]);
   });
+});
+
+it("goes Back and Forward through local access and closes only the editor on Escape", async () => {
+  const user = userEvent.setup();
+  const root = document.documentElement;
+  const computer: Computer = {
+    origin: "https://engine.example.com",
+    state: "stopped",
+    home_available: true,
+    needs_review: false,
+    can_apply: true,
+    bots: BOTS,
+    bot_ids: null,
+    scopes: 3,
+    granted_scopes: 7,
+    effective_scopes: null,
+    node_id: 8,
+    problem: null,
+  };
+  const run = vi.fn<(command: string, args: unknown) => Promise<void>>();
+  run.mockResolvedValue(undefined);
+  vi.mocked(invoke)
+    .mockReset()
+    .mockImplementation((command, args) =>
+      command === "computer_info"
+        ? Promise.resolve(computer)
+        : run(command, args),
+    );
+  root.dataset["croffleDesktop"] = "true";
+  root.dataset["croffleNode"] = computer.state;
+  onTestFinished(() => {
+    root.removeAttribute("data-croffle-desktop");
+    root.removeAttribute("data-croffle-node");
+    vi.mocked(invoke).mockReset();
+  });
+
+  const list = "/settings/nodes";
+  openAt(list);
+  const local = within(
+    await screen.findByRole("region", { name: "This computer" }),
+  );
+  const change = { name: "Change access" };
+  const apply = { name: "Apply changes" };
+  async function expectList() {
+    await waitFor(() => {
+      expect(address()).toBe(list);
+      expect(local.getByRole("button", change)).toHaveFocus();
+    });
+    expect(local.queryByRole("button", apply)).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  }
+
+  await user.click(await local.findByRole("button", change));
+  expect(address()).toBe(`${list}/8/scopes`);
+  expect(local.getByRole("button", apply)).toBeVisible();
+  await travel(-1);
+  await expectList();
+  await travel(1);
+  expect(await local.findByRole("button", apply)).toBeVisible();
+  await user.keyboard("{Escape}");
+  await expectList();
+  expect(engine.changes).toEqual([]);
+  expect(run).not.toHaveBeenCalled();
 });
 
 describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {

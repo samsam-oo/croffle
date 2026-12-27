@@ -1,9 +1,7 @@
 import {
   Bot as BotIcon,
   ChevronDown,
-  Clock,
   Monitor,
-  ShieldCheck,
   Unlink,
   WifiOff,
 } from "lucide-react";
@@ -49,7 +47,7 @@ import {
 import { nodeLabel } from "../screen/nodeLabel";
 import { BROWSER, MCP, SHELL, grantable } from "../screen/scopes";
 import { Address, Exact, deviceName } from "../shell/DevicesList";
-import { AccessGroup, ThisComputer } from "../shell/ThisComputer";
+import { AccessGroup, NodeApproval, ThisComputer } from "../shell/ThisComputer";
 import { useSettingsSheet } from "./detailRoute";
 import { EntryLink } from "./EntryLink";
 import type { Access } from "./mcp";
@@ -561,105 +559,20 @@ interface Entry {
   readonly absent: string;
 }
 
-/** This computer already shows what works, for which bots, and what’s off. */
+/** A node managed from another computer. */
 function NodeRow({
-  entry: { node, label, owner, open, disabled, absent },
+  entry: { node, label, open, disabled, absent },
+  remote,
   onOpen,
   remember,
 }: {
   readonly entry: Entry;
+  /** Don't offer a grant until we know this isn't the desktop app's node. */
+  readonly remote: boolean;
   readonly onOpen: (part: Part) => void;
   readonly remember: (button: HTMLButtonElement | null) => void;
 }) {
-  const local = owner?.current === true;
   const pending = node.scopes === 0;
-  const StateIcon = pending ? Clock : ShieldCheck;
-  const approval = (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1",
-        pending ? "text-warning" : local && "text-success",
-      )}
-    >
-      <StateIcon aria-hidden="true" className="size-4 shrink-0" />
-      {pending ? "Pending approval" : "Approved"}
-    </span>
-  );
-  const review = local ? "Review request" : "Review";
-  const edit = local ? "Edit server access" : "Edit access";
-  const actions = (
-    <>
-      <Button
-        ref={open === "details" ? remember : undefined}
-        variant="ghost"
-        size="sm"
-        className={cn(
-          local
-            ? `
-              px-2 text-sm
-              max-sm:grow
-            `
-            : "max-sm:bg-input max-sm:text-foreground",
-        )}
-        aria-haspopup="dialog"
-        onClick={() => {
-          onOpen("details");
-        }}
-      >
-        {local ? "Node details" : "Details"}
-      </Button>
-      <Button
-        ref={open === "scopes" ? remember : undefined}
-        variant={pending ? "default" : "secondary"}
-        size="sm"
-        className={cn(
-          local &&
-            `
-              px-2 text-sm
-              max-sm:grow
-            `,
-          local && !pending && "bg-background",
-        )}
-        aria-haspopup="dialog"
-        onClick={() => {
-          onOpen("scopes");
-        }}
-      >
-        {pending ? review : edit}
-      </Button>
-    </>
-  );
-
-  if (local) {
-    return (
-      <div
-        role="group"
-        aria-label="Server access"
-        className="
-          flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-lg
-          bg-surface-sunken px-3 py-2
-        "
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-          <p className="text-base font-semibold text-foreground">
-            Server access
-          </p>
-          <div role="status" className="flex text-sm font-medium">
-            {approval}
-          </div>
-        </div>
-        <div
-          className="
-            ml-auto flex min-w-0 flex-wrap justify-end gap-1
-            max-sm:w-full
-          "
-        >
-          {actions}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div
       role="group"
@@ -684,7 +597,7 @@ function NodeRow({
               text-muted-foreground
             "
           >
-            {approval}
+            <NodeApproval pending={pending} />
             {disabled || node.online ? null : (
               <span className="inline-flex items-center gap-1">
                 <WifiOff aria-hidden="true" className="size-4" />
@@ -737,15 +650,38 @@ function NodeRow({
           sm:ml-auto sm:flex sm:flex-wrap
         "
       >
-        {actions}
+        <Button
+          ref={open === "details" ? remember : undefined}
+          variant="ghost"
+          size="sm"
+          className="max-sm:bg-input max-sm:text-foreground"
+          aria-haspopup="dialog"
+          onClick={() => {
+            onOpen("details");
+          }}
+        >
+          Details
+        </Button>
+        {remote ? (
+          <Button
+            ref={open === "scopes" ? remember : undefined}
+            variant={pending ? "default" : "secondary"}
+            size="sm"
+            aria-haspopup="dialog"
+            onClick={() => {
+              onOpen("scopes");
+            }}
+          >
+            {pending ? "Review" : "Edit access"}
+          </Button>
+        ) : null}
       </div>
     </div>
   );
 }
 
 /**
- * Keep the dialogs keyed by node outside both lists: the desktop app may
- * identify a node as local while the user is already editing it.
+ * Keep details keyed by node even if its desktop app identifies it late.
  * Back keeps what was chosen or typed, as does a window that changes
  * between the dialog and the sheet; closing the form drops the choices.
  * Nothing changes before the engine reports it, and a grant changed there,
@@ -907,17 +843,11 @@ function NodeDialogs({
           shouldn’t have.
           {owner === null
             ? null
-            : ` Only what is also allowed on ${owner.current ? "this" : "that"} computer works.`}
+            : " Only what is also allowed on that computer works."}
         </p>
       ) : (
         absence
       )}
-      {owner?.current === true ? (
-        <p className="text-sm text-muted-foreground">
-          This changes server access only. It won’t start the node or change
-          which permissions this computer allows.
-        </p>
-      ) : null}
       <ScopeChoices
         roomy
         offered={known}
@@ -1080,12 +1010,9 @@ export function NodesPage({
       ? devices.find(({ linked_device_id }) => linked_device_id === currentId)
           ?.id
       : undefined;
-  const linked =
-    linkedId === undefined
-      ? undefined
-      : nodes.find(({ id }) => id === linkedId);
   const phone = usePhoneLayout();
-  const { id: routeId, view, show, close } = useSettingsSheet(NODES_ID);
+  const route = useSettingsSheet(NODES_ID);
+  const { id: routeId, view, show, close } = route;
   const online = engine.status === "online";
   // The lost connection has its own notice.
   const error = engine.error === MESSAGES.unreachable ? null : engine.error;
@@ -1130,9 +1057,9 @@ export function NodesPage({
   const namesOfBots = botLabels(bots);
   const namesOfDevices = displayLabels(devices, deviceName);
 
-  const entries = (localId: number | null) => {
+  const entries = (localId: number | null | undefined, checking: boolean) => {
     let name: string | undefined;
-    let server: ReactNode;
+    let details: ReactNode;
     const waiting: ReactNode[] = [];
     const approved: ReactNode[] = [];
     const dialogs: ReactNode[] = [];
@@ -1151,9 +1078,20 @@ export function NodesPage({
         local || ownerDevice !== null
           ? { device: ownerDevice, current: local }
           : null;
+      // The device list and the app's snapshot arrive independently. Until
+      // either identifies the node, a scopes link must not open a grant dialog.
+      const remote =
+        !local &&
+        node.id !== linkedId &&
+        (localId !== undefined ||
+          (currentId !== null &&
+            device !== undefined &&
+            (ownerId !== undefined || !checking) &&
+            ownerId !== currentId));
       let open: Part | null = null;
       if (String(node.id) === routeId) {
-        open = view === "scopes" ? "scopes" : "details";
+        if (view !== "scopes") open = "details";
+        else if (remote) open = "scopes";
       }
       // A linked computer can limit any scope. For a node paired by hand,
       // only MCP has a specific fix the list can point to.
@@ -1173,24 +1111,28 @@ export function NodesPage({
         disabled: !online,
         absent: absent === 0 ? "" : scopeNames(absent).join(", "),
       };
-      const row = (
-        <NodeRow
-          key={node.id}
-          entry={entry}
-          remember={(button) => {
-            if (button === null) return;
-            focusedId.current = node.id;
-            returnFocus.current = button;
-          }}
-          onOpen={(part) => {
-            show(String(node.id), part === "scopes" ? "scopes" : null);
-          }}
-        />
-      );
+      const remember = (button: HTMLButtonElement | null) => {
+        if (button === null) return;
+        focusedId.current = node.id;
+        returnFocus.current = button;
+      };
       if (local) {
         if (node.name !== undefined || node.hostname !== undefined)
           name = label;
-        server = row;
+        details = (
+          <Button
+            ref={open === "details" ? remember : undefined}
+            variant="ghost"
+            size="sm"
+            className="px-2 text-muted-foreground"
+            aria-haspopup="dialog"
+            onClick={() => {
+              show(String(node.id));
+            }}
+          >
+            Node details
+          </Button>
+        );
       } else {
         const group = node.scopes === 0 ? waiting : approved;
         group.push(
@@ -1201,7 +1143,14 @@ export function NodesPage({
               focusedId.current = node.id;
             }}
           >
-            {row}
+            <NodeRow
+              entry={entry}
+              remote={remote}
+              remember={remember}
+              onOpen={(part) => {
+                show(String(node.id), part === "scopes" ? "scopes" : null);
+              }}
+            />
           </li>,
         );
       }
@@ -1231,11 +1180,7 @@ export function NodesPage({
           busy={!loaded && online && error === null}
           description={
             online ? undefined : (
-              <span role="status">
-                {desktop
-                  ? "Connect to the engine to change server access."
-                  : "Connect to the engine to change nodes."}
-              </span>
+              <span role="status">Connect to the engine to change nodes.</span>
             )
           }
         >
@@ -1278,7 +1223,7 @@ export function NodesPage({
         {dialogs}
       </>
     );
-    return { name, server, rest };
+    return { name, details, rest };
   };
 
   return (
@@ -1288,11 +1233,16 @@ export function NodesPage({
       action={<AddNode engine={engine} />}
     >
       {desktop ? (
-        <ThisComputer id={NODES_ID} linked={linked}>
+        <ThisComputer
+          id={NODES_ID}
+          nodes={nodes}
+          linkedId={linkedId}
+          route={route}
+        >
           {entries}
         </ThisComputer>
       ) : (
-        entries(null).rest
+        entries(null, false).rest
       )}
     </SettingsPage>
   );

@@ -159,6 +159,27 @@ it("starts a node that is set up without changing its access", async () => {
   expect(app.run.mock.calls).toEqual([["computer_start", { setup: null }]]);
 });
 
+it.each(["waiting", "denied"])(
+  "offers review instead of a second access action while %s",
+  async (state) => {
+    const user = userEvent.setup();
+    const panel = open({
+      ...STOPPED,
+      state,
+      granted_scopes: state === "waiting" ? 0 : 8,
+      effective_scopes: 0,
+    });
+    const review = await panel.findByRole("button", { name: /access/iu });
+    expect(review).toHaveAccessibleName("Review access");
+    await user.click(review);
+    expect(panel.getByRole("button", { name: "Apply changes" })).toBeDisabled();
+    expect(panel.getByRole("button", { name: "Stop node" })).toBeEnabled();
+    await user.click(panel.getByRole("button", { name: "Cancel" }));
+    expect(panel.getByRole("button", { name: "Review access" })).toHaveFocus();
+    expect(app.run).not.toHaveBeenCalled();
+  },
+);
+
 it("ignores reselecting the same bots in another order but distinguishes All", async () => {
   const user = userEvent.setup();
   const panel = open({ ...STOPPED, state: "ready", bot_ids: [2, 1] });
