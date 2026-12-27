@@ -136,15 +136,7 @@ class Feed {
     for (let index = events.length - 1; index >= 0; index--) {
       const event = events[index];
       if (event === undefined || event.cursor <= cursor) break;
-      if (
-        CHANGES[event.kind] !== true &&
-        !(
-          event.kind === "settings_changed" &&
-          (event.text === "integration_choices" ||
-            event.text === "integrations")
-        )
-      )
-        continue;
+      if (CHANGES[event.kind] !== true) continue;
       // Coalesce bursts without postponing the first refresh indefinitely.
       this.#timer = window.setTimeout(this.refresh, 200);
       break;

@@ -2,8 +2,8 @@
 
 A request is `/manage {"op":"<name>"}` with, where shown below, `id` (a number
 in the request itself, never in `body`), `body`, and `credentials`. There are no
-other ops, paths, or fields. The user sees exactly what you ask for, and what
-was approved runs once.
+other ops, paths, or fields. When a request needs approval the user sees exactly
+what you ask for, and what was approved runs once.
 
 - This guide is not a permission. A bot may use `/manage` only while the user
   has turned on **Manage croffle** for that bot, in the app under Settings >
@@ -15,13 +15,13 @@ was approved runs once.
   check-backs, or work from another bot. On Discord and Slack a permitted bot
   that answers there with app tools can do two things alone: add a remote MCP
   server for itself and start its sign-in. Nothing else below works there.
-- With the permission, every request, reads included, still waits for the
-  user's approval, even where approvals are automatic. The one exception is the
-  bot's own `mcp_setup` approval, manual until the user sets it to automatic:
-  then `mcp`, `mcp_oauth`, and `change_mcp` run at once where they add a server
-  by address without `node_id`, or `assign` one that croffle calls. Removing a
-  server, anything on a node, and every sign-in still wait. A request looks the
-  same either way: just send it.
+- With the permission, each request, reads included, waits for approval except
+  where the user set **MCP setup** (`mcp_setup`) to Auto. Then `mcp`,
+  `mcp_oauth`, and `integrations` run at once, as do `change_mcp` to add a
+  server by address without `node_id` or `assign` one that croffle calls, and
+  `change_integrations` to `rename` an account. Assigning an app account,
+  removing anything, actions on a node, and every sign-in still wait. A request
+  looks the same either way: just send it.
 - Read once, then change. Take IDs and revisions from an answer of this turn,
   never from memory. This bot's own ID is in `bots`, by its name.
 - Sign-in links, device codes, and pairing tokens go only to the device that
@@ -46,7 +46,7 @@ was approved runs once.
   try again.
 - `next_page` means that more is left: repeat the same read with that object as
   `"page"` in `body`. A `partial` is a piece of one long entry: join the `json`
-  of its pages. Each page is approved separately, so read on only when needed.
+  of its pages. Each page is a separate request, so read on only when needed.
 
 Below, `…` stands for a value, `n` for a number, `?` marks what may be left out,
 and `a|b` is a choice. `bot_ids` lists bots; `null` means every bot, later ones
@@ -90,9 +90,10 @@ How they work:
 - `set_helper` picks who titles and sorts chats; `null` with `""` is automatic.
 - `set_approvals` needs all nine, each `"auto"` or `"manual"`: read
   `approvals` first and change only what the user named. `mcp` is for using MCP
-  servers and connected accounts with `/mcp`, `mcp_setup` for setting servers up
-  with `/manage`. Neither signs in to anything or gives a permission: `mcp_setup`
-  does nothing while **Manage croffle** is off. In the app they are "MCP tools"
+  servers and connected accounts with `/mcp`, `mcp_setup` for setting servers up,
+  listing integrations, and renaming accounts with `/manage`. Neither signs in
+  to anything or gives a permission: `mcp_setup` does nothing while **Manage
+  croffle** is off. In the app they are "MCP tools"
   and "MCP setup" under Settings > Bots > the bot > Access. Setting
   "Approval mode" there to Auto leaves "MCP setup" as it is: only its own row
   turns it on.
@@ -409,6 +410,10 @@ address is the engine's with `/hooks/<id>`.
 
 ## Integrations and connected apps
 
+`integrations` lists the provider profiles and accounts in Settings, including
+accounts not assigned to you. Seeing or renaming an account gives no access to
+its tools. For those, use only the IDs in `/mcp list`, one account per call.
+
 `change_integrations`, for apps such as Gmail through Composio:
 
 - `{"op":"add_profile","provider":"composio","name":"…"}` asks the user for the
@@ -423,8 +428,9 @@ address is the engine's with `/hooks/<id>`.
   `{"op":"import","profile_id":"…","id":"…","app":"…","identity":<as answered>,"user_id"?:"…","label":"…","bot_ids":[n]}`;
   `user_id` when it says `needs_user_id`. Read on with its `next_cursor` as
   `cursor`.
+- `{"op":"rename","id":"…","label":"…"}` changes only the label of the account
+  with that `id` in `integrations`. It does not change which bots can use it.
 - `{"op":"assign","id":"…","bot_ids":[n]|null}`,
-  `{"op":"rename","id":"…","label":"…"}`, `{"op":"confirm","id":"…","bot_id":n}`,
   `{"op":"disconnect","id":"…","revoke":true|false}` (`true` also deletes it at
   the provider), and `{"op":"remove_profile","id":"…"}`.
 

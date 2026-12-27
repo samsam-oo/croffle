@@ -7,11 +7,9 @@
 //! connected through it, by a sign-in made here or as a connection that
 //! already existed, and assigned to bots on its own. [`registry`] stores
 //! both, [`vault`] a profile's API key, [`provider`] talks to the provider,
-//! [`choices`] holds a chat's choice between accounts of one app, and
-//! [`api`] serves Settings. Without a profile nothing here does anything.
+//! and [`api`] serves Settings. Without a profile nothing here does anything.
 
 pub(crate) mod api;
-pub(crate) mod choices;
 pub(crate) mod provider;
 pub(crate) mod registry;
 #[cfg(test)]
@@ -70,9 +68,6 @@ pub(crate) struct Account {
     pub(crate) status: String,
     /// The bots that may use it, ascending; `None` is every bot.
     pub(crate) bot_ids: Option<Vec<i64>>,
-    /// Bots for which this account is all that is left of several and not
-    /// confirmed by the user yet, ascending.
-    pub(crate) confirm_bot_ids: Vec<i64>,
     /// 64 random lowercase hex digits, new with every sign-in and every
     /// change of its bots.
     #[serde(skip)]

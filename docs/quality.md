@@ -801,15 +801,22 @@ understand a screen stays unverified until people are tested with it.
   `/manage` refused without an approval event for a bot without the
   permission, also with every approval on Auto, and in turns of connected
   apps, other bots, and schedules with it; one bot's permission never
-  counting for another in a group; every permitted request still waiting for
-  an approval; and a waiting request that cannot be opened or approved after
+  counting for another in a group; permitted requests still waiting for
+  approval outside the exceptions below; and a waiting request that cannot be opened or approved after
   the permission was turned off, or off and on again, while an approved one
   runs to its end. Since ADR 0140 it also means `mcp_setup` on Auto running
-  only the listed MCP requests and nothing without the permission, a switch to
+  only the [listed requests](documents.md#mcp-setup-without-a-card) and
+  nothing without the permission, a switch to
   Manual asking again, a channel turn getting only its two requests for the
   answering bot alone, one notice
   without the request while it waits, and no sign-in
   link toward the bot or the channel. Since the proposed
+  [ADR 0235](adr/0235-use-assigned-app-accounts-by-id.md), check that only
+  the integration snapshot and label change join that list in the user's
+  app chat. Check two accounts of one app, unattended calls, and removal
+  down to one: each explicit ID reaches only its assigned account without
+  a picker or choice alert, an unavailable ID never switches, and Manual
+  MCP tools still asks for each call. Since the proposed
   [ADR 0144](adr/0144-discord-learning-without-account-linking.md) it also
   means that Auto there needs no particular sender and Manual still waits;
   that a former "Only me" reaches the once linked account or nobody after the

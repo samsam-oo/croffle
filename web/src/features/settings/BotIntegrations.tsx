@@ -82,10 +82,6 @@ export function BotIntegrations({
                           ? "Repair needed in Composio"
                           : "Reconnect needed"}
                       </span>
-                    ) : account.confirmBotIds.includes(botId) ? (
-                      <span className="text-sm text-muted-foreground">
-                        Asks before use
-                      </span>
                     ) : null
                   }
                 />

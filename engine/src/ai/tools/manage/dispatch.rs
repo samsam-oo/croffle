@@ -52,7 +52,8 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::oneshot;
 use tokio::time;
 
-use crate::ai::tools::{MAX_DOC_ANSWER, cut, parse, schedule, size};
+use super::setup::Registry;
+use crate::ai::tools::{Context, MAX_DOC_ANSWER, cut, parse, schedule, size};
 use crate::ai::{catalog, data, login};
 use crate::channels::{self, registry};
 use crate::http::{
@@ -243,7 +244,6 @@ impl Op {
                     "cancel",
                     "assign",
                     "rename",
-                    "confirm",
                     "disconnect",
                 ],
             ),
@@ -463,10 +463,15 @@ impl Plan {
         self.name
     }
 
-    /// Whether it is about the registered MCP servers, so that
-    /// [`set_up`](Self::set_up) may be able to run it.
-    pub(super) fn sets_up_mcp(&self) -> bool {
-        matches!(self.op, Op::Mcp | Op::McpOauth | Op::ChangeMcp)
+    /// Which registry to lock if [`set_up`](Self::set_up) may run this
+    /// request without a card. Other requests always wait for a device.
+    pub(super) fn setup_registry(&self) -> Option<Registry> {
+        match self.op {
+            Op::Mcp | Op::McpOauth | Op::ChangeMcp => Some(Registry::Mcp),
+            Op::Integrations => Some(Registry::Integrations),
+            Op::ChangeIntegrations if self.verb() == "rename" => Some(Registry::Integrations),
+            _ => None,
+        }
     }
 
     /// The server whose sign-in it starts, if it does.
@@ -478,33 +483,32 @@ impl Plan {
         }
     }
 
-    /// Runs a request about the MCP servers the engine calls itself in `tx`
-    /// for `device`, without a request of that device, and answers what the
-    /// model may know. The caller checked that the bot may do so. `None`,
-    /// and nothing done, for every other request, which has to be approved:
-    /// see [`mcp::set_up`] for the changes.
+    /// Runs the setup request in `tx` for `device` and answers what the
+    /// model may know. The caller locked the registry and checked the bot's
+    /// rights. `None` and nothing done when a device must approve it.
     pub(super) async fn set_up(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        device: i64,
-        listed: &mcp::transport::Listed,
+        context: &Context<'_>,
     ) -> Result<Option<Value>, Fault> {
-        let registry = match self.op {
-            Op::Mcp => mcp::registered(tx).await?,
+        let device = context.device;
+        let servers = |registry| serde_json::to_value(registry).map_err(|_| Fault::Unavailable);
+        let answer = match self.op {
+            Op::Mcp => servers(mcp::registered(tx).await?)?,
             Op::ChangeMcp => {
+                let listed = mcp::transport::Listed::for_pool(context.pool);
                 let body = Value::Object(self.body.clone());
                 let Some(registry) = mcp::set_up(tx, device, body, listed).await? else {
                     return Ok(None);
                 };
-                registry
+                servers(registry)?
             }
-            Op::McpOauth => {
-                return self.told(mcp::sign_ins(tx).await?).map(Some);
-            }
+            Op::McpOauth => mcp::sign_ins(tx).await?,
+            Op::Integrations => integrations::api::overview_in(tx).await?,
+            Op::ChangeIntegrations => integrations::api::rename_in(tx, device, &self.body).await?,
             _ => return Ok(None),
         };
-        let registry = serde_json::to_value(registry).map_err(|_| Fault::Unavailable)?;
-        self.told(registry).map(Some)
+        self.told(answer).map(Some)
     }
 
     /// What the model learns of the route's `answer`: a page of a read, or

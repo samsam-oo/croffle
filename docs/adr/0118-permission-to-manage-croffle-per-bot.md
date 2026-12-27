@@ -1,6 +1,9 @@
 # 0118 — Managing croffle is a permission of each bot
 
 - Status: proposed
+- Item 1 amended by [0235](0235-use-assigned-app-accounts-by-id.md)
+  (proposed): the permission is still required, but MCP setup Auto also
+  covers integration settings lookup and app account renaming.
 - Date: 2026-12-22
 - Deciders: project owner
 - Owner direction, 2026-12-22 (summarized from Korean): using `/manage`

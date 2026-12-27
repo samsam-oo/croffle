@@ -17,7 +17,6 @@ use super::policy::{self, Category};
 /// An approval's action is only shown in the app, where it is decided.
 const APPROVAL: &str = "Open the chat to review this request.";
 const CHANNEL_APPROVAL: &str = "Open Croffle to review this request.";
-const ACCOUNT_CHOICE: &str = "Open the chat to choose an account.";
 
 #[derive(Serialize)]
 pub(super) struct Alert {
@@ -47,20 +46,6 @@ pub(super) struct Question {
     pub(super) mode: Quick,
 }
 
-/// SQL condition that AI turn `$turn` of session `s` still runs and nobody
-/// asked it to stop.
-macro_rules! runs {
-    ($turn:literal) => {
-        concat!(
-            "(",
-            $turn,
-            " = s.ai_turn OR ",
-            $turn,
-            " = ANY (s.parallel_turns)) AND NOT s.cancel_requested AND s.lease_expires > now()"
-        )
-    };
-}
-
 /// The eligible event at `$1`. Skip display text for keyless Apple push
 /// (`$2` false). As in `DUE`, match the start, trigger and any
 /// gallery by turn, not by adjacency: group members can answer in parallel.
@@ -69,10 +54,9 @@ macro_rules! runs {
 /// one over 8 KiB holds more than such a question and stays in the database.
 /// Never return the card's answers, an approval's action, or anything that
 /// tells which channel session it is of.
-const SOURCE: &str = concat!(
-    "\
+const SOURCE: &str = "\
     SELECT e.cursor, CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session_id, \
-           coalesce(o.bot_id, e.bot_id) AS bot_id, t.cursor AS turn, b.name AS bot, \
+           e.bot_id, t.cursor AS turn, b.name AS bot, \
            CASE WHEN $2 AND NOT s.channel_only AND cardinality(s.members) > 0 \
                THEN s.title END AS room, \
            coalesce(c.kind IN ('scheduled', 'check_back', 'reminder'), false) AS scheduled, \
@@ -84,14 +68,11 @@ const SOURCE: &str = concat!(
            CASE WHEN $2 AND octet_length(q.prompt) <= 8192 THEN q.prompt END AS prompt, \
            CASE WHEN $2 THEN i.text END AS caption \
     FROM croffle.events e \
-    LEFT JOIN croffle.integration_choices o \
-        ON e.kind = 'settings_changed' AND o.asked = e.cursor \
-        AND o.selected IS NULL AND o.closed_at IS NULL \
-    JOIN croffle.sessions s ON s.id = coalesce(o.session_id, e.session_id) \
+    JOIN croffle.sessions s ON s.id = e.session_id \
     LEFT JOIN croffle.approvals a \
         ON e.kind = 'approval_requested' AND a.id = e.approval_id \
         AND a.session_id = e.session_id AND a.state = 'pending' \
-    LEFT JOIN croffle.bots b ON $2 AND b.id = coalesce(o.bot_id, e.bot_id) \
+    LEFT JOIN croffle.bots b ON $2 AND b.id = e.bot_id \
     LEFT JOIN LATERAL ( \
         SELECT t.cursor, t.text FROM croffle.events t \
         WHERE t.session_id = e.session_id AND t.bot_id = e.bot_id \
@@ -113,18 +94,13 @@ const SOURCE: &str = concat!(
     ) i ON true \
     WHERE e.cursor = $1 AND CASE e.kind \
         WHEN 'approval_requested' THEN e.bot_id > 0 AND a.id IS NOT NULL \
-            AND (a.ai_turn IS NULL OR ",
-    runs!("a.ai_turn"),
-    ") \
-        WHEN 'settings_changed' THEN o.id IS NOT NULL AND NOT s.channel_only AND ",
-    runs!("o.turn"),
-    " \
+            AND (a.ai_turn IS NULL OR (a.ai_turn = s.ai_turn OR a.ai_turn = ANY (s.parallel_turns)) \
+                AND NOT s.cancel_requested AND s.lease_expires > now()) \
         ELSE e.bot_id > 0 AND NOT s.channel_only \
             AND (c.kind IS NULL OR c.kind NOT IN ('assignment', 'channel', 'bot_message')) \
             AND (q.request_id IS NOT NULL OR e.kind = 'assistant' \
                 AND (e.text ~ '\\S' OR i.text IS NOT NULL)) \
-        END"
-);
+        END";
 
 /// What an alert is about.
 #[derive(Clone, Copy)]
@@ -132,7 +108,6 @@ enum Subject {
     Reply,
     Question,
     Approval,
-    AccountChoice,
 }
 
 #[derive(sqlx::FromRow)]
@@ -184,7 +159,6 @@ impl Source {
         match self.kind.as_str() {
             "ask_requested" => Subject::Question,
             "approval_requested" => Subject::Approval,
-            "settings_changed" => Subject::AccountChoice,
             _ => Subject::Reply,
         }
     }
@@ -192,7 +166,7 @@ impl Source {
     pub(super) fn kind(&self) -> &'static str {
         match self.subject() {
             Subject::Reply => "reply_finished",
-            Subject::Question | Subject::Approval | Subject::AccountChoice => "answer_needed",
+            Subject::Question | Subject::Approval => "answer_needed",
         }
     }
 
@@ -208,7 +182,7 @@ impl Source {
         let subject = self.subject();
         let label = match subject {
             Subject::Reply => "Reply finished",
-            Subject::Question | Subject::AccountChoice => "Answer needed",
+            Subject::Question => "Answer needed",
             Subject::Approval => "Approval needed",
         };
         let scheduled = self.scheduled && matches!(subject, Subject::Reply);
@@ -231,7 +205,6 @@ impl Source {
             },
             Subject::Approval if self.session_id == 0 => (CHANNEL_APPROVAL.to_owned(), None),
             Subject::Approval => (APPROVAL.to_owned(), None),
-            Subject::AccountChoice => (ACCOUNT_CHOICE.to_owned(), None),
         };
         // Stripping markup or hidden characters can join guarded fragments
         // into a credential. Keep the click target with safe, generic text,

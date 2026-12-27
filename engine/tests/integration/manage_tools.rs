@@ -6,8 +6,8 @@
 //! device sees the exact request, the shared log only its name; an approved
 //! one runs once through the app's own API and answers the turn; and a
 //! denied, cancelled, replayed, or strange one changes nothing. What is
-//! private goes to the approving device alone. Only a bot that may set up
-//! MCP servers on its own does so without asking, and only that. Channel
+//! private goes to the approving device alone. The exceptions for MCP setup
+//! include reading integrations and changing account labels, not grants. Channel
 //! connections, which need a platform, are in `src/ai/tools/manage/tests.rs`,
 //! and connected apps in `connect/ask.rs`. Nested in [`super`] for its
 //! [`Setup`].
@@ -584,8 +584,106 @@ async fn alone(setup: &Setup, request: &Value) -> Result<Value, Fault> {
     Ok(serde_json::from_str(&ended).expect("JSON answer"))
 }
 
+fn integration(body: Value) -> Value {
+    json!({ "op": "change_integrations", "body": body })
+}
+
 #[tokio::test]
-async fn a_bot_that_sets_up_mcp_servers_on_its_own_still_asks_for_all_else() {
+async fn mcp_setup_covers_the_settings_overview_and_an_account_label_not_its_grants() {
+    let setup = permitted().await;
+    let profile = "a".repeat(32);
+    let id = format!("app_{}", "b".repeat(32));
+    sqlx::query(
+        "WITH profile AS (\
+             INSERT INTO croffle.integration_profiles (id, name, provider, generation, user_id) \
+             VALUES ($1, 'Mail', 'composio', repeat('a', 64), 'private_profile')\
+         ) INSERT INTO croffle.integration_accounts \
+             (id, profile_id, app, label, status, bot_ids, generation, connection_id, import_user_id) \
+         VALUES ($2, $1, 'gmail', 'Old', 'connected', '{}', repeat('b', 64), 'ca_one', 'private'), \
+                ('app_' || repeat('c', 32), $1, 'gmail', 'Work', 'connected', NULL, \
+                 repeat('c', 64), 'ca_two', NULL)",
+    )
+    .bind(&profile)
+    .bind(&id)
+    .execute(setup.pool())
+    .await
+    .expect("add two accounts of the same app");
+
+    let path = "/api/integrations";
+    let overview = json!({ "op": "integrations" });
+    let rename = |label: &str| integration(json!({ "op": "rename", "id": id, "label": label }));
+    let mut expected = read(&setup, path).await;
+    assert_eq!(expected["accounts"][0]["imported"], true);
+    assert!(!expected.to_string().contains("private"));
+
+    // The Settings snapshot and label change work even for an account
+    // this bot cannot use.
+    setup.store_approvals(setup.bot, &[]).await;
+    assert_eq!(alone(&setup, &overview).await, Ok(expected.clone()));
+    let renamed = alone(&setup, &rename("  개인  ")).await;
+    assert_eq!(renamed, Ok(json!({ "ok": true })));
+    expected["accounts"][0]["label"] = json!("개인");
+    assert_eq!(read(&setup, path).await, expected);
+    let device = setup.device.id;
+    assert_eq!(
+        setup.log().await,
+        [
+            entry("ai_tool", 0, device, "/manage integrations"),
+            entry("result", 0, device, "ok"),
+            entry("ai_tool", 0, device, "/manage change_integrations"),
+            entry("result", 0, device, "ok"),
+        ]
+    );
+    assert_eq!(kept(&setup, "개인").await, 0);
+    assert_eq!(kept(&setup, &id).await, 0);
+
+    // MCP tools has its own, independent policy. Keep the route's checks,
+    // including its byte limit before trimming.
+    setup.store_approvals(setup.bot, &["mcp"]).await;
+    let mut extra = rename("Other");
+    extra["body"]["bot_ids"] = json!(null);
+    for (request, fault) in [
+        (rename("work"), Fault::Conflict),
+        (rename(" "), Fault::Invalid),
+        (
+            rename(&format!("Other{}", " ".repeat(8192))),
+            Fault::Invalid,
+        ),
+        (extra, Fault::Invalid),
+    ] {
+        assert_eq!(alone(&setup, &request).await, Err(fault));
+    }
+    assert_eq!(read(&setup, path).await, expected);
+    let changes: Vec<i64> = sqlx::query_scalar(
+        "SELECT actor_id FROM croffle.events \
+         WHERE kind = 'settings_changed' AND text = 'integrations'",
+    )
+    .fetch_all(setup.pool())
+    .await
+    .expect("integration changes");
+    assert_eq!(changes, [device]);
+    let generation: String =
+        sqlx::query_scalar("SELECT generation FROM croffle.integration_accounts WHERE id = $1")
+            .bind(&id)
+            .fetch_one(setup.pool())
+            .await
+            .expect("the same sign-in and grants");
+    assert_eq!(generation, "b".repeat(64));
+
+    // Both requests need a review on Manual, even with MCP tools on Auto.
+    setup.store_approvals(setup.bot, &["mcp_setup"]).await;
+    assert_eq!(run(&setup, &overview).await, expected);
+    let asked = Asked::new(&setup, &rename("Home")).await;
+    assert_eq!(asked.review(&setup).await["request"], rename("Home"));
+    assert_eq!(read(&setup, path).await, expected);
+    assert_eq!(asked.approve(&setup).await.1, json!({ "ok": true }));
+    expected["accounts"][0]["label"] = json!("Home");
+    assert_eq!(read(&setup, path).await, expected);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn mcp_setup_still_asks_for_other_changes_and_provider_requests() {
     let setup = permitted().await;
     let (alpha, ..) = setup.chat_of("alpha").await;
     let change = |body: Value| json!({ "op": "change_mcp", "body": body });
@@ -656,6 +754,12 @@ async fn a_bot_that_sets_up_mcp_servers_on_its_own_still_asks_for_all_else() {
         sign_in("start"),
         sign_in("cancel"),
         sign_in("disconnect"),
+        integration(json!({ "op": "assign", "id": "a", "bot_ids": null })),
+        integration(json!({ "op": "disconnect", "id": "a", "revoke": false })),
+        integration(json!({ "op": "remove_profile", "id": "p" })),
+        integration(json!({ "op": "replace_key", "id": "p" })),
+        integration(json!({ "op": "existing", "profile_id": "p" })),
+        integration(json!({ "op": "start", "profile_id": "p", "app": "gmail" })),
         json!({ "op": "mcp_node", "id": node }),
         json!({ "op": "devices" }),
         json!({ "op": "approvals" }),
@@ -673,12 +777,14 @@ async fn a_bot_that_sets_up_mcp_servers_on_its_own_still_asks_for_all_else() {
 }
 
 #[tokio::test]
-async fn setting_up_mcp_servers_alone_needs_the_permission_and_the_users_message() {
+async fn automatic_mcp_setup_needs_the_permission_and_the_users_message() {
     let setup = unpermitted().await;
     setup.store_approvals(setup.bot, &[]).await;
     let requests = [
         json!({ "op": "mcp" }),
         json!({ "op": "change_mcp", "body": add("Notes", URL, json!(null)) }),
+        json!({ "op": "integrations" }),
+        integration(json!({ "op": "rename", "id": "a", "label": "Home" })),
     ];
     let refused = async |turn: Turn| {
         let before = setup.log().await.len();
@@ -1063,6 +1169,7 @@ async fn unknown_requests_and_credentials_are_refused_before_anyone_is_asked() {
         json!({ "op": "manage" }),
         json!({ "op": "/api/devices" }),
         json!({ "op": "POST /api/devices/1/revoke" }),
+        integration(json!({ "op": "confirm", "id": "a", "bot_id": setup.bot })),
         // What only a person does.
         json!({ "op": "connect_consent", "body": {} }),
         json!({ "op": "approve", "id": 1 }),

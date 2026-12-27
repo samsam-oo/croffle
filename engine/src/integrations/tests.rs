@@ -234,20 +234,6 @@ impl Dana {
             ops,
         }
     }
-
-    /// Selects `account` for `turn`, whose first call it is.
-    async fn select(&self, turn: Turn, account: &Gmail) {
-        let request = read(account);
-        let held = self.engine.spawn(turn, &request);
-        let choice = self.engine.choice(turn, "").await;
-        assert_eq!(self.engine.choose(&choice, &[&account.id]).await, 200);
-        held.ended().await.expect("the selected account answers");
-        assert_eq!(self.engine.composio.runs(), [ran(account, &request)]);
-    }
-}
-
-fn target(name: &str, choice: Option<&str>) -> (String, Option<String>) {
-    (name.to_owned(), choice.map(str::to_owned))
 }
 
 #[tokio::test]
@@ -281,7 +267,7 @@ async fn single_account() {
 
     assert_eq!(
         engine.listed(assistant).await,
-        [target("Gmail · Personal", None)]
+        json!([{"id": gmail.id, "name": "Gmail · Personal"}])
     );
     assert_eq!(engine.ask(ops, &list).await, nothing);
     let tools = json!({"op": "tools", "id": gmail.id});
@@ -299,7 +285,6 @@ async fn single_account() {
     assert_eq!(answer["isError"], false);
     assert!(answer.to_string().contains(HOME), "{answer}");
     assert_eq!(engine.composio.runs(), [ran(&gmail, &request)]);
-    assert!(engine.choices(assistant).await.is_empty());
     // The log names the app and the tool, not the account.
     let called = format!(r#"/mcp call {{"service":"Gmail","tool":"{SEND}"}}"#);
     assert_eq!(
@@ -346,246 +331,116 @@ async fn single_account() {
 }
 
 #[tokio::test]
-async fn the_user_picks_between_accounts_once_per_request() {
+async fn each_assigned_account_can_read_and_write_even_unattended() {
     isolated(
-        "the_user_picks_between_accounts_once_per_request",
-        picking(),
-    )
-    .await;
-}
-
-async fn picking() {
-    let dana = Dana::new().await;
-    let Dana {
-        engine,
-        work,
-        personal,
-        assistant,
-        ops,
-        ..
-    } = &dana;
-    let (turn, ops) = (*assistant, *ops);
-    let listed = |of_work, of_personal| {
-        [
-            target("Gmail · Work", Some(of_work)),
-            target("Gmail · Personal", Some(of_personal)),
-        ]
-    };
-    assert_eq!(
-        engine.listed(turn).await,
-        listed("required", "required"),
-        "both profiles count together"
-    );
-
-    // The first call, also a read, waits before anything is sent.
-    let before = engine.composio.requests();
-    let held = engine.spawn(turn, &read(work));
-    let choice = engine.choice(turn, "").await;
-    assert_eq!(
-        choice,
-        json!({
-            "id": choice["id"],
-            "session_id": choice["session_id"],
-            "bot_id": turn.bot,
-            "turn": turn.cursor,
-            "app": "gmail",
-            "suggested": work.id,
-            "multiple": true,
-            "denied": false,
-            "selected": [],
-            "accounts": [
-                {"id": work.id, "label": "Work", "identity": WORK,
-                 "profile": "Acme", "provider": "composio"},
-                {"id": personal.id, "label": "Personal", "identity": HOME,
-                 "profile": "Home", "provider": "composio"},
-            ],
-        })
-    );
-    assert_eq!(engine.composio.requests(), before);
-    let (status, notice) = engine.notice(&choice["id"]).await;
-    assert_eq!(status, 200, "{notice}");
-    assert_eq!(notice["kind"], "answer_needed");
-    assert_eq!(notice["session_id"], choice["session_id"].to_string());
-    assert_eq!(notice["body"], "Open the chat to choose an account.");
-
-    // Only an offered account can be the answer.
-    let unknown = format!("app_{}", "0".repeat(32));
-    assert_eq!(engine.choose(&choice, &[&unknown]).await, 409);
-    assert_eq!(engine.choose(&choice, &[&work.id, &work.id]).await, 400);
-    let nowhere = json!({"id": "0".repeat(32)});
-    assert_eq!(engine.choose(&nowhere, &[&work.id]).await, 400);
-
-    // Another account than the suggested one: the held call is not moved.
-    assert_eq!(engine.choose(&choice, &[&personal.id]).await, 200);
-    assert_eq!(engine.notice(&choice["id"]).await.0, 400);
-    assert_eq!(held.ended().await, Err(Fault::Conflict));
-    assert_eq!(engine.composio.requests(), before);
-    assert_eq!(
-        engine.listed(turn).await,
-        listed("not_selected", "selected")
-    );
-    for request in [read(personal), send(personal)] {
-        engine.ask(turn, &request).await.expect("runs unasked");
-        assert_eq!(engine.composio.runs(), [ran(personal, &request)]);
-    }
-    assert_eq!(engine.ask(turn, &send(work)).await, Err(Fault::Conflict));
-
-    // Another bot with one of the accounts is not asked, nor bound by it.
-    engine.ask(ops, &send(work)).await.expect("runs unasked");
-    assert_eq!(engine.composio.runs(), [ran(work, &send(work))]);
-    assert!(engine.choices(ops).await.is_empty());
-
-    // The user may change the answer for later calls.
-    assert_eq!(engine.choose(&choice, &[&work.id]).await, 200);
-    engine.ask(turn, &send(work)).await.expect("runs unasked");
-    assert_eq!(engine.composio.runs(), [ran(work, &send(work))]);
-    assert_eq!(
-        engine.ask(turn, &send(personal)).await,
-        Err(Fault::Conflict)
-    );
-
-    // It does not outlive the request.
-    let next = engine.next_turn(turn).await;
-    assert_eq!(engine.listed(next).await, listed("required", "required"));
-    assert_eq!(engine.choose(&choice, &[&work.id]).await, 409);
-    dana.select(next, work).await;
-
-    // Another bot of the same accounts needs its own answer, and the first
-    // bot keeps its one, about an account that did not change.
-    engine
-        .assign(&personal.id, json!([turn.bot, ops.bot]))
-        .await;
-    let held = engine.spawn(ops, &read(work));
-    let choice = engine.choice(ops, "").await;
-    engine.ask(next, &read(work)).await.expect("runs unasked");
-    assert_eq!(engine.composio.runs(), [ran(work, &read(work))]);
-    assert_eq!(engine.choose(&choice, &[&personal.id]).await, 200);
-    assert_eq!(held.ended().await, Err(Fault::Conflict));
-
-    // An account taken away and given back has to be picked again.
-    engine.assign(&work.id, json!([])).await;
-    engine.assign(&work.id, json!([turn.bot])).await;
-    assert_eq!(engine.listed(next).await, listed("required", "required"));
-    assert_eq!(engine.composio.runs(), []);
-    dana.engine.finish().await;
-}
-
-#[tokio::test]
-async fn refused_unattended_and_stopped_calls_send_nothing() {
-    isolated(
-        "refused_unattended_and_stopped_calls_send_nothing",
-        nothing_sent(),
-    )
-    .await;
-}
-
-async fn nothing_sent() {
-    let dana = Dana::new().await;
-    let Dana {
-        engine,
-        work,
-        personal,
-        assistant,
-        ops,
-        ..
-    } = &dana;
-    let turn = *assistant;
-    let before = engine.composio.requests();
-
-    // Refusing every account holds for the rest of the request. The call
-    // shows while it waits.
-    let held = engine.spawn(turn, &send(work));
-    let choice = engine.choice(turn, "").await;
-    let called = format!(r#"/mcp call {{"service":"Gmail","tool":"{SEND}"}}"#);
-    assert_eq!(engine.steps(turn).await.last(), Some(&called));
-    assert_eq!(engine.choose(&choice, &[]).await, 200);
-    assert_eq!(held.ended().await, Err(Fault::Forbidden));
-    for request in [read(work), read(personal)] {
-        assert_eq!(engine.ask(turn, &request).await, Err(Fault::Forbidden));
-    }
-    let [refused] = engine.choices(turn).await.try_into().expect("one card");
-    assert_eq!(
-        (&refused["id"], &refused["denied"]),
-        (&choice["id"], &json!(true))
-    );
-
-    // Nobody answers a scheduled turn, so nobody is asked.
-    let scheduled = engine.scheduled_turn(turn).await;
-    for request in [read(work), send(personal)] {
-        let stopped = engine.ask(scheduled, &request).await;
-        assert_eq!(stopped, Err(Fault::Conflict));
-    }
-    assert!(engine.choices(scheduled).await.is_empty());
-
-    // Stopping the reply ends the wait and withdraws the card.
-    let stopped = engine.next_turn(turn).await;
-    let held = engine.spawn(stopped, &send(work));
-    let choice = engine.choice(stopped, "").await;
-    engine.cancel(stopped).await;
-    assert_eq!(held.ended().await, Err(Fault::Conflict));
-    assert!(engine.choices(stopped).await.is_empty());
-    assert_eq!(engine.choose(&choice, &[&work.id]).await, 409);
-    assert_eq!(engine.composio.requests(), before);
-
-    // A single account is itself a clear choice for unattended work.
-    let ops = engine.scheduled_turn(*ops).await;
-    engine.ask(ops, &read(work)).await.expect("runs unasked");
-    assert_eq!(engine.composio.runs(), [ran(work, &read(work))]);
-    dana.engine.finish().await;
-}
-
-#[tokio::test]
-async fn several_accounts_serve_reads_and_never_a_write() {
-    isolated(
-        "several_accounts_serve_reads_and_never_a_write",
+        "each_assigned_account_can_read_and_write_even_unattended",
         several_accounts(),
     )
     .await;
 }
 
 async fn several_accounts() {
-    let dana = Dana::new().await;
     let Dana {
         engine,
         work,
         personal,
         assistant,
+        ops,
         ..
-    } = &dana;
-    let turn = *assistant;
-    let both = [work.id.as_str(), personal.id.as_str()];
+    } = Dana::new().await;
+    let both = json!([
+        {"id": work.id, "name": "Gmail · Work"},
+        {"id": personal.id, "name": "Gmail · Personal"},
+    ]);
+    for scheduled in [false, true] {
+        let turn = if scheduled {
+            engine.scheduled_turn(assistant).await
+        } else {
+            assistant
+        };
+        assert_eq!(engine.listed(turn).await, both);
+        for account in [&work, &personal] {
+            for request in [read(account), send(account)] {
+                engine.ask(turn, &request).await.expect("runs unasked");
+                assert_eq!(engine.composio.runs(), [ran(account, &request)]);
+            }
+        }
+    }
+    assert_eq!(engine.approvals().await, 0);
 
-    let held = engine.spawn(turn, &read(work));
-    let choice = engine.choice(turn, "").await;
-    assert_eq!(engine.choose(&choice, &both).await, 200);
-    held.ended().await.expect("Work is one of them");
-    engine.ask(turn, &read(personal)).await.expect("so is this");
-    assert_eq!(
-        engine.composio.runs(),
-        [ran(work, &read(work)), ran(personal, &read(personal))]
-    );
+    // Even another bot with the same app must have this particular ID.
+    let before = engine.composio.requests();
+    for request in [read(&personal), send(&personal)] {
+        assert_eq!(engine.ask(ops, &request).await, Err(Fault::Invalid));
+    }
+    assert_eq!(engine.composio.requests(), before);
+    engine.assign(&personal.id, json!([ops.bot])).await;
+    let request = send(&personal);
+    engine.ask(ops, &request).await.expect("new assignment");
+    assert_eq!(engine.composio.runs(), [ran(&personal, &request)]);
+    engine.finish().await;
+}
 
-    // A write needs one of them alone, asked anew.
-    let held = engine.spawn(turn, &send(work));
-    let last = choice["id"].as_str().expect("an ID");
-    let single = engine.choice(turn, last).await;
-    assert_eq!(single["multiple"], false);
-    assert_eq!(single["selected"], json!([]));
-    assert_eq!(engine.choose(&single, &both).await, 400);
-    assert_eq!(
-        engine.choose(&choice, &[&work.id]).await,
-        409,
-        "the replaced question takes no answer"
-    );
+#[tokio::test]
+async fn an_account_call_rechecks_access_after_preparation() {
+    isolated(
+        "an_account_call_rechecks_access_after_preparation",
+        during_preparation(),
+    )
+    .await;
+}
+
+async fn during_preparation() {
+    let Dana {
+        engine,
+        work,
+        assistant,
+        ops,
+        ..
+    } = Dana::new().await;
+    // Even an Auto call must still have the same grant after the provider
+    // has prepared a session. Taking it away and giving it back changes it.
+    let pause = engine.composio.pause_tools();
+    let held = engine.spawn(assistant, &send(&work));
+    let resume = pause.await;
+    engine.assign(&work.id, json!([])).await;
+    engine
+        .assign(&work.id, json!([assistant.bot, ops.bot]))
+        .await;
+    resume.send(()).expect("resume preparation");
+    assert_eq!(held.ended().await, Err(Fault::Forbidden));
+
+    let pause = engine.composio.pause_tools();
+    let held = engine.spawn(assistant, &send(&work));
+    let resume = pause.await;
+    engine.cancel(assistant).await;
+    resume.send(()).expect("resume preparation");
+    assert_eq!(held.ended().await, Err(Fault::Conflict));
+
+    // Check both devices after approval, not just the one running the turn.
+    let turn = engine.next_turn(assistant.manual()).await;
+    let pause = engine.composio.pause_tools();
+    let held = engine.spawn(turn, &read(&work));
+    let (approval, _) = engine.approval(turn, 0).await;
+    engine.decide(approval, true).await;
+    let resume = pause.await;
+    let auth = crate::auth::Auth::new(engine.pool().clone());
+    auth.revoke(engine.other.id)
+        .await
+        .expect("revoke the approving device");
+    resume.send(()).expect("resume preparation");
+    assert_eq!(held.ended().await, Err(Fault::Unauthorized));
+
+    let pause = engine.composio.pause_tools();
+    let held = engine.spawn(ops, &send(&work));
+    let resume = pause.await;
+    auth.revoke(engine.device.id)
+        .await
+        .expect("revoke the requesting device");
+    resume.send(()).expect("resume preparation");
+    assert_eq!(held.ended().await, Err(Fault::Unauthorized));
     assert_eq!(engine.composio.runs(), []);
-    assert_eq!(engine.choose(&single, &[&work.id]).await, 200);
-    held.ended().await.expect("Work was picked");
-    assert_eq!(engine.composio.runs(), [ran(work, &send(work))]);
-    assert_eq!(
-        engine.ask(turn, &read(personal)).await,
-        Err(Fault::Conflict)
-    );
-    dana.engine.finish().await;
+    engine.finish().await;
 }
 
 #[tokio::test]
@@ -605,12 +460,9 @@ async fn approvals() {
     } = &dana;
     let turn = assistant.manual();
 
-    // The account comes first, then the exact call on it.
+    // Manual asks for the exact call on the named account.
     let request = send(personal);
     let held = engine.spawn(turn, &request);
-    let choice = engine.choice(turn, "").await;
-    assert_eq!(engine.approvals().await, 0);
-    assert_eq!(engine.choose(&choice, &[&personal.id]).await, 200);
     let (approval, text) = engine.approval(turn, 0).await;
     for shown in [
         "composio",
@@ -630,11 +482,13 @@ async fn approvals() {
     held.ended().await.expect("approved");
     assert_eq!(engine.composio.runs(), [ran(personal, &request)]);
 
-    // The account stays chosen; the next call still needs its approval.
-    let held = engine.spawn(turn, &request);
-    let (mut last, _) = engine.approval(turn, approval).await;
+    // Even a read of the other account needs its own approval.
+    let held = engine.spawn(turn, &read(work));
+    let (mut last, text) = engine.approval(turn, approval).await;
+    assert!(text.contains(&work.id) && text.contains(READ));
     engine.decide(last, false).await;
     assert_eq!(held.ended().await, Err(Fault::Forbidden));
+    assert_eq!(engine.composio.runs(), []);
 
     // What changes while an approval waits stops the approved call.
     let rename = |label: &str| json!({"op": "rename", "id": personal.id, "label": label});
@@ -643,8 +497,6 @@ async fn approvals() {
         let turn = engine.next_turn(turn).await;
         let request = send(personal);
         let held = engine.spawn(turn, &request);
-        let choice = engine.choice(turn, "").await;
-        assert_eq!(engine.choose(&choice, &[&personal.id]).await, 200);
         (last, _) = engine.approval(turn, last).await;
         match change {
             // Also when the bot has the account again.
@@ -675,27 +527,15 @@ async fn approvals() {
         assert_eq!(engine.composio.runs(), [], "{change}");
     }
 
-    // An account added meanwhile makes a clear one ambiguous.
+    // Adding another account does not invalidate or redirect the approved call.
     let bots = json!([ops.bot]);
     let ops = ops.manual();
     let held = engine.spawn(ops, &send(work));
     let (last, _) = engine.approval(ops, last).await;
     engine.connect(home, "ops@home.example", "Ops", bots).await;
     engine.decide(last, true).await;
-    assert_eq!(held.ended().await, Err(Fault::Conflict));
-
-    // So does the user's other pick.
-    let held = engine.spawn(ops, &send(work));
-    let choice = engine.choice(ops, "").await;
-    assert_eq!(engine.choose(&choice, &[&work.id]).await, 200);
-    let (last, _) = engine.approval(ops, last).await;
-    let offered = choice["accounts"].as_array().expect("accounts");
-    let other = offered.iter().map(id).find(|id| *id != work.id);
-    let other = other.expect("the added account");
-    assert_eq!(engine.choose(&choice, &[&other]).await, 200);
-    engine.decide(last, true).await;
-    assert_eq!(held.ended().await, Err(Fault::Conflict));
-    assert_eq!(engine.composio.runs(), []);
+    held.ended().await.expect("the approved account still runs");
+    assert_eq!(engine.composio.runs(), [ran(work, &send(work))]);
     dana.engine.finish().await;
 }
 
@@ -720,8 +560,7 @@ async fn lost_account() {
     } = &dana;
     let turn = *assistant;
 
-    // The chosen account expires at the provider.
-    dana.select(turn, work).await;
+    // Losing a connection fails its own call without trying the other one.
     engine.composio.set_status(&work.connection, "EXPIRED");
     let expired = Err(Fault::Unauthorized);
     assert_eq!(engine.ask(turn, &read(work)).await, expired);
@@ -730,42 +569,33 @@ async fn lost_account() {
     let before = engine.composio.requests();
     assert_eq!(engine.ask(turn, &read(work)).await, expired);
     assert_eq!(engine.composio.requests(), before);
-    assert_eq!(
-        engine.ask(turn, &read(personal)).await,
-        Err(Fault::Conflict),
-        "the user chose Work"
-    );
+    assert_eq!(engine.composio.runs(), []);
+    let request = read(personal);
+    engine.ask(turn, &request).await.expect("still connected");
+    assert_eq!(engine.composio.runs(), [ran(personal, &request)]);
 
-    // It still counts in the next request, and removing it settles nothing.
-    let mut turn = engine.next_turn(turn).await;
-    let required = Some("required");
-    assert_eq!(engine.listed(turn).await[1].1.as_deref(), required);
     let op = json!({"op": "disconnect", "id": work.id, "revoke": false});
     let kept = json!({"revoked": false, "deleted": false});
     assert_eq!(engine.change(op).await, kept);
     assert!(engine.composio.has(&work.connection));
     assert_eq!(
-        engine.account(&personal.id).await["confirm_bot_ids"],
-        json!([turn.bot])
+        engine.listed(turn).await,
+        json!([{"id": personal.id, "name": "Gmail · Personal"}])
     );
-    let only = [target("Gmail · Personal", required)];
-    assert_eq!(engine.listed(turn).await, only);
-    assert!(engine.listed(*ops).await.is_empty());
+    assert_eq!(engine.listed(*ops).await, json!([]));
     let scheduled = engine.scheduled_turn(turn).await;
-    let stopped = engine.ask(scheduled, &read(personal)).await;
-    assert_eq!(stopped, Err(Fault::Conflict));
-    // Picking it in the chat is for that request alone.
-    for _ in 0..2 {
-        turn = engine.next_turn(turn).await;
-        dana.select(turn, personal).await;
-    }
-
-    let confirm = |bot: i64| json!({"op": "confirm", "id": personal.id, "bot_id": bot});
-    assert_eq!(engine.refused(confirm(ops.bot)).await, 409);
-    engine.change(confirm(turn.bot)).await;
-    turn = engine.next_turn(turn).await;
-    engine.ask(turn, &read(personal)).await.expect("confirmed");
-    assert!(engine.choices(turn).await.is_empty());
+    let before = engine.composio.requests();
+    assert_eq!(
+        engine.ask(scheduled, &send(work)).await,
+        Err(Fault::Invalid)
+    );
+    assert_eq!(engine.composio.requests(), before);
+    let request = send(personal);
+    engine
+        .ask(scheduled, &request)
+        .await
+        .expect("one remaining");
+    assert_eq!(engine.composio.runs(), [ran(personal, &request)]);
     dana.engine.finish().await;
 }
 
@@ -860,7 +690,9 @@ async fn sign_ins() {
         id: personal.id.clone(),
         connection: again.connection,
     };
-    dana.select(*assistant, &renewed).await;
+    let request = read(&renewed);
+    engine.ask(*assistant, &request).await.expect("reconnected");
+    assert_eq!(engine.composio.runs(), [ran(&renewed, &request)]);
     dana.engine.finish().await;
 }
 
@@ -964,7 +796,7 @@ async fn reused() {
         engine.account(&personal.id).await,
         json!({
             "id": personal.id, "profile_id": home, "app": "gmail", "label": "Personal",
-            "identity": HOME, "status": CONNECTED, "bot_ids": bots, "confirm_bot_ids": [],
+            "identity": HOME, "status": CONNECTED, "bot_ids": bots,
             "imported": true,
         })
     );
@@ -1354,29 +1186,23 @@ async fn own_connections() {
         engine.account(&work.id).await,
         json!({
             "id": work.id, "profile_id": acme, "app": "gmail", "label": "Work",
-            "identity": WORK, "status": CONNECTED, "bot_ids": bots, "confirm_bot_ids": [],
+            "identity": WORK, "status": CONNECTED, "bot_ids": bots,
             "imported": true,
         })
     );
 
-    // The bot of two accounts asks which, and then runs as that one alone.
+    // Both accounts of this profile run independently.
     assert_eq!(
         engine.listed(assistant).await,
-        [
-            target("Gmail · Work", Some("required")),
-            target("Gmail · Private", Some("required")),
-        ]
+        json!([
+            {"id": work.id, "name": "Gmail · Work"},
+            {"id": private.id, "name": "Gmail · Private"},
+        ])
     );
-    let request = read(&private);
-    let pending = engine.spawn(assistant, &request);
-    let choice = engine.choice(assistant, "").await;
-    assert_eq!(engine.choose(&choice, &[&private.id]).await, 200);
-    pending.ended().await.expect("the selected account answers");
-    assert_eq!(composio.runs(), [ran(&private, &request)]);
-    assert_eq!(
-        engine.ask(assistant, &send(&work)).await,
-        Err(Fault::Conflict)
-    );
+    for (account, request) in [(&private, read(&private)), (&work, send(&work))] {
+        engine.ask(assistant, &request).await.expect("an answer");
+        assert_eq!(composio.runs(), [ran(account, &request)]);
+    }
     // Another bot has only its own, and no ID gives it more.
     let issue = call(&team.id, "GITHUB_CREATE_AN_ISSUE", &json!({"title": "x"}));
     engine.ask(ops, &issue).await.expect("runs unasked");
@@ -1941,7 +1767,7 @@ async fn changes_based_on_an_old_reading_are_refused() {
 }
 
 #[tokio::test]
-async fn every_way_to_lose_an_account_leaves_the_last_unconfirmed() {
+async fn losing_an_account_never_changes_the_remaining_grant() {
     let (database, device, [home, acme]) = registry_of(["Home", "Acme"]).await;
     let pool = &database.pool;
     let bot = add_bot(&database, device, "Assistant").await;
@@ -1949,16 +1775,16 @@ async fn every_way_to_lose_an_account_leaves_the_last_unconfirmed() {
     let kept = registry::add_account(pool, device, &home, new)
         .await
         .expect("an account");
-    let due = async || stored(&database, &kept).await.account.confirm_bot_ids;
+    let original = stored(&database, &kept).await;
 
     for way in ["unassigned", "removed", "revoked", "profile removed"] {
         let new = gmail("Work", WORK, "ca_2", Some(vec![bot]));
         let lost = registry::add_account(pool, device, &acme, new)
             .await
             .expect("an account");
-        assert!(due().await.is_empty(), "{way}: two are left to choose from");
-        let confirmed = registry::confirm(pool, device, &kept, bot).await;
-        assert_eq!(confirmed, Err(Fault::Conflict), "{way}");
+        let assigned = registry::targets(pool, bot).await.expect("assigned");
+        assert_eq!(assigned[0], original);
+        assert_eq!(assigned[1].account.id, lost);
         match way {
             "unassigned" => {
                 let done = registry::assign(pool, device, &lost, Some(vec![])).await;
@@ -1991,17 +1817,11 @@ async fn every_way_to_lose_an_account_leaves_the_last_unconfirmed() {
             let done = registry::remove_account(pool, device, &lost).await;
             assert_eq!(done, Ok(()));
         }
-        assert_eq!(due().await, [bot], "{way}");
-        // A later bot never had the lost account.
-        add_bot(&database, device, way).await;
-        assert_eq!(due().await, [bot], "{way}");
-        let events = announced(&database).await;
-        for _ in 0..2 {
-            let confirmed = registry::confirm(pool, device, &kept, bot).await;
-            assert_eq!(confirmed, Ok(()), "{way}");
+        let later = add_bot(&database, device, way).await;
+        for id in [bot, later] {
+            let assigned = registry::targets(pool, id).await.expect("assigned");
+            assert_eq!(assigned, std::slice::from_ref(&original), "{way}");
         }
-        assert!(due().await.is_empty(), "{way}");
-        assert_eq!(announced(&database).await, events + 1, "{way}");
     }
     database.remove().await;
 }

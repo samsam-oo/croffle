@@ -2,7 +2,6 @@ import {
   ChevronRight,
   MessageCircleQuestionMark,
   ShieldAlert,
-  Users,
 } from "lucide-react";
 import { useMemo } from "react";
 
@@ -13,7 +12,6 @@ import type { Item } from "./api";
 const decisions = {
   approval: { Icon: ShieldAlert, label: "Approval waiting" },
   question: { Icon: MessageCircleQuestionMark, label: "Question waiting" },
-  choice: { Icon: Users, label: "Choose an account" },
 };
 
 type Decision = Item & { readonly kind: keyof typeof decisions };

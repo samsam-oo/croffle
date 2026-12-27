@@ -1301,7 +1301,8 @@ when you press Enter or leave it
    Manual choice each for "Commands and files" (risky `/run`, `/read`,
    `/write`), "MCP tools" (every `/mcp call`, app accounts included, and
    listing the tools of a server entered as a command), "MCP setup" (adding
-   MCP servers and choosing their bots,
+   MCP servers, choosing their bots, reading integration settings and
+   renaming app accounts; see [which requests skip the card](documents.md#mcp-setup-without-a-card),
    [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
    proposed), "Computer use" (every `/computer` and `/browser`),
    "Channel messages"

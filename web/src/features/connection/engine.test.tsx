@@ -2069,19 +2069,6 @@ describe("live notifications", () => {
     expect(notify.mock.calls).toEqual([[5n], [6n]]);
   });
 
-  it("marks a change of account choices as one that may need no alert", async () => {
-    const { notify } = listen();
-    const choices = { sessionId: 0n, botId: 0n, text: "integration_choices" };
-    const { socket } = await online([event(1n, "settings_changed", choices)]);
-    expect(notify).not.toHaveBeenCalled();
-    socket.receive(event(2n, "settings_changed", choices));
-    socket.receive(
-      event(3n, "settings_changed", { ...choices, text: "integrations" }),
-    );
-    published();
-    expect(notify.mock.calls).toEqual([[2n, true]]);
-  });
-
   it("skips internal and channel work without silencing a group member or a scheduled answer", async () => {
     const { socket } = await online([
       event(1n, "assignment"),

@@ -14,7 +14,6 @@ import {
   MessagesSquare,
   ShieldAlert,
   UserPlus,
-  Users,
 } from "lucide-react";
 import {
   memo,
@@ -143,7 +142,6 @@ const sources = {
     label: "Question",
     filter: null,
   },
-  choice: { Icon: Users, label: "Account choice", filter: null },
   failure: { Icon: CircleAlert, label: "Failed task", filter: null },
   approval: { Icon: ShieldAlert, label: "Approval", filter: "Requests" },
   friend: { Icon: UserPlus, label: "Friend request", filter: "Requests" },
@@ -166,7 +164,6 @@ function sourceLabel({ kind, count, session, pending }: Item) {
   }
   if (pending) {
     if (kind === "question") return "Answer needed";
-    if (kind === "choice") return "Choose an account";
     if (kind === "approval") return "Review approval";
     if (kind === "request") return "Review private request";
     if (kind === "friend") return "Review friend request";

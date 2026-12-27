@@ -27,7 +27,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use croffle_engine::ai::{self, Ai};
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::chat::Chat;
-use croffle_engine::events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::{IngressPolicy, PROXY_KEY};
 use croffle_engine::nodes::Hub;
@@ -501,38 +500,6 @@ impl Fixture {
         .execute(&self.pool)
         .await
         .expect("decide an approval");
-    }
-
-    /// Asks which account of `app` the running `turn` may use; returns the
-    /// cursor of the question's event, which names no chat.
-    async fn choice(&self, digit: char, turn: i64, app: &str) -> i64 {
-        let mut tx = self.pool.begin().await.expect("begin");
-        let event = v1::Event {
-            kind: "settings_changed".to_owned(),
-            text: "integration_choices".to_owned(),
-            ..v1::Event::default()
-        };
-        let stored = events::append_in(&mut tx, self.sender, event).await;
-        let asked = stored.expect("append a question").cursor;
-        sqlx::query(
-            "INSERT INTO croffle.integration_choices \
-             (id, session_id, bot_id, turn, requested_by, app, suggested, multiple, asked) \
-             VALUES ($1, $2, $3, $4, $5, $6, 'app_private', false, $7)",
-        )
-        .bind(question_id(digit))
-        .bind(self.session)
-        .bind(self.bot)
-        .bind(turn)
-        .bind(self.sender)
-        .bind(app)
-        .bind(asked)
-        .execute(&mut *tx)
-        .await
-        .expect("store a question");
-        tx.commit().await.expect("commit");
-        // As the engine does; a connection's poll alone comes after the grace.
-        self.state.events().notify();
-        asked
     }
 
     fn answer_next(&self, status: StatusCode) {
@@ -1587,10 +1554,18 @@ async fn an_upgrade_drops_tokens_of_the_earlier_format() {
 async fn only_new_finished_replies_notify() {
     isolated("only_new_finished_replies_notify", async {
         let mut fx = Fixture::start().await;
-        fx.register(&token('a')).await;
+        let phone = fx.register(&token('a')).await;
         // Finished before the engine started: never sent.
         fx.reply().await;
         fx.watch().await;
+
+        // A retained account picker event is neither an alert nor a live preview.
+        let cursor = fx
+            .event_in(0, 0, "settings_changed", "integration_choices")
+            .await;
+        fx.preview(&phone, cursor)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
 
         // No finished reply that a device may see.
         fx.event("user", "question").await;
@@ -1967,59 +1942,6 @@ async fn approvals_notify_only_while_they_can_be_decided() {
     .await;
 }
 
-/// The events of asked, answered, and closed account choices look the same.
-#[tokio::test]
-async fn account_choices_notify_until_they_are_answered() {
-    isolated("account_choices_notify_until_they_are_answered", async {
-        let mut fx = Fixture::start().await;
-        let phone = fx.register(&token('a')).await;
-        fx.watch().await;
-        let turn = fx.turn(fx.session, "").await;
-
-        fx.answer_next(StatusCode::SERVICE_UNAVAILABLE);
-        let gmail = fx.choice('1', turn, "gmail").await;
-        let first = fx.call().await;
-        assert_eq!(first.kind, "answer_needed");
-        let alert = live_alert(fx.preview(&phone, gmail).await);
-        assert_eq!(alert["session_id"], fx.session.to_string());
-        assert_eq!(alert["body"], "Open the chat to choose an account.");
-        assert_eq!((alert.get("approval"), alert.get("question")), (None, None));
-
-        // Answered, while the turn waits for another app's account.
-        sqlx::query(
-            "UPDATE croffle.integration_choices \
-             SET selected = '{}', decided_by = $2, decided_at = now() WHERE id = $1",
-        )
-        .bind(question_id('1'))
-        .bind(fx.sender)
-        .execute(&fx.pool)
-        .await
-        .expect("answer a question");
-        let answered = fx
-            .event_in(0, 0, "settings_changed", "integration_choices")
-            .await;
-        fx.choice('2', turn, "github").await;
-        assert_ne!(fx.call().await.id, first.id);
-        fx.no_call(NO_RETRY).await;
-        for cursor in [gmail, answered] {
-            fx.preview(&phone, cursor)
-                .await
-                .assert_json(400, r#"{"error":"invalid"}"#);
-        }
-
-        // Its turn stopped before it could be sent.
-        sqlx::query("UPDATE croffle.sessions SET cancel_requested = true WHERE id = $1")
-            .bind(fx.session)
-            .execute(&fx.pool)
-            .await
-            .expect("stop the turn");
-        fx.choice('3', turn, "slack").await;
-        fx.no_call(QUIET).await;
-        fx.finish().await;
-    })
-    .await;
-}
-
 #[tokio::test]
 async fn a_device_that_received_a_request_gets_no_notification() {
     isolated(
@@ -2034,12 +1956,8 @@ async fn a_device_that_received_a_request_gets_no_notification() {
             let channel = fx.channel().await;
             let hidden = fx.turn(channel, "").await;
 
-            for request in 0..3 {
-                match request {
-                    0 => fx.approval(fx.session, Some(turn)).await.1,
-                    1 => fx.approval(channel, Some(hidden)).await.1,
-                    _ => fx.choice('1', turn, "gmail").await,
-                };
+            for (session, turn) in [(fx.session, turn), (channel, hidden)] {
+                fx.approval(session, Some(turn)).await;
                 tokio::select! {
                     () = read(&mut ws) => {}
                     () = async {

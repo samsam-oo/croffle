@@ -66,10 +66,8 @@
 //! An approval is an `approval_requested` event of any session and turn,
 //! channels and delegated work included, since only a device can decide it.
 //! It is sent while it is `pending` and the AI turn it is bound to, if any,
-//! runs. The question which connected account a turn may use
-//! ([`crate::integrations::choices`]) is sent as a question of its chat until
-//! it is answered, replaced, or its turn ended. The log is read from its end
-//! at startup, so nothing is ever sent for anything earlier.
+//! runs. The log is read from its end at startup, so nothing is ever sent
+//! for anything earlier.
 //!
 //! Other Inbox activity (social items and actionable failures) uses the same
 //! transports but only a fixed text and an open-only `inbox` target. No
@@ -160,24 +158,21 @@ const MAX_PENDING: usize = 64;
 /// Interval of the removal of token files that revoked devices left behind.
 const SWEEP: Duration = Duration::from_secs(60 * 60);
 
-/// Every reply finished and question, approval, or account choice asked for
-/// after cursor `$1` and up to `$2`, for each token for gateway `$3` or
+/// Every finished reply, question and approval request after cursor `$1`
+/// and up to `$2`, for each token for gateway `$3` or
 /// subscription for VAPID key `$4`. A reply or question belongs to the latest
 /// turn its bot started before it in that chat, whose text names the event
 /// that caused the turn, unless a user's message right before it did. An
-/// approval counts whatever caused its turn. The event of an account choice
-/// names no chat; its row does.
+/// approval counts whatever caused its turn.
 const DUE: &str = "\
     SELECT n.device_id, n.web_push, n.generation, e.cursor \
     FROM croffle.notifications n \
     CROSS JOIN croffle.events e \
-    LEFT JOIN croffle.integration_choices o \
-        ON e.kind = 'settings_changed' AND o.asked = e.cursor \
-    JOIN croffle.sessions s ON s.id = COALESCE(o.session_id, e.session_id) \
+    JOIN croffle.sessions s ON s.id = e.session_id \
         AND (e.kind = 'approval_requested' OR NOT s.channel_only) \
     WHERE n.scope = CASE WHEN n.web_push THEN $4::text ELSE $3::text END \
         AND e.cursor > $1 AND e.cursor <= $2 AND e.created_at_ms >= n.enabled_at_ms \
-        AND (e.kind = 'approval_requested' OR o.id IS NOT NULL OR ( \
+        AND (e.kind = 'approval_requested' OR ( \
         (e.kind = 'ask_requested' OR e.kind = 'assistant' AND (e.text ~ '\\S' OR EXISTS ( \
             SELECT 1 FROM croffle.events i \
             WHERE i.session_id = e.session_id AND i.bot_id = e.bot_id \

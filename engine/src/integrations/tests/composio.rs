@@ -24,6 +24,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 use crate::integrations::provider;
 
@@ -70,6 +71,8 @@ struct Cloud {
     connections: Vec<Connection>,
     sessions: HashMap<String, Session>,
     runs: Vec<Run>,
+    /// Stops the next tools response until the test releases it.
+    pause: Option<oneshot::Sender<oneshot::Sender<()>>>,
     /// Requests received, without the deletion of used sessions, which the
     /// engine sends in the background.
     requests: usize,
@@ -265,6 +268,19 @@ impl Composio {
         self.lock().requests
     }
 
+    /// Hold the next tools response and return a handle to resume it once
+    /// the engine is preparing the call but has not dispatched it yet.
+    pub(super) fn pause_tools(&self) -> impl Future<Output = oneshot::Sender<()>> {
+        let (pause, paused) = oneshot::channel();
+        self.lock().pause = Some(pause);
+        async move {
+            tokio::time::timeout(super::engine::WAIT, paused)
+                .await
+                .expect("tools requested in time")
+                .expect("tools requested")
+        }
+    }
+
     /// The tools that ran since the last call.
     pub(super) fn runs(&self) -> Vec<Run> {
         std::mem::take(&mut self.lock().runs)
@@ -287,6 +303,14 @@ async fn serve(
     };
     let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let (status, answer) = composio.lock().answer(&method, &uri, caller, &body);
+    if uri.path().ends_with("/tools") {
+        let pause = composio.lock().pause.take();
+        if let Some(pause) = pause {
+            let (resume, resumed) = oneshot::channel();
+            pause.send(resume).expect("test waiting for tools");
+            resumed.await.expect("resume tools");
+        }
+    }
     let json = [(header::CONTENT_TYPE, "application/json")];
     (status, json, answer.to_string()).into_response()
 }

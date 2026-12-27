@@ -1,6 +1,8 @@
 # 0111 — Bots know their services and find a tool by query
 
 - Status: proposed
+- Account choice superseded by [0235](0235-use-assigned-app-accounts-by-id.md)
+  (proposed); search still targets one assigned account.
 - Date: 2026-12-22
 - Deciders: project owner
 - Note: on 2026-12-22 the user reported (summarized from Korean) that a

@@ -83,10 +83,6 @@ function json(status: number, value: unknown): Response {
 }
 
 async function handle(path: string, init: RequestInit): Promise<Response> {
-  // The chat also asks for account choices, whose failure shows an alert.
-  if (path === "/api/integrations/choices") {
-    return json(200, { choices: [] });
-  }
   if (path !== "/api/asking") {
     return json(503, { error: "unavailable" });
   }

@@ -1,6 +1,8 @@
 # 0172 — Personal Inbox
 
 - Status: proposed
+- Account choices in Inbox and alerts superseded by
+  [0235](0235-use-assigned-app-accounts-by-id.md) (proposed).
 - Unread dot in item 1 superseded by [0218](0218-inbox-bell-count.md)
   (proposed).
 - Date: 2026-12-26

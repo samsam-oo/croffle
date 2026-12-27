@@ -15,11 +15,6 @@
 //! imported connection is taken for every profile, since several may open
 //! the same project.
 //! Reads are fresh, so a change applies from a bot's next step on.
-//!
-//! When a bot that could use several accounts of one app is left with one,
-//! however it lost the others, that one is recorded as unconfirmed for the
-//! bot ([`Account::confirm_bot_ids`]) in the same transaction, until
-//! [`confirm`] or until the bot loses that account too.
 
 use croffle_proto::v1;
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
@@ -84,10 +79,16 @@ pub(crate) async fn overview(pool: &PgPool) -> Result<(Vec<Profile>, Vec<Account
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let profiles = profiles(&mut *tx).await?;
-    let accounts = accounts(&mut *tx).await?;
+    let snapshot = overview_in(&mut tx).await?;
     tx.commit().await?;
-    Ok((profiles, accounts))
+    Ok(snapshot)
+}
+
+/// [`overview`] in a transaction holding [`lock`] or using repeatable read.
+pub(super) async fn overview_in(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(Vec<Profile>, Vec<Account>), Fault> {
+    Ok((profiles(&mut **tx).await?, accounts(&mut **tx).await?))
 }
 
 /// The profile `id`; `Invalid` when there is none.
@@ -191,7 +192,6 @@ pub(crate) async fn replace_key(
 /// key the caller then discards.
 pub(crate) async fn remove_profile(pool: &PgPool, device: i64, id: &str) -> Result<String, Fault> {
     let mut tx = begin(pool, device).await?;
-    let before = accounts(&mut *tx).await?;
     let generation: String = sqlx::query_scalar(
         "DELETE FROM croffle.integration_profiles WHERE id = $1 RETURNING generation",
     )
@@ -199,7 +199,7 @@ pub(crate) async fn remove_profile(pool: &PgPool, device: i64, id: &str) -> Resu
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Fault::Invalid)?;
-    commit_grants(tx, device, &before).await?;
+    commit(tx, device).await?;
     Ok(generation)
 }
 
@@ -311,7 +311,7 @@ pub(crate) async fn reconnect(
 }
 
 /// Replaces the bots of the account `id`. Other bots than before come with
-/// a new generation, so no choice or approval made under the old ones holds
+/// a new generation, so no approval made under the old ones holds
 /// again once a bot gets the account back; the same bots change nothing.
 pub(crate) async fn assign(
     pool: &PgPool,
@@ -321,8 +321,8 @@ pub(crate) async fn assign(
 ) -> Result<(), Fault> {
     let mut tx = begin(pool, device).await?;
     let bot_ids = mcp::bots(&mut tx, bot_ids).await?;
-    let before = accounts(&mut *tx).await?;
-    if editable(&before, id)?.bot_ids == bot_ids {
+    let stored = accounts(&mut *tx).await?;
+    if editable(&stored, id)?.bot_ids == bot_ids {
         return Ok(());
     }
     sqlx::query(
@@ -333,14 +333,26 @@ pub(crate) async fn assign(
     .bind(new_generation()?)
     .execute(&mut *tx)
     .await?;
-    commit_grants(tx, device, &before).await
+    commit(tx, device).await
 }
 
 /// Changes the label of the account `id`.
 pub(crate) async fn rename(pool: &PgPool, device: i64, id: &str, label: &str) -> Result<(), Fault> {
-    let label = checked_name(label)?;
     let mut tx = begin(pool, device).await?;
-    let stored = accounts(&mut *tx).await?;
+    rename_in(&mut tx, device, id, label).await?;
+    Ok(tx.commit().await?)
+}
+
+/// [`rename`] and its settings event in a transaction that holds [`lock`]
+/// and the active device's row, in that order. Notify after commit.
+pub(super) async fn rename_in(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    id: &str,
+    label: &str,
+) -> Result<(), Fault> {
+    let label = checked_name(label)?;
+    let stored = accounts(&mut **tx).await?;
     let account = editable(&stored, id)?;
     if stored
         .iter()
@@ -351,33 +363,9 @@ pub(crate) async fn rename(pool: &PgPool, device: i64, id: &str, label: &str) ->
     sqlx::query("UPDATE croffle.integration_accounts SET label = $2 WHERE id = $1")
         .bind(id)
         .bind(label)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    commit(tx, device).await
-}
-
-/// Records that `bot` may use the account `id`, all it has left of its app,
-/// without asking. Repeating it changes nothing. `Conflict` when the
-/// account is not the bot's only one of the app.
-pub(crate) async fn confirm(pool: &PgPool, device: i64, id: &str, bot: i64) -> Result<(), Fault> {
-    let mut tx = begin(pool, device).await?;
-    let stored = accounts(&mut *tx).await?;
-    let account = find(&stored, id)?;
-    if !account.assigned(bot) || held(&stored, &account.app, bot) != 1 {
-        return Err(Fault::Conflict);
-    }
-    if !account.confirm_bot_ids.contains(&bot) {
-        return Ok(());
-    }
-    sqlx::query(
-        "UPDATE croffle.integration_accounts \
-         SET confirm_bot_ids = array_remove(confirm_bot_ids, $2) WHERE id = $1",
-    )
-    .bind(id)
-    .bind(bot)
-    .execute(&mut *tx)
-    .await?;
-    commit(tx, device).await
+    record(tx, device).await
 }
 
 /// Takes the account `expected` from every bot before the provider is asked
@@ -390,8 +378,8 @@ pub(crate) async fn disconnecting(
     expected: &Target,
 ) -> Result<(), Fault> {
     let mut tx = begin(pool, device).await?;
-    let before = accounts(&mut *tx).await?;
-    let account = unchanged(&mut tx, &before, expected).await?;
+    let stored = accounts(&mut *tx).await?;
+    let account = unchanged(&mut tx, &stored, expected).await?;
     if account.status == REVOCATION_FAILED {
         return Ok(());
     }
@@ -402,19 +390,21 @@ pub(crate) async fn disconnecting(
     .bind(REVOCATION_FAILED)
     .execute(&mut *tx)
     .await?;
-    commit_grants(tx, device, &before).await
+    commit(tx, device).await
 }
 
 /// Forgets the account `id`.
 pub(crate) async fn remove_account(pool: &PgPool, device: i64, id: &str) -> Result<(), Fault> {
     let mut tx = begin(pool, device).await?;
-    let before = accounts(&mut *tx).await?;
-    find(&before, id)?;
-    sqlx::query("DELETE FROM croffle.integration_accounts WHERE id = $1")
+    let removed = sqlx::query("DELETE FROM croffle.integration_accounts WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
-        .await?;
-    commit_grants(tx, device, &before).await
+        .await?
+        .rows_affected();
+    if removed == 0 {
+        return Err(Fault::Invalid);
+    }
+    commit(tx, device).await
 }
 
 /// Marks the account of `target` as needing a new sign-in after the
@@ -455,7 +445,8 @@ async fn begin(pool: &PgPool, device: i64) -> Result<Transaction<'static, Postgr
     Ok(tx)
 }
 
-async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+/// Excludes registry writers until `tx` ends. Take before locking any rows.
+pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(LOCK)
         .execute(&mut **tx)
@@ -473,74 +464,18 @@ async fn record(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), F
     Ok(())
 }
 
-/// Commits a change that takes no account from any bot.
+/// Records and commits a registry change.
 async fn commit(mut tx: Transaction<'_, Postgres>, device: i64) -> Result<(), Fault> {
     record(&mut tx, device).await?;
     Ok(tx.commit().await?)
 }
 
-/// Commits a change that may have taken accounts from bots, given the
-/// accounts before it, with the confirmations it makes necessary.
-async fn commit_grants(
-    mut tx: Transaction<'_, Postgres>,
-    device: i64,
-    before: &[Account],
-) -> Result<(), Fault> {
-    // The event comes first: a bot is created under the event log's lock,
-    // so every bot that existed before this change is read below, and a
-    // later one never had the accounts it took away.
-    record(&mut tx, device).await?;
-    let after = accounts(&mut *tx).await?;
-    let bots: Vec<i64> = sqlx::query_scalar("SELECT id FROM croffle.bots ORDER BY id")
-        .fetch_all(&mut *tx)
-        .await?;
-    for account in &after {
-        let confirm = unconfirmed(account, before, &after, &bots);
-        if confirm != account.confirm_bot_ids {
-            sqlx::query(
-                "UPDATE croffle.integration_accounts SET confirm_bot_ids = $2 WHERE id = $1",
-            )
-            .bind(&account.id)
-            .bind(confirm)
-            .execute(&mut *tx)
-            .await?;
-        }
-    }
-    Ok(tx.commit().await?)
-}
-
-/// The `bots` that must confirm `account`, one of `after`: those that still
-/// had to, and those that had several accounts of its app `before` and have
-/// only this one now.
-fn unconfirmed(account: &Account, before: &[Account], after: &[Account], bots: &[i64]) -> Vec<i64> {
-    bots.iter()
-        .copied()
-        .filter(|&bot| {
-            account.assigned(bot)
-                && (account.confirm_bot_ids.binary_search(&bot).is_ok()
-                    || (held(before, &account.app, bot) > 1 && held(after, &account.app, bot) == 1))
-        })
-        .collect()
-}
-
-/// How many of `accounts` of `app` are assigned to `bot`.
-fn held(accounts: &[Account], app: &str, bot: i64) -> usize {
-    accounts
-        .iter()
-        .filter(|account| account.app == app && account.assigned(bot))
-        .count()
-}
-
-fn find<'a>(accounts: &'a [Account], id: &str) -> Result<&'a Account, Fault> {
-    accounts
-        .iter()
-        .find(|account| account.id == id)
-        .ok_or(Fault::Invalid)
-}
-
 /// The account `id`, unless it is only waiting to be removed.
 fn editable<'a>(accounts: &'a [Account], id: &str) -> Result<&'a Account, Fault> {
-    let account = find(accounts, id)?;
+    let account = accounts
+        .iter()
+        .find(|account| account.id == id)
+        .ok_or(Fault::Invalid)?;
     if account.status == REVOCATION_FAILED {
         return Err(Fault::Conflict);
     }
@@ -582,7 +517,7 @@ async fn profiles(db: impl PgExecutor<'_>) -> Result<Vec<Profile>, Fault> {
 
 async fn accounts(db: impl PgExecutor<'_>) -> Result<Vec<Account>, Fault> {
     Ok(sqlx::query_as(
-        "SELECT id, profile_id, app, label, identity, status, bot_ids, confirm_bot_ids, \
+        "SELECT id, profile_id, app, label, identity, status, bot_ids, \
              generation, connection_id, import_user_id \
          FROM croffle.integration_accounts ORDER BY position",
     )
@@ -622,62 +557,20 @@ fn random<const N: usize>() -> Result<String, Fault> {
 mod tests {
     use super::*;
 
-    fn account(id: &str, app: &str, bot_ids: Option<&[i64]>, confirm: &[i64]) -> Account {
-        Account {
-            id: id.to_owned(),
-            profile_id: "profile".to_owned(),
-            app: app.to_owned(),
-            label: id.to_owned(),
-            identity: None,
-            status: CONNECTED.to_owned(),
-            bot_ids: bot_ids.map(<[i64]>::to_vec),
-            confirm_bot_ids: confirm.to_vec(),
-            generation: String::new(),
-            connection_id: String::new(),
-            import_user_id: None,
-        }
-    }
-
-    #[test]
-    fn losing_one_of_two_accounts_leaves_the_other_unconfirmed() {
-        let work = account("work", "gmail", Some(&[1, 2]), &[]);
-        let home = account("home", "gmail", None, &[]);
-        let code = account("code", "github", None, &[]);
-        let before = [work, home.clone(), code.clone()];
-        let after = [home, code];
-        // Bot 3 only ever had `home`; the other app is not affected.
-        assert_eq!(unconfirmed(&after[0], &before, &after, &[1, 2, 3]), [1, 2]);
-        assert!(unconfirmed(&after[1], &before, &after, &[1, 2, 3]).is_empty());
-    }
-
-    #[test]
-    fn several_left_accounts_are_flagged_only_once_one_remains() {
-        let accounts = ["a", "b", "c"].map(|id| account(id, "gmail", Some(&[1]), &[]));
-        assert!(unconfirmed(&accounts[0], &accounts, &accounts[..2], &[1]).is_empty());
-        assert_eq!(
-            unconfirmed(&accounts[0], &accounts[..2], &accounts[..1], &[1]),
-            [1]
-        );
-        // Both lost at once, as when their profile is removed.
-        assert_eq!(
-            unconfirmed(&accounts[0], &accounts, &accounts[..1], &[1]),
-            [1]
-        );
-    }
-
-    #[test]
-    fn a_confirmation_stays_due_until_the_bot_loses_the_account() {
-        let before = [account("home", "gmail", Some(&[1, 2]), &[1, 2])];
-        let after = [account("home", "gmail", Some(&[2, 3]), &[1, 2])];
-        assert_eq!(unconfirmed(&after[0], &before, &after, &[1, 2, 3]), [2]);
-    }
-
     #[test]
     fn internals_are_not_serialized() {
-        let mut account = account("id", "gmail", None, &[]);
-        account.generation = "internal".to_owned();
-        account.connection_id = "internal".to_owned();
-        account.import_user_id = Some("internal".to_owned());
+        let account = Account {
+            id: "id".to_owned(),
+            profile_id: "profile".to_owned(),
+            app: "gmail".to_owned(),
+            label: "Home".to_owned(),
+            identity: None,
+            status: CONNECTED.to_owned(),
+            bot_ids: None,
+            generation: "internal".to_owned(),
+            connection_id: "internal".to_owned(),
+            import_user_id: Some("internal".to_owned()),
+        };
         let mut profile = Profile::new(" Home ", COMPOSIO).expect("valid profile");
         profile.user_id = "internal".to_owned();
         profile.generation = "internal".to_owned();

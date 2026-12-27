@@ -169,7 +169,6 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
             identity: "work@example.com",
             status: "connected",
             bot_ids: [1],
-            confirm_bot_ids: [],
           },
         ],
       });

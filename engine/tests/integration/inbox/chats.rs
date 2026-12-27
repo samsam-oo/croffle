@@ -1,13 +1,14 @@
 //! Chat projection through the authenticated feed, including the visibility
 //! and expiry rules that a plain event-log preview cannot enforce.
 
+use croffle_engine::db;
 use croffle_engine::events::Events;
 use croffle_proto::v1;
 use serde_json::{Value, json};
 
 use super::{INBOX, create_chat, event, only, poll, turn};
 use crate::accounts::Device;
-use crate::support::Harness;
+use crate::support::{Harness, TestDb, TestServer};
 
 fn entry<'a>(feed: &'a Value, kind: &str) -> &'a Value {
     feed["items"]
@@ -150,8 +151,15 @@ async fn a_question_is_addressable_until_answered_and_a_stop_invalidates_the_pol
 }
 
 #[tokio::test]
-async fn account_choice_follows_the_live_card_and_never_previews_the_offered_accounts() {
-    let h = Harness::start().await;
+async fn upgrade_retires_the_picker_but_keeps_the_account_grants_and_history() {
+    let db = TestDb::create().await;
+    let pool = db.pool().await;
+    db::migrator()
+        .run_to(114, &pool)
+        .await
+        .expect("last schema with account choices");
+    let server = TestServer::start(pool.clone()).await;
+    let h = Harness { db, pool, server };
     let d = Device::owner(&h).await;
     let (session, bot) = create_chat(&d, "Scout").await;
     event(&h, &d, session, bot, "user", "Find mail").await;
@@ -164,9 +172,9 @@ async fn account_choice_follows_the_live_card_and_never_previews_the_offered_acc
              INSERT INTO croffle.integration_profiles (id, name, provider, generation, user_id) \
              VALUES (repeat('a',32), 'private profile', 'composio', repeat('c',64), 'test') RETURNING id \
          ) INSERT INTO croffle.integration_accounts \
-             (id, profile_id, app, label, status, confirm_bot_ids, generation, connection_id) \
+             (id, profile_id, app, label, status, bot_ids, confirm_bot_ids, generation, connection_id) \
          SELECT 'app_' || repeat('a',32), id, 'gmail', 'private account', 'connected', \
-             ARRAY[$1::bigint], repeat('d',64), 'example' FROM profile",
+             ARRAY[$1::bigint], ARRAY[$1::bigint], repeat('d',64), 'example' FROM profile",
     )
     .bind(bot)
     .execute(&h.pool)
@@ -186,27 +194,22 @@ async fn account_choice_follows_the_live_card_and_never_previews_the_offered_acc
     .execute(&h.pool)
     .await
     .expect("ask which account");
-    let choice = only(&d.read(INBOX).await);
-    assert_eq!(choice["kind"], "choice");
-    assert_eq!(choice["target"], id);
-    assert_eq!(choice["session"], session.to_string());
-    assert_eq!(choice["cursor"], start.to_string());
-    assert_eq!(choice["pending"], true);
-    assert!(!choice.to_string().contains("private"));
-    sqlx::query(
-        "UPDATE croffle.integration_choices SET decided_by = $1, decided_at = now(), \
-         selected = jsonb_build_object('app_' || repeat('a',32), repeat('d',64))",
-    )
-    .bind(d.number)
-    .execute(&h.pool)
-    .await
-    .expect("select");
-    assert_eq!(only(&d.read(INBOX).await)["pending"], false);
-    sqlx::query("UPDATE croffle.integration_accounts SET generation = repeat('e',64)")
-        .execute(&h.pool)
+
+    db::migrate(&h.pool).await.expect("upgrade");
+    assert_eq!(d.get(INBOX).await, json!({"items":[]}));
+    assert_eq!(d.read("/api/integrations/choices").await.status, 404);
+    let accounts = d.get("/api/integrations").await;
+    let account = &accounts["accounts"][0];
+    assert_eq!(account["id"], format!("app_{}", "a".repeat(32)));
+    assert_eq!(account["bot_ids"], json!([bot]));
+    assert_eq!(account["status"], "connected");
+    assert!(account.get("confirm_bot_ids").is_none());
+    let history: String = sqlx::query_scalar("SELECT text FROM croffle.events WHERE cursor = $1")
+        .bind(asked)
+        .fetch_one(&h.pool)
         .await
-        .expect("new sign-in invalidates the selection");
-    assert_eq!(only(&d.read(INBOX).await)["pending"], true);
+        .expect("retained event");
+    assert_eq!(history, "integration_choices");
     h.finish().await;
 }
 

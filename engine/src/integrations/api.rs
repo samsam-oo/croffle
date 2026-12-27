@@ -7,7 +7,7 @@
 //!   "composio_personal"}],
 //!   "accounts":[{"id":"…","profile_id":"…","app":"…","label":"…",
 //!   "identity":"…"|null,"status":"connected"|"reconnect"|
-//!   "revocation_failed","bot_ids":[n]|null,"confirm_bot_ids":[n],
+//!   "revocation_failed","bot_ids":[n]|null,
 //!   "imported"?:true}]}`. `enabled` is whether keys can be stored
 //!   ([`vault::enabled`]). A `composio_personal` profile has a person's own
 //!   key and only their connections, a `composio` one a project's key.
@@ -79,10 +79,8 @@
 //!   - `{"op":"cancel","attempt":"…"}`: forgets the attempt, if it exists;
 //!     `conflict` while it finishes. As with an expired attempt, a sign-in
 //!     that was already completed stays at the provider.
-//!   - `{"op":"assign","id":"…","bot_ids":[n]|null}`,
-//!     `{"op":"rename","id":"…","label":"…"}`, and
-//!     `{"op":"confirm","id":"…","bot_id":n}`, which lets a bot use its only
-//!     remaining account of an app without asking.
+//!   - `{"op":"assign","id":"…","bot_ids":[n]|null}` and
+//!     `{"op":"rename","id":"…","label":"…"}`.
 //!   - `{"op":"disconnect","id":"…","revoke":bool}` →
 //!     `{"revoked":bool,"deleted":bool}`: without `revoke` only croffle
 //!     forgets the account (both `false`). With it the account is unusable
@@ -110,7 +108,8 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use sqlx::{Postgres, Transaction};
 use zeroize::Zeroizing;
 
 use super::provider::{Client, Connection, Enrollment};
@@ -294,6 +293,16 @@ struct Overview {
     accounts: Vec<Listed>,
 }
 
+impl From<(Vec<Profile>, Vec<Account>)> for Overview {
+    fn from((profiles, accounts): (Vec<Profile>, Vec<Account>)) -> Self {
+        Self {
+            enabled: vault::enabled(),
+            profiles,
+            accounts: accounts.into_iter().map(Listed::from).collect(),
+        }
+    }
+}
+
 /// An account as Settings lists it, without whose connection it uses.
 #[derive(Serialize)]
 struct Listed {
@@ -369,10 +378,6 @@ enum Op {
         id: String,
         label: String,
     },
-    Confirm {
-        id: String,
-        bot_id: i64,
-    },
     Disconnect {
         id: String,
         revoke: bool,
@@ -394,6 +399,31 @@ struct Import {
     bot_ids: Option<Vec<i64>>,
 }
 
+/// The same public snapshot as [`get`], for `/manage` holding [`registry::lock`].
+pub(crate) async fn overview_in(tx: &mut Transaction<'_, Postgres>) -> Result<Value, Fault> {
+    let overview = Overview::from(registry::overview_in(tx).await?);
+    serde_json::to_value(overview).map_err(|_| Fault::Unavailable)
+}
+
+/// Only the `rename` request of [`post`], with the same size and input
+/// checks. `/manage` holds [`registry::lock`] and the active device's row.
+pub(crate) async fn rename_in(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    body: &Map<String, Value>,
+) -> Result<Value, Fault> {
+    let bytes = serde_json::to_vec(body).map_err(|_| Fault::Invalid)?;
+    if bytes.len() > MAX_INTEGRATIONS_BYTES {
+        return Err(Fault::Invalid);
+    }
+    let op = serde_json::from_slice(&bytes).map_err(|_| Fault::Invalid)?;
+    let Op::Rename { id, label } = op else {
+        return Err(Fault::Invalid);
+    };
+    registry::rename_in(tx, device, &id, &label).await?;
+    Ok(json!({"ok": true}))
+}
+
 /// `GET /api/integrations`.
 pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Response {
     // Only the parts: the body is not `Sync`, so no reference to the
@@ -401,12 +431,7 @@ pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Resp
     let (parts, _) = request.into_parts();
     let read = async {
         device(&state, &parts.headers).await?;
-        let (profiles, accounts) = registry::overview(&state.pool).await?;
-        Ok::<_, Fault>(Overview {
-            enabled: vault::enabled(),
-            profiles,
-            accounts: accounts.into_iter().map(Listed::from).collect(),
-        })
+        registry::overview(&state.pool).await.map(Overview::from)
     };
     match read.await {
         Ok(overview) => {
@@ -500,10 +525,6 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Value, Fault> {
         }
         Op::Rename { id, label } => {
             registry::rename(pool, device, &id, &label).await?;
-            json!({"ok": true})
-        }
-        Op::Confirm { id, bot_id } => {
-            registry::confirm(pool, device, &id, bot_id).await?;
             json!({"ok": true})
         }
     };
@@ -980,7 +1001,6 @@ mod tests {
                 identity: identity.map(str::to_owned),
                 status: "reconnect".to_owned(),
                 bot_ids: None,
-                confirm_bot_ids: Vec::new(),
                 generation: "g".to_owned(),
                 connection_id: "old".to_owned(),
                 import_user_id: None,

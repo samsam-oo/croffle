@@ -172,7 +172,6 @@ fn target() -> Target {
             identity: Some("dana@work.example".to_owned()),
             status: CONNECTED.to_owned(),
             bot_ids: None,
-            confirm_bot_ids: Vec::new(),
             generation: "44".repeat(32),
             connection_id: "ca_work".to_owned(),
             import_user_id: None,

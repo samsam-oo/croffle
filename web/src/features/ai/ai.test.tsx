@@ -3386,6 +3386,9 @@ describe("bot approvals", () => {
     await modeShown("Auto");
     expect(kindSelect("mcp_setup")).toHaveTextContent("Manual");
     expect(approvalsSection()).toHaveTextContent("Auto never signs in for you");
+    expect(approvalsSection()).toHaveTextContent(
+      "view and rename connected app accounts",
+    );
     // The mode for all does not read as if setup ran without asking too.
     const stillAsks = "MCP setup: it is on Manual and still asks";
     expect(approvalsSection()).toHaveTextContent(stillAsks);

@@ -2119,12 +2119,10 @@ connections nobody added are not visible to any bot.
 
 - **`list`.** The bot's accounts follow its servers in `servers`, with an
   `id` that starts with `app_` and the app and label as `name`. The
-  answer then also has a `guide` text for the agent. `choice` is present
-  only when the user has to choose (below): `required` until they
-  answer, then `selected` or `not_selected`. Profile, provider, and
+  answer then also has a `guide` text for the agent. Profile, provider, and
   identity are not listed, and nothing is contacted.
 - **`tools`.** The tools of that one app, in pages as for a server. It
-  needs no choice and no approval, but the provider is contacted.
+  needs no approval, but the provider is contacted.
 - **`tools` with a `query`.** Composio's tool catalog is searched for that
   one app, and of at most 20 tools found there the answer holds the best
   matches that this account's own session offers. Composio receives up to 8
@@ -2134,30 +2132,22 @@ connections nobody added are not visible to any bot.
   `invalid` and not sent. Names of people are not recognized. If Composio
   refuses the search, the answer is `unavailable`, and the bot can still
   read pages.
-- **Which account.** A bot with two or more accounts of an app, expired
-  ones included and whichever profiles they are in, needs the user's
-  choice, in Auto too. So does a bot that lost all but one of several,
-  until the user confirms that one in Settings. The first `call` is held,
-  nothing is sent, and a card in the chat asks. The answer holds for that
-  bot, that app, and that turn; changing it on the card affects later
-  calls. The account in the call is only marked as the bot's suggestion.
-  Several accounts can be selected only while the held call is one of the
-  Gmail or Google Calendar tools the engine knows to be read-only; any
-  other tool then asks again for one account.
-- **When the choice stops a call.** If the user picks another account the
-  call is `conflict`, and the agent prepares a new one; if they refuse
-  the app, it is `forbidden` for the rest of the turn. A turn nobody
-  started by a message (scheduled, check-back, bot work, or report) does
-  not ask: the call is `conflict` at once. Assign such a bot one account
-  of the app.
-- **Approval.** After the choice, every `call` follows "MCP tools" as for
-  a server. The approval shows the provider, profile, app,
+- **One account per call.** Use the local `id` from `list` for both
+  `tools` and `call`, not a label or provider ID. With Work and Personal
+  Gmail assigned, the bot can check both in the same turn by calling
+  each ID separately. No picker, default or automatic switch, including
+  in scheduled, check-back, handoff and report turns. Removing one leaves
+  the other usable without confirmation. A call to the old ID fails
+  ([ADR 0235](adr/0235-use-assigned-app-accounts-by-id.md), proposed).
+- **Approval.** Every `call` follows "MCP tools" as for a server.
+  Auto runs without asking. Manual asks for that call alone, showing
+  the provider, profile, app,
   label, account ID, identity (or `unknown`), tool, and exact arguments.
 - **Checks.** Before the provider is contacted and again right before the
   call is sent, the engine checks the turn, the devices, the assignment,
-  and the choice, and that the account's sign-in, label, and identity and
-  the profile's name and key are the ones the call was prepared with. A
-  change is `forbidden`, a changed choice `conflict`.
+  and that the account's sign-in, label, and identity and the profile's
+  name and key are the ones the call was prepared with. A change is
+  `forbidden`.
 - **Faults.** An account that needs a new sign-in (for an added existing
   connection, a repair in Composio) is `unauthorized`, also
   when the provider only says so now, which marks it "reconnect" in
@@ -2237,10 +2227,11 @@ and `POST /api/ai/permissions` stores those of one bot and answers
 
 #### MCP setup without a card
 
-If the bot may add MCP servers without asking, set Settings → Bots →
+To allow the requests below without asking, set Settings → Bots →
 the bot → Access → **MCP setup** to Auto
-([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
-proposed). It is Manual for every bot until you do, also when "Approval mode"
+([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
+and [ADR 0235](adr/0235-use-assigned-app-accounts-by-id.md), proposed).
+It is Manual for every bot until you do, also when "Approval mode"
 is Auto, and does nothing without "Manage croffle".
 
 | Request | "MCP setup" on Auto | On Manual |
@@ -2251,7 +2242,14 @@ is Auto, and does nothing without "Manage croffle".
 | `change_mcp` with `node_id` or `stdio`, or for a node's server; `remove`; `mcp_node` | Asks | Asks |
 | `change_mcp_oauth` `start` | Shows the sign-in card | Shows the sign-in card |
 | `change_mcp_oauth` `cancel`, `disconnect` | Asks | Asks |
-| Everything that is not about MCP | Asks | Asks |
+| `integrations` (the settings snapshot) | Runs at once | Asks |
+| `change_integrations` `rename` (an account label) | Runs at once | Asks |
+| All other requests, including account assignment, removal, sign-in and credentials | Asks | Asks |
+
+The two integration requests are for your own direct or group chat in
+the app only. They use the same settings access as your device, not the
+bot's `/mcp` assignment list. A rename changes neither the account ID nor
+which bots can call it.
 
 **You still sign in yourself.** The button on the sign-in card starts the
 sign-in, without another question from croffle, and you agree at the provider.
@@ -2300,7 +2298,7 @@ neither by `/skill list` nor in the
 | | The guide | A read with `/manage`, such as `channels` |
 |---|---|---|
 | Holds | Fixed instructions: operations, request shapes, examples, rules for secrets and failures | What is set up in this engine now |
-| Asks you first | No | Yes, except `mcp` and `mcp_oauth` with "MCP setup" on Auto |
+| Asks you first | No | Yes, except `mcp`, `mcp_oauth` and `integrations` with "MCP setup" on Auto |
 | Same for every engine of a version | Yes, nothing of yours is in it | No |
 
 Reading the guide shows the agent nothing about your setup and allows
@@ -2366,6 +2364,8 @@ The fields, limits, and faults of each route are in the
 ```text
 /manage {"op":"change_mcp","body":{"op":"add","name":"Docs","url":"https://mcp.example.com/mcp","bot_ids":[3]}}
 /manage {"op":"change_mcp","body":{"op":"add","name":"Files","node_id":7,"stdio":{"command":"npx","args":["-y","<PACKAGE>"]},"bot_ids":[3]}}
+/manage {"op":"integrations"}
+/manage {"op":"change_integrations","body":{"op":"rename","id":"<account-id>","label":"Work"}}
 /manage {"op":"node_name","id":7,"body":{"name":"Living room"}}
 /manage {"op":"set_learning","body":{"bot_id":3,"learning":{"memory":true,"dream":true,"dream_hour":3,"dream_zone":"Asia/Seoul","skills":true,"skill_steps":10,"auto_enable":false}}}
 /manage {"op":"login","body":{"account_id":2,"action":"start"}}
@@ -2488,8 +2488,8 @@ have been done all the same.
 
 Some last steps are yours, and the AI can only bring you to them: approving
 anything, sending a message in your name, taking control of a screen and
-typing there, disconnecting the browser you hold, pairing a device, and an
-[account choice](#connected-accounts). It cannot copy to your clipboard
+typing there, disconnecting the browser you hold, and pairing a device.
+It cannot copy to your clipboard
 either: use "Copy message" on its reply.
 
 ## Embedding service

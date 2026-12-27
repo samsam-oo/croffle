@@ -8,7 +8,6 @@ use sqlx::postgres::PgRow;
 use super::Item;
 use crate::chat::tree;
 use crate::http::AppState;
-use crate::integrations::choices;
 use crate::{Fault, guard, notifications};
 
 macro_rules! cutoff {
@@ -30,21 +29,18 @@ macro_rules! running {
 }
 
 // Between logged changes, the oldest event still inside the window can
-// age out, a turn can be stopped or lose its lease, a question can expire,
-// and a choice can reopen on revocation. Probe the edge of each partial
-// index and just the outstanding cards, not all the events in the window.
+// age out, a turn can be stopped or lose its lease, and a question can
+// expire. Probe the edge of each partial index and just the outstanding
+// cards, not all the events in the window.
 const STAMP: &str = concat!(
     "WITH live AS ( \
-        SELECT q.session_id, q.turn, NULL::bigint AS decider FROM croffle.asking q \
+        SELECT q.session_id, q.turn FROM croffle.asking q \
         WHERE q.status = 'pending' AND q.expires_at > now() \
-        UNION ALL SELECT a.session_id, a.ai_turn, NULL FROM croffle.approvals a \
+        UNION ALL SELECT a.session_id, a.ai_turn FROM croffle.approvals a \
         WHERE a.state = 'pending' AND a.ai_turn IS NOT NULL \
-        UNION ALL SELECT c.session_id, c.turn, c.decided_by FROM croffle.integration_choices c \
-        WHERE c.closed_at IS NULL \
     ), active AS ( \
-        SELECT count(*) AS cards, count(d.id) AS decisions FROM live l \
-        JOIN croffle.sessions s ON s.id = l.session_id \
-        LEFT JOIN croffle.devices d ON d.id = l.decider WHERE ",
+        SELECT count(*) AS cards FROM live l \
+        JOIN croffle.sessions s ON s.id = l.session_id WHERE ",
     running!("l.turn"),
     " ), oldest AS ( \
         SELECT first.created_at_ms FROM (VALUES ('assistant'), ('reminder'), ('ai_failed'), \
@@ -56,10 +52,7 @@ const STAMP: &str = concat!(
     cutoff!(),
     " ORDER BY e.created_at_ms LIMIT 1 \
         ) first \
-        UNION ALL SELECT floor(extract(epoch FROM min(created_at)) * 1000)::bigint \
-        FROM croffle.integration_choices WHERE selected IS NOT NULL \
-            AND created_at >= now() - interval '168 hours' \
-    ) SELECT int8send(cards) || int8send(decisions) || \
+    ) SELECT int8send(cards) || \
         int8send(coalesce((SELECT min(created_at_ms) FROM oldest), 0)) FROM active"
 );
 
@@ -236,8 +229,7 @@ async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
 // An approval can outlive the window when typed directly. Auto approvals
 // have no request event. Expiration is not a user's denial. A hidden
 // channel request can only be opened while it is still in Channel approvals.
-// Questions have a deadline of at most 30 minutes. An account choice's event
-// has no chat of its own, so navigate to the turn that owns its card.
+// Questions have a deadline of at most 30 minutes.
 const REQUESTS: &str = concat!(
     "WITH approvals AS ( \
         SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, e.approval_id \
@@ -248,7 +240,7 @@ const REQUESTS: &str = concat!(
         WHERE a.state = 'pending' AND e.kind = 'approval_requested' AND e.created_at_ms < ",
     cutoff!(),
     " ), cards AS ( \
-        SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, e.cursor AS anchor, \
+        SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, \
             'approval' AS kind, a.id::text AS target, a.state AS status, NULL::text AS question \
         FROM approvals e JOIN croffle.approvals a ON a.id = e.approval_id AND a.session_id = e.session_id \
         JOIN croffle.sessions s ON s.id = a.session_id \
@@ -257,7 +249,7 @@ const REQUESTS: &str = concat!(
     ")) OR (NOT s.channel_only AND a.state <> 'pending' AND NOT EXISTS ( \
             SELECT 1 FROM croffle.events d WHERE d.approval_id = a.id \
                 AND d.kind = 'approval_denied' AND d.text = 'expired')) \
-        UNION ALL SELECT e.cursor, e.created_at_ms, q.session_id, q.bot_id, e.cursor, \
+        UNION ALL SELECT e.cursor, e.created_at_ms, q.session_id, q.bot_id, \
             'question', q.request_id, q.status, coalesce(q.prompt::json #>> '{questions,0,title}', q.title) \
         FROM croffle.events e JOIN croffle.asking q ON q.request_id = e.text \
             AND q.session_id = e.session_id AND q.bot_id = e.bot_id \
@@ -267,14 +259,6 @@ const REQUESTS: &str = concat!(
     " AND (q.status = 'answered' OR (q.status = 'pending' AND q.expires_at > now() AND ",
     running!("q.turn"),
     ")) \
-        UNION ALL SELECT c.asked, floor(extract(epoch FROM c.created_at) * 1000)::bigint, \
-            c.session_id, c.bot_id, c.turn, 'choice', c.id, \
-            CASE WHEN c.closed_at IS NOT NULL THEN 'answered' \
-                 WHEN c.selected IS NOT NULL THEN 'selected' ELSE 'pending' END, NULL \
-        FROM croffle.integration_choices c JOIN croffle.sessions s ON s.id = c.session_id \
-        WHERE c.asked IS NOT NULL AND NOT s.channel_only AND ((c.closed_at IS NULL AND ",
-    running!("c.turn"),
-    ") OR (c.selected IS NOT NULL AND c.created_at >= now() - interval '168 hours')) \
     ) SELECT r.*, b.name AS bot, CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session, \
         CASE WHEN s.channel_only THEN 'Channel approvals' ELSE ",
     tree::displayed_title!(),
@@ -283,39 +267,17 @@ const REQUESTS: &str = concat!(
 );
 
 async fn requests(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
-    let rows = sqlx::query(REQUESTS)
+    let mut rows = sqlx::query(REQUESTS)
         .bind(tree::NEW_CHAT)
         .bind(tree::MAX_TITLE_CHARS as i32)
-        .fetch_all(&state.pool)
-        .await?;
-    let mut open = None;
-    for row in rows {
+        .fetch(&state.pool);
+    while let Some(row) = rows.try_next().await? {
         let status: &str = row.try_get("status")?;
-        let mut pending = status == "pending";
-        let target: String = row.try_get("target")?;
         let (kind, body) = match row.try_get("kind")? {
             "question" => (
                 "question",
                 notifications::body(row.try_get("question")?, "Question"),
             ),
-            "choice" => {
-                if status != "answered" {
-                    if open.is_none() {
-                        open = Some(choices::pending_ids(&state.pool).await?);
-                    }
-                    let waiting = open.as_ref().is_some_and(|ids| ids.contains(&target));
-                    if pending && !waiting {
-                        continue;
-                    }
-                    pending = waiting;
-                }
-                let body = if pending {
-                    "Choose a connected account."
-                } else {
-                    "Account choice answered."
-                };
-                ("choice", body.to_owned())
-            }
             _ => {
                 let body = match status {
                     "approved" => "Request approved.",
@@ -325,11 +287,8 @@ async fn requests(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> 
                 ("approval", body.to_owned())
             }
         };
-        let mut entry = item(&row, kind, body, pending)?;
-        if kind == "choice" {
-            entry.cursor = Some(row.try_get::<i64, _>("anchor")?.to_string());
-        }
-        entry.target = Some(target);
+        let mut entry = item(&row, kind, body, status == "pending")?;
+        entry.target = Some(row.try_get("target")?);
         items.push(entry);
     }
     Ok(())

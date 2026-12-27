@@ -603,7 +603,7 @@ export function manageSummary(
         }
         if (policy["mcp_setup"] === "auto") {
           cautions.push(
-            "With MCP setup on Auto, a bot that may manage croffle adds MCP servers, also when someone asks from Discord or Slack, and changes which bots use them without asking you.",
+            "With MCP setup on Auto, a bot that may manage croffle can add MCP servers without asking you, even for itself from Discord or Slack. In your app chats it can also choose which bots use those servers and view and rename connected app accounts without asking you.",
           );
         }
         break;

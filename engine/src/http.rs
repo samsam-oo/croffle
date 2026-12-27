@@ -44,8 +44,7 @@
 //! `POST /api/mcp/oauth/callback` for the native app (see
 //! `mcp/oauth.rs`), `GET /api/mcp/nodes/{id}` (see `nodes/mcp.rs`),
 //! `GET`/`POST /api/integrations` (see
-//! `integrations/api.rs`), `GET`/`POST /api/integrations/choices` (see
-//! `integrations/choices.rs`), `GET`/`POST /api/asking` (see
+//! `integrations/api.rs`), `GET`/`POST /api/asking` (see
 //! `ai/tools/asking.rs`), `GET`/`POST /api/ai/asking` (see
 //! `ai/tools/asking/preferences.rs`), `GET`/`POST /api/channels` (see
 //! `channels/api.rs`), webhook deliveries on `POST /hooks/{id}` (see
@@ -75,8 +74,7 @@
 //! `inbox::MAX_BYTES`, `/api/mcp`, bounded by
 //! [`MAX_MCP_BYTES`], `/api/mcp/oauth` and its callback, bounded by
 //! [`MAX_MCP_OAUTH_BYTES`], `/api/integrations`, bounded by
-//! [`MAX_INTEGRATIONS_BYTES`], `/api/integrations/choices`, bounded by
-//! `integrations::choices::MAX_BYTES`, `/api/asking`, bounded by
+//! [`MAX_INTEGRATIONS_BYTES`], `/api/asking`, bounded by
 //! `ai::tools::asking::MAX_BYTES`, `/api/channels`, bounded by
 //! [`MAX_CHANNELS_BYTES`], `/api/people` and `/api/people/exchange`, bounded
 //! by [`MAX_PEOPLE_BYTES`], `/api/federation` and `/api/federation/exchange`,
@@ -741,12 +739,6 @@ pub fn router(state: AppState) -> Router {
                 .fallback(method_not_allowed),
         )
         .route(
-            "/api/integrations/choices",
-            get(account(integrations::choices::get))
-                .post(account(integrations::choices::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
             "/api/asking",
             get(account(ai::tools::asking::get))
                 .post(account(ai::tools::asking::post))
@@ -1128,8 +1120,6 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_MCP_OAUTH_BYTES)
     } else if path == "/api/integrations" {
         Some(MAX_INTEGRATIONS_BYTES)
-    } else if path == "/api/integrations/choices" {
-        Some(integrations::choices::MAX_BYTES)
     } else if path == "/api/asking" {
         Some(ai::tools::asking::MAX_BYTES)
     } else if path == "/api/channels" {
@@ -1441,10 +1431,6 @@ mod tests {
             ("/api/notifications", MAX_NOTIFICATIONS_BYTES),
             ("/api/notifications/web", MAX_NOTIFICATIONS_BYTES),
             ("/api/integrations", MAX_INTEGRATIONS_BYTES),
-            (
-                "/api/integrations/choices",
-                integrations::choices::MAX_BYTES,
-            ),
             ("/api/asking", ai::tools::asking::MAX_BYTES),
             ("/api/channels", MAX_CHANNELS_BYTES),
             ("/api/accounts", MAX_ACCOUNTS_BYTES),

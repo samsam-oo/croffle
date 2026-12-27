@@ -26,11 +26,9 @@ use crate::ingress::IngressPolicy;
 use crate::{Fault, db, outbound, secrets, server};
 
 /// Longest wait for a state change or a tool call.
-const WAIT: Duration = Duration::from_secs(20);
+pub(super) const WAIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
 const INTEGRATIONS: &str = "/api/integrations";
-const CHOICES: &str = "/api/integrations/choices";
-const PREVIEW: &str = "/api/notifications/preview";
 /// `Host` of the engine reached over plain HTTP on another host than
 /// loopback.
 const LAN: &str = "croffle.example:8080";
@@ -473,19 +471,10 @@ impl Engine {
         self.spawn(turn, request).ended().await
     }
 
-    /// `/mcp list` as (name, choice) of each target.
-    pub(super) async fn listed(&self, turn: Turn) -> Vec<(String, Option<String>)> {
+    /// The complete target entries of `/mcp list`.
+    pub(super) async fn listed(&self, turn: Turn) -> Value {
         let answer = self.ask(turn, &json!({"op": "list"})).await;
-        let answer = answer.expect("a list");
-        let text = |value: &Value| value.as_str().map(str::to_owned);
-        let servers = answer["servers"].as_array().expect("servers");
-        servers
-            .iter()
-            .map(|server| {
-                let name = text(&server["name"]).expect("a name");
-                (name, text(&server["choice"]))
-            })
-            .collect()
+        answer.expect("a list")["servers"].take()
     }
 
     /// The texts of the `ai_tool` events in the chat of `turn`.
@@ -498,57 +487,6 @@ impl Engine {
         .fetch_all(self.pool())
         .await
         .expect("read the steps")
-    }
-
-    // The questions the user answers.
-
-    /// The open questions of `turn`.
-    pub(super) async fn choices(&self, turn: Turn) -> Vec<Value> {
-        let (status, answer) = self.as_device(CHOICES, None).await;
-        assert_eq!(status, 200, "{answer}");
-        let choices = answer["choices"].as_array().expect("choices");
-        choices
-            .iter()
-            .filter(|choice| choice["turn"] == turn.cursor)
-            .cloned()
-            .collect()
-    }
-
-    /// The question of `turn`, once it is another one than `last`.
-    pub(super) async fn choice(&self, turn: Turn, last: &str) -> Value {
-        tokio::time::timeout(WAIT, async {
-            loop {
-                if let Some(choice) = self.choices(turn).await.pop()
-                    && choice["id"] != last
-                {
-                    return choice;
-                }
-                tokio::time::sleep(POLL).await;
-            }
-        })
-        .await
-        .expect("the user is asked in time")
-    }
-
-    /// The notification of the question `id` as the other device gets it.
-    pub(super) async fn notice(&self, id: &Value) -> (u16, Value) {
-        let asked: i64 =
-            sqlx::query_scalar("SELECT asked FROM croffle.integration_choices WHERE id = $1")
-                .bind(id.as_str())
-                .fetch_one(self.pool())
-                .await
-                .expect("the event of the question");
-        let body = json!({"cursor": asked.to_string()});
-        self.request(&self.other.key, "localhost", PREVIEW, Some(&body))
-            .await
-    }
-
-    /// Answers `choice` with `accounts` from the other device; answers the
-    /// status.
-    pub(super) async fn choose(&self, choice: &Value, accounts: &[&str]) -> u16 {
-        let body = json!({"id": choice["id"], "selected": accounts});
-        let key = &self.other.key;
-        self.request(key, "localhost", CHOICES, Some(&body)).await.0
     }
 
     /// The approval `turn` waits for with an ID above `after`: its ID and

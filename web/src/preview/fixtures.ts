@@ -640,7 +640,10 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
       ],
       ["user", "Which emails from this week still need a reply?"],
       ["ai_started"],
-      ["ai_delta", "I'll look through your inboxes."],
+      [
+        "assistant",
+        "Two need a reply: the design review in Work and the dinner invitation in Personal. Nothing in Newsletters needs a reply.",
+      ],
     ],
   ],
   [
@@ -844,9 +847,8 @@ interface Demo
  * failure in Quill; a single call shows in Juniper and Wren. Atlas also has
  * a run that reads and updates each kind of memory, and one that pages
  * through Gmail's tools, calls two, and opens a site, then a web search
- * with one successful and one failed page read. Juniper's pinned
- * Weekly report waits for a choice of Gmail accounts (see `HELD` and
- * api.ts), and each chat of `MANAGED` for its change to be approved.
+ * with one successful and one failed page read. Each chat of `MANAGED`
+ * waits for its change to be approved.
  */
 const DEMO: Demo = {
   bots: [
@@ -988,13 +990,6 @@ const DEMO: Demo = {
       CHATS,
     );
   }, []),
-};
-
-/** The turn of the Weekly report chat that needs an account chosen. */
-export const HELD = {
-  sessionId: 9,
-  botId: 1,
-  turn: Number(DEMO.events[openTurn(DEMO.events, 9n)]?.cursor),
 };
 
 /**

@@ -24,7 +24,6 @@ export interface Item {
     | "scheduled"
     | "mention"
     | "question"
-    | "choice"
     | "approval"
     | "failure"
     | "friend"
@@ -48,7 +47,6 @@ function kind(value: Json | undefined): Item["kind"] {
     case "scheduled":
     case "mention":
     case "question":
-    case "choice":
     case "approval":
     case "failure":
     case "friend":

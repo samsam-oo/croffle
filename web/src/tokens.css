@@ -1176,15 +1176,6 @@
 }
 
 /*
- * The account choices between the log and the message field: up to half of
- * that room, or 8rem where it is short, as long as the log keeps 2rem to
- * scroll in. Shorter still, each gets half. They scroll beyond.
- */
-@utility account-choices {
-  max-height: max(50%, min(8rem, 100% - 2rem));
-}
-
-/*
  * What a bot's question offers: a long list of options scrolls in itself,
  * and a long text answer grows to several lines, neither past half the
  * visible viewport, so the question and its buttons stay near.

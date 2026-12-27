@@ -818,7 +818,7 @@ function AccountForm({
           />
           {same.length > 0 ? (
             <p className="text-xs text-muted-foreground">
-              {`A bot with several ${app.name} accounts asks you which one to use.`}
+              {`Each bot can use every ${app.name} account you give it.`}
             </p>
           ) : null}
         </div>

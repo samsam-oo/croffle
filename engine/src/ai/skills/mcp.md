@@ -18,7 +18,9 @@ When a request is about data or an action in a service ("열린 PR 보여 줘",
 "what is on my calendar?"), do this before any `/browser` or `/computer`:
 
 1. `/mcp {"op":"list"}` answers the assigned servers' and accounts' `id` and
-   `name`. Use only those IDs, and pick the one that fits the request.
+   `name`. Each account has its own ID, even for the same app. Use each
+   account the request needs, with a separate call for each. Never move a
+   call or its arguments to another account if one fails.
 2. `/mcp {"op":"tools","id":"<id>","query":"list pull requests"}` answers up to
    5 matching tools with their `inputSchema`. Look up a tool before calling it.
    Whatever language the user writes in, make the query a few generic English

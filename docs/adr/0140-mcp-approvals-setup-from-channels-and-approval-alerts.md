@@ -1,6 +1,10 @@
 # 0140 — MCP approvals of their own, setup from Discord and Slack, and alerts for approvals
 
 - Status: proposed
+- Superseded in part by [0235](0235-use-assigned-app-accounts-by-id.md)
+  (proposed): item 3 also covers integration settings lookup and app
+  account renaming in the user's own app chats. Item 6 no longer includes
+  account choices. Channel operations and MCP tools approvals stay the same.
 - Date: 2026-12-24
 - Deciders: project owner
 - Partially superseded by [0229](0229-per-bot-approval-defaults.md)

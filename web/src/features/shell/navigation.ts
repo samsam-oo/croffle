@@ -624,7 +624,7 @@ export function useInboxNavigation() {
     else if (session === "0") page = "inbox";
     else if (session !== null) {
       page =
-        cursor === null || kind === "question" || kind === "choice"
+        cursor === null || kind === "question"
           ? session
           : messagePage(BigInt(session), BigInt(cursor));
     } else return;

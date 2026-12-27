@@ -1,6 +1,8 @@
 # 0184 — Inbox ideas and chat blockers
 
 - Status: proposed
+- Account choice previews superseded by
+  [0235](0235-use-assigned-app-accounts-by-id.md) (proposed).
 - Date: 2026-12-26
 - Deciders: project owner (direction agreed, details proposed)
 - Supersedes [0181](0181-ideas-in-the-chat-list.md) for placement only.

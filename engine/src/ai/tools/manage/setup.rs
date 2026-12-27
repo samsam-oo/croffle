@@ -1,4 +1,4 @@
-//! MCP servers set up without an approval, and from a channel message.
+//! MCP setup without an approval, and MCP servers from a channel message.
 //!
 //! With `mcp_setup` of the bot's [`Approvals`](crate::settings::Approvals)
 //! set to [`ApprovalMode::Auto`], [`alone`] runs these requests at once for
@@ -7,7 +7,9 @@
 //!
 //! - `mcp` and `mcp_oauth`, the registered servers and their sign-ins;
 //! - `change_mcp` with `add` of a URL the engine calls, and with `assign` of
-//!   a server the engine calls.
+//!   a server the engine calls;
+//! - in the app only, `integrations` and `change_integrations` with `rename`:
+//!   the Settings overview and an account's label, never a grant.
 //!
 //! That transaction holds the turn, the device, the permission, and the mode
 //! as they were checked. The mode grants nothing: without the permission the
@@ -34,22 +36,34 @@ use crate::auth::{Auth, Kind};
 use crate::config::ApprovalMode;
 use crate::documents::{self, Unique};
 use crate::mcp::transport::Listed;
-use crate::{Fault, events, guard, mcp, settings};
+use crate::{Fault, events, guard, integrations, mcp, settings};
 
-/// Runs `plan` at once where the bot's user lets it set up MCP servers on
+/// The registry whose snapshot or change must be stable throughout setup.
+pub(super) enum Registry {
+    Mcp,
+    Integrations,
+}
+
+/// Runs `plan` at once where the bot's user lets it handle MCP setup on
 /// its own; `None`, with nothing done or logged, when it has to be asked for.
 pub(super) async fn alone(
     context: &Context<'_>,
     origin: Origin,
     plan: &Plan,
 ) -> Result<Option<String>, Fault> {
-    if !plan.sets_up_mcp() || context.approvals().await?.mcp_setup != ApprovalMode::Auto {
+    let Some(registry) = plan.setup_registry() else {
+        return Ok(None);
+    };
+    if context.approvals().await?.mcp_setup != ApprovalMode::Auto {
         return Ok(None);
     }
     let mut tx = context.pool.begin().await?;
     // Both locks come before every row; the rows as `settings` orders them.
     settings::lock_learning(&mut tx, context.bot).await?;
-    settings::lock_mcp(&mut tx).await?;
+    match registry {
+        Registry::Mcp => settings::lock_mcp(&mut tx).await?,
+        Registry::Integrations => integrations::registry::lock(&mut tx).await?,
+    }
     running(&mut *tx, context).await?;
     settings::lock_writer(&mut tx, context.device).await?;
     permitted(&mut tx, context, origin).await?;
@@ -58,8 +72,7 @@ pub(super) async fn alone(
         return Ok(None);
     }
     let action = format!("{PREFIX}{}", plan.op());
-    let listed = Listed::for_pool(context.pool);
-    let answer = match plan.set_up(&mut tx, context.device, listed).await {
+    let answer = match plan.set_up(&mut tx, context).await {
         Ok(Some(answer)) => told(&answer),
         Ok(None) => return Ok(None),
         Err(fault) => {
@@ -230,6 +243,10 @@ mod tests {
             json!({ "op": "change_mcp", "body": { "op": "remove", "id": "a" } }),
             json!({ "op": "change_mcp_oauth", "body": { "op": "cancel", "id": "a" } }),
             json!({ "op": "change_mcp_oauth", "body": { "op": "disconnect", "id": "a" } }),
+            json!({ "op": "integrations" }),
+            json!({ "op": "change_integrations", "body": {
+                "op": "rename", "id": "a", "label": "Work",
+            } }),
             json!({ "op": "change_integrations", "body": { "op": "start", "id": "a" } }),
             json!({ "op": "set_approvals", "body": { "op": "add" } }),
         ] {

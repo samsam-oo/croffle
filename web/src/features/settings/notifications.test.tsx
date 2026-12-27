@@ -864,14 +864,10 @@ describe("the banner of an open tab", () => {
     const view = renderHook((key: string) => useNotifications(key, true), {
       initialProps: KEY,
     });
-    const deliver = async (
-      cursor: number,
-      preview: unknown,
-      ...uncertain: [true?]
-    ) => {
+    const deliver = async (cursor: number, preview: unknown) => {
       engine.preview = preview;
       await act(async () => {
-        notifyLive(BigInt(cursor), ...uncertain);
+        notifyLive(BigInt(cursor));
         await new Promise((done) => {
           setTimeout(done, 0);
         });
@@ -950,12 +946,21 @@ describe("the banner of an open tab", () => {
     }
   });
 
-  it("replaces an alert for an account choice, but not once none is open", async () => {
+  it("keeps the current alert until an Inbox item has a preview", async () => {
     const { view, deliver } = openTab();
     await deliver(1, numbered(1));
     const first = shown(view);
-    expect(await deliver(2, { error: "invalid" }, true)).toBe(first);
-    expect(await deliver(3, numbered(3), true)).toEqual(numbered(3));
+    engine.preview = { error: "invalid" };
+    await act(async () => {
+      notifyInboxItem(KEY, MENTION);
+      await Promise.resolve();
+    });
+    expect(shown(view)).toBe(first);
+    engine.preview = INBOX;
+    notifyInboxItem(KEY, { ...MENTION, id: "mention:8" });
+    await waitFor(() => {
+      expect(shown(view)).toEqual(INBOX);
+    });
     expect(await deliver(4, numbered(4))).toEqual(numbered(4));
   });
 

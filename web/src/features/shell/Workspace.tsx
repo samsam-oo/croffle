@@ -690,8 +690,7 @@ export function Workspace({
   const routeSession = BigInt(routeId ?? 0);
   const cursor = useMessageCursor(routeSession);
   const viewer = useViewerRoute(routeSession);
-  const decision =
-    destination?.kind === "question" || destination?.kind === "choice";
+  const decision = destination?.kind === "question";
   const linked =
     cursor === null && viewer === null && !decision && !fromInbox
       ? null

@@ -18,7 +18,6 @@ import {
   CHANNEL_APPROVALS,
   subscribeInboxNotifications,
   subscribeLiveNotifications,
-  type LiveEvent,
   type NotificationAlert,
 } from "../../liveNotifications";
 import { suppressAlert, watchAlertView } from "../inbox/visibility";
@@ -304,8 +303,8 @@ class DeviceNotifications {
     this.#set({ ...this.#state, banner });
   }
 
-  readonly alertLive = (...event: LiveEvent): void => {
-    void this.#deliver(...event);
+  readonly alertLive = (cursor: bigint): void => {
+    void this.#deliver(cursor);
   };
 
   readonly alertInbox = (
@@ -313,12 +312,11 @@ class DeviceNotifications {
     id: string,
     chat: string | null,
   ): void => {
-    if (key === this.#key) void this.#deliver(id, true, chat);
+    if (key === this.#key) void this.#deliver(id, chat);
   };
 
   async #deliver(
     source: bigint | string,
-    uncertain?: true,
     chat: string | null = null,
   ): Promise<void> {
     if (!this.#state.on || this.#state.switching !== null) return;
@@ -326,9 +324,8 @@ class DeviceNotifications {
     if (suppressAlert(key, chat)) return;
     const revision = this.#revision;
     const order = ++this.#order;
-    // An event that may come to nothing leaves the alert shown until it does
-    // bring another one.
-    if (uncertain !== true) {
+    // An Inbox item may have no alert. Keep the current one until it does.
+    if (typeof source === "bigint") {
       this.#latest = order;
       if (this.#state.banner !== null && !this.#held) this.#showBanner(null);
     }

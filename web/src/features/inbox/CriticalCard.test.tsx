@@ -7,7 +7,7 @@ import { CriticalCard } from "./CriticalCard";
 
 function item(kind: Item["kind"], at: number): Item {
   return {
-    id: kind,
+    id: `${kind}:${String(at)}`,
     kind,
     title: "Ada · Release",
     body: "Private command details",
@@ -29,7 +29,7 @@ it("opens only the newest unread decision without previewing its body", async ()
   render(
     <CriticalCard
       items={[
-        { ...item("choice", 30), read: true },
+        { ...item("question", 30), read: true },
         item("question", 10),
         approval,
       ]}
@@ -46,7 +46,7 @@ it("opens only the newest unread decision without previewing its body", async ()
 it("falls back to read decisions until resolved, never to other pending activity", () => {
   const onOpen = vi.fn();
   const question = item("question", 10);
-  const choice = { ...item("choice", 20), read: true };
+  const approval = { ...item("approval", 20), read: true };
   const activity = [
     item("failure", 30),
     item("request", 40),
@@ -59,13 +59,13 @@ it("falls back to read decisions until resolved, never to other pending activity
   const view = (items: Item[]) => (
     <CriticalCard items={[...activity, ...items]} onOpen={onOpen} />
   );
-  const { rerender } = render(view([choice, question]));
+  const { rerender } = render(view([approval, question]));
   expect(screen.getByRole("button")).toHaveAccessibleName(/^Question waiting/);
-  rerender(view([choice, { ...question, read: true }]));
-  expect(screen.getByRole("button")).toHaveAccessibleName(/^Choose an account/);
+  rerender(view([approval, { ...question, read: true }]));
+  expect(screen.getByRole("button")).toHaveAccessibleName(/^Approval waiting/);
   rerender(
     view([
-      { ...choice, pending: false },
+      { ...approval, pending: false },
       { ...question, pending: false },
     ]),
   );

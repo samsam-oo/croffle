@@ -38,7 +38,6 @@ import {
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { Button, cn, useQuickActions } from "../../ui";
-import { AccountChoiceCard } from "./AccountChoiceCard";
 import { actorName } from "./actors";
 import { captureAnchors, restoreAnchors, type Anchor } from "./anchor";
 import { settleArchive } from "./archive";
@@ -55,7 +54,6 @@ import {
   DetailMember,
   useChatDetails,
 } from "./ChatDetails";
-import { unanswered, useAccountChoices } from "./choices";
 import { Composer, type ComposerHandle } from "./Composer";
 import { DayDivider } from "./DayDivider";
 import { dayBreaks, dayKey } from "./days";
@@ -1267,23 +1265,17 @@ export function Conversation({
   // The replies open at once: one per bot a message went to.
   const replies = openReplies(live);
   const reply = replies.at(-1) ?? null;
-  const choices = useAccountChoices(engine, bot.sessionId, replies, cutoff);
-  // A call held until the user picks one of the bot's accounts.
-  const held = choices.choices.find(unanswered);
   const state =
-    held !== undefined && activity !== "waiting"
-      ? { label: "Needs an account", dot: "bg-waiting" }
-      : asks.length > 0 && activity !== "waiting"
-        ? { label: "Needs your answer", dot: "bg-waiting" }
-        : activity === "idle"
-          ? null
-          : activityStates[activity];
+    asks.length > 0 && activity !== "waiting"
+      ? { label: "Needs your answer", dot: "bg-waiting" }
+      : activity === "idle"
+        ? null
+        : activityStates[activity];
   // A group says which of its bots are replying.
   const status =
     state !== null &&
     group &&
     activity === "replying" &&
-    held === undefined &&
     asks.length === 0 &&
     reply !== null
       ? {
@@ -2186,11 +2178,9 @@ export function Conversation({
                   ? "Loading newer messages"
                   : loadingMessages
                     ? "Loading messages"
-                    : held !== undefined
-                      ? `${nameOf(held.botId)} needs to know which account to use`
-                      : lastAsk !== undefined
-                        ? `${nameOf(BigInt(lastAsk.bot_id))} asks a question`
-                        : null}
+                    : lastAsk !== undefined
+                      ? `${nameOf(BigInt(lastAsk.bot_id))} asks a question`
+                      : null}
           </p>
           {!loadingMessages && (history.loading === "older" || opening) ? (
             <div
@@ -2367,54 +2357,6 @@ export function Conversation({
             </div>
           </div>
         ) : null}
-
-        {/* Account choices wait above the message field, in reach wherever
-            the log is scrolled, and always leave it some of the room. */}
-        {choices.choices.length === 0 && !choices.failed ? null : (
-          <div
-            role="region"
-            aria-label="Account choices"
-            className="
-              account-choices shrink-0 overflow-y-auto overscroll-contain px-3
-              py-1
-              sm:px-6
-            "
-          >
-            <div className="mx-auto flex thread-width flex-col gap-2">
-              {choices.choices.map((choice) => (
-                <Arrival key={choice.id} arriving={visible} effect="fade">
-                  <AccountChoiceCard
-                    choice={choice}
-                    selected={
-                      destination?.kind === "choice" &&
-                      choice.id === destination.target
-                    }
-                    bot={nameOf(choice.botId)}
-                    engine={engine}
-                    reload={choices.reload}
-                  />
-                </Arrival>
-              ))}
-              {choices.failed ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <p role="alert" className="text-sm text-destructive">
-                    Could not check whether a bot needs an account.
-                  </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label="Retry checking account choices"
-                    onClick={() => {
-                      void choices.reload();
-                    }}
-                  >
-                    Retry
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-          </div>
-        )}
       </div>
 
       <div

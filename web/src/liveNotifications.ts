@@ -61,12 +61,7 @@ export function notificationTarget(value: unknown): NotificationTarget | null {
   return { binding: value.binding, session_id: value.session_id };
 }
 
-/**
- * An event to ask the engine for an alert about. `uncertain` is set where
- * the event may as well tell that nothing is left to do.
- */
-export type LiveEvent = readonly [cursor: bigint, uncertain?: true];
-type Listener = (...event: LiveEvent) => void;
+type Listener = (cursor: bigint) => void;
 const listeners = new Set<Listener>();
 
 /** Listen only while this device uses the open page for notifications. */
@@ -78,9 +73,9 @@ export function subscribeLiveNotifications(listener: Listener): () => void {
 }
 
 /** Called by the event stream after Ready, never for replay or history. */
-export function notifyLive(...event: LiveEvent): void {
+export function notifyLive(cursor: bigint): void {
   for (const listener of listeners) {
-    listener(...event);
+    listener(cursor);
   }
 }
 

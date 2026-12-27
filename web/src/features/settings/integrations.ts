@@ -97,11 +97,6 @@ export interface Account {
   readonly status: AccountStatus;
   readonly botIds: Access;
   /**
-   * Bots that lost another account of this app and ask before using this
-   * one until the user confirms it.
-   */
-  readonly confirmBotIds: readonly number[];
-  /**
    * Its sign-in was made in the provider's project, not here, so it is only
    * ever repaired or deleted there. Absent for every other account.
    */
@@ -234,10 +229,6 @@ function account(value: Json): Account {
     identity: nullable(fields["identity"]),
     status,
     botIds: access === null ? null : botIds(access),
-    // With "All bots", as many as the engine has.
-    confirmBotIds: list(fields["confirm_bot_ids"] ?? false).map((entry) =>
-      id(entry),
-    ),
     ...(imported !== undefined && flag(imported) ? { imported: true } : {}),
   };
 }
@@ -506,15 +497,6 @@ export function renameAccount(
   label: string,
 ): Promise<void> {
   return change(key, { op: "rename", id: accountId, label });
-}
-
-/** Lets a bot use the account that is left without asking first. */
-export function confirmAccount(
-  key: string,
-  accountId: string,
-  botId: number,
-): Promise<void> {
-  return change(key, { op: "confirm", id: accountId, bot_id: botId });
 }
 
 /** Stops an account's use; `revoke` also asks the provider to drop it. */

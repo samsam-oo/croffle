@@ -1419,7 +1419,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   each bot has one policy of nine fields, all required, each `auto` or
   `manual`: `commands` (risky `/run`, `/read`, `/write`), `mcp` (every
   `/mcp call`, connected accounts included, and `/mcp tools` of a server
-  entered as a command) and `mcp_setup` (the bot setting up MCP servers),
+  entered as a command) and `mcp_setup` (MCP server setup, integration
+  settings lookup and app account renaming),
   both split off in the proposed
   [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
   `computer`
@@ -2339,13 +2340,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   ([0095](docs/adr/0095-composio-pages-from-the-app-window.md), proposed,
   owner-directed). Several projects and several accounts of one app fit
   side by side (at most 16 and 64), and each account has its own label and
-  bots. A bot reaches its
-  accounts through the same `/mcp` as MCP servers. With several accounts
-  of one app, or one left after losing the others, it must ask: its first
-  call waits for a card in the chat, the answer holds for that turn only,
-  and scheduled and other automatic turns end that call instead. No call
-  is ever moved to another account, and "MCP tools" approvals
-  apply after the choice. The engine is the only client, pins each call
+  bots. In `/mcp` every account assigned to the acting bot has its own
+  local ID. Several accounts of one app work in the same turn, including
+  on a schedule, and one left after removal needs no confirmation.
+  No picker, default or fallback: checking two inboxes takes two calls.
+  "MCP tools" on Manual still asks for each call; on Auto a bot can now
+  use all its assigned accounts without waiting. [Review assignments
+  before upgrading](README.md#integrations-composio) (proposed
+  [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md)).
+  The engine is the only client, pins each call
   to one account and one tool, and seals each API key with a key derived
   from the **engine secret key**
   ([0078](docs/adr/0078-one-engine-secret-key.md), proposed) in
@@ -2636,7 +2639,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   "MCP setup" on Auto, Manual until the user changes it, lets a bot with
   "Manage croffle" read the MCP servers and their sign-in status, add one by
   URL, and choose the bots of one that the engine calls, without an approval.
-  Removing, anything on a node, and disconnecting still ask, and the user
+  In the user's own app chats, Auto also covers the `integrations`
+  settings snapshot and `change_integrations` `rename`, with the device's
+  settings access, not limited to accounts assigned for tool use
+  ([0235](docs/adr/0235-use-assigned-app-accounts-by-id.md), proposed).
+  Manual asks for each. Account assignment, removal, credentials and
+  sign-in stay outside Auto. For MCP servers,
+  removing, anything on a node, and disconnecting still ask, and the user
   always starts a sign-in with the button on its card. An allowed person in
   Discord or Slack can ask in plain words to add a server for the answering
   bot alone or to sign in to one it has; that needs app tools and "Manage
@@ -2673,8 +2682,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   Coming back from a conversation keeps the view and Unread only setting.
   In All with Unread only off, Ideas sit between Needs attention and
   recent activity, without alerts, badges, read marks or pending counts.
-  Above Pinned, the chat list previews only a pending approval, bot
-  question or connected-account choice: the newest unread one, otherwise
+  Above Pinned, the chat list previews only a pending approval or bot
+  question: the newest unread one, otherwise
   the newest still pending (proposed
   [0184](docs/adr/0184-inbox-ideas-and-chat-blockers.md)).
 - Notifications (owner direction, 2026-12-23; proposed
@@ -2693,8 +2702,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   has focus on that device. Important activity includes mentions, friend
   requests, shared bot requests and offers, failures needing attention,
   a waiting question
-  ([0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md)) or choice of a
-  connected account, and since the proposed
+  ([0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md)) and since the proposed
   [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
   a waiting approval of any turn, not for reminders themselves, nor otherwise
   for bot assignments or channel conversations.
@@ -2712,8 +2720,7 @@ tied to a single bot: one node holds separate sessions for several bots.
     Discord or Slack to "Channel approvals" (session `0`; the hidden chat's
     number stays in the engine). It cannot approve, deny, or reply. The
     gateway still sees the kind `answer_needed`. Mac and iPhone apps have to
-    be rebuilt for the label and for channel approvals. Migration `0078`
-    lets account choices notify.
+    be rebuilt for the label and for channel approvals.
   - Previews are automatic, including on existing devices that previously
     hid them. There is no separate switch. The engine names the bot, adds
     the group chat title where applicable and marks scheduled replies or
@@ -3265,7 +3272,7 @@ under [Undecided and proposed](#undecided-and-proposed) instead.
 | [0010](docs/adr/0010-licensing-and-contributions.md) | Engine under AGPL-3.0; node and VM image under Apache-2.0; trademark handled separately. No CLA; no external contributions at first; DCO sign-off once contributions open. Clarified by the owner on 2026-12-19: AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; the Apache-2.0 node links no root-licensed code. |
 | [0011](docs/adr/0011-telemetry-and-crash-reports.md) | Telemetry and crash reports enabled by default, with an explicit opt-out question at first start. No secrets or content in reports. |
 | [0012](docs/adr/0012-security-principles.md) | Public repository hygiene; authentication, input validation, and permission boundaries designed from the start; account tokens encrypted at rest with a key supplied from outside the disk. Since the owner's 2026-12-20 direction, AI credentials live only in the CLIs' own profile directories, not encrypted with an external key; how this principle applies to them is open. The proposed [0078](docs/adr/0078-one-engine-secret-key.md) makes one exception, for an engine key that the engine generates itself. |
-| [0070](docs/adr/0070-optional-integration-providers.md) | Optional integration providers beside MCP servers, Composio first and not the only one possible. Several profiles (Composio projects), several accounts per app, bots assigned per account, all through the agent's existing `/mcp`. The user chooses when several accounts fit, never an automatic switch, and that choice is separate from approval. The project API key is typed in Settings. Approved for implementation by the owner on 2026-12-22 from a summary; finer details are drafted. |
+| [0070](docs/adr/0070-optional-integration-providers.md) | Optional integration providers beside MCP servers, Composio first and not the only one possible. Several profiles (Composio projects), several accounts per app, bots assigned per account, all through the agent's existing `/mcp`. The original account picker is superseded by [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) (proposed); no automatic switch. The project API key is typed in Settings. Approved for implementation by the owner on 2026-12-22 from a summary; finer details are drafted. |
 | [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) | A new node has everything on by default: Shell, Files, Screen, Browser, MCP, and all bots, later ones included, both in the desktop app's first setup and when a node is approved. Whoever does not want something turns it off, before or after. Setup and use are on one panel inside the app's window, opened by one button that shows the status. Decided by the owner on 2026-12-24. Existing nodes gain nothing; that and the other details marked there are drafted. The home folder is that app's default; the proposed [0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md) makes it the only one, on the owner's direction, and replaces the panel as a page of the app's own. |
 
 ## Undecided and proposed
@@ -3275,6 +3282,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Item | State | Notes |
 |---|---|---|
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
+| Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Closed shared chats | proposed | [0221](docs/adr/0221-closed-shared-chats.md): read history in Archived chats without restoring access. |
 | Private order for shared rooms | proposed | [0222](docs/adr/0222-private-order-for-shared-rooms.md): drag shared rooms among top-level chats and folders. Each account keeps its own order across devices. |
 | Private folders for shared rooms | proposed | [0224](docs/adr/0224-private-folders-for-shared-rooms.md) replaces the top-level restriction in 0222. Move shared rooms into and out of nested folders without changing anyone else's list. |
@@ -3473,8 +3481,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Screen set up with the node on a Mac | proposed | Directed by the user on 2026-12-24 ([0153](docs/adr/0153-set-up-the-screen-with-the-node-on-a-mac.md)): a fix for bots that can list windows but not take a picture of the screen, and guidance through screen capture and Computer Use when the node is first set up. Drafted, not agreed one by one: one section in the existing dialog, separate states for croffle and Cua Driver, checks that ask for nothing, a confirmation before macOS is asked or the driver opened, Cua's own page for getting or updating the driver, the node starting regardless, what a failed picture tells the bot, and limits in pixels. Open: whether the desktop app should bring Cua Driver along. Amends 0051 item 9, 0146 items 2 and 3, and points of 0058 and 0149. |
 | Mac app without the Keychain, and saved view settings | proposed | Directed by the owner on 2026-12-24 ([0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md)): no Keychain access at all in the Mac app, not even to move or delete old entries; private files (`0700`, `0600`) instead, with the risk from other programs of the same account explained; pairing and node set up again by hand; and UI settings that are no longer reset when the app is closed. Drafted, not agreed one by one: paths and checks, the App Group file for the preview key, which three settings are kept, per server, in the Mac and Windows apps, and the two commands. Open: the same settings on iPhone and Linux. Supersedes 0007, 0018 item 4, 0114 item 8, 0121 item 2, 0130 item 5, and 0138 item 5 in part, on macOS only; amends 0033, 0043, and 0103. |
 | Finding service tools before the browser | proposed | Reported by the user on 2026-12-22 and approved as a fix ([0111](docs/adr/0111-find-service-tools-by-query-before-the-browser.md)): a bot asked for GitHub pull requests should use its service's tools first and not read page after page of them. Drafted, not approved one by one: service names in every normal turn, the exceptions for browser and screen, `query` with at most 5 matches, reading limits, a cache for one turn, an approval per page for a server entered as a command, and Composio's tool catalog with a few general words. Open: whether the limits fit real servers, whether the data notice should name the search words, and a cache for servers a node calls. Amends 0062 item 8, 0070 items 8 and 9, and 0100 item 1. |
-| The AI using every feature | proposed | Directed by the owner on 2026-12-22 ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md)): the AI has to be able to use every feature of croffle directly, such as registering MCP servers and setting up Slack and Discord. Drafted, not owner-approved: reading that as a rule for later features too (a new user feature is complete only when the AI can use it, or its record says which step stays with a person), the single `/manage` with fixed operations, an approval on a paired device for every request, reads and Auto included, credentials typed only in the approval card, what stays with a person, the event log holding only the operation's name, and `local` for the app on the approving device. Open: harmless reads or easily undone changes without asking, approving several steps together, more than one tap for serious ones, and showing an answer before the AI gets it. Supersedes 0074 items 6 and 7, 0099 item 6, and 0102 item 8 in part. |
-| Permission to manage croffle | proposed | Directed by the owner on 2026-12-22 ([0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md)): using `/manage` becomes a permission setting, since it should not be open to anyone. Drafted, not owner-approved: one switch per bot, "Manage croffle", off by default for existing bots too; the approval of every request staying as it is; only for the user's own messages in the app, never for connected apps, other bots, or schedules; any active paired device may change it and the AI never; waiting requests ended for good when it is turned off; `bot.<id>.permissions` and `GET`/`POST /api/ai/permissions`. Open: off by default for existing bots, permissions for single areas, and which devices may change it. Amends 0104 items 1, 3, 4, and 10, 0098 item 1, and 0053 item 7. |
+| The AI using every feature | proposed | Directed by the owner on 2026-12-22 ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md)): the AI has to be able to use every feature of croffle directly, such as registering MCP servers and setting up Slack and Discord. Drafted, not owner-approved: reading that as a rule for later features too (a new user feature is complete only when the AI can use it, or its record says which step stays with a person), the single `/manage` with fixed operations, an approval on a paired device for every request, reads and Auto included (exceptions in 0140 and 0235), credentials typed only in the approval card, what stays with a person, the event log holding only the operation's name, and `local` for the app on the approving device. Open: harmless reads or easily undone changes without asking, approving several steps together, more than one tap for serious ones, and showing an answer before the AI gets it. Supersedes 0074 items 6 and 7, 0099 item 6, and 0102 item 8 in part. |
+| Permission to manage croffle | proposed | Directed by the owner on 2026-12-22 ([0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md)): using `/manage` becomes a permission setting, since it should not be open to anyone. Drafted, not owner-approved: one switch per bot, "Manage croffle", off by default for existing bots too; an approval for each request (exceptions in 0140 and 0235); only for the user's own messages in the app, never for connected apps, other bots, or schedules; any active paired device may change it and the AI never; waiting requests ended for good when it is turned off; `bot.<id>.permissions` and `GET`/`POST /api/ai/permissions`. Open: off by default for existing bots, permissions for single areas, and which devices may change it. Amends 0104 items 1, 3, 4, and 10, 0098 item 1, and 0053 item 7. |
 | One "All" checkbox for bot access | proposed | Directed by the user on 2026-12-24 ([0145](docs/adr/0145-one-all-checkbox-for-bot-access.md)): no confirmation when all bots get access, and checkboxes with one "All" instead of the buttons "Selected bots" and "All bots". Drafted, not agreed one by one: the same list for connected accounts and nodes, what clearing "All" or one bot does, every bot checked not being "All", and the way around the limit of 128 bots. Supersedes 0062 item 10, 0070 item 3, and 0117 item 6 in part. |
 | Details of integration providers | open | [0070](docs/adr/0070-optional-integration-providers.md) is accepted; its drafted details and open questions are not settled: an approval category of their own for integration calls, Manual by default for writes; an account chosen for a schedule; and what the check with real accounts shows. Importing accounts that already exist in a Composio project is drafted in [0091](docs/adr/0091-use-existing-composio-connections.md) (proposed). |
 | AI delta retention | open | Every coalesced `ai_delta` event stays in the append-only log; retention or compaction is not decided ([0003](docs/adr/0003-transport-and-wire-format.md), [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md)). |
@@ -3777,11 +3785,10 @@ These items are not decided. Do not treat any of them as a requirement.
   proposed).
 - **management request**: One `/manage` request with which the AI uses a
   feature of the app itself, such as adding an MCP server. The bot needs the
-  **manage permission** for it. It always waits
-  for an approval on an active paired device, whatever the **approval
-  settings** say (except some about MCP servers with "MCP setup" on Auto,
-  [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
-  proposed), runs once with that device's rights, and has secrets typed
+  **manage permission** for it. Except for [specific MCP server and
+  app account requests](docs/documents.md#mcp-setup-without-a-card)
+  with "MCP setup" on Auto, it waits for an approval on an active paired
+  device, runs once with that device's rights, and has secrets typed
   only in its approval card
   ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md), proposed).
 - **manage permission**: A bot's own switch "Manage croffle", off by
@@ -3856,10 +3863,6 @@ These items are not decided. Do not treat any of them as a requirement.
   project**, which holds the connections of an application's users and is
   opened with a **project API key** (`ak_…`)
   ([0094](docs/adr/0094-composio-for-you-connections.md), proposed).
-- **account choice**: The user's answer to which **connected account** a
-  bot uses for one app in one turn, asked by a card in the chat when
-  several fit. It is not an approval of what the bot does with it
-  ([0070](docs/adr/0070-optional-integration-providers.md)).
 - **channel**: An external chat service (Slack, Discord, Telegram) through
   which bots receive events and reply. In M5 each enabled platform has one
   **linked room** (a Slack or Discord channel, or a Telegram chat), set

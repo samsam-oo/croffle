@@ -43,7 +43,6 @@ interface StoredAccount {
   identity: string | null;
   status: string;
   bot_ids: number[] | null;
-  confirm_bot_ids: number[];
   imported?: boolean;
 }
 
@@ -110,7 +109,6 @@ function account(
     identity: `${label.toLowerCase()}@example.com`,
     status: "connected",
     bot_ids: [1],
-    confirm_bot_ids: [],
     ...fields,
   };
 }
@@ -283,9 +281,6 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     case "rename":
       if (found !== undefined) found.label = String(body["label"]);
       return json(200, { ok: true });
-    case "confirm":
-      if (found !== undefined) found.confirm_bot_ids = [];
-      return json(200, { ok: true });
     case "disconnect":
       if (body["revoke"] === false || engine.disconnected.deleted) {
         engine.accounts = engine.accounts.filter((entry) => entry !== found);
@@ -435,7 +430,6 @@ describe("integrations API", () => {
       { status: "active" },
       { id: "1".repeat(32) },
       { identity: undefined },
-      { confirm_bot_ids: undefined },
       { imported: "yes" },
     ]) {
       engine.accounts = [
@@ -561,7 +555,7 @@ describe("integrations API", () => {
     }
   });
 
-  it("follows integration changes, not the chat's account choices", () => {
+  it("follows integration changes independently of MCP servers", () => {
     const event = (cursor: bigint, text: string) =>
       create(EventSchema, {
         cursor,
@@ -570,11 +564,8 @@ describe("integrations API", () => {
         actorId: 1n,
       });
     expect(
-      settingsRevisions([
-        event(1n, "integrations"),
-        event(2n, "integration_choices"),
-        event(3n, "mcp"),
-      ]).integrations,
+      settingsRevisions([event(1n, "integrations"), event(2n, "mcp")])
+        .integrations,
     ).toBe(1n);
   });
 
@@ -2385,26 +2376,6 @@ describe("connected accounts", () => {
     expect(sent("start")).toEqual([]);
   });
 
-  it("asks per bot before the account that is left is used by itself", async () => {
-    engine.accounts = [account(1, "Personal", { confirm_bot_ids: [1, 99] })];
-    const user = setup();
-    render(<Page />);
-    // A bot that no longer exists is not asked about.
-    await user.click(
-      await screen.findByRole("button", {
-        name: "Use Personal without asking",
-      }),
-    );
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: "Use Personal without asking" }),
-      ).toBeNull();
-    });
-    expect(sent("confirm")).toEqual([
-      { op: "confirm", id: account(1, "").id, bot_id: 1 },
-    ]);
-  });
-
   it("names the accounts that stay at Composio before a profile goes", async () => {
     engine.profiles.push({ id: ACME, name: "Acme", provider: "composio" });
     engine.accounts = [
@@ -2817,31 +2788,6 @@ describe("connected accounts on phones", () => {
     ).toHaveTextContent(failure);
     expect(sent("disconnect")).toHaveLength(1);
   });
-
-  it("says in the list that a bot asks first and settles it in the sheet", async () => {
-    stubPhone();
-    engine.accounts = [account(1, "Personal", { confirm_bot_ids: [1, 99] })];
-    const user = setup();
-    openList();
-    // A bot that no longer exists does not count.
-    await user.click(await phoneRow("Gmail · Personal", "1 bot asks first"));
-    const sheet = within(await sheetOf("Gmail · Personal"));
-    await user.click(
-      sheet.getByRole("button", { name: "Use Personal without asking" }),
-    );
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: "Use Personal without asking" }),
-      ).toBeNull();
-    });
-    expect(sent("confirm")).toEqual([
-      { op: "confirm", id: account(1, "").id, bot_id: 1 },
-    ]);
-    await closeSheet(user, "Gmail · Personal");
-    expect(await phoneRow("Gmail · Personal")).not.toHaveAccessibleName(
-      /asks first/u,
-    );
-  });
 });
 
 describe("a bot's connected accounts", () => {
@@ -2876,13 +2822,11 @@ describe("a bot's connected accounts", () => {
       "Gmail · Personalpersonal@example.com · via Mine (For You)Reconnect needed",
     ]);
 
-    engine.accounts = [
-      account(2, "Personal", { bot_ids: null, confirm_bot_ids: [2] }),
-    ];
+    engine.accounts = [account(2, "Personal", { bot_ids: null })];
     rerender(<BotIntegrations engineKey={KEY} revision={1n} botId={2} />);
     await waitFor(() => {
       expect(names()).toEqual([
-        "Gmail · Personalpersonal@example.com · via HomeAsks before use",
+        "Gmail · Personalpersonal@example.com · via Home",
       ]);
     });
   });

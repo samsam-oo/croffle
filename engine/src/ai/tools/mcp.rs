@@ -33,7 +33,7 @@
 //! gated.
 //!
 //! `tools` and `call` without an approval log their own `ai_tool` event
-//! before the user is asked for an account or anything is sent: `/mcp tools`
+//! before anything is sent: `/mcp tools`
 //! or `/mcp call`, followed for a request that names an assigned target by a
 //! [`Detail`] in JSON. That holds the server's registered name or the
 //! account's app, never the account's own name or identity, with the tool's
@@ -99,9 +99,9 @@ pub(super) use search::Catalogs;
 use search::Query;
 
 /// How the agent's `croffle` tool uses `/mcp`.
-pub(super) const HELP: &str = "/mcp <JSON object> uses the MCP servers the user \
+pub(super) const HELP: &str = "/mcp <JSON object> uses the MCP servers and connected accounts \
 assigned to this bot; never add bot_id or session_id. op is one of: \
-{\"op\":\"list\"} answers {\"servers\":[{\"id\":s,\"name\":s}]}, the assigned servers; \
+{\"op\":\"list\"} answers {\"servers\":[{\"id\":s,\"name\":s}]}, one id per server or account; \
 {\"op\":\"tools\",\"id\":s,\"query\":s} answers {\"tools\":[{\"name\":s,\"title\"?:s,\
 \"description\"?:s,\"inputSchema\":{…},\"schema_omitted\"?:true}],\"nextCursor\":s|null,\
 \"truncated\"?:true}, up to 5 tools of that server that match, best first, after the user's \
@@ -774,14 +774,8 @@ async fn call(
         };
         super::logged(context, &label).await?;
     }
-    let ready = match prepared {
-        Ok(prepared) => choose(context, &prepared.0, &prepared.1)
-            .await
-            .map(|()| prepared),
-        Err(fault) => Err(fault),
-    };
-    let (destination, call, text) = match ready {
-        Ok(ready) => ready,
+    let (destination, call, text) = match prepared {
+        Ok(prepared) => prepared,
         Err(fault) => {
             if manual {
                 super::record(context, context.device, 0, Err(fault)).await?;
@@ -796,19 +790,6 @@ async fn call(
     let (decider, approval) = super::approve(context, &auth, &text, None).await?;
     let answered = dispatch(context, decider, destination, call).await;
     settled(context, decider, approval, answered).await
-}
-
-/// Waits for the user's choice when `call` goes to an account that is not
-/// clear.
-async fn choose(
-    context: &super::Context<'_>,
-    destination: &Destination,
-    call: &Call,
-) -> Result<(), Fault> {
-    match destination {
-        Destination::Server(..) => Ok(()),
-        Destination::Account(target) => accounts::choose(context, target, &call.name).await,
-    }
 }
 
 /// Sends `call` to `destination` for `device` and projects its result.

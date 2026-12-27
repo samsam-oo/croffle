@@ -1,6 +1,8 @@
 # 0127 — Notifications on Mac, iPhone, and the web
 
 - Status: proposed
+- Account choice alerts added by 0140 superseded by
+  [0235](0235-use-assigned-app-accounts-by-id.md) (proposed).
 - Date: 2026-12-23
 - Deciders: project owner
 - Owner direction: notify for finished replies and waiting questions. Ask for

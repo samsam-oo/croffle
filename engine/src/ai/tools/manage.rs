@@ -22,7 +22,8 @@
 //! Every request, reads included, waits for an active paired device; no
 //! chat or connected app allows one by itself. The one exception is
 //! [`setup`]'s: a bot whose user set `mcp_setup` to Auto looks up and adds
-//! MCP servers that the engine calls without asking each time.
+//! MCP servers that the engine calls, assigns them to bots, and, in the app,
+//! reads the integrations overview and renames accounts without a card.
 //! What may be asked and how it runs is [`dispatch`]'s: a fixed list of
 //! operations, each carried out by the same handler as the app's own
 //! request, with the approving device's request headers.

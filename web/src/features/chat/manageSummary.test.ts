@@ -230,12 +230,12 @@ describe("a request in words", () => {
       "Asks first": "Commands and files, MCP setup",
     });
     expect(asks.cautions).toBe("");
-    expect(
-      summarize("set_approvals", {
-        bot_id: 1,
-        approvals: { ...approvals, mcp_setup: "auto" },
-      }).cautions,
-    ).toContain("without asking you");
+    const auto = summarize("set_approvals", {
+      bot_id: 1,
+      approvals: { ...approvals, mcp_setup: "auto" },
+    });
+    expect(auto.cautions).toContain("without asking you");
+    expect(auto.cautions).toContain("view and rename connected app accounts");
   });
 
   it("names what a node would allow, and its bots only when they change", () => {

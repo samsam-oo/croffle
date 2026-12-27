@@ -1,6 +1,8 @@
 # 0091 — Use connections that already exist in a Composio project
 
 - Status: proposed
+- Account choice superseded by [0235](0235-use-assigned-app-accounts-by-id.md)
+  (proposed), including for imported connections.
 - Date: 2026-12-22
 - Deciders: project owner
 - Owner direction, 2026-12-22 (summarized):

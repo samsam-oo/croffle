@@ -88,8 +88,6 @@ use crate::chat::{self, Action, Pass, Ticket};
 use crate::guard;
 use crate::http::{self, AppState};
 use crate::ingress::ClientAddr;
-use crate::integrations::choices;
-use crate::settings;
 use crate::user_agent::Client;
 
 /// WebSocket subprotocol a client must offer: the wire package and version.
@@ -335,10 +333,11 @@ impl Connection {
             if through == self.cursor {
                 return Ok(());
             }
-            let notifies = page.iter().any(|event| match event.kind.as_str() {
-                "assistant" | "ask_requested" | "approval_requested" => true,
-                settings::EVENT_KIND => event.text == choices::EVENT,
-                _ => false,
+            let notifies = page.iter().any(|event| {
+                matches!(
+                    event.kind.as_str(),
+                    "assistant" | "ask_requested" | "approval_requested"
+                )
             });
             for event in page {
                 self.send(Payload::Event(event)).await?;

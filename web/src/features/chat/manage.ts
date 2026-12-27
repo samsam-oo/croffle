@@ -233,7 +233,6 @@ const OPERATIONS = {
       cancel: "Cancel an app account's sign-in",
       assign: "Change which bots use an app account",
       rename: "Rename an app account",
-      confirm: "Let a bot use an app account without asking",
       disconnect: "Disconnect an app account",
     },
   },

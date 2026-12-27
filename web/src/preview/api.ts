@@ -14,14 +14,12 @@ import {
   type Profile,
 } from "../features/settings/integrations";
 import { aiState, saveBotAi } from "./ai";
-import { HELD } from "./fixtures";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
 
 /**
  * Static stand-in for the engine's JSON API inside the DEV design preview
  * frame: Settings reads fixed AI account, approval, and integration
- * answers, and each signed-in account's made-up model list; the Weekly
- * report chat reads and answers one Gmail account choice, and the bots'
+ * answers, and each signed-in account's made-up model list. The bots'
  * model orders (see ai.ts), what they learn and may do, the helper model, the
  * MCP servers with their changes, and the Composio For You profiles (see
  * `USER_KEYS`) and existing app accounts added stay until the frame reloads,
@@ -370,7 +368,6 @@ interface PreviewAccount {
   identity: string | null;
   status: string;
   bot_ids: readonly number[] | null;
-  confirm_bot_ids: readonly number[];
   imported?: boolean;
 }
 
@@ -406,7 +403,6 @@ const INTEGRATIONS = {
       identity: "designer@example.com",
       status: "connected",
       bot_ids: [1, 2],
-      confirm_bot_ids: [],
     },
     {
       id: "app_112233445566778899aabbccddeeff00",
@@ -416,7 +412,6 @@ const INTEGRATIONS = {
       identity: "designer@example.net",
       status: "connected",
       bot_ids: [1],
-      confirm_bot_ids: [],
     },
     {
       id: "app_445566778899aabbccddeeff00112233",
@@ -426,7 +421,6 @@ const INTEGRATIONS = {
       identity: "newsletters@example.net",
       status: "connected",
       bot_ids: [1],
-      confirm_bot_ids: [],
     },
     {
       id: "app_2233445566778899aabbccddeeff0011",
@@ -436,7 +430,6 @@ const INTEGRATIONS = {
       identity: null,
       status: "reconnect",
       bot_ids: null,
-      confirm_bot_ids: [],
     },
     {
       id: "app_33445566778899aabbccddeeff001122",
@@ -446,38 +439,10 @@ const INTEGRATIONS = {
       identity: "designer@example.org",
       status: "revocation_failed",
       bot_ids: [],
-      confirm_bot_ids: [],
     },
   ],
 };
-/** Juniper's Gmail accounts in `INTEGRATIONS`, for a search that only reads. */
-const CHOICE = {
-  id: "preview-gmail-choice",
-  session_id: HELD.sessionId,
-  bot_id: HELD.botId,
-  turn: HELD.turn,
-  app: "gmail",
-  suggested: "app_00112233445566778899aabbccddeeff",
-  multiple: true,
-  selected: [] as readonly string[],
-  denied: false,
-  accounts: INTEGRATIONS.accounts
-    .filter(
-      (account) =>
-        account.app === "gmail" &&
-        (account.bot_ids?.includes(HELD.botId) ?? true),
-    )
-    .map((account) => ({
-      id: account.id,
-      label: account.label,
-      identity: account.identity,
-      profile:
-        INTEGRATIONS.profiles.find(
-          (profile) => profile.id === account.profile_id,
-        )?.name ?? "",
-      provider: "composio",
-    })),
-};
+
 /**
  * The sign-ins each project already has, by profile and page: Acme's on two
  * pages, one without an identity, one in use here, and one turned off; Home's
@@ -716,25 +681,10 @@ function integrations(
       identity: found.identity,
       status: "connected",
       bot_ids: change.bot_ids,
-      confirm_bot_ids: [],
       imported: true,
     },
   ];
   return { id };
-}
-
-const CHOICES = "/api/integrations/choices";
-/** The sample choice with its answer, kept until the frame reloads. */
-let choice = CHOICE;
-
-/** Answers the sample choice as the engine does. */
-function answer(body: BodyInit | null | undefined): unknown {
-  if (typeof body !== "string") {
-    return undefined;
-  }
-  const { selected } = JSON.parse(body) as { selected: readonly string[] };
-  choice = { ...choice, selected, denied: selected.length === 0 };
-  return { ok: true };
 }
 
 interface PreviewConnection {
@@ -1036,15 +986,9 @@ export function installFixtureApi(): void {
               ? channels(method, init?.body)
               : url.pathname === INTEGRATIONS_PATH
                 ? integrations(method, init?.body)
-                : method === "GET"
-                  ? url.pathname === CHOICES
-                    ? { choices: [choice] }
-                    : undefined
-                  : method === "POST" && url.pathname === CHOICES
-                    ? answer(init?.body)
-                    : method === "POST" && url.pathname === "/api/manage"
-                      ? manage(init?.body)
-                      : undefined;
+                : method === "POST" && url.pathname === "/api/manage"
+                  ? manage(init?.body)
+                  : undefined;
     return Promise.resolve(
       found === undefined
         ? refusal(503, "unavailable")

@@ -268,7 +268,6 @@ function AccountRow({
   onClose,
   onAssign,
   onRename,
-  onConfirm,
   onReconnect,
   onDisconnect,
 }: {
@@ -301,7 +300,6 @@ function AccountRow({
   readonly onClose: () => void;
   readonly onAssign: (access: api.Access) => void;
   readonly onRename: (label: string) => void;
-  readonly onConfirm: (botId: number) => void;
   readonly onReconnect: (opener: HTMLElement) => void;
   readonly onDisconnect: (revoke: boolean) => void;
 }) {
@@ -320,7 +318,6 @@ function AccountRow({
   const held = account.status === "revocation_failed";
   const imported = account.imported === true;
   const assigning = view === "access";
-  const asking = bots.filter((bot) => account.confirmBotIds.includes(bot.id));
 
   useLayoutEffect(() => {
     const button = refocus.current?.current ?? null;
@@ -391,39 +388,6 @@ function AccountRow({
         Reconnect
       </Button>
     ) : null;
-  const confirmations = asking.map((bot) => {
-    const botName = labels.get(bot.id) ?? bot.name;
-    return (
-      <div
-        key={bot.id}
-        role="group"
-        aria-label={`${botName} asks before using ${name}`}
-        className={cn(
-          "flex flex-wrap items-center gap-2",
-          !phone && "px-3 pb-2",
-        )}
-      >
-        <p
-          className="
-            min-w-0 flex-1 basis-1/2 text-sm wrap-break-word
-            text-muted-foreground
-          "
-        >
-          {`${botName} lost another ${api.appName(account.app)} account, so it asks before using this one.`}
-        </p>
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={busy}
-          onClick={() => {
-            onConfirm(bot.id);
-          }}
-        >
-          {`Use ${account.label} without asking`}
-        </Button>
-      </div>
-    );
-  });
   const accessFields = (
     <>
       <AccessFields
@@ -504,13 +468,6 @@ function AccountRow({
       access === null
         ? "All bots"
         : botCount(bots.filter((bot) => access.includes(bot.id)).length);
-    let asks: string | null = null;
-    if (!held && asking.length > 0) {
-      asks =
-        asking.length === 1
-          ? "1 bot asks first"
-          : `${String(asking.length)} bots ask first`;
-    }
     return (
       <div
         role="group"
@@ -524,7 +481,7 @@ function AccountRow({
           name={name}
           detail={identity}
           access={users}
-          status={asks}
+          status={null}
           warning={
             imported && trouble !== null
               ? "Stopped working. Repair it in Composio."
@@ -603,14 +560,7 @@ function AccountRow({
                   }}
                 />
                 <div className="flex flex-col gap-2">
-                  {view === "edit" ? (
-                    editFields
-                  ) : (
-                    <>
-                      {confirmations}
-                      {accessFields}
-                    </>
-                  )}
+                  {view === "edit" ? editFields : accessFields}
                 </div>
               </>
             )}
@@ -696,7 +646,6 @@ function AccountRow({
           <Trash2 aria-hidden="true" className="size-4" />
         </Button>
       </div>
-      {held ? null : confirmations}
       {assigning && !held ? <Panel id={panelId}>{accessFields}</Panel> : null}
       {view === "edit" && !held ? (
         <Panel id={panelId}>{editFields}</Panel>
@@ -1226,7 +1175,7 @@ export function IntegrationsPage({
             <span id={limitId}>
               {full
                 ? `All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another.`
-                : `Tool calls follow each bot's "MCP tools" approval. A bot with several accounts of one app asks you which one to use.`}
+                : "Each bot can use every account you give it, one per call. Tool calls follow that bot’s “MCP tools” approval."}
             </span>
           )
         }
@@ -1301,23 +1250,6 @@ export function IntegrationsPage({
                           setNote(
                             `Renamed to ${api.accountName({ ...account, label })}.`,
                           );
-                        },
-                      );
-                    }}
-                    onConfirm={(id) => {
-                      run(
-                        account.id,
-                        () => api.confirmAccount(engineKey, account.id, id),
-                        () => {
-                          patch(account.id, {
-                            confirmBotIds: account.confirmBotIds.filter(
-                              (other) => other !== id,
-                            ),
-                          });
-                          setNote(
-                            `${labels.get(id) ?? "The bot"} uses ${api.accountName(account)} without asking.`,
-                          );
-                          moveFocus(account.id, false);
                         },
                       );
                     }}

@@ -25,6 +25,13 @@ need prompts, pause unattended work before upgrading and set **Settings
 → Bots → each bot → Access → Approval mode** to **Manual** before
 resuming. Do this for new bots too.
 
+**Upgrading with [app accounts](#integrations-composio)?** Review which
+bots have access first. They can now use every assigned account without
+an account picker, even on a schedule. Set **MCP tools** to **Manual**
+to review each call. If you enabled **Manage croffle** and set **MCP
+setup** to **Auto**, your bot can also read integration settings and
+rename accounts in response to your app messages without asking.
+
 Milestone M1 is a runnable skeleton: an engine with a `/healthz`
 endpoint backed by PostgreSQL, a minimal offline node binary, a small
 protobuf schema with Rust and TypeScript codegen, a static web shell with
@@ -450,12 +457,15 @@ research", or "switch to dark", and it does that itself. It can do so only in
 reply to your own messages in the app, not for a connected app, another bot, or
 a schedule. From Discord or Slack it can only
 [connect an MCP server](docs/channels.md#connect-an-mcp-server-from-the-channel).
-For all this it
-asks, whatever the approvals above say, also when it only looks something
-up. Only adding MCP servers and choosing their bots can go without asking: set
-"MCP setup" on the same tab to Auto, which "Approval mode" Auto does not do.
-You still sign in yourself. On Auto this also holds for everyone who may use
-the bot in Discord or Slack.
+By default it asks before each request, even a lookup. Setting **MCP
+setup** to **Auto** on the same tab lets it check MCP servers and sign-in
+status, add a server by URL and choose bots for servers the engine calls.
+In your own app chats it can also read integration settings and rename an
+app account without a card. Changing account access, removing an account,
+entering credentials and signing in still need you. In Discord or Slack,
+only adding a server for the answering bot skips the card, for everyone
+the bot answers. Setting **Approval mode** to Auto leaves **MCP setup**
+unchanged.
 Read the card before you approve, and deny what you did not ask for: a
 web page or mail that the bot read can have caused it. Tokens, API keys, and
 sign-in codes are typed into the card, **never into the chat**. Signing in at
@@ -2278,7 +2288,7 @@ sits beside the **Inbox** title. It works with any of these views:
 
 - **All** includes activity you've read.
 - **Needs attention** shows everything still waiting, including bot
-  questions, account choices and failures.
+  questions, approvals and failures.
 - **Replies** includes scheduled results, direct messages and mentions.
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
@@ -2292,8 +2302,8 @@ Look below **Needs attention** and above recent activity. Ideas send no
 alerts, add no badges and don't count as unread or pending.
 
 Above **Pinned**, the chat list previews at most one decision a bot is
-waiting for: an approval, an answer to a question or a connected-account
-choice. Open the preview to review it. The newest unread request comes
+waiting for: an approval or an answer to a question.
+Open the preview to review it. The newest unread request comes
 first. If you've read them all, you'll see the newest still waiting.
 
 The bell counts pending items, even if you've read them. When nothing
@@ -2320,7 +2330,7 @@ notifications if asked. Opening croffle or Settings does not ask, and
 the AI cannot turn them on for you.
 
 - **Important activity** starts on when you first opt in: questions,
-  account choices, approvals, failures that need attention, mentions,
+  approvals, failures that need attention, mentions,
   friend requests and shared bot requests or offers.
 - Turn on **Replies** for ordinary replies and direct messages, or
   **Scheduled replies** for scheduled results. Devices already opted in
@@ -2871,12 +2881,17 @@ only for its owner unless it is shared.
 Composio keeps managing these connections: croffle can remove one from its
 own list, but does not reconnect, revoke, or delete it.
 
-**Several accounts of one app.** A bot that has more than one asks in the
-chat which to use, once per request, before anything is sent. This is not
-an approval of what it then does. Scheduled and other automatic work
-cannot ask and stops there, so give such a bot only one account of the
-app. After you take one of two accounts away, the bot keeps asking until
-you choose "Use … without asking" on the Integrations page.
+**Several accounts of one app.** Give each a clear label, such as Work
+or Personal. You can ask the bot to check both inboxes or send from Work.
+It can use every assigned account without asking you to pick one, even
+on a schedule. Each [tool call](docs/documents.md#connected-accounts)
+names one account by ID. A failed call never switches accounts. Removing
+Work leaves Personal available without making it a replacement for Work.
+
+With **MCP tools** on Auto (the default), a bot can send from the wrong
+account without asking. Remove access to accounts it shouldn't use or
+set **MCP tools** to Manual to approve each call, including reads
+(proposed [ADR 0235](docs/adr/0235-use-assigned-app-accounts-by-id.md)).
 
 **Disconnect.** The bin beside an account (on a phone, tap the account, then
 "More actions" (⋯) and the entry there) offers "Remove and revoke access",

@@ -1,6 +1,11 @@
 # 0070 — Optional integration providers and multiple connected accounts
 
 - Status: accepted
+- Superseded in part by [0235](0235-use-assigned-app-accounts-by-id.md)
+  (proposed): each assigned ID is usable without the account choice,
+  including for the last account remaining and in unattended turns.
+  This replaces the choice in items 2, 4 and 5 and the example in item 7.
+  The original decision and implementation notes below are historical.
 - Date: 2026-12-22
 - Deciders: project owner
 - Direction: on 2026-12-22 the owner directed (summarized from Korean)

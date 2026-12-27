@@ -28,7 +28,7 @@ import { inAndroidApp } from "../../android";
 import { cancelPushChoice } from "../../browserPush";
 import { inDesktopApp } from "../../desktop";
 import { haptic, inIosApp } from "../../ios";
-import { type LiveEvent, notifyLive } from "../../liveNotifications";
+import { notifyLive } from "../../liveNotifications";
 import { canChangeServer } from "../../server";
 import { cancelTurn } from "../ai/api";
 import type { BotImport } from "../bots/botImport";
@@ -356,7 +356,7 @@ export class EngineClient {
   /** Whether live events were appended since `#published` was copied. */
   #unpublished = false;
   /** Alerts of those events, told once they are published. */
-  #alerts: LiveEvent[] = [];
+  #alerts: bigint[] = [];
   /** When `#published` was last copied and shown, by `performance.now()`. */
   #publishedAt = -Infinity;
   /** Whether the live stream is in a run of tool events. */
@@ -991,7 +991,7 @@ export class EngineClient {
     window.clearTimeout(this.#trailing);
     this.#trailing = undefined;
     const publishing = this.#unpublished;
-    let alerts: readonly LiveEvent[] = [];
+    let alerts: readonly bigint[] = [];
     if (publishing) {
       this.#unpublished = false;
       this.#published = this.#events.slice();
@@ -1010,8 +1010,8 @@ export class EngineClient {
         this.#publishedAt = performance.now();
       });
     }
-    for (const alert of alerts) {
-      notifyLive(...alert);
+    for (const cursor of alerts) {
+      notifyLive(cursor);
     }
   }
 
@@ -1680,13 +1680,7 @@ export class EngineClient {
         this.#touch(room, event.kind, first);
       }
       if (notification) {
-        this.#alerts.push([event.cursor]);
-      } else if (
-        event.kind === "settings_changed" &&
-        event.text === "integration_choices"
-      ) {
-        // An account to choose, or a choice made or no longer needed.
-        this.#alerts.push([event.cursor, true]);
+        this.#alerts.push(event.cursor);
       }
       this.#unpublished = true;
       this.#emitEvents(event);

@@ -23,7 +23,7 @@ const DESCRIPTIONS: Readonly<Record<ApprovalKind, string>> = {
   commands: "Risky commands, and files on nodes.",
   mcp: "Using tools of MCP servers and app accounts, and listing the tools of a server run by a command.",
   mcp_setup:
-    "Adding MCP servers by address, also when someone asks from Discord or Slack, and choosing which bots use them. Works only with “Manage croffle” on. Auto never signs in for you, and servers on nodes and removals still ask.",
+    "With “Manage croffle”, Auto lets the bot add and assign remote MCP servers. In your app chats, Auto also lets it view and rename connected app accounts, not change access. Auto never signs in for you.",
   computer:
     "Mouse and keyboard on a node, and browser use. Auto also lets the AI search the web and read pages directly in app chats. On Manual, it must ask to use the browser instead.",
   channels:

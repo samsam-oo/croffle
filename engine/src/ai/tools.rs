@@ -56,9 +56,8 @@
 //!   tool, and the exact arguments for approval. So does every `tools` of
 //!   a server registered with its command, which starts that program on its
 //!   node; both then also show that command. Server answers are
-//!   untrusted. The same request reaches the accounts connected through an
-//!   integration provider; when it is not clear which one the user means, a
-//!   `call` first waits for their choice in every mode.
+//!   untrusted. Each assigned connected account is a separate target under
+//!   its own ID, with the same approval policy for calls.
 //! - `/discord`, `/slack`, and `/webhook` with a JSON request, the managed
 //!   channel connections that grant the turn's bot access (see
 //!   [`channel`]), also to read older messages there. They are logged like a
@@ -69,9 +68,10 @@
 //! - `/manage` with a JSON request, the app's own API (see [`manage`]), only
 //!   for a bot the user permitted to use it and only in a turn that answers
 //!   the user's message in the app; else `Forbidden`, with nothing logged.
-//!   Every request, reads included, waits for an active device's approval in
-//!   every mode and runs for that device, except the setup of MCP servers
-//!   where the bot's policy sets that to [`ApprovalMode::Auto`]. Only
+//!   Requests, reads included, wait for an active device's approval and run
+//!   for that device. With MCP setup on [`ApprovalMode::Auto`], the bot can
+//!   also set up MCP servers, read the integrations overview, and rename a
+//!   connected account without waiting for approval. Only
 //!   `/manage <op>` and `ok` or a fault code are logged; the device sees the
 //!   exact request on its own. [`execute`] refuses it in a channel
 //!   conversation, whose answer has [`manage::execute_channel`] instead.
@@ -206,9 +206,8 @@
 //! failure answers the CLI with a [`Fault`] code and nothing else.
 //!
 //! The caller may drop [`execute`] at any point; the only state it can
-//! leave is a pending approval, an open account choice, or an open question
-//! card, which [`expire`] closes when the turn ends, leaving those of still
-//! running siblings.
+//! leave is a pending approval or an open question card, which [`expire`]
+//! closes when the turn ends, leaving those of still running siblings.
 
 use std::time::Duration;
 
@@ -225,7 +224,6 @@ use crate::config::ApprovalMode;
 use crate::documents::{self, Actor, Unique};
 use crate::events::{self, Events};
 use crate::guard;
-use crate::integrations::choices;
 use crate::node_wire::SCREEN;
 use crate::nodes::observe::{self, Action};
 use crate::nodes::{Hub, ToolOutput};
@@ -1166,8 +1164,7 @@ async fn append(context: &Context<'_>, device: i64, event: v1::Event) -> Result<
 /// device, with an `approval_denied` event whose text is [`EXPIRED`]. A
 /// sibling of a concurrent batch that still runs (the session's `ai_turn`
 /// or one of its `parallel_turns`, other than `turn`) keeps its approvals.
-/// Account choices and question cards of the same turns close with them,
-/// the cards as [`asking::INTERRUPTED`].
+/// Question cards of the same turns close as [`asking::INTERRUPTED`].
 /// Call in the transaction that ends the turn, or that recovers an
 /// interrupted one, and notify after commit.
 pub async fn expire(
@@ -1175,7 +1172,6 @@ pub async fn expire(
     session: i64,
     turn: i64,
 ) -> Result<(), Fault> {
-    choices::expire(tx, session, turn).await?;
     asking::end(tx, session, turn, asking::INTERRUPTED).await?;
     // Named for the bot that asked, as its `approval_requested` event is: in
     // a group, the member whose turn it was.
