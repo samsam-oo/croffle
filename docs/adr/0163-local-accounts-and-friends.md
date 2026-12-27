@@ -1,6 +1,8 @@
 # 0163 — Local accounts, friends and shared chats
 
 - Status: proposed
+- Superseded in part by [0203](0203-new-chat-starts-fresh.md) (proposed):
+  two-person reuse in item 5 no longer applies to New chat.
 - Date: 2026-12-26
 - Deciders: project owner (details pending)
 - User direction: several people use one engine. The owner, too, uses

@@ -78,6 +78,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   two to eight mutual friends (including you) can chat with zero to eight
   bots total. Several or all can belong to one person
   ([0190](docs/adr/0190-several-people-and-bots-in-one-chat.md), proposed).
+  New chat starts a separate conversation even with the same recipients.
+  "Open existing chat" separately offers an exact match for the selected
+  people and bots. With your own bots, it picks the visible chat with
+  the same lead and latest activity. With friends, it picks the most
+  recently created active local room
+  ([0203](docs/adr/0203-new-chat-starts-fresh.md), proposed).
   A private draft adds no bots automatically. No private history, draft,
   attachments or model choice go into the room. Each bot must be shared
   with every other person. Review missing access for each of your bots.
@@ -3107,6 +3113,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Item | State | Notes |
 |---|---|---|
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime. [0201](docs/adr/0201-import-a-bot.md) drafts local review and explicit creation with disabled skills. |
+| New chat starts fresh | proposed | Owner direction, 2026-12-27: start fresh even with the same group and offer the most recent exact match separately. [0203](docs/adr/0203-new-chat-starts-fresh.md) supersedes two-person reuse in New chat only. |
 | Mobile messenger navigation | proposed | Owner direction, 2026-12-27: separate mobile screens with a navigation bar. [0200](docs/adr/0200-mobile-messenger-navigation.md) drafts the bottom bar and message previews by default below 64rem. |
 | Provider web search and source reading | proposed | Owner direction, 2026-12-27: enable provider research with visible queries and sources, keeping approvals, audit and the interactive browser. [0199](docs/adr/0199-provider-web-search.md) drafts the launch policy and log limits. Open: separate permission. |
 | Dream across chats | proposed | Independent nightly review per bot, richer evidence, note maintenance and actions on ideas endorsed as a direction 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md), [0164](docs/adr/0164-dream-evidence-and-ideas.md)); defaults, limits and approval flow drafted. |

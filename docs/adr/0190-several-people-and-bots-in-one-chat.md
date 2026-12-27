@@ -1,6 +1,8 @@
 # 0190 — Several people and bots in one chat
 
 - Status: proposed
+- Superseded in part by [0203](0203-new-chat-starts-fresh.md) (proposed):
+  two-person reuse in item 1 no longer applies to New chat.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner direction: let several people and several bots participate in the

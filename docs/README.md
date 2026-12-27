@@ -434,6 +434,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0199](adr/0199-provider-web-search.md) | Provider web search and source reading | proposed; owner chose provider research with visible queries and sources alongside the interactive browser. Amends 0021 and 0023 for these tools only |
 | [0200](adr/0200-mobile-messenger-navigation.md) | Mobile messenger navigation | proposed; separate mobile screens with a navigation bar requested. Bottom bar and latest-message previews by default below 64rem drafted; amends 0027, 0103, 0165 and 0172 in part |
 | [0201](adr/0201-import-a-bot.md) | Import a bot from Hermes Agent or OpenManus | proposed; migrate personality, memories and skills, not the runtime. [Local review and import](documents.md#import-a-bot) into a new bot with disabled skills drafted; extends 0186 |
+| [0203](adr/0203-new-chat-starts-fresh.md) | New chat starts fresh | proposed; offer the most recent exact match separately; supersedes automatic reuse in New chat in 0163 and 0190 |
 
 
 ## Adding an ADR

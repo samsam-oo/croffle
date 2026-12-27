@@ -103,9 +103,17 @@ preselected by **To**. Check them again under **My bots** to include
 them. No private history, draft text, attachments or model choice
 go into the room.
 
-**Message** or **Start group chat** opens the room before the first post.
-A two-person chat can reopen an existing room. Each bot must be shared with
-every other person. Choose **Continue** to review missing grants and
+In **New chat**, **Write message** keeps a private draft and **Start new
+chat** opens a fresh shared room before the first post, even with just one
+friend. **Open existing chat** above the main button offers one exact
+match for the selected people and bots. With your own bots it picks the
+visible chat with the same lead and latest activity. With friends it
+picks the most recently created active local room. Ties go to the higher
+ID. Opening that chat sends no message, copies no draft and shares no bot.
+**Friends → Message** can still reopen a two-person conversation.
+
+Each bot must be shared with every other person.
+Choose **Review sharing** to review missing grants and
 optional **Private instructions** separately for each bot you own.
 In **New chat**, only **Share and start chat** sends [new grants](../docs/security.md#local-room-access)
 with the room request. They let the listed friends, not their bots, ask
