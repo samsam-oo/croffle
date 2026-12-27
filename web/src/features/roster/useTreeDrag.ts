@@ -32,8 +32,6 @@ const HOVER_OPEN_MS = 600;
 const EDGE_PX = 48;
 /** Pixels scrolled each frame while a touch drag rests at an edge. */
 const EDGE_STEP_PX = 8;
-/** How much of a folder row's height, at either end, is beside the folder. */
-const BESIDE_FOLDER = 0.25;
 
 const PASTE = /Mac|iPhone|iPad/u.test(navigator.userAgent)
   ? "Command+V"
@@ -124,13 +122,12 @@ function titleOf(explorer: Explorer, item: ChatRoot): string | null {
 }
 
 /** Where a drop lands with the pointer at `y` over the row of `item`. */
-function markAt(row: Element, y: number, item: ChatRoot, open: boolean): Mark {
+function markAt(row: Element, y: number, item: ChatRoot): Mark {
   const rect = row.getBoundingClientRect();
   const at = (y - rect.top) / rect.height;
   if (item.kind === "chat") return at < 0.5 ? "before" : "after";
-  if (at < BESIDE_FOLDER) return "before";
-  // Below an open folder's row its contents begin.
-  return at >= 1 - BESIDE_FOLDER && !open ? "after" : "into";
+  if (at < 1 / 3) return "before";
+  return at < 2 / 3 ? "into" : "after";
 }
 
 /**
@@ -448,8 +445,7 @@ export function useTreeDrag({
           at = pinned;
         }
       } else if (under !== null && item !== null) {
-        const open = item.kind === "folder" && now.isOpen(item.id);
-        const mark = markAt(under, y, item, open);
+        const mark = markAt(under, y, item);
         if (changesOn(now.explorer, held, item, mark).length > 0) {
           at = { item, mark };
         }
@@ -596,8 +592,7 @@ export function useTreeDrag({
     /** Where a mouse drag over this row would land, if it may. */
     const markOf = (event: DragEvent<HTMLElement>): Mark | null => {
       if (live?.by !== "mouse") return null;
-      const open = item.kind === "folder" && isOpen(item.id);
-      const mark = markAt(event.currentTarget, event.clientY, item, open);
+      const mark = markAt(event.currentTarget, event.clientY, item);
       return changesOn(explorer, live.held, item, mark).length > 0
         ? mark
         : null;
