@@ -27,6 +27,7 @@ use sqlx::PgPool;
 use crate::fakes::{Fakes, Model, TOKEN_A, TOKEN_B};
 use crate::support::{self, RawResponse, TestDb, TestServer};
 
+mod bot_import;
 mod default_model;
 
 const JSON: &str = "Content-Type: application/json";

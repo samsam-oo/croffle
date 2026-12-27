@@ -28,7 +28,6 @@ import { useLocalAction } from "../chat/manageLocal";
 import { namesOf, type Recipients } from "../chat/recipients";
 import {
   NEW_CHAT_TITLE,
-  type BotModel,
   type ChatFolder,
   type ChatRoom,
   type ChatRoot,
@@ -37,6 +36,7 @@ import {
   type TreeChange,
 } from "../connection";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
+import type { CreateBot } from "../bots/useCreateBot";
 import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
 import { CroffleMark } from "../shell/CroffleMark";
@@ -251,7 +251,7 @@ export function Roster({
   /** Opens the draft of a new chat. */
   readonly onNewChat: () => void;
   /** Creates a bot of that name, answered by `model` if one was picked. */
-  readonly onCreateBot: (name: string, model?: BotModel) => void;
+  readonly onCreateBot: CreateBot["create"];
   /** Brings the list into view for a change a bot was allowed to make in it. */
   readonly onReveal?: (() => void) | undefined;
   /** Scrolls in above the list, under the header. */

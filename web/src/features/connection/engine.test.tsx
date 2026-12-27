@@ -32,6 +32,8 @@ import { nativeNotifications } from "../../nativeNotifications";
 import { haptic } from "../../ios";
 import { subscribeLiveNotifications } from "../../liveNotifications";
 import { clearKey, loadKey, saveKey } from "../storage";
+import { CreateBotDialog } from "../bots/CreateBotDialog";
+import { useCreateBot } from "../bots/useCreateBot";
 import { Roster } from "../roster/Roster";
 import { RequestError, listDevices, loadTree, revokeDevice } from "./http";
 import {
@@ -442,7 +444,7 @@ describe("pairing and authentication", () => {
     latest().open();
     latest().receive(ready(2n, 0n));
     await settle();
-    engine.createBot("Helper", vi.fn());
+    void engine.createBot("Helper", vi.fn());
     void engine.grant(3, 1);
     engine.revoke(3);
     await settle();
@@ -2366,7 +2368,7 @@ describe("api actions", () => {
     const { engine } = await online();
     const before = calls.length;
     const onCreated = vi.fn<(sessionId: bigint) => void>();
-    engine.createBot("  Helper ", onCreated);
+    void engine.createBot("  Helper ", onCreated);
     expect(onCreated).not.toHaveBeenCalled();
     await settle();
     expect(onCreated).toHaveBeenCalledExactlyOnceWith(9007199254740993n);
@@ -2379,6 +2381,117 @@ describe("api actions", () => {
     ]);
   });
 
+  it("keeps a refused import for review and opens only the retried bot's session", async () => {
+    const onListed = vi.fn<(botId: number) => void>();
+    function NewBot() {
+      const engine = useEngine();
+      const online = engine.status === "online";
+      const { create } = useCreateBot(engine, online, onListed);
+      return (
+        <CreateBotDialog
+          engineKey={engine.key}
+          ai={{
+            state: {
+              accounts: [
+                {
+                  id: 3,
+                  provider: "codex",
+                  label: "Work",
+                  status: "signed_in",
+                  lastCheck: 1,
+                  accountLabel: null,
+                },
+              ],
+              bots: [],
+            },
+            reload: () => Promise.resolve(),
+            applyBot: vi.fn(),
+          }}
+          disabled={!online}
+          onCreate={create}
+        />
+      );
+    }
+
+    vi.mocked(loadKey).mockResolvedValue(KEY);
+    render(<NewBot />);
+    await act(settle);
+    act(() => {
+      latest().open();
+      latest().receive(ready(2n, 0n));
+    });
+    await act(settle);
+
+    const path = "/api/bots/import";
+    route("POST", path, 400, `{"error":"invalid"}`);
+    const before = calls.length;
+    const button = (name: string) => screen.getByRole("button", { name });
+    fireEvent.click(button("New bot"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Bot name" }), {
+      target: { value: "  Scout  " },
+    });
+    fireEvent.click(button("Import from Hermes or OpenManus"));
+    fireEvent.change(screen.getByLabelText("Choose files"), {
+      target: { files: [new File(["Original"], "MEMORY.md")] },
+    });
+    await act(settle);
+    const trust = { name: "I reviewed and trust the selected text" };
+    fireEvent.click(screen.getByRole("checkbox", trust));
+    expect(calls.slice(before)).toEqual([]);
+    fireEvent.click(button("Create bot"));
+    await act(settle);
+    expect(calls.slice(before)).toMatchObject([
+      { method: "POST", url: path, authorization: `Bearer ${KEY}` },
+    ]);
+    expect(JSON.parse(calls[before]?.body ?? "null")).toEqual({
+      name: "Scout",
+      memory: "Original",
+    });
+    expect(onListed).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", { name: "New bot" });
+    expect(within(dialog).getByRole("alert")).not.toBeEmptyDOMElement();
+    const memory = within(dialog).getByRole("textbox", { name: "Memory" });
+    expect(memory).toHaveValue("Original");
+
+    route(
+      "POST",
+      "/api/ai/models",
+      200,
+      `{"models":[{"id":"model-a","label":"Model A","efforts":[],"fast":false,"default":false}]}`,
+    );
+    fireEvent.change(memory, { target: { value: "Corrected" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "AI account" }));
+    fireEvent.click(screen.getByRole("option", { name: "Work (Codex)" }));
+    await act(settle);
+    fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+    fireEvent.click(screen.getByRole("option", { name: "Model A" }));
+    fireEvent.click(screen.getByRole("checkbox", trust));
+
+    route("POST", path, 201, `{"session_id":9007199254740993}`);
+    route(
+      "GET",
+      "/api/bots",
+      200,
+      `[{"id":2,"name":"Scout","session_id":9007199254740992},{"id":3,"name":"Scout","session_id":9007199254740993}]`,
+    );
+    const retry = calls.length;
+    fireEvent.click(button("Create bot"));
+    await act(settle);
+    act(published);
+    expect(calls.slice(retry).map(({ method, url }) => [method, url])).toEqual([
+      ["POST", path],
+      ["GET", "/api/bots"],
+      ["GET", "/api/chat/tree"],
+    ]);
+    expect(JSON.parse(calls[retry]?.body ?? "null")).toEqual({
+      name: "Scout",
+      ai: { account_id: 3, model: "model-a" },
+      memory: "Corrected",
+    });
+    expect(dialog).not.toBeInTheDocument();
+    expect(onListed).toHaveBeenCalledExactlyOnceWith(3);
+  });
+
   it.each([
     ["a model", "model-a"],
     ["Auto", ""],
@@ -2387,7 +2500,7 @@ describe("api actions", () => {
     const { engine } = await online();
     const before = calls.length;
     const onCreated = vi.fn<(sessionId: bigint) => void>();
-    engine.createBot("Helper", onCreated, { accountId: 3, model });
+    void engine.createBot("Helper", onCreated, { accountId: 3, model });
     await settle();
     expect(onCreated).toHaveBeenCalledExactlyOnceWith(2n);
     expect(
@@ -2412,7 +2525,7 @@ describe("api actions", () => {
       route("POST", "/api/bots", status, body);
       const { engine, state } = await online();
       const onCreated = vi.fn<(sessionId: bigint) => void>();
-      engine.createBot("Helper", onCreated);
+      void engine.createBot("Helper", onCreated);
       await settle();
       expect(onCreated).not.toHaveBeenCalled();
       expect(state().error).toBe(message);
@@ -2429,7 +2542,10 @@ describe("api actions", () => {
       route("POST", "/api/bots", status, `{"error":"${code}"}`);
       const { engine, state } = await online();
       const onCreated = vi.fn<(sessionId: bigint) => void>();
-      engine.createBot("Helper", onCreated, { accountId: 3, model: "model-a" });
+      void engine.createBot("Helper", onCreated, {
+        accountId: 3,
+        model: "model-a",
+      });
       await settle();
       expect(onCreated).not.toHaveBeenCalled();
       expect(state().error).toBe(message);
@@ -2440,7 +2556,7 @@ describe("api actions", () => {
     route("POST", "/api/bots", 201, `{"session_id":2}`);
     const { engine } = await online();
     const onCreated = vi.fn<(sessionId: bigint) => void>();
-    engine.createBot("Helper", onCreated);
+    void engine.createBot("Helper", onCreated);
     engine.disconnect();
     await settle();
     expect(calls.some((call) => call.method === "POST")).toBe(true);

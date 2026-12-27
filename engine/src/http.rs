@@ -1,7 +1,7 @@
 //! HTTP routes and request hardening.
 //!
 //! Routes: `/healthz` (readiness), `GET /api/app-versions` (mobile minimums),
-//! `POST /api/pair`, `GET`/`POST /api/bots`,
+//! `POST /api/pair`, `GET`/`POST /api/bots`, `POST /api/bots/import`,
 //! `GET`/`POST /api/accounts` and `GET`/`POST /api/social`,
 //! `POST /api/nodes/pair` and `GET`/`POST /api/nodes/linked` (see
 //! [`crate::api`]), `GET`/`POST /api/people`, `GET /api/people/pending` and
@@ -61,7 +61,8 @@
 //! form of `/oauth/token`, and the picture of `POST /api/chat/images`
 //! (bounded by `images::MAX_BYTES`) included, accept a request body, bounded by
 //! [`MAX_JSON_BYTES`] except for `/api/documents` and `/api/bots/profile`, bounded by
-//! [`MAX_DOCUMENT_BYTES`], `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
+//! [`MAX_DOCUMENT_BYTES`], `/api/bots/import`, bounded by [`MAX_BOT_IMPORT_BYTES`],
+//! `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
 //! `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
 //! `/api/ai/dreams`, bounded by [`MAX_IDEA_BYTES`],
 //! `/api/nodes/{id}/scopes`, bounded by [`MAX_NODE_GRANT_BYTES`],
@@ -140,6 +141,8 @@ pub const MAX_URI_LEN: usize = 2048;
 pub const MAX_JSON_BYTES: usize = 1024;
 /// Largest JSON body of `POST /api/documents` or `POST /api/bots/profile`, in bytes.
 pub const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
+/// Largest JSON body of `POST /api/bots/import`, in bytes.
+pub const MAX_BOT_IMPORT_BYTES: usize = 1024 * 1024;
 /// Largest accepted JSON request body of `POST /api/ai/settings`, in bytes:
 /// a bot's largest AI order ([`MAX_STEPS`](crate::settings::MAX_STEPS)
 /// steps of the longest provider, account IDs, models, and efforts, all in
@@ -473,6 +476,10 @@ pub fn router(state: AppState) -> Router {
             get(account(api::bots))
                 .post(account(api::create_bot))
                 .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/bots/import",
+            post(account(api::import_bot)).fallback(method_not_allowed),
         )
         .route(
             "/api/bots/profile",
@@ -1063,6 +1070,8 @@ fn body_limit(path: &str) -> Option<usize> {
     };
     if matches!(path, "/api/documents" | "/api/bots/profile") {
         Some(MAX_DOCUMENT_BYTES)
+    } else if path == "/api/bots/import" {
+        Some(MAX_BOT_IMPORT_BYTES)
     } else if path == "/api/manage" {
         Some(MAX_MANAGE_BYTES)
     } else if path == "/api/ai/settings" {

@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type { BotModel, Engine } from "../connection";
+import type { BotImport } from "./botImport";
 
 /** One use of `create`, for the engine paired then. */
 interface Request {
@@ -10,7 +11,11 @@ interface Request {
 /** Creates bots, and tells which one to open. */
 export interface CreateBot {
   /** Without `ai`, the engine's default account and model apply. */
-  readonly create: (name: string, ai?: BotModel) => void;
+  readonly create: (
+    name: string,
+    ai?: BotModel,
+    imported?: BotImport,
+  ) => Promise<string | null> | undefined;
   /** Leaves the bot being created alone, as the user went elsewhere. */
   readonly forget: () => void;
 }
@@ -48,17 +53,18 @@ export function useCreateBot(
   }, [created, listedId]);
 
   return {
-    create(name, ai) {
+    create(name, ai, imported) {
       const request = { key };
       wanted.current = request;
       const onCreated = (sessionId: bigint) => {
         setCreated({ request, sessionId });
       };
-      if (ai === undefined) {
-        createBot(name, onCreated);
-      } else {
-        createBot(name, onCreated, ai);
+      if (imported !== undefined) {
+        return createBot(name, onCreated, ai, imported);
       }
+      return ai === undefined
+        ? createBot(name, onCreated)
+        : createBot(name, onCreated, ai);
     },
     forget() {
       wanted.current = null;

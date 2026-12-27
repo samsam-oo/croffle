@@ -69,7 +69,7 @@ use crate::{Fault, guard};
 const MAX_TITLE_CHARS: usize = 180;
 const MAX_SUMMARY_BYTES: usize = 2 * 1024;
 const MAX_CONTENT_BYTES: usize = 64 * 1024;
-const MAX_CONTEXT_BYTES: usize = 8 * 1024;
+pub(super) const MAX_CONTEXT_BYTES: usize = 8 * 1024;
 const MAX_CONTEXT_SUMMARY_BYTES: usize = 512;
 const MAX_TAGS: usize = 32;
 const MAX_TAG_CHARS: usize = 64;
@@ -984,7 +984,7 @@ fn normalize(mut change: Change) -> Result<Change, Fault> {
 }
 
 /// Free text of at most `max` bytes; PostgreSQL text holds no NUL.
-fn text(value: &str, max: usize) -> Result<(), Fault> {
+pub(super) fn text(value: &str, max: usize) -> Result<(), Fault> {
     if value.len() > max || value.contains('\0') {
         return Err(Fault::Invalid);
     }

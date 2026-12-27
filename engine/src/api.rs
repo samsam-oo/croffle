@@ -31,6 +31,9 @@
 //!   the account's provider. An unknown account or a malformed model is
 //!   `invalid` and an account not signed in is `conflict`; neither adds a
 //!   bot.
+//! - `POST /api/bots/import` adds a new bot as above with at least one of
+//!   `soul`, `memory` (Markdown), or `skills` (up to 64 disabled drafts
+//!   with `title`, `summary`, and `content`). Nothing is imported on error.
 //! - `GET /api/devices` lists every active device and node, oldest first,
 //!   as `[{"id":n,"kind":"device"|"node","paired_at":ms,
 //!   "last_ip":"…"|null,"client":"…"|null,"last_connected_at":ms|null,
@@ -71,8 +74,9 @@
 //! `Authorization: Bearer <key>` of an active device; node keys are
 //! refused. Request bodies must be
 //! `application/json`, at most
-//! [`MAX_JSON_BYTES`](crate::http::MAX_JSON_BYTES), and contain exactly the
-//! documented fields. Errors are `{"error":"<code>"}` (see
+//! [`MAX_JSON_BYTES`](crate::http::MAX_JSON_BYTES) (for bot import,
+//! [`http::MAX_BOT_IMPORT_BYTES`]), and contain exactly the documented
+//! fields. Errors are `{"error":"<code>"}` (see
 //! [`Fault::code`]); keys, tokens, and names are never logged.
 
 use std::marker::PhantomData;
@@ -91,6 +95,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::Fault;
 use crate::ai::data::BotModel;
 use crate::auth::{Contact, DeviceInfo, Kind};
+use crate::documents::import::{BotImport, Skill};
 use crate::events::Bound;
 use crate::http::{self, AppState, MAX_JSON_BYTES};
 use crate::ingress::ClientAddr;
@@ -122,9 +127,31 @@ struct CreateBot {
     ai: Option<BotModel>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportRequest {
+    name: String,
+    #[serde(default, deserialize_with = "optional_object")]
+    ai: Option<BotModel>,
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    soul: Option<String>,
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    memory: Option<String>,
+    #[serde(default)]
+    skills: Vec<Skill>,
+}
+
 /// A field that may be absent but must otherwise be a JSON object: neither
 /// `null` nor an array, which a derived struct alone would also accept.
 pub(crate) fn optional_object<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    object(de).map(Some)
+}
+
+pub(crate) fn object<'de, D, T>(de: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -143,7 +170,7 @@ where
         }
     }
 
-    de.deserialize_map(Object(PhantomData)).map(Some)
+    de.deserialize_map(Object(PhantomData))
 }
 
 #[derive(Serialize)]
@@ -370,6 +397,30 @@ pub(crate) async fn create_bot(State(state): State<AppState>, request: Request) 
         Err(response) => return response,
     };
     match state.chat.create_with(device, &body.name, body.ai).await {
+        Ok(session_id) => respond(StatusCode::CREATED, &Created { session_id }),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `POST /api/bots/import`. Only a device may submit the reviewed text.
+pub(crate) async fn import_bot(State(state): State<AppState>, request: Request) -> Response {
+    let device = match device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    let body: ImportRequest = match read_json_within(request, http::MAX_BOT_IMPORT_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let import = match BotImport::new(body.soul, body.memory, &body.skills) {
+        Ok(import) => import,
+        Err(fault) => return http::fault(fault),
+    };
+    match state
+        .chat
+        .create_seeded(device, &body.name, body.ai, Some(import))
+        .await
+    {
         Ok(session_id) => respond(StatusCode::CREATED, &Created { session_id }),
         Err(fault) => http::fault(fault),
     }

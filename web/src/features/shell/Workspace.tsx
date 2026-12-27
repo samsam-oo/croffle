@@ -16,7 +16,6 @@ import { pickFor, useChatModels } from "../ai/ChatAiModel";
 import {
   primaryTree,
   type Bot,
-  type BotModel,
   type ChatRoom,
   type ChatTree,
   type Engine,
@@ -38,7 +37,7 @@ import {
 import { reveal } from "../chat/text";
 import { NEW_SESSION, useNewChat } from "../chat/useNewChat";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
-import { useCreateBot } from "../bots/useCreateBot";
+import { type CreateBot, useCreateBot } from "../bots/useCreateBot";
 import type { Item } from "../inbox/api";
 import { CriticalCard } from "../inbox/CriticalCard";
 import { Inbox, InboxButton } from "../inbox/Inbox";
@@ -196,7 +195,7 @@ function EmptyConversation({
   readonly ai: AiView;
   /** The engine's tree, and with it its bots, are known. */
   readonly loaded: boolean;
-  readonly onCreateBot: (name: string, model?: BotModel) => void;
+  readonly onCreateBot: CreateBot["create"];
 }) {
   if (!loaded || engine.status !== "online" || engine.bots.length > 0) {
     return null;

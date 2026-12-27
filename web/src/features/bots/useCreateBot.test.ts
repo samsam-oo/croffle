@@ -16,6 +16,7 @@ function setup() {
   const onListed = vi.fn<(botId: number) => void>();
   const createBot: Engine["createBot"] = (_name, onCreated) => {
     acks.push(onCreated);
+    return undefined;
   };
   const initialProps = {
     key: "a",
@@ -32,7 +33,7 @@ function setup() {
     onListed,
     create: () => {
       act(() => {
-        result.current.create("Ada");
+        void result.current.create("Ada");
       });
     },
     forget: () => {

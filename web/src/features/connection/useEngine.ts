@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { Engine } from "./types";
 
-import { EngineClient, type Snapshot } from "./client";
+import { EngineClient, MESSAGES, type Snapshot } from "./client";
 import { RequestError } from "./http";
 
 type Actions = Omit<Required<Engine>, keyof Snapshot>;
@@ -35,8 +35,10 @@ function forPairing(client: EngineClient, key: string): Actions {
     revoke: (id) => {
       if (current()) client.revoke(id);
     },
-    createBot: (...args) => {
-      if (current()) client.createBot(...args);
+    createBot: (name, onCreated, ai, imported) => {
+      if (current()) return client.createBot(name, onCreated, ai, imported);
+      if (imported === undefined) return undefined;
+      return Promise.resolve(MESSAGES.notConnected);
     },
     refresh: () => {
       if (current()) client.refresh();

@@ -5,6 +5,7 @@
  */
 import { create } from "@bufbuild/protobuf";
 
+import type { BotImport } from "../bots/botImport";
 import type {
   Bot,
   BotModel,
@@ -35,6 +36,9 @@ import { isPlacement } from "./tree";
 
 /** Largest response body read. */
 const MAX_BODY_BYTES = 1024 * 1024;
+/** Limit on the serialized request, including JSON escapes and model choice. */
+const MAX_BOT_IMPORT_BYTES = 1024 * 1024;
+const BOT_IMPORT_PATH = "/api/bots/import";
 /**
  * Largest chat history reply: a full page whose texts are escaped at worst
  * (`\u0000` is 6 bytes per text byte) still fits.
@@ -478,10 +482,18 @@ async function exchange(
   if (body !== undefined) {
     headers.set("Content-Type", file ? body.type : "application/json");
   }
+  const payload = body === undefined ? null : file ? body : serialize(body);
+  if (
+    path === BOT_IMPORT_PATH &&
+    typeof payload === "string" &&
+    encoder.encode(payload).length > MAX_BOT_IMPORT_BYTES
+  ) {
+    throw new RequestError(413, "payload_too_large");
+  }
   const response = await fetch(path, {
     method,
     headers,
-    body: body === undefined ? null : file ? body : serialize(body),
+    body: payload,
     cache: "no-store",
     credentials: "same-origin",
     redirect: "error",
@@ -619,22 +631,30 @@ export async function listBots(key: string): Promise<Bot[]> {
 }
 
 /**
- * `POST /api/bots`: adds a bot, with `ai` as its model if given; resolves to
- * its primary session's ID.
+ * Adds a bot and resolves to its primary session's ID. Send only the
+ * reviewed document fields, never local file names or preview metadata.
  */
 export async function createBot(
   key: string,
   name: string,
   ai?: BotModel,
+  imported?: BotImport,
 ): Promise<bigint> {
-  const fields = record(
-    await request("POST", "/api/bots", key, {
-      name,
-      ...(ai === undefined
-        ? {}
-        : { ai: { account_id: ai.accountId, model: ai.model } }),
-    }),
-  );
+  const path = imported === undefined ? "/api/bots" : BOT_IMPORT_PATH;
+  const body: Record<string, Body> = { name };
+  if (ai !== undefined) {
+    body["ai"] = { account_id: ai.accountId, model: ai.model };
+  }
+  if (imported?.soul !== undefined) body["soul"] = imported.soul;
+  if (imported?.memory !== undefined) body["memory"] = imported.memory;
+  if (imported?.skills !== undefined) {
+    body["skills"] = imported.skills.map(({ title, summary, content }) => ({
+      title,
+      summary,
+      content,
+    }));
+  }
+  const fields = record(await request("POST", path, key, body));
   return int64(fields["session_id"], 1n);
 }
 

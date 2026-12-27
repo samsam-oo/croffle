@@ -31,6 +31,7 @@ import { haptic, inIosApp } from "../../ios";
 import { type LiveEvent, notifyLive } from "../../liveNotifications";
 import { canChangeServer } from "../../server";
 import { cancelTurn } from "../ai/api";
+import type { BotImport } from "../bots/botImport";
 import { disconnectNotifications } from "../settings/notificationPlatform";
 import { clearKey, loadKey, saveKey } from "../storage";
 import { PairingStore } from "../storage/pairing";
@@ -255,6 +256,19 @@ function botModelMessage({ status, code }: api.RequestError): string {
       return MESSAGES.botModel;
     default:
       return codeMessage(code);
+  }
+}
+
+function botImportMessage(error: api.RequestError): string {
+  switch (error.status) {
+    case 400:
+      return "The engine refused the import. Check the selected text for credentials, and review the bot name and AI choice.";
+    case 413:
+      return "The import is over 1 MiB. Shorten the text or select fewer skills.";
+    case 404:
+      return "This engine does not support bot imports. Update the engine and try again.";
+    default:
+      return botModelMessage(error);
   }
 }
 
@@ -643,23 +657,41 @@ export class EngineClient {
     name: string,
     onCreated: (sessionId: bigint) => void,
     ai?: BotModel,
-  ): void => {
+    imported?: BotImport,
+  ): Promise<string | null> | undefined => {
     const checked = checkedName(name);
     if (checked === null) {
+      if (imported !== undefined) return Promise.resolve(MESSAGES.invalid);
       this.#error = MESSAGES.invalid;
       this.#emit();
-      return;
+      return undefined;
     }
-    void this.#act(
-      (key) => api.createBot(key, checked, ai),
+    // A change of workspace can end the request without reporting an
+    // error to the previous pairing.
+    let failure: string = MESSAGES.notConnected;
+    const showImportFailure = (message: string) => {
+      failure =
+        message === MESSAGES.requestFailed
+          ? "Could not confirm the import. Check your bot list before trying again."
+          : message;
+      return true;
+    };
+    const explain = ai === undefined ? undefined : botModelMessage;
+    const result = this.#act(
+      (key) => api.createBot(key, checked, ai, imported),
       (sessionId) => {
         this.#fetch("bots");
         this.#fetch("tree");
         onCreated(sessionId);
       },
-      undefined,
-      ai === undefined ? undefined : botModelMessage,
+      imported === undefined ? undefined : showImportFailure,
+      imported === undefined ? explain : botImportMessage,
     );
+    if (imported === undefined) {
+      void result;
+      return undefined;
+    }
+    return result.then((ok) => (ok ? null : failure));
   };
 
   readonly refresh = (): void => {

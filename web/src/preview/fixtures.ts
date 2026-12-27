@@ -1097,7 +1097,10 @@ function createDemo() {
           devices: state.devices.filter(left),
         });
       },
-      createBot: (name, onCreated, ai) => {
+      createBot: (name, onCreated, ai, imported) => {
+        if (imported !== undefined) {
+          return Promise.resolve("Connect to an engine to import a bot.");
+        }
         const id = nextId(state.bots);
         const session = nextId(state.chats);
         addBotAi(id, ai);
@@ -1108,6 +1111,7 @@ function createDemo() {
           order: [{ kind: "chat", id: session }, ...state.order],
         });
         onCreated(BigInt(session));
+        return undefined;
       },
       changeTree: (...changes) => {
         let id = 0;
