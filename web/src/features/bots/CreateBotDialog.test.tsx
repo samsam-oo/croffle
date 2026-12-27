@@ -110,7 +110,7 @@ function folderFile(path: string, text: string) {
   return file;
 }
 
-function manualNode() {
+function nodeWithBots(folders = ["Exports/Scout"]) {
   return vi
     .fn<typeof fetch>()
     .mockResolvedValueOnce(
@@ -118,7 +118,7 @@ function manualNode() {
         { id: 3, name: "Desk", online: true, scopes: 2, effective: 2 },
       ]),
     )
-    .mockResolvedValueOnce(Response.json({ folders: [], truncated: false }));
+    .mockResolvedValueOnce(Response.json({ folders, truncated: false }));
 }
 
 function delayRead(file: File) {
@@ -283,7 +283,7 @@ describe("CreateBotDialog", () => {
         return [stale];
       });
     show([]);
-    vi.stubGlobal("fetch", manualNode());
+    vi.stubGlobal("fetch", nodeWithBots());
     await startImport(user);
     await user.click(loadBot());
     await screen.findByRole("textbox", { name: "Personality" });
@@ -293,7 +293,9 @@ describe("CreateBotDialog", () => {
     expect(review()).toBeDisabled();
     expect(submit()).toBeDisabled();
     await pickOption(user, sourcePicker(), "Node · Desk");
-    await screen.findByRole("textbox", { name: "Folder on node" });
+    expect(
+      await screen.findByRole("button", { name: "Load from node" }),
+    ).toBeEnabled();
     await act(async () => {
       await stream.writable.close();
       await wait;
@@ -667,14 +669,16 @@ describe("CreateBotDialog", () => {
   it("ignores a local read that finishes after switching to a node", async () => {
     const user = userEvent.setup();
     show([]);
-    vi.stubGlobal("fetch", manualNode());
+    vi.stubGlobal("fetch", nodeWithBots());
     await startImport(user);
     const slow = folderFile("Exports/Bot/SOUL.md", "Private");
     const finish = delayRead(slow);
     await user.upload(screen.getByLabelText("Choose folder"), slow);
     expect(screen.getByText("Reading files…")).toBeVisible();
     await pickOption(user, sourcePicker(), "Node · Desk");
-    await screen.findByRole("textbox", { name: "Folder on node" });
+    expect(
+      await screen.findByRole("button", { name: "Load from node" }),
+    ).toBeEnabled();
     await act(finish);
     expect(screen.queryByText("Reading files…")).not.toBeInTheDocument();
     expect(
@@ -686,7 +690,7 @@ describe("CreateBotDialog", () => {
   it("requires new consent when node files are added to a local selection", async () => {
     const user = userEvent.setup();
     const { onCreate } = show([]);
-    const fetcher = manualNode()
+    const fetcher = nodeWithBots(["Exports/Scout", "Exports/Helper"])
       .mockResolvedValueOnce(
         Response.json({ files: [{ path: "MEMORY.md", size: 4 }] }),
       )
@@ -708,11 +712,9 @@ describe("CreateBotDialog", () => {
     await user.click(review());
     await pickOption(user, sourcePicker(), "Node · Desk");
     expect(submit()).toBeDisabled();
-    const manual = await screen.findByRole("textbox", {
-      name: "Folder on node",
-    });
+    const bots = await screen.findByRole("combobox", { name: "Detected bot" });
     await user.click(review());
-    await user.type(manual, "Export{Enter}");
+    await pickOption(user, bots, "Helper");
     expect(onCreate).not.toHaveBeenCalled();
     expect(review()).not.toBeChecked();
     await user.click(review());

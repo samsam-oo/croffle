@@ -380,34 +380,21 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
           multiple
           onChange={choose}
         />
-        <div
-          className="contents"
-          onKeyDown={(event) => {
-            // Return in a node path must not submit a previously reviewed import.
-            if (
-              event.key === "Enter" &&
-              event.target instanceof HTMLInputElement &&
-              !event.nativeEvent.isComposing
-            )
-              event.preventDefault();
+        <NodeImportSource
+          key={nodeKey}
+          engineKey={engineKey}
+          onFiles={load}
+          onSourceChange={resetSource}
+          onPendingChange={nodePending}
+          onLocalChange={(active) => {
+            if (active && hasDesktopImport()) {
+              discover();
+            } else {
+              setDesktop(null);
+              setLocal(active ? [] : null);
+            }
           }}
-        >
-          <NodeImportSource
-            key={nodeKey}
-            engineKey={engineKey}
-            onFiles={load}
-            onSourceChange={resetSource}
-            onPendingChange={nodePending}
-            onLocalChange={(active) => {
-              if (active && hasDesktopImport()) {
-                discover();
-              } else {
-                setDesktop(null);
-                setLocal(active ? [] : null);
-              }
-            }}
-          />
-        </div>
+        />
         {pending === "finding" ? (
           <p role="status" className="text-sm text-muted-foreground">
             Finding local bots…

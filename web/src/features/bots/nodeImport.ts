@@ -20,14 +20,14 @@ export function nodeImportProblem(error: unknown): string {
       case 409:
         return "Close Hermes so it can finish saving state.db, then try again.";
       case 413:
-        return "Choose a smaller folder. Load up to 4,096 files and 128 MiB at once.";
+        return "This bot exceeds the import limit of 4,096 files or 128 MiB.";
       case 403:
         return "Check Files access. If the folder is protected, copy the export to a visible folder inside the shared root.";
       case 503:
-        return "Check that the node is connected and up to date, or try a smaller folder.";
+        return "Check that the node is connected and up to date.";
     }
   }
-  return "Could not read the node files. Check the connection and folder, then try again.";
+  return "Could not read the node files. Check the connection and try again.";
 }
 
 const EXCLUDED =
@@ -59,7 +59,7 @@ export function validPath(path: string, folder: boolean): boolean {
   );
 }
 
-export function validFolder(folder: string): boolean {
+function validFolder(folder: string): boolean {
   return folder === "" || validPath(folder, true);
 }
 

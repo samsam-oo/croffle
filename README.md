@@ -950,8 +950,9 @@ like tabs, in an order you set and your devices share (proposed
   In a browser, on mobile or in an older app, drop exported files or a
   folder where supported, or choose individual files. No folder is required.
   To search a connected computer with **Files** access, choose its name
-  under **Source**. The search sends matching folder names through the
-  engine, not files. Check the folder or enter its path by hand.
+  under **Source**. The search sends matching folder paths through the
+  engine, not files. A single match is selected automatically. If several
+  bots match, choose one by name under **Detected bot**. No path is needed.
   **Load from node** sends raw files through the engine **before** review.
   Turn on **Include chat history** only if you're willing to transfer
   whole session files and possibly a full database.
