@@ -295,14 +295,6 @@ export function TreeRow({
             hover:bg-muted
             max-lg:rounded-xl
           `,
-          // During a drag the full line, including tools and side gutters,
-          // takes drops. Its children and nested rows keep their own layout.
-          drag !== undefined &&
-            `
-              group-data-dragging/roster:after:absolute
-              group-data-dragging/roster:after:-inset-x-2
-              group-data-dragging/roster:after:inset-y-0
-            `,
           !current &&
             !dropping &&
             folder &&
@@ -570,10 +562,7 @@ export function TreeRow({
         <span
           aria-hidden="true"
           data-drop-after={rowKey}
-          className="
-            pointer-events-none absolute -inset-x-2 -bottom-2 h-2
-            group-data-dragging/roster:pointer-events-auto
-          "
+          className="pointer-events-none absolute inset-x-0 -bottom-2 h-2"
         />
       ) : null}
       {/* Where a dragged item lands: above the row, or below it and

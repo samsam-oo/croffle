@@ -72,7 +72,7 @@ type Spot = Over | boolean;
 export interface TreeDrag {
   /** The valid row a drag rests on. */
   readonly over: Over | null;
-  /** Enables the wider drop targets only for a drag, not a cut. */
+  /** Whether a row is being dragged, not just cut. */
   readonly dragging: boolean;
   /** Whether the drag can use the pin targets. */
   readonly draggingChat: boolean;
@@ -108,14 +108,41 @@ function titleOf(explorer: Explorer, item: ChatRoot): string | null {
   return shown.get(item.id)?.title ?? null;
 }
 
-/** Where a drop lands with the pointer at `y` over the row of `item`. */
-function markAt(row: Element, y: number, item: ChatRoot): Mark {
-  if (row.hasAttribute("data-drop-after")) return "after";
-  const rect = row.getBoundingClientRect();
-  const at = (y - rect.top) / rect.height;
-  if (item.kind === "chat") return at < 0.5 ? "before" : "after";
+/** The rows in display order and the held item's neighbors in its section. */
+interface Targets {
+  readonly list: HTMLElement;
+  readonly lines: NodeListOf<HTMLElement>;
+  readonly above: ChatRoot | undefined;
+  readonly below: ChatRoot | undefined;
+}
+
+function targetsIn(
+  list: HTMLElement,
+  explorer: Explorer,
+  held: ChatRoot,
+): Targets | null {
+  const section = explorer.sectionOf(held);
+  if (section === null) return null;
+  const items = explorer.items(section);
+  const at = placeOf(items, held);
+  return {
+    list,
+    lines: list.querySelectorAll<HTMLElement>(
+      '[data-drop-line]:not([data-drop-line=""]), [data-drop-after], [data-pin-target]',
+    ),
+    above: items[at - 1],
+    below: items[at + 1],
+  };
+}
+
+/** The center of an adjacent chat means crossing it, not the current seam. */
+function markAt({ above, below }: Targets, at: number, item: ChatRoot): Mark {
   if (at < 1 / 3) return "before";
-  return at < 2 / 3 ? "into" : "after";
+  if (at >= 2 / 3) return "after";
+  if (item.kind === "folder") return "into";
+  if (above?.kind === "chat" && above.id === item.id) return "before";
+  if (below?.kind === "chat" && below.id === item.id) return "after";
+  return at < 0.5 ? "before" : "after";
 }
 
 /**
@@ -166,23 +193,55 @@ function pinChanges(
     : [{ op: "pin", id: chat.id, pinned }];
 }
 
-/** A lifted card ignores hits. The line beneath includes the tools and
- * gutters, and a folder's gap means after its entire subtree. Reuse a
- * validated spot while moving within it on the same explorer.
+function contains(rect: DOMRect, x: number, y: number): boolean {
+  return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+}
+
+/**
+ * Each line spans the scroller, even beside a deeply indented row. Read
+ * live bounds as we search so a scroll or resize needs no new index.
+ * The first-pin heading alone lives outside the scroller.
  */
 function spotAt(
+  targets: Targets,
+  firstPin: HTMLElement | null,
   explorer: Explorer,
   held: ChatRoot,
   x: number,
   y: number,
   previous: Spot | null,
 ): Spot | null {
-  const under = document
-    .elementFromPoint(x, y)
-    ?.closest<HTMLElement>(
-      "[data-drop-line], [data-drop-after], [data-pin-target]",
-    );
-  if (under === null || under === undefined) return null;
+  let under: HTMLElement | undefined;
+  let at = 0;
+  if (firstPin !== null && contains(firstPin.getBoundingClientRect(), x, y)) {
+    under = firstPin;
+  } else {
+    if (!contains(targets.list.getBoundingClientRect(), x, y)) return null;
+    const { lines } = targets;
+    let low = 0;
+    let high = lines.length;
+    // Find the first covering line: the last folder's gap can overlap the
+    // free space below it. A nested gap sharing its parent's edge is hidden.
+    search: while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      for (let i = mid; i < high; i++) {
+        const line = lines.item(i);
+        const rect = line.getBoundingClientRect();
+        if (rect.height === 0) continue;
+        if (y >= rect.bottom) {
+          low = i + 1;
+          continue search;
+        }
+        if (y >= rect.top) {
+          under = line;
+          at = (y - rect.top) / rect.height;
+        }
+        break;
+      }
+      high = mid;
+    }
+    if (under === undefined) return null;
+  }
   const side = under.dataset["pinTarget"];
   if (side !== undefined) {
     const pinned = side === "true";
@@ -190,13 +249,14 @@ function spotAt(
       ? pinned
       : null;
   }
-  const key = under.dataset["dropAfter"] ?? under.dataset["dropLine"];
+  const gap = under.dataset["dropAfter"];
+  const key = gap ?? under.dataset["dropLine"];
   if (key === undefined) return null;
   const sameRow =
     typeof previous === "object" && previous?.key === key ? previous : null;
   const item = sameRow?.item ?? keyItem(key);
   if (item === null) return null;
-  const mark = markAt(under, y, item);
+  const mark = gap === undefined ? markAt(targets, at, item) : "after";
   if (sameRow?.mark === mark) return sameRow;
   return changesOn(explorer, held, item, mark).length === 0
     ? null
@@ -241,10 +301,10 @@ function rowOf(key: RowKey): HTMLElement | null {
 }
 
 /** Where `item` stands in its section, or -1. */
-function placeOf(explorer: Explorer, section: Section, item: ChatRoot): number {
-  return explorer
-    .items(section)
-    .findIndex((each) => each.kind === item.kind && each.id === item.id);
+function placeOf(items: readonly ChatRoot[], item: ChatRoot): number {
+  return items.findIndex(
+    (each) => each.kind === item.kind && each.id === item.id,
+  );
 }
 
 /**
@@ -262,18 +322,21 @@ function placeOf(explorer: Explorer, section: Section, item: ChatRoot): number {
  */
 export function useTreeDrag({
   list,
+  firstPin,
   explorer,
   canChange,
-  isOpen,
+  closed,
   expand,
   apply,
 }: {
   /** What holds every row, there from the first render on. */
   readonly list: RefObject<HTMLElement | null>;
+  /** The heading over the controls while dragging the first pin. */
+  readonly firstPin: RefObject<HTMLElement | null>;
   readonly explorer: Explorer;
   readonly canChange: boolean;
-  /** Whether a folder shows its contents. */
-  readonly isOpen: (folderId: number) => boolean;
+  /** The folders whose contents are absent from the list. */
+  readonly closed: ReadonlySet<number>;
   readonly expand: (folderId: number) => void;
   readonly apply: (changes: readonly TreeChange[]) => void;
 }): TreeDrag {
@@ -283,7 +346,7 @@ export function useTreeDrag({
   } | null>(null);
   const [spot, setSpot] = useState<Spot | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const current = { explorer, canChange, isOpen, expand, apply };
+  const current = { explorer, canChange, closed, expand, apply };
   const latest = useRef(current);
   const pending = useRef<Pending>({
     press: null,
@@ -320,7 +383,7 @@ export function useTreeDrag({
     const wanted = refocus.current;
     if (
       wanted === null ||
-      placeOf(explorer, wanted.section, wanted.item) === wanted.at
+      placeOf(explorer.items(wanted.section), wanted.item) === wanted.at
     ) {
       return;
     }
@@ -372,7 +435,8 @@ export function useTreeDrag({
     const key = item === null ? null : itemKey(item);
     if (box.hover?.key === key) return;
     clearHover(box);
-    if (item === null || key === null || latest.current.isOpen(item.id)) return;
+    if (item === null || key === null || !latest.current.closed.has(item.id))
+      return;
     box.hover = {
       key,
       timer: window.setTimeout(() => {
@@ -465,10 +529,29 @@ export function useTreeDrag({
     };
 
     let at: Spot | null = null;
-    let checked = latest.current.explorer;
+    let checked = latest.current;
+    let targets: Targets | null = null;
     const hitTest = () => {
-      const now = latest.current.explorer;
-      const next = spotAt(now, held, x, y, checked === now ? at : null);
+      const node = list.current;
+      if (node === null) return null;
+      const now = latest.current;
+      if (
+        targets?.list !== node ||
+        checked.explorer !== now.explorer ||
+        checked.closed !== now.closed
+      ) {
+        targets = targetsIn(node, now.explorer, held);
+      }
+      if (targets === null) return null;
+      const next = spotAt(
+        targets,
+        firstPin.current,
+        now.explorer,
+        held,
+        x,
+        y,
+        checked.explorer === now.explorer ? at : null,
+      );
       checked = now;
       if (at !== next) {
         at = next;
@@ -478,8 +561,7 @@ export function useTreeDrag({
       return next;
     };
     const follow = () => {
-      // The first hit waits for the card: the same render enables the gaps
-      // and gutters, and adds the first-pin target when needed.
+      // The render mounting the card also adds the first-pin target.
       if (box.card === null) return;
       box.card.style.setProperty("--finger-x", `${String(x)}px`);
       box.card.style.setProperty("--finger-y", `${String(y)}px`);
@@ -497,6 +579,7 @@ export function useTreeDrag({
       frame = 0;
       if (scroller === null) return;
       const rect = scroller.getBoundingClientRect();
+      if (!contains(rect, x, y)) return;
       const step =
         y < rect.top + EDGE_PX
           ? -EDGE_STEP_PX
@@ -645,8 +728,9 @@ export function useTreeDrag({
   const step = (item: ChatRoot, down: boolean) => {
     const section = explorer.sectionOf(item);
     if (!canChange || section === null) return;
-    const at = placeOf(explorer, section, item);
-    const next = explorer.items(section)[at + (down ? 1 : -1)];
+    const items = explorer.items(section);
+    const at = placeOf(items, item);
+    const next = items[at + (down ? 1 : -1)];
     if (next === undefined) {
       setAnnouncement(
         `${titleOf(explorer, item) ?? "This item"} is already ${down ? "last" : "first"}.`,
