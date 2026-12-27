@@ -50,10 +50,6 @@ export interface FriendRecipient {
   readonly label: string;
 }
 
-/** Keep revoked recipients removable without falling back to another audience. */
-export type Selection =
-  FriendRecipient | { readonly key: string; readonly friend: null };
-
 /** Keep ownership even when a contact or one of their bots disappears. */
 export interface FriendPick {
   readonly key: string;
@@ -61,21 +57,55 @@ export interface FriendPick {
   readonly botId: number | null;
 }
 
-/** Picking a bot adds its person once. Only removing the person removes both. */
-export function toggleFriend(
-  selected: readonly FriendPick[],
-  pick: FriendPick,
-): readonly FriendPick[] {
+/** Only my own bots have a bare numeric ID. */
+export type RecipientPick = number | FriendPick;
+
+export interface Selection {
+  readonly inherited: Recipients;
+  readonly explicit: readonly RecipientPick[];
+}
+
+/** Keep one pick order across lists. Picking a friend's bot adds its person
+ * first; removing that person also removes their bots. */
+export function toggleRecipient(
+  { inherited, explicit }: Selection,
+  pick: RecipientPick,
+): Selection {
+  if (typeof pick === "number") {
+    if (inherited.includes(pick)) {
+      return { inherited: inherited.filter((id) => id !== pick), explicit };
+    }
+    return {
+      inherited,
+      explicit: explicit.includes(pick)
+        ? explicit.filter((item) => item !== pick)
+        : [...explicit, pick],
+    };
+  }
+
   const { key, owner, botId } = pick;
-  if (selected.some((item) => item.key === key)) {
-    return selected.filter((item) =>
-      botId === null ? item.owner !== owner : item.key !== key,
-    );
+  let hasOwner = false;
+  for (const current of explicit) {
+    if (typeof current === "number") continue;
+    if (current.key === owner) hasOwner = true;
+    if (current.key !== key) continue;
+    return {
+      inherited,
+      explicit: explicit.filter(
+        (item) =>
+          typeof item === "number" ||
+          (botId === null ? item.owner !== owner : item.key !== key),
+      ),
+    };
   }
-  if (botId !== null && !selected.some((item) => item.key === owner)) {
-    return [...selected, { key: owner, owner, botId: null }, pick];
-  }
-  return [...selected, pick];
+  // A private draft never supplies bots to a shared chat.
+  return {
+    inherited: [],
+    explicit:
+      botId !== null && !hasOwner
+        ? [...explicit, { key: owner, owner, botId: null }, pick]
+        : [...explicit, pick],
+  };
 }
 
 export function friendRecipients(
