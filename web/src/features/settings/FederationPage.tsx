@@ -269,6 +269,7 @@ function Policy({
                 />
               </div>
             )}
+            <div aria-hidden="true" className="mx-3 border-t border-border" />
             <Button
               variant="ghost"
               aria-label="Domain access"
