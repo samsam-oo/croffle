@@ -1,6 +1,8 @@
 # 0204 — Mobile conversation details and selection review
 
 - Status: proposed
+- Participant sheet in item 1 superseded by [0220](0220-chat-details.md)
+  (proposed): open a separate page.
 - Item 3 superseded in part by [0208](0208-bots-for-this-chat-only.md)
   (proposed): keep sharing confirmation only in Friends.
 - Date: 2026-12-27

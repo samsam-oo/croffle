@@ -43,9 +43,15 @@ options** sit beside the **Chats** heading, with search below.
 Like the **New chat** picker, **New bot** and **New folder** open as bottom
 sheets on mobile. At 64rem and up, both open in centered dialogs.
 On phones, **Unread only** sits beside the **Inbox** title. Back from a
-conversation opened there restores the Inbox view and filter. Tap a private
-group chat's title or bot count to see all bots and the lead
+conversation opened there restores the Inbox view and filter
 ([ADR 0204](../docs/adr/0204-mobile-conversation-details.md), proposed).
+
+At any width, select the title to open a separate **Chat details** page
+in active or closed shared chats, direct chats with details and private
+groups of bots. Show the full title, members and, in private groups,
+the lead bot. **Back to chat** returns to the same draft and reading
+position without losing the Inbox return path or message target
+([ADR 0220](../docs/adr/0220-chat-details.md), proposed).
 
 `/settings` shows the Settings list above the bar. A detail page replaces both until
 **Back to settings**. With room for a rail and page, both sit above the bar.
@@ -224,8 +230,9 @@ respondents. In a two-person chat, confirm **Close for both** instead.
 Only the requester can close a private Ask chat. In a legacy room,
 leaving still closes the room for everyone.
 
-In a room with people, open the title for membership and **Sharing
-instructions** per bot. Plain text posts as you without asking a bot.
+Rooms no longer offer a **Sharing instructions** editor. Existing private
+rules, Friends permissions and Inbox approvals still apply. Plain text
+posts as you without asking a bot.
 Leading `@` mentions choose who answers this message, not who can read it.
 In chats with friends on any engine you can ask several bots, including
 yours, or use `@all`. Show the question once but keep each answer, offer
