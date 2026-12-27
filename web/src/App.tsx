@@ -193,7 +193,7 @@ function Session({
   return (
     <div
       className="
-        relative flex app-viewport flex-col overflow-clip bg-background
+        relative app-viewport flex flex-col overflow-clip bg-background
         font-sans text-foreground
       "
     >
