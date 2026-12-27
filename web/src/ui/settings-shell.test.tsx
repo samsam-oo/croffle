@@ -614,6 +614,11 @@ describe("SettingsShell settings in the place", () => {
 
   it.each([
     ["taller than the page from its start", 900, "start"],
+    [
+      "too tall between the tabs and home indicator from its start",
+      540,
+      "start",
+    ],
     ["that fits in the middle", 100, "center"],
   ])("shows a setting %s", (_, height, block) => {
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(
@@ -624,17 +629,25 @@ describe("SettingsShell settings in the place", () => {
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
     try {
-      render(
+      const shell = (item: string | null) => (
         <Dialog defaultOpen>
           <SettingsShell
             sections={SECTIONS}
-            place={{ section: "appearance", subpage: null, item: "theme" }}
+            place={{ section: "appearance", subpage: null, item }}
             onPlaceChange={vi.fn()}
           >
             {() => <AppearancePage />}
           </SettingsShell>
-        </Dialog>,
+        </Dialog>
       );
+      const { rerender } = render(shell(null));
+      const page = screen
+        .getByRole("region", { name: "Appearance" })
+        .closest<HTMLElement>('[data-slot="settings-scroll"]');
+      if (page === null) throw new Error("the page has no scroller");
+      page.style.scrollPaddingTop = "48px";
+      page.style.scrollPaddingBottom = "34px";
+      rerender(shell("theme"));
       expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ block }));
       expect(screen.getByRole("switch", { name: "Dark theme" })).toHaveFocus();
     } finally {

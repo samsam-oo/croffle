@@ -186,6 +186,7 @@ export function ChatDetails({
           absolute inset-0 z-overlay scroll-pt-16 overflow-y-auto
           overscroll-contain bg-sidebar
           data-edge-back:shadow-md
+          max-lg:detail-edges max-lg:edge-top max-lg:edge-right max-lg:edge-left
         `,
         entrance,
       )}

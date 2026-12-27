@@ -1,5 +1,6 @@
 import { LockKeyhole, UserRound, Users } from "lucide-react";
 import {
+  useCallback,
   useContext,
   useLayoutEffect,
   useMemo,
@@ -566,6 +567,26 @@ export function PeoplePane({
   readonly navigation: ReactNode;
 }) {
   const { api, data, route, room, threads, submit, run, busy } = people;
+  const pane = useRef<HTMLElement>(null);
+  const directoryTop = useRef(0);
+  const { contactPage, showContact } = people;
+  const openContact = useCallback(
+    (next: Destination) => {
+      if (contactPage === "home" && pane.current !== null) {
+        directoryTop.current = pane.current.scrollTop;
+      }
+      showContact(next);
+    },
+    [contactPage, showContact],
+  );
+  // The directory and its child pages share a scrollport, not a position.
+  // Focusing a visible heading alone can leave part of the Back button cut off.
+  useLayoutEffect(() => {
+    if (pane.current !== null) {
+      pane.current.scrollTop =
+        contactPage === "home" ? directoryTop.current : 0;
+    }
+  }, [contactPage]);
   const loading = people.notice === null &&
     (route === HOME ? api === null : data === null) && (
       <p role="status" className="text-muted-foreground">
@@ -596,8 +617,8 @@ export function PeoplePane({
           {people.notice}
           <div
             className="
-              mx-auto min-h-0 w-full thread-width flex-1 overflow-y-auto
-              overscroll-contain px-3 pt-2 safe-bottom
+              mx-auto min-h-0 w-full thread-width flex-1 scroll-bottom
+              overflow-y-auto overscroll-contain px-3 pt-2
               sm:px-6
             "
           >
@@ -632,7 +653,7 @@ export function PeoplePane({
               <h2 className="text-lg font-semibold">Chat</h2>
             </header>
             {people.notice}
-            <div className="px-4">
+            <div className="min-h-0 scroll-bottom overflow-y-auto px-4">
               {data === null ? loading : <p>This chat is not available.</p>}
             </div>
           </>
@@ -672,7 +693,7 @@ export function PeoplePane({
   }
 
   const home = route === HOME;
-  const root = home && (api === null || people.contactPage === "home");
+  const root = home && (api === null || contactPage === "home");
   const title = home ? "Friends" : "Join room";
   const reviewButton = (id: string, title: string) => (
     <Button
@@ -712,33 +733,31 @@ export function PeoplePane({
 
   return (
     <section
+      ref={pane}
       aria-label={title}
       className={cn(
         "min-h-0 flex-1 overflow-y-auto overscroll-contain",
-        root && "max-lg:bg-sidebar",
+        root
+          ? `
+            pb-4
+            lg:scroll-bottom
+          `
+          : "scroll-bottom",
       )}
     >
       <div
-        className={cn(
-          `
-            mx-auto flex w-full flex-col gap-4 px-4
-            lg:thread-width lg:px-6 lg:pt-8
-          `,
-          root
-            ? `
-              pb-4
-              lg:safe-bottom
-            `
-            : "safe-bottom",
-        )}
+        className="
+          mx-auto flex w-full flex-col gap-4 px-4
+          lg:thread-width lg:px-6 lg:pt-8
+        "
       >
         {home && api !== null ? (
           <Contacts
             key={api.accounts.me.id}
-            destination={people.contactPage}
+            destination={contactPage}
             online={engine.status === "online"}
             domain={people.domain}
-            show={people.showContact}
+            show={openContact}
             navigation={navigation}
             notices={notices}
             api={api}

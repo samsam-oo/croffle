@@ -202,7 +202,10 @@ function EmptyConversation({
     <PaneContent fades={false}>
       <section
         aria-labelledby="empty-heading"
-        className="flex flex-1 flex-col items-center justify-center gap-3 p-8"
+        className="
+          flex min-h-0 flex-1 scroll-bottom flex-col items-center
+          justify-center-safe gap-3 overflow-y-auto overscroll-contain px-8 pt-8
+        "
       >
         <h2
           id="empty-heading"
@@ -240,7 +243,10 @@ function Unavailable({
     <PaneContent fades={false}>
       <section
         aria-labelledby={headingId}
-        className="flex flex-1 flex-col items-center justify-center gap-3 p-8"
+        className="
+          flex min-h-0 flex-1 scroll-bottom flex-col items-center
+          justify-center-safe gap-3 overflow-y-auto overscroll-contain px-8 pt-8
+        "
       >
         <h2 id={headingId} className="text-lg font-semibold text-foreground">
           {title}
@@ -1587,9 +1593,9 @@ export function Workspace({
               max-lg:edge-top max-lg:edge-left
               lg:visible lg:col-start-2 lg:row-start-2 lg:bg-sidebar
             `,
-            (!bar || fullHeight) && "edge-bottom",
+            (wide || fullHeight) && "edge-bottom",
             fullHeight && "max-lg:row-span-2 max-lg:row-start-1",
-            chatPaneRoot && "max-lg:bg-sidebar",
+            (inInbox || friends) && "max-lg:bg-sidebar",
             settingsTab && "isolate",
             shown !== "chat" && "invisible",
             !settingsTab &&

@@ -116,7 +116,7 @@ function DialogPanel({
             ? `
               relative z-modal mt-auto flex max-h-full min-h-0 w-full shrink-0
               flex-col overflow-hidden rounded-t-2xl edge-right edge-left
-              bg-surface-raised safe-bottom text-foreground
+              bg-surface-raised text-foreground
               motion-safe:animate-sheet-in motion-safe:transition-transform
             `
             : `
@@ -245,8 +245,8 @@ export function CreationDialogContent({
     >
       <div
         className="
-          relative flex min-h-0 flex-col gap-4 overflow-y-auto
-          overscroll-contain px-4 pt-3 pb-1
+          relative flex min-h-0 scroll-bottom flex-col gap-4 overflow-y-auto
+          overscroll-contain px-4 pt-3
           lg:contents
         "
       >
@@ -259,7 +259,8 @@ export function CreationDialogContent({
 
 /**
  * A full-height panel on the right, full screen on phones. The caller
- * supplies the title, close action and scrolling region inside the safe area.
+ * supplies the title and close action, and clears the home indicator at
+ * the end of its scrolling region or below its fixed actions.
  */
 export function SideSheetContent({
   children,
@@ -273,7 +274,7 @@ export function SideSheetContent({
         className="
           relative z-modal ml-auto app-viewport flex w-full min-w-0 flex-col
           overflow-hidden edge-top edge-right edge-bottom edge-left
-          bg-background safe-bottom text-foreground
+          bg-background text-foreground
           focus:outline-none
           motion-safe:animate-pane-in
           md:side-sheet-width md:rounded-l-2xl
@@ -289,7 +290,9 @@ export function SideSheetContent({
 /**
  * A bottom-anchored sheet with a draggable handle and Radix's normal
  * Escape/backdrop dismissal. The handle alone captures pointer input, keeping
- * the sheet body available for its own scrolling and controls.
+ * the sheet body available for its own scrolling and controls. The caller
+ * places `scroll-bottom` on the final scroller or `safe-bottom` below fixed
+ * actions. The scrim already excludes the keyboard.
  */
 export function BottomSheetContent(props: BottomSheetContentProps) {
   return <DialogPanel {...props} />;

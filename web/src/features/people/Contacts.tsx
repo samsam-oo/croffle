@@ -392,7 +392,7 @@ export function Contacts({
     };
   }, [show]);
   useLayoutEffect(() => {
-    if (request === null) heading.current?.focus();
+    if (request === null) heading.current?.focus({ preventScroll: true });
   }, [destination, request]);
   return (
     <div key={title} className="flex min-w-0 flex-col gap-3">

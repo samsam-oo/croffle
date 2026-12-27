@@ -177,7 +177,8 @@ function ProfileSheet(props: Props) {
               <div
                 key={id}
                 className="
-                  min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4
+                  min-h-0 flex-1 scroll-bottom overflow-y-auto
+                  overscroll-contain px-5 pt-4
                   motion-safe:animate-pane-in
                 "
               >
@@ -306,7 +307,10 @@ function ProfileHome({
     <div
       ref={scroll}
       hidden={!visible}
-      className="min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain"
+      className="
+        min-h-0 flex-1 scroll-pt-16 scroll-bottom overflow-y-auto
+        overscroll-contain
+      "
     >
       {tab === "about" ? (
         <ProfileHero
@@ -337,7 +341,7 @@ function ProfileHome({
           }}
         />
       </div>
-      <div className="px-5 py-4">
+      <div className="px-5 pt-4">
         <ChannelPanel base={base} id="about" active={tab === "about"}>
           <Overview browse={browse} recent={recent} />
         </ChannelPanel>

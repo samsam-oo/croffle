@@ -64,10 +64,9 @@ function FriendPanel({
     <BottomSheetContent onDismiss={close} className="detail-sheet-height">
       <div className="grid min-h-0 grid-cols-1">
         {header}
-        {/* Let the last focus ring extend into the sheet's safe bottom inset. */}
         <div
           className="
-            -mb-1 min-h-0 overflow-y-auto overscroll-contain px-4 pt-4 pb-1
+            min-h-0 scroll-bottom overflow-y-auto overscroll-contain px-4 pt-4
           "
         >
           {children}
