@@ -8,22 +8,28 @@ import type {
   TreeChange,
 } from "../connection";
 import { canMoveFolder, PRIMARY_TITLE } from "../connection/tree";
+import type { SharedThread } from "../people/threads";
 import { searchKey } from "./TreeDialogModel";
 
-/** Row keys of the explorer, unique among its rows: `c:` a chat, `f:` a folder. */
+/** Row keys distinguish chats, folders and rooms even when their IDs match. */
 export type RowKey = string;
 
 export const folderKey = (id: number): RowKey => `f:${String(id)}`;
 export const chatKey = (id: number): RowKey => `c:${String(id)}`;
-export const itemKey = (item: ChatRoot): RowKey =>
-  item.kind === "folder" ? folderKey(item.id) : chatKey(item.id);
+export const roomKey = (id: number): RowKey => `room:${String(id)}`;
 
-/** The chat or folder `itemKey` made `key` from, if one. */
+export function itemKey(item: ChatRoot): RowKey {
+  if (item.kind === "room") return roomKey(item.id);
+  return item.kind === "folder" ? folderKey(item.id) : chatKey(item.id);
+}
+
+/** The item `itemKey` made `key` from, if one. */
 export function keyItem(key: string | undefined): ChatRoot | null {
-  const match = /^([cf]):(\d+)$/u.exec(key ?? "");
-  return match === null
-    ? null
-    : { kind: match[1] === "f" ? "folder" : "chat", id: Number(match[2]) };
+  const match = /^([cf]|room):(\d+)$/u.exec(key ?? "");
+  if (match === null) return null;
+  const id = Number(match[2]);
+  if (match[1] === "room") return { kind: "room", id };
+  return { kind: match[1] === "f" ? "folder" : "chat", id };
 }
 
 const sameItem = (a: ChatRoot, b: ChatRoot) =>
@@ -127,9 +133,9 @@ export function archiveIndex(folders: readonly ChatFolder[]): ArchiveIndex {
 }
 
 /**
- * Where a row shows: among the pinned chats, among the loose chats and the
- * folders, or in the folder of this ID. A pinned chat shows only as pinned,
- * and returns to its folder once unpinned.
+ * Where a row shows: pinned, at the root, or in the folder of this ID.
+ * Rooms stay at the root. A pinned chat shows only as pinned and returns
+ * to its folder once unpinned.
  */
 export type Section = "pinned" | "loose" | number;
 
@@ -137,6 +143,8 @@ export type Section = "pinned" | "loose" | number;
 export interface Explorer {
   readonly folders: ReadonlyMap<number, ChatFolder>;
   readonly chats: ReadonlyMap<number, ChatRoom>;
+  /** Visible shared threads by their private IDs in the tree. */
+  readonly rooms: ReadonlyMap<number, SharedThread>;
   /** The items of a section in the shared order. */
   readonly items: (section: Section) => readonly ChatRoot[];
   /** Where an item shows; null when it does not. */
@@ -157,6 +165,7 @@ export function explore(
   tree: ChatTree,
   bots: readonly Bot[],
   states: ReadonlyMap<number, ChatState | undefined>,
+  threads?: readonly SharedThread[],
 ): Explorer {
   const { hiddenChat, hiddenFolder } = archiveIndex(tree.folders);
   const folders = new Map<number, ChatFolder>();
@@ -179,9 +188,23 @@ export function explore(
     chats.set(chat.id, chat);
     add({ kind: "chat", id: chat.id });
   }
+  // The tree and the people poll arrive separately. Only their intersection
+  // has both a visible row and an ID we can use for reordering.
+  const rooms = new Map<number, SharedThread>();
+  if (tree.rooms !== undefined && threads !== undefined) {
+    const byRoom = new Map<string, number>();
+    for (const { id, roomId } of tree.rooms) byRoom.set(roomId, id);
+    for (const thread of threads) {
+      const id = byRoom.get(thread.id);
+      if (id === undefined) continue;
+      rooms.set(id, thread);
+      add({ kind: "room", id });
+    }
+  }
   shown.sort((a, b) => a.at - b.at || b.item.id - a.item.id);
 
   const sectionOf = (item: ChatRoot): Section | null => {
+    if (item.kind === "room") return rooms.has(item.id) ? "loose" : null;
     if (item.kind === "folder") {
       const folder = folders.get(item.id);
       return folder === undefined ? null : (folder.parentId ?? "loose");
@@ -218,6 +241,7 @@ export function explore(
   return {
     folders,
     chats,
+    rooms,
     items: (section) => sections.get(section) ?? NONE,
     sectionOf,
     canMoveFolder: (id, parentId) => canMoveFolder(tree.folders, id, parentId),
@@ -284,10 +308,16 @@ export function landingChanges(
   }
   const changes: TreeChange[] = [];
   if (from !== section) {
+    if (item.kind === "room") return [];
     const folder = typeof section === "number" ? section : null;
     if (item.kind === "folder") {
       if (!explorer.canMoveFolder(item.id, folder)) return [];
-      changes.push({ op: "move", ...item, folder_id: folder });
+      changes.push({
+        op: "move",
+        kind: item.kind,
+        id: item.id,
+        folder_id: folder,
+      });
     } else {
       const chat = explorer.chats.get(item.id);
       if (chat === undefined) return [];
@@ -296,7 +326,12 @@ export function landingChanges(
         changes.push({ op: "pin", id: chat.id, pinned });
       }
       if (!pinned && folderOf(explorer.folders, chat) !== folder) {
-        changes.push({ op: "move", ...item, folder_id: folder });
+        changes.push({
+          op: "move",
+          kind: item.kind,
+          id: item.id,
+          folder_id: folder,
+        });
       }
     }
   }

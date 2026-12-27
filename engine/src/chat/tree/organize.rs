@@ -49,7 +49,8 @@
 //! folder titled like an existing unarchived root folder, ignoring case,
 //! is that one. A single chat whose folder is gone by then stays loose.
 //! Even without a group to file, [`order`] puts folders above chats at
-//! every level, once, in the same transaction.
+//! every level, once, in the same transaction. Shared rooms take part only
+//! in root ordering; they are never filed or offered to the model.
 //!
 //! [`undo`] takes back the last Organize, whole or not at all, for
 //! [`UNDO_SECONDS`]. A changed placement, or a folder it made that was

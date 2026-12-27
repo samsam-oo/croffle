@@ -1,11 +1,15 @@
-//! The chat list: every chat room and folder, shared by all devices.
+//! The chat list: one order for all devices of an account.
 //!
-//! All chats stand side by side in one list. A chat room is one session. A
-//! direct chat talks to one bot (`bot_id`, empty `members`); each bot has
-//! one primary direct chat, the one `GET /api/bots` lists, and may have any
-//! number of others. A group chat has 2 to 64 member bots, `bot_id` being
+//! Each private chat is one session. A direct chat talks to one bot
+//! (`bot_id`, empty `members`); each bot has one primary direct chat, the
+//! one `GET /api/bots` lists, and may have any number of others.
+//! A group chat has 2 to 64 member bots, `bot_id` being
 //! its lead. Chats with the same members are independent of each other. The
 //! kind and bots of a chat never change.
+//!
+//! Shared rooms (`room`) stand alongside private chats (`chat`) and folders
+//! at the root. Their positions are private to this account. Only the order
+//! may change here, never a room or its contents.
 //!
 //! Folders hold any chats and nest up to eight deep. Each nested folder
 //! includes its `parent_id` in the response; roots omit it.
@@ -24,8 +28,11 @@
 //!   "title":"…","folder_id":n|null,"pinned":bool,"archived":bool,
 //!   "activity":n,"last_message":{"cursor":n,"kind":"user"|"assistant",
 //!   "bot_id":n,"actor_id":n,"created_at_ms":n,"text":"…","image_count":n}}],
-//!   "order":[{"kind":"chat"|"folder","id":n}]}`, folders
-//!   and chats oldest first. `activity` is the cursor of the chat's newest
+//!   "rooms":[{"id":n,"room_id":"…"}],
+//!   "order":[{"kind":"chat"|"folder"|"room","id":n}]}`, folders
+//!   and chats oldest first. `rooms` maps local order IDs to the room IDs
+//!   of `/api/people`, excluding closed rooms and private worker copies.
+//!   It is absent when empty. `activity` is the cursor of the chat's newest
 //!   event other than its creation and channel messages, or 0, so an unused
 //!   primary chat has 0.
 //!   `last_message` is the newest message of the user or a bot, its `text`
@@ -35,9 +42,9 @@
 //!   A chat still titled [`NEW_CHAT`] shows the start of its first `user`
 //!   message with text instead, so the title follows that message without a
 //!   write. Imported titles are always literal, even [`NEW_CHAT`].
-//!   `order` lists every chat and folder once, those in a folder or
-//!   archived included: the ones created since the last order was saved first,
-//!   the newest leading, then the others as placed.
+//!   `order` lists each chat, folder and room once, including nested and
+//!   archived items: those not yet placed first, the newest leading, then
+//!   the others as placed.
 //! - `POST /api/chat/tree` takes one change and answers `{"id":n}`, the
 //!   new or changed item:
 //!   - `{"op":"chat","bot_id":n,"members":[n],"title":"…","folder_id":n|null}`
@@ -49,10 +56,10 @@
 //!   - `{"op":"move","kind":"chat"|"folder","id":n,"folder_id":n|null}`
 //!     moves a chat or folder into a folder or back to the root. A chat
 //!     moved by hand is never filed by `organize`;
-//!   - `{"op":"reorder","kind":"chat"|"folder","id":n,"target_kind":"chat"|
-//!     "folder","target_id":n,"after":bool}` places an item just after or
-//!     before another one in `order` and keeps the whole order. It moves
-//!     nothing into or out of a folder;
+//!   - `{"op":"reorder","kind":"chat"|"folder"|"room","id":n,
+//!     "target_kind":"chat"|"folder"|"room","target_id":n,"after":bool}`
+//!     places an item just after or before another one in `order` and keeps
+//!     the whole order. It moves nothing into or out of a folder;
 //!   - `{"op":"pin","id":n,"pinned":bool}` pins a chat;
 //!   - `{"op":"archive","kind":"chat"|"folder","id":n,"archived":bool}`;
 //!   - `{"op":"organize"}` files loose chats and puts folders first at
@@ -154,30 +161,44 @@ const CHATS: &str = concat!(
 
 const FOLDERS: &str = "SELECT id, title, archived, parent_id FROM croffle.chat_folders ORDER BY id";
 
-/// Every listed chat and folder once, as (is a folder, ID): those missing in
-/// `chat_order`, the newest first, then the others in their order.
+const ROOMS: &str = "\
+    SELECT roster_id AS id, id AS room_id FROM croffle.roster_rooms ORDER BY roster_id";
+
+/// Every listed item once: those missing in `chat_order`, the newest first,
+/// then the others in their order. Kinds are the discriminants of [`Item`].
 const ORDER: &str = "\
-    SELECT is_folder, id FROM ( \
-        SELECT o.position, s.created_at, false AS is_folder, s.id \
+    SELECT kind, id FROM ( \
+        SELECT o.position, s.created_at, 0 AS kind, s.id \
         FROM croffle.sessions s LEFT JOIN croffle.chat_order o ON o.chat_id = s.id \
         WHERE NOT s.channel_only \
         UNION ALL \
-        SELECT o.position, f.created_at, true, f.id \
+        SELECT o.position, f.created_at, 1, f.id \
         FROM croffle.chat_folders f LEFT JOIN croffle.chat_order o ON o.folder_id = f.id \
-    ) items ORDER BY position NULLS FIRST, created_at DESC, is_folder, id DESC";
+        UNION ALL \
+        SELECT o.position, r.created_at, 2, r.roster_id \
+        FROM croffle.roster_rooms r LEFT JOIN croffle.chat_order o ON o.room_id = r.roster_id \
+    ) items ORDER BY position NULLS FIRST, created_at DESC, kind, id DESC";
 
-/// Replaces the order with chats `$1` and folders `$2`, one of them null at
-/// each position.
+/// One ID per position, in the column of its [`Item`] kind.
 const SET_ORDER: &str = "\
-    INSERT INTO croffle.chat_order (position, chat_id, folder_id) \
-    SELECT (n - 1)::integer, chat_id, folder_id \
-    FROM unnest($1::bigint[], $2::bigint[]) WITH ORDINALITY AS items (chat_id, folder_id, n)";
+    INSERT INTO croffle.chat_order (position, chat_id, folder_id, room_id) \
+    SELECT (n - 1)::integer, CASE WHEN kind = 0 THEN id END, \
+        CASE WHEN kind = 1 THEN id END, CASE WHEN kind = 2 THEN id END \
+    FROM unnest($1::integer[], $2::bigint[]) WITH ORDINALITY AS items (kind, id, n)";
 
 #[derive(Serialize)]
 struct Tree {
     folders: Vec<Folder>,
     chats: Vec<Chat>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rooms: Vec<Room>,
     order: Vec<Entry>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Room {
+    id: i64,
+    room_id: String,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -204,8 +225,8 @@ struct Chat {
     last_message: Option<latest::Message>,
 }
 
-/// A chat or folder in the order.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+/// An ID is unique only within its kind.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, sqlx::FromRow)]
 struct Entry {
     kind: Item,
     id: i64,
@@ -226,12 +247,12 @@ enum Change {
         title: String,
     },
     Rename {
-        kind: Item,
+        kind: Editable,
         id: i64,
         title: String,
     },
     Move {
-        kind: Item,
+        kind: Editable,
         id: i64,
         #[serde(deserialize_with = "required")]
         folder_id: Option<i64>,
@@ -248,7 +269,7 @@ enum Change {
         pinned: bool,
     },
     Archive {
-        kind: Item,
+        kind: Editable,
         id: i64,
         archived: bool,
     },
@@ -259,15 +280,25 @@ enum Change {
     },
 }
 
-/// What stands in the list.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What stands in the list. The numbers are used by [`ORDER`] and [`SET_ORDER`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[repr(i32)]
 enum Item {
+    Chat = 0,
+    Folder = 1,
+    Room = 2,
+}
+
+/// Only private chats and folders can be renamed, moved or archived.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Editable {
     Chat,
     Folder,
 }
 
-impl Item {
+impl Editable {
     fn rename(self) -> &'static str {
         match self {
             Self::Chat => {
@@ -358,8 +389,8 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
     }
 }
 
-/// Folders, chats with their latest messages, and their order from one
-/// snapshot.
+/// Folders, chats with their latest messages, room IDs and the order from
+/// one snapshot.
 async fn load(state: &AppState) -> Result<Tree, Fault> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -372,11 +403,13 @@ async fn load(state: &AppState) -> Result<Tree, Fault> {
         .fetch_all(&mut *tx)
         .await?;
     latest::fill(&mut tx, &mut chats).await?;
+    let rooms = sqlx::query_as(ROOMS).fetch_all(&mut *tx).await?;
     let order = entries(&mut tx).await?;
     tx.commit().await?;
     Ok(Tree {
         folders,
         chats,
+        rooms,
         order,
     })
 }
@@ -399,7 +432,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
             update(&mut tx, kind.rename(), id, title).await?
         }
         Change::Move {
-            kind: Item::Chat,
+            kind: Editable::Chat,
             id,
             folder_id,
         } => {
@@ -407,7 +440,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
             update(&mut tx, MOVE, id, folder_id).await?
         }
         Change::Move {
-            kind: Item::Folder,
+            kind: Editable::Folder,
             id,
             folder_id,
         } => update(&mut tx, MOVE_FOLDER, id, folder_id).await?,
@@ -723,34 +756,24 @@ async fn reorder(
 
 /// Replaces the whole order under the tree lock.
 async fn save_order(tx: &mut Transaction<'_, Postgres>, order: &[Entry]) -> Result<(), Fault> {
-    let (chats, folders): (Vec<Option<i64>>, Vec<Option<i64>>) = order
+    let (kinds, ids): (Vec<_>, Vec<_>) = order
         .iter()
-        .map(|entry| match entry.kind {
-            Item::Chat => (Some(entry.id), None),
-            Item::Folder => (None, Some(entry.id)),
-        })
+        .map(|entry| (entry.kind as i32, entry.id))
         .unzip();
     sqlx::query("DELETE FROM croffle.chat_order")
         .execute(&mut **tx)
         .await?;
     sqlx::query(SET_ORDER)
-        .bind(chats)
-        .bind(folders)
+        .bind(kinds)
+        .bind(ids)
         .execute(&mut **tx)
         .await?;
     Ok(())
 }
 
-/// Every listed chat and folder once, in order (see [`ORDER`]).
+/// Every listed item once, in order (see [`ORDER`]).
 async fn entries(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Entry>, Fault> {
-    let rows: Vec<(bool, i64)> = sqlx::query_as(ORDER).fetch_all(&mut **tx).await?;
-    Ok(rows
-        .into_iter()
-        .map(|(is_folder, id)| Entry {
-            kind: if is_folder { Item::Folder } else { Item::Chat },
-            id,
-        })
-        .collect())
+    Ok(sqlx::query_as(ORDER).fetch_all(&mut **tx).await?)
 }
 
 /// Runs `statement`, which sets the item `$1` to `$2`, and returns `id`;

@@ -9,7 +9,6 @@ import {
 
 import {
   MAX_TITLE_CHARS,
-  type ChatRoot,
   type ChatTree,
   type Engine,
   type TreeChange,
@@ -38,7 +37,7 @@ export type TreeDialog =
   | { readonly op: "folder" }
   | {
       readonly op: "rename";
-      readonly kind: ChatRoot["kind"];
+      readonly kind: "chat" | "folder";
       readonly id: number;
     };
 
@@ -248,7 +247,7 @@ function FolderForm({
       <DialogHeader>
         <DialogTitle className="max-lg:text-xl">New folder</DialogTitle>
         <DialogDescription className="max-lg:text-base">
-          Drag any chats into it.
+          Drag bot chats into it.
         </DialogDescription>
       </DialogHeader>
       <form
@@ -289,7 +288,7 @@ function RenameForm({
   onDone,
 }: {
   readonly engine: Engine;
-  readonly kind: ChatRoot["kind"];
+  readonly kind: "chat" | "folder";
   readonly id: number;
   readonly current: string;
   readonly onDone: Done;

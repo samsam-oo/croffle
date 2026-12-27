@@ -86,6 +86,8 @@ const MAX_NODES_BYTES = MAX_ITEMS * 4096;
  * chats may have gained a copy of its folder path, up to 8 deep.
  */
 const MAX_TREE_FOLDERS = 1024 + 4096 * 8;
+/** Up to 32 active friend chats and 32 open or active invitation rooms. */
+const MAX_TREE_ROOMS = 64;
 /**
  * Largest chat tree reply: the most folders and chats with longest IDs,
  * titles, member lists, and last messages, and the shared order still fit
@@ -336,26 +338,52 @@ function folder(value: Json): ChatFolder {
   };
 }
 
-/** The arranged items, each at most once; null when none were arranged. */
-function order(value: Json | undefined): ChatRoot[] | null {
+/** Each item at most once, with exactly one room ID per ordered room. */
+function arrangement(
+  tree: Record<string, Json>,
+): Pick<ChatTree, "order" | "rooms"> {
+  const value = tree["order"];
+  const links = tree["rooms"];
   if (value === undefined || value === null) {
-    return null;
+    if (links !== undefined) throw invalid();
+    return {};
   }
   const seen = new Set<string>();
-  return list(value, MAX_ITEMS + MAX_TREE_FOLDERS).map((item) => {
+  let roomCount = 0;
+  const limit = MAX_ITEMS + MAX_TREE_FOLDERS + MAX_TREE_ROOMS;
+  const order = list(value, limit).map((item): ChatRoot => {
     const fields = record(item);
     const kind = fields["kind"];
-    if (kind !== "chat" && kind !== "folder") {
+    if (kind !== "chat" && kind !== "folder" && kind !== "room") {
       throw invalid();
     }
     const placed = { kind, id: id(fields["id"]) } as const;
     const key = `${kind}:${String(placed.id)}`;
-    if (seen.has(key)) {
-      throw invalid();
-    }
+    if (seen.has(key)) throw invalid();
     seen.add(key);
+    if (kind === "room") roomCount++;
     return placed;
   });
+  if (roomCount === 0 && links === undefined) return { order };
+
+  const rows = list(links ?? null, MAX_TREE_ROOMS);
+  if (rows.length !== roomCount) throw invalid();
+  const roomIds = new Set<string>();
+  const rooms = rows.map((row) => {
+    const fields = record(row);
+    const rosterId = id(fields["id"]);
+    const roomId = text(fields["room_id"]);
+    if (
+      !seen.delete(`room:${String(rosterId)}`) ||
+      !/^[a-f0-9]{32}$/.test(roomId) ||
+      roomIds.has(roomId)
+    ) {
+      throw invalid();
+    }
+    roomIds.add(roomId);
+    return { id: rosterId, roomId };
+  });
+  return { order, rooms };
 }
 
 function scopeBits(value: Json | undefined): number {
@@ -709,27 +737,27 @@ export async function createBot(
 }
 
 /**
- * `GET /api/chat/tree`: every chat and folder, in the engine's order, and
- * the order they are arranged in.
+ * `GET /api/chat/tree`: chats, folders and the account's arrangement,
+ * including private order IDs for shared rooms.
  */
 export async function loadTree(key: string): Promise<ChatTree> {
   const fields = record(
     await request("GET", "/api/chat/tree", key, undefined, MAX_TREE_BYTES),
   );
-  const arranged = order(fields["order"]);
+  const arranged = arrangement(fields);
   const folders = list(fields["folders"] ?? null, MAX_TREE_FOLDERS).map(folder);
   if (!validFolders(folders)) throw invalid();
   return {
     chats: list(fields["chats"] ?? null).map(room),
     folders,
-    ...(arranged === null ? {} : { order: arranged }),
+    ...arranged,
   };
 }
 
 /**
  * `POST /api/chat/tree`: applies one checked change; resolves to the ID of
- * the chat or folder it created or changed, or to the undo ID of `organize`,
- * the one change that may answer 0: no related chats to file.
+ * the item it created or changed, or to the undo ID of `organize`,
+ * the one change that may answer 0: no filing or reordering needed.
  */
 export async function changeTree(
   key: string,

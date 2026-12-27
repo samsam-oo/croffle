@@ -3836,6 +3836,12 @@ describe("chat tree", () => {
       { op: "move", kind: "folder", id: 4, folder_id: -1 },
       { op: "move", kind: "folder", id: 4, folder_id: 5 },
       { op: "move", kind: "bot", id: 4, folder_id: 5 } as unknown as TreeChange,
+      ...([
+        { op: "move", kind: "room", id: 1, folder_id: 5 },
+        { op: "pin", kind: "room", id: 1, pinned: true },
+        { op: "rename", kind: "room", id: 1, title: "Work" },
+        { op: "archive", kind: "room", id: 1, archived: true },
+      ] as unknown as TreeChange[]),
       {
         op: "reorder",
         kind: "chat",
@@ -3917,6 +3923,31 @@ describe("chat tree", () => {
       [root, ...chain, { ...root, id: 9, parent_id: 8 }],
     ]) {
       route("GET", TREE, 200, treeReply([], folders));
+      await expect(loadTree(KEY)).rejects.toMatchObject({ code: "invalid" });
+    }
+  });
+
+  it("refuses missing, ambiguous or malformed room mappings", async () => {
+    const a = { id: 1, room_id: "a".repeat(32) };
+    const b = { id: 2, room_id: "b".repeat(32) };
+    const order = [
+      { kind: "room", id: 1 },
+      { kind: "room", id: 2 },
+    ];
+    for (const rooms of [
+      undefined,
+      [a],
+      [a, { ...b, id: 1 }],
+      [a, { ...b, id: 3 }],
+      [a, { ...b, room_id: a.room_id }],
+      [a, { ...b, room_id: "invalid" }],
+    ]) {
+      route(
+        "GET",
+        TREE,
+        200,
+        JSON.stringify({ chats: [], folders: [], order, rooms }),
+      );
       await expect(loadTree(KEY)).rejects.toMatchObject({ code: "invalid" });
     }
   });
@@ -4093,6 +4124,66 @@ describe("dropping chats before the engine answers", () => {
       shown: () => written(state().tree),
     };
   }
+
+  it("reorders rooms by private ID, keeps a saved drop and rolls back a refusal", async () => {
+    const chat = { kind: "chat", id: 1 };
+    const folder = { kind: "folder", id: 1 };
+    const first = { kind: "room", id: 1 };
+    const second = { kind: "room", id: 2 };
+    const rooms = [
+      { id: 2, room_id: "b".repeat(32) },
+      { id: 1, room_id: "a".repeat(32) },
+    ];
+    const serveOrder = (order: readonly { kind: string; id: number }[]) => {
+      route(
+        "GET",
+        TREE,
+        200,
+        JSON.stringify({
+          chats: [chatRow(1)],
+          folders: [{ id: 1, title: "Work", archived: false }],
+          rooms,
+          order,
+        }),
+      );
+    };
+    serveOrder([folder, first, second, chat]);
+    const { engine, state } = await online();
+    const posts = hold("POST");
+    const links = rooms.map(({ id, room_id }) => ({ id, roomId: room_id }));
+    expect(state().tree?.rooms).toEqual(links);
+
+    const beforeFolder = {
+      op: "reorder",
+      kind: "room",
+      id: 1,
+      target_kind: "folder",
+      target_id: 1,
+      after: false,
+    } as const;
+    const saved = [first, folder, second, chat];
+    const moved = engine.changeTree(beforeFolder);
+    expect(state().tree).toMatchObject({ order: saved, rooms: links });
+    await settle();
+    expect(posts[0]?.body).toEqual(beforeFolder);
+    serveOrder(saved);
+    await posts[0]?.answer(200, `{"id":1}`);
+    await expect(moved).resolves.toBe(1);
+    expect(state().tree).toMatchObject({ order: saved, rooms: links });
+
+    const beforeRoom = {
+      ...beforeFolder,
+      kind: "chat",
+      target_kind: "room",
+    } as const;
+    const refused = outcome(engine.changeTree(beforeRoom));
+    expect(state().tree?.order).toEqual([chat, first, folder, second]);
+    await settle();
+    expect(posts[1]?.body).toEqual(beforeRoom);
+    await posts[1]?.answer(409, refusal("conflict"));
+    await expect(refused).resolves.toBe("conflict");
+    expect(state().tree).toMatchObject({ order: saved, rooms: links });
+  });
 
   it("moves folders optimistically without moving the same-numbered chat or allowing cycles", async () => {
     const root = { id: 1, title: "Work", archived: false };

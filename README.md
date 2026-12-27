@@ -968,38 +968,49 @@ like tabs, in an order you set and your devices share (proposed
   Update all clients before importing. The copy includes supported text
   and inline PNG or JPEG images, not linked files or a running agent. See
   [supported files, limits and what the AI sees](docs/documents.md#import-a-bot).
-- **Titles** are made in the background from that first message. Rename a
-  chat with F2 or from "Actions for <title>"; your name always stays.
-- **Order, pins, and folders:** drag a chat or folder between chat rows
-  (long press first on a phone). You can drop anywhere across the list,
+- **Titles** for private bot chats are made in the background from that
+  first message. Rename a chat with F2 or from "Actions for <title>";
+  your name always stays.
+- **Order, pins, and folders:** drag a chat, shared room or folder to
+  reorder the list (long press first on a phone). Your order follows your
+  account across devices. It doesn't change anyone else's list or post
+  anything in a room. You can drop anywhere across the list,
   even in the indent beside nested chats. A line shows where it will go.
   To swap places with an adjacent chat, drop on its center.
-  On a folder row, even when expanded,
-  drop on the top third to place it before the folder, the middle third
-  to move it inside, or the bottom third to place it after the folder
-  and all its contents. Dropping in the gap after an expanded folder's
+  **Shared rooms** stay at the top level. For example, if a folder
+  comes first, then group chats A and B, drag A to the top edge of the
+  folder to get A, the folder, then B. You can also drag rooms past
+  one another or past private chats. You can't put a shared room in a
+  folder, pin it, rename it or archive it. Groups with only your own
+  bots work like other private chats.
+  To move a private chat or folder, drop it on the top third of a
+  folder row to place it before that folder, the middle third to move
+  it inside, or the bottom third to place it after the folder and all
+  its contents. Dropping in the gap after an expanded folder's
   contents also places the item after the folder at the same level.
   From the keyboard, Alt+Up and Alt+Down reorder, and Ctrl+X and Ctrl+V
   (⌘X and ⌘V) move a chat or folder into or out
   of another folder. "New folder" creates a top-level folder. Folders
   can nest up to eight levels deep and hold chats with different bots.
-  A line separates "Pinned" from the other chats: drop a chat just above
-  it to pin, just below it to unpin. With nothing pinned yet, "Pinned"
-  and its line appear while you drag a chat. Dropped at the line, a chat
-  keeps its folder: a pinned one returns there when you unpin it.
+  Drop a private bot chat just above the "Pinned" line to pin it or
+  just below to unpin it. With nothing pinned yet, "Pinned" and its
+  line appear while you drag a private bot chat. Pinning preserves
+  the chat's folder: it returns there when you unpin it.
 - **Organize** puts folders above chats in the main list and inside
   every folder, even when no chats need filing. "Pinned" stays first.
-  Folders keep their order relative to one another, as do chats. Afterward,
-  you can drag folders and chats into any order at every level.
+  Folders keep their relative order. Shared rooms and private chats
+  left at the top level keep their order relative to one another.
+  Organize never files shared rooms or sends their details to the helper.
+  You can reorder the list again afterward.
   The first press only reveals "Organize"; press again to run it, or
   press Escape or elsewhere to cancel. Organize also files related loose
   chats into existing or new top-level folders using the helper model
   (see below). It doesn't refile chats already in folders, pinned chats
   or chats you moved yourself. "Undo" reverses both filing and ordering,
   even if only the order changed. Use it before the notice disappears.
-- **Archive**, the archive icon on a chat's row or, on a phone or touch
-  screen, "Archive" in the chat's "Actions for <title>" menu, takes the
-  chat out of the list and search; it is never deleted. "Undo" in the
+- **Archive** removes a private bot chat from the list and search
+  without deleting it. Use the archive icon on its row or, on a phone
+  or touch screen, "Archive" in "Actions for <title>". "Undo" in the
   notice or Settings → Other → Archived chats brings it
   back; until then it cannot be opened.
 

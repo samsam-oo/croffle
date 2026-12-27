@@ -243,6 +243,10 @@ async fn an_existing_profile_and_room_belong_to_the_already_paired_owner() {
     let people = alice.get(PEOPLE).await;
     assert_eq!(people["profile"]["id"], user);
     assert_eq!(people["rooms"][0]["room"], timeline);
+    let tree = alice.get("/api/chat/tree").await;
+    let id = tree["rooms"][0]["id"].as_i64().expect("backfilled room ID");
+    assert_eq!(tree["rooms"], json!([{"id":id,"room_id":timeline["id"]}]));
+    assert_eq!(tree["order"], json!([{"kind":"room","id":id}]));
     let token = device_token(&db).await;
     let extra = Device::from_pairing(alice.addr, redeem(alice.addr, &token, "device").await).await;
     assert_ne!(extra.number, alice.number);

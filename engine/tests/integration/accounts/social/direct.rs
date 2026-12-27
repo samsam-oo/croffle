@@ -94,6 +94,73 @@ async fn profile_grants_are_atomic_and_only_open_a_chat_when_the_friend_asks() {
 }
 
 #[tokio::test]
+async fn room_order_is_private_and_excludes_bot_owner_and_closed_replicas() {
+    const TREE: &str = "/api/chat/tree";
+    let (harness, _home) = start().await;
+    let alice = Device::owner(&harness).await;
+    let bob = alice.invite("bob").await;
+    friends(&alice, &bob, "bob").await;
+    let [guide] = bots(&alice, ["Guide"]).await;
+    alice
+        .post(SOCIAL, &share(&bob, &[&grant(&guide, false, "")]))
+        .await;
+    let hidden = &bob.post(SOCIAL, &direct(&alice, &guide)).await["room"];
+    let shared = &alice.post(SOCIAL, &dm(&bob)).await["room"];
+    bob.post(PEOPLE, &send(shared, None, "See you", false))
+        .await;
+    let history = alice.get(PEOPLE).await;
+    let peer = bob.get(PEOPLE).await;
+    let peer_tree = bob.get(TREE).await;
+    let folder = &alice
+        .post(TREE, &json!({"op":"folder","title":"Mine"}))
+        .await["id"];
+    let tree = alice.get(TREE).await;
+    let id = &tree["rooms"][0]["id"];
+    assert_eq!(tree["rooms"], json!([{"id":id,"room_id":shared}]));
+    let private: i64 =
+        sqlx::query_scalar("SELECT roster_id FROM croffle.people_rooms WHERE id = $1")
+            .bind(hidden.as_str().expect("private room ID"))
+            .fetch_one(&harness.pool)
+            .await
+            .expect("answering replica");
+    let move_room = |room: &Value| json!({"op":"reorder","kind":"room","id":room,"target_kind":"folder","target_id":folder,"after":false});
+    let move_folder = |room: &Value| json!({"op":"reorder","kind":"folder","id":folder,"target_kind":"room","target_id":room,"after":true});
+    for body in [move_room(&json!(private)), move_folder(&json!(private))] {
+        assert_eq!(alice.write(TREE, &body).await.status, 400);
+    }
+    assert_eq!(alice.post(TREE, &move_room(id)).await, json!({"id":id}));
+    assert_eq!(
+        alice.get(TREE).await["order"][0],
+        json!({"kind":"room","id":id})
+    );
+    assert_eq!(bob.get(TREE).await, peer_tree);
+    assert_eq!(
+        room(&alice.get(PEOPLE).await, shared),
+        room(&history, shared)
+    );
+    assert_eq!(room(&bob.get(PEOPLE).await, shared), room(&peer, shared));
+
+    alice
+        .post(PEOPLE, &json!({"op":"close","room":shared}))
+        .await;
+    assert_eq!(room(&alice.get(PEOPLE).await, shared)["status"], "closed");
+    let closed = alice.get(TREE).await;
+    assert!(closed.get("rooms").is_none());
+    assert!(
+        closed["order"]
+            .as_array()
+            .expect("order")
+            .iter()
+            .all(|item| item["kind"] != "room")
+    );
+    for body in [move_room(id), move_folder(id)] {
+        assert_eq!(alice.write(TREE, &body).await.status, 400);
+    }
+    assert_eq!(alice.get(TREE).await, closed);
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn only_a_shared_bot_can_join_and_the_same_roster_stays_separate() {
     let (harness, _home) = start().await;
     let (owner, bob, carol) = trio(&harness).await;

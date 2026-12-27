@@ -161,8 +161,12 @@ function isPlace(value: unknown): value is number | null {
   return value === null || isId(value);
 }
 
-function isKind(value: unknown): value is ChatRoot["kind"] {
+function isKind(value: unknown): value is "chat" | "folder" {
   return value === "chat" || value === "folder";
+}
+
+function isOrderKind(value: unknown): value is ChatRoot["kind"] {
+  return value === "room" || isKind(value);
 }
 
 /** The trimmed title, or null when empty, too long, or holding controls. */
@@ -217,9 +221,9 @@ export function checkChange(change: TreeChange): TreeChange | null {
         : { op: "rename", kind: change.kind, id: change.id, title: name };
     }
     case "reorder":
-      return !isKind(change.kind) ||
+      return !isOrderKind(change.kind) ||
         !isId(change.id) ||
-        !isKind(change.target_kind) ||
+        !isOrderKind(change.target_kind) ||
         !isId(change.target_id) ||
         (change.kind === change.target_kind &&
           change.id === change.target_id) ||
@@ -246,7 +250,10 @@ export function checkChange(change: TreeChange): TreeChange | null {
             folder_id: change.folder_id,
           };
     case "pin":
-      return !isId(change.id) || typeof change.pinned !== "boolean"
+      // Pin IDs always name chats, never same-numbered rooms or folders.
+      return "kind" in change ||
+        !isId(change.id) ||
+        typeof change.pinned !== "boolean"
         ? null
         : { op: "pin", id: change.id, pinned: change.pinned };
     case "archive":

@@ -227,6 +227,7 @@ function readTree(demo: Demo): ChatTree {
       };
     }),
     folders: demo.folders,
+    ...(demo.rooms === undefined ? {} : { rooms: demo.rooms }),
     order: demo.order,
   };
 }
@@ -264,6 +265,8 @@ function foldersFirst(
       const folder = byId.get(item.id);
       if (!folder || folder.archived) continue;
       parent = folder.parentId ?? null;
+    } else if (item.kind === "room") {
+      parent = null;
     } else {
       const chat = rooms.get(item.id);
       if (!chat || chat.archived || chat.pinned) continue;
@@ -278,7 +281,9 @@ function foldersFirst(
   for (const siblings of slots.values()) {
     const sorted = siblings
       .map((at) => order[at])
-      .sort((a, b) => Number(a?.kind === "chat") - Number(b?.kind === "chat"));
+      .sort(
+        (a, b) => Number(b?.kind === "folder") - Number(a?.kind === "folder"),
+      );
     for (const [index, at] of siblings.entries()) {
       const item = sorted[index];
       if (item && order[at] !== item) {
@@ -782,9 +787,8 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
 
 /** The preview's whole state. */
 interface Demo
-  extends
-    Pick<Engine, "bots" | "nodes" | "devices" | "events">,
-    Required<ChatTree> {
+  extends Pick<Engine, "bots" | "nodes" | "devices" | "events">, ChatTree {
+  readonly order: readonly ChatRoot[];
   /** Chats a person moved, which Organize leaves alone. */
   readonly placed: readonly number[];
   /** Undo ID of the last Organize that changed something, 0 before any. */

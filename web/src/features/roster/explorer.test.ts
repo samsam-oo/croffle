@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import type { Bot, ChatFolder, ChatRoom, ChatTree } from "../connection";
+import type { SharedThread } from "../people/threads";
 import {
   archiveIndex,
   explore,
   isUnusedPrimary,
   itemKey,
+  keyItem,
   landingChanges,
   recipients,
   search,
@@ -238,6 +240,135 @@ describe("explore", () => {
     expect(Array.from(view(shelf, states).busy)).toEqual([[1, "asking"]]);
     states.set(21, "waiting");
     expect(Array.from(view(shelf, states).busy)).toEqual([[1, "waiting"]]);
+  });
+});
+
+describe("shared rooms at the root", () => {
+  const thread = (id: string): SharedThread => ({
+    id,
+    title: id,
+    avatar: "",
+    summary: "",
+    search: id,
+    pending: false,
+    unread: 0,
+  });
+  const first = { kind: "room", id: 1 } as const;
+  const second = { kind: "room", id: 2 } as const;
+  const parent = { kind: "folder", id: 1 } as const;
+  const tree: ChatTree = {
+    folders: [folder(1), folder(2, { parentId: 1 })],
+    chats: [chat(1), chat(2, { folderId: 1 })],
+    rooms: [
+      { id: 1, roomId: "group-a" },
+      { id: 2, roomId: "group-b" },
+      { id: 3, roomId: "gone" },
+    ],
+    order: [
+      parent,
+      first,
+      second,
+      { kind: "room", id: 3 },
+      { kind: "chat", id: 1 },
+    ],
+  };
+  const explorer = explore(tree, bots, new Map(), [
+    { ...thread("group-b"), pending: true },
+    thread("new"),
+    thread("group-a"),
+  ]);
+
+  it("joins visible threads to the private order without confusing IDs or search rows", () => {
+    expect(explorer.items("loose").map(itemKey)).toEqual([
+      "f:1",
+      "room:1",
+      "room:2",
+      "c:1",
+    ]);
+    expect(explorer.rooms.get(1)?.id).toBe("group-a");
+    expect(explorer.rooms.get(2)?.id).toBe("group-b");
+    expect(explorer.sectionOf({ kind: "room", id: 3 })).toBeNull();
+    expect(keyItem(itemKey(first))).toEqual(first);
+    expect(keyItem("r:1")).toBeNull();
+    expect(view(tree).items("loose").map(itemKey)).toEqual(["f:1", "c:1"]);
+  });
+
+  it("crosses a folder or another room without changing membership", () => {
+    expect(
+      landingChanges(explorer, first, {
+        section: "loose",
+        beside: parent,
+        after: false,
+      }),
+    ).toEqual([
+      {
+        op: "reorder",
+        ...first,
+        target_kind: "folder",
+        target_id: 1,
+        after: false,
+      },
+    ]);
+    expect(
+      landingChanges(explorer, first, {
+        section: "loose",
+        beside: second,
+        after: true,
+      }),
+    ).toEqual([
+      {
+        op: "reorder",
+        ...first,
+        target_kind: "room",
+        target_id: 2,
+        after: true,
+      },
+    ]);
+    expect(
+      landingChanges(explorer, first, {
+        section: "loose",
+        beside: second,
+        after: false,
+      }),
+    ).toEqual([]);
+  });
+
+  it("keeps rooms out of pins and folders even when chat IDs match", () => {
+    for (const section of ["pinned", 1] as const) {
+      expect(
+        landingChanges(explorer, first, {
+          section,
+          beside: null,
+          after: false,
+        }),
+      ).toEqual([]);
+    }
+  });
+
+  it("can bring a nested chat or folder out beside a room", () => {
+    for (const kind of ["chat", "folder"] as const) {
+      expect(
+        landingChanges(
+          explorer,
+          { kind, id: 2 },
+          {
+            section: "loose",
+            beside: second,
+            after: true,
+          },
+        ),
+      ).toEqual([
+        { op: "move", kind, id: 2, folder_id: null },
+        {
+          op: "reorder",
+          kind,
+          id: 2,
+          target_kind: "room",
+          target_id: 2,
+          after: true,
+        },
+      ]);
+    }
   });
 });
 

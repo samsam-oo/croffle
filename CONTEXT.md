@@ -1562,8 +1562,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   handoffs included but channel messages not. Optional folders hold chats
   of any bots and change nobody's context. New folders start at the top
   level; moving a folder can nest it up to eight levels deep.
-  One manual order over chats and folders is kept in the engine. Moving
-  is dragging (a long press on touch) or Ctrl+X/⌘X and Ctrl+V/⌘V, and
+  The engine keeps one manual order per account across devices. Drag
+  shared rooms before or after other rooms, private chats or folders at
+  the top level only (long press on touch). This changes no other
+  account's list and posts nothing in the room. Shared rooms can't be
+  pinned, filed, renamed or archived from Chats
+  ([0222](docs/adr/0222-private-order-for-shared-rooms.md), proposed).
+  Move private chats and folders by dragging or Ctrl+X/⌘X and Ctrl+V/⌘V, and
   Alt+Up and Alt+Down reorder; there is still no Move button, menu
   item, or dialog. A line divides "Pinned" from the other chats; with
   nothing pinned, both appear only while a chat is dragged. Dropping a
@@ -1625,8 +1630,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   saved chat topics and considering the topics of chats already in folders
   ([0176](docs/adr/0176-organize-by-chat-and-folder-topics.md), both proposed).
   Organize files into top-level folders only. It also puts folders before
-  chats once at every level, keeping pins separate and preserving order
-  within each kind. Undo includes order changes even without filing
+  chats once at every level, keeping pins separate. Folders keep their
+  relative order. So do shared rooms and private chats together at the
+  top level after filing. Organize never offers shared rooms to the
+  helper or files them. Undo restores the exact previous order including
+  rooms, even without filing
   ([0211](docs/adr/0211-organize-folders-first.md), proposed).
   For filing it considers at most 150 loose chats,
   "New chat" and used "General" ones included, never pinned or
@@ -1736,7 +1744,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   is a real engine session with its own history and replies. Migration
   `0026_chat_explorer.sql` keeps one primary "General" chat per bot
   (still the one `GET /api/bots` lists). `GET`/`POST
-  /api/chat/tree` read and change the list for every device (titles 1 to
+  /api/chat/tree` read and change the list for the account's devices (titles 1 to
   80 characters through the secret guard, at most 4096 chats and 1024
   folders), and each change is a `chat_tree` event without text; the app
   stores nothing about chats on the device. Archiving only hides, never
@@ -3231,6 +3239,7 @@ These items are not decided. Do not treat any of them as a requirement.
 |---|---|---|
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Closed shared chats | proposed | [0221](docs/adr/0221-closed-shared-chats.md): read history in Archived chats without restoring access. |
+| Private order for shared rooms | proposed | [0222](docs/adr/0222-private-order-for-shared-rooms.md): drag shared rooms among top-level chats and folders. Each account keeps its own order across devices. |
 | Chat details | proposed | Owner direction, 2026-12-27: open a separate page from the group title and remove the room instruction editor. [0220](docs/adr/0220-chat-details.md) supersedes 0188 and 0204 in part. |
 | Mobile conversation details and selection review | proposed | [0204](docs/adr/0204-mobile-conversation-details.md) drafts the group participant list, return to a filtered Inbox and Selected in New chat and Share bots. |
 | Mobile tabs and New chat | proposed | Owner direction, 2026-12-27: a Settings tab, light feedback on every tab tap, better placement for Unread only and a bottom-aligned new chat. [0202](docs/adr/0202-mobile-tabs-and-new-chat.md) drafts the layouts and feedback. |
