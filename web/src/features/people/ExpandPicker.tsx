@@ -36,7 +36,7 @@ interface Props {
   readonly api: PeopleApi;
   readonly local: Local;
   readonly bots: readonly Bot[];
-  readonly busy: boolean;
+  readonly blocked: boolean;
 }
 
 interface Person {
@@ -114,6 +114,7 @@ function Review({
   me,
   direct,
   busy,
+  blocked,
   back,
   send,
 }: {
@@ -122,6 +123,7 @@ function Review({
   readonly me: string;
   readonly direct: boolean;
   readonly busy: boolean;
+  readonly blocked: boolean;
   readonly back: () => void;
   readonly send: () => void;
 }) {
@@ -175,7 +177,7 @@ function Review({
         ) : null}
       </div>
       <DialogFooter>
-        <Button variant="secondary" disabled={busy} onClick={back}>
+        <Button variant="secondary" disabled={blocked} onClick={back}>
           Back
         </Button>
         <Button disabled={busy} aria-describedby={description} onClick={send}>
@@ -190,7 +192,7 @@ function Picker({
   api,
   local,
   bots,
-  busy: blocked,
+  blocked: locked,
   known,
   reload,
   close,
@@ -211,7 +213,9 @@ function Picker({
   const [review, setReview] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const busy = blocked || saving;
+  // A post leaves the roster browsable, but both kinds of writes must wait.
+  const blocked = locked || saving;
+  const busy = blocked || api.busy;
   const reviewButton = useRef<HTMLButtonElement>(null);
   const returning = useRef(false);
   useLayoutEffect(() => {
@@ -274,7 +278,7 @@ function Picker({
           Members or bot access changed. Reload your choices.
         </DialogDescription>
         <DialogFooter>
-          <Button disabled={busy} onClick={reload}>
+          <Button disabled={blocked} onClick={reload}>
             Reload choices
           </Button>
         </DialogFooter>
@@ -305,6 +309,7 @@ function Picker({
         me={me}
         direct={room.direct === true}
         busy={busy}
+        blocked={blocked}
         back={() => {
           returning.current = true;
           setReview(false);
@@ -334,7 +339,7 @@ function Picker({
               : undefined
           }
           checked={owner ? separate : selected !== undefined}
-          disabled={busy || full || (owner && required)}
+          disabled={blocked || full || (owner && required)}
           onCheckedChange={(checked) => {
             if (owner) setInviteOwner(checked);
             else
@@ -356,7 +361,7 @@ function Picker({
           media={<BotAvatar name={label} size="sm" />}
           label={`${label} · ${handle}`}
           checked={checked}
-          disabled={busy || full || (!checked && count >= botLimit)}
+          disabled={blocked || full || (!checked && count >= botLimit)}
           onCheckedChange={(add) => {
             if (!selected) setMembers([...members, { user, bot_ids: [id] }]);
             else
@@ -413,13 +418,13 @@ function Picker({
           <Button variant="secondary">Cancel</Button>
         </DialogClose>
         {error ? (
-          <Button disabled={busy} variant="secondary" onClick={reload}>
+          <Button disabled={blocked} variant="secondary" onClick={reload}>
             Reload choices
           </Button>
         ) : null}
         <Button
           ref={reviewButton}
-          disabled={busy || !changed}
+          disabled={!changed || (separate ? busy : blocked)}
           onClick={() => {
             if (separate) void send();
             else {
@@ -439,7 +444,7 @@ type Load =
   { status: "loading" | "failed" } | { status: "ready"; known: Seat[] };
 
 export function ExpandPicker(props: Props) {
-  const { local, api, busy } = props;
+  const { local, api, blocked } = props;
   const [load, setLoad] = useState<Load | null>(null);
   function open() {
     const request = { status: "loading" } as const;
@@ -467,7 +472,7 @@ export function ExpandPicker(props: Props) {
       <Tooltip label="Add people or bots" placement="below" align="end">
         {(trigger) => (
           <DialogTrigger asChild>
-            <Button {...trigger} size="icon" variant="ghost" disabled={busy}>
+            <Button {...trigger} size="icon" variant="ghost" disabled={blocked}>
               <UserRoundPlus aria-hidden="true" className="size-5" />
             </Button>
           </DialogTrigger>
@@ -492,7 +497,7 @@ export function ExpandPicker(props: Props) {
               Couldn’t load members and bots.
             </DialogDescription>
             <DialogFooter>
-              <Button disabled={busy} onClick={open}>
+              <Button disabled={blocked} onClick={open}>
                 Try again
               </Button>
             </DialogFooter>

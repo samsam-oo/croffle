@@ -1632,7 +1632,19 @@ describe("Friends", () => {
     { user: profile.id, bot_ids: [] },
   ];
 
-  async function openAdditions(direct: boolean, includeInbox = false) {
+  function pendingResponse() {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    return { pending, finish };
+  }
+
+  async function openAdditions(
+    direct: boolean,
+    includeInbox = false,
+    sending?: Promise<Response>,
+  ) {
     const user = userEvent.setup();
     const scout = { id: 7, name: "Scout", allow_bots: true };
     const guide = { id: 8, name: "Guide", allow_bots: false };
@@ -1713,13 +1725,24 @@ describe("Friends", () => {
     };
     const sent: unknown[] = [];
     let rooms: unknown[] = [local];
-    let finish!: (response: Response) => void;
-    const pending = new Promise<Response>((resolve) => {
-      finish = resolve;
-    });
+    const posts: unknown[] = [];
+    const { pending, finish } = pendingResponse();
     vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
-      if (path === "/api/people")
+      if (path === "/api/people") {
+        if (sending && typeof init.body === "string") {
+          posts.push(JSON.parse(init.body));
+          return sending.then((response) => {
+            if (response.ok)
+              original.messages.push({
+                ...post,
+                id: "1".repeat(32),
+                text: "On my way",
+              });
+            return response;
+          });
+        }
         return Promise.resolve(Response.json({ profile, rooms, pending: [] }));
+      }
       if (path === "/api/social" && typeof init.body === "string") {
         const body: unknown = JSON.parse(init.body);
         sent.push(body);
@@ -1737,6 +1760,23 @@ describe("Friends", () => {
     const title = screen.getByRole("heading", {
       name: direct ? "Scout" : "Bo · Scout",
     });
+    if (sending) {
+      await user.type(
+        screen.getByRole("textbox", {
+          name: direct ? "Message Scout" : "Message everyone",
+        }),
+        "On my way",
+      );
+      await user.click(screen.getByRole("button", { name: "Send message" }));
+      expect(posts).toEqual([
+        expect.objectContaining({
+          op: "send",
+          room: shared,
+          text: "On my way",
+        }),
+      ]);
+      expect(open).toBeEnabled();
+    }
     await user.click(open);
     return {
       user,
@@ -1761,6 +1801,68 @@ describe("Friends", () => {
       },
     };
   }
+
+  it("reviews additions during a post but waits for a fresh click to share history", async () => {
+    const { pending: sending, finish } = pendingResponse();
+    const { user, select, review, sent, resolve } = await openAdditions(
+      false,
+      false,
+      sending,
+    );
+    await select(/@eli_here/u);
+    await review();
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Add people or bots" }),
+    );
+    await user.click(dialog.getByRole("button", { name: "Back" }));
+    expect(dialog.getByRole("checkbox", { name: /@eli_here/u })).toBeChecked();
+    await review();
+    const confirm = dialog.getByRole("button", {
+      name: "Add and share history",
+    });
+    expect(confirm).toBeDisabled();
+    finish(Response.json({}));
+    await waitFor(() => {
+      expect(confirm).toBeEnabled();
+    });
+    expect(
+      dialog.getByRole("list", { name: "After adding" }),
+    ).toHaveTextContent("@eli_here");
+    expect(sent).toEqual([{ op: "roster", room: shared }]);
+    await user.dblClick(confirm);
+    expect(sent.slice(1)).toEqual([
+      {
+        op: "expand",
+        room: shared,
+        known,
+        members: [...known, { user: newcomer.id, bot_ids: [] }],
+        history: true,
+      },
+    ]);
+    resolve("forbidden");
+    await screen.findByText(/bots are available to everyone in the chat/u);
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.getByRole("log", { name: "Room messages" }),
+    ).toHaveTextContent("On my way");
+  });
+
+  it("does not start a separate group when a pending private message fails", async () => {
+    const { pending: sending, finish } = pendingResponse();
+    const { user, select, sent } = await openAdditions(true, false, sending);
+    await select(/Bo.*@bo_here/u);
+    const start = screen.getByRole("button", { name: "Start new chat" });
+    expect(start).toBeDisabled();
+    finish(Response.json({ error: "forbidden" }, { status: 403 }));
+    await waitFor(() => {
+      expect(start).toBeEnabled();
+    });
+    expect(sent).toEqual([{ op: "roster", room: shared }]);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("textbox", { name: "Message Scout" })).toHaveValue(
+      "On my way",
+    );
+  });
 
   it.each(["expand", "forbidden"] as const)(
     "confirms full history and keeps a room-only bot when adding a friend and two bots (%s)",

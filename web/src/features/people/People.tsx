@@ -84,6 +84,7 @@ interface PeopleView {
   route: string | null;
   threads: SharedThread[];
   busy: boolean;
+  posting: boolean;
   run: (action: Action) => Promise<Result>;
   submit: Submit;
   chat: (user: string, bot: number, via: number) => Promise<string>;
@@ -167,7 +168,10 @@ export function usePeople(
   );
   const social = usePoll(key, online, directory, contacts);
   const threads = useThreads(rooms.data, social.data, exposed ? opened : null);
-  const [working, setWorking] = useState(false);
+  const [pendingWrite, setPendingWrite] = useState<{
+    sendingTo: string | null;
+  } | null>(null);
+  const working = pendingWrite !== null;
   const [error, setError] = useState("");
   const target = members ? "settings/members" : route;
   const [page, setPage] = useState(target);
@@ -194,6 +198,7 @@ export function usePeople(
     explain: (reason: unknown) => string,
     done?: (result: T) => void,
     reportError: (message: string) => void = setError,
+    sendingTo: string | null = null,
   ): Promise<T> => {
     if (!isMounted() || !online) throw new Error("Disconnected");
     // Compare full addresses. The pane's route is just "new" even when
@@ -209,7 +214,7 @@ export function usePeople(
       );
     };
     setError("");
-    setWorking(true);
+    setPendingWrite({ sendingTo });
     try {
       const result = await write();
       if (stillHere()) done?.(result);
@@ -218,7 +223,7 @@ export function usePeople(
       if (stillHere()) reportError(explain(reason));
       throw reason;
     } finally {
-      setWorking(false);
+      setPendingWrite(null);
     }
   };
   const run = (action: Action) =>
@@ -233,6 +238,8 @@ export function usePeople(
       ({ room }) => {
         if (room !== undefined) openThread(room);
       },
+      setError,
+      action.op === "send" ? action.room : null,
     );
   const submit: Submit = (action, done) => {
     // Errors are already announced by change; leave the form intact.
@@ -379,6 +386,7 @@ export function usePeople(
     route,
     threads,
     busy,
+    posting: online && room !== null && pendingWrite?.sendingTo === room,
     run,
     submit,
     chat,
@@ -624,6 +632,7 @@ export function PeoplePane({
             run={run}
             submit={submit}
             busy={busy}
+            posting={people.posting}
             inbox={people.inbox}
             onReview={people.setReview}
             request={request}
