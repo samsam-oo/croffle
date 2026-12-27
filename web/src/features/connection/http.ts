@@ -463,6 +463,7 @@ async function exchange(
   maxBytes = MAX_BODY_BYTES,
   limitMs?: number,
   etag: string | null = null,
+  signal: AbortSignal | null = null,
 ): Promise<{
   readonly raw: string;
   readonly headers: Headers;
@@ -490,6 +491,10 @@ async function exchange(
   ) {
     throw new RequestError(413, "payload_too_large");
   }
+  if (limitMs !== undefined) {
+    const timeout = AbortSignal.timeout(limitMs);
+    signal = signal === null ? timeout : AbortSignal.any([signal, timeout]);
+  }
   const response = await fetch(path, {
     method,
     headers,
@@ -498,7 +503,7 @@ async function exchange(
     credentials: "same-origin",
     redirect: "error",
     referrerPolicy: "no-referrer",
-    signal: limitMs === undefined ? null : AbortSignal.timeout(limitMs),
+    signal,
   });
   if (etag !== null && response.status === 304) {
     return { raw: "", headers: response.headers, unchanged: true };
@@ -539,9 +544,11 @@ export async function request(
   body?: Readonly<Record<string, Body>> | Blob,
   maxBytes?: number,
   limitMs?: number,
+  signal?: AbortSignal,
 ): Promise<Json> {
   return parse(
-    (await exchange(method, path, key, body, maxBytes, limitMs)).raw,
+    (await exchange(method, path, key, body, maxBytes, limitMs, null, signal))
+      .raw,
   );
 }
 

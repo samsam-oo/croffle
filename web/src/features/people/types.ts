@@ -85,6 +85,8 @@ export type SocialAction =
       op: "chat";
       /** Ask one friend's bot as yourself, without opening a group chat. */
       direct?: true;
+      /** New chat must not resume a previous conversation. */
+      fresh?: true;
       members: readonly Readonly<ChatMember>[];
       bot_id: number | null;
       bot_ids?: readonly number[];

@@ -422,6 +422,39 @@ export async function contacts(
   };
 }
 
+export interface ChatSuggestion {
+  id: string;
+  title: string;
+}
+
+/** Look up an ordinary room without creating one or granting access. */
+export async function suggestChat(
+  key: string,
+  members: readonly Seat[],
+  signal: AbortSignal,
+): Promise<ChatSuggestion | null> {
+  const reply = record(
+    await request(
+      "POST",
+      SOCIAL,
+      key,
+      {
+        op: "suggest",
+        members: members.map(({ user, bot_ids }) => ({ user, bot_ids })),
+      },
+      undefined,
+      READ_MS,
+      signal,
+    ),
+  );
+  if (Object.keys(reply).length !== 1) throw invalid();
+  if (reply["room"] === null) return null;
+  const room = record(reply["room"] ?? null);
+  const title = text(room["title"]);
+  if (Object.keys(room).length !== 2 || title.trim() === "") throw invalid();
+  return { id: identifier(room["id"]), title };
+}
+
 /** Bind the additional IDs to the visible audience, never to display names. */
 export async function roster(key: string, local: Local): Promise<Seat[]> {
   const { room, me } = local;

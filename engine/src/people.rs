@@ -33,7 +33,7 @@ use crate::{Fault, api, guard};
 pub(crate) use policy::label;
 pub(crate) use transport::refresh;
 pub(crate) use transport::{
-    chat, chat_bots, exchange, expand, normalize_roster, post_question, roster,
+    ChatMode, chat, chat_bots, exchange, expand, normalize_roster, post_question, roster,
 };
 
 pub(crate) const AI_TIMEOUT: Duration = Duration::from_secs(90);

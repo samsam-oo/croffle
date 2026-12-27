@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -9,10 +10,16 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Bot, Engine } from "../connection";
+import { suggestChat } from "../people/api";
 import type { Contact, PeopleApi } from "../people/types";
 import { ProfileContext } from "../shell/navigation";
 import { NewChat } from "./NewChat";
 import { NEW_SESSION } from "./useNewChat";
+
+vi.mock(import("../people/api"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  suggestChat: vi.fn(),
+}));
 
 const mine: Bot = { id: 1, name: "Scout", sessionId: 11n };
 const atlas: Bot = { id: 2, name: "Atlas", sessionId: 12n };
@@ -43,11 +50,12 @@ function setup(
   to = bots.map(({ id }) => id),
 ) {
   const user = userEvent.setup();
+  const suggest = vi.mocked(suggestChat).mockReset().mockResolvedValue(null);
   const engine: Engine = {
     status: "online",
     error: null,
     deviceId: 3n,
-    key: "",
+    key: "fake-device-key",
     bots,
     nodes: [],
     defaultBrowser: false,
@@ -120,6 +128,7 @@ function setup(
     drafts,
     send,
     choose,
+    suggest,
     social: people.social,
     refresh: (contacts: Contact[]) => {
       rerender(page(contacts));
@@ -141,6 +150,78 @@ function instructions(bot?: string) {
 }
 
 describe("New chat with friends", () => {
+  it("ignores late matches and never suggests a room whose bot access needs review", async () => {
+    const { toggle, click, refresh, suggest, social } = setup();
+    let finish!: (room: { id: string; title: string }) => void;
+    suggest
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValue({ id: "b".repeat(32), title: "Both Scouts" });
+    await click("Add people");
+    await toggle("Scout (bot of @kai)");
+    expect(suggest).toHaveBeenCalledOnce();
+    expect(
+      screen.getByRole("button", { name: "Start new chat" }),
+    ).toBeEnabled();
+    await toggle("Scout");
+    expect(suggest).toHaveBeenLastCalledWith(
+      "fake-device-key",
+      [
+        { user: "me", bot_ids: [1] },
+        { user: "k", bot_ids: [1] },
+      ],
+      expect.any(AbortSignal),
+    );
+    const open = { name: /Open existing chat/ };
+    expect(await screen.findByRole("button", open)).toHaveAccessibleName(
+      /Both Scouts/,
+    );
+    await act(async () => {
+      finish({ id: "a".repeat(32), title: "Only Kai’s Scout" });
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", open)).toHaveAccessibleName(
+      /Both Scouts/,
+    );
+    refresh([{ ...kai, sharing: [] }]);
+    expect(screen.queryByRole("button", open)).toBeNull();
+    await click("Review sharing");
+    expect(screen.queryByRole("button", open)).toBeNull();
+    expect(suggest).toHaveBeenCalledTimes(2);
+    expect(social).not.toHaveBeenCalled();
+  });
+
+  it("clears the match when the audience changes and still starts a group if lookup fails", async () => {
+    const { toggle, click, suggest, social } = setup([]);
+    suggest
+      .mockResolvedValueOnce({ id: "c".repeat(32), title: "Weekend" })
+      .mockRejectedValueOnce(new Error("offline"));
+    await toggle("Kai (@kai)");
+    const open = { name: /Open existing chat/ };
+    expect(await screen.findByRole("button", open)).toBeVisible();
+    await toggle("Lea (@lea)");
+    expect(screen.queryByRole("button", open)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await click("Start new chat");
+    expect(social).toHaveBeenCalledExactlyOnceWith(
+      {
+        op: "chat",
+        fresh: true,
+        members: [
+          { user: "k", bot_id: null },
+          { user: "l", bot_id: null },
+        ],
+        bot_id: null,
+        title: "",
+      },
+      expect.any(Function),
+    );
+  });
+
   it.each([true, false])(
     "browses friends and shared bots together without trapping a botless account on wide=%s",
     async (wide) => {
@@ -162,10 +243,11 @@ describe("New chat with friends", () => {
         }),
       ).toBeVisible();
       await toggle("Lea (@lea)");
-      await click("Start group chat");
+      await click("Start new chat");
       expect(social).toHaveBeenCalledExactlyOnceWith(
         {
           op: "chat",
+          fresh: true,
           members: [
             { user: "k", bot_id: 2 },
             { user: "l", bot_id: null },
@@ -199,7 +281,7 @@ describe("New chat with friends", () => {
     expect(composer).toHaveValue("Private notes");
     await toggle("Lea (@lea)");
     await toggle("Scout");
-    await click("Continue");
+    await click("Review sharing");
     await click("Private instructions");
     await user.type(instructions(), "Do not mention plans");
     await click("Close");
@@ -210,12 +292,14 @@ describe("New chat with friends", () => {
     expect(composer).toHaveValue("Private notes");
     await user.click(opener);
     await toggle("Lea (@lea)");
-    expect(screen.getByRole("button", { name: "Message" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Start new chat" }),
+    ).toBeEnabled();
     expect(
       screen.queryByRole("button", { name: "Share and start chat" }),
     ).toBeNull();
     await toggle("Scout");
-    await click("Continue");
+    await click("Review sharing");
     await click("Private instructions");
     expect(instructions()).toHaveValue("");
     expect(choose).not.toHaveBeenCalled();
@@ -315,10 +399,11 @@ describe("New chat with friends", () => {
     ).toBeVisible();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     await toggle("Scout");
-    await click("Message");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [{ user: "k", bot_id: 1 }],
         bot_id: 1,
         title: "",
@@ -336,11 +421,13 @@ describe("New chat with friends", () => {
     expect(screen.getByRole("checkbox", { name: "Scout" })).toBeChecked();
     await toggle("Lea (@lea)");
     expect(screen.getByRole("checkbox", { name: "Scout" })).not.toBeChecked();
-    expect(screen.getByRole("button", { name: "Message" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Start new chat" }),
+    ).toBeEnabled();
     expect(screen.queryByRole("textbox")).toBeNull();
     await toggle("Scout");
-    expect(screen.queryByRole("button", { name: "Message" })).toBeNull();
-    await click("Continue");
+    expect(screen.queryByRole("button", { name: "Start new chat" })).toBeNull();
+    await click("Review sharing");
     expect(social).not.toHaveBeenCalled();
     await click("Private instructions");
     expect(instructions()).toHaveValue("");
@@ -357,6 +444,7 @@ describe("New chat with friends", () => {
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [{ user: "l", bot_id: null }],
         bot_id: 1,
         title: "",
@@ -379,13 +467,15 @@ describe("New chat with friends", () => {
         { name: "Scout", checked: false },
       ),
     );
-    expect(screen.getByRole("button", { name: "Message" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Start new chat" }),
+    ).toBeEnabled();
     await toggle("Lea (@lea)");
     await user.type(
       screen.getByRole("textbox", { name: "Group name (optional)" }),
       "Plans",
     );
-    await click("Continue");
+    await click("Review sharing");
     expect(screen.queryByRole("searchbox")).toBeNull();
     for (const name of ["Friends", "My bots", "Shared bots"]) {
       expect(screen.queryByRole("list", { name })).toBeNull();
@@ -407,7 +497,7 @@ describe("New chat with friends", () => {
     expect(
       screen.queryByRole("button", { name: "Share and start chat" }),
     ).toBeNull();
-    await click("Continue");
+    await click("Review sharing");
     await click("Private instructions");
     expect(instructions()).toHaveValue("");
     expect(
@@ -417,14 +507,13 @@ describe("New chat with friends", () => {
     expect(review).toBeVisible();
     expect(review).toHaveTextContent(/not their bots/);
     expect(review).toHaveTextContent(/until you stop sharing in Friends/);
-    expect(
-      screen.queryByRole("button", { name: "Start group chat" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start new chat" })).toBeNull();
     expect(social).not.toHaveBeenCalled();
     await click("Share and start chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [
           { user: "k", bot_id: null },
           { user: "l", bot_id: null },
@@ -448,12 +537,14 @@ describe("New chat with friends", () => {
       screen.getByRole("checkbox", { name: "Atlas", checked: true }),
     ).toBeVisible();
     await toggle("Lea (@lea)");
-    expect(screen.getByRole("button", { name: "Message" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Start new chat" }),
+    ).toBeEnabled();
     expect(
       screen.getByRole("checkbox", { name: "Atlas", checked: false }),
     ).toBeVisible();
     await toggle("Scout");
-    await click("Continue");
+    await click("Review sharing");
     await click("Private instructions");
     await user.type(instructions(), "For Scout only");
     await click("Back");
@@ -461,7 +552,7 @@ describe("New chat with friends", () => {
     expect(
       screen.queryByRole("button", { name: "Share and start chat" }),
     ).toBeNull();
-    await click("Continue");
+    await click("Review sharing");
     await click("Private instructions for Scout");
     expect(instructions("Scout")).toHaveValue("");
     await click("Private instructions for Atlas");
@@ -470,17 +561,18 @@ describe("New chat with friends", () => {
     await click("Back");
     await toggle("Atlas", true);
     await toggle("Atlas");
-    await click("Continue");
+    await click("Review sharing");
     await click("Private instructions for Atlas");
     expect(instructions("Atlas")).toHaveValue("");
     await click("Back");
     await toggle("Atlas", true);
     await toggle("Scout", true);
     expect(screen.queryByRole("textbox")).toBeNull();
-    await click("Message");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [{ user: "l", bot_id: null }],
         bot_id: null,
         title: "",
@@ -521,7 +613,7 @@ describe("New chat with friends", () => {
     expect(
       screen.getByRole("checkbox", { name: "Kai (@kai)", checked: true }),
     ).toBeVisible();
-    await click("Continue");
+    await click("Review sharing");
     expect(
       screen.getByRole("group", { name: "Share Scout with @lea" }),
     ).toBeVisible();
@@ -546,6 +638,7 @@ describe("New chat with friends", () => {
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [
           { user: "k", bot_id: null, bot_ids: [2, 1] },
           { user: "l", bot_id: null, bot_ids: [1, 2] },
@@ -571,7 +664,7 @@ describe("New chat with friends", () => {
     await toggle("Owl (bot of @kai)");
     await toggle("Atlas");
     await toggle("Scout");
-    await click("Continue");
+    await click("Review sharing");
     await click("Private instructions");
     await user.type(instructions(), "Only for Atlas");
     refresh([
@@ -580,7 +673,7 @@ describe("New chat with friends", () => {
     expect(
       screen.queryByRole("button", { name: "Share and start chat" }),
     ).toBeNull();
-    await click("Continue");
+    await click("Review sharing");
     expect(
       screen.queryByRole("group", { name: /Share Scout with/ }),
     ).toBeNull();
@@ -590,6 +683,7 @@ describe("New chat with friends", () => {
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [{ user: "k", bot_id: null, bot_ids: [1, 2] }],
         bot_id: null,
         bot_ids: [2, 1],
@@ -620,10 +714,11 @@ describe("New chat with friends", () => {
     await user.keyboard("{Enter}");
     expect(send).not.toHaveBeenCalled();
     expect(social).not.toHaveBeenCalled();
-    await click("Message");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [{ user: "l", bot_id: null }],
         bot_id: null,
         title: "",
@@ -647,10 +742,11 @@ describe("New chat with friends", () => {
     expect(screen.queryByText(/@cleo/)).not.toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Shared bots" })).toBeNull();
     await user.keyboard("a{Enter}");
-    await click("Message");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [{ user: "l", bot_id: null }],
         bot_id: null,
         title: "",
@@ -682,10 +778,11 @@ describe("New chat with friends", () => {
       screen.getByRole("textbox", { name: "Group name (optional)" }),
       "Weekend",
     );
-    await click("Start group chat");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [
           { user: "l", bot_id: 1 },
           { user: "k", bot_id: null },
@@ -702,10 +799,12 @@ describe("New chat with friends", () => {
     await click(/^To /);
     await toggle("Scout (bot of @kai)");
     await toggle("Scout");
-    expect(screen.getByRole("button", { name: "Message" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Start new chat" }),
+    ).toBeEnabled();
     refresh([{ ...kai, sharing: [] }]);
-    expect(screen.queryByRole("button", { name: "Message" })).toBeNull();
-    await click("Continue");
+    expect(screen.queryByRole("button", { name: "Start new chat" })).toBeNull();
+    await click("Review sharing");
     await click("Private instructions");
     expect(
       screen.getByRole("button", { name: "Share and start chat" }),
@@ -713,22 +812,21 @@ describe("New chat with friends", () => {
     expect(instructions()).toHaveValue("");
     expect(social).not.toHaveBeenCalled();
     refresh([{ ...kai, bots: [] }, lea]);
-    expect(screen.queryByRole("button", { name: "Message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start new chat" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Share and start chat" }),
     ).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent("no longer available");
     await toggle("Lea (@lea)");
-    expect(
-      screen.queryByRole("button", { name: "Start group chat" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start new chat" })).toBeNull();
     await click("Remove Unavailable from recipients");
     await toggle("Kai (@kai)", true);
     await toggle("Scout", true);
-    await click("Message");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [{ user: "l", bot_id: null }],
         bot_id: null,
         title: "",
@@ -746,7 +844,7 @@ describe("New chat with friends", () => {
     await user.type(screen.getByRole("textbox"), "Private notes");
     await click("Add people");
     await toggle("Lea (@lea)");
-    await click("Message");
+    await click("Start new chat");
     const picker = within(screen.getByRole("dialog", { name: "New chat" }));
     expect(picker.getByRole("alert")).toHaveTextContent("Access changed");
     expect(
@@ -764,7 +862,7 @@ describe("New chat with friends", () => {
     await toggle("Kai (@kai)");
     await toggle("Lea (@lea)");
     await toggle("Scout");
-    await click("Continue");
+    await click("Review sharing");
     await click("Private instructions");
     await user.type(instructions(), "For Lea only");
     refresh([
@@ -775,7 +873,7 @@ describe("New chat with friends", () => {
     expect(
       screen.queryByRole("button", { name: "Share and start chat" }),
     ).toBeNull();
-    await click("Continue");
+    await click("Review sharing");
     await click("Private instructions");
     expect(instructions()).toHaveValue("");
     expect(
@@ -786,6 +884,7 @@ describe("New chat with friends", () => {
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [
           { user: "k", bot_id: null },
           { user: "l", bot_id: null },
@@ -827,10 +926,11 @@ describe("New chat with friends", () => {
         checked: true,
       }),
     ).toBeVisible();
-    await user.click(picker.getByRole("button", { name: "Start group chat" }));
+    await user.click(picker.getByRole("button", { name: "Start new chat" }));
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [
           { user: "k", bot_id: null },
           { user: "l", bot_id: 2 },
@@ -851,13 +951,15 @@ describe("New chat with friends", () => {
     });
     await user.type(search, "@kai{Enter}@lea{Enter}");
     expect(
-      screen.getByRole("button", { name: "Start group chat" }),
+      screen.getByRole("button", { name: "Start new chat" }),
     ).toBeEnabled();
     await user.keyboard("{Backspace}");
     expect(
       screen.getByRole("checkbox", { name: "Lea (@lea)", checked: false }),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Message" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Start new chat" }),
+    ).toBeEnabled();
     await toggle("Scout");
     await toggle("Kai (@kai)", true);
     expect(search).toHaveFocus();
@@ -866,7 +968,7 @@ describe("New chat with friends", () => {
     ).toBeVisible();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Message" }),
+      screen.queryByRole("button", { name: "Start new chat" }),
     ).not.toBeInTheDocument();
     await click("Write message");
     expect(screen.getByRole("textbox")).toHaveValue("Only for my bot");
@@ -892,10 +994,11 @@ describe("New chat with friends", () => {
     await user.type(search, "@member{Enter}");
     await user.clear(search);
     await toggle("Owl (bot of @member0)");
-    await click("Start group chat");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: contacts
           .slice(0, 7)
           .map(({ id }, i) => ({ user: id, bot_id: i === 0 ? 2 : null })),
@@ -929,10 +1032,11 @@ describe("New chat with friends", () => {
     );
     await toggle("Owl (bot of @member0)", true);
     await toggle("Scout");
-    await click("Start group chat");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
+        fresh: true,
         members: [
           { user: "member0", bot_id: 1 },
           { user: "member1", bot_id: null, bot_ids: [1, 2] },

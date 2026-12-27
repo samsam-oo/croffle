@@ -56,12 +56,17 @@ enum Change {
         #[serde(default, deserialize_with = "nonempty")]
         bot_ids: Vec<i64>,
         title: String,
-        #[serde(default, deserialize_with = "explicit_direct")]
+        #[serde(default, deserialize_with = "explicit_true")]
         direct: bool,
+        #[serde(default, deserialize_with = "explicit_true")]
+        fresh: bool,
         #[serde(default, deserialize_with = "api::optional_object")]
         share: Option<ChatShare>,
         #[serde(default, deserialize_with = "nonempty")]
         shares: Vec<Object<BotShare>>,
+    },
+    Suggest {
+        members: Vec<Object<Seat>>,
     },
     Roster {
         room: String,
@@ -122,8 +127,8 @@ struct Member {
     bot_ids: Vec<i64>,
 }
 
-// Only absence selects a shared room. Never downgrade a malformed Ask.
-fn explicit_direct<'de, D: Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+// Only absence selects the legacy behavior. Never downgrade a malformed choice.
+fn explicit_true<'de, D: Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
     if !bool::deserialize(de)? {
         return Err(serde::de::Error::custom("expected true"));
     }
@@ -164,10 +169,17 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+struct Suggestion {
+    id: String,
+    title: String,
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Receipt {
     Room { room: String },
+    Suggestion { room: Option<Suggestion> },
     Roster { members: Vec<Seat> },
     Done {},
 }
@@ -221,12 +233,20 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             bot_ids,
             title,
             direct,
+            fresh,
             share,
             mut shares,
         } => {
-            if direct && (share.is_some() || !shares.is_empty()) {
-                return Err(Fault::Invalid);
-            }
+            let mode = if direct {
+                if fresh || share.is_some() || !shares.is_empty() {
+                    return Err(Fault::Invalid);
+                }
+                people::ChatMode::Direct
+            } else if fresh {
+                people::ChatMode::Fresh
+            } else {
+                people::ChatMode::Shared
+            };
             let bots = selected_bots(bot_id, bot_ids)?;
             let members = audience(&me, members, bots.len())?;
             if !shares.is_empty() && bots.len() < 2 {
@@ -243,8 +263,31 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
                 share_for_chat(&mut writer, &me, &members, &bots, shares).await?;
             }
             let room =
-                people::chat_bots(state, writer.control(), members, bots, title, direct).await?;
+                people::chat_bots(state, writer.control(), members, bots, title, mode).await?;
             receipt = Receipt::Room { room };
+        }
+        Change::Suggest { members } => {
+            let members = room_roster(members)?;
+            if !members.iter().any(|(user, _)| user == &me) {
+                return Err(Fault::Invalid);
+            }
+            // Compare the full normalized roster, including numeric IDs for
+            // lone bots. A private Ask delivery seat is never a shared chat.
+            let room = sqlx::query_as(
+                "SELECT r.id, r.timeline->>'title' AS title \
+                 FROM croffle.local_members actor JOIN croffle.local_rooms r ON r.id = actor.room \
+                 JOIN croffle.local_members m ON m.room = r.id \
+                 WHERE actor.user_id = $1 AND r.status = 'active' AND r.timeline->>'direct' IS NULL \
+                 GROUP BY r.id \
+                 HAVING jsonb_agg(jsonb_build_array(m.user_id, m.bot_ids) \
+                                  ORDER BY m.user_id COLLATE \"C\") = $2 \
+                 ORDER BY r.created_at DESC, r.id DESC LIMIT 1",
+            )
+            .bind(&me)
+            .bind(sqlx::types::Json(&members))
+            .fetch_optional(&mut **writer.control())
+            .await?;
+            receipt = Receipt::Suggestion { room };
         }
         Change::Roster { room } => {
             if !valid_id(&room) {
