@@ -1208,6 +1208,29 @@ describe("Roster long press", () => {
     expect(changeTree).toHaveBeenCalledExactlyOnceWith(intoWork);
   });
 
+  it("drops a nested folder after an expanded sibling at its lower edge", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree, {
+      ...nested,
+      folders: [
+        ...nested.folders,
+        { id: 7, parentId: 5, title: "Plans", archived: false },
+      ],
+      order: [{ kind: "folder", id: 7 }, ...nested.order],
+    });
+    const drag = liftByFinger(row("Plans"), 15);
+    drag.over(row("Projects"));
+    drag.drop();
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+      op: "reorder",
+      kind: "folder",
+      id: 7,
+      target_kind: "folder",
+      target_id: 6,
+      after: true,
+    });
+  });
+
   it("drops a folder where the finger lets go, not at a row it passed", () => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree);
@@ -1437,13 +1460,48 @@ describe("Roster moves", () => {
     );
   });
 
+  const siblings: ChatTree = {
+    ...nested,
+    folders: [...tree.folders, { id: 6, title: "Projects", archived: false }],
+  };
+
+  it.each([
+    ["before", 5, "Projects", "Work", 6, 5],
+    ["after", 15, "Work", "Projects", 5, 6],
+  ])("drops %s an expanded sibling", (edge, y, from, to, id, target) => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree, siblings);
+    fireEvent.dragStart(row(from), { dataTransfer: dataTransfer() });
+    dragAt("dragOver", row(to), y);
+    expect(edges()).toEqual([edge]);
+    dragAt("drop", row(to), y);
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+      op: "reorder",
+      kind: "folder",
+      id,
+      target_kind: "folder",
+      target_id: target,
+      after: edge === "after",
+    });
+  });
+
+  it("nests a folder dropped on the center of an expanded sibling", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree, siblings);
+    fireEvent.dragStart(work(), { dataTransfer: dataTransfer() });
+    dragAt("drop", row("Projects"), 10);
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+      op: "move",
+      kind: "folder",
+      id: 5,
+      folder_id: 6,
+    });
+  });
+
   it("moves an existing folder into another and back out by keyboard", async () => {
     const user = userEvent.setup();
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
-    const { update } = show(changeTree, {
-      ...nested,
-      folders: [...tree.folders, { id: 6, title: "Projects", archived: false }],
-    });
+    const { update } = show(changeTree, siblings);
     const pasteOnWork = async () => {
       row("Projects").focus();
       await user.keyboard("{Control>}x{/Control}");
@@ -1514,7 +1572,7 @@ function liftByMouse(source: HTMLElement): Lifted {
 }
 
 /** Needs fake timers, for the long press. */
-function liftByFinger(source: HTMLElement): Lifted {
+function liftByFinger(source: HTMLElement, y = 5): Lifted {
   touchAt("touchStart", source, 100);
   act(() => {
     vi.advanceTimersByTime(400);
@@ -1529,14 +1587,14 @@ function liftByFinger(source: HTMLElement): Lifted {
         configurable: true,
         value: () => target,
       });
-      touchAt("touchMove", source, 5);
+      touchAt("touchMove", source, y);
     },
     drop: () => {
-      touchAt("touchEnd", source, 5);
+      touchAt("touchEnd", source, y);
     },
     cancel: () => {
       fireEvent.keyDown(document.body, { key: "Escape" });
-      touchAt("touchEnd", source, 5);
+      touchAt("touchEnd", source, y);
     },
   };
 }

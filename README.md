@@ -956,20 +956,22 @@ like tabs, in an order you set and your devices share (proposed
   [supported files, limits and what the AI sees](docs/documents.md#import-a-bot).
 - **Titles** are made in the background from that first message. Rename a
   chat with F2 or from "Actions for <title>"; your name always stays.
-- **Order, pins, and folders:** drag a chat above or below another, into
-  "Pinned", or onto a folder (after a long press on a phone). From the
-  keyboard, Alt+Up and Alt+Down reorder, and Ctrl+X and Ctrl+V (⌘X and
-  ⌘V) move a chat into or out of a folder. "New folder" creates a
-  top-level folder. Move a folder into or out of another the same way,
-  up to eight levels deep. A folder can hold chats with different bots.
+- **Order, pins, and folders:** drag a chat or folder above or below a
+  chat (long press first on a phone). On a folder row, even when expanded,
+  drop on the top third to place it before the folder, the middle third
+  to move it inside, or the bottom third to place it after the folder
+  and all its contents. From the keyboard, Alt+Up and Alt+Down reorder,
+  and Ctrl+X and Ctrl+V (⌘X and ⌘V) move a chat or folder into or out
+  of another folder. "New folder" creates a top-level folder. Folders
+  can nest up to eight levels deep and hold chats with different bots.
   A line separates "Pinned" from the other chats: drop a chat just above
   it to pin, just below it to unpin. With nothing pinned yet, "Pinned"
   and its line appear while you drag a chat. Dropped at the line, a chat
   keeps its folder: a pinned one returns there when you unpin it.
 - **Organize** puts folders above chats in the main list and inside
   every folder, even when no chats need filing. "Pinned" stays first.
-  Folders keep their order relative to one another, as do chats. You can
-  drag them into a different order afterward.
+  Folders keep their order relative to one another, as do chats. Afterward,
+  you can drag folders and chats into any order at every level.
   The first press only reveals "Organize"; press again to run it, or
   press Escape or elsewhere to cancel. Organize also files related loose
   chats into existing or new top-level folders using the helper model
