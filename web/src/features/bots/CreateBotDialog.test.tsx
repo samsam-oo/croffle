@@ -87,11 +87,7 @@ async function open(user: UserEvent) {
 
 async function startImport(user: UserEvent) {
   await open(user);
-  await user.click(
-    screen.getByRole("button", {
-      name: "Import from OpenClaw, Hermes or OpenManus",
-    }),
-  );
+  await user.click(screen.getByRole("button", { name: /Import a bot/iu }));
 }
 
 function folderFile(path: string, text: string) {

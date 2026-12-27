@@ -466,26 +466,28 @@ proposed). For a plain answer it reads none.
 
 ## Import a bot
 
-In **New bot**, choose **Import from OpenClaw, Hermes or OpenManus**.
+In **New bot**, open **Import a bot** (OpenClaw, Hermes or OpenManus).
 This makes a new bot, not a connection to the old one. **Update the
 engine and all paired clients before importing.** Older clients may
 reject imported messages with pictures. Start with one profile or
 project and keep the original files.
 
-- **On this device**, use **Choose folder** or **Choose files**. You can
-  add more files or **Clear selection** to start over. The app previews
-  local files without sending them to the engine.
-- **From node**, choose a connected node with **Files** access. Enter
+- Choose **Folder** to review a local profile or workspace, or **Files**
+  to pick individual files. You can add more files or **Clear selection**
+  to start over. The app previews local files without sending them to
+  the engine.
+- Choose **Node** and select a connected computer with **Files** access.
+  Refresh the list if you just connected it. Enter
   **Folder on node** relative to its shared root, for example
   `Documents/BotExport`, or leave it blank for the root itself. The
   [desktop node](security.md#node-in-the-desktop-app) protects hidden
   folders: copy the export to an ordinary folder under your home folder
   instead of pointing to `~/.hermes` or `~/.openclaw`. On a
   [standalone node](../README.md#self-hosted-nodes) the operator sets
-  `CROFFLE_NODE_ROOT`. **Include chat history** is off by default.
-  If you turn it on, **Load from node** can send **entire session
-  files and a full SQLite database** from the node through the engine
-  to your device *before* you select any chats.
+  `CROFFLE_NODE_ROOT`. Choose **Load from node** to get the files for
+  review. **Include chat history** is off by default. If you turn it on,
+  loading can send **entire session files and a full SQLite database**
+  through the engine to your device *before* you select any chats.
   See [what a preview exposes](security.md#bot-import).
 
 ### Files to choose
@@ -516,7 +518,8 @@ copy account settings, credentials or the shared USER profile.
 
 ### Review and continue
 
-Use **Review** to check text, pictures and warnings. Edit documents and titles.
+Use **Review** beside an item to check text, pictures and warnings.
+Edit documents and titles. Use the checkboxes to select what to import.
 Keep at most one personality and one core memory, and rename or deselect
 duplicate skills. Select notes and chats explicitly. Transcripts are
 read-only here: if one contains a secret or unsafe instructions, leave

@@ -2430,7 +2430,7 @@ describe("api actions", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Bot name" }), {
       target: { value: "  Scout  " },
     });
-    fireEvent.click(button("Import from OpenClaw, Hermes or OpenManus"));
+    fireEvent.click(screen.getByRole("button", { name: /Import a bot/iu }));
     fireEvent.change(screen.getByLabelText("Choose files"), {
       target: { files: [new File(["Original"], "MEMORY.md")] },
     });

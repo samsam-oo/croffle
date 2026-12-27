@@ -109,13 +109,25 @@ function CreateBotForm({
   };
 
   return (
-    <form noValidate onSubmit={submit} className="flex min-h-0 flex-col gap-4">
-      <div className="min-h-0 overflow-y-auto overscroll-contain p-1">
+    <form
+      noValidate
+      onSubmit={submit}
+      className="flex min-h-0 min-w-0 flex-col gap-4"
+    >
+      {/* Leave space for focus outlines without indenting the fields. */}
+      <div
+        className="
+          -m-1 min-h-0 scroll-p-1 overflow-y-auto overscroll-contain p-1
+        "
+      >
         <fieldset disabled={saving} className="flex min-w-0 flex-col gap-4">
           <div className="flex flex-col gap-2">
             <label
               htmlFor={fieldId}
-              className="text-sm font-medium text-foreground"
+              className="
+                text-sm font-medium text-foreground
+                max-lg:text-base
+              "
             >
               Bot name
             </label>
@@ -123,6 +135,7 @@ function CreateBotForm({
               id={fieldId}
               value={name}
               autoComplete="off"
+              className="max-lg:text-lg"
               aria-invalid={problem === null ? undefined : true}
               aria-describedby={problem === null ? undefined : errorId}
               onChange={(event) => {
@@ -146,7 +159,12 @@ function CreateBotForm({
         </fieldset>
       </div>
       <Problem>{failure}</Problem>
-      <DialogFooter className="shrink-0 flex-row justify-end">
+      <DialogFooter
+        className="
+          shrink-0
+          max-sm:grid max-sm:grid-cols-2
+        "
+      >
         <DialogClose asChild>
           <Button variant="secondary" disabled={saving}>
             Cancel
@@ -233,8 +251,12 @@ export function CreateBotDialog({
       </DialogTrigger>
       <DialogContent
         className="
-          max-h-full overflow-hidden
-          max-sm:gap-3 max-sm:p-4
+          max-h-full recipient-width gap-4 overflow-hidden
+          max-sm:p-4
+          sm:w-full
+          md:w-full
+          lg:w-full
+          xl:w-full
         "
         onCloseAutoFocus={(event) => {
           // The new bot's chat may already have the focus in its field.
