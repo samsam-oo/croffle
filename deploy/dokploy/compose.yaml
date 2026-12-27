@@ -1,0 +1,170 @@
+# Dokploy → Docker Compose → Raw (Compose 2.23.1+, Linux amd64).
+# Environment: run `openssl rand -hex 32` separately for POSTGRES_PASSWORD,
+# CROFFLE_DB_PASSWORD and CROFFLE_PROXY_KEY. Keep the DB passwords across deploys.
+# Set CROFFLE_DOMAIN to the bare hostname and CROFFLE_TRAEFIK_IP to Traefik's
+# exact source IP on dokploy-network (no CIDR). Update it if Traefik moves.
+# Domains: HTTPS only → caddy:8080 (HTTP). Leave isolated deployments off;
+# only caddy should join dokploy-network. Traefik must be the outermost proxy
+# and replace untrusted X-Real-IP and X-Forwarded-Proto. Public clients need
+# CROFFLE_ALLOW_PUBLIC=1. Pair in engine: croffle-engine pair device https://<domain>
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    user: postgres
+    restart: unless-stopped
+    command: [postgres, -c, hba_file=/etc/croffle-pg_hba.conf]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      CROFFLE_DB_PASSWORD: ${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD}
+    configs:
+      - source: postgres-hba
+        target: /etc/croffle-pg_hba.conf
+      - source: postgres-init
+        target: /docker-entrypoint-initdb.d/10-croffle-engine-role.sql
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    networks: [backend]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -p, '5432', -d, croffle, -U, croffle_engine]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  ai-clis:
+    image: &engine-image ghcr.io/samsam-oo/croffle-engine:preview-7af502fffa@sha256:cca41ceab0061ec4a6dcb030cdf4600a3886a23e173e4faebfccfde0d2b70072
+    entrypoint: [/usr/local/libexec/install-ai-clis.sh]
+    healthcheck:
+      disable: true
+    user: "65532:65532"
+    restart: "no"
+    environment:
+      HOME: /tmp
+      PATH: /usr/local/bin:/usr/bin:/bin
+      INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-1}
+      INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-1}
+    volumes:
+      - ai-clis:/opt/croffle/cli
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m,uid=65532,gid=65532,mode=0700
+    networks: [egress]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  engine:
+    image: *engine-image
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ai-clis:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgres://croffle_engine:${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD}@postgres:5432/croffle
+      CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY}
+      CROFFLE_ALLOW_PUBLIC: ${CROFFLE_ALLOW_PUBLIC:-0}
+      CROFFLE_APPROVAL_MODE: ${CROFFLE_APPROVAL_MODE-manual}
+    volumes:
+      - type: volume
+        source: ai-clis
+        target: /opt/croffle/cli
+        read_only: true
+        volume:
+          nocopy: true
+      - ai-profiles:/var/lib/croffle/ai
+      - engine-secrets:/var/lib/croffle/ai.secrets
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
+      - /usr/bin:ro,nosuid,nodev,noexec
+      - /usr/sbin:ro,nosuid,nodev,noexec
+    networks: [backend, egress]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    depends_on:
+      engine:
+        condition: service_healthy
+    environment:
+      CROFFLE_DOMAIN: ${CROFFLE_DOMAIN:?set CROFFLE_DOMAIN}
+      CROFFLE_TRAEFIK_IP: ${CROFFLE_TRAEFIK_IP:?set CROFFLE_TRAEFIK_IP}
+      CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY}
+    labels:
+      - traefik.docker.network=dokploy-network
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        exec caddy run --config - --adapter caddyfile <<'CADDY'
+        {
+          admin off
+          auto_https off
+          persist_config off
+          servers {
+            protocols h1
+          }
+        }
+
+        http://:8080 {
+          @traefik <<CEL
+            {http.request.remote.host} == {env.CROFFLE_TRAEFIK_IP}
+            && {http.request.hostport} == {env.CROFFLE_DOMAIN}
+            && {http.request.header.X-Forwarded-Proto} in ["https", "wss"]
+            && {http.request.header.X-Real-IP}.matches("^[0-9a-fA-F:.]+$$")
+            CEL
+          handle @traefik {
+            request_header -X-Forwarded-*
+            reverse_proxy engine:3000 {
+              header_up X-Croffle-Proxy-Key {env.CROFFLE_PROXY_KEY}
+              header_up X-Forwarded-For {http.request.header.X-Real-IP}
+              header_up X-Forwarded-Proto https
+              header_up -X-Forwarded-Host
+              header_up -Forwarded
+              header_up -X-Real-IP
+            }
+          }
+          handle {
+            respond 403
+          }
+        }
+        CADDY
+    tmpfs: [/data, /config]
+    networks: [backend]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+configs:
+  postgres-hba:
+    content: |
+      local all postgres scram-sha-256
+      host croffle croffle_engine samenet scram-sha-256
+      host /^croffle_user_[0-9a-f]{32}$$ croffle_engine samenet scram-sha-256
+  postgres-init:
+    content: |
+      \getenv engine_password CROFFLE_DB_PASSWORD
+      CREATE ROLE croffle_engine WITH LOGIN NOSUPERUSER CREATEDB NOCREATEROLE
+        NOREPLICATION NOBYPASSRLS PASSWORD :'engine_password';
+      CREATE DATABASE croffle OWNER croffle_engine;
+      REVOKE ALL ON DATABASE croffle FROM PUBLIC;
+      REVOKE CONNECT, TEMPORARY ON DATABASE postgres FROM PUBLIC;
+
+networks:
+  backend:
+    internal: true
+  egress: {}
+
+volumes:
+  postgres-data: {}
+  ai-clis: {}
+  ai-profiles: {}
+  engine-secrets: {}

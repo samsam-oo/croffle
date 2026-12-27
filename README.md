@@ -261,6 +261,49 @@ A browser for the bots is another opt-in overlay,
 `deploy/compose.browser.yaml`, without anything to pair or approve; see
 [Browser for bots](#browser-for-bots).
 
+**Dokploy (Docker Compose → Raw).** On `linux/amd64` with Docker Compose
+2.23.1 or newer, paste all of
+[deploy/dokploy/compose.yaml](deploy/dokploy/compose.yaml) into **Raw**.
+It includes the configs and uses one digest-pinned preview image for
+`ai-clis` and `engine`. No checkout, build, extra files or host ports.
+Leave **Isolated Deployments** off.
+
+1. Point your hostname directly at Dokploy's Traefik. It must terminate
+   TLS and replace client-supplied forwarding headers, including
+   `X-Real-IP`, with values from the connection. Don't put another proxy
+   or CDN in front. On the Docker host, get Traefik's address (adjust
+   the container name if needed):
+
+   ```sh
+   docker inspect -f '{{(index .NetworkSettings.Networks "dokploy-network").IPAddress}}' dokploy-traefik
+   ```
+
+2. In **Environment**, set `CROFFLE_TRAEFIK_IP` to that single bare IP
+   (not a subnet) and `CROFFLE_DOMAIN` to the bare hostname, e.g.
+   `engine.example.com`. Run `openssl rand -hex 32` three times and set
+   `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD` and `CROFFLE_PROXY_KEY` to
+   different results. Public client IPs are blocked by default
+   (`CROFFLE_ALLOW_PUBLIC=0`); set `CROFFLE_ALLOW_PUBLIC=1` only for
+   intentional public access. The fallback for bots without their own
+   approval settings is `CROFFLE_APPROVAL_MODE=manual`.
+3. In **Domains**, set **Host** to the same hostname, **Path** to `/`,
+   **Service** to `caddy`, **Container Port** to `8080` and enable
+   **HTTPS** with a trusted certificate. Traefik forwards to Caddy over
+   HTTP. Give no other service a domain or access to `dokploy-network`.
+4. Deploy. Once the engine is healthy, run this directly on the Docker
+   host, substituting the engine container name and your hostname.
+   Don't open a shell in the engine. Open the private first-owner link
+   within five minutes.
+
+   ```sh
+   docker exec <engine-container> croffle-engine pair device https://engine.example.com
+   ```
+
+Keep the secrets and named volumes across redeploys; back up the database,
+AI profiles and engine key before upgrades. Recheck the IP after Traefik
+restarts and update `CROFFLE_TRAEFIK_IP` and redeploy if it changes.
+See [Dokploy ingress](docs/security.md#dokploy-ingress).
+
 **See what your bot remembers.** Select its name or picture at the top
 of a direct chat, or choose **Profile** in a new chat with just that bot.
 In Settings → Bots → the bot → General, choose **Open profile**.

@@ -4883,6 +4883,24 @@ item 2).
 - **Not verified.** No Compose stack was started with or without egress
   as part of this work, and the firewall rules were not run.
 
+## Dokploy ingress
+
+The [Raw Compose file](../deploy/dokploy/compose.yaml) trusts Dokploy's
+Traefik as the only edge. TLS ends there; protect the plaintext Docker
+networks. Only Caddy joins `dokploy-network` from this stack. It requires
+Traefik's exact peer IP, the configured Host and `X-Forwarded-Proto: https`.
+Never trust the whole subnet: another container could claim a private client
+address. Recheck the IP after restarts; a stale address can be reassigned.
+
+Traefik must see the actual client and overwrite untrusted forwarding
+headers, especially `X-Real-IP`. No upstream proxy or CDN. Caddy replaces
+`X-Forwarded-For` with that single bare client IP, strips `Forwarded` and
+`X-Real-IP`, and sends `https` as the scheme and the runtime proxy key to
+the engine. The key proves passage through Caddy, not that Traefik saw
+the right client. A forged or rewritten private address could bypass
+`CROFFLE_ALLOW_PUBLIC=0`. Restrict access to Dokploy's environment and
+rendered configuration as well as Docker itself.
+
 ## Local network transport
 
 [ADR 0015](adr/0015-local-network-transport-and-ingress.md) (proposed)
