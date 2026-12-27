@@ -1411,8 +1411,8 @@ reload or Back you see what the browser shows now, not the page it was on
 before: the address never names a site or tab, and cannot send a browser
 anywhere. The address of a new private bot chat names only the bots
 chosen under "To"; nothing is sent or created until the first message.
-For a conversation with friends, **Message**, **Start group chat** or
-[**Share and start chat**](#friends-on-this-engine) opens the room itself.
+For a conversation with friends, **Message** or
+[**Start new chat**](#friends-on-this-engine) opens the room itself.
 
 Only the address of a new chat may have a part after a `?`: the numbers of
 its bots, as in `/chats/new?bots=7,3`, and never the text you are writing.
@@ -2581,7 +2581,7 @@ without its owner joining, use [Ask in Friends](#ask-a-friends-bot-one-to-one).
    [talk to the bot one-to-one](#ask-a-friends-bot-one-to-one).
    Use [Ask multiple bots](#ask-multiple-bots) to talk to several together.
 
-**To share bots without starting a chat**, open your friend's profile in
+**To give a friend lasting access**, open their profile in
 **Friends** and choose **Share bots**. This option appears only if you
 have bots you haven't shared with this friend. Like **New chat**, it
 opens a bottom sheet on phones and a compact dialog on desktop. Search
@@ -2590,16 +2590,19 @@ those bots and uncheck any you don't want to share. Check your friend's
 `@username` and the warning about AI use and private memory, then choose
 **Share** to confirm.
 
-Your friend can ask those bots right away. Their bots can't. Replies use
-your AI account and can reveal information from private memory. You can
-stop sharing or add private instructions for each bot in **Friends**.
+Your friend can ask those bots right away, including in private **Ask**.
+Their bots can't. Replies use your AI account and can reveal information
+from private memory. You can stop sharing or add private instructions
+for each bot in **Friends**. Your friend sees which bots you've shared
+and whether they accept questions from bots, not your instructions.
 
 **To start a chat together**, choose the people and bots in **New chat**.
 
 A group can have **two to eight people including you**, plus **up to
 eight bots**. You can bring several of your own, include bots from
 different friends or chat without any bots. Everyone must be friends
-with everyone else. Each bot must be shared with every other person.
+with everyone else. To include a friend's bot, its owner must already
+have shared it with everyone else in the group.
 
 1. Choose **New chat**. If a private draft opens, choose **Add people**
    to start with nothing checked or **To** to edit the current selection.
@@ -2613,22 +2616,16 @@ with everyone else. Each bot must be shared with every other person.
    bots you want in the shared chat under **My bots**.
    Your private history, draft text, attachments and model choice stay
    out of the room.
-3. Choose **Start new chat** for a separate conversation. To continue
-   instead, choose **Open existing chat** above the main button. It offers
-   the most recently created active chat with exactly these people and
-   their selected bots, in any order. Opening it grants no access.
-4. If you see **Review sharing** instead of **Start new chat**, check
-   who would gain access to **each** of your bots. A bot can use
-   private memory and may reveal too much. Choose **Share and start chat**
-   to confirm, or go **Back** to change your choices. If you change the
-   people or bots, review any missing access again.
+3. Choose **Start new chat** once. A separate room opens immediately,
+   even with just one friend. To continue instead, choose **Open existing
+   chat** above the main button. It offers the most recently created
+   active chat with exactly these people and bots, in any order.
 
-**Sharing lasts beyond this chat.** The friends listed for a bot can ask
-it alone, alongside your other shared bots or in a room with people.
-Their bots get no new permission. New access starts without private
-instructions. Existing access and instructions stay as they are.
-Your friend sees which bots you've shared and whether they accept
-questions from bots, not your instructions.
+**Your bots join this chat only.** People here can ask them right away.
+Answers use your AI account and can reveal private memories. Starting
+the chat doesn't share your bots in **Friends**, let anyone ask them in
+private or bring them to another room. Existing access, instructions and
+permissions for questions from bots stay as they are.
 
 **To change existing access**, open the friend's profile in **Friends**.
 Open the menu beside a bot you've shared, for example **Manage access to
@@ -2644,7 +2641,6 @@ Scout**. Each change applies to just this bot and friend.
   and stopping sharing permanently close affected chats for everyone.
   Earlier posts remain.
 
-The new room opens before you post, even if it's just you and one friend.
 **Friends → Message** still reopens an active chat with that friend when
 available. You can add people or bots later. To leave someone out, start
 a different chat.
@@ -2664,13 +2660,13 @@ If you don't want to share that history, use
 1. Choose **Add people or bots** in the chat header. Pick one or more
    friends or bots. Choosing a friend's bot includes that friend too.
    The same limits apply: eight people including you and eight bots total.
-2. Choose **Review additions**. Check who will see the history and who
-   would gain lasting access to each of your bots. Everyone must already
-   be friends with everyone else. Only a bot's owner can share it, so if
-   someone else's bot isn't shared with everyone, ask its owner to
-   [share it in Friends](#friends-on-this-engine) first.
-3. Confirm the additions and any listed grants. You stay in the same
-   chat. Existing bots, permissions and instructions stay in place.
+2. Choose **Review additions**. Check who will see the history.
+   Everyone must already be friends with everyone else. You can include
+   your bots for this chat only. For someone else's bot, anyone who
+   can't already ask it here needs access from its owner in
+   [Friends](#friends-on-this-engine).
+3. Confirm the additions. You stay in the same chat. Existing bots,
+   permissions and instructions stay in place.
    **Room instructions now apply to the larger group.** If someone else
    changed the group first, review the updated list before confirming.
 
@@ -2737,10 +2733,10 @@ If you already have a private chat with exactly that set, open it from
 **Friends** instead. The two histories won't merge.
 
 **To invite a person**, including the bot owner, or bring in a bot from
-another account, review and confirm a **separate shared chat**. It
-includes the original bots and their owner as a participant. The usual
-[friendship and sharing rules](#friends-on-this-engine) apply. No private
-messages are copied, and the original chat stays private.
+another account, choose **Start new chat**. The separate room includes
+the original bots and their owner as a participant. The usual
+[New chat rules](#friends-on-this-engine) apply. No private messages are
+copied, and the original chat stays private.
 
 #### Friends on other engines
 

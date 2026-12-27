@@ -77,14 +77,13 @@ function Unavailable({
 }
 
 /** Only explicit choices can follow a friend into a shared chat. Resolve all
- * names and grants against live contacts; revoked choices stay removable. */
+ * names and availability against live contacts; revoked choices stay removable. */
 export function RecipientPicker({
   navigation,
   engine,
   labels,
   people,
   initial,
-  privateDraft,
   wide,
   onBack,
   onChoose,
@@ -94,7 +93,6 @@ export function RecipientPicker({
   readonly labels: ReadonlyMap<number, string>;
   readonly people: PeopleApi | null;
   readonly initial: Recipients;
-  readonly privateDraft: boolean;
   readonly wide: boolean;
   readonly onBack: (() => void) | undefined;
   readonly onChoose: (to: Recipients) => void;
@@ -106,7 +104,6 @@ export function RecipientPicker({
   const [picked, setPicked] = useState<Recipients>([]);
   const [picks, setPicks] = useState<readonly FriendPick[]>([]);
   const [title, setTitle] = useState("");
-  const [reviewing, setReviewing] = useState(false);
   const selected = useMemo(
     () =>
       picks.map<Selection>(
@@ -117,7 +114,7 @@ export function RecipientPicker({
   );
   const shared = picks.length > 0;
   const disabled = engine.status === "online" && people?.busy === true;
-  const friendCount = picks.filter(({ key, owner }) => key === owner).length;
+  const friendCount = picks.filter(({ botId }) => botId === null).length;
   const to = useMemo(() => {
     if (inherited.length === 0) return picked;
     if (picked.length === 0) return inherited;
@@ -160,7 +157,7 @@ export function RecipientPicker({
     if (inherited.length > 0) setInherited([]);
     const next = toggleFriend(picks, pick);
     setPicks(next);
-    if (next.filter(({ key, owner }) => key === owner).length < 2) setTitle("");
+    if (next.filter(({ botId }) => botId === null).length < 2) setTitle("");
     continueSearch();
   };
   const removeBot = (id: number) => {
@@ -194,7 +191,7 @@ export function RecipientPicker({
           const removesBots =
             checked &&
             picks.some(
-              (pick) => pick.owner === friend.id && pick.key !== pick.owner,
+              (pick) => pick.owner === friend.id && pick.botId !== null,
             );
           return (
             <PickerChoice
@@ -230,7 +227,7 @@ export function RecipientPicker({
                   botCount - inherited.length >= MAX_ROOM_BOTS)
               }
               onSelect={() => {
-                select({ key, owner: friend.id });
+                select({ key, owner: friend.id, botId: bot?.id ?? null });
               }}
             />
           );
@@ -252,116 +249,106 @@ export function RecipientPicker({
       navigation={navigation}
       wide={wide}
       disabled={disabled}
-      reviewing={reviewing}
       rowCount={rowCount}
       searchLabel={SEARCH}
       filter={filter}
       onAddressKey={addressKey}
       onBack={onBack}
       rows={
-        reviewing ? null : (
-          <>
-            {query === "" ? (
-              <>
-                {selected.map((choice, index) =>
-                  choice.friend === null ? (
-                    <Unavailable
-                      key={choice.key}
-                      disabled={disabled}
-                      onRemove={() => {
-                        const pick = picks[index];
-                        if (pick) select(pick);
-                      }}
-                    />
-                  ) : null,
-                )}
-                {unavailable.map((id) => (
+        <>
+          {query === "" ? (
+            <>
+              {selected.map((choice, index) =>
+                choice.friend === null ? (
                   <Unavailable
-                    key={id}
+                    key={choice.key}
                     disabled={disabled}
                     onRemove={() => {
-                      removeBot(id);
+                      const pick = picks[index];
+                      if (pick) select(pick);
                     }}
                   />
-                ))}
-              </>
-            ) : null}
-            {!selectedOnly &&
-            mine.length === 0 &&
-            persons.length === 0 &&
-            received.length === 0 ? (
-              <p
-                role="status"
-                className="
-                  px-2 py-4 text-center text-base text-muted-foreground
-                "
-              >
-                {rowCount === 0
-                  ? "No friends or bots yet"
-                  : "No matching friends or bots"}
-              </p>
-            ) : null}
-            {choices("Friends", persons)}
-            {mine.length > 0 ? (
-              <ul aria-label="My bots">
-                {mine.map(({ id, name }) => {
-                  const checked = to.includes(id);
-                  const lead = !shared && to.length > 1 && id === to[0];
-                  const fromDraft =
-                    friends.length > 0 && inherited.includes(id);
-                  return (
-                    <PickerChoice
-                      key={id}
-                      label={labels.get(id) ?? name}
-                      avatar={<BotAvatar name={name} />}
-                      note={
-                        lead && fromDraft ? (
-                          <>
-                            <span>Lead</span> · <span>Private draft only</span>
-                          </>
-                        ) : fromDraft ? (
-                          "Private draft only"
-                        ) : lead ? (
-                          "Lead"
-                        ) : undefined
+                ) : null,
+              )}
+              {unavailable.map((id) => (
+                <Unavailable
+                  key={id}
+                  disabled={disabled}
+                  onRemove={() => {
+                    removeBot(id);
+                  }}
+                />
+              ))}
+            </>
+          ) : null}
+          {!selectedOnly &&
+          mine.length === 0 &&
+          persons.length === 0 &&
+          received.length === 0 ? (
+            <p
+              role="status"
+              className="px-2 py-4 text-center text-base text-muted-foreground"
+            >
+              {rowCount === 0
+                ? "No friends or bots yet"
+                : "No matching friends or bots"}
+            </p>
+          ) : null}
+          {choices("Friends", persons)}
+          {mine.length > 0 ? (
+            <ul aria-label="My bots">
+              {mine.map(({ id, name }) => {
+                const checked = to.includes(id);
+                const lead = !shared && to.length > 1 && id === to[0];
+                const fromDraft = friends.length > 0 && inherited.includes(id);
+                return (
+                  <PickerChoice
+                    key={id}
+                    label={labels.get(id) ?? name}
+                    avatar={<BotAvatar name={name} />}
+                    note={
+                      lead && fromDraft ? (
+                        <>
+                          <span>Lead</span> · <span>Private draft only</span>
+                        </>
+                      ) : fromDraft ? (
+                        "Private draft only"
+                      ) : lead ? (
+                        "Lead"
+                      ) : undefined
+                    }
+                    checked={checked}
+                    disabled={disabled || (!checked && botCount >= botLimit)}
+                    onSelect={() => {
+                      if (checked) removeBot(id);
+                      else {
+                        setPicked([...picked, id]);
+                        continueSearch();
                       }
-                      checked={checked}
-                      disabled={disabled || (!checked && botCount >= botLimit)}
-                      onSelect={() => {
-                        if (checked) removeBot(id);
-                        else {
-                          setPicked([...picked, id]);
-                          continueSearch();
-                        }
-                      }}
-                    />
-                  );
-                })}
-              </ul>
-            ) : null}
-            {choices("Shared bots", received)}
-          </>
-        )
+                    }}
+                  />
+                );
+              })}
+            </ul>
+          ) : null}
+          {choices("Shared bots", received)}
+        </>
       }
     >
       {shared &&
       botCount <= MAX_ROOM_BOTS &&
       people !== null &&
-      selected.every(
-        (choice): choice is FriendRecipient => choice.friend !== null,
-      ) ? (
+      selected.every((choice) => choice.friend !== null) ? (
         <SharedStart
           engineKey={engine.key}
           people={people}
-          selected={selected}
+          picks={picks}
           bots={picked}
-          labels={labels}
+          unavailable={unavailable.length > 0}
           online={engine.status === "online"}
-          privateDraft={privateDraft}
           onBack={onBack}
           name={title}
           onName={setTitle}
-          onReviewChange={setReviewing}
         />
       ) : (
         <div

@@ -78,22 +78,42 @@ export type SocialAction =
       room: string;
       known: readonly Readonly<Seat>[];
       members: readonly Readonly<Seat>[];
-      grants: readonly { bot_id: number; users: readonly string[] }[];
       history: true;
     }
   | {
       op: "chat";
       /** Ask one friend's bot as yourself, without opening a group chat. */
       direct?: true;
-      /** New chat must not resume a previous conversation. */
+      /** Start a separate room. Selecting my bots authorizes them here only. */
       fresh?: true;
       members: readonly Readonly<ChatMember>[];
       bot_id: number | null;
       bot_ids?: readonly number[];
       title: string;
-      share?: { users: readonly string[] };
-      shares?: readonly { bot_id: number; users: readonly string[] }[];
     };
+
+function botSelection(ids: readonly number[]) {
+  return ids.length > 1
+    ? { bot_id: null, bot_ids: ids }
+    : { bot_id: ids[0] ?? null };
+}
+
+export function freshChat(
+  others: readonly Seat[],
+  own: readonly number[],
+  title: string,
+): Extract<SocialAction, { op: "chat" }> {
+  return {
+    op: "chat",
+    fresh: true,
+    title,
+    members: others.map(({ user, bot_ids }) => ({
+      user,
+      ...botSelection(bot_ids),
+    })),
+    ...botSelection(own),
+  };
+}
 
 export interface PeopleApi {
   accounts: Accounts;

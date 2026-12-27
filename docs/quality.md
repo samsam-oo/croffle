@@ -1018,8 +1018,9 @@ For [ADR 0159](adr/0159-independent-accounts.md),
 [ADR 0192](adr/0192-share-bots-when-starting-a-chat.md),
 [ADR 0193](adr/0193-ask-a-friends-bot-one-to-one.md),
 [ADR 0195](adr/0195-share-bots-in-friends.md),
-[ADR 0196](adr/0196-ask-several-of-a-friends-bots.md) and
-[ADR 0198](adr/0198-add-people-and-bots-to-a-chat.md) (proposed), distinguish
+[ADR 0196](adr/0196-ask-several-of-a-friends-bots.md),
+[ADR 0198](adr/0198-add-people-and-bots-to-a-chat.md) and
+[ADR 0208](adr/0208-bots-for-this-chat-only.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
@@ -1085,8 +1086,8 @@ output. Report which scenarios were actually exercised:
   then change the pairing and check that nothing from the old account
   appears in the new one. Do not put credentials in reports.
 - Exercise requests, blocking and removal, direct chat reuse in either
-  direction, and a group with a bot shared with only some participants.
-  Check that a missing grant prevents inclusion. Withdraw a grant with
+  direction, and a group with another person's bot shared with only some
+  participants. A missing grant must prevent inclusion. Withdraw a grant with
   work pending and check the old conversation cannot keep using it.
 - Check that a new account grants no friendship. As a member, request
   by handle without seeing invitations or member management. Switch
@@ -1108,20 +1109,19 @@ output. Report which scenarios were actually exercised:
   rooms and rooms the caller doesn't belong to. Open without granting,
   sending or carrying draft content. Start fresh with the same selection
   and check separate history, also with slow, failed or out-of-order lookups.
-- Mix old and missing grants for different friends on each bot. Check
-  that [Review sharing](adr/0205-review-sharing-without-instructions.md)
-  lists only the missing recipients per bot, with no instruction fields.
-  Change the people, bots or missing grants: consent must reset. Confirm
-  and check only the listed people gain access, not their bots. New
-  grants must have empty instructions. Existing permissions and
-  instructions must survive.
-  Try `rules` (even empty) or another extra field in `share` and in a
-  `shares` entry, with and without `fresh`. Try mixed forms, stale or
-  duplicate grants and a missing grant from another owner. Each failure
-  must leave no new grants or room.
+- Mix old and missing grants for different friends on your bots. Choose
+  **Start new chat** once: no sharing review or instructions. Check
+  people can ask in the room, with no new access in Friends, private
+  Ask, another room or delegation. Keep existing grants, `allow_bots`
+  and instructions. Try another workspace's bot ID, missing standing
+  grants without `fresh` and `share` or `shares` with and without
+  `fresh` (even empty, `null` or with `rules`). Reject without opening
+  a room or changing permissions.
 - As a member other than the starter, [add people and bots](security.md#adding-people-and-bots)
-  together after a post. Check the audience, full-history warning and
-  explicit grants on a narrow screen and by keyboard. Cancel, then confirm.
+  together after a post. Check the audience and full-history warning
+  on a narrow screen and by keyboard. Cancel, then confirm. Keep existing
+  room-only access. Check only the member's own bots can gain new
+  recipients here without standing grants, and never outside this room.
   No vote. Check the same room ID, all earlier posts on a new member's
   device, no private drafts or rules there, and the original owners'
   instructions intact. Earlier posts, including a batch, must not count
@@ -1130,16 +1130,16 @@ output. Report which scenarios were actually exercised:
   old questions, answers and pending decisions must keep their identities.
 - Race two additions from the same `known` roster. Only one can succeed.
   Try a missing or false `history`, removals, duplicates, over-limit lists,
-  missing mutual friendship, another owner's missing grant and stale
-  grants. Check no partial access or roster change. Try both operations
-  as an outsider and against a closed room and an independent room.
+  missing mutual friendship, another owner's missing grant and `grants`
+  (even `[]` or `null`). Check no partial access or roster change. Try
+  both operations as an outsider and against closed and independent rooms.
 - From private Ask, add a second bot of the same friend. Verify the same
   history for the requester but no earlier question in the new bot's input.
   Deny the owner both roster access and additions. Try an existing target
   set, another person and a caller bot: no merging or widening by `expand`.
-  Cancel then confirm a separate group with the original bots and owner.
-  Verify the private transcript stays out of the shared room and the
-  original chat remains private.
+  Start a separate group in one step with the original bots and owner.
+  Verify `fresh: true`, no history confirmation or sharing review, no
+  copied messages and a private original chat.
 - In Friends, check both directions of sharing with the keyboard and at
   320 px. Ask a friend's bot. Only already shared bots of yours should
   offer management, with instructions hidden until requested. Edit one,

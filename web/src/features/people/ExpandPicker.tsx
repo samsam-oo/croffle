@@ -22,12 +22,12 @@ import { displayLabels } from "../labels";
 import { ProfileAvatar } from "./ProfileAvatar";
 import {
   MAX_ROOM_BOTS,
+  freshChat,
+  roomBot,
   roomBots,
-  type Grant,
   type Local,
   type PeopleApi,
   type Seat,
-  type SocialAction,
 } from "./types";
 
 interface Props {
@@ -43,7 +43,6 @@ interface Person {
   readonly name: string;
   readonly avatar: string;
   readonly labels: ReadonlyMap<number, string>;
-  readonly sharing: readonly Grant[];
 }
 
 function visible(name: string) {
@@ -53,18 +52,40 @@ function visible(name: string) {
 }
 
 function options(
-  me: string,
+  { me, room }: Local,
+  known: readonly Seat[],
   bots: Props["bots"],
   contacts: PeopleApi["contacts"],
 ) {
+  // Existing seats keep their room names, even for bots that aren't shared
+  // in Friends. Only the directory can offer additional bots or private Ask.
+  function labels(
+    user: string,
+    available: readonly Pick<Bot, "id" | "name">[],
+  ) {
+    const ids = known.find((seat) => seat.user === user)?.bot_ids;
+    const member = room.members.find((person) => person.id === user);
+    if (!ids?.length || !member)
+      return displayLabels(available, (bot) => visible(bot.name));
+    const choices: Pick<Bot, "id" | "name">[] = [];
+    for (const id of ids) {
+      const bot = roomBot(member, member.bots ? id : undefined);
+      if (bot && (!room.direct || available.some((item) => item.id === id)))
+        choices.push({ id, name: bot.name });
+    }
+    for (const bot of available) {
+      if (!ids.includes(bot.id)) choices.push(bot);
+    }
+    return displayLabels(choices, (bot) => visible(bot.name));
+  }
+
   const people = new Map<string, Person>();
   people.set(me, {
     id: me,
     handle: "You",
     name: "You",
     avatar: "",
-    labels: displayLabels(bots, (bot) => visible(bot.name)),
-    sharing: [],
+    labels: labels(me, bots),
   });
   for (const friend of contacts) {
     if (friend.relation !== "friend") continue;
@@ -73,58 +94,23 @@ function options(
       handle: `@${friend.username}`,
       name: visible(friend.name),
       avatar: friend.avatar,
-      labels: displayLabels(friend.bots, (bot) => visible(bot.name)),
-      sharing: friend.sharing,
+      labels: labels(friend.id, friend.bots),
     });
   }
   return people;
 }
 
-type Grants = Extract<SocialAction, { op: "expand" }>["grants"];
-
-function selection(ids: readonly number[]) {
-  return ids.length > 1
-    ? { bot_id: null, bot_ids: ids }
-    : { bot_id: ids[0] ?? null };
-}
-
-function separateGroup(
-  others: readonly Seat[],
-  own: readonly number[],
-  grants: Grants,
-): SocialAction {
-  const first = grants[0];
-  return {
-    op: "chat",
-    title: "",
-    members: others.map(({ user, bot_ids }) => ({
-      user,
-      ...selection(bot_ids),
-    })),
-    ...selection(own),
-    ...(first === undefined
-      ? {}
-      : own.length === 1
-        ? { share: { users: first.users, rules: "" } }
-        : { shares: grants.map((grant) => ({ ...grant, rules: "" })) }),
-  };
-}
-
 function Review({
-  action,
   people,
   members,
-  grants,
   me,
   direct,
   busy,
   back,
   send,
 }: {
-  readonly action: SocialAction;
   readonly people: ReadonlyMap<string, Person>;
   readonly members: readonly Seat[];
-  readonly grants: Grants;
   readonly me: string;
   readonly direct: boolean;
   readonly busy: boolean;
@@ -136,8 +122,6 @@ function Review({
   useLayoutEffect(() => {
     warning.current?.focus();
   }, []);
-  const separate = action.op === "chat";
-  const sharing = grants.length > 0;
   return (
     <>
       <div
@@ -149,24 +133,17 @@ function Review({
           tabIndex={-1}
           className="font-medium text-foreground"
         >
-          {separate
-            ? "Separate group with the bot owner. No private messages will be copied."
-            : direct
-              ? "New bots see only their own exchanges. Their owner can’t read this chat."
-              : "New people and bots get the full chat history without further approval."}
+          {direct
+            ? "New bots see only their own exchanges. Their owner can’t read this chat."
+            : "New people and bots get the full chat history without further approval."}
         </DialogDescription>
-        <ul
-          aria-label={separate ? "Separate group" : "After adding"}
-          className="flex flex-col gap-1"
-        >
+        <ul aria-label="After adding" className="flex flex-col gap-1">
           {members.map(({ user, bot_ids }) => {
             const person = people.get(user);
             return (
               <li key={user}>
                 <span className="font-medium">
-                  {direct && !separate && user !== me
-                    ? "Bots shared by "
-                    : null}
+                  {direct && user !== me ? "Bots shared by " : null}
                   {person?.handle}
                 </span>
                 {bot_ids.length ? ": " : null}
@@ -180,17 +157,13 @@ function Review({
             );
           })}
         </ul>
-        {sharing ? (
-          <div className="flex flex-col gap-1 border-t border-border pt-3">
-            {grants.map(({ bot_id, users }) => (
-              <p key={bot_id} className="font-medium">
-                Share <bdi>{people.get(me)?.labels.get(bot_id)}</bdi> with{" "}
-                {users.map((id) => people.get(id)?.handle).join(", ")}
-              </p>
-            ))}
-            <p>People only · Access across chats · Revoke in Friends</p>
-            <p>Replies use your AI quota and may reveal private memory.</p>
-          </div>
+        {members.some(
+          ({ user, bot_ids }) => user === me && bot_ids.length > 0,
+        ) ? (
+          <p>
+            Everyone here can ask your bots in this chat. Replies use your AI
+            quota and may reveal private memory.
+          </p>
         ) : null}
       </div>
       <DialogFooter>
@@ -198,15 +171,7 @@ function Review({
           Back
         </Button>
         <Button disabled={busy} aria-describedby={description} onClick={send}>
-          {separate
-            ? sharing
-              ? "Share bots and start group"
-              : "Start separate group"
-            : direct
-              ? "Add bots"
-              : sharing
-                ? "Share bots and add"
-                : "Add and share history"}
+          {direct ? "Add bots" : "Add and share history"}
         </Button>
       </DialogFooter>
     </>
@@ -217,7 +182,7 @@ function Picker({
   api,
   local,
   bots,
-  busy,
+  busy: blocked,
   known,
   reload,
   close,
@@ -229,8 +194,8 @@ function Picker({
   const { room, me } = local;
   const { contacts } = api;
   const current = useMemo(
-    () => options(me, bots, contacts),
-    [me, bots, contacts],
+    () => options(local, known, bots, contacts),
+    [local, known, bots, contacts],
   );
   const [people] = useState(current);
   const [members, setMembers] = useState(known);
@@ -238,6 +203,7 @@ function Picker({
   const [review, setReview] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const busy = blocked || saving;
   const reviewButton = useRef<HTMLButtonElement>(null);
   const returning = useRef(false);
   useLayoutEffect(() => {
@@ -261,7 +227,7 @@ function Picker({
       (seat, index) => seat.bot_ids.length !== known[index]?.bot_ids.length,
     );
   // An unrelated post must not interrupt consent. A different audience,
-  // renumbered namesake or change in sharing must never inherit that consent.
+  // renumbered namesake or unavailable choice must never inherit that consent.
   const stale =
     room.members.length !== known.length ||
     known.some(({ user, bot_ids }) => {
@@ -282,15 +248,7 @@ function Picker({
         bot_ids.some(
           (id) =>
             !now.labels.has(id) || before.labels.get(id) !== now.labels.get(id),
-        ) ||
-        own.some((id) => {
-          const oldGrant = before.sharing.find((g) => g.bot_id === id);
-          const grant = now.sharing.find((g) => g.bot_id === id);
-          return (
-            oldGrant?.allow_bots !== grant?.allow_bots ||
-            oldGrant?.rules !== grant?.rules
-          );
-        })
+        )
       );
     });
   if (stale && !saving)
@@ -306,46 +264,31 @@ function Picker({
         </DialogFooter>
       </>
     );
-  if (review) {
-    const grants = own.flatMap((bot_id) => {
-      const users = others
-        .filter(
-          ({ user }) =>
-            !people.get(user)?.sharing.some((grant) => grant.bot_id === bot_id),
-        )
-        .map(({ user }) => user);
-      return users.length ? [{ bot_id, users }] : [];
-    });
-    const action: SocialAction = separate
-      ? separateGroup(others, own, grants)
-      : {
-          op: "expand",
-          room: room.id,
-          known,
-          members,
-          grants,
-          history: true,
-        };
-    async function send() {
-      setSaving(true);
-      try {
-        await api.social(action, setError);
-        close();
-      } catch {
-        returning.current = true;
-        setSaving(false);
-        setReview(false);
-      }
+  async function send() {
+    setSaving(true);
+    setError("");
+    try {
+      await api.social(
+        separate
+          ? freshChat(others, own, "")
+          : { op: "expand", room: room.id, known, members, history: true },
+        setError,
+      );
+      close();
+    } catch {
+      returning.current = review;
+      setSaving(false);
+      setReview(false);
     }
+  }
+  if (review) {
     return (
       <Review
-        action={action}
         people={people}
         members={members}
-        grants={grants}
         me={me}
         direct={room.direct === true}
-        busy={busy || saving}
+        busy={busy}
         back={() => {
           returning.current = true;
           setReview(false);
@@ -369,7 +312,11 @@ function Picker({
           key={user}
           media={<ProfileAvatar name={name} avatar={person.avatar} />}
           label={`${name} · ${handle}`}
-          detail={owner ? "Bot owner · Separate group" : undefined}
+          detail={
+            owner && initial
+              ? `Separate group with ${initial.bot_ids.map((id) => labels.get(id)).join(", ")}`
+              : undefined
+          }
           checked={owner ? separate : selected !== undefined}
           disabled={busy || full || (owner && required)}
           onCheckedChange={(checked) => {
@@ -433,7 +380,12 @@ function Picker({
           ? "Private chat"
           : `${String(members.length)} of ${String(MAX_FRIENDS + 1)} people`}{" "}
         · {count} of {MAX_ROOM_BOTS} bots
-        {separate ? " · Separate group, no history" : null}
+        {separate ? (
+          <span className="block">
+            Separate group with the bot owner. No private messages will be
+            copied.
+          </span>
+        ) : null}
       </DialogDescription>
       {error ? (
         <p role="alert" className="text-sm text-destructive">
@@ -453,11 +405,14 @@ function Picker({
           ref={reviewButton}
           disabled={busy || !changed}
           onClick={() => {
-            setReview(true);
-            setError("");
+            if (separate) void send();
+            else {
+              setReview(true);
+              setError("");
+            }
           }}
         >
-          Review additions
+          {separate ? "Start new chat" : "Review additions"}
         </Button>
       </DialogFooter>
     </>

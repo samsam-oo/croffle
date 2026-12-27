@@ -1,6 +1,8 @@
 # 0195 — Share bots in Friends
 
 - Status: proposed
+- Item 3 superseded in part by [0208](0208-bots-for-this-chat-only.md)
+  (proposed): New chat no longer grants lasting access.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner direction: let a friend ask several of the owner's bots without

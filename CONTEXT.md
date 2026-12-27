@@ -85,13 +85,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   recently created active local room
   ([0203](docs/adr/0203-new-chat-starts-fresh.md), proposed).
   A private draft adds no bots automatically. No private history, draft,
-  attachments or model choice go into the room. Each bot must be shared
-  with every other person. "Review sharing" lists who needs access to
-  each of your bots. "Share and start chat" grants ongoing access to
-  those friends, not their bots, without setting private instructions.
-  Existing grants stay unchanged
-  ([0187](docs/adr/0187-bring-your-bot-to-new-chat.md) and
-  [0205](docs/adr/0205-review-sharing-without-instructions.md), proposed).
+  attachments or model choice go into the room. "Start new chat" opens
+  it in one step. People can ask your selected bots in that room only.
+  A friend's bot must already be shared with every other person. No new
+  access in Friends, private Ask or other rooms. Existing grants,
+  instructions and permissions for questions from bots stay unchanged
+  ([0208](docs/adr/0208-bots-for-this-chat-only.md), proposed).
   In Friends, "Share bots" uses the same bottom sheet on phones and
   compact dialog on desktop as the New chat picker. Search bots, check
   one to eight and review the count and warnings about AI use and
@@ -107,8 +106,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   of your bots in that room. On this engine any member of an active
   shared room can [add people and bots](README.md#add-people-or-bots-to-a-chat)
   without unanimous approval. New members see all earlier posts. The same
-  friendship and sharing checks apply. Only the person adding members can
-  grant missing access in that step, and only for their own bots. Existing
+  friendship checks apply. Confirm the audience and full history.
+  You can include your own bots for this room only. New recipients for
+  other people's bots need prior sharing in Friends. Existing access and
   room rules stay in force for the larger audience
   ([0198](docs/adr/0198-add-people-and-bots-to-a-chat.md), proposed).
   Ordinary posts ask nobody. In local rooms, choose a bot or start with
@@ -136,8 +136,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   the owner's AI processes it. Asking as a bot still uses a shared room.
   The requester can add more bots shared by that same friend in place.
   New bots don't get earlier exchanges with other bots. Inviting people
-  or bringing in a different owner's bots requires confirming a separate
-  shared chat. No private Ask history goes with it.
+  or bringing in a different owner's bots uses "Start new chat" for a
+  separate room. No private Ask history goes with it.
   In a private chat with one bot, a person can ask it to question a
   friend's shared bot. It needs approval of the exact public question
   even on Auto. Both people see the exchange; the sending bot can relay
@@ -3145,7 +3145,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime. [0201](docs/adr/0201-import-a-bot.md) drafts local review and explicit creation with disabled skills. |
 | Mobile conversation details and selection review | proposed | [0204](docs/adr/0204-mobile-conversation-details.md) drafts the group participant list, return to a filtered Inbox and Selected in New chat and Share bots. |
 | Mobile tabs and New chat | proposed | Owner direction, 2026-12-27: a Settings tab, light feedback on every tab tap, better placement for Unread only and a bottom-aligned new chat. [0202](docs/adr/0202-mobile-tabs-and-new-chat.md) drafts the layouts and feedback. |
-| Review sharing without instructions in New chat | proposed | Owner direction, 2026-12-27: remove per-bot instructions when starting a group chat. [0205](docs/adr/0205-review-sharing-without-instructions.md) keeps explicit consent and supersedes 0187 and 0195 in part. |
+| Bring bots for this chat only | proposed | Owner direction, 2026-12-27: choose friends and your bots and start in one step. [0208](docs/adr/0208-bots-for-this-chat-only.md) limits new access to that room. Lasting sharing stays in Friends. |
+| Review sharing without instructions in New chat | proposed | [0205](docs/adr/0205-review-sharing-without-instructions.md): no per-bot instructions at creation. Sharing review superseded by 0208. |
 | New chat starts fresh | proposed | Owner direction, 2026-12-27: start fresh even with the same group and offer the most recent exact match separately. [0203](docs/adr/0203-new-chat-starts-fresh.md) supersedes two-person reuse in New chat only. |
 | Mobile messenger navigation | proposed | Owner direction, 2026-12-27: separate mobile screens with a navigation bar. [0200](docs/adr/0200-mobile-messenger-navigation.md) drafts the bottom bar and message previews by default below 64rem. |
 | Provider web search and source reading | proposed | Owner direction, 2026-12-27: enable provider research with visible queries and sources, keeping approvals, audit and the interactive browser. [0199](docs/adr/0199-provider-web-search.md) drafts the launch policy and log limits. Open: separate permission. |
@@ -3161,10 +3162,10 @@ These items are not decided. Do not treat any of them as a requirement.
 | Share bots in Friends | proposed | [0195](docs/adr/0195-share-bots-in-friends.md): share one or more bots with one friend without starting a chat. Supersedes the New chat restriction in 0192. |
 | Ask several of a friend's bots | proposed | [0196](docs/adr/0196-ask-several-of-a-friends-bots.md): ask multiple shared bots together as yourself without adding their owner. Extends 0193. |
 | Add people and bots to a chat | proposed | Owner chose additions with full shared history and no unanimous approval on 2026-12-27. [0198](docs/adr/0198-add-people-and-bots-to-a-chat.md) drafts access checks and the separate invitation flow for private Ask. Supersedes fixed local membership in 0163, 0187 and 0190. |
-| Share bots when starting a chat | proposed | Owner-directed 2026-12-27 ([0192](docs/adr/0192-share-bots-when-starting-a-chat.md)): no advance checklist. Grant access in New chat and manage already shared bots individually in Friends. Supersedes 0163 and 0167 in part. |
+| Share bots when starting a chat | proposed | [0192](docs/adr/0192-share-bots-when-starting-a-chat.md): manage shared bots individually in Friends. Where to grant access superseded by 0195 and 0208. |
 | Several people and bots in one chat | proposed | Owner-directed 2026-12-27 ([0190](docs/adr/0190-several-people-and-bots-in-one-chat.md)): several people and bots in one group conversation. Draft: up to eight people and independently eight bots on one engine, public questions to one's own bots too, leading mentions and `@all`. Supersedes the local one-bot-per-person limit in 0163 and 0187. |
 | Choose who answers in a room | proposed | [0188](docs/adr/0188-choose-who-answers-in-a-room.md): separate recipient selection from writing, default to no bot reply and require a separate choice to ask through a bot. |
-| Bring your bot to New chat with friends | proposed | User-directed 2026-12-27 ([0187](docs/adr/0187-bring-your-bot-to-new-chat.md)): start a chat with your bot and local friends. Explicit per-friend sharing in the same transaction as opening the room is drafted. |
+| Bring your bot to New chat with friends | proposed | [0187](docs/adr/0187-bring-your-bot-to-new-chat.md): start a chat with your bot and local friends. Grants at creation superseded by 0208. |
 | Member invitations in Settings | proposed | Owner-directed 2026-12-26 ([0180](docs/adr/0180-member-invitations-in-settings.md)): only the owner and admins invite from Settings, not Friends. The recipient chooses both names during onboarding. The profile step in device pairing is drafted. Supersedes 0167 in part. |
 | First owner setup | proposed | Owner-directed 2026-12-26 ([0183](docs/adr/0183-first-owner-setup.md)): the first owner signs up and pairs in the same form as invited members. Draft: only the latest operator setup link works; pairing a node leaves setup open, revoking devices never reopens it. Supersedes 0180 in part. |
 | Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory under rules written by their owners, and ask the requester before asking the owner. One account per engine superseded by 0163; the host and polling protocol between installations remain. Open: stronger identity and delivery assurances, and limits on AI cost. |
@@ -3393,6 +3394,7 @@ These items are not decided. Do not treat any of them as a requirement.
   memory, routines, and its own ordered AI steps (accounts and models).
 - **shared room**: A direct or group chat for two to eight people. Local
   friends can include up to eight bots total, even from one owner.
+  Bringing your bots gives people access here, not in other chats.
   Any local member can add people or bots with access to past posts.
   Participants on independent engines can include one bot each and the
   roster is fixed at start. Choosing who answers never makes a post

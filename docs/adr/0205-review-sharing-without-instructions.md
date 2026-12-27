@@ -1,6 +1,8 @@
 # 0205 — Review sharing without instructions in New chat
 
 - Status: proposed
+- Items 2–3 superseded by [0208](0208-bots-for-this-chat-only.md)
+  (proposed): start in one step with access for this room only.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner direction: remove per-bot instructions when starting a group chat.

@@ -5,7 +5,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::{
     AppState, Audience, Fault, Member, RoomBot, Timeline, admit, capacity, default_title, dm_key,
-    lock_users, policy,
+    grant_missing, lock_users, policy,
 };
 
 /// A snapshot for review, not admission. The owner of a private Ask has a
@@ -43,14 +43,15 @@ fn selection<'a>(members: &'a [(String, Vec<i64>)], user: &str) -> Option<&'a [i
         .map(|(_, ids)| ids.as_slice())
 }
 
-/// The social endpoint normalizes both full selections before taking any
-/// locks for explicit grants. Recheck the review under the publication lock.
+/// The social endpoint normalizes both full selections. Recheck the
+/// reviewed audience under the publication lock before admitting additions.
 pub(crate) async fn expand(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     room: &str,
     known: Vec<(String, Vec<i64>)>,
     members: Vec<(String, Vec<i64>)>,
+    owned: Vec<(i64, String)>,
 ) -> Result<(), Fault> {
     let me = state.accounts.id().await?;
     let audience = Audience::new(&members);
@@ -71,7 +72,9 @@ pub(crate) async fn expand(
     if roster(tx, room, &me).await? != known {
         return Err(Fault::Conflict);
     }
-    if timeline.direct && (members.len() != 2 || selection(&members, &me) != Some(&[])) {
+    if timeline.direct
+        && (members.len() != 2 || selection(&members, &me) != Some(&[]) || !owned.is_empty())
+    {
         return Err(Fault::Forbidden);
     }
     if known == members
@@ -81,7 +84,7 @@ pub(crate) async fn expand(
     {
         return Err(Fault::Invalid);
     }
-    let next = admit(tx, &audience, names).await?;
+    let (next, missing) = admit(tx, &audience, names, &me, owned, Some(&timeline)).await?;
     let mut joined = Vec::new();
     let mut changed = Vec::new();
     for (user, ids) in &members {
@@ -105,6 +108,7 @@ pub(crate) async fn expand(
         .then(|| dm_key(&members, true))
         .transpose()?;
     replace_seats(tx, room, &audience, &changed).await?;
+    grant_missing(tx, room, &me, &missing).await?;
     sqlx::query("UPDATE croffle.local_rooms SET dm = $2, timeline = $3 WHERE id = $1")
         .bind(room)
         .bind(dm)
@@ -119,7 +123,7 @@ pub(crate) async fn expand(
 }
 
 /// Keep existing names, order (including the host) and custom titles. Only
-/// newly admitted identities take their labels from today's directory.
+/// newly admitted identities take their labels from the directory or owner.
 fn merge(
     timeline: &mut Timeline,
     known: &[(String, Vec<i64>)],

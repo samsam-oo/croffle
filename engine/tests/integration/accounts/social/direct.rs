@@ -132,7 +132,6 @@ async fn only_a_shared_bot_can_join_and_the_same_roster_stays_separate() {
     }
     let mut delegate = ask.clone();
     delegate["bot_id"] = mine.clone();
-    delegate["share"] = json!({"users":[owner.user]});
     bob.deny(SOCIAL, &delegate).await;
     assert_eq!(
         contact(&bob.get(SOCIAL).await, &owner)["sharing"],
@@ -140,7 +139,6 @@ async fn only_a_shared_bot_can_join_and_the_same_roster_stays_separate() {
     );
     bob.post(SOCIAL, &share(&owner, &[&grant(&mine, false, "")]))
         .await;
-    delegate.as_object_mut().expect("chat").remove("share");
     bob.deny(SOCIAL, &delegate).await;
     delegate["bot_id"] = Value::Null;
     delegate["bot_ids"] = json!([mine]);
@@ -286,12 +284,7 @@ async fn hidden(owner: &Device) -> [String; 2] {
 }
 
 fn member_bots<'a>(view: &'a Value, id: &Value, owner: &Device) -> &'a Value {
-    &room(view, id)["members"]
-        .as_array()
-        .expect("members")
-        .iter()
-        .find(|m| m["id"] == owner.user)
-        .expect("owner")["bots"]
+    &member(room(view, id), owner)["bots"]
 }
 
 #[tokio::test]

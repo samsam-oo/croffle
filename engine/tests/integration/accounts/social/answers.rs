@@ -45,6 +45,97 @@ fn messages(snapshot: &Value) -> &[Value] {
         .expect("timeline")
 }
 
+fn disclosure_context(turn: &str) -> Value {
+    let request: Value = serde_json::from_str(turn).expect("Codex request");
+    let context = request["params"]["input"][0]["text"]
+        .as_str()
+        .expect("prompt")
+        .split_once("<croffle-people>\n")
+        .expect("people data")
+        .1
+        .lines()
+        .next()
+        .expect("context");
+    serde_json::from_str(context).expect("disclosure context")
+}
+
+#[tokio::test]
+async fn a_fresh_bot_answers_only_in_its_room_and_applies_later_friend_rules() {
+    let (harness, fakes, state) = with_worker().await;
+    let alice = Device::owner(&harness).await;
+    let bob = alice.invite("bob").await;
+    friends(&alice, &bob, "bob").await;
+    let [guide] = bots(&alice, ["Guide"]).await;
+    configure(&alice, &[&guide], &harness.pool, &fakes, "", TOKEN_A).await;
+    let mut chat = dm(&bob);
+    chat["bot_id"] = guide.clone();
+    chat["fresh"] = json!(true);
+    let id = &alice.post(SOCIAL, &chat).await["room"];
+    assert_eq!(
+        contact(&alice.get(SOCIAL).await, &bob)["sharing"],
+        json!([])
+    );
+    assert_eq!(contact(&bob.get(SOCIAL).await, &alice)["bots"], json!([]));
+
+    let mut legacy = dm(&bob);
+    legacy["bot_id"] = guide.clone();
+    alice.deny(SOCIAL, &legacy).await;
+    let mut other = dm(&alice);
+    other["members"][0]["bot_id"] = guide.clone();
+    bob.deny(SOCIAL, &other).await;
+    for mode in ["direct", "fresh"] {
+        let mut attempt = other.clone();
+        attempt[mode] = json!(true);
+        bob.deny(SOCIAL, &attempt).await;
+    }
+    let post = send(id, None, "Trail plans", false);
+    alice.post(PEOPLE, &post).await;
+    let ask = send(id, Some(&alice), "Which trail?", false);
+    bob.post(PEOPLE, &ask).await;
+    fakes.review(&json!({"kind":"reply","text":"The forest loop."}).to_string());
+    people::tick(&state).await.expect("Guide answers Bob");
+    let view = bob.get(PEOPLE).await;
+    let [first, question, answer] = messages(&view) else {
+        panic!("one post and one exchange")
+    };
+    assert_eq!(first["text"], post["text"]);
+    assert_eq!(question["author"], bob.user);
+    assert_eq!(answer["author"], alice.user);
+    assert_eq!(answer["via_bot"], true);
+    assert_eq!(answer["reply_to"], question["id"]);
+    assert_eq!(answer["text"], "The forest loop.");
+    let context = disclosure_context(&fakes.record(RECORD));
+    assert_eq!(context["rules"], "");
+    assert_eq!(
+        context["friend_rules"],
+        json!([{"friend_id":bob.user,"rules":""}])
+    );
+
+    let rule = "Do not name any trailheads.";
+    alice
+        .post(SOCIAL, &share(&bob, &[&grant(&guide, false, rule)]))
+        .await;
+    bob.post(PEOPLE, &ask).await;
+    people::tick(&state).await.expect("updated disclosure");
+    let turns = fakes.lines(RECORD);
+    let [_, next] = turns.as_slice() else {
+        panic!("one model run per question")
+    };
+    assert_eq!(
+        disclosure_context(next)["friend_rules"],
+        json!([{"friend_id":bob.user,"rules":rule}])
+    );
+    assert!(!bob.get(PEOPLE).await.to_string().contains(rule));
+    bob.post(PEOPLE, &ask).await;
+    alice.post(SOCIAL, &share(&bob, &[])).await;
+    people::tick(&state).await.expect("revoked access");
+    assert_eq!(fakes.lines(RECORD), turns);
+    assert_eq!(room(&bob.get(PEOPLE).await, id)["status"], "closed");
+    bob.deny(PEOPLE, &ask).await;
+    drop(state);
+    finish(harness).await;
+}
+
 #[tokio::test]
 async fn asking_a_second_bot_and_asking_all_use_only_each_bots_private_context() {
     let (harness, fakes, state) = with_worker().await;
@@ -68,17 +159,20 @@ async fn asking_a_second_bot_and_asking_all_use_only_each_bots_private_context()
     let bob_rule = "Omit the venue for Bob.";
     let carol_rule = "Omit the dates for Carol.";
     let scout_grant = grant(&scout, false, "No street names.");
-    for (viewer, rule) in [(&bob, bob_rule), (&carol, carol_rule)] {
-        alice
-            .post(
-                SOCIAL,
-                &share(viewer, &[&scout_grant, &grant(&guide, false, rule)]),
-            )
-            .await;
-    }
-    let chat = json!({"op":"chat", "title":"Tickets", "bot_id":null, "members":[
-        {"user":alice.user, "bot_id":null,"bot_ids":[scout,guide]}, {"user":bob.user,"bot_id":null}]});
-    let id = &carol.post(SOCIAL, &chat).await["room"];
+    alice
+        .post(
+            SOCIAL,
+            &share(&bob, &[&scout_grant, &grant(&guide, false, bob_rule)]),
+        )
+        .await;
+    alice
+        .post(SOCIAL, &share(&carol, &[&grant(&guide, false, carol_rule)]))
+        .await;
+    // Carol can hear Scout's answer here without gaining access in Friends.
+    let chat = json!({"op":"chat", "fresh":true, "title":"Tickets", "bot_id":null,
+        "bot_ids":[scout,guide], "members":[
+        {"user":carol.user, "bot_id":null}, {"user":bob.user,"bot_id":null}]});
+    let id = &alice.post(SOCIAL, &chat).await["room"];
     let mut rules = json!({"op":"rules", "room":id,"revision":0,"rules":scout_rule});
     alice.deny(PEOPLE, &rules).await;
     rules["bot_id"] = hidden.clone();
@@ -165,6 +259,11 @@ async fn asking_a_second_bot_and_asking_all_use_only_each_bots_private_context()
     } else {
         (two, one)
     };
+    let context = disclosure_context(first);
+    let rules = context["friend_rules"].as_array().expect("Scout's rules");
+    assert_eq!(rules.len(), 2);
+    assert!(rules.contains(&json!({"friend_id":carol.user,"rules":""})));
+    assert!(rules.contains(&json!({"friend_id":bob.user,"rules":"No street names."})));
     let visible = group.to_string();
     for private in [scout_memory, scout_rule, "No street names."] {
         assert!(first.contains(private));
@@ -176,9 +275,29 @@ async fn asking_a_second_bot_and_asking_all_use_only_each_bots_private_context()
         assert!(!first.contains(private));
         assert!(!visible.contains(private));
     }
+    // Carol can also address Scout herself; her private Ask still cannot.
+    let mut private = dm(&alice);
+    private["direct"] = json!(true);
+    private["members"][0]["bot_id"] = scout.clone();
+    carol.deny(SOCIAL, &private).await;
+    let mut scoped = send(id, Some(&alice), "Which path?", false);
+    scoped["target_bot"] = scout.clone();
+    carol.post(PEOPLE, &scoped).await;
+    fakes.review(&json!({"kind":"reply","text":"Take the forest path."}).to_string());
+    people::tick(&state).await.expect("Scout answers Carol");
+    let view = bob.get(PEOPLE).await;
+    let [question, answer] = &messages(&view)[7..] else {
+        panic!("Scout's exchange")
+    };
+    assert_eq!(question["author"], carol.user);
+    assert_eq!(answer["author_bot"], scout);
+    assert_eq!(answer["reply_to"], question["id"]);
+    assert_eq!(answer["text"], "Take the forest path.");
+
     // A queued request cannot run after even one listener loses this bot.
+    let turns = fakes.lines(RECORD);
     bob.post(PEOPLE, &ask).await;
-    alice.post(SOCIAL, &share(&carol, &[&scout_grant])).await;
+    alice.post(SOCIAL, &share(&carol, &[])).await;
     people::tick(&state).await.expect("revocation");
     assert_eq!(fakes.lines(RECORD), turns);
     let closed = bob.get(PEOPLE).await;

@@ -1,6 +1,8 @@
 # 0187 — Bring your bot to New chat with friends
 
 - Status: proposed
+- Items 2–4 superseded in part by [0208](0208-bots-for-this-chat-only.md)
+  (proposed): no sharing review or per-friend grants at creation.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - User direction: let me start a conversation with my bot and other people

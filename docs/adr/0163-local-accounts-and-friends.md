@@ -1,6 +1,8 @@
 # 0163 — Local accounts, friends and shared chats
 
 - Status: proposed
+- Item 5 amended by [0208](0208-bots-for-this-chat-only.md) (proposed):
+  a bot's owner can give people access in one room only.
 - Superseded in part by [0203](0203-new-chat-starts-fresh.md) (proposed):
   two-person reuse in item 5 no longer applies to New chat.
 - Date: 2026-12-26

@@ -1,6 +1,8 @@
 # 0188 — Choose who answers in a room
 
 - Status: proposed
+- Item 1 superseded in part by [0208](0208-bots-for-this-chat-only.md)
+  (proposed): no grant review when starting a chat.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Extends [0163](0163-local-accounts-and-friends.md) item 6,

@@ -1,16 +1,7 @@
 use super::*;
 
-fn member<'a>(timeline: &'a Value, owner: &Device) -> &'a Value {
-    timeline["members"]
-        .as_array()
-        .expect("members")
-        .iter()
-        .find(|m| m["id"] == owner.user)
-        .expect("participant")
-}
-
 #[tokio::test]
-async fn every_bot_needs_the_whole_audience_before_any_new_grant_survives() {
+async fn fresh_chat_combines_standing_and_room_only_access_per_bot_and_listener() {
     let (harness, _home) = start().await;
     let (alice, bob, carol) = trio(&harness).await;
     let [scout, guide] = bots(&alice, ["Scout", "Guide"]).await;
@@ -26,13 +17,11 @@ async fn every_bot_needs_the_whole_audience_before_any_new_grant_survives() {
     bob.post(SOCIAL, &share(&alice, &[&routes, &dates])).await;
     bob.post(SOCIAL, &share(&carol, &[&routes])).await;
 
-    let group = json!({"op":"chat", "title":"Trip", "bot_id":null, "bot_ids":[guide, scout],
+    let group = json!({"op":"chat", "fresh":true, "title":"Trip", "bot_id":null, "bot_ids":[guide, scout],
         "members":[{"user":bob.user, "bot_id":null, "bot_ids":[planner, maps]},
-                   {"user":carol.user, "bot_id":null}],
-        "shares":[{"bot_id":guide, "users":[bob.user]},
-                  {"bot_id":scout, "users":[carol.user]}]});
+                   {"user":carol.user, "bot_id":null}]});
     let before = alice.get(SOCIAL).await;
-    // Alice owns the same bot number and grants it, but Bob hasn't granted Planner to Carol.
+    // Alice selected the same bot number, but Bob hasn't granted Planner to Carol.
     alice.deny(SOCIAL, &group).await;
     assert_eq!(alice.get(SOCIAL).await, before);
     assert_eq!(
@@ -43,42 +32,35 @@ async fn every_bot_needs_the_whole_audience_before_any_new_grant_survives() {
     bob.post(SOCIAL, &share(&carol, &[&routes, &restricted]))
         .await;
 
-    // Reject stale consent, incomplete grants and attempts to share a bot from another workspace.
-    for shares in [
-        json!([group["shares"][1]]),
-        json!([group["shares"][1], {"bot_id":guide, "users":[carol.user,bob.user]}]),
-        json!([group["shares"][0], group["shares"][1], group["shares"][0]]),
+    let mut obsolete = group.clone();
+    obsolete["shares"] = json!([{"bot_id":guide,"users":[bob.user]},
+                                {"bot_id":scout,"users":[carol.user]}]);
+    alice.deny(SOCIAL, &obsolete).await;
+    // Even one invalid selection must leave no partial room.
+    for ids in [
+        json!([scout, journal]),
+        json!([scout, 999_999]),
+        json!([guide, guide]),
     ] {
-        let mut bad = group.clone();
-        bad["shares"] = shares;
-        alice.deny(SOCIAL, &bad).await;
-    }
-    for rules in ["", "Public parks only."] {
         let mut invalid = group.clone();
-        invalid["shares"][1]["rules"] = json!(rules);
+        invalid["bot_ids"] = ids;
         alice.deny(SOCIAL, &invalid).await;
     }
-    let mut foreign = group.clone();
-    foreign["bot_ids"][0] = journal.clone();
-    foreign["shares"][0] = json!({"bot_id":journal,"users":[bob.user,carol.user]});
-    alice.deny(SOCIAL, &foreign).await;
-    let mut mixed = group.clone();
-    mixed["share"] = json!({"users":[bob.user]});
-    alice.deny(SOCIAL, &mixed).await;
     assert_eq!(alice.get(SOCIAL).await, before);
     assert_eq!(carol.get(PEOPLE).await["rooms"], json!([]));
 
     let id = &alice.post(SOCIAL, &group).await["room"];
     let after = alice.get(SOCIAL).await;
+    assert_eq!(contact(&after, &bob)["sharing"], json!([old_scout]));
+    assert_eq!(contact(&after, &carol)["sharing"], json!([old_guide]));
     assert_eq!(
-        contact(&after, &bob)["sharing"],
-        json!([old_scout, grant(&guide, false, "")])
+        contact(&bob.get(SOCIAL).await, &alice)["bots"],
+        json!([{"id":scout,"name":"Scout","allow_bots":true}])
     );
     assert_eq!(
-        contact(&after, &carol)["sharing"],
-        json!([grant(&scout, false, ""), old_guide])
+        contact(&carol.get(SOCIAL).await, &alice)["bots"],
+        json!([{"id":guide,"name":"Guide","allow_bots":true}])
     );
-    alice.deny(SOCIAL, &group).await;
     carol
         .post(PEOPLE, &send(id, None, "Meet here", false))
         .await;
@@ -138,8 +120,8 @@ async fn fresh_chats_keep_separate_histories_and_leave_message_and_ask_reuse_alo
     assert_eq!((&guide, &maps), (&scout, &routes));
     let mut chat = dm(&bob);
     chat["bot_ids"] = json!([guide, maps]);
-    chat["fresh"] = json!(true);
     alice.deny(SOCIAL, &chat).await;
+    chat["fresh"] = json!(true);
     let grants = [grant(&guide, false, ""), grant(&maps, false, "")];
     alice.post(SOCIAL, &share(&bob, &grants.each_ref())).await;
     bob.post(SOCIAL, &share(&alice, &grants.each_ref())).await;

@@ -1,6 +1,8 @@
 # 0190 — Several people and bots in one chat
 
 - Status: proposed
+- Item 2 superseded in part by [0208](0208-bots-for-this-chat-only.md)
+  (proposed): room-only access instead of new per-friend grants.
 - Superseded in part by [0203](0203-new-chat-starts-fresh.md) (proposed):
   two-person reuse in item 1 no longer applies to New chat.
 - Date: 2026-12-27

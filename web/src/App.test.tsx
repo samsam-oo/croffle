@@ -1467,12 +1467,12 @@ describe("Friends", () => {
     { user: profile.id, bot_ids: [] },
   ];
 
-  async function openAdditions(direct: boolean) {
+  async function openAdditions(direct: boolean, includeInbox = false) {
     const user = userEvent.setup();
     const scout = { id: 7, name: "Scout", allow_bots: true };
     const guide = { id: 8, name: "Guide", allow_bots: false };
     const contacts = [
-      { ...friend, bots: [scout, guide], sharing: [research] },
+      { ...friend, bots: direct ? [scout, guide] : [], sharing: [research] },
       { ...friend, ...newcomer, username: "eli_here", sharing: [inbox] },
     ];
     const post = {
@@ -1485,7 +1485,7 @@ describe("Friends", () => {
       reply_to: null,
     };
     const me = { ...profile, bot: null, allow_bots: false };
-    const owner = { ...guest, bot: scout.name, allow_bots: true };
+    const owner = { ...guest, bot: scout.name, allow_bots: direct };
     const original = {
       id: shared,
       host: guest.id,
@@ -1537,7 +1537,14 @@ describe("Friends", () => {
         };
     const group = {
       ...local,
-      room: { ...original, id: separate, direct: false, messages: [] },
+      bot_id: includeInbox ? 2 : null,
+      room: {
+        ...original,
+        id: separate,
+        direct: false,
+        members: [owner, includeInbox ? { ...me, bot: "Inbox" } : me],
+        messages: [],
+      },
     };
     const sent: unknown[] = [];
     let rooms: unknown[] = [local];
@@ -1591,7 +1598,7 @@ describe("Friends", () => {
   }
 
   it.each(["expand", "forbidden"] as const)(
-    "reviews history and only missing grants before adding a friend and two bots together (%s)",
+    "confirms full history and keeps a room-only bot when adding a friend and two bots (%s)",
     async (outcome) => {
       const { user, title, sent, select, review, resolve } =
         await openAdditions(false);
@@ -1599,11 +1606,13 @@ describe("Friends", () => {
       await select(/Research.*You/u);
       await select(/Inbox.*You/u);
       await review();
-      expect(document.body).toHaveTextContent(/full chat history/u);
-      expect(document.body).toHaveTextContent(/Share Research with @eli_here/u);
-      expect(document.body).toHaveTextContent(/Share Inbox with @bo_here/u);
+      const dialog = screen.getByRole("dialog", { name: "Add people or bots" });
+      expect(dialog).toHaveAccessibleDescription(/full chat history/u);
+      expect(
+        within(dialog).getByRole("list", { name: "After adding" }),
+      ).toHaveTextContent("@bo_here: Scout");
       await user.click(
-        screen.getByRole("button", { name: "Share bots and add" }),
+        screen.getByRole("button", { name: "Add and share history" }),
       );
       expect(sent.slice(1)).toEqual([
         {
@@ -1615,10 +1624,6 @@ describe("Friends", () => {
             { user: profile.id, bot_ids: [1, 2] },
             { user: newcomer.id, bot_ids: [] },
           ],
-          grants: [
-            { bot_id: 1, users: [newcomer.id] },
-            { bot_id: 2, users: [guest.id] },
-          ],
           history: true,
         },
       ]);
@@ -1626,7 +1631,7 @@ describe("Friends", () => {
       expect(title).toHaveTextContent("Bo · Scout");
       resolve(outcome);
       if (outcome === "forbidden") {
-        await screen.findByText(/each bot is shared with everyone/u);
+        await screen.findByText(/bots are available to everyone in the chat/u);
         expect(title).toBeInTheDocument();
         expect(title).toHaveTextContent("Bo · Scout");
         expect(sent).toHaveLength(2);
@@ -1655,7 +1660,6 @@ describe("Friends", () => {
           { user: guest.id, bot_ids: [7, 8] },
           { user: profile.id, bot_ids: [] },
         ],
-        grants: [],
         history: true,
       },
     ]);
@@ -1667,34 +1671,41 @@ describe("Friends", () => {
     ).toHaveTextContent("Earlier question");
   });
 
-  it("starts a separate group with the owner and bot only after confirming that private Ask history stays behind", async () => {
-    const { user, sent, select, review, resolve } = await openAdditions(true);
-    await select(/Bo.*@bo_here/u);
-    await review();
-    expect(
-      screen.getByRole("dialog", { name: "Add people or bots" }),
-    ).toHaveAccessibleDescription(
-      /Separate group with the bot owner.*No private messages will be copied/u,
-    );
-    await user.click(
-      screen.getByRole("button", { name: "Start separate group" }),
-    );
-    expect(sent.slice(1)).toEqual([
-      {
-        op: "chat",
-        members: [{ user: guest.id, bot_id: 7 }],
-        bot_id: null,
-        title: "",
-      },
-    ]);
-    expect(window.location.pathname).toBe(`/chats/shared/${shared}`);
-    resolve("chat");
-    await screen.findByRole("textbox", { name: "Message everyone" });
-    expect(window.location.pathname).toBe(`/chats/shared/${separate}`);
-    expect(
-      screen.getByRole("log", { name: "Room messages" }),
-    ).not.toHaveTextContent("Earlier question");
-  });
+  it.each([false, true])(
+    "starts a fresh group in one step and leaves private Ask history behind (include my unshared bot: %s)",
+    async (includeInbox) => {
+      const { user, sent, select, resolve } = await openAdditions(
+        true,
+        includeInbox,
+      );
+      if (includeInbox) await select(/Inbox.*You/u);
+      else await select(/Bo.*@bo_here/u);
+      const dialog = screen.getByRole("dialog", { name: "Add people or bots" });
+      expect(dialog).toHaveTextContent(
+        /Separate group with the bot owner.*No private messages will be copied/u,
+      );
+      expect(sent).toEqual([{ op: "roster", room: shared }]);
+      await user.click(
+        within(dialog).getByRole("button", { name: "Start new chat" }),
+      );
+      expect(sent.slice(1)).toEqual([
+        {
+          op: "chat",
+          fresh: true,
+          members: [{ user: guest.id, bot_id: 7 }],
+          bot_id: includeInbox ? 2 : null,
+          title: "",
+        },
+      ]);
+      expect(window.location.pathname).toBe(`/chats/shared/${shared}`);
+      resolve("chat");
+      await screen.findByRole("textbox", { name: "Message everyone" });
+      expect(window.location.pathname).toBe(`/chats/shared/${separate}`);
+      expect(
+        screen.getByRole("log", { name: "Room messages" }),
+      ).not.toHaveTextContent("Earlier question");
+    },
+  );
 
   it.each(["direct", "reopen", "delegated"] as const)(
     "opens the right chat and identifies shared messages when asking a friend's bot (%s)",

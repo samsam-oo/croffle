@@ -3095,13 +3095,18 @@ Omit it for a room with other people: `title` and `members` naming one
 to seven distinct other people by stable `user` ID. The authenticated
 caller joins automatically. Everyone must be friends with everyone else.
 Include zero to eight bots **in total**, independent of the number of
-people. Each bot must be shared with **every** other person.
+people. Reject `share` and `shares` on **all** `chat` requests, even
+empty, `null` or carrying old `rules`. Use the separate `grant` and
+`share` operations in Friends for lasting access.
+
 **New chat** sends `fresh: true` to create a separate ordinary room even
 for two people with the same bot choices. Reject `fresh` with `direct: true`
 and reject any `fresh` value other than literal `true`. Omitting `fresh`
 keeps the previous behavior: an ordinary two-person chat can reuse an
 active match regardless of order, including through **Friends → Message**.
 Creating a fresh room does not replace the room used by **Message**.
+Without `fresh`, every bot still requires a standing grant to every
+other person, even for the caller's own bots.
 
 Use the same selection fields at the top level for the caller and inside
 each member for that person's bots:
@@ -3124,31 +3129,11 @@ Ask, closed or remote rooms.
 No draft content or grants are needed for lookup. A suggestion is not
 authorization to post or to create a room.
 
-In **New chat**, **Review sharing** shows a read-only list of who would
-gain access to each bot. Changing the people, bots or missing grants
-invalidates the review. Only **Share and start chat** requests grants
-with the room ([ADR 0205](adr/0205-review-sharing-without-instructions.md),
-proposed):
-
-- For one bot of the caller, include `"share": {"users": ["<USER_ID>"]}`.
-  For several owned bots use `"shares": [{"bot_id": 7, "users": ["<USER_ID>"]}]`
-  **instead**, one entry per selected bot missing access. Reject unknown
-  fields in either form, including `rules` even when empty. This applies
-  to `op: "chat"` with or without `fresh`. Omit both forms to grant
-  nothing, even if access was revoked after selection. Omit unused lists
-  rather than sending `null`.
-- For each bot, `users` must be the exact nonempty set of selected
-  friends still lacking access. Reject duplicate grants, unselected bots,
-  grants on another person's behalf, mixed forms and stale sets. An
-  existing grant is never replaced. Each new grant starts with empty
-  instructions and `allow_bots: false`. Access lasts beyond the room
-  until revoked in Friends. A friend can ask immediately, before the
-  owner adds any instructions.
-- The engine checks the roster and permissions, adds the confirmed grants
-  and opens the room in one transaction. A missing grant or other failure
-  leaves no partial grants. No private history, draft, attachments or
-  model choice accompany the request. The bot can still use private
-  memory. See [asking a bot](#asking-a-bot) before sharing.
+**Start new chat** opens the room in one step
+([ADR 0208](adr/0208-bots-for-this-chat-only.md), proposed). No private
+history, draft, attachments, model choice or instructions accompany it.
+Recheck the active users, friendships, bots and permissions before
+admission. Open the room with all selected participants or none.
 
 ### Storage and operator trust
 
@@ -3230,6 +3215,21 @@ closes the affected local rooms permanently. Copies and earlier posts
 remain. Changing the words of sharing instructions instead invalidates
 pending generated answers under the previous policy.
 
+**Room-only access.** In a fresh shared room, the caller authorizes
+other people to ask the caller's selected bots **in this room only**.
+Check each caller-owned bot against the caller's workspace. For each
+other owner's bot, require a standing grant to every other person.
+Never infer ownership from a bot number or trust a client-supplied name.
+A person admitted this way can spend the bot owner's AI quota and see
+replies based on private memory. See [asking a bot](#asking-a-bot).
+
+This access is specific to the room, bot owner, bot and recipient.
+It neither lists the bot in Friends nor authorizes private Ask, another
+room or delegation. Closing the room ends it. Starting or expanding a
+room never writes a standing grant. Keep existing grants (including
+those made at creation by older clients), `allow_bots`, per-friend
+instructions and room rules. A room membership cannot override revocation.
+
 The instructions for a friend apply to that friend, not automatically to
 a group. Give the acting bot only its own per-friend and room instructions,
 including when its owner asks it a public question. The model is asked to
@@ -3257,36 +3257,37 @@ closed rooms, independent engines or personal bot sessions.
   This identifies even a single bot by its owner and number, without
   exposing grants or private rules.
 - `op: "expand"` requires `room`, `known` (the complete roster just read),
-  `members` (the complete resulting roster in the same format), `grants`
-  and `history: true`. Review the audience and history before confirming.
+  `members` (the complete resulting roster in the same format) and
+  `history: true`. Reject `grants`, even `[]` or `null`. Review the
+  audience and history before confirming.
   Compare users and each owner's bot IDs as sets. No duplicates, removals,
   replacements or empty change. A stale roster conflicts (`409`); review
   again rather than silently combining choices. Success returns the same
   `{"room":"<ROOM_ID>"}`. Keep earlier attribution, including when an
   owner now has several bots.
 - Recheck the [New chat requirements](#what-other-people-learn): two to
-  eight active mutual friends, up to eight bots total, each shared with
-  every other person. `grants` is `[]` or one entry per caller-owned bot
-  needing new access, for example `{"bot_id":7,"users":["<USER_ID>"]}`.
-  Specify exactly the people missing access to that bot. No implicit
-  grants, changes to existing grants or grants for another owner. New
-  grants last beyond the room, with empty instructions and `allow_bots:
-  false`. Apply all grants and additions together or none.
+  eight active mutual friends, up to eight bots total. Keep existing
+  bot–recipient pairs in **this** room. Only the caller can authorize
+  [room-only access](#local-room-access) to their own bots, whether
+  adding bots or adding people. For another owner's bot, every new
+  recipient needs a standing grant from that owner. Apply all additions
+  together or none.
 
 **Private Ask exception.** Only the requester may read or expand this
 roster. Its two entries identify the requester (no bots) and the friend
 whose bots are included. The friend's ID identifies ownership, **not**
 permission to read the chat. Only more of that friend's already shared
-bots can be added; `grants` must be empty. `history: true` keeps the
-requester's history, not permission to disclose earlier exchanges to
-other bots. Keep [per-bot context](#private-ask-with-one-or-several-bots).
+bots can be added. `history: true` keeps the requester's history without
+disclosing earlier exchanges to other bots. Keep
+[per-bot context](#private-ask-with-one-or-several-bots).
 If the resulting set already has another active private Ask chat, return
 `409` rather than merging histories.
 
-To include a person or another owner's bot, explicitly confirm a separate
-shared `op: "chat"` without `direct`, including the original bots and
-their owner as a person. Never convert the private room, copy its
-transcript or switch to a shared chat on a failed `expand`.
+To include a person or another owner's bot, **Start new chat** sends
+`op: "chat"` with `fresh: true`, not `expand`. Include the original bots
+and their owner as a person. Omit `direct` and `history`. Never convert
+the private room, copy its transcript or switch to a shared chat on a
+failed `expand`.
 
 ### One-to-one with a friend's bot
 

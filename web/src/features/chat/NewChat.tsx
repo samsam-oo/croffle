@@ -127,7 +127,7 @@ export function NewChat({
 }) {
   const headingId = useId();
   const profiles = useContext(ProfileContext);
-  const { engine, draft, to, drafts } = local;
+  const { engine, draft, to } = local;
   const { bots } = engine;
   const labels = useMemo(() => botLabels(bots), [bots]);
   const [picker, setPicker] = useState<Picker | null>(null);
@@ -155,7 +155,6 @@ export function NewChat({
         labels={labels}
         people={people}
         initial={picker?.initial ?? to}
-        privateDraft={drafts.has(NEW_SESSION)}
         wide={wide}
         onBack={lead === undefined ? undefined : cancel}
         onChoose={(next) => {
