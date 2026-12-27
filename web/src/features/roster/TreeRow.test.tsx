@@ -30,10 +30,7 @@ function Harness() {
         title="Trip"
         icon={null}
         drag={{
-          onDragEnter: vi.fn(),
-          onDragOver: vi.fn(),
-          onDragLeave: vi.fn(),
-          onDrop: vi.fn(),
+          onPointerDown: vi.fn(),
           onKeyDown: vi.fn(),
           onTouchStart: onDragTouch,
           "data-drop-key": "c:41",

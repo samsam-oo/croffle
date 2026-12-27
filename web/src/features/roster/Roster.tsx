@@ -701,7 +701,7 @@ export function Roster({
     );
   };
 
-  /** The copy of an item's row that follows the finger holding it. */
+  /** The copy of an item's row that follows the pointer or finger. */
   const liftedRow = (item: ChatRoot) => {
     if (item.kind === "folder") {
       const folder = explorer.folders.get(item.id);
@@ -1339,7 +1339,7 @@ export function Roster({
               motion-safe:animate-rise-in
               max-lg:text-base
             `,
-          (drag.draggingChat || drag.over !== null) && "pointer-events-none",
+          drag.dragging && "pointer-events-none",
         )}
       >
         <p

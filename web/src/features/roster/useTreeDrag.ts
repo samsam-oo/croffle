@@ -4,8 +4,8 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type DragEvent,
   type KeyboardEvent,
+  type PointerEvent,
   type RefObject,
   type TouchEvent,
 } from "react";
@@ -24,13 +24,13 @@ import {
 
 /** How long a finger rests on a row before it picks the row up. */
 const LONG_PRESS_MS = 400;
-/** How far a finger may wander before the press counts as a scroll. */
+/** Movement that starts a pointer drag, or gives a short touch to scrolling. */
 const SLOP_PX = 8;
 /** How long a dragged item rests on a collapsed folder before it opens. */
 const HOVER_OPEN_MS = 600;
-/** A touch drag this close to the list's top or bottom edge scrolls it. */
+/** A drag this close to the list's top or bottom edge scrolls it. */
 const EDGE_PX = 48;
-/** Pixels scrolled each frame while a touch drag rests at an edge. */
+/** Pixels scrolled each frame while a drag rests at an edge. */
 const EDGE_STEP_PX = 8;
 
 const PASTE = /Mac|iPhone|iPad/u.test(navigator.userAgent)
@@ -44,39 +44,25 @@ const keepCancelable = () => undefined;
 export type Mark = "before" | "after" | "into";
 
 /**
- * The row button starts native and long-press drags and takes keyboard
- * commands. The whole line and the gap below a folder take drops, marked
- * with the same key for touch. A button under a finger has `data-held`, so its
- * styles must turn the browser's own drag off (`native-drag-none`).
+ * The row button starts pointer and long-press drags and takes keyboard
+ * commands. Its key also marks the whole line and the gap below a folder.
  */
 export interface TreeDragProps {
-  readonly draggable?: boolean;
-  readonly onDragStart?: (event: DragEvent<HTMLElement>) => void;
-  readonly onDragEnd?: () => void;
-  readonly onDragEnter: (event: DragEvent<HTMLElement>) => void;
-  readonly onDragOver: (event: DragEvent<HTMLElement>) => void;
-  readonly onDragLeave: (event: DragEvent<HTMLElement>) => void;
-  readonly onDrop: (event: DragEvent<HTMLElement>) => void;
+  readonly onPointerDown?: (event: PointerEvent<HTMLElement>) => void;
   readonly onTouchStart?: (event: TouchEvent<HTMLElement>) => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   readonly "data-drop-key": RowKey;
 }
 
-/**
- * Props `bindPin` gives an area beside the rows: drops for mice, and the side
- * it stands for, by which touch drags find it under the finger.
- */
+/** The side an area beside the rows stands for when hit-testing a drag. */
 export interface PinDropProps {
-  readonly onDragEnter: (event: DragEvent<HTMLElement>) => void;
-  readonly onDragOver: (event: DragEvent<HTMLElement>) => void;
-  readonly onDragLeave: (event: DragEvent<HTMLElement>) => void;
-  readonly onDrop: (event: DragEvent<HTMLElement>) => void;
   readonly "data-pin-target": "true" | "false";
 }
 
 /** The row a drag rests on and where on it the drop lands. */
 interface Over {
   readonly key: RowKey;
+  readonly item: ChatRoot;
   readonly mark: Mark;
 }
 
@@ -86,9 +72,9 @@ type Spot = Over | boolean;
 export interface TreeDrag {
   /** The valid row a drag rests on. */
   readonly over: Over | null;
-  /** Enables the wider drop targets only for a mouse or touch drag. */
+  /** Enables the wider drop targets only for a drag, not a cut. */
   readonly dragging: boolean;
-  /** Whether a mouse or a finger drags a chat now; a cut one is not dragged. */
+  /** Whether the drag can use the pin targets. */
   readonly draggingChat: boolean;
   /**
    * Whether dropping the dragged chat now pins (true) or unpins (false) it,
@@ -102,7 +88,7 @@ export interface TreeDrag {
   readonly bindPin: (pinned: boolean) => PinDropProps;
   /** The row being dragged, or cut for pasting. */
   readonly source: RowKey | null;
-  /** The item a finger holds up, whose copy `cardRef` follows it. */
+  /** The lifted item whose copy follows the pointer or finger. */
   readonly lifted: ChatRoot | null;
   /**
    * Takes the lifted item's copy, on the page only while there is one, and
@@ -120,13 +106,6 @@ export interface TreeDrag {
 function titleOf(explorer: Explorer, item: ChatRoot): string | null {
   const shown = item.kind === "folder" ? explorer.folders : explorer.chats;
   return shown.get(item.id)?.title ?? null;
-}
-
-/** The line or folder gap beneath a finger or entered by a mouse drag. */
-function dropTarget(node: EventTarget | null): HTMLElement | null {
-  return node instanceof Element
-    ? node.closest<HTMLElement>("[data-drop-line], [data-drop-after]")
-    : null;
 }
 
 /** Where a drop lands with the pointer at `y` over the row of `item`. */
@@ -187,21 +166,51 @@ function pinChanges(
     : [{ op: "pin", id: chat.id, pinned }];
 }
 
-/** Whether the area `node` lies in pins or unpins; null outside of any. */
-function pinSideAt(node: EventTarget | null): boolean | null {
-  const area =
-    node instanceof Element
-      ? node.closest<HTMLElement>("[data-pin-target]")
+/** A lifted card ignores hits. The line beneath includes the tools and
+ * gutters, and a folder's gap means after its entire subtree. Reuse a
+ * validated spot while moving within it on the same explorer.
+ */
+function spotAt(
+  explorer: Explorer,
+  held: ChatRoot,
+  x: number,
+  y: number,
+  previous: Spot | null,
+): Spot | null {
+  const under = document
+    .elementFromPoint(x, y)
+    ?.closest<HTMLElement>(
+      "[data-drop-line], [data-drop-after], [data-pin-target]",
+    );
+  if (under === null || under === undefined) return null;
+  const side = under.dataset["pinTarget"];
+  if (side !== undefined) {
+    const pinned = side === "true";
+    return previous === pinned || pinChanges(explorer, held, pinned).length > 0
+      ? pinned
       : null;
-  return area === null ? null : area.dataset["pinTarget"] === "true";
+  }
+  const key = under.dataset["dropAfter"] ?? under.dataset["dropLine"];
+  if (key === undefined) return null;
+  const sameRow =
+    typeof previous === "object" && previous?.key === key ? previous : null;
+  const item = sameRow?.item ?? keyItem(key);
+  if (item === null) return null;
+  const mark = markAt(under, y, item);
+  if (sameRow?.mark === mark) return sameRow;
+  return changesOn(explorer, held, item, mark).length === 0
+    ? null
+    : { key, item, mark };
 }
 
 interface Pending {
-  /** Ends the touch session, if one runs. */
-  stopTouch: (() => void) | null;
+  /** The press or drag in progress, including before the row lifts. */
+  press: { readonly held: ChatRoot; readonly stop: () => void } | null;
+  /** A release may click even after preventDefault on pointerup. */
+  suppressClick: boolean;
   /** The copy of the lifted row, while on the page. */
   card: HTMLElement | null;
-  /** Puts the copy at the finger; there while a finger holds a row up. */
+  /** Positions the copy while a row is lifted. */
   follow: (() => void) | null;
   /** The folder a drag rests on, and its pending open. */
   hover: { readonly key: RowKey; readonly timer: number } | null;
@@ -239,10 +248,10 @@ function placeOf(explorer: Explorer, section: Section, item: ChatRoot): number {
 }
 
 /**
- * Moves chats and folders by dragging their rows: a mouse drags natively, a
- * finger after a long press (a quick swipe still scrolls). A drop lands
- * above or below the row it rests on, and so in that row's section, or
- * in the folder when dropped on the middle of its row. On an area marked by
+ * Moves chats and folders by dragging their rows: a mouse or pen after a
+ * small movement, a finger after a long press (a quick swipe still scrolls).
+ * A drop lands above or below the row it rests on, in that row's section,
+ * or in a folder when dropped on the middle of its row. On an area marked by
  * `bindPin` a chat is only pinned or unpinned. An item resting on a
  * collapsed folder opens it after a moment. The keyboard cuts the focused
  * row with Ctrl/Cmd+X and pastes it on another with Ctrl/Cmd+V (see
@@ -270,25 +279,33 @@ export function useTreeDrag({
 }): TreeDrag {
   const [moving, setMoving] = useState<{
     readonly held: ChatRoot;
-    readonly by: "mouse" | "touch" | "keys";
+    readonly by: "drag" | "keys";
   } | null>(null);
   const [spot, setSpot] = useState<Spot | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const current = { explorer, canChange, isOpen, expand, apply };
   const latest = useRef(current);
-  useLayoutEffect(() => {
-    latest.current = current;
-  });
   const pending = useRef<Pending>({
-    stopTouch: null,
+    press: null,
+    suppressClick: false,
     card: null,
     follow: null,
     hover: null,
   });
+  useLayoutEffect(() => {
+    latest.current = current;
+    const press = pending.current.press;
+    if (
+      press !== null &&
+      (!canChange || explorer.sectionOf(press.held) === null)
+    ) {
+      press.stop();
+    }
+  });
   const cardRef = useCallback((card: HTMLElement | null) => {
     const box = pending.current;
     box.card = card;
-    box.follow?.();
+    if (card !== null) box.follow?.();
   }, []);
   /**
    * A row moved by keys, to focus again once the list shows it moved:
@@ -321,9 +338,25 @@ export function useTreeDrag({
   useEffect(() => {
     const node = list.current;
     if (!canChange || node === null) return;
+    // A mouse can return to its starting row or release after Escape. Ignore
+    // that click, never a new press or a keyboard/assistive activation.
+    const box = pending.current;
+    const onDown = () => {
+      box.suppressClick = false;
+    };
+    const onClick = (event: MouseEvent) => {
+      if (!box.suppressClick || event.detail === 0) return;
+      box.suppressClick = false;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    node.addEventListener("pointerdown", onDown, true);
+    node.addEventListener("click", onClick, true);
     node.addEventListener("touchmove", keepCancelable, { passive: false });
     node.addEventListener("touchend", keepCancelable, { passive: false });
     return () => {
+      node.removeEventListener("pointerdown", onDown, true);
+      node.removeEventListener("click", onClick, true);
       node.removeEventListener("touchmove", keepCancelable);
       node.removeEventListener("touchend", keepCancelable);
     };
@@ -332,25 +365,6 @@ export function useTreeDrag({
   // An item gone or archived elsewhere stops moving.
   const live =
     moving !== null && explorer.sectionOf(moving.held) !== null ? moving : null;
-
-  /** Rests a drag on a spot; the same spot again changes nothing. */
-  const restOn = (next: Spot | null) => {
-    setSpot((now) =>
-      typeof now === "object" &&
-      typeof next === "object" &&
-      now?.key === next?.key &&
-      now?.mark === next?.mark
-        ? now
-        : next,
-    );
-  };
-
-  /** Leaves the row of `key`, unless the drag rests elsewhere by now. */
-  const leaveRow = (key: RowKey) => {
-    setSpot((now) =>
-      typeof now === "object" && now?.key === key ? null : now,
-    );
-  };
 
   /** Opens a collapsed folder after an item rests on a valid drop into it. */
   const hoverOn = (item: ChatRoot | null) => {
@@ -408,160 +422,208 @@ export function useTreeDrag({
     setAnnouncement(`${pinned ? "Pinned" : "Unpinned"} ${title}.`);
   };
 
-  /** Follows one finger from a long press on a row to its release. */
-  const startTouch = (event: TouchEvent<HTMLElement>, held: ChatRoot) => {
+  /** Follows one press from the row button to release or cancellation. */
+  const start = (
+    event: PointerEvent<HTMLElement> | TouchEvent<HTMLElement>,
+    held: ChatRoot,
+  ) => {
+    const touch = "touches" in event;
+    if (
+      !touch &&
+      ((event.pointerType !== "mouse" && event.pointerType !== "pen") ||
+        !event.isPrimary ||
+        event.button !== 0 ||
+        event.ctrlKey ||
+        event.defaultPrevented)
+    ) {
+      return;
+    }
     const box = pending.current;
-    box.stopTouch?.();
-    const finger = event.touches[0];
-    if (event.touches.length !== 1 || finger === undefined) return;
-    const startX = finger.clientX;
-    const startY = finger.clientY;
+    box.press?.stop();
+    const origin = touch ? event.touches[0] : event;
+    if (origin === undefined || (touch && event.touches.length !== 1)) return;
+    const row = event.currentTarget;
+    const { clientX: startX, clientY: startY } = origin;
     let x = startX;
     let y = startY;
     let active = false;
-    /** Whether the finger left the spot where it picked the row up. */
     let carried = false;
+    let timer: number | undefined;
     let frame = 0;
-    /** The place on a row, or the side of the pins, a release lands on. */
-    let at: { readonly item: ChatRoot; readonly mark: Mark } | boolean | null =
-      null;
-    const row = event.currentTarget;
-    // A touch stays with the element it began on, even one a new render took
-    // off the page, so only that element is sure to see it move and end.
-    const target = event.target as HTMLElement;
     let scroller: HTMLElement | null = null;
+    const listeners = new AbortController();
+    const { signal } = listeners;
 
-    const follow = () => {
-      const style = box.card?.style;
-      style?.setProperty("--finger-x", `${String(x)}px`);
-      style?.setProperty("--finger-y", `${String(y)}px`);
-    };
-    const hitTest = () => {
-      const now = latest.current;
-      const point = document.elementFromPoint(x, y);
-      const pinned = pinSideAt(point);
-      const under = dropTarget(point);
-      const item = keyItem(
-        under?.dataset["dropAfter"] ?? under?.dataset["dropLine"],
-      );
-      at = null;
-      if (pinned !== null) {
-        if (
-          now.canChange &&
-          pinChanges(now.explorer, held, pinned).length > 0
-        ) {
-          at = pinned;
-        }
-      } else if (under !== null && item !== null) {
-        const mark = markAt(under, y, item);
-        if (changesOn(now.explorer, held, item, mark).length > 0) {
-          at = { item, mark };
-        }
-      }
-      hoverOn(typeof at === "object" && at?.mark === "into" ? at.item : null);
-      restOn(
-        at === null || typeof at === "boolean"
-          ? at
-          : { key: itemKey(at.item), mark: at.mark },
-      );
-    };
-    const edgeScroll = () => {
-      if (scroller !== null) {
-        const rect = scroller.getBoundingClientRect();
-        const step =
-          y < rect.top + EDGE_PX
-            ? -EDGE_STEP_PX
-            : y > rect.bottom - EDGE_PX
-              ? EDGE_STEP_PX
-              : 0;
-        if (step !== 0) {
-          scroller.scrollTop += step;
-          hitTest();
-        }
-      }
-      frame = requestAnimationFrame(edgeScroll);
-    };
-    const onMove = (moved: globalThis.TouchEvent) => {
-      const touch = moved.touches[0];
-      if (touch === undefined) return;
-      x = touch.clientX;
-      y = touch.clientY;
-      const away = Math.hypot(x - startX, y - startY) > SLOP_PX;
-      if (!active) {
-        if (away) stop();
-        return;
-      }
-      // The browser already scrolls: the drag gives way.
-      if (!moved.cancelable) {
-        stop();
-        return;
-      }
-      moved.preventDefault();
-      follow();
-      if (!carried) {
-        // A row held still near an edge neither scrolls the list nor lands.
-        if (!away) return;
-        carried = true;
-        frame = requestAnimationFrame(edgeScroll);
-      }
-      hitTest();
-    };
-    const onEnd = (ended: globalThis.TouchEvent) => {
-      if (active) {
-        // No click on the row under the finger.
-        if (ended.cancelable) ended.preventDefault();
-        if (typeof at === "boolean") landPin(held, at);
-        else if (at !== null) land(held, at.item, at.mark);
-      }
-      stop();
-    };
-    // A long press would open the row's actions as well.
-    const onMenu = (menu: Event) => {
-      menu.preventDefault();
-      menu.stopPropagation();
-    };
-    const timer = window.setTimeout(() => {
-      active = true;
-      scroller = scrollParent(row);
-      box.follow = follow;
-      setMoving({ held, by: "touch" });
-      setSpot(null);
-      // iOS has no `vibrate`, and `haptic` does nothing anywhere else.
-      if ("vibrate" in navigator) navigator.vibrate(10);
-      haptic("lift");
-    }, LONG_PRESS_MS);
     const stop = () => {
+      listeners.abort();
       window.clearTimeout(timer);
       cancelAnimationFrame(frame);
-      target.removeEventListener("touchmove", onMove);
-      target.removeEventListener("touchend", onEnd);
-      target.removeEventListener("touchcancel", stop);
-      window.removeEventListener("contextmenu", onMenu, true);
       row.removeAttribute("data-held");
-      box.stopTouch = null;
+      box.press = null;
       box.follow = null;
       if (active) end();
     };
+
+    let at: Spot | null = null;
+    let checked = latest.current.explorer;
+    const hitTest = () => {
+      const now = latest.current.explorer;
+      const next = spotAt(now, held, x, y, checked === now ? at : null);
+      checked = now;
+      if (at !== next) {
+        at = next;
+        hoverOn(typeof at === "object" && at?.mark === "into" ? at.item : null);
+        setSpot(at);
+      }
+      return next;
+    };
+    const follow = () => {
+      // The first hit waits for the card: the same render enables the gaps
+      // and gutters, and adds the first-pin target when needed.
+      if (box.card === null) return;
+      box.card.style.setProperty("--finger-x", `${String(x)}px`);
+      box.card.style.setProperty("--finger-y", `${String(y)}px`);
+      if (carried) hitTest();
+    };
+    const lift = () => {
+      active = true;
+      scroller = scrollParent(row);
+      box.follow = follow;
+      box.suppressClick = true;
+      setMoving({ held, by: "drag" });
+      setSpot(null);
+    };
+    const edgeScroll = () => {
+      frame = 0;
+      if (scroller === null) return;
+      const rect = scroller.getBoundingClientRect();
+      const step =
+        y < rect.top + EDGE_PX
+          ? -EDGE_STEP_PX
+          : y > rect.bottom - EDGE_PX
+            ? EDGE_STEP_PX
+            : 0;
+      if (step === 0) return;
+      const top = scroller.scrollTop;
+      scroller.scrollTop += step;
+      if (scroller.scrollTop === top) return;
+      hitTest();
+      frame = requestAnimationFrame(edgeScroll);
+    };
+    const move = (moved: Event, clientX: number, clientY: number) => {
+      x = clientX;
+      y = clientY;
+      if (!carried) {
+        const away = Math.hypot(x - startX, y - startY) >= SLOP_PX;
+        if (!active) {
+          if (!away) return;
+          if (touch) {
+            // A swipe before the long press scrolls instead.
+            stop();
+            return;
+          }
+          lift();
+        }
+        // A finger resting near an edge neither scrolls the list nor lands.
+        carried = away;
+      }
+      moved.preventDefault();
+      follow();
+      if (carried && scroller !== null && frame === 0) {
+        frame = requestAnimationFrame(edgeScroll);
+      }
+    };
+    const drop = (ended: Event) => {
+      if (active && ended.cancelable) ended.preventDefault();
+      if (carried) {
+        // Recheck the release point after scroll, expansion or a tree change.
+        const target = hitTest();
+        if (typeof target === "boolean") landPin(held, target);
+        else if (target !== null) land(held, target.item, target.mark);
+      }
+      stop();
+    };
+
     row.setAttribute("data-held", "");
-    target.addEventListener("touchmove", onMove, { passive: false });
-    target.addEventListener("touchend", onEnd, { passive: false });
-    target.addEventListener("touchcancel", stop);
-    window.addEventListener("contextmenu", onMenu, true);
-    box.stopTouch = stop;
+    box.press = { held, stop };
+    window.addEventListener("blur", stop, { signal });
+    if (touch) {
+      timer = window.setTimeout(() => {
+        lift();
+        if ("vibrate" in navigator) navigator.vibrate(10);
+        haptic("lift");
+      }, LONG_PRESS_MS);
+      // A touch stays with its original element even if a render removes it.
+      const target = event.target as HTMLElement;
+      target.addEventListener(
+        "touchmove",
+        (moved) => {
+          const finger = moved.touches[0];
+          if (
+            finger === undefined ||
+            moved.touches.length !== 1 ||
+            !moved.cancelable
+          ) {
+            stop();
+            return;
+          }
+          move(moved, finger.clientX, finger.clientY);
+        },
+        { passive: false, signal },
+      );
+      target.addEventListener("touchend", drop, { passive: false, signal });
+      target.addEventListener("touchcancel", stop, { signal });
+      // A long press would open the row's actions as well.
+      window.addEventListener(
+        "contextmenu",
+        (menu) => {
+          menu.preventDefault();
+          menu.stopPropagation();
+        },
+        { capture: true, signal },
+      );
+    } else {
+      // Follow the pointer across rows, even if the source is replaced.
+      const { pointerId } = event;
+      document.addEventListener(
+        "pointermove",
+        (moved) => {
+          if (moved.pointerId !== pointerId) return;
+          if ((moved.buttons & 1) === 0) stop();
+          else move(moved, moved.clientX, moved.clientY);
+        },
+        { signal },
+      );
+      document.addEventListener(
+        "pointerup",
+        (ended) => {
+          if (ended.pointerId !== pointerId) return;
+          x = ended.clientX;
+          y = ended.clientY;
+          drop(ended);
+        },
+        { signal },
+      );
+      document.addEventListener(
+        "pointercancel",
+        (canceled) => {
+          if (canceled.pointerId === pointerId) stop();
+        },
+        { signal },
+      );
+    }
   };
 
-  // Escape drops a cut or a touch drag; a mouse drag has the browser's own.
-  // On the document, so it is used up before the open chat's listener on the
-  // window, which would stop a reply.
-  const cancelable = live !== null && live.by !== "mouse";
+  // Use Escape before the open chat's listener on the window, which would
+  // stop a reply. A press may still be waiting for movement or a long press.
+  const cancelable = live !== null;
   useEffect(() => {
-    if (!cancelable) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
       const box = pending.current;
-      box.stopTouch?.();
-      clearHover(box);
+      if (!cancelable && box.press === null) return;
+      event.preventDefault();
+      box.press?.stop();
       setMoving(null);
       setSpot(null);
       setAnnouncement("Move canceled.");
@@ -575,8 +637,7 @@ export function useTreeDrag({
   useEffect(() => {
     const box = pending.current;
     return () => {
-      box.stopTouch?.();
-      clearHover(box);
+      box.press?.stop();
     };
   }, []);
 
@@ -596,76 +657,13 @@ export function useTreeDrag({
   };
 
   const bind = (item: ChatRoot): TreeDragProps => {
-    const key = itemKey(item);
-    /** Where a mouse drag over this row would land, if it may. */
-    const markOf = (event: DragEvent<HTMLElement>): Mark | null => {
-      if (live?.by !== "mouse") return null;
-      const mark = markAt(event.currentTarget, event.clientY, item);
-      return changesOn(explorer, live.held, item, mark).length > 0
-        ? mark
-        : null;
-    };
-    const onDragOver = (event: DragEvent<HTMLElement>) => {
-      if (live?.by !== "mouse") return;
-      const mark = markOf(event);
-      hoverOn(mark === "into" ? item : null);
-      if (mark === null) {
-        leaveRow(key);
-        return;
-      }
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
-      restOn({ key, mark });
+    const press = (
+      event: PointerEvent<HTMLElement> | TouchEvent<HTMLElement>,
+    ) => {
+      start(event, item);
     };
     return {
-      ...(canChange
-        ? {
-            draggable: true,
-            onDragStart: (event: DragEvent<HTMLElement>) => {
-              // A finger already drags it with a long press.
-              if (pending.current.stopTouch !== null) {
-                event.preventDefault();
-                return;
-              }
-              event.dataTransfer.effectAllowed = "move";
-              event.dataTransfer.setData(
-                "text/plain",
-                titleOf(explorer, item) ?? "",
-              );
-              // Should a change elsewhere take the row off the page meanwhile,
-              // only the row itself can still see its drag end.
-              event.currentTarget.addEventListener("dragend", end, {
-                once: true,
-              });
-              setMoving({ held: item, by: "mouse" });
-              setSpot(null);
-            },
-            onDragEnd: end,
-            onTouchStart: (event: TouchEvent<HTMLElement>) => {
-              startTouch(event, item);
-            },
-          }
-        : {}),
-      onDragEnter: onDragOver,
-      onDragOver,
-      onDragLeave: (event: DragEvent<HTMLElement>) => {
-        // Entering the row's own icon, title or gap is no leave.
-        const next = dropTarget(event.relatedTarget);
-        if (
-          next?.dataset["dropLine"] === key ||
-          next?.dataset["dropAfter"] === key
-        ) {
-          return;
-        }
-        leaveRow(key);
-        if (pending.current.hover?.key === key) clearHover(pending.current);
-      },
-      onDrop: (event: DragEvent<HTMLElement>) => {
-        event.preventDefault();
-        const mark = markOf(event);
-        if (live?.by === "mouse" && mark !== null) land(live.held, item, mark);
-        end();
-      },
+      ...(canChange ? { onPointerDown: press, onTouchStart: press } : {}),
       onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
         const command = event.ctrlKey || event.metaKey;
         if (event.shiftKey || event.altKey === command) return;
@@ -692,7 +690,7 @@ export function useTreeDrag({
           }
         }
       },
-      "data-drop-key": key,
+      "data-drop-key": itemKey(item),
     };
   };
 
@@ -702,38 +700,18 @@ export function useTreeDrag({
     live !== null &&
     pinChanges(explorer, live.held, pinned).length > 0;
 
-  const bindPin = (pinned: boolean): PinDropProps => {
-    const onDragOver = (event: DragEvent<HTMLElement>) => {
-      if (live?.by !== "mouse" || !takesPin(pinned)) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
-      restOn(pinned);
-    };
-    return {
-      onDragEnter: onDragOver,
-      onDragOver,
-      onDragLeave: (event: DragEvent<HTMLElement>) => {
-        // Areas of one side touch: entering the next one is no leave.
-        if (pinSideAt(event.relatedTarget) === pinned) return;
-        setSpot((now) => (now === pinned ? null : now));
-      },
-      onDrop: (event: DragEvent<HTMLElement>) => {
-        event.preventDefault();
-        if (live?.by === "mouse") landPin(live.held, pinned);
-        end();
-      },
-      "data-pin-target": pinned ? "true" : "false",
-    };
-  };
+  const bindPin = (pinned: boolean): PinDropProps => ({
+    "data-pin-target": pinned ? "true" : "false",
+  });
 
-  const dragging = canChange && live !== null && live.by !== "keys";
+  const dragging = canChange && live?.by === "drag";
   return {
     over: live === null || typeof spot === "boolean" ? null : spot,
     dragging,
     draggingChat: dragging && live.held.kind === "chat",
     pinTarget: typeof spot === "boolean" && takesPin(spot) ? spot : null,
     source: live === null ? null : itemKey(live.held),
-    lifted: live?.by === "touch" ? live.held : null,
+    lifted: dragging ? live.held : null,
     cardRef,
     bind,
     bindPin,

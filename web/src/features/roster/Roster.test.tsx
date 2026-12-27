@@ -992,12 +992,6 @@ describe("Roster organize", () => {
   });
 });
 
-const dataTransfer = () => ({
-  setData: () => undefined,
-  effectAllowed: "",
-  dropEffect: "",
-});
-
 /** The whole row takes a drop, including the actions at its end. */
 function placeTarget(target: HTMLElement, top = 0) {
   const line = target.closest("[data-drop-line]") ?? target;
@@ -1008,19 +1002,42 @@ function placeTarget(target: HTMLElement, top = 0) {
   } as DOMRect);
 }
 
-/**
- * Fires a drag event at `y` on a row 20 pixels tall from the top. False when
- * the page took the drag.
- */
-function dragAt(
-  kind: "dragOver" | "drop",
-  target: HTMLElement,
+/** jsdom has no layout or hit testing. */
+function hitTest(at: (x: number, y: number) => Element | null) {
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: at,
+  });
+}
+
+/** Lays out the open rows from the top, 20 pixels each; none below 80. */
+function layOut() {
+  const rows = [standup(), work(), notes(), trip()];
+  rows.forEach((each, index) => {
+    placeTarget(each, index * 20);
+  });
+  hitTest((_x, y) => rows[Math.floor(y / 20)] ?? null);
+}
+
+function pointAt(target: HTMLElement, top = 0) {
+  placeTarget(target, top);
+  hitTest(() => target);
+}
+
+function mouseAt(
+  kind: "pointerDown" | "pointerMove" | "pointerUp" | "pointerCancel",
+  target: Element,
   y: number,
-): boolean {
-  placeTarget(target);
-  const event = createEvent[kind](target, { dataTransfer: dataTransfer() });
-  Object.defineProperty(event, "clientY", { value: y });
-  return fireEvent(target, event);
+) {
+  fireEvent[kind](target, {
+    pointerId: 1,
+    pointerType: "mouse",
+    isPrimary: true,
+    button: 0,
+    buttons: kind === "pointerDown" || kind === "pointerMove" ? 1 : 0,
+    clientX: 10,
+    clientY: y,
+  });
 }
 
 /**
@@ -1045,7 +1062,7 @@ function touchAt(
   return fireEvent(target, event);
 }
 
-/** The card of a row a finger picked up, which screen readers skip. */
+/** The card of a lifted row, which screen readers skip. */
 const lifted = () =>
   document.querySelector<HTMLElement>(
     '[data-lifted="true"][aria-hidden="true"]',
@@ -1057,11 +1074,7 @@ describe("Roster long press", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(haptic).mockClear();
-    // jsdom has no layout, and so no such method.
-    Object.defineProperty(document, "elementFromPoint", {
-      configurable: true,
-      value: () => null,
-    });
+    hitTest(() => null);
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -1112,17 +1125,6 @@ describe("Roster long press", () => {
     expect(haptic).not.toHaveBeenCalled();
   });
 
-  /** Lays out the open rows from the top, 20 pixels each; none below 80. */
-  const layOut = () => {
-    const rows = [standup(), work(), notes(), trip()];
-    rows.forEach((each, index) => {
-      placeTarget(each, index * 20);
-    });
-    Object.defineProperty(document, "elementFromPoint", {
-      configurable: true,
-      value: (_x: number, y: number) => rows[Math.floor(y / 20)] ?? null,
-    });
-  };
   const intoWork = { op: "move", kind: "chat", id: 41, folder_id: 5 };
 
   it("drops a chat into the folder under the finger without scrolling or opening it", () => {
@@ -1199,11 +1201,7 @@ describe("Roster long press", () => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree);
     layOut();
-    const button = row("Actions for Work");
-    Object.defineProperty(document, "elementFromPoint", {
-      configurable: true,
-      value: () => button,
-    });
+    hitTest(() => row("Actions for Work"));
     touchAt("touchStart", trip(), 70);
     wait(400);
     touchAt("touchMove", trip(), 30);
@@ -1342,13 +1340,11 @@ describe("Roster long press", () => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree);
     layOut();
-    const lift = () =>
-      fireEvent.dragStart(trip(), { dataTransfer: dataTransfer() });
     touchAt("touchStart", trip(), 70);
     wait(200);
-    expect(lift()).toBe(false);
+    expect(fireEvent.dragStart(trip())).toBe(false);
     wait(200);
-    expect(lift()).toBe(false);
+    expect(fireEvent.dragStart(trip())).toBe(false);
     touchAt("touchMove", trip(), 30);
     touchAt("touchEnd", trip(), 30);
     expect(changeTree).toHaveBeenCalledExactlyOnceWith(intoWork);
@@ -1356,26 +1352,78 @@ describe("Roster long press", () => {
 });
 
 describe("Roster moves", () => {
+  afterEach(() => {
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+
   const edges = () =>
     Array.from(
       document.querySelectorAll<HTMLElement>("[data-edge]"),
       (edge) => edge.dataset["edge"],
     );
 
+  it("keeps a small mouse movement a click, but not a drag back to the same chat", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    const { onSelect } = show(changeTree);
+    layOut();
+    const source = standup();
+    mouseAt("pointerDown", source, 10);
+    mouseAt("pointerMove", source, 13);
+    expect(lifted()).toBeNull();
+    mouseAt("pointerUp", source, 13);
+    fireEvent.click(source, { detail: 1 });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(30, true);
+
+    onSelect.mockClear();
+    mouseAt("pointerDown", source, 10);
+    mouseAt("pointerMove", work(), 30);
+    expect(work()).toHaveAttribute("data-drop", "true");
+    mouseAt("pointerMove", source, 10);
+    mouseAt("pointerUp", source, 10);
+    fireEvent.click(source, { detail: 1 });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(changeTree).not.toHaveBeenCalled();
+
+    mouseAt("pointerDown", source, 10);
+    mouseAt("pointerUp", source, 10);
+    fireEvent.click(source, { detail: 1 });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(30, true);
+  });
+
+  it("cancels a mouse drag without moving the folder or leaving a drop mark", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree);
+    layOut();
+    mouseAt("pointerDown", work(), 30);
+    mouseAt("pointerMove", standup(), 4);
+    expect(lifted()).toHaveTextContent("Work");
+    expect(work()).toHaveAttribute("data-source", "true");
+    expect(edges()).toEqual(["before"]);
+    mouseAt("pointerCancel", document.body, 4);
+    expect(lifted()).toBeNull();
+    expect(work()).not.toHaveAttribute("data-source");
+    expect(edges()).toEqual([]);
+    mouseAt("pointerUp", standup(), 4);
+    expect(changeTree).not.toHaveBeenCalled();
+  });
+
   it("drops a chat into the middle of a folder and beside it at its ends", () => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree);
-    fireEvent.dragStart(trip(), { dataTransfer: dataTransfer() });
-
-    dragAt("dragOver", work(), 2);
-    // The browser draws what a mouse drags.
-    expect(lifted()).toBeNull();
+    layOut();
+    mouseAt("pointerDown", trip(), 70);
+    mouseAt("pointerMove", work(), 22);
+    expect(lifted()).toHaveTextContent("Trip");
+    expect(trip()).toHaveAttribute("data-source", "true");
     expect(edges()).toEqual(["before"]);
     expect(work()).not.toHaveAttribute("data-drop");
-    dragAt("dragOver", work(), 10);
+    mouseAt("pointerMove", work(), 30);
     expect(edges()).toEqual([]);
     expect(work()).toHaveAttribute("data-drop", "true");
-    dragAt("drop", work(), 10);
+    expect(changeTree).not.toHaveBeenCalled();
+    mouseAt("pointerUp", work(), 30);
+    expect(lifted()).toBeNull();
+    expect(trip()).not.toHaveAttribute("data-source");
     expect(changeTree).toHaveBeenCalledExactlyOnceWith({
       op: "move",
       kind: "chat",
@@ -1389,8 +1437,10 @@ describe("Roster moves", () => {
   it("takes a chat out of its folder to the place it is dropped at", () => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree);
-    fireEvent.dragStart(notes(), { dataTransfer: dataTransfer() });
-    dragAt("drop", standup(), 5);
+    layOut();
+    mouseAt("pointerDown", notes(), 50);
+    mouseAt("pointerMove", work(), 30);
+    mouseAt("pointerUp", standup(), 5);
 
     // As one change, so that the list never shows it halfway.
     expect(changeTree).toHaveBeenCalledExactlyOnceWith(
@@ -1474,10 +1524,10 @@ describe("Roster moves", () => {
   ])("drops %s an expanded sibling", (edge, y, from, to, id, target) => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree, siblings);
-    fireEvent.dragStart(row(from), { dataTransfer: dataTransfer() });
-    dragAt("dragOver", row(to), y);
+    const drag = liftByMouse(row(from), y);
+    drag.over(row(to));
     expect(edges()).toEqual([edge]);
-    dragAt("drop", row(to), y);
+    drag.drop();
     expect(changeTree).toHaveBeenCalledExactlyOnceWith({
       op: "reorder",
       kind: "folder",
@@ -1497,7 +1547,6 @@ describe("Roster moves", () => {
     });
     afterEach(() => {
       vi.useRealTimers();
-      Reflect.deleteProperty(document, "elementFromPoint");
     });
 
     it("drops after the expanded folder, not inside its last child", () => {
@@ -1559,8 +1608,9 @@ describe("Roster moves", () => {
   it("nests a folder dropped on the center of an expanded sibling", () => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree, siblings);
-    fireEvent.dragStart(work(), { dataTransfer: dataTransfer() });
-    dragAt("drop", row("Projects"), 10);
+    const drag = liftByMouse(work(), 10);
+    drag.over(row("Projects"));
+    drag.drop();
     expect(changeTree).toHaveBeenCalledExactlyOnceWith({
       op: "move",
       kind: "folder",
@@ -1624,20 +1674,21 @@ interface Lifted {
   readonly cancel: () => void;
 }
 
-function liftByMouse(source: HTMLElement): Lifted {
-  let target: HTMLElement | null = null;
-  fireEvent.dragStart(source, { dataTransfer: dataTransfer() });
+function liftByMouse(source: HTMLElement, y = 5): Lifted {
+  pointAt(source, 90);
+  mouseAt("pointerDown", source, 100);
+  mouseAt("pointerMove", source, 90);
   return {
-    over: (next) => {
-      // A browser drops only where the page took the drag.
-      target = dragAt("dragOver", next, 5) ? null : next;
+    over: (target) => {
+      pointAt(target);
+      mouseAt("pointerMove", target, y);
     },
     drop: () => {
-      if (target !== null) dragAt("drop", target, 5);
-      fireEvent.dragEnd(source);
+      mouseAt("pointerUp", document.body, y);
     },
     cancel: () => {
-      fireEvent.dragEnd(source);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      mouseAt("pointerUp", document.body, y);
     },
   };
 }
@@ -1650,11 +1701,7 @@ function liftByFinger(source: HTMLElement, y = 5): Lifted {
   });
   return {
     over: (target) => {
-      placeTarget(target);
-      Object.defineProperty(document, "elementFromPoint", {
-        configurable: true,
-        value: () => target,
-      });
+      pointAt(target);
       touchAt("touchMove", source, y);
     },
     drop: () => {
