@@ -20,10 +20,12 @@ import { useWide } from "../shell/useWide";
 import { MessageField, type MentionHandle } from "./MessageField";
 import { ProfileAvatar } from "./ProfileAvatar";
 import {
+  chatParticipants,
   roomBotLabel,
-  roomParticipants,
+  roomBotPhotoId,
   type RoomParticipant,
 } from "./roomMentions";
+import type { SharedThread } from "./threads";
 import {
   activeMembers,
   memberLabel,
@@ -248,7 +250,10 @@ function sameRun(message: Message, other: Message | undefined) {
   );
 }
 
-type MessagesProps = Controls & { readonly target: string | null };
+type MessagesProps = Controls & {
+  readonly target: string | null;
+  readonly peers: SharedThread["authors"];
+};
 
 const SEND_IN = "max-lg:animate-send-in";
 
@@ -285,6 +290,7 @@ function Timeline({
   run,
   busy,
   target,
+  peers,
   outgoingRef,
   mentionRef,
 }: MessagesProps & {
@@ -292,7 +298,7 @@ function Timeline({
   readonly mentionRef: RefObject<MentionHandle | null> | null;
 }) {
   const { messages, members, status, direct } = local.room;
-  const participants = roomParticipants(members);
+  const participants = chatParticipants(local);
   const multiple = direct && participants.length > 1;
   const oneToOne = direct && !multiple;
   const log = useRef<HTMLDivElement>(null);
@@ -471,6 +477,10 @@ function Timeline({
             ? (bot?.label ??
               roomBotLabel(members, message.author, message.author_bot))
             : "";
+          const botId =
+            message.via_bot && owner?.left_after !== undefined
+              ? roomBotPhotoId(local, owner.id, message.author_bot)
+              : bot?.botId;
           const sender = mine
             ? "You"
             : message.via_bot
@@ -503,7 +513,13 @@ function Timeline({
               {mine ? null : (
                 <div className="w-8 shrink-0 pt-1">
                   {!start ? null : !message.via_bot ? (
-                    <ProfileAvatar name={name} avatar="" />
+                    <ProfileAvatar
+                      name={name}
+                      avatar={
+                        peers?.find(({ id }) => id === message.author)
+                          ?.avatar ?? ""
+                      }
+                    />
                   ) : mentionRef &&
                     bot &&
                     message.kind !== "message" &&
@@ -521,10 +537,10 @@ function Timeline({
                         mentionRef.current?.mention(bot);
                       }}
                     >
-                      <BotAvatar name={botName} />
+                      <BotAvatar name={botName} botId={botId} />
                     </Button>
                   ) : (
-                    <BotAvatar name={botName} />
+                    <BotAvatar name={botName} botId={botId} />
                   )}
                 </div>
               )}
@@ -757,9 +773,9 @@ interface Brief {
   readonly botId: number | null;
 }
 
-function Messages({ local, run, busy, target }: MessagesProps) {
-  const { members, id, direct, status } = local.room;
-  const participants = roomParticipants(members);
+function Messages({ local, run, busy, target, peers }: MessagesProps) {
+  const { id, direct, status } = local.room;
+  const participants = chatParticipants(local);
   const soleBot =
     direct && participants.length === 1 ? participants[0] : undefined;
   const mentionRef = useRef<MentionHandle>(null);
@@ -784,6 +800,7 @@ function Messages({ local, run, busy, target }: MessagesProps) {
   const timeline = (
     <Timeline
       local={local}
+      peers={peers}
       busy={busy}
       run={run}
       target={target}
@@ -923,6 +940,7 @@ function Messages({ local, run, busy, target }: MessagesProps) {
 
 export function Conversation({
   local,
+  peers,
   busy,
   run,
   children,
@@ -930,6 +948,7 @@ export function Conversation({
   message = null,
 }: RoomProps & {
   readonly children?: ReactNode;
+  readonly peers?: SharedThread["authors"];
   readonly panelLabel?: string | undefined;
   readonly message?: string | null;
 }) {
@@ -956,7 +975,13 @@ export function Conversation({
       >
         <div className="mx-auto thread-width">{children}</div>
       </div>
-      <Messages local={local} busy={busy} run={run} target={message} />
+      <Messages
+        local={local}
+        peers={local.local ? peers : undefined}
+        busy={busy}
+        run={run}
+        target={message}
+      />
     </div>
   );
 }

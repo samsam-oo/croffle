@@ -1,6 +1,12 @@
 import { draftAddresses, type Participant } from "../chat/mention";
 import { botLabels } from "../labels";
-import { memberLabel, roomBots, type Member, type RoomBot } from "./types";
+import {
+  memberLabel,
+  roomBots,
+  type Local,
+  type Member,
+  type RoomBot,
+} from "./types";
 
 export interface RoomParticipant extends Participant {
   readonly key: string;
@@ -60,6 +66,34 @@ export function roomParticipants(
   members: readonly Member[],
 ): readonly RoomParticipant[] {
   return roster(members).active;
+}
+
+/** Only a Friends roster can supply workspace IDs. Invitation rooms bind
+ * our single bot privately, never through the host's roster. */
+export function roomBotPhotoId(
+  local: Local,
+  owner: string,
+  id: number | undefined,
+) {
+  if (owner !== local.me) return undefined;
+  if (!local.local && id !== undefined && id !== local.bot_id) return undefined;
+  return id ?? local.bot_id ?? undefined;
+}
+
+const chats = new WeakMap<Local, readonly RoomParticipant[]>();
+
+export function chatParticipants(local: Local): readonly RoomParticipant[] {
+  const cached = chats.get(local);
+  if (cached) return cached;
+  const bots = roomParticipants(local.room.members);
+  const participants = bots.some(({ owner }) => owner === local.me)
+    ? bots.map((item) => {
+        const botId = roomBotPhotoId(local, item.owner, item.bot.id);
+        return botId === undefined ? item : { ...item, botId };
+      })
+    : bots;
+  chats.set(local, participants);
+  return participants;
 }
 
 export function roomBotLabel(

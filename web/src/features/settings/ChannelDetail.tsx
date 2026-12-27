@@ -341,7 +341,7 @@ function Grants({ config, bots, labels, onChange }: GrantsProps) {
               "
             >
               <span className="flex min-w-0 flex-1 basis-1/2 items-center gap-3">
-                <BotAvatar name={bot.name} />
+                <BotAvatar name={bot.name} botId={bot.id} />
                 <span className="min-w-0 text-base font-medium wrap-break-word">
                   {label}
                 </span>

@@ -47,6 +47,7 @@ interface BannerProps {
   readonly hold: (held: boolean) => void;
   /** The chat's bots, the lead first; empty while they are not known. */
   readonly names: readonly string[];
+  readonly botIds: readonly number[];
   readonly engine: Pick<Engine, "key" | "send" | "status">;
   /** Whether `key` is still this browser's pairing, also after unmounting. */
   readonly isCurrent: (key: string) => boolean;
@@ -152,6 +153,7 @@ function AlertCard({
   dismiss,
   hold,
   names,
+  botIds,
   engine,
   isCurrent,
 }: BannerProps) {
@@ -396,7 +398,7 @@ function AlertCard({
             )}
           >
             {names.length > 0 ? (
-              <ChatAvatar names={names} large />
+              <ChatAvatar names={names} botIds={botIds} large />
             ) : (
               <span
                 aria-hidden="true"

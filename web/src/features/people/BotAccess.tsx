@@ -199,7 +199,7 @@ export function BotAccess({
           <SettingsGroup layout="list">
             {available.map((bot) => (
               <div key={bot.id} className="flex items-center gap-3 px-1 py-2">
-                <BotAvatar name={bot.name} />
+                <BotAvatar name={bot.name} botId={bot.id} />
                 <bdi className="min-w-0 flex-1 font-medium wrap-anywhere">
                   {bot.label}
                 </bdi>

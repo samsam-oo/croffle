@@ -77,6 +77,12 @@ never send a request, accept one or replace the device pairing.
 A queued request may not appear in outgoing requests until the other
 engine responds. Neither a request nor acceptance shares a bot.
 
+When you or a friend changes or removes a profile photo, **Friends** and
+chats show the current picture wherever that profile is available.
+Changing your own bot's photo updates its avatar in chat lists, headers,
+replies and bot pickers. The photo stays in your workspace, even when
+you share the bot with a friend or bring it into an independent room.
+
 Only the owner and admins can find or open `/settings/members` and
 `/settings/federation` under **Settings → Administration**. Federation
 starts off. Switch on **Enable federation** and enter **Public domain**

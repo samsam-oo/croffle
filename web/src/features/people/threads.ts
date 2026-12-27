@@ -4,7 +4,7 @@ import { displayLabels } from "../labels";
 import { oneLine } from "../roster/summary";
 import { searchKey } from "../roster/TreeDialogModel";
 import { handle } from "./address";
-import { roomBotLabel, roomParticipants } from "./roomMentions";
+import { chatParticipants, roomBotLabel } from "./roomMentions";
 import {
   isDirectReview,
   memberLabel,
@@ -21,7 +21,10 @@ export interface SharedThread {
   peers?: readonly (Pick<Contact, "id" | "name" | "avatar"> & {
     username?: string | undefined;
   })[];
+  /** Include former participants when attributing history, never in the title. */
+  authors?: readonly Pick<Contact, "id" | "avatar">[];
   bots?: readonly string[];
+  botIds?: readonly (number | undefined)[];
   directOwner?: string | undefined;
   summary: string;
   search: string;
@@ -51,9 +54,20 @@ function thread(
       avatar: friend?.avatar ?? "",
     };
   });
+  let authors: Pick<Contact, "id" | "avatar">[] | undefined;
+  if (local.local) {
+    for (const { id, left_after } of room.members) {
+      if (left_after === undefined || id === me) continue;
+      const friend = friends.get(id);
+      if (!friend) continue;
+      authors ??= [...peers];
+      authors.push({ id, avatar: friend.avatar });
+    }
+  }
   const peer = local.local && peers.length === 1 ? peers[0] : undefined;
   const names = others.map((member) => memberLabel(member, room.members));
-  const bots = roomParticipants(room.members).map(({ label }) => label);
+  const participants = chatParticipants(local);
+  const bots = participants.map(({ label }) => label);
   const group = others.length > 1 || bots.length > 1;
   const peerLabel =
     peer?.username && repeated.has(peer.name)
@@ -87,7 +101,9 @@ function thread(
     directOwner,
     avatar: room.direct ? "" : (peer?.avatar ?? ""),
     peers: room.direct ? [] : peers,
+    ...(authors && { authors }),
     bots,
+    botIds: participants.map(({ botId }) => botId),
     summary: preview,
     search: searchKey(
       [title, ...names, ...handles, ...bots, preview].join("\n"),
@@ -130,7 +146,9 @@ export function useThreads(
 
   const counts = new Map<string, number>();
   const pending = new Set(people.pending.map(({ room }) => room));
-  const friends = new Map(contacts?.map((contact) => [contact.id, contact]));
+  const friends = new Map<string, Contact>();
+  for (const contact of contacts ?? [])
+    if (contact.relation === "friend") friends.set(contact.id, contact);
   const repeated = repeatedNames(contacts ?? []);
   const threads: SharedThread[] = [];
   for (const local of people.rooms) {

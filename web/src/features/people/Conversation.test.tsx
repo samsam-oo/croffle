@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { openOptions, pickOption } from "../../test/select";
@@ -8,7 +8,15 @@ import { Conversation } from "./Conversation";
 import { Delegation } from "./Delegation";
 import { Inbox } from "./Inbox";
 import { Room } from "./Room";
-import type { Contact, Local, Message, Pending, RoomProps } from "./types";
+import { useThreads } from "./threads";
+import type {
+  Contact,
+  Local,
+  Message,
+  Pending,
+  RoomProps,
+  User,
+} from "./types";
 
 const local: Local = {
   me: "lea",
@@ -1156,6 +1164,121 @@ describe("Shared conversation", () => {
     });
   });
 
+  it("refreshes existing posts and open member details by account ID, including removals", async () => {
+    const { props, user } = setup();
+    const first = "data:image/png;base64,YQ==";
+    const next = "data:image/png;base64,Yg==";
+    const kai = "kai_here@example.com";
+    const me: User = {
+      id: group.me,
+      name: "Lea",
+      username: "lea",
+      avatar: first,
+      status: "",
+      role: "member",
+      suspended: false,
+    };
+    const chat = {
+      ...group,
+      room: {
+        ...group.room,
+        members: group.room.members.map((member) => ({
+          ...member,
+          name: "Lea",
+        })),
+        messages: ["kai", "ben"].map((author) => ({
+          ...question,
+          author,
+          id: author,
+          via_bot: false,
+          target: null,
+          text: `Hello from ${author}`,
+        })),
+      },
+    };
+    const people = { profile: me, rooms: [chat], pending: [] };
+    function Chat({
+      mine,
+      theirs,
+    }: {
+      readonly mine: string;
+      readonly theirs: string;
+    }) {
+      const contacts = useMemo<Contact[]>(
+        () => [
+          {
+            id: "kai",
+            name: "Lea",
+            username: kai,
+            avatar: theirs,
+            status: "",
+            relation: "friend",
+            bots: [],
+            sharing: [],
+          },
+        ],
+        [theirs],
+      );
+      const [thread] = useThreads(people, contacts, chat.room.id);
+      if (!thread) throw new Error("Missing room");
+      return (
+        <Room
+          {...props}
+          local={chat}
+          api={{
+            accounts: {
+              me: { ...me, avatar: mine },
+              members: [],
+              can_invite: false,
+            },
+            contacts,
+            busy: false,
+            account: vi.fn(),
+            roster: vi.fn(),
+            social: vi.fn(),
+          }}
+          thread={thread}
+          bots={[]}
+          pending={[]}
+          inbox={false}
+          onReview={vi.fn()}
+          submit={vi.fn()}
+        />
+      );
+    }
+    const { rerender } = render(<Chat mine={next} theirs={first} />);
+    const postPhoto = (sender: string) =>
+      screen
+        .getByText(`Hello from ${sender}`)
+        .closest("article")
+        ?.querySelector("img");
+    expect(postPhoto("kai")).toHaveAttribute("src", first);
+    expect(postPhoto("ben")).toBeNull();
+    rerender(<Chat mine={first} theirs={next} />);
+    expect(postPhoto("kai")).toHaveAttribute("src", next);
+    await user.click(screen.getByRole("button", { name: /Chat details/u }));
+    const members = screen.getByRole("list", { name: "Members" });
+    const memberPhoto = (label: string) =>
+      within(members).getByText(label).closest("li")?.querySelector("img");
+    expect(memberPhoto("You")).toHaveAttribute("src", first);
+    expect(memberPhoto(kai)).toHaveAttribute("src", next);
+    rerender(<Chat mine={next} theirs="" />);
+    expect(memberPhoto("You")).toHaveAttribute("src", next);
+    expect(memberPhoto(kai)).toBeNull();
+    rerender(<Chat mine="" theirs="" />);
+    expect(memberPhoto("You")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back to chat" }));
+    expect(postPhoto("kai")).toBeNull();
+    rerender(
+      <Conversation
+        {...props}
+        local={{ ...chat, local: false }}
+        peers={[{ id: "kai", avatar: first }]}
+      />,
+    );
+    expect(postPhoto("kai")).toBeNull();
+  });
+
   it("keeps the draft when viewing members and leaves only on an explicit tap", async () => {
     const { props, user } = setup();
     const submit = vi.fn();
@@ -1195,14 +1318,18 @@ describe("Shared conversation", () => {
     expect(
       screen.queryByDisplayValue(/Discuss dates only|Share lunch plans/u),
     ).toBeNull();
-    const members = within(details.getByRole("list", { name: "Members" }));
-    expect(members.getByText("Echo (1)").closest("li")).toHaveTextContent(
-      "Lea",
-    );
-    expect(members.getByText("Echo (2)").closest("li")).toHaveTextContent(
-      "Kai",
-    );
-    expect(members.getByText("Scout").closest("li")).toHaveTextContent("Kai");
+    const members = details.getByRole("list", { name: "Members" });
+    const rows = within(members).getAllByRole("listitem");
+    expect(rows).toHaveLength(8);
+    for (const row of rows) expect(row.parentElement).toBe(members);
+    expect(rows[0]).toHaveTextContent(/Echo \(1\).*Bot · Lea/u);
+    expect(rows[1]).toHaveTextContent(/Note.*Bot · Lea/u);
+    expect(rows[2]).toHaveTextContent(/Echo \(2\).*Bot · Kai/u);
+    expect(rows[3]).toHaveTextContent(/Scout.*Bot · Kai/u);
+    expect(rows[4]).toHaveTextContent(/Owl.*Bot · Ben/u);
+    expect(rows[5]).toHaveTextContent(/Lea.*You/u);
+    expect(rows[6]).toHaveTextContent("Kai");
+    expect(rows[7]).toHaveTextContent("Ben");
     expect(
       details.getByText("Everyone here can read the full history"),
     ).toBeVisible();

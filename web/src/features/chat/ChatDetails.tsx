@@ -9,7 +9,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { Button, cn, composes, modalOpen, useEdgeBack } from "../../ui";
+import { Badge, Button, cn, composes, modalOpen, useEdgeBack } from "../../ui";
 import { useChatDetailsHistory, usePageRevealed } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { PlainText } from "./PlainText";
@@ -19,14 +19,95 @@ export function useChatDetails() {
   return { open, show: history.show, close: history.close };
 }
 
+export function DetailList({
+  title,
+  label,
+  action,
+  children,
+  footer,
+}: {
+  readonly title: string;
+  readonly label: string;
+  readonly action?: ReactNode;
+  readonly children: ReactNode;
+  readonly footer?: ReactNode;
+}) {
+  return (
+    <section>
+      <h3 className="mb-2 px-4 text-base font-semibold text-muted-foreground">
+        {title}
+      </h3>
+      <div className="rounded-2xl bg-background">
+        {action}
+        <ul aria-label={label} className="group/members px-4">
+          {children}
+        </ul>
+      </div>
+      {footer ? (
+        <div className="mt-2 px-4 text-base wrap-anywhere text-muted-foreground">
+          {footer}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function DetailMember({
+  avatar,
+  name,
+  subtitle,
+  badge,
+}: {
+  readonly avatar: ReactNode;
+  readonly name: string;
+  readonly subtitle?: ReactNode;
+  readonly badge?: ReactNode;
+}) {
+  return (
+    <li
+      className="
+        relative flex items-center gap-3 py-3
+        before:pointer-events-none before:absolute before:top-0 before:right-0
+        before:left-10 before:ml-3 before:border-t before:border-border/50
+        group-first/members:first:before:hidden
+      "
+    >
+      {avatar}
+      <div className="min-w-0 flex-1 wrap-anywhere">
+        <bdi className="text-lg font-medium">
+          <PlainText text={name} strict />
+        </bdi>
+        {subtitle ? (
+          <div className="text-base text-muted-foreground">{subtitle}</div>
+        ) : null}
+      </div>
+      {badge ? (
+        <>
+          {" "}
+          <Badge
+            variant="secondary"
+            className="rounded-full text-muted-foreground"
+          >
+            {badge}
+          </Badge>
+        </>
+      ) : null}
+    </li>
+  );
+}
+
 /** A page over the still-mounted conversation, not a dialog over the workspace. */
 export function ChatDetails({
   title,
+  avatar,
+  summary,
   children,
   onBack,
   returnFocus,
 }: {
   readonly title: string;
+  readonly avatar: ReactNode;
+  readonly summary: ReactNode;
   readonly children: ReactNode;
   readonly onBack: () => void;
   readonly returnFocus: RefObject<HTMLButtonElement | null>;
@@ -103,7 +184,7 @@ export function ChatDetails({
       className={cn(
         `
           absolute inset-0 z-overlay scroll-pt-16 overflow-y-auto
-          overscroll-contain bg-background
+          overscroll-contain bg-sidebar
           data-edge-back:shadow-md
         `,
         entrance,
@@ -111,7 +192,7 @@ export function ChatDetails({
     >
       <header
         className="
-          sticky top-0 z-sticky flex items-center bg-background
+          sticky top-0 z-sticky flex items-center bg-sidebar
           max-lg:pane-header
           lg:gap-3 lg:titlebar-pt-3 lg:pr-6 lg:pb-3 lg:pl-5
         "
@@ -129,19 +210,32 @@ export function ChatDetails({
         >
           <ChevronLeft aria-hidden="true" className="size-5" />
         </Button>
-        <h2 className="text-lg font-semibold">Chat details</h2>
+        <h2 className="flex min-h-10 items-center text-lg font-semibold">
+          Chat details
+        </h2>
       </header>
       <div
         className="
-          mx-auto flex w-full thread-width flex-col gap-4 px-4 pt-3 safe-bottom
-          sm:px-6
+          mx-auto flex w-full recipient-width flex-col gap-6 px-4 pt-3
+          safe-bottom
         "
       >
-        <h3 className="text-xl font-semibold wrap-anywhere">
-          <bdi>
-            <PlainText text={title} strict />
-          </bdi>
-        </h3>
+        <div className="flex flex-col items-center text-center wrap-anywhere">
+          <div
+            className="
+              p-4
+              *:scale-180
+            "
+          >
+            {avatar}
+          </div>
+          <h3 className="mt-3 text-xl font-semibold tracking-tight text-balance">
+            <bdi>
+              <PlainText text={title} strict />
+            </bdi>
+          </h3>
+          <div className="mt-1 text-base text-muted-foreground">{summary}</div>
+        </div>
         {children}
       </div>
     </section>

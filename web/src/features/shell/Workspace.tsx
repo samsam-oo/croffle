@@ -52,7 +52,6 @@ import {
 } from "../people/People";
 import type { SharedThread } from "../people/threads";
 import { isDirectReview, type PeopleApi } from "../people/types";
-import { loadPhoto } from "../profile/api";
 import { BotProfile } from "../profile/BotProfile";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
 import { Roster } from "../roster/Roster";
@@ -431,42 +430,6 @@ function pageFor(
     return "list";
   }
   return id ?? (canStart ? "new" : null);
-}
-
-/**
- * Fetch only the visible direct chat's picture, never its private documents
- * or the entire roster's photos. A profile change refreshes the roster, so
- * the bot object changes even for an edit to just the picture.
- */
-function useChatPhoto(key: string, online: boolean, bot: Bot | null): string {
-  const [loaded, setLoaded] = useState<{
-    key: string;
-    id: number;
-    photo: string;
-  } | null>(null);
-  useEffect(() => {
-    if (bot === null || !online) return;
-    let current = true;
-    void loadPhoto(key, bot.id).then(
-      (photo) => {
-        if (!current) return;
-        setLoaded((held) =>
-          photo === ""
-            ? null
-            : held?.key === key && held.id === bot.id && held.photo === photo
-              ? held
-              : { key, id: bot.id, photo },
-        );
-      },
-      () => {
-        // Keep the last picture, or the name's print, until the next refresh.
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [key, online, bot]);
-  return loaded?.key === key && loaded.id === bot?.id ? loaded.photo : "";
 }
 
 /** Dismissing a report here must not clear the error for other consumers. */
@@ -881,15 +844,6 @@ export function Workspace({
       .map(({ room, request }) => `${room}:${request}`);
   }, [people.data, reviewingBot, reviewingRoom]);
   const inbox = useInbox(engine, view, requests);
-  const photo = useChatPhoto(
-    engine.key,
-    status === "online",
-    (wide || shown === "chat") &&
-      selectedId !== null &&
-      active?.room.members.length === 0
-      ? active.bot
-      : null,
-  );
   const [revisit, setRevisit] = useState(0);
   const problem = useWorkspaceProblem(engine);
   const banner = useRef<HTMLDivElement>(null);
@@ -1747,7 +1701,6 @@ export function Workspace({
                 engine={engine}
                 room={active.room}
                 bot={chatBot}
-                photo={photo}
                 drafts={drafts.texts}
                 histories={drafts.histories}
                 asking={asking}

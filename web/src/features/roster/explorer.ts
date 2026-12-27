@@ -35,14 +35,10 @@ export function keyItem(key: string | undefined): ChatRoot | null {
 const sameItem = (a: ChatRoot, b: ChatRoot) =>
   a.kind === b.kind && a.id === b.id;
 
-/** The names of the bots a chat talks to, its lead first. */
-export function recipients(
-  chat: ChatRoom,
-  names: ReadonlyMap<number, string>,
-): string[] {
-  return leadFirst(chat.botId, chat.members).map(
-    (id) => names.get(id) ?? "Unknown bot",
-  );
+/** A local chat's bot IDs and names in the same order, its lead first. */
+export function recipients(chat: ChatRoom, names: ReadonlyMap<number, string>) {
+  const botIds = leadFirst(chat.botId, chat.members);
+  return { botIds, names: botIds.map((id) => names.get(id) ?? "Unknown bot") };
 }
 
 /**
@@ -369,7 +365,7 @@ export function search(
   const found: ChatRoom[] = [];
   for (const chat of explorer.chats.values()) {
     if (words !== null) {
-      const fields = [chat.title, ...recipients(chat, names)];
+      const fields = [chat.title, ...recipients(chat, names).names];
       if (chat.folderId !== null) {
         for (const folder of folderChain(explorer.folders, chat.folderId)) {
           fields.push(folder.title);

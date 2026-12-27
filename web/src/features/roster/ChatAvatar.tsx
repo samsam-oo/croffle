@@ -10,10 +10,13 @@ import { BotAvatar } from "../bots/BotAvatar";
  */
 export function ChatAvatar({
   names,
+  botIds,
   large = false,
 }: {
   /** The bots' names, the lead first. */
   readonly names: readonly string[];
+  /** Local bot IDs in the same order; absent for other people's bots. */
+  readonly botIds?: readonly (number | undefined)[] | undefined;
   readonly large?: boolean | undefined;
 }) {
   const [first = "", second] = names;
@@ -21,10 +24,10 @@ export function ChatAvatar({
   return (
     <AvatarStack
       large={large}
-      first={<BotAvatar name={first} size={size} />}
+      first={<BotAvatar name={first} botId={botIds?.[0]} size={size} />}
       second={
         second === undefined ? undefined : (
-          <BotAvatar name={second} size={size} />
+          <BotAvatar name={second} botId={botIds?.[1]} size={size} />
         )
       }
     />

@@ -11,7 +11,7 @@ import {
 import { PlainText } from "../chat/PlainText";
 import { reveal } from "../chat/text";
 import { Audience, Speaker } from "./Conversation";
-import { roomBotLabel } from "./roomMentions";
+import { roomBotLabel, roomBotPhotoId } from "./roomMentions";
 import {
   bytes,
   isDirectReview,
@@ -175,7 +175,12 @@ function Question({
     <ApprovalFrame
       ref={card}
       tone="waiting"
-      icon={<BotAvatar name={bot} />}
+      icon={
+        <BotAvatar
+          name={bot}
+          botId={roomBotPhotoId(local, local.me, item.target_bot)}
+        />
+      }
       title={
         <>
           <bdi>

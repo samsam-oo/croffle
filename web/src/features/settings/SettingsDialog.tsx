@@ -736,7 +736,7 @@ export function SettingsDialog({
     return rankSettingsBots(bots, tree, events).map((bot) => ({
       id: bot.id,
       title: labels.get(bot.id) ?? bot.name,
-      icon: <BotAvatar name={bot.name} size="sm" />,
+      icon: <BotAvatar name={bot.name} botId={bot.id} size="sm" />,
     }));
   }, [bots, events, open, tree]);
   const checking = mobile && waiting ? place.section : null;

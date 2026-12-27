@@ -298,7 +298,7 @@ export function RecipientPicker({
                   <PickerChoice
                     key={id}
                     label={labels.get(id) ?? name}
-                    avatar={<BotAvatar name={name} />}
+                    avatar={<BotAvatar name={name} botId={id} />}
                     note={lead ? "Lead" : undefined}
                     checked={checked}
                     disabled={disabled || (!checked && botCount >= botLimit)}

@@ -907,8 +907,9 @@ the full screen. Go back to the list to switch screens.
 
 On phones and larger screens, select the title of a shared chat or a
 private group to open **Chat details**. This separate page shows the
-full title and who's in the chat. Look here to see who owns each bot
-in a shared chat or which bot leads a private group.
+full title and who's in the chat. In a shared chat, each person and bot
+has a separate row, with the owner's name below each bot's name.
+In a private group, the lead bot is marked **Lead**.
 **Back to chat** returns you to the same place in the
 conversation with your draft intact.
 

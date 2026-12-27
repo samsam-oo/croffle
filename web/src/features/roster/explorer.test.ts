@@ -164,11 +164,14 @@ describe("isUnusedPrimary", () => {
 
 describe("recipients", () => {
   it("names the bot, or every participant with the lead first", () => {
-    expect(recipients(chat(20), names)).toEqual(["Research"]);
-    expect(recipients(chat(30, { botId: 2, members: [1, 2] }), names)).toEqual([
-      "Inbox",
-      "Research",
-    ]);
+    expect(recipients(chat(20), names)).toEqual({
+      botIds: [1],
+      names: ["Research"],
+    });
+    expect(recipients(chat(30, { botId: 2, members: [1, 2] }), names)).toEqual({
+      botIds: [2, 1],
+      names: ["Inbox", "Research"],
+    });
   });
 });
 

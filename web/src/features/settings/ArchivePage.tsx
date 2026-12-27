@@ -77,7 +77,7 @@ function archivedIn(tree: ChatTree, bots: readonly Bot[]): Archived[] {
       kind: "chat",
       id: chat.id,
       title: chat.title,
-      detail: `Chat · ${recipients(chat, names).join(", ")}${location(chat.folderId)}`,
+      detail: `Chat · ${recipients(chat, names).names.join(", ")}${location(chat.folderId)}`,
     });
   }
   const archivedFolders = tree.folders
