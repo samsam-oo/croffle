@@ -6224,8 +6224,8 @@ async function checkSetDefault(page, name, shots) {
     .click();
   const draft = await visible(newChatDraft(page));
   await draft.getByRole("button", { name: /^To / }).click();
-  await draft
-    .getByRole("group", { name: "Recipients", exact: true })
+  await page
+    .getByRole("dialog", { name: "New chat", exact: true })
     .getByRole("button", { name, exact: true })
     .click();
   await visible(draft.getByRole("button", { name: `To ${name}`, exact: true }));

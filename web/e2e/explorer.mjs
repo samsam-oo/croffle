@@ -40,8 +40,8 @@
  * back, and a second run on the rest says it found no related chats, a
  * notice that goes away by itself.
  *
- * A chat with croffle and Scout is made from the draft too, by adding
- * Scout in Add people, with no name to give: it goes by its own title, with
+ * A chat with croffle and Scout is made from the draft too, by picking
+ * both in Add people, with no name to give: it goes by its own title, with
  * croffle as the lead, which answers a message without a mention. A
  * message starting with "@Scout " (the mention chooser writes it; typing
  * "@sc" suggests Scout alone and Enter completes it; the sent message
@@ -69,7 +69,7 @@
  * replies (the fake's `HOLD`), "Stop all replies" stops every reply of it
  * while another message to everyone, queued behind it, is still answered
  * by each. New chat from there is to croffle and Scout at once, both chosen
- * in Add people, which lists bots individually, never a saved group;
+ * in To → Select multiple, which lists bots individually, never a saved group;
  * its first message makes another chat, on its own from the
  * first. Neither sees the other's messages, and renaming one ("Team
  * notes") leaves the other's name alone.
@@ -672,25 +672,39 @@ async function openDraft(page, stage, names) {
   await visible(message(page));
 }
 
-/** Opens the draft's choice of bots. */
-async function openRecipients(page) {
-  await recipient(page).click();
-  return visible(page.getByRole("group", { name: "Recipients", exact: true }));
-}
-
-/** Edits the draft's audience without switching to a different bot. */
-async function addPeople(page) {
-  await newChatDraft(page)
-    .getByRole("button", { name: "Add people", exact: true })
-    .click();
+/** Only the picker, not the private composer, is available while choosing. */
+async function recipientDialog(page) {
   const choices = await visible(
-    page.getByRole("group", { name: "Recipients", exact: true }),
+    page.getByRole("dialog", { name: "New chat", exact: true }),
   );
   await none(
     "the private message field while choosing recipients",
     message(page),
   );
   return choices;
+}
+
+/** Opens the draft's choice of bots. */
+async function openRecipients(page) {
+  await recipient(page).click();
+  return recipientDialog(page);
+}
+
+/** Edits an existing private group without losing its recipients. */
+async function editGroup(page) {
+  const choices = await openRecipients(page);
+  await choices
+    .getByRole("button", { name: "Select multiple", exact: true })
+    .click();
+  return choices;
+}
+
+/** Starts a fresh selection without bringing along the private bot. */
+async function addPeople(page) {
+  await newChatDraft(page)
+    .getByRole("button", { name: "Add people", exact: true })
+    .click();
+  return recipientDialog(page);
 }
 
 async function bothChosen(choices) {
@@ -1257,9 +1271,11 @@ export async function checkChatExplorer(page, kit) {
   await visible(chatPicker(page));
   const draftField = await boxOf(message(page), "the draft's message field");
   const choices = await addPeople(page);
-  await choices
-    .getByRole("button", { name: `Add ${OTHER}`, exact: true, pressed: false })
-    .click();
+  for (const bot of [LEAD, OTHER]) {
+    await choices
+      .getByRole("button", { name: `Add ${bot}`, exact: true, pressed: false })
+      .click();
+  }
   await bothChosen(choices);
   await axe(page, "the recipients of a new chat");
   await screenshot(page, shots, "explorer-recipients");
@@ -1594,7 +1610,7 @@ export async function checkChatExplorer(page, kit) {
   // No group outlives its chat: My bots offers each bot individually,
   // also by search, and the draft makes another chat.
   await openDraft(page, "a draft after a chat with both bots", BOTH);
-  const again = await addPeople(page);
+  const again = await editGroup(page);
   await bothChosen(again);
   check(
     (await again
@@ -2003,7 +2019,7 @@ export async function checkChatExplorer(page, kit) {
   await kit.inView(page, "a group draft on a phone", draftControls);
   await axe(page, "the draft of a new chat (narrow)");
   await screenshot(page, shots, "explorer-draft-narrow");
-  const narrowChoices = await addPeople(page);
+  const narrowChoices = await editGroup(page);
   await bothChosen(narrowChoices);
   const narrowBotSearch = narrowChoices.getByRole("searchbox", {
     name: "Search friends and bots",
@@ -2012,8 +2028,11 @@ export async function checkChatExplorer(page, kit) {
   const editControls = {
     Recipients: narrowChoices,
     Search: narrowBotSearch,
-    Back: page.getByRole("button", { name: "Back to draft", exact: true }),
-    Write: page.getByRole("button", { name: "Write message", exact: true }),
+    Cancel: narrowChoices.getByRole("button", { name: "Cancel", exact: true }),
+    Write: narrowChoices.getByRole("button", {
+      name: "Write message",
+      exact: true,
+    }),
   };
   await kit.inView(page, "choosing recipients on a phone", editControls);
   const searchBox = await boxOf(narrowBotSearch, "the bot search (narrow)");
@@ -2064,7 +2083,7 @@ export async function checkChatExplorer(page, kit) {
       "choosing recipients by touch (320px)",
       editControls,
     );
-    await touch.down(editControls.Back);
+    await touch.down(editControls.Cancel);
     await touch.up();
     await gone(narrowChoices);
     await visible(recipient(page, BOTH));

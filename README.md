@@ -1150,7 +1150,7 @@ question; those brought in answer once and bring in no one further
 [ADR 0054](docs/adr/0054-one-visible-question-between-group-members.md)).
 To start a private group, choose **New chat → Add people**, select two
 or more of **My bots**, then choose **Write message**. The first bot
-leads. From an open private group, its bots are already chosen.
+leads. To edit the bots in a private group draft, choose **To → Select multiple**.
 Ordinary chat messages show basic Markdown: bold `**`, italic `*`,
 strikethrough `~~`, inline code `` ` ``, quotes `>`, lists, headings, and
 fenced code, with line breaks kept; only `http` and `https` links become
@@ -2551,15 +2551,15 @@ eight bots**. You can bring several of your own, include bots from
 different friends or chat without any bots. Everyone must be friends
 with everyone else. Each bot must be shared with every other person.
 
-1. Choose **New chat**, then **Add people** or **Select multiple**.
-   Pick from **Friends**, **My bots** and **Shared bots** in any order.
+1. Choose **New chat**. If a private draft opens, choose **Add people**.
+   Search or scroll through **Friends**, **My bots** and **Shared bots**.
+   Select them in any order. A check mark shows who's selected.
    Choosing a friend's bot includes its owner too. Check the owner's
    `@username` if names match. Removing a bot keeps its owner in the
    group; removing a person removes their bots too.
-2. A private draft doesn't automatically bring any bots. Pick the ones
-   you want, or use **Bring** for a single bot from your draft. Your
-   private history, draft text, attachments and model choice stay out
-   of the room.
+2. To include the bot from your private draft, select it under **My bots**.
+   Your private history, draft text, attachments and model choice stay
+   out of the room.
 3. Choose **Message** or **Start group chat**. If you see **Continue**,
    review who would gain access to **each** of your bots. A bot can use
    private memory and may reveal too much. Add **Private instructions**

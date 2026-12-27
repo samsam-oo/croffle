@@ -679,9 +679,49 @@
   }
 }
 
-/* Keep the recipient list and private draft at the same reading width. */
+/* The private draft. */
 @utility recipient-width {
   max-width: 36rem;
+}
+
+/* Size to the roster, not the filtered results. The dialog scrim extends
+ * under the keyboard, so center the picker in the visible part only. */
+@utility recipient-panel {
+  max-width: 27rem;
+  height: 33rem;
+  max-height: min(85%, calc(var(--viewport-height) - 2rem));
+  container: recipients / size;
+
+  &[data-compact="small"] {
+    height: 18rem;
+  }
+
+  &[data-compact="medium"] {
+    height: 24rem;
+  }
+
+  &[data-reviewing] {
+    height: auto;
+    max-height: min(33rem, 85%, calc(var(--viewport-height) - 2rem));
+    container-type: normal;
+  }
+
+  &[data-slot="dialog-content"] {
+    bottom: calc(var(--keyboard-inset) / 2);
+  }
+}
+
+@custom-variant recipient-short {
+  @container recipients (height < 20rem) {
+    @slot;
+  }
+}
+
+/* The explicit clear button works on every platform. */
+@utility recipient-search {
+  &::-webkit-search-cancel-button {
+    display: none;
+  }
 }
 
 /*

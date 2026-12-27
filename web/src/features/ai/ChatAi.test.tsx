@@ -621,7 +621,7 @@ describe("without a model that answers", () => {
     await user.type(screen.getByRole("textbox", { name: "Message" }), text);
     await user.click(screen.getByRole("button", { name: "To Helper" }));
     await user.click(
-      within(screen.getByRole("group", { name: "Recipients" })).getByRole(
+      within(screen.getByRole("dialog", { name: "New chat" })).getByRole(
         "button",
         { name: "Second" },
       ),
@@ -1663,8 +1663,10 @@ describe("model for one chat", () => {
     await chosen("Home · Fake Dusk");
 
     async function editRecipients(name: string) {
-      await user.click(screen.getByRole("button", { name: "Add people" }));
-      await user.click(screen.getByRole("button", { name }));
+      await user.click(screen.getByRole("button", { name: /^To Helper/ }));
+      const picker = within(screen.getByRole("dialog", { name: "New chat" }));
+      await user.click(picker.getByRole("button", { name: "Select multiple" }));
+      await user.click(picker.getByRole("button", { name }));
     }
 
     await editRecipients("Add Second");

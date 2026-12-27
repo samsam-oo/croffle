@@ -1,5 +1,13 @@
 import { ChevronDown, UserPlus } from "lucide-react";
-import { useContext, useId, useMemo, useState, type ReactNode } from "react";
+import {
+  useContext,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
@@ -8,7 +16,7 @@ import type { Bot, Engine } from "../connection";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
 import { ProfileContext } from "../shell/navigation";
-import { Button } from "../../ui";
+import { Button, Dialog } from "../../ui";
 import { Composer } from "./Composer";
 import { participantsOf } from "./mention";
 import { PlainText } from "./PlainText";
@@ -94,10 +102,10 @@ function BotComposer({
   );
 }
 
-type Stage =
-  | "compose"
-  | "return"
-  | { readonly original: Recipients; readonly multiple: boolean };
+interface Picker {
+  readonly original: Recipients;
+  readonly multiple: boolean;
+}
 
 /**
  * A private draft creates a chat with its first message. A shared audience
@@ -122,41 +130,52 @@ export function NewChat({
   const { engine, draft, to, drafts } = local;
   const { bots } = engine;
   const labels = useMemo(() => botLabels(bots), [bots]);
-  const [stage, setStage] = useState<Stage>("compose");
-  const choosing = typeof stage === "object";
+  const [picker, setPicker] = useState<Picker | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
   // Back/Forward to a different private address cancels an in-progress edit.
-  if (choosing && !sameRecipients(stage.original, to)) setStage("compose");
+  if (picker && (lead === undefined || !sameRecipients(picker.original, to))) {
+    setPicker(null);
+  }
+  useLayoutEffect(() => {
+    if (picker === null) {
+      opener.current?.focus({ preventScroll: true });
+      opener.current = null;
+    }
+  }, [picker]);
 
-  if (choosing || lead === undefined) {
+  const multiple = picker?.multiple ?? false;
+  const busy = engine.status === "online" && people?.busy === true;
+  const cancel = () => {
+    if (!busy) setPicker(null);
+  };
+  const recipients =
+    lead === undefined || picker !== null ? (
+      <RecipientPicker
+        navigation={lead === undefined ? navigation : null}
+        engine={engine}
+        labels={labels}
+        people={people}
+        initial={multiple ? [] : to}
+        multiple={multiple}
+        privateDraft={drafts.has(NEW_SESSION)}
+        wide={wide}
+        onBack={lead === undefined ? undefined : cancel}
+        onChoose={(next) => {
+          if (!sameRecipients(next, to)) onChoose(next);
+          setPicker(null);
+        }}
+      />
+    ) : null;
+
+  if (lead === undefined) {
     return (
       <section
-        aria-labelledby={headingId}
+        aria-label="New chat"
         className="
           relative flex min-h-0 flex-1 flex-col bg-background chat-pane
         "
       >
-        <RecipientPicker
-          headingId={headingId}
-          navigation={navigation}
-          engine={engine}
-          labels={labels}
-          people={people}
-          initial={to}
-          multiple={choosing && stage.multiple}
-          privateDraft={drafts.has(NEW_SESSION)}
-          wide={wide}
-          onBack={
-            lead === undefined
-              ? undefined
-              : () => {
-                  setStage("return");
-                }
-          }
-          onChoose={(next) => {
-            if (!sameRecipients(next, to)) onChoose(next);
-            setStage("return");
-          }}
-        />
+        {recipients}
       </section>
     );
   }
@@ -213,9 +232,11 @@ export function NewChat({
               variant="secondary"
               size="sm"
               className="gap-2 text-sm"
-              disabled={draft.sending}
-              onClick={() => {
-                setStage({ original: to, multiple: true });
+              aria-haspopup="dialog"
+              disabled={draft.sending || busy}
+              onClick={(event) => {
+                opener.current = event.currentTarget;
+                setPicker({ original: to, multiple: true });
               }}
             >
               <UserPlus aria-hidden="true" className="size-4" />
@@ -227,10 +248,11 @@ export function NewChat({
               variant="ghost"
               className="-ml-1 min-w-0 shrink px-1 text-base text-foreground"
               title={`To ${names}`}
-              autoFocus={stage === "return"}
-              disabled={draft.sending}
-              onClick={() => {
-                setStage({ original: to, multiple: false });
+              aria-haspopup="dialog"
+              disabled={draft.sending || busy}
+              onClick={(event) => {
+                opener.current = event.currentTarget;
+                setPicker({ original: to, multiple: false });
               }}
             >
               <span className="font-normal text-muted-foreground">To</span>{" "}
@@ -259,14 +281,17 @@ export function NewChat({
               </Button>
             ) : null}
           </div>
-          <BotComposer
-            {...local}
-            autoFocus={local.autoFocus && stage === "compose"}
-            lead={lead}
-            labels={labels}
-          />
+          <BotComposer {...local} lead={lead} labels={labels} />
         </div>
       </div>
+      <Dialog
+        open={picker !== null}
+        onOpenChange={(open) => {
+          if (!open) cancel();
+        }}
+      >
+        {recipients}
+      </Dialog>
     </section>
   );
 }
