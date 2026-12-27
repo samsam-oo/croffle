@@ -64,7 +64,12 @@ function FriendPanel({
     <BottomSheetContent onDismiss={close} className="detail-sheet-height">
       <div className="grid min-h-0 grid-cols-1">
         {header}
-        <div className="min-h-0 overflow-y-auto overscroll-contain px-4 py-3">
+        {/* Let the last focus ring extend into the sheet's safe bottom inset. */}
+        <div
+          className="
+            -mb-1 min-h-0 overflow-y-auto overscroll-contain px-4 pt-4 pb-1
+          "
+        >
           {children}
         </div>
         {/* Keep Close beside the title but after the form in focus order. */}
@@ -156,10 +161,10 @@ function ShareAddress({
     }
   }
   return (
-    <div className="flex flex-col items-center gap-4">
-      <div className="flex max-w-full items-center gap-3">
-        <ProfileAvatar name={me.name} avatar={me.avatar} size="profile" />
-        <div className="flex min-w-0 flex-col wrap-anywhere">
+    <div className="flex min-w-0 flex-col gap-4">
+      <div className="flex items-center gap-3">
+        <ProfileAvatar name={me.name} avatar={me.avatar} size="lg" />
+        <div className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
           <bdi className="text-lg font-semibold">
             <PlainText text={me.name} strict />
           </bdi>
@@ -171,7 +176,7 @@ function ShareAddress({
       <img
         src={qr}
         alt={`Friend link for ${address}`}
-        className="aspect-square w-2/3 rounded-xl"
+        className="aspect-square w-2/3 self-center rounded-xl"
       />
       <div className="grid w-full grid-cols-2 gap-2">
         <Button
@@ -326,10 +331,10 @@ export function FriendRequest({
             )}
           </div>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="grid w-full grid-cols-2 gap-2">
           <Button
-            variant="ghost"
-            className="px-0"
+            variant="secondary"
+            className="min-w-0 rounded-xl px-2 whitespace-normal"
             onClick={() => {
               close();
               navigate("chat", "people/join");
@@ -339,7 +344,7 @@ export function FriendRequest({
           </Button>
           <Button
             type="submit"
-            className="ml-auto rounded-full px-5"
+            className="min-w-0 rounded-xl px-2 whitespace-normal"
             disabled={api.busy || username === null}
           >
             Send request

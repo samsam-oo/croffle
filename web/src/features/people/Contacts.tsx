@@ -39,27 +39,49 @@ const titles = {
 export type Destination = keyof typeof titles | { contact: string };
 type Show = (page: Destination) => void;
 
+function DirectorySection({
+  title,
+  divided = false,
+  children,
+}: {
+  readonly title: ReactNode;
+  readonly divided?: boolean;
+  readonly children: ReactNode;
+}) {
+  return (
+    <section className={cn(divided && "border-t border-border pt-4")}>
+      <h3
+        className="
+          mb-1 flex min-h-6 items-center text-sm font-medium
+          text-muted-foreground
+          max-lg:text-base
+        "
+      >
+        {title}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
 function ContactRow({
   person,
   show,
   address = true,
-  children,
 }: {
   readonly person: Contact;
   readonly show: Show;
   readonly address?: boolean;
-  readonly children?: ReactNode;
 }) {
   return (
     <PersonRow
       person={person}
       showAddress={address}
+      desktopActions={person.relation === "incoming"}
       onClick={() => {
         show({ contact: person.id });
       }}
-    >
-      {children}
-    </PersonRow>
+    />
   );
 }
 
@@ -94,7 +116,7 @@ function Directory({
     api.social({ op, user }).catch(() => undefined);
   }
   return (
-    <>
+    <div className="flex min-w-0 flex-col gap-4">
       <div className="relative flex items-center">
         <Search
           aria-hidden="true"
@@ -113,54 +135,46 @@ function Directory({
         />
       </div>
       {!key ? (
-        <section className="flex flex-col gap-1">
-          <h3
-            className="
-              text-sm font-medium text-muted-foreground
-              max-lg:text-base
-            "
-          >
-            My profile
-          </h3>
-          <div className="flex items-center gap-1">
-            <div className="flex min-w-0 flex-1 flex-col">
-              <PersonRow
-                profile
-                person={api.accounts.me}
-                domain={domain}
-                onClick={() => {
-                  show("profile");
-                }}
-              />
-            </div>
-            {domain ? (
-              <FriendAddress me={api.accounts.me} domain={domain} />
-            ) : null}
-          </div>
-        </section>
+        <DirectorySection title="My profile">
+          <PersonRow
+            profile
+            person={api.accounts.me}
+            domain={domain}
+            onClick={() => {
+              show("profile");
+            }}
+            trailing={
+              domain ? (
+                <FriendAddress me={api.accounts.me} domain={domain} />
+              ) : null
+            }
+          />
+        </DirectorySection>
       ) : null}
       {!key && incoming.length > 0 ? (
-        <section className="flex flex-col gap-2 border-t border-border pt-4">
-          <h3
-            className="
-              flex items-center gap-2 text-sm font-medium text-muted-foreground
-              max-lg:text-base
-            "
-          >
-            Friend requests
-            <span className="rounded-full bg-secondary px-2">
-              {incoming.length}
+        <DirectorySection
+          divided
+          title={
+            <span>
+              Friend requests <span aria-hidden="true">·</span>{" "}
+              <span>{incoming.length}</span>
             </span>
-          </h3>
+          }
+        >
           {incoming.map((person) => (
-            <ContactRow key={person.id} person={person} show={show}>
+            <div
+              key={person.id}
+              className="
+                grid gap-1
+                max-lg:not-last:mb-3
+                lg:flex lg:items-center lg:gap-3
+              "
+            >
+              <ContactRow person={person} show={show} />
               <div
                 role="group"
                 aria-label={`Request from ${handle(person.username)}`}
-                className="
-                  col-span-2 col-start-2 grid grid-cols-2 gap-2
-                  sm:justify-self-start
-                "
+                className="grid shrink-0 grid-cols-2 gap-2"
               >
                 <Button
                   size="sm"
@@ -190,25 +204,15 @@ function Directory({
                   Decline
                 </Button>
               </div>
-            </ContactRow>
+            </div>
           ))}
-        </section>
+        </DirectorySection>
       ) : null}
       {friends.length > 0 ? (
-        <section
-          className={cn(
-            "flex flex-col gap-1",
-            !key && "border-t border-border pt-4",
-          )}
+        <DirectorySection
+          title={<>Friends · {friends.length}</>}
+          divided={!key}
         >
-          <h3
-            className="
-              text-sm font-medium text-muted-foreground
-              max-lg:text-base
-            "
-          >
-            Friends · {friends.length}
-          </h3>
           {friends.map((person) => (
             <ContactRow
               key={person.id}
@@ -221,7 +225,7 @@ function Directory({
               }
             />
           ))}
-        </section>
+        </DirectorySection>
       ) : key || incoming.length === 0 ? (
         <div
           role="status"
@@ -270,7 +274,7 @@ function Directory({
           )}
         </div>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -303,7 +307,7 @@ function Detail({
         {page === "outgoing" ? "No pending requests." : "Nobody is blocked."}
       </p>
     ) : (
-      <div className="flex flex-col gap-1">
+      <div>
         {contacts.map((person) => (
           <ContactRow key={person.id} person={person} show={show} />
         ))}
