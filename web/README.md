@@ -282,6 +282,10 @@ shows three dots centered below the top safe-area inset. They stay still
 with reduced motion. Wide screens keep the thin top strip. The indicator
 disappears once connected ([proposed ADR 0207](../docs/adr/0207-mobile-activity-dots.md)).
 
+Private direct and group chats show message-shaped placeholders only
+when history is loading and nothing is visible; existing messages stay
+readable while earlier or newer messages load.
+
 Coming back to a chat shows its latest messages at once. The page keeps
 them in memory for the ten chats left last, at most 80 events and 100,000
 characters each, and drops them on a reload or when the device is
