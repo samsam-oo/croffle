@@ -174,7 +174,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   and requester's identity for review. The server stores the chat and
   the owner's AI processes it. Both operators can read it across engines.
   Asking as a bot still uses a shared room.
-  The requester can add more bots shared by that same friend in place.
+  The requester can choose **Add bots** to add more bots shared by that
+  same friend in place.
   New bots don't get earlier exchanges with other bots. Inviting people
   or bringing in a different owner's bots uses "Start new chat" for a
   separate room. No private Ask history goes with it.
