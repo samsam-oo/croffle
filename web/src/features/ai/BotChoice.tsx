@@ -39,14 +39,6 @@ import { Permissions } from "./Permissions";
 import type { Policy, PolicySnapshot } from "./policyAutosave";
 import { usePolicies } from "./usePolicies";
 
-const EMPTY_PAGE = {
-  title: "Bot settings",
-  description: "Models, approvals, channels, and apps for each bot.",
-} as const;
-
-const DETAIL_DESCRIPTION =
-  "Models, approvals, channels, and apps for this bot.";
-
 /**
  * How an order is used, under the list: what a chat's own model choice
  * changes, and, once there are fallbacks, when they answer. The unbound
@@ -389,8 +381,7 @@ export function BotChoice({
   if (bot === undefined) {
     return (
       <SettingsPage
-        title={EMPTY_PAGE.title}
-        description={EMPTY_PAGE.description}
+        title="Bot settings"
         action={
           <span role="status" className="text-sm text-muted-foreground">
             {saving ? STATUS.saving : ""}
@@ -434,7 +425,6 @@ export function BotChoice({
   return (
     <SettingsPage
       title={labels.get(bot.id) ?? bot.name}
-      description={DETAIL_DESCRIPTION}
       action={
         <span role="status" className="text-sm text-muted-foreground">
           {status}

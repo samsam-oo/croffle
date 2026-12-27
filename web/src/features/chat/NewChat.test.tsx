@@ -235,7 +235,6 @@ describe("New chat with friends", () => {
     ).toBeVisible();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     await click("Bring Scout to chat");
-    expect(screen.getByText(/private memory/)).toBeVisible();
     await click("Message");
     expect(social).toHaveBeenCalledExactlyOnceWith({
       op: "chat",
@@ -315,9 +314,10 @@ describe("New chat with friends", () => {
     expect(
       screen.getByRole("group", { name: "Share Scout with @lea, @mina" }),
     ).toBeVisible();
-    expect(screen.getByText(/Friends/, { selector: "p" })).toHaveTextContent(
-      /memory/i,
-    );
+    const review = screen.getByText(/private memory/);
+    expect(review).toBeVisible();
+    expect(review).toHaveTextContent(/not their bots/);
+    expect(review).toHaveTextContent(/until you stop sharing in Friends/);
     expect(
       screen.queryByRole("button", { name: "Start group chat" }),
     ).toBeNull();

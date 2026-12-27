@@ -80,14 +80,9 @@ function EmptyState({
           >
             <KeyRound className="size-6" />
           </span>
-          <div className="flex flex-col gap-1">
-            <p className="text-base font-medium text-foreground">
-              No accounts yet.
-            </p>
-            <p className="text-sm text-muted-foreground">
-              Sign in once and your bots can answer with that AI.
-            </p>
-          </div>
+          <p className="text-base font-medium text-foreground">
+            No accounts yet.
+          </p>
           <div className="flex flex-wrap justify-center gap-2">
             {PROVIDERS.map((provider, index) => (
               <Button

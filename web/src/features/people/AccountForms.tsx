@@ -93,7 +93,7 @@ export function PairingLink({
         </h3>
       )}
       {token === null ? (
-        <p role="status">This link has expired. Create a new one if needed.</p>
+        <p role="status">Link expired.</p>
       ) : (
         <>
           {invitation ? (
@@ -103,8 +103,8 @@ export function PairingLink({
             </p>
           ) : (
             <p>
-              Open only on your other device. Anyone with this link can access
-              your account.
+              For your devices only. Anyone with this link can access your
+              account.
             </p>
           )}
           <p className="text-sm text-muted-foreground">
@@ -192,8 +192,8 @@ function SwitchAccount({
         </p>
       ) : null}
       <p className="text-sm wrap-anywhere text-muted-foreground">
-        You’ll need a new link to return to @{username}. Make sure you can still
-        use that account on another device.
+        To return to @{username}, you’ll need a new link from another paired
+        device.
       </p>
       <Checkbox
         checked={consent}
@@ -373,12 +373,7 @@ export function AccountForm({ mode, api, onPair, done }: FormProps) {
               </p>
             ) : null}
           </>
-        ) : (
-          <p className="text-muted-foreground">
-            Enter the exact @username of someone who already has an account on
-            this server.
-          </p>
-        )}
+        ) : null}
         {editing ? (
           <label className="flex w-full flex-col gap-2 font-medium">
             Display name
@@ -420,7 +415,9 @@ export function AccountForm({ mode, api, onPair, done }: FormProps) {
           />
         </label>
         <p id={hint} className="-mt-3 text-sm text-muted-foreground">
-          3–32 letters (a–z), digits or underscores
+          {editing || (handle !== "" && !valid)
+            ? "3–32 letters (a–z), digits or underscores"
+            : "Exact username on this server"}
         </p>
         {editing ? (
           <label className="flex w-full flex-col gap-2 font-medium">
@@ -446,8 +443,7 @@ export function AccountForm({ mode, api, onPair, done }: FormProps) {
         {stale ? (
           <>
             <p role="alert">
-              Your profile changed elsewhere. Copy any edits to keep before
-              reloading.
+              Your profile changed elsewhere. Copy your edits before reloading.
             </p>
             <Button
               variant="secondary"
@@ -472,10 +468,6 @@ export function AccountForm({ mode, api, onPair, done }: FormProps) {
       </form>
       {editing ? (
         <div className="mt-4 flex flex-wrap gap-2">
-          <p className="w-full text-sm text-muted-foreground">
-            Pair only your own devices. Anyone with your pairing link gets
-            access to your account.
-          </p>
           <Button
             variant="secondary"
             disabled={busy}

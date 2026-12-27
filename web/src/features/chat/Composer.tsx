@@ -476,7 +476,7 @@ export function Composer({
                   : (blocked ??
                     (participants === undefined
                       ? "Enter to send, Shift+Enter for a new line."
-                      : "Enter to send, Shift+Enter for a new line. The lead answers and can bring in others. To choose who answers, start with participants' @names or @all."))));
+                      : "Enter to send, Shift+Enter for a new line. The lead answers and can bring in others."))));
   // About images, where focus need not be in the field it describes.
   const alerting = hint === attached.problem;
   const suggesting =

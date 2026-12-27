@@ -104,11 +104,11 @@ export function useBotModelChoice(
   };
 }
 
-/** A labeled select on one line, with a hint or its problem under it. */
+/** A labeled select with an optional status or error. */
 function SelectField({
   label,
   value,
-  hint,
+  hint = null,
   problem,
   disabled = false,
   options,
@@ -116,7 +116,7 @@ function SelectField({
 }: {
   readonly label: string;
   readonly value: string;
-  readonly hint: string | null;
+  readonly hint?: string | null;
   readonly problem: string | null;
   readonly disabled?: boolean;
   readonly options: SettingsSelectProps["options"];
@@ -160,8 +160,7 @@ function SelectField({
 
 /**
  * The AI account of a bot and, once one is picked, its model: Auto or one
- * its CLI reports. Without a signed-in account it says where to sign in
- * instead; a new bot can be created all the same.
+ * its CLI reports. A new bot can also be created without an account.
  */
 export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
   const { accounts, loaded, choice, models, accountProblem, modelProblem } =
@@ -169,8 +168,7 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
   if (choice === null && accounts.length === 0) {
     return loaded ? (
       <p className="text-xs text-muted-foreground">
-        No AI account is signed in yet. You can create the bot now and sign in
-        later in Settings → AI Accounts.
+        No AI account is signed in yet.
       </p>
     ) : null;
   }
@@ -180,11 +178,6 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
       <SelectField
         label="AI account"
         value={choice === null ? "" : String(choice.accountId)}
-        hint={
-          choice === null
-            ? "Default follows the engine's choice. You can change it later in Settings."
-            : null
-        }
         problem={accountProblem}
         options={[
           { value: "", label: DEFAULT_LABEL },
@@ -219,7 +212,7 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
               : models === null
                 ? "Loading models…"
                 : models.length === 0
-                  ? "Models unavailable. Auto can still be used."
+                  ? "Model list unavailable. Auto only."
                   : null
           }
           problem={modelProblem}

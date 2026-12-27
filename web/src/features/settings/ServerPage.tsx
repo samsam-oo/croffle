@@ -19,10 +19,7 @@ export const SERVER_ID = "server";
 export function ServerPage() {
   const { open, problem } = useServerSetup();
   return (
-    <SettingsPage
-      title="Server"
-      description="The croffle server this app connects to."
-    >
+    <SettingsPage title="Server">
       <SettingsSection
         description={`This device keeps its key for this server, so you can switch back without pairing again. A different server may ask you to pair first.${inDesktopApp() ? " A node running on this computer stops before the switch." : ""}`}
       >

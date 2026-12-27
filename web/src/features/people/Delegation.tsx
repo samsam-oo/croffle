@@ -200,45 +200,39 @@ function BotQuestions({
             />
           ) : offered ? (
             <p className="text-sm wrap-anywhere text-muted-foreground">
-              First share <PlainText text={botName} strict /> with your friend
-              in Friends. Their bot must also accept questions from bots.
+              Share <PlainText text={botName} strict /> with a friend whose bot
+              accepts bot questions.
             </p>
           ) : null}
           {target ? (
-            <>
-              <p className="text-sm wrap-anywhere text-muted-foreground">
-                Tell <PlainText text={botName} strict /> what to ask. Your
-                friend sees the question and reply, not this private chat.
-              </p>
-              <MessageField
-                key={target.value}
-                label="Private brief"
-                busy={busy}
-                confirmation={
-                  <p className="text-sm font-medium wrap-anywhere">
-                    <PlainText text={botName} strict /> will ask{" "}
-                    <bdi>{target.label}</bdi> in a shared chat. You and @
-                    {target.username} can see both bots’ posts.
-                  </p>
-                }
-                send={async (text) => {
-                  setSent("");
-                  const room = await chat(target.user, target.bot, botId);
-                  await run({
-                    op: "send",
-                    room,
-                    target: target.user,
-                    via_bot: true,
-                    text,
-                  });
-                  setSent(room);
-                }}
-              />
-            </>
+            <MessageField
+              key={target.value}
+              label="Private brief"
+              busy={busy}
+              confirmation={
+                <p className="text-sm font-medium wrap-anywhere">
+                  <PlainText text={botName} strict /> will ask{" "}
+                  <bdi>{target.label}</bdi>. You and @{target.username} see the
+                  question and reply.
+                </p>
+              }
+              send={async (text) => {
+                setSent("");
+                const room = await chat(target.user, target.bot, botId);
+                await run({
+                  op: "send",
+                  room,
+                  target: target.user,
+                  via_bot: true,
+                  text,
+                });
+                setSent(room);
+              }}
+            />
           ) : null}
           {sent ? (
             <p role="status" className="text-sm text-muted-foreground">
-              Question sent. The reply will appear here and in the shared chat.
+              Question sent to the shared chat.
             </p>
           ) : null}
           {history.map(({ local, bot }) => (

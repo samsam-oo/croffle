@@ -51,7 +51,7 @@ import { useLocalAction } from "../chat/manageLocal";
 import type { Bot, ChatEvent, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
-import { DEVICES_DESCRIPTION, DevicesList } from "../shell/DevicesList";
+import { DevicesList } from "../shell/DevicesList";
 import {
   currentRoute,
   navigate,
@@ -479,7 +479,7 @@ function LocalNodeStatus() {
 
 function DevicesPage(props: ComponentProps<typeof DevicesList>) {
   return (
-    <SettingsPage title="Devices" description={DEVICES_DESCRIPTION}>
+    <SettingsPage title="Devices">
       <DevicesList {...props} id="devices" />
     </SettingsPage>
   );
@@ -752,10 +752,7 @@ export function SettingsDialog({
         );
         if (id === "ai-accounts") return ai;
         return (
-          <SettingsPage
-            title="General"
-            description="Choose how croffle looks, what it reports, and when it notifies you."
-          >
+          <SettingsPage title="General">
             <AppearancePage theme={theme} onToggleTheme={onToggleTheme} />
             <PrivacyPage telemetry={telemetry} />
             <NotificationsPage
@@ -829,10 +826,7 @@ export function SettingsDialog({
         ) : null;
       case "integrations":
         return (
-          <SettingsPage
-            title="Integrations"
-            description="Choose which bots can use each MCP server and app account."
-          >
+          <SettingsPage title="Integrations">
             <McpPage
               engineKey={engineKey}
               nodes={nodesEngine.nodes}

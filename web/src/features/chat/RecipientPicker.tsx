@@ -563,28 +563,16 @@ export function RecipientPicker({
             className="px-2 py-4 text-center text-sm text-muted-foreground"
           >
             {filters.length === 1
-              ? "Add a friend or create a bot to start a chat."
+              ? "No friends or bots yet"
               : "No matching friends or bots"}
           </p>
         ) : null}
         {choices("Friends", persons)}
         {mine.length > 0 ? (
           <>
-            <div
-              className="
-                flex flex-wrap items-baseline justify-between gap-1 px-2 pt-2
-                pb-1
-              "
-            >
-              <h3 className="text-sm font-semibold">My bots</h3>
-              <span className="text-xs text-muted-foreground">
-                {shared
-                  ? "Bring bots to this chat"
-                  : group
-                    ? "Select one or more"
-                    : "Choose one for a private chat"}
-              </span>
-            </div>
+            {active === "All" ? (
+              <h3 className="px-2 pt-2 pb-1 text-sm font-semibold">My bots</h3>
+            ) : null}
             <ul aria-label="My bots">
               {mine.map((bot) => {
                 const label = labels.get(bot.id) ?? bot.name;
@@ -639,13 +627,15 @@ export function RecipientPicker({
         group ? (
           <div
             className="
-              flex shrink-0 items-center justify-between gap-2 border-t
+              flex shrink-0 items-center justify-end gap-2 border-t
               border-border py-2
             "
           >
-            <span className="text-sm text-muted-foreground">
-              {empty ? "Select people or bots" : "Private chat"}
-            </span>
+            {empty ? null : (
+              <span className="mr-auto text-sm text-muted-foreground">
+                Private chat
+              </span>
+            )}
             <Button
               disabled={empty || to.some((id) => !labels.has(id))}
               onClick={() => {
@@ -678,8 +668,7 @@ export function RecipientPicker({
         />
       ) : (
         <p role="alert" className="shrink-0 px-2 py-2 text-sm text-destructive">
-          A friend or bot is no longer available. Remove the unavailable
-          recipient to continue.
+          A recipient is no longer available. Remove them to continue.
         </p>
       )}
     </div>

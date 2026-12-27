@@ -144,13 +144,17 @@ function Review({
         id={description}
         className="flex flex-col gap-3 text-sm wrap-anywhere"
       >
-        <p ref={warning} tabIndex={-1} className="font-medium">
+        <DialogDescription
+          ref={warning}
+          tabIndex={-1}
+          className="font-medium text-foreground"
+        >
           {separate
-            ? "Start a separate shared group with the bot owner. No messages from this private chat will be copied."
+            ? "Separate group with the bot owner. No private messages will be copied."
             : direct
-              ? "The full chat history stays here. New bots only see questions addressed to them. Their owner still can’t read this chat."
-              : "New people and bots can see the full chat history. No other member needs to approve."}
-        </p>
+              ? "New bots see only their own exchanges. Their owner can’t read this chat."
+              : "New people and bots get the full chat history without further approval."}
+        </DialogDescription>
         <ul
           aria-label={separate ? "Separate group" : "After adding"}
           className="flex flex-col gap-1"
@@ -184,11 +188,8 @@ function Review({
                 {users.map((id) => people.get(id)?.handle).join(", ")}
               </p>
             ))}
-            <p>
-              These people, not their bots, can also ask in other chats until
-              you stop sharing in Friends. Your bots use your AI account and may
-              reveal private memory.
-            </p>
+            <p>People only · Access across chats · Revoke in Friends</p>
+            <p>Replies use your AI quota and may reveal private memory.</p>
           </div>
         ) : null}
       </div>
@@ -295,9 +296,9 @@ function Picker({
   if (stale && !saving)
     return (
       <>
-        <p role="alert">
-          The members or bot access changed. Reload before choosing again.
-        </p>
+        <DialogDescription role="alert">
+          Members or bot access changed. Reload your choices.
+        </DialogDescription>
         <DialogFooter>
           <Button disabled={busy} onClick={reload}>
             Reload choices
@@ -368,7 +369,7 @@ function Picker({
           key={user}
           media={<ProfileAvatar name={name} avatar={person.avatar} />}
           label={`${name} · ${handle}`}
-          detail={owner ? "Include the owner in a separate group" : undefined}
+          detail={owner ? "Bot owner · Separate group" : undefined}
           checked={owner ? separate : selected !== undefined}
           disabled={busy || full || (owner && required)}
           onCheckedChange={(checked) => {
@@ -427,13 +428,13 @@ function Picker({
       ) : (
         <p>No other friends or bots are available.</p>
       )}
-      <p role="status" className="text-sm text-muted-foreground">
+      <DialogDescription role="status">
         {room.direct && !separate
           ? "Private chat"
           : `${String(members.length)} of ${String(MAX_FRIENDS + 1)} people`}{" "}
         · {count} of {MAX_ROOM_BOTS} bots
-        {separate ? " · Separate group, without history" : null}
-      </p>
+        {separate ? " · Separate group, no history" : null}
+      </DialogDescription>
       {error ? (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -504,11 +505,6 @@ export function ExpandPicker(props: Props) {
       <DialogContent className="gap-3">
         <DialogHeader>
           <DialogTitle>Add people or bots</DialogTitle>
-          <DialogDescription>
-            {local.room.direct
-              ? "Only more bots from the same friend can join this private chat. Anyone else, including your own bots, needs a separate group with that friend."
-              : "Choosing a friend’s bot includes its owner. Everyone must be friends and have access to each bot."}
-          </DialogDescription>
         </DialogHeader>
         {load?.status === "ready" ? (
           <Picker
@@ -521,7 +517,9 @@ export function ExpandPicker(props: Props) {
           />
         ) : load?.status === "failed" ? (
           <>
-            <p role="alert">Couldn’t load the current members and bots.</p>
+            <DialogDescription role="alert">
+              Couldn’t load members and bots.
+            </DialogDescription>
             <DialogFooter>
               <Button disabled={busy} onClick={open}>
                 Try again
@@ -529,7 +527,9 @@ export function ExpandPicker(props: Props) {
             </DialogFooter>
           </>
         ) : (
-          <p role="status">Loading members and bots…</p>
+          <DialogDescription role="status">
+            Loading members and bots…
+          </DialogDescription>
         )}
       </DialogContent>
     </Dialog>

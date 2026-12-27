@@ -43,10 +43,7 @@ export function Audience({ local }: { readonly local: Local }) {
         <bdi>
           <PlainText text={memberLabel(requester, members)} strict />
         </bdi>
-        .
-        {multiple
-          ? " Only the bot asked here may use your reply as context."
-          : null}
+        .{multiple ? " Only this bot can use it as context." : null}
       </p>
     );
   }
@@ -138,7 +135,7 @@ function Offer({
       <p className="w-full text-sm text-muted-foreground">
         Ask <Speaker local={local} author={offer.author} bot={false} />
         {local.room.direct
-          ? "? Only this question will be shared for review, not your chat history."
+          ? "? Share your name and this question, not your chat history."
           : " privately? Everyone will see the reply."}
       </p>
       <Button
@@ -292,11 +289,7 @@ function Timeline({
       >
         {messages.length === 0 && status === "active" ? (
           <p className="m-auto text-center text-sm text-muted-foreground">
-            {multiple
-              ? "These bots use their owner’s AI providers. The owner only sees questions you agree to share."
-              : direct
-                ? "This bot uses its owner’s AI provider. The owner only sees questions you agree to share."
-                : "Send the first message to everyone."}
+            No messages yet
           </p>
         ) : null}
         {messages.map((message, index) => {
@@ -611,15 +604,10 @@ function Composer({ local, run, busy }: Controls) {
                   onValueChange={setDelegate}
                 />
               ) : null}
-              {recipient ? (
-                <p
-                  id={hint}
-                  className="w-full px-1 text-xs text-muted-foreground"
-                >
-                  {sender
-                    ? "Give your bot a private brief. Everyone sees the question it writes."
-                    : "Everyone sees your question and the bot’s reply."}
-                </p>
+              {recipient && !sender ? (
+                <span id={hint} className="text-xs text-muted-foreground">
+                  Visible to everyone
+                </span>
               ) : null}
             </div>
           )}
@@ -652,7 +640,7 @@ function Composer({ local, run, busy }: Controls) {
                       ? "Question for the bot"
                       : "Message everyone"
             }
-            describedBy={recipient ? hint : undefined}
+            describedBy={recipient && !sender ? hint : undefined}
             confirmation={
               sender && recipient ? (
                 <>
@@ -758,9 +746,7 @@ export function Conversation({
           role="status"
           className="py-3 text-center text-sm text-muted-foreground"
         >
-          {local.room.direct
-            ? "Conversation closed."
-            : "Room closed. No one can send new messages."}
+          {local.room.direct ? "Conversation closed." : "Room closed."}
         </p>
       )}
     </div>

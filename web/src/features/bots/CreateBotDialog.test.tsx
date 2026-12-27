@@ -99,15 +99,12 @@ async function offered(user: UserEvent, trigger: HTMLElement) {
 }
 
 describe("CreateBotDialog", () => {
-  it("creates a bot by name alone, saying where to sign in without an account", async () => {
+  it("creates a bot by name alone without a signed-in account", async () => {
     const user = userEvent.setup();
     const { onCreate } = show([OLD]);
 
     await open(user);
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-    expect(
-      screen.getByText(/sign in later in Settings → AI Accounts/),
-    ).toBeInTheDocument();
     await create(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined);
   });

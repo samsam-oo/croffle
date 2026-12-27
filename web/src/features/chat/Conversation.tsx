@@ -1861,12 +1861,6 @@ export function Conversation({
                         <p className="text-sm text-muted-foreground">
                           No messages yet
                         </p>
-                        {group ? (
-                          <p className="text-sm text-muted-foreground">
-                            The lead answers and can bring in others. Start with
-                            @ and a participant&apos;s name to choose.
-                          </p>
-                        ) : null}
                       </div>
                     </div>
                   </div>

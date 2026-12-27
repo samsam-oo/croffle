@@ -153,18 +153,11 @@ export function BotAccess({
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
-            {revoking ? (
-              "Affected chats will close. Past messages stay visible."
-            ) : (
-              <>
-                {action === "allow"
-                  ? `Bots shared by @${username} will also be able to ask questions. `
-                  : `Your AI provider receives these instructions, not @${username}. `}
-                Everyone in the chat sees questions and replies. Bots use your
-                AI account and can draw on private memory. They can reveal more
-                than you intend.
-              </>
-            )}
+            {revoking
+              ? "Affected chats will close. Past messages stay visible."
+              : action === "allow"
+                ? "Everyone in the chat sees questions and replies. Replies use your AI quota and may reveal private memory."
+                : `Your AI provider sees these instructions, not @${username}. Replies may still reveal private memory.`}
           </DialogDescription>
         </DialogHeader>
         {action === "rules" ? (
@@ -189,8 +182,7 @@ export function BotAccess({
         ) : null}
         {stale && !api.busy ? (
           <p role="alert">
-            Sharing changed on another device. Copy any edits you want to keep
-            before reloading.
+            Sharing changed elsewhere. Copy your edits before reloading.
           </p>
         ) : null}
         <DialogFooter>
@@ -245,8 +237,8 @@ export function BotAccess({
                   <bdi className="font-medium">{bot.label}</bdi>
                   <span className="text-sm text-muted-foreground">
                     {bot.grant.allow_bots
-                      ? `@${username} and their bots can ask`
-                      : `@${username} can ask, but not their bots`}
+                      ? `@${username} and their bots`
+                      : `@${username} only`}
                   </span>
                 </span>
                 <Tooltip label={`Manage access to ${bot.label}`}>

@@ -111,10 +111,10 @@ function MoreActions({
               </DialogTitle>
               <DialogDescription>
                 {friend
-                  ? "You’ll stop sharing bots with each other. Chats you’re both in will close, but past messages will stay visible."
+                  ? "Bot sharing ends and shared chats close. Past messages stay visible."
                   : "This cancels the friend request."}
                 {confirm === "block"
-                  ? " They won’t be able to send you friend requests."
+                  ? " They can’t send you friend requests."
                   : null}
               </DialogDescription>
             </DialogHeader>
@@ -222,9 +222,8 @@ function ShareBots({
             <DialogHeader>
               <DialogTitle>Share bots with @{contact.username}</DialogTitle>
               <DialogDescription>
-                Only @{contact.username} can ask, not their bots. Replies use
-                your AI account and may reveal private memory. You can stop
-                sharing anytime.
+                Only @{contact.username} can ask. Replies use your AI quota and
+                may reveal private memory. Stop sharing anytime.
               </DialogDescription>
             </DialogHeader>
             <div
@@ -276,7 +275,7 @@ function ShareBots({
               </p>
             ) : choices.length > MAX_ROOM_BOTS ? (
               <p className="text-sm text-muted-foreground">
-                Choose up to {MAX_ROOM_BOTS} bots at a time.
+                Up to {MAX_ROOM_BOTS} bots
               </p>
             ) : null}
             <DialogFooter>
@@ -345,7 +344,13 @@ function FriendBots({
   return (
     <>
       {contact.bots.length > 0 || selected !== null ? (
-        <SettingsSection title={`Bots shared by @${contact.username}`}>
+        <SettingsSection
+          title={
+            sender === null
+              ? `Private · @${contact.username}’s AI`
+              : `Bots shared by @${contact.username}`
+          }
+        >
           <SettingsGroup layout="list">
             {canDelegate || missing ? (
               <div className="flex flex-wrap items-center gap-2 px-1 text-sm">
@@ -383,14 +388,14 @@ function FriendBots({
                 ) : null}
               </div>
             ) : null}
-            <p
-              id={audience}
-              className="px-1 text-sm wrap-anywhere text-muted-foreground"
-            >
-              {sender === null
-                ? `Chat privately using @${contact.username}’s AI. If you confirm a follow-up, @${contact.username} sees that question, not the chat.`
-                : `Asking through your bot opens a shared chat. You and @${contact.username} can read every message.`}
-            </p>
+            {sender !== null ? (
+              <p
+                id={audience}
+                className="px-1 text-sm wrap-anywhere text-muted-foreground"
+              >
+                You and @{contact.username} can read every message.
+              </p>
+            ) : null}
             {multiple || selected !== null ? (
               <div
                 role="group"
@@ -408,7 +413,6 @@ function FriendBots({
                   ref={toggle}
                   variant="secondary"
                   className="self-start rounded-full"
-                  aria-describedby={audience}
                   aria-expanded={selected !== null}
                   disabled={api.busy}
                   onClick={() => {
@@ -423,16 +427,7 @@ function FriendBots({
                       <p role="alert" className="text-sm text-destructive">
                         The available bots changed. Cancel and choose again.
                       </p>
-                    ) : (
-                      <p className="px-1 text-sm">
-                        Choose at least 2 bots
-                        {contact.bots.length > MAX_ROOM_BOTS
-                          ? ` (up to ${String(MAX_ROOM_BOTS)})`
-                          : ""}
-                        . Messages ask all selected bots unless you start with
-                        @mentions.
-                      </p>
-                    )}
+                    ) : null}
                     <div
                       className="
                         flex max-h-screen flex-col gap-1 overflow-y-auto
@@ -499,7 +494,7 @@ function FriendBots({
                         w-full gap-3 rounded-xl px-1 py-2 text-left
                         whitespace-normal text-foreground
                       "
-                      aria-describedby={audience}
+                      aria-describedby={sender === null ? undefined : audience}
                       disabled={api.busy || missing || restricted}
                       onClick={() => {
                         ask(id, sender);

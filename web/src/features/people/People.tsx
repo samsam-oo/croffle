@@ -658,29 +658,23 @@ export function PeoplePane({
             {notices}
             {loading}
             {route === OTHER ? (
-              <>
-                <p className="text-muted-foreground">
-                  Invite someone with their own croffle engine, or join with a
-                  one-use invite. Your rooms appear in Chats.
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    onClick={() => {
-                      show(CREATE);
-                    }}
-                  >
-                    Create room
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => {
-                      show(JOIN);
-                    }}
-                  >
-                    Join room
-                  </Button>
-                </div>
-              </>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  onClick={() => {
+                    show(CREATE);
+                  }}
+                >
+                  Create room
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    show(JOIN);
+                  }}
+                >
+                  Join room
+                </Button>
+              </div>
             ) : home || data === null ? null : (
               <RoomForm
                 key={data.profile.name}

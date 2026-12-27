@@ -258,7 +258,6 @@ export function ChannelsPage({
   return (
     <SettingsPage
       title="Channels"
-      description="Let people talk to your bots on Discord and Slack, and connect other services with webhooks."
       action={
         <Dialog
           open={adding}

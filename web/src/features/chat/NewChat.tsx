@@ -259,12 +259,6 @@ export function NewChat({
               </Button>
             ) : null}
           </div>
-          {to.length > 1 ? (
-            <p className="text-xs text-muted-foreground">
-              Start with @ and a name to choose who answers, or @all for
-              everyone.
-            </p>
-          ) : null}
           <BotComposer
             {...local}
             autoFocus={local.autoFocus && stage === "compose"}

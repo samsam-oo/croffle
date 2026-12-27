@@ -4,7 +4,6 @@ import type { AiView } from "../ai/ChatAi";
 import type { BotModel } from "../connection";
 import {
   Button,
-  cn,
   Dialog,
   DialogClose,
   DialogContent,
@@ -48,7 +47,7 @@ function CreateBotForm({
   const [problem, setProblem] = useState<string | null>(null);
   const model = useBotModelChoice(engineKey, ai);
   const fieldId = useId();
-  const hintId = useId();
+  const errorId = useId();
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -88,22 +87,17 @@ function CreateBotForm({
           value={name}
           autoComplete="off"
           aria-invalid={problem === null ? undefined : true}
-          aria-describedby={hintId}
+          aria-describedby={problem === null ? undefined : errorId}
           onChange={(event) => {
             setName(event.target.value);
             setProblem(null);
           }}
         />
-        <p
-          id={hintId}
-          className={cn(
-            "text-xs",
-            problem === null ? "text-muted-foreground" : "text-destructive",
-          )}
-        >
-          {problem ??
-            `Up to ${String(MAX_NAME_CHARS)} characters, for example Research.`}
-        </p>
+        {problem === null ? null : (
+          <p id={errorId} role="alert" className="text-xs text-destructive">
+            {problem}
+          </p>
+        )}
       </div>
       <BotModelFields value={model} />
       <DialogFooter>
@@ -170,7 +164,7 @@ export function CreateBotDialog({
         <DialogHeader>
           <DialogTitle>New bot</DialogTitle>
           <DialogDescription>
-            Every paired device sees the new bot. A new chat with it opens here.
+            Visible on all your paired devices.
           </DialogDescription>
         </DialogHeader>
         <CreateBotForm

@@ -82,7 +82,8 @@ export function MessageField({
     (question?.targets.length !== 1 ||
       question.targets[0]?.key !== mentions.selected);
   const body = question?.text ?? text;
-  const showHint = question !== undefined || mentions?.direct;
+  const showHint =
+    question !== undefined && (conflict || mentions?.selected === "");
   const disabled =
     locked || long || question === null || conflict || body.trim() === "";
   const options =
@@ -158,8 +159,8 @@ export function MessageField({
         <p className="text-sm font-medium">Private brief</p>
         <ExactText>{text}</ExactText>
         <Caution>
-          Your bot and its AI provider get the brief. The bot posts its question
-          without another review and could reveal private details.
+          Your AI provider sees the brief. Your bot posts without further review
+          and may reveal private details.
         </Caution>
         <div className="flex flex-wrap justify-end gap-2">
           <Button
@@ -354,17 +355,13 @@ export function MessageField({
           className="w-full px-1 text-xs wrap-anywhere text-muted-foreground"
         >
           {conflict
-            ? "Clear the selected bot to address other bots with @."
+            ? "Clear the selected bot to mention another."
             : question === null
-              ? "Choose a bot by name or use @all."
-              : question === undefined
-                ? "Start with @ to choose who answers."
-                : `Asking ${question.targets.map(mentions.title).join(", ")}.`}
-          {mentions.direct
-            ? " Each bot sees only its own exchanges with you."
-            : question && !conflict
-              ? " Everyone sees the question and replies."
-              : null}
+              ? "Choose a bot or use @all."
+              : `Asking ${question.targets.map(mentions.title).join(", ")}`}
+          {question && !conflict && !mentions.direct
+            ? " · Visible to everyone"
+            : null}
         </p>
       ) : null}
       {long ? (

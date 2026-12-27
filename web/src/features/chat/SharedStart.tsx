@@ -181,17 +181,12 @@ export function SharedStart({
         <>
           {privateDraft ? (
             <p className="text-xs text-muted-foreground">
-              Your unsent bot chat draft stays private.
+              Your draft stays private.
             </p>
           ) : null}
           {unavailable ? (
             <p role="alert" className="text-destructive">
               A bot is no longer available. Remove it to continue.
-            </p>
-          ) : bots.length > 0 && !share ? (
-            <p className="text-xs text-muted-foreground">
-              Everyone here can ask your selected bots. They can use your
-              private memory.
             </p>
           ) : null}
           {group ? (
@@ -285,9 +280,8 @@ function SharingReview({
   return (
     <>
       <p id={disclosureId} ref={disclosure} tabIndex={-1}>
-        These people, not their bots, can ask in other chats until you stop
-        sharing in Friends. Bots can use your private memory and may reveal more
-        than you intend.
+        These people, not their bots, can ask across chats until you stop
+        sharing in Friends. Replies may reveal private memory.
       </p>
       {additions.map(({ id, label, handles }) => (
         <BotSharing
@@ -401,7 +395,6 @@ function BotSharing({
         <Textarea
           id={instructionsId}
           aria-label={name}
-          placeholder="What can your bot share with them?"
           value={rules?.value ?? ""}
           disabled={disabled}
           maxLength={4097}

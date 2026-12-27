@@ -267,8 +267,8 @@ describe("Direct bot conversation", () => {
         request={request.request}
       />,
     );
-    expect(screen.getByText(/Only the bot asked here/u)).toHaveTextContent(
-      "Reply to Lea. Only the bot asked here may use your reply as context.",
+    expect(screen.getByRole("article")).toHaveTextContent(
+      /Reply to Lea.*Only this bot can use it as context/u,
     );
   });
 
@@ -330,7 +330,7 @@ describe("Direct bot conversation", () => {
     );
     const log = screen.getByRole("log");
     expect(log).toHaveTextContent(
-      "Ask Kai? Only this question will be shared for review, not your chat history.",
+      /Ask Kai.*your name and this question, not your chat history/u,
     );
     expect(log).not.toHaveTextContent(/everyone|To Bot/u);
     expect(props.run).not.toHaveBeenCalled();
@@ -462,7 +462,7 @@ describe("Shared conversation", () => {
     expect(
       screen.getByRole("textbox", { name: "Question for the bot" }),
     ).toHaveValue("Free this weekend?");
-    expect(field).toHaveAccessibleDescription(/Everyone sees/u);
+    expect(field).toHaveAccessibleDescription(/Visible to everyone/u);
     await user.click(screen.getByRole("button", { name: "Send message" }));
     expect(props.run).toHaveBeenLastCalledWith({
       op: "send",
