@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   Badge,
+  BottomSheetContent,
   Button,
   Checkbox,
   cn,
@@ -339,6 +340,79 @@ describe("Dialog", () => {
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("Bottom sheet swipe", () => {
+  function sheet(onDismiss: () => void, open = true, busy = false) {
+    return (
+      <Dialog open={open}>
+        <BottomSheetContent onDismiss={onDismiss} aria-busy={busy}>
+          <DialogTitle>Recipients</DialogTitle>
+          <DialogDescription>Choose friends.</DialogDescription>
+        </BottomSheetContent>
+      </Dialog>
+    );
+  }
+
+  const at = (clientY: number) => ({
+    pointerId: 1,
+    isPrimary: true,
+    button: 0,
+    clientY,
+  });
+
+  function pull(distance: number) {
+    const handle = screen.getByRole("dialog").firstElementChild;
+    if (!handle) throw new Error("no sheet handle");
+    fireEvent.pointerDown(handle, at(0));
+    fireEvent.pointerMove(handle, at(distance));
+    return handle;
+  }
+
+  it("returns on a short or canceled pull and accepts the next swipe at 56px", () => {
+    const dismiss = vi.fn();
+    render(sheet(dismiss));
+    const panel = screen.getByRole("dialog");
+    fireEvent.pointerUp(pull(55), at(55));
+    expect(panel.style.translate).toBe("");
+    fireEvent.pointerCancel(pull(70), at(70));
+    fireEvent.lostPointerCapture(pull(70), at(70));
+    expect(dismiss).not.toHaveBeenCalled();
+
+    const handle = pull(56);
+    fireEvent.pointerUp(handle, at(56));
+    fireEvent.lostPointerCapture(handle, at(56));
+    expect(dismiss).toHaveBeenCalledOnce();
+    // A controlled sheet may decline the dismissal.
+    expect(panel.style.translate).toBe("");
+  });
+
+  it("never closes a busy or reopened sheet on a previous swipe's completion", () => {
+    const dismiss = vi.fn();
+    const { rerender } = render(sheet(dismiss));
+    const panel = screen.getByRole("dialog");
+    // jsdom has no CSS transitions. Drive the end of this one explicitly.
+    const slide = {
+      transitionProperty: "translate",
+      onfinish: null as (() => void) | null,
+    };
+    Object.defineProperty(panel, "getAnimations", { value: () => [slide] });
+
+    fireEvent.pointerUp(pull(80), at(80));
+    rerender(sheet(dismiss, true, true));
+    slide.onfinish?.();
+    expect(panel.style.translate).toBe("");
+    expect(dismiss).not.toHaveBeenCalled();
+
+    rerender(sheet(dismiss));
+    fireEvent.pointerUp(pull(80), at(80));
+    rerender(sheet(dismiss, false));
+    rerender(sheet(dismiss));
+    slide.onfinish?.();
+    expect(dismiss).not.toHaveBeenCalled();
+    fireEvent.pointerUp(pull(80), at(80));
+    expect(dismiss).toHaveBeenCalledOnce();
   });
 });
 

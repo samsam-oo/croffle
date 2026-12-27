@@ -180,6 +180,7 @@ describe("New chat with friends", () => {
     expect(await screen.findByRole("button", open)).toHaveAccessibleName(
       /Both Scouts/,
     );
+    await click("Selected");
     await act(async () => {
       finish({ id: "a".repeat(32), title: "Only Kai’s Scout" });
       await Promise.resolve();
@@ -187,6 +188,7 @@ describe("New chat with friends", () => {
     expect(screen.getByRole("button", open)).toHaveAccessibleName(
       /Both Scouts/,
     );
+    await click("Selected");
     refresh([{ ...kai, sharing: [] }]);
     expect(screen.queryByRole("button", open)).toBeNull();
     await click("Review sharing");
@@ -327,6 +329,70 @@ describe("New chat with friends", () => {
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(choose).not.toHaveBeenCalled();
+  });
+
+  it("gives one pulse per touch even when a check changes the owner and their bots together", async () => {
+    const { click, toggle, user } = setup([mine], false);
+    const vibrate = vi.fn();
+    vi.stubGlobal("navigator", { maxTouchPoints: 1, vibrate });
+    await click("To Scout");
+    await click("Selected");
+    await click("Cancel");
+    await click("To Scout");
+    expect(vibrate).not.toHaveBeenCalled();
+    await toggle("Owl (bot of @kai)");
+    expect(vibrate).toHaveBeenCalledOnce();
+    await click("Selected");
+    await user.type(screen.getByRole("searchbox"), "@lea");
+    expect(
+      screen.getByRole("checkbox", { name: "Lea (@lea)" }),
+    ).not.toBeChecked();
+    await click("Selected");
+    expect(vibrate).toHaveBeenCalledOnce();
+    await toggle("Kai (@kai)", true);
+    expect(vibrate).toHaveBeenCalledTimes(2);
+  });
+
+  it("reviews just the picks on a phone and returns to everyone after the last removal", async () => {
+    const { click, toggle, user, choose, social } = setup(
+      [mine, atlas],
+      false,
+      [1],
+    );
+    await click("Add people");
+    const picker = within(screen.getByRole("dialog"));
+    const selected = picker.getByRole("button", { name: "Selected" });
+    const search = picker.getByRole("searchbox");
+    expect(selected).toBeDisabled();
+    await toggle("Owl (bot of @kai)");
+    await toggle("Atlas");
+    await user.type(search, "@lea");
+    await user.click(selected);
+    expect(search).toHaveValue("");
+    expect(selected).toHaveAttribute("aria-pressed", "true");
+    expect(picker.getByRole("status")).toHaveTextContent(
+      "2/8 people · 2/8 bots",
+    );
+    expect(picker.queryByRole("checkbox", { checked: false })).toBeNull();
+    expect(
+      picker.getByRole("checkbox", { name: "Owl (bot of @kai)" }),
+    ).toBeChecked();
+    expect(
+      picker.getByRole("checkbox", { name: "Kai (@kai)" }),
+    ).toHaveAccessibleDescription("Removes their bots too");
+    await toggle("Kai (@kai)", true);
+    expect(picker.getAllByRole("checkbox")).toHaveLength(1);
+    await toggle("Atlas", true);
+    expect(selected).toHaveAttribute("aria-pressed", "false");
+    expect(selected).toBeDisabled();
+    expect(
+      picker.getByRole("checkbox", { name: "Lea (@lea)" }),
+    ).not.toBeChecked();
+    expect(
+      picker.getByRole("button", { name: "Write message" }),
+    ).toBeDisabled();
+    expect(choose).not.toHaveBeenCalled();
+    expect(social).not.toHaveBeenCalled();
   });
 
   it("starts Add people empty and commits only explicit private picks on Write message", async () => {
@@ -817,6 +883,13 @@ describe("New chat with friends", () => {
       screen.queryByRole("button", { name: "Share and start chat" }),
     ).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent("no longer available");
+    await click("Selected");
+    expect(
+      screen.getByRole("button", {
+        name: "Remove Unavailable from recipients",
+      }),
+    ).toBeEnabled();
+    await click("Selected");
     await toggle("Lea (@lea)");
     expect(screen.queryByRole("button", { name: "Start new chat" })).toBeNull();
     await click("Remove Unavailable from recipients");

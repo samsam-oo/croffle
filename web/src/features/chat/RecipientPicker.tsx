@@ -107,9 +107,13 @@ export function RecipientPicker({
   const [picks, setPicks] = useState<readonly FriendPick[]>([]);
   const [title, setTitle] = useState("");
   const [reviewing, setReviewing] = useState(false);
-  const selected: Selection[] = picks.map(
-    ({ key }) =>
-      friends.find((choice) => choice.key === key) ?? { key, friend: null },
+  const selected = useMemo(
+    () =>
+      picks.map<Selection>(
+        ({ key }) =>
+          friends.find((choice) => choice.key === key) ?? { key, friend: null },
+      ),
+    [picks, friends],
   );
   const shared = picks.length > 0;
   const disabled = engine.status === "online" && people?.busy === true;
@@ -130,16 +134,28 @@ export function RecipientPicker({
         : undefined,
     [shared, tree, bots, to, unavailable.length],
   );
-  const filter = usePickerSearch(wide);
-  const { query, continueSearch } = filter;
+  const filter = usePickerSearch(wide, picks.length + to.length);
+  const { query, selectedOnly, continueSearch } = filter;
   const {
     people: persons,
     mine,
     received,
-  } = useMemo(
-    () => searchRecipients(query, friends, bots, labels),
-    [query, friends, bots, labels],
-  );
+  } = useMemo(() => {
+    if (!selectedOnly) return searchRecipients(query, friends, bots, labels);
+    const mine: Bot[] = [];
+    for (const id of to) {
+      const bot = bots.find((item) => item.id === id);
+      if (bot) mine.push(bot);
+    }
+    return searchRecipients(
+      "",
+      selected.filter(
+        (choice): choice is FriendRecipient => choice.friend !== null,
+      ),
+      mine,
+      labels,
+    );
+  }, [selectedOnly, query, friends, bots, labels, selected, to]);
   const select = (pick: FriendPick) => {
     if (inherited.length > 0) setInherited([]);
     const next = toggleFriend(picks, pick);
@@ -270,7 +286,8 @@ export function RecipientPicker({
                 ))}
               </>
             ) : null}
-            {mine.length === 0 &&
+            {!selectedOnly &&
+            mine.length === 0 &&
             persons.length === 0 &&
             received.length === 0 ? (
               <p

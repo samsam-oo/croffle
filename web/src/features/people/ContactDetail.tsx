@@ -164,9 +164,9 @@ function ShareBots({
   choices,
 }: Pick<Props, "api" | "contact"> & { readonly choices: readonly Choice[] }) {
   const wide = useWide();
-  const filter = usePickerSearch(wide);
   const trigger = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState<readonly Choice[] | null>(null);
+  const filter = usePickerSearch(wide, selected?.length ?? 0);
   if (selected === null && choices.length === 0) return null;
 
   // Never silently submit a subset or substitute a newly numbered namesake.
@@ -176,11 +176,14 @@ function ShareBots({
     selected?.some((bot) => !choices.some((item) => sameChoice(item, bot))) ??
     false;
   const term = selected ? searchKey(filter.query) : "";
-  const matches = !term
-    ? choices
-    : choices.filter(({ label }) => searchKey(label).includes(term));
+  const matches =
+    filter.selectedOnly && selected
+      ? selected
+      : !term
+        ? choices
+        : choices.filter(({ label }) => searchKey(label).includes(term));
   const hidden =
-    term || stale
+    !filter.selectedOnly && (term || stale)
       ? selected?.filter(
           (bot) => !matches.some((item) => sameChoice(item, bot)),
         )
@@ -206,6 +209,7 @@ function ShareBots({
                 ? selection.filter(({ id }) => id !== bot.id)
                 : [...selection, bot],
             );
+            if (filter.selectedOnly) filter.continueSearch();
           }}
         />
       );

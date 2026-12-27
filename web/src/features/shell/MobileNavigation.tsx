@@ -1,7 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import { createContext, useId, type ReactNode } from "react";
 
-import { haptic, inIosApp } from "../../ios";
+import { selectionFeedback } from "../../haptics";
 import { Badge, Button, cn, type ButtonProps } from "../../ui";
 
 /** The same controls stay mounted in the rail and in the bottom bar. */
@@ -37,7 +37,7 @@ export function NavigationButton({
       aria-describedby={description ? status : undefined}
       className={cn(
         `
-          min-w-0 px-0 py-4
+          group/tab min-w-0 px-0 py-4
           hover:bg-transparent
           focus-visible:inset-ring-2 focus-visible:inset-ring-ring
           focus-visible:outline-hidden
@@ -47,8 +47,7 @@ export function NavigationButton({
       )}
       {...props}
       onClick={(event) => {
-        if (inIosApp()) haptic("selection");
-        else if (typeof navigator.vibrate === "function") navigator.vibrate(10);
+        selectionFeedback();
         onClick?.(event);
       }}
     >
@@ -56,7 +55,15 @@ export function NavigationButton({
         <Icon
           aria-hidden="true"
           strokeWidth={1.75}
-          className={cn("size-6 scale-110", current && "fill-current")}
+          className={cn(
+            `
+              size-6 scale-110
+              motion-safe:transition
+              motion-safe:group-active/tab:scale-100
+              motion-safe:group-active/tab:duration-100
+            `,
+            current ? "fill-current" : "fill-transparent",
+          )}
         />
         {indicator === "waiting" || indicator === "unread" ? (
           <span

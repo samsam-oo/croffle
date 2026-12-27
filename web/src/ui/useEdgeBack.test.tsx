@@ -14,12 +14,25 @@ class Motion {
   onfinish: (() => void) | null = null;
   playing = true;
   canceled = false;
+  readonly from: string;
   readonly to: string;
   readonly span: number;
+  readonly easing: string;
 
-  constructor(to: string, span: number) {
+  constructor(from: string, to: string, span: number, easing: string) {
+    this.from = from;
     this.to = to;
     this.span = span;
+    this.easing = easing;
+  }
+
+  /** Velocity in px/ms at the beginning of the slide. */
+  get releaseSpeed() {
+    const [, x, y] = /^cubic-bezier\(([^,]+),([^,]+)/.exec(this.easing) ?? [];
+    const px = (value: string) => parseFloat(value.replace("translateX(", ""));
+    return (
+      ((px(this.to) - px(this.from)) / this.span) * (Number(y) / Number(x))
+    );
   }
 
   pause() {
@@ -50,18 +63,29 @@ beforeEach(() => {
       keyframes === null || Array.isArray(keyframes)
         ? undefined
         : keyframes["transform"];
+    const from = Array.isArray(path) ? path[0] : undefined;
     const to = Array.isArray(path) ? path.at(-1) : undefined;
-    const duration = typeof options === "object" ? options.duration : undefined;
-    if (typeof to !== "string" || typeof duration !== "number") {
+    if (
+      typeof from !== "string" ||
+      typeof to !== "string" ||
+      typeof options !== "object" ||
+      typeof options.duration !== "number"
+    ) {
       throw new Error("not a move of the surface");
     }
-    const motion = new Motion(to, duration);
+    const motion = new Motion(
+      from,
+      to,
+      options.duration,
+      options.easing ?? "linear",
+    );
     motions.push(motion);
     return motion as unknown as Animation;
   };
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   Reflect.deleteProperty(HTMLElement.prototype, "animate");
   document.documentElement.removeAttribute("data-croffle-ios");
   document.getSelection()?.removeAllRanges();
@@ -73,7 +97,7 @@ function touch(
   target: Element,
   fingers: readonly Point[],
   at: number,
-  init: EventInit = {},
+  init: TouchEventInit = {},
 ) {
   const event = createEvent[kind](target, init);
   Object.defineProperty(event, "touches", {
@@ -110,14 +134,16 @@ const ACROSS: readonly Point[] = [
 function Page({
   enabled = true,
   onBack,
+  onMoving,
   children,
 }: {
   readonly enabled?: boolean;
   readonly onBack: () => void;
+  readonly onMoving?: (moving: boolean) => void;
   readonly children?: ReactNode;
 }) {
   const surface = useRef<HTMLElement>(null);
-  useEdgeBack(surface, enabled, onBack);
+  useEdgeBack(surface, enabled, onBack, onMoving);
   return (
     <main ref={surface}>
       <p>Hello</p>
@@ -166,18 +192,24 @@ function expectReturn(onBack: () => void, surface: Element) {
 }
 
 describe("useEdgeBack", () => {
-  it("moves the surface with the finger, and goes back once it is off", () => {
+  it("moves to the latest point each frame, and goes back once it is off", () => {
+    vi.useFakeTimers();
     const { onBack, surface, text } = show();
     touch("touchStart", text, [[5, 300]], 0);
-    expect(touch("touchMove", text, [[115, 304]], 100)).toBe(false);
+    expect(touch("touchMove", text, [[75, 304]], 8)).toBe(false);
     expect(surface).toHaveAttribute("data-edge-back", "");
     expect(motions[0]?.playing).toBe(false);
+    expect(touch("touchMove", text, [[115, 304]], 12)).toBe(false);
+    expect(motions[0]?.progress).toBe(0);
+    vi.advanceTimersToNextFrame();
     expect(motions[0]?.progress).toBeCloseTo(100 / WIDTH);
     touch("touchMove", text, [[315, 304]], 200);
+    vi.advanceTimersToNextFrame();
     expect(motions[0]?.progress).toBeCloseTo(300 / WIDTH);
 
     touch("touchEnd", text, [], 400);
     expect(motions.at(-1)?.to).toBe("translateX(400px)");
+    expect(motions.at(-1)?.releaseSpeed).toBe(0);
     expect(onBack).not.toHaveBeenCalled();
     onBack.mockImplementation(() => {
       // Held off the screen until the page behind it shows.
@@ -188,6 +220,54 @@ describe("useEdgeBack", () => {
     expect(onBack).toHaveBeenCalledOnce();
     expect(surface).not.toHaveAttribute("data-edge-back");
     expect(motions.every(({ canceled }) => canceled)).toBe(true);
+  });
+
+  it("continues a flick between frames without an old frame moving the slide", () => {
+    vi.useFakeTimers();
+    const { text, onBack } = show();
+    touch("touchStart", text, [[5, 300]], 0);
+    touch("touchMove", text, [[85, 300]], 80);
+    touch("touchMove", text, [[105, 300]], 100);
+    touch("touchEnd", text, [], 120, {
+      changedTouches: [{ clientX: 125 } as Touch],
+    });
+    const slide = motions.at(-1);
+    expect(slide?.from).toBe("translateX(110px)");
+    expect(slide?.releaseSpeed).toBeCloseTo(1, 1);
+    vi.advanceTimersToNextFrame();
+    expect(slide?.progress).toBe(0);
+    land();
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it("picks up an arriving pane without counting its entrance toward a back swipe", () => {
+    const { text, surface, onBack } = show();
+    const finish = vi.fn();
+    Object.defineProperty(surface, "getAnimations", {
+      value: () => [{ animationName: "pane-in", finish }],
+    });
+    vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(12, 0, WIDTH, 800),
+    );
+    swipe(text, [
+      [5, 300],
+      [210, 300],
+    ]);
+    expect(finish).toHaveBeenCalledOnce();
+    expect(motions.at(-1)?.from).toBe("translateX(207px)");
+    expectReturn(onBack, surface);
+  });
+
+  it("takes a reversal at lift back home from the final finger position", () => {
+    const { text, surface, onBack } = show();
+    touch("touchStart", text, [[5, 300]], 0);
+    touch("touchMove", text, [[285, 300]], 200);
+    touch("touchEnd", text, [], 220, {
+      changedTouches: [{ clientX: 245 } as Touch],
+    });
+    expect(motions.at(-1)?.from).toBe("translateX(230px)");
+    expect(motions.at(-1)?.releaseSpeed).toBeLessThan(-1);
+    expectReturn(onBack, surface);
   });
 
   it("goes back once when the change ends the swipes in the middle of it", () => {
@@ -260,13 +340,40 @@ describe("useEdgeBack", () => {
     ];
     drag(text, path, 16);
     touch("touchEnd", text, [], 500);
+    expect(motions.at(-1)?.releaseSpeed).toBeCloseTo(0);
     expectReturn(onBack, surface);
   });
+
+  it.each(["cancel", "blur", "unmount"])(
+    "drops the revealed pane on %s",
+    (how) => {
+      const onMoving = vi.fn();
+      const onBack = vi.fn();
+      const { unmount } = render(<Page onBack={onBack} onMoving={onMoving} />);
+      const text = screen.getByText("Hello");
+      const at = drag(text, ACROSS);
+      expect(onMoving).toHaveBeenCalledExactlyOnceWith(true);
+      if (how === "cancel") {
+        touch("touchCancel", text, [], at);
+        expect(onMoving).toHaveBeenCalledOnce();
+        land();
+      } else if (how === "blur") {
+        fireEvent(window, new Event("blur"));
+      } else unmount();
+      expect(onMoving.mock.calls).toEqual([[true], [false]]);
+      touch("touchEnd", text, [], at);
+      land();
+      expect(onBack).not.toHaveBeenCalled();
+    },
+  );
 
   it("returns when the system takes the touch", () => {
     const { onBack, surface, text } = show();
     const at = drag(text, ACROSS);
-    touch("touchCancel", text, [], at);
+    touch("touchCancel", text, [], at, {
+      changedTouches: [{ clientX: 300 } as Touch],
+    });
+    expect(motions.at(-1)?.from).toBe("translateX(285px)");
     expectReturn(onBack, surface);
   });
 
@@ -440,8 +547,8 @@ describe("useEdgeBack", () => {
     expectUntouched(onBack, surface);
   });
 
-  it("takes the focus from a field once it leaves, not before", () => {
-    const { text } = show(
+  it("keeps the keyboard still during the slide and blurs before going back", () => {
+    const { text, onBack } = show(
       <textarea
         className="
           min-h-8
@@ -451,10 +558,27 @@ describe("useEdgeBack", () => {
     );
     const field = screen.getByRole("textbox");
     field.focus();
-    const at = drag(text, ACROSS);
+    onBack.mockImplementation(() => {
+      expect(field).not.toHaveFocus();
+    });
+    swipe(text, ACROSS);
     expect(field).toHaveFocus();
-    touch("touchEnd", text, [], at);
-    expect(field).not.toHaveFocus();
+    land();
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it("does not go back again when committing the field navigates", () => {
+    const { text, onBack, surface } = show();
+    text.tabIndex = 0;
+    text.focus();
+    text.addEventListener("blur", () => {
+      window.history.pushState(null, "", "/chats/2");
+    });
+    swipe(text, ACROSS);
+    land();
+    expect(window.location.pathname).toBe("/chats/2");
+    expect(onBack).not.toHaveBeenCalled();
+    expect(surface).not.toHaveAttribute("data-edge-back");
   });
 
   it("does not go back from a page opened meanwhile", () => {

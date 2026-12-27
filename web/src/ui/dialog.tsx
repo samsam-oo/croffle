@@ -155,7 +155,7 @@ export function SideSheetContent({
         data-slot="dialog-content"
         data-variant="side-sheet"
         className="
-          relative z-modal ml-auto flex app-viewport w-full min-w-0 flex-col
+          relative z-modal ml-auto app-viewport flex w-full min-w-0 flex-col
           overflow-hidden edge-top edge-right edge-bottom edge-left
           bg-background safe-bottom text-foreground
           focus:outline-none
@@ -182,14 +182,23 @@ export function BottomSheetContent({
   ...props
 }: BottomSheetContentProps) {
   const sheet = useRef<HTMLDivElement>(null);
-  const startY = useRef<number | null>(null);
+  const drag = useRef<{
+    pointerId: number;
+    startY: number;
+    offset: number;
+  } | null>(null);
+  const leaving = useRef<Animation | null>(null);
+  const dismiss = useRef(onDismiss);
+  useLayoutEffect(() => {
+    dismiss.current = onDismiss;
+  }, [onDismiss]);
   // Chromium takes a flung swipe as a fling even where `touch-action` is
   // none, and the next tap then only stops it, without a click. Canceling the
   // swipe's moves prevents that; React's own touchmove listener is passive.
   const handle = useCallback((element: HTMLDivElement) => {
     const keepNextTap = (event: TouchEvent) => {
       if (
-        startY.current !== null &&
+        drag.current !== null &&
         event.touches.length === 1 &&
         event.cancelable
       ) {
@@ -199,50 +208,88 @@ export function BottomSheetContent({
     element.addEventListener("touchmove", keepNextTap, { passive: false });
     return () => {
       element.removeEventListener("touchmove", keepNextTap);
+      // The portal can close and reopen without unmounting this component.
+      drag.current = null;
+      leaving.current = null;
     };
   }, []);
 
-  const clearDrag = () => {
-    sheet.current?.style.removeProperty("translate");
-    sheet.current?.style.removeProperty("transition");
-  };
-
   const startDrag = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !event.isPrimary) {
+    const panel = sheet.current;
+    if (
+      !panel ||
+      event.button !== 0 ||
+      !event.isPrimary ||
+      drag.current ||
+      leaving.current ||
+      panel.getAttribute("aria-busy") === "true"
+    ) {
       return;
     }
-    startY.current = event.clientY;
+    // Catch a returning sheet where it is. Its translate is only ever vertical
+    // and in pixels; the entrance animation uses transform independently.
+    const translate = getComputedStyle(panel).getPropertyValue("translate");
+    drag.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      offset: Number.parseFloat(translate.split(" ")[1] ?? "0"),
+    };
     event.currentTarget.setPointerCapture(event.pointerId);
-    sheet.current?.style.setProperty("transition", "none");
+    panel.style.setProperty("transition", "none");
+    panel.style.setProperty("translate", translate);
   };
 
   const moveDrag = (event: PointerEvent<HTMLDivElement>) => {
-    if (startY.current === null) {
-      return;
-    }
-    const distance = Math.max(0, event.clientY - startY.current);
+    const held = drag.current;
+    if (held?.pointerId !== event.pointerId) return;
+    const distance = Math.max(0, held.offset + event.clientY - held.startY);
     sheet.current?.style.setProperty("translate", `0 ${String(distance)}px`);
   };
 
   const endDrag = (event: PointerEvent<HTMLDivElement>) => {
-    if (startY.current === null) {
+    const panel = sheet.current;
+    const held = drag.current;
+    if (!panel || held?.pointerId !== event.pointerId) return;
+    drag.current = null;
+    panel.style.removeProperty("transition");
+    if (
+      event.type !== "pointerup" ||
+      event.clientY - held.startY < 56 ||
+      panel.getAttribute("aria-busy") === "true"
+    ) {
+      panel.style.removeProperty("translate");
       return;
     }
-    const distance = event.clientY - startY.current;
-    startY.current = null;
-    if (distance >= 56) {
-      onDismiss();
-    } else {
-      clearDrag();
-    }
-  };
 
-  const cancelDrag = () => {
-    if (startY.current === null) {
+    // Follow only this swipe's actual transition. With reduced motion or no
+    // distance left there is nothing to wait for. Buttons still act directly.
+    panel.style.setProperty("transition-timing-function", "var(--ease-exit)");
+    panel.style.setProperty("translate", `0 ${String(panel.offsetHeight)}px`);
+    const slide =
+      typeof panel.getAnimations === "function" &&
+      panel
+        .getAnimations()
+        .find(
+          (motion) =>
+            "transitionProperty" in motion &&
+            motion.transitionProperty === "translate",
+        );
+    const finish = () => {
+      // Restore the resting position even if the caller declines to close.
+      panel.style.removeProperty("transition-timing-function");
+      panel.style.removeProperty("translate");
+      if (panel.getAttribute("aria-busy") !== "true") dismiss.current();
+    };
+    if (!slide) {
+      finish();
       return;
     }
-    startY.current = null;
-    clearDrag();
+    leaving.current = slide;
+    slide.onfinish = slide.oncancel = () => {
+      if (leaving.current !== slide) return;
+      leaving.current = null;
+      finish();
+    };
   };
 
   return (
@@ -261,7 +308,7 @@ export function BottomSheetContent({
             relative z-modal mt-auto flex max-h-full min-h-0 w-full shrink-0
             flex-col overflow-hidden rounded-t-2xl edge-right edge-left
             bg-surface-raised safe-bottom text-foreground
-            motion-safe:animate-rise-in
+            motion-safe:animate-sheet-in motion-safe:transition-transform
           `,
           className,
         )}
@@ -276,8 +323,8 @@ export function BottomSheetContent({
           onPointerDown={startDrag}
           onPointerMove={moveDrag}
           onPointerUp={endDrag}
-          onPointerCancel={cancelDrag}
-          onLostPointerCapture={cancelDrag}
+          onPointerCancel={endDrag}
+          onLostPointerCapture={endDrag}
         >
           <span className="h-1 w-10 rounded-full bg-muted-foreground/50" />
         </div>
@@ -502,7 +549,7 @@ export function SettingsDialogContent({
         data-slot="dialog-content"
         data-variant="settings"
         className="
-          relative z-modal flex app-viewport w-full min-w-0 animate-fade-in
+          relative z-modal app-viewport flex w-full min-w-0 animate-fade-in
           flex-col overflow-hidden bg-background text-foreground
           md:m-auto md:settings-window md:animate-dialog-in md:rounded-2xl
           md:shadow-md

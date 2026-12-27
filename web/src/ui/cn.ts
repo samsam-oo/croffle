@@ -26,6 +26,8 @@ const twMerge = extendTailwindMerge({
         "rise-in",
         "pane-in",
         "pane-back",
+        "tab-in",
+        "sheet-in",
       ],
       breakpoint: ["sm", "md", "lg", "xl"],
     },

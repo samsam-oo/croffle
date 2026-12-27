@@ -79,6 +79,34 @@ it("uses only the iOS selection haptic on each tap, even if the app refuses it",
   expect(tab.navigate).toHaveBeenCalledTimes(2);
 });
 
+it("does not request vibration on a non-touch desktop", async () => {
+  const vibrate = vi.fn();
+  vi.stubGlobal("navigator", { maxTouchPoints: 0, vibrate });
+  const user = userEvent.setup();
+  const tab = settingsTab();
+
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  expect(tab.navigate).toHaveBeenCalledOnce();
+  expect(vibrate).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it.each(["SecurityError", "NotAllowedError"])(
+  "still navigates when the browser blocks vibration with %s",
+  async (name) => {
+    const vibrate = vi.fn(() => {
+      throw new DOMException("denied", name);
+    });
+    vi.stubGlobal("navigator", { maxTouchPoints: 1, vibrate });
+    const tab = settingsTab();
+
+    await tab.tap();
+    expect(vibrate).toHaveBeenCalledOnce();
+    expect(tab.navigate).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
   ["unavailable", {}],
   ["declined", { vibrate: () => false }],

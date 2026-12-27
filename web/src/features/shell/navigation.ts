@@ -250,8 +250,8 @@ function currentChatPage(): ChatPage {
 type RouteListener = (travel: boolean) => void;
 const listeners = new Set<RouteListener>();
 
-/** The browser itself animated the way to the open page, as a swipe does. */
-let browserMoved = false;
+/** Browser history and uncovering the page under Settings need no entrance. */
+let revealed = false;
 
 function subscribe(onChange: RouteListener): () => void {
   if (listeners.size === 0) window.addEventListener("popstate", changed);
@@ -263,8 +263,8 @@ function subscribe(onChange: RouteListener): () => void {
 }
 
 /** `pushState` and `replaceState` fire no event, so `writePage` calls this. */
-function changed(event?: PopStateEvent): void {
-  browserMoved = event?.hasUAVisualTransition ?? false;
+function changed(event?: PopStateEvent, uncover = false): void {
+  revealed = event !== undefined || uncover;
   for (const notify of listeners) {
     notify(event !== undefined);
   }
@@ -418,7 +418,12 @@ export function useWorkspaceHistory(): WorkspaceHistory {
 }
 
 /** One path for recording both address changes and same-address overlays. */
-function writePage(state: EntryState, push: boolean, url?: URL): void {
+function writePage(
+  state: EntryState,
+  push: boolean,
+  url?: URL,
+  uncover = false,
+): void {
   const from = state.workspaceEntry;
   const key = recordVisit === null ? null : historyMarker();
   if (key !== null) state.workspaceEntry = key;
@@ -431,7 +436,7 @@ function writePage(state: EntryState, push: boolean, url?: URL): void {
       push,
     );
   }
-  changed();
+  changed(undefined, uncover);
 }
 
 interface ProfileNavigation {
@@ -482,12 +487,9 @@ export function useProfileNavigation(
   );
 }
 
-/**
- * Whether the browser already animated the way to the open page, such as a
- * swipe back on a phone, so that the app adds no movement of its own.
- */
-export function useBrowserMoved(): boolean {
-  return useSyncExternalStore(subscribe, () => browserMoved);
+/** Don't replay a pane entrance on history travel or a swipe out of Settings. */
+export function usePageRevealed(): boolean {
+  return useSyncExternalStore(subscribe, () => revealed);
 }
 
 /**
@@ -536,6 +538,8 @@ export function useNewChatRecipients(): readonly number[] | null {
 
 interface InboxDestination extends Pick<Item, "kind" | "target"> {
   readonly mount: string;
+  readonly page: string;
+  readonly source: "inbox" | "chats";
 }
 
 /**
@@ -546,23 +550,25 @@ export function useInboxNavigation() {
   const [mount] = useState(historyMarker);
   const destination = useSyncExternalStore(subscribe, () => {
     const inbox = (window.history.state as EntryState | null)?.inbox;
-    return inbox?.mount === mount ? inbox : null;
+    return inbox?.mount === mount && inbox.page === currentRoute().chat
+      ? inbox
+      : null;
   });
-  function open({ kind, room, session, cursor, target }: Item) {
-    const place = { mount, kind, target };
-    if (kind === "friend") {
-      navigate("chat", "people", "push", place);
-    } else if (room !== null) {
-      navigate("chat", `shared/${room}`, "push", place);
-    } else if (session === "0") {
-      navigate("chat", "inbox", "push", place);
-    } else if (session !== null) {
-      const page =
+  function open(
+    { kind, room, session, cursor, target }: Item,
+    source: InboxDestination["source"],
+  ) {
+    let page: string;
+    if (kind === "friend") page = "people";
+    else if (room !== null) page = `shared/${room}`;
+    else if (session === "0") page = "inbox";
+    else if (session !== null) {
+      page =
         cursor === null || kind === "question" || kind === "choice"
           ? session
           : messagePage(BigInt(session), BigInt(cursor));
-      navigate("chat", page, "push", place);
-    }
+    } else return;
+    navigate("chat", page, "push", { mount, kind, target, page, source });
   }
   return { destination, open };
 }
@@ -682,6 +688,7 @@ export function navigate(
     previous?.botProfile === undefined &&
     (inbox === undefined ||
       (previous?.inbox?.mount === inbox.mount &&
+        previous.inbox.source === inbox.source &&
         previous.inbox.kind === inbox.kind &&
         previous.inbox.target === inbox.target))
   ) {
@@ -705,7 +712,7 @@ export function navigate(
     else state.inbox = inbox;
   }
   const push = mode === "push" && (name === "settings" || settings === null);
-  writePage(state, push, url);
+  writePage(state, push, url, name === "settings" && value === null);
 }
 
 /** The element ID of the panel with the approvals of linked channels. */

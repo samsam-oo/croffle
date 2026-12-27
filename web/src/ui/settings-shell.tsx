@@ -1347,6 +1347,14 @@ function SettingsBody({
         `,
         inline && "min-w-0 overflow-hidden",
         inline && (pageShown ? "bg-background" : "bg-sidebar"),
+        // On phones a detail covers both workspace rows. Only the list
+        // stops above the bar; uncover both together under an edge drag.
+        inline &&
+          detailOpen &&
+          `
+            max-md:row-span-2 max-md:grid max-md:grid-rows-subgrid
+            max-md:has-data-edge-back:bg-transparent
+          `,
       )}
     >
       {/* Below md the list and the page share one place, the hidden one kept
@@ -1363,7 +1371,7 @@ function SettingsBody({
           inline
             ? `
               edge-top edge-left
-              max-md:edge-right
+              max-md:row-start-1 max-md:row-end-2 max-md:edge-right
             `
             : "max-md:safe-inset",
           detailOpen

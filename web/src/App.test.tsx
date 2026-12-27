@@ -1037,6 +1037,57 @@ describe("Friends", () => {
     expect(phoneButton("Chats")).toHaveAttribute("aria-current", "page");
   });
 
+  it("returns to Inbox from a shared message without treating a room link as an Inbox visit", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    const message = {
+      id: "d".repeat(32),
+      author: guest.id,
+      kind: "message",
+      target: null,
+      reply_to: null,
+      text: "Meet at noon?",
+      via_bot: false,
+    };
+    const entry: Item = {
+      id: `room:${shared}:${message.id}`,
+      kind: "reply",
+      title: "Lunch plans",
+      body: message.text,
+      room: shared,
+      target: message.id,
+      session: null,
+      cursor: null,
+      pending: false,
+      read: true,
+      count: 1,
+      at: 1000,
+    };
+    vi.stubGlobal("fetch", (path: string) => {
+      if (path === "/api/inbox")
+        return Promise.resolve(Response.json({ items: [entry] }));
+      if (path === "/api/people") return Promise.resolve(friendChat([message]));
+      return directory(path);
+    });
+    const page = render(<App />);
+    await user.click(phoneButton("Open Inbox"));
+    await user.click(
+      await screen.findByRole("button", { name: /Lunch plans/u }),
+    );
+    expect(
+      await screen.findByRole("log", { name: "Room messages" }),
+    ).toHaveTextContent(message.text);
+    expect(window.location.pathname).toBe(`/chats/shared/${shared}`);
+    await user.click(screen.getByRole("button", { name: "Back to Inbox" }));
+    expectCurrentTab("Open Inbox");
+    await user.click(screen.getByRole("button", { name: /Lunch plans/u }));
+    page.unmount();
+    render(<App />);
+    await screen.findByRole("log", { name: "Room messages" });
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    expectCurrentTab("Chats");
+  });
+
   it("searches a shared chat by handle and marks new messages read on opening it", async () => {
     stubViewport(false);
     const user = userEvent.setup();
@@ -1996,6 +2047,9 @@ describe("Friends", () => {
       const search = picker.getByRole("searchbox", { name: "Search bots" });
       expect(search).toHaveValue("");
       expect(picker.getByRole("status")).toHaveTextContent("0/8 selected");
+      expect(
+        picker.getByRole("button", { name: "Selected", pressed: false }),
+      ).toBeDisabled();
       expect(picker.queryByRole("checkbox", { name: "Inbox" })).toBeNull();
       expect(picker.getByRole("button", { name: "Share" })).toBeDisabled();
       return { picker, search };
@@ -2005,6 +2059,17 @@ describe("Friends", () => {
     await user.click(
       first.picker.getByRole("checkbox", { name: "Helper (1)" }),
     );
+    const selected = first.picker.getByRole("button", { name: "Selected" });
+    await user.click(selected);
+    expect(first.search).toHaveValue("");
+    expect(first.picker.getAllByRole("checkbox")).toHaveLength(1);
+    await user.click(
+      first.picker.getByRole("checkbox", { name: "Helper (1)", checked: true }),
+    );
+    expect(selected).toBeDisabled();
+    expect(selected).toHaveAttribute("aria-pressed", "false");
+    await user.click(first.picker.getByRole("checkbox", { name: "Research" }));
+    await user.click(selected);
     await user.click(first.picker.getByRole("button", { name: "Cancel" }));
     expect(sent).toEqual([]);
     const { picker, search } = await choose();
@@ -2020,6 +2085,8 @@ describe("Friends", () => {
       picker.getByRole("checkbox", { name: "Helper (1)", checked: false }),
     ).toBeEnabled();
     await user.click(picker.getByRole("checkbox", { name: "Helper (2)" }));
+    await user.click(picker.getByRole("button", { name: "Selected" }));
+    expect(picker.queryByRole("checkbox", { checked: false })).toBeNull();
     expect(picker.getByRole("status")).toHaveTextContent("2/8 selected");
     expect(sent).toEqual([]);
     await confirmAccess("Share");
@@ -2053,9 +2120,13 @@ describe("Friends", () => {
     const share = picker.getByRole("button", { name: "Share" });
     expect(share).toBeEnabled();
 
+    await user.click(picker.getByRole("button", { name: "Selected" }));
     contact.sharing = [research];
     fireEvent(document, new Event("visibilitychange"));
     expect(await picker.findByRole("alert")).toHaveTextContent(/changed/iu);
+    expect(
+      picker.getByRole("checkbox", { name: "Research", checked: true }),
+    ).toBeDisabled();
     expect(share).toBeDisabled();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -4354,6 +4425,67 @@ describe("a swipe back in the iOS app", () => {
     expect(window.location.pathname).toBe("/chats");
   });
 
+  it("reveals the filtered Inbox while swiping a question, not for its Chats shortcut", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    const question: Item = {
+      id: "question:21",
+      kind: "question",
+      title: "Pick a time",
+      body: "Can you meet?",
+      at: 1000,
+      count: 1,
+      read: true,
+      pending: true,
+      session: "21",
+      cursor: "8",
+      room: null,
+      target: "c".repeat(32),
+    };
+    vi.stubGlobal("fetch", (path: string) =>
+      path === "/api/inbox"
+        ? Promise.resolve(Response.json({ items: [question] }))
+        : Promise.reject(new TypeError("offline")),
+    );
+    render(<App />);
+    const chat = screen.getByRole("main");
+    await user.click(
+      await screen.findByRole("button", {
+        name: /Question waiting Pick a time/u,
+      }),
+    );
+    expect(window.location.pathname).toBe("/chats/21");
+    expect(screen.getByRole("button", { name: "Back to chats" })).toBeVisible();
+    swipeFromEdge(chat, ACROSS);
+    expectCurrentTab("Chats");
+    await user.click(phoneButton("Open Inbox"));
+    await user.click(screen.getByRole("button", { name: /^Needs attention/u }));
+    await user.click(
+      screen.getByRole("button", { name: /Answer needed.*Pick a time/u }),
+    );
+    expect(window.location.pathname).toBe("/chats/21");
+    const back = screen.getByRole("button", { name: "Back to Inbox" });
+    swipeFromEdge(chat, RETURNED, () => {
+      expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
+      expect(
+        screen
+          .getByRole("heading", { name: "Inbox", hidden: true })
+          .closest("[inert]"),
+      ).toHaveAttribute("aria-hidden", "true");
+    });
+    expect(
+      screen.queryByRole("heading", { name: "Inbox", hidden: true }),
+    ).toBeNull();
+    expect(back).toBeVisible();
+    swipeFromEdge(chat, ACROSS);
+    expectCurrentTab("Open Inbox");
+    expect(chat).not.toHaveClass(ARRIVES);
+    expect(
+      screen.getByRole("button", { name: /^Needs attention/u }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(fake.get().send).not.toHaveBeenCalled();
+  });
+
   it("leaves Settings one step at a time and returns to the previous tab", async () => {
     stubViewport(false);
     const user = userEvent.setup();
@@ -4583,6 +4715,8 @@ describe("the page in the address", () => {
     expect(screen.queryByRole("log")).toBeNull();
     const item = await screen.findByRole("button", { name: /Travel plans/u });
     expect(phoneButton("Open Inbox")).toHaveAccessibleDescription("1 unread");
+    await user.click(screen.getByRole("button", { name: "Replies" }));
+    await user.click(screen.getByRole("checkbox", { name: "Unread only" }));
     expect(writes).toEqual([]);
     await user.click(item);
     expect(writes).toEqual([{ read: [entry.id] }]);
@@ -4592,6 +4726,20 @@ describe("the page in the address", () => {
 
     await travel(-1);
     expect(address()).toBe("/chats/inbox");
+    expect(screen.getByText("No unread items")).toBeVisible();
+    await travel(1);
+    expect(address()).toBe("/chats/21/messages/8");
+    expect(document.activeElement).toHaveTextContent("A reservation");
+    await user.click(screen.getByRole("button", { name: "Back to Inbox" }));
+    expectCurrentTab("Open Inbox");
+    expect(screen.getByRole("button", { name: "Replies" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("checkbox", { name: "Unread only" })).toBeChecked();
+    expect(screen.getByText("No unread items")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Travel plans/u })).toBeNull();
+    expect(writes).toEqual([{ read: [entry.id] }]);
     page.unmount();
     render(<App />);
     expect(
@@ -4602,6 +4750,46 @@ describe("the page in the address", () => {
     expect(address()).toBe("/chats");
     expect(phoneButton("Chats")).toHaveAttribute("aria-current", "page");
   });
+
+  it.each([null, "8"])(
+    "returns from an unavailable Inbox chat at cursor %s to the saved list position",
+    async (cursor) => {
+      stubViewport(false);
+      const user = userEvent.setup();
+      const entry: Item = {
+        id: "reply:404",
+        kind: "reply",
+        title: "Missing chat",
+        body: "A reservation",
+        at: 1000,
+        count: 1,
+        read: true,
+        pending: false,
+        session: "404",
+        cursor,
+        room: null,
+        target: null,
+      };
+      vi.stubGlobal("fetch", (path: string) =>
+        path === "/api/inbox"
+          ? Promise.resolve(Response.json({ items: [entry] }))
+          : Promise.reject(new TypeError("offline")),
+      );
+      openAt("/chats/inbox");
+      const item = await screen.findByRole("button", { name: /Missing chat/u });
+      const list = screen.getByRole("region", { name: "Inbox" });
+      list.scrollTop = 320;
+      await user.click(item);
+      expect(list).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("region", { name: "Message unavailable" }),
+      ).toBeVisible();
+      expect(screen.queryByRole("log")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Back to Inbox" }));
+      expect(screen.getByRole("region", { name: "Inbox" }).scrollTop).toBe(320);
+      expect(screen.getByRole("main")).toHaveFocus();
+    },
+  );
 
   it("opens a blocking approval from Chats and keeps it there until resolved, not just read", async () => {
     const user = userEvent.setup();

@@ -860,15 +860,22 @@ in Settings" under the message field
 On a phone, the bottom icons are **Friends**, **Chats**, **Inbox** and
 **Settings**, from left to right. The solid icon marks the current screen.
 On supported devices each tab tap requests light feedback, even if you
-tap the current tab again. All four screens use the same background
+tap the current tab again. The app requests the same feedback when you check
+or uncheck entries in **New chat** or **Share bots**, change an **Inbox**
+filter, or change a chat's model, effort or **Fast** setting.
+All four screens use the same background
 and consistent text sizes for headings and lists.
+On phones, screens and sheets ease into view. Turn on reduced motion
+on your device for instant transitions.
 Look for **Back** at the top left of conversations and detail pages.
 **Settings** opens a list above the bar. Choose a
 page for a full-screen view, then tap **Back to settings** to switch pages
 or tabs (proposed [ADR 0202](docs/adr/0202-mobile-tabs-and-new-chat.md)).
 In **Chats**, search the list or tap
 **New chat**. Opening a conversation, including a shared chat, gives it
-the full screen. Go back to the list to switch screens.
+the full screen. In a private group chat, tap the title or bot count to
+see every bot's full name and which bot leads. Go back to the list to
+switch screens.
 
 The chat list holds the chats with all your bots side by side,
 like tabs, in an order you set and your devices share (proposed
@@ -882,7 +889,9 @@ like tabs, in an order you set and your devices share (proposed
   with no chat open, it starts with the bot you used last. **To** opens
   the list of friends and bots with the draft's bots checked. **Add people**
   opens the same list with nothing checked. On a phone, both open a sheet
-  at the bottom. You write the first message at the bottom of the screen,
+  at the bottom. Choose **Selected** to see just the friends and bots you
+  checked and uncheck any you don't want.
+  You write the first message at the bottom of the screen,
   just as in an existing chat. If no bot is selected, you start in the
   recipient list. A message you had not sent
   yet stays, with the bots and model chosen for it. The chat is
@@ -1054,7 +1063,7 @@ another chat closes it too.
 The view first opens at the upper right, close to the edge of the window.
 While it covers "Screen" in the chat's header, that button is hidden; the
 pin on the view does the same, and before a preview "Close screen" closes
-it. On a phone it first opens below the header, so that "Back to chats"
+it. On a phone it first opens below the header, so that **Back**
 stays free; drag it up, or press the Up arrow key, to move it over the
 header.
 
@@ -1956,6 +1965,10 @@ sits beside the **Inbox** title. It works with any of these views:
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
 
+On a phone, open a conversation from Inbox and tap **Back** to return
+to the same view with **Unread only** as you left it. If you're showing
+only unread activity, what you just read may no longer appear.
+
 Only **All** with **Unread only** off shows [Dream ideas](docs/documents.md#ideas).
 Look below **Needs attention** and above recent activity. Ideas send no
 alerts, add no badges and don't count as unread or pending.
@@ -2572,9 +2585,10 @@ without its owner joining, use [Ask in Friends](#ask-a-friends-bot-one-to-one).
 **Friends** and choose **Share bots**. This option appears only if you
 have bots you haven't shared with this friend. Like **New chat**, it
 opens a bottom sheet on phones and a compact dialog on desktop. Search
-your bots and check one to eight. Review the selection count, your
-friend's `@username` and the warning about AI use and private memory,
-then choose **Share** to confirm.
+your bots and check one to eight. Choose **Selected** to review just
+those bots and uncheck any you don't want to share. Check your friend's
+`@username` and the warning about AI use and private memory, then choose
+**Share** to confirm.
 
 Your friend can ask those bots right away. Their bots can't. Replies use
 your AI account and can reveal information from private memory. You can

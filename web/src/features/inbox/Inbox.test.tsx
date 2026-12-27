@@ -241,6 +241,22 @@ describe("personal Inbox", () => {
     expect(screen.getByText("Reports")).toBeVisible();
   });
 
+  it("gives mobile feedback only when a filter changes, including a single reset", async () => {
+    const vibrate = vi.fn();
+    vi.stubGlobal("navigator", { maxTouchPoints: 1, vibrate });
+    const { click, user } = show([item("reply", "Done", { read: true })]);
+    await click("All");
+    expect(vibrate).not.toHaveBeenCalled();
+    await click("Replies");
+    await click("Replies");
+    expect(vibrate).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("checkbox", { name: "Unread only" }));
+    expect(vibrate).toHaveBeenCalledTimes(2);
+    await click("Show all activity");
+    expect(vibrate).toHaveBeenCalledTimes(3);
+    expect(screen.getByText("Done")).toBeVisible();
+  });
+
   it("groups by the local day rather than rolling 24-hour windows", () => {
     vi.useFakeTimers({ now: new Date(2026, 0, 1, 0, 1) });
     try {

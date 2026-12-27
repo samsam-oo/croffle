@@ -22,8 +22,6 @@ const FLICK_PX = 24;
 /** Without a move for this long, the finger lifts from rest. */
 const REST_MS = 80;
 
-/** The time the followed animation spans; the finger sets its place in it. */
-const TRACK_MS = 1000;
 /** The longest and the shortest slide after the finger lifts. */
 const SETTLE_MS = 300;
 const SETTLE_MIN_MS = 120;
@@ -36,6 +34,25 @@ const POPUP = "[role=menu],[role=listbox],[aria-modal=true]";
 
 function px(value: number): string {
   return `translateX(${String(value)}px)`;
+}
+
+/** Continue the finger's motion toward the destination, landing at rest. */
+function settle(distance: number, width: number, speed: number) {
+  // From rest, keep acceleration similar for short and long trips. A flick
+  // can get there sooner, slowing from its release speed to zero.
+  const fromRest = SETTLE_MS * Math.sqrt(distance / width);
+  const duration = Math.max(
+    SETTLE_MIN_MS,
+    speed > 0 ? Math.min(fromRest, (2 * distance) / speed) : fromRest,
+  );
+  // The initial slope of a cubic is y1 / x1. Keep the control point inside
+  // the curve's range so even a fast flick near the edge won't overshoot.
+  const y = Math.min(1, (speed * duration) / (3 * distance));
+  return {
+    duration,
+    easing: `cubic-bezier(0.333333, ${String(y)}, 0.666667, 1)`,
+    fill: "both",
+  } as const;
 }
 
 /** Keeps the touch cancelable; see `trackEdgeSwipes`. */
@@ -94,7 +111,11 @@ function selecting(): boolean {
  * has moved it away. Returns the function that stops, in the middle of a
  * swipe too: the surface is then in its place at once and `back` not called.
  */
-function trackEdgeSwipes(surface: HTMLElement, back: () => void): () => void {
+function trackEdgeSwipes(
+  surface: HTMLElement,
+  back: () => void,
+  onMoving?: (moving: boolean) => void,
+): () => void {
   /** Lets go of the finger followed; the surface it moved returns. */
   let letGo: (() => void) | null = null;
   /** Holds the surface where the finger or the slide after it has it. */
@@ -103,8 +124,16 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): () => void {
   const clear = () => {
     const held = motion;
     motion = null;
-    held?.cancel();
-    surface.removeAttribute(MOVING);
+    if (held !== null) {
+      held.cancel();
+      surface.removeAttribute(MOVING);
+      onMoving?.(false);
+    }
+  };
+
+  const cancel = () => {
+    clear();
+    letGo?.();
   };
 
   const follow = (began: TouchEvent, finger: Touch) => {
@@ -117,53 +146,70 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): () => void {
     const listening = new AbortController();
     const { signal } = listening;
     let width = 0;
+    let origin = 0;
     let offset = 0;
     let x = startX;
     let at = began.timeStamp;
     let speed = 0;
+    let frame: number | null = null;
+
+    const sample = (touch: Touch, time: number) => {
+      offset = Math.min(
+        width,
+        Math.max(0, origin + touch.clientX - startX - SLOP_PX),
+      );
+      const elapsed = time - at;
+      if (elapsed > 0) {
+        // Mostly the latest move, smoothed a little.
+        speed = 0.3 * speed + (0.7 * (touch.clientX - x)) / elapsed;
+      }
+      x = touch.clientX;
+      at = time;
+    };
+
+    const draw = () => {
+      frame = null;
+      // The tracking animation spans one millisecond per pixel.
+      if (motion !== null) motion.currentTime = offset;
+    };
 
     const lift = (leaves: boolean, pace: number) => {
       listening.abort();
       letGo = null;
+      if (frame !== null) cancelAnimationFrame(frame);
       const held = motion;
       if (held === null) return;
 
       let slide = held;
       const land = () => {
         if (motion !== slide) return;
-        // Still held away, so the surface does not show again before `back`
-        // has hidden it.
-        if (leaves && window.location.href === page) back();
+        if (leaves && window.location.href === page) {
+          // Commit a field and close the keyboard only once the surface is
+          // held offscreen. Resizing it mid-slide can stall the animation.
+          const focused = document.activeElement;
+          if (focused instanceof HTMLElement && surface.contains(focused)) {
+            focused.blur();
+          }
+          // Committing the field may itself have changed the page.
+          if (motion !== slide) return;
+          if (window.location.href === page) back();
+        }
         clear();
       };
-      const still = window.matchMedia(REDUCED_MOTION).matches;
+      const to = leaves ? width : 0;
+      const still = to === offset || window.matchMedia(REDUCED_MOTION).matches;
       if (!still) {
-        const to = leaves ? width : 0;
-        const left = Math.abs(to - offset);
+        const toward = Math.max(0, leaves ? pace : -pace);
         slide = surface.animate(
           { transform: [px(offset), px(to)] },
-          {
-            duration: Math.max(
-              SETTLE_MIN_MS,
-              left / Math.max(Math.abs(pace), width / SETTLE_MS),
-            ),
-            // The curve of --ease-enter in tokens.css.
-            easing: "cubic-bezier(0, 0, 0.2, 1)",
-            fill: "forwards",
-          },
+          settle(Math.abs(to - offset), width, toward),
         );
+        // Start now rather than holding the release position until the
+        // browser starts the new animation at the next frame.
+        slide.startTime = performance.now();
         slide.onfinish = land;
         motion = slide;
         held.cancel();
-      }
-      // Closes the keyboard, and commits a field that saves when left.
-      const focused = document.activeElement;
-      if (
-        leaves &&
-        focused instanceof HTMLElement &&
-        surface.contains(focused)
-      ) {
-        focused.blur();
       }
       if (still) land();
     };
@@ -183,8 +229,8 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): () => void {
         giveUp();
         return;
       }
-      const across = touch.clientX - startX;
       if (motion === null) {
+        const across = touch.clientX - startX;
         const along = Math.abs(touch.clientY - startY);
         if (Math.hypot(across, along) <= SLOP_PX) return;
         if (
@@ -196,37 +242,61 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): () => void {
           return;
         }
         width = surface.offsetWidth;
+        // A fast swipe can catch the pane still arriving. Take it where it
+        // is, without letting the entrance resume when this gesture ends.
+        if (typeof surface.getAnimations === "function") {
+          const arrival = surface
+            .getAnimations()
+            .find(
+              (animation) =>
+                "animationName" in animation &&
+                (animation.animationName === "pane-in" ||
+                  animation.animationName === "pane-back"),
+            );
+          if (arrival !== undefined) {
+            origin = surface.getBoundingClientRect().left;
+            arrival.finish();
+          }
+        }
         motion = surface.animate(
-          { transform: ["translateX(0)", "translateX(100%)"] },
-          { duration: TRACK_MS, fill: "both" },
+          { transform: [px(0), px(width)] },
+          { duration: width, fill: "both" },
         );
         motion.pause();
         surface.setAttribute(MOVING, "");
+        onMoving?.(true);
       }
       event.preventDefault();
-      offset = Math.min(width, Math.max(0, across - SLOP_PX));
-      motion.currentTime = (offset / width) * TRACK_MS;
-      const elapsed = event.timeStamp - at;
-      if (elapsed > 0) {
-        // Mostly the latest move, smoothed a little.
-        speed = 0.3 * speed + (0.7 * (touch.clientX - x)) / elapsed;
-        x = touch.clientX;
-        at = event.timeStamp;
-      }
+      // Keep every sample for velocity, but seek only once per display frame.
+      sample(touch, event.timeStamp);
+      frame ??= requestAnimationFrame(draw);
     };
     const onEnd = (event: TouchEvent) => {
-      const pace = event.timeStamp - at > REST_MS ? 0 : speed;
+      const rested = event.timeStamp - at > REST_MS;
+      // The last stretch may arrive only with the lift. A repeated point
+      // isn't a new move and shouldn't slow a flick down.
+      for (const last of event.changedTouches) {
+        if (last.identifier === finger.identifier && last.clientX !== x) {
+          sample(last, event.timeStamp);
+        }
+      }
+      const pace = rested ? 0 : speed;
+      // Only the finger's travel counts, never the pane's entrance.
+      const travel = x - startX - SLOP_PX;
       const far =
         Math.abs(pace) > FLICK_SPEED
-          ? pace > 0 && offset > FLICK_PX
-          : offset > width / 2;
-      lift(far && window.location.href === page, pace);
+          ? pace > 0 && travel > FLICK_PX
+          : travel > width / 2;
+      lift(
+        event.type === "touchend" && far && window.location.href === page,
+        pace,
+      );
     };
 
     letGo = giveUp;
     target.addEventListener("touchmove", onMove, { passive: false, signal });
     target.addEventListener("touchend", onEnd, { signal });
-    target.addEventListener("touchcancel", giveUp, { signal });
+    target.addEventListener("touchcancel", onEnd, { signal });
   };
 
   const onStart = (event: TouchEvent) => {
@@ -242,15 +312,15 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): () => void {
   };
 
   surface.addEventListener("touchstart", onStart, { passive: true });
+  window.addEventListener("blur", cancel);
   // iOS decides as a finger lands whether the page may cancel the rest of its
   // touch, from the listeners there by then (WebKit bug 184250).
   surface.addEventListener("touchmove", keepCancelable, { passive: false });
   return () => {
     surface.removeEventListener("touchstart", onStart);
     surface.removeEventListener("touchmove", keepCancelable);
-    // Without a motion there is nothing to slide back.
-    clear();
-    letGo?.();
+    window.removeEventListener("blur", cancel);
+    cancel();
   };
 }
 
@@ -267,7 +337,9 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): () => void {
  * address changes on the way.
  *
  * While it is away from its place the surface has `data-edge-back`, for the
- * styles that show what lies behind it. Its movement is a Web Animation of
+ * styles that show what lies behind it. A stable `onMoving` can mount that
+ * content for just the swipe, including its slide home on cancellation.
+ * Its movement is a Web Animation of
  * `transform`, so no inline style is written. With reduced motion it follows
  * the finger, but nothing slides once the finger lifts.
  */
@@ -275,6 +347,7 @@ export function useEdgeBack(
   surface: RefObject<HTMLElement | null>,
   enabled: boolean,
   onBack: () => void,
+  onMoving?: (moving: boolean) => void,
 ): void {
   const back = useEffectEvent(() => {
     // The effect below ends a little after the render that disables it.
@@ -286,8 +359,12 @@ export function useEdgeBack(
   useEffect(() => {
     const element = surface.current;
     if (!enabled || element === null || !inIosApp()) return;
-    return trackEdgeSwipes(element, () => {
-      back();
-    });
-  }, [surface, enabled]);
+    return trackEdgeSwipes(
+      element,
+      () => {
+        back();
+      },
+      onMoving,
+    );
+  }, [surface, enabled, onMoving]);
 }

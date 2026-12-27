@@ -17,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
 } from "react";
 
@@ -34,7 +35,8 @@ import {
   useMessageCursor,
   useRouteParam,
 } from "../shell/navigation";
-import { Button, cn, useQuickActions } from "../../ui";
+import { useWide } from "../shell/useWide";
+import { Badge, Button, cn, DetailSheet, useQuickActions } from "../../ui";
 import { AccountChoiceCard } from "./AccountChoiceCard";
 import { actorName } from "./actors";
 import { captureAnchors, restoreAnchors, type Anchor } from "./anchor";
@@ -82,11 +84,13 @@ import { useMessageLink } from "./useMessageLink";
  * The header's status line while the bot is busy: a quiet label beside a dot
  * in the state color. An idle bot shows none.
  */
+interface ActivityState {
+  readonly label: string;
+  readonly dot: string;
+}
+
 const activityStates: Readonly<
-  Record<
-    Exclude<Activity, "idle">,
-    { readonly label: string; readonly dot: string }
-  >
+  Record<Exclude<Activity, "idle">, ActivityState>
 > = {
   replying: { label: "Replying", dot: "bg-thinking" },
   running: { label: "Running", dot: "bg-working" },
@@ -268,20 +272,187 @@ function worded({ text }: { readonly text: string }): boolean {
 }
 
 /** A group chat's icon: several bots answer there, not one. */
-function GroupAvatar({ size = "md" }: { readonly size?: "md" | "lg" }) {
+function GroupAvatar() {
   return (
     <span
       aria-hidden="true"
-      className={cn(
-        `
-          flex shrink-0 items-center justify-center rounded-full bg-muted
-          text-muted-foreground
-        `,
-        size === "md" ? "h-8 w-8" : "h-10 w-10",
-      )}
+      className="
+        flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted
+        text-muted-foreground
+        sm:h-10 sm:w-10
+      "
     >
-      <Users className={cn(size === "md" ? "size-4" : "size-5")} />
+      <Users
+        className="
+          size-4
+          sm:size-5
+        "
+      />
     </span>
+  );
+}
+
+function StatusLine({ status }: { readonly status: ActivityState }) {
+  return (
+    <span
+      className="
+        flex max-w-full shrink-0 items-center gap-2
+        max-sm:gap-1
+      "
+    >
+      <span
+        aria-hidden="true"
+        className={cn("h-2 w-2 shrink-0 rounded-full", status.dot)}
+      />
+      <span className="truncate">{status.label}</span>
+    </span>
+  );
+}
+
+/** On a phone, let a status that wraps use the space below the avatar. */
+function HeadingLines({
+  avatar,
+  title,
+  subtitle,
+  status,
+}: {
+  readonly avatar: ReactNode;
+  readonly title: ReactNode;
+  readonly subtitle: ReactElement | null;
+  readonly status: ActivityState | null;
+}) {
+  return (
+    <>
+      <span
+        className={cn(
+          "shrink-0",
+          subtitle && status && "max-sm:self-start max-sm:pt-1",
+        )}
+      >
+        {avatar}
+      </span>
+      <span className="flex min-w-0 flex-col">
+        {title}{" "}
+        {subtitle || status ? (
+          <span
+            className={cn(
+              `
+                flex min-w-0 items-center gap-x-2 text-xs font-normal
+                text-muted-foreground
+                max-sm:flex-wrap
+              `,
+              subtitle && "max-sm:-ml-8",
+            )}
+          >
+            {subtitle ? (
+              <span
+                className="
+                  flex min-w-0 items-center gap-1
+                  max-sm:ml-8
+                "
+              >
+                {subtitle}
+              </span>
+            ) : null}{" "}
+            {status && <StatusLine status={status} />}
+          </span>
+        ) : null}
+      </span>
+    </>
+  );
+}
+
+/** On a phone, open the full roster instead of squeezing names into one line. */
+function ParticipantsButton({
+  headingId,
+  title,
+  participants,
+  status,
+}: {
+  readonly headingId: string;
+  readonly title: string;
+  readonly participants: readonly Participant[];
+  readonly status: ActivityState | null;
+}) {
+  const [shown, setShown] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const count = `${String(participants.length)} bots`;
+  return (
+    <>
+      <h2 id={headingId} aria-label={title} className="min-w-0 flex-1">
+        <Button
+          variant="ghost"
+          ref={trigger}
+          aria-haspopup="dialog"
+          aria-expanded={shown}
+          onClick={() => {
+            setShown(true);
+          }}
+          className="
+            -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
+            sm:gap-3
+          "
+        >
+          <HeadingLines
+            avatar={<GroupAvatar />}
+            title={
+              <bdi className="truncate text-lg font-semibold">{title}</bdi>
+            }
+            subtitle={
+              <>
+                {count}
+                <ChevronDown aria-hidden="true" className="size-4 shrink-0" />
+              </>
+            }
+            status={status}
+          />{" "}
+          <span className="sr-only">Show participants</span>
+        </Button>
+      </h2>
+      {shown ? (
+        <DetailSheet
+          title={
+            <bdi>
+              <PlainText text={title} strict />
+            </bdi>
+          }
+          description={`${count}. The lead answers by default.`}
+          returnFocus={trigger}
+          onClose={() => {
+            setShown(false);
+          }}
+        >
+          {status ? (
+            <p className="text-base wrap-anywhere text-muted-foreground">
+              <PlainText text={status.label} strict />
+            </p>
+          ) : null}
+          <ul
+            aria-label="Participants"
+            tabIndex={0}
+            className="
+              flex flex-col gap-1 rounded-lg font-medium
+              focus-visible:outline-ring
+            "
+          >
+            {participants.map(({ id, name, label }, index) => (
+              <li key={id} className="flex items-center gap-3 py-2">
+                <BotAvatar name={name || "Unknown bot"} size="lg" />
+                <bdi className="min-w-0 flex-1 text-lg wrap-anywhere">
+                  <PlainText text={label} strict />
+                </bdi>
+                {index === 0 ? (
+                  <>
+                    {" "}
+                    <Badge variant="secondary">Lead</Badge>
+                  </>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </DetailSheet>
+      ) : null}
+    </>
   );
 }
 
@@ -759,7 +930,7 @@ export function Conversation({
   readonly visible?: boolean;
 }) {
   const headingId = useId();
-  const subtitleId = useId();
+  const wide = useWide();
   const profiles = useContext(ProfileContext);
   const scroller = useRef<HTMLDivElement>(null);
   const runway = useRef<HTMLDivElement>(null);
@@ -1528,17 +1699,6 @@ export function Conversation({
       </Button>
     ) : null;
 
-  const statusLine =
-    status === null ? null : (
-      <span className="flex max-w-full shrink-0 items-center gap-2">
-        <span
-          aria-hidden="true"
-          className={cn("h-2 w-2 shrink-0 rounded-full", status.dot)}
-        />
-        <span className="truncate">{status.label}</span>
-      </span>
-    );
-
   return (
     <section
       aria-labelledby={headingId}
@@ -1564,10 +1724,6 @@ export function Conversation({
             <h2 id={headingId} aria-label={bot.name} className="min-w-0 flex-1">
               <Button
                 variant="ghost"
-                aria-label={`Open profile for ${bot.name}`}
-                aria-describedby={
-                  room === undefined && status === null ? undefined : subtitleId
-                }
                 aria-haspopup="dialog"
                 disabled={!profiles?.online}
                 onClick={(event) => {
@@ -1581,53 +1737,41 @@ export function Conversation({
                   sm:gap-3
                 "
               >
-                <BotAvatar name={bot.name} photo={photo} size="header" />
-                <span className="flex min-w-0 flex-col">
-                  <span className="flex items-center gap-1">
-                    <span className="truncate text-lg font-semibold">
-                      {bot.name}
+                <span className="sr-only">Open profile for</span>{" "}
+                <HeadingLines
+                  avatar={
+                    <BotAvatar name={bot.name} photo={photo} size="header" />
+                  }
+                  title={
+                    <span className="flex items-center gap-1">
+                      <span className="truncate text-lg font-semibold">
+                        {bot.name}
+                      </span>
+                      <ChevronDown
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-muted-foreground"
+                      />
                     </span>
-                    <ChevronDown
-                      aria-hidden="true"
-                      className="size-4 shrink-0 text-muted-foreground"
-                    />
-                  </span>
-                  {room === undefined && status === null ? null : (
-                    <span
-                      id={subtitleId}
-                      className="
-                        flex min-w-0 items-center gap-x-2 text-xs font-normal
-                        text-muted-foreground
-                        max-sm:flex-wrap
-                      "
-                    >
-                      {room === undefined ? null : (
-                        <span className="truncate">{title}</span>
-                      )}
-                      {statusLine}
-                    </span>
-                  )}
-                </span>
+                  }
+                  subtitle={
+                    room === undefined ? null : (
+                      <span className="truncate">{title}</span>
+                    )
+                  }
+                  status={status}
+                />
               </Button>
             </h2>
+          ) : !wide && visible ? (
+            <ParticipantsButton
+              headingId={headingId}
+              title={title}
+              participants={participants}
+              status={status}
+            />
           ) : (
             <>
-              <span
-                className="
-                  flex
-                  sm:hidden
-                "
-              >
-                <GroupAvatar />
-              </span>
-              <span
-                className="
-                  hidden
-                  sm:flex
-                "
-              >
-                <GroupAvatar size="lg" />
-              </span>
+              <GroupAvatar />
               <div className="flex min-w-0 flex-1 flex-col">
                 <h2
                   id={headingId}
@@ -1639,7 +1783,6 @@ export function Conversation({
                   className="
                     flex min-w-0 items-center gap-x-2 text-xs
                     text-muted-foreground
-                    max-sm:flex-wrap
                   "
                 >
                   <ul
@@ -1653,7 +1796,7 @@ export function Conversation({
                       </li>
                     ))}
                   </ul>
-                  {statusLine}
+                  {status && <StatusLine status={status} />}
                 </div>
               </div>
             </>

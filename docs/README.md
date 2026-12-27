@@ -437,6 +437,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0201](adr/0201-import-a-bot.md) | Import a bot from Hermes Agent or OpenManus | proposed; migrate personality, memories and skills, not the runtime. [Local review and import](documents.md#import-a-bot) into a new bot with disabled skills drafted; extends 0186 |
 | [0202](adr/0202-mobile-tabs-and-new-chat.md) | Mobile tabs and New chat | proposed; separate Settings tab, feedback on every tab tap, Unread only beside Inbox and a bottom-aligned draft with a recipient sheet on phones; amends 0026, 0074 and 0200 in part |
 | [0203](adr/0203-new-chat-starts-fresh.md) | New chat starts fresh | proposed; offer the most recent exact match separately; supersedes automatic reuse in New chat in 0163 and 0190 |
+| [0204](adr/0204-mobile-conversation-details.md) | Mobile conversation details and selection review | proposed; show group members on tap, return to a filtered Inbox and review checked friends and bots |
 
 ## Adding an ADR
 
