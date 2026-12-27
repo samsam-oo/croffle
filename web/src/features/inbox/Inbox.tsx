@@ -82,7 +82,7 @@ export function InboxButton({
             ring-2 ring-sidebar
           `,
           mobile
-            ? "-top-2 left-4"
+            ? "-top-3 left-4"
             : `
               -top-1 left-5
               pointer-coarse:top-1 pointer-coarse:left-6
