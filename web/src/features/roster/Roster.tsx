@@ -97,6 +97,41 @@ function matchingThreads(threads: readonly SharedThread[], query: string) {
   );
 }
 
+/**
+ * A people poll can see a new room before the tree has its ordering ID.
+ * Show it immediately, and request one refresh for each new batch. An older
+ * engine may never supply IDs, even as the threads and tree keep updating.
+ */
+function useUnmappedRooms(
+  engine: Engine,
+  threads: readonly SharedThread[] | undefined,
+  rooms: ReadonlyMap<number, SharedThread>,
+) {
+  const missing = useMemo(() => {
+    if (threads === undefined || threads.length === rooms.size) return;
+    const byId = new Map<string, SharedThread>();
+    for (const thread of threads) byId.set(thread.id, thread);
+    for (const thread of rooms.values()) byId.delete(thread.id);
+    return byId;
+  }, [threads, rooms]);
+  const requested = useRef<typeof missing>(undefined);
+  const ready = engine.status === "online" && engine.tree !== undefined;
+  const { refresh } = engine;
+  useEffect(() => {
+    if (!ready) return;
+    const previous = requested.current;
+    requested.current = missing;
+    if (missing === undefined) return;
+    for (const id of missing.keys()) {
+      if (!previous?.has(id)) {
+        refresh();
+        break;
+      }
+    }
+  }, [ready, missing, refresh]);
+  return missing;
+}
+
 /** What the last change did, and how to take it back. */
 interface Outcome {
   readonly text: string;
@@ -184,7 +219,8 @@ function treeKeys(
  * that no chats were related goes away by itself.
  * Rows open chats; their actions rename, pin, and archive.
  * Dragging reorders rows, moves chats and folders, and pins or unpins
- * chats; see `useTreeDrag`. A line ends the pinned chats: a chat
+ * chats; shared rooms only reorder at the top level. See `useTreeDrag`.
+ * A line ends the pinned chats: a chat
  * dropped just above it or on their heading is pinned, one dropped just
  * below it or on the free space under the list unpinned, and neither moves
  * otherwise. With nothing pinned, the heading and line show only during a
@@ -228,7 +264,7 @@ export function Roster({
   readonly tree: ChatTree;
   /** The open chat. */
   readonly selectedId: number | null;
-  /** Human conversations have their own IDs and are never tree drag targets. */
+  /** Rooms open by their shared IDs and reorder by their private tree IDs. */
   readonly shared?: {
     readonly threads: readonly SharedThread[];
     readonly selected: string | null;
@@ -372,9 +408,10 @@ export function Roster({
     return shown;
   }, [summaries, asking]);
   const explorer = useMemo(
-    () => explore(tree, bots, states),
-    [tree, bots, states],
+    () => explore(tree, bots, states, shared?.threads),
+    [tree, bots, states, shared?.threads],
   );
+  const unmapped = useUnmappedRooms(engine, shared?.threads, explorer.rooms);
   useUnreadBadge(appBadge, explorer.chats, unread, shared?.threads);
   const folderUnread = useMemo(() => {
     const totals = new Map<number, number>();
@@ -521,7 +558,11 @@ export function Roster({
   };
 
   /** Archives an item shown at row `key`, `title`, offering to undo it. */
-  const archive = (item: ChatRoot, title: string, key: RowKey) => {
+  const archive = (
+    kind: "chat" | "folder",
+    { id, title }: ChatRoom | ChatFolder,
+    key: RowKey,
+  ) => {
     const rows = scroller.current === null ? [] : rowsIn(scroller.current);
     const at = rows.findIndex((row) => row.dataset["treeRow"] === key);
     // The folder's list item contains its entire subtree.
@@ -530,7 +571,7 @@ export function Roster({
     while (branch?.contains(rows[after] ?? null)) after += 1;
     const next = rows[after] ?? rows[at - 1];
     leaving.current = { key, next: next?.dataset["treeRow"] };
-    const change = { op: "archive", kind: item.kind, id: item.id } as const;
+    const change = { op: "archive", kind, id } as const;
     run([{ ...change, archived: true }], {
       text: `Archived ${title}`,
       undo: {
@@ -541,7 +582,7 @@ export function Roster({
     });
   };
 
-  const rename = (kind: ChatRoot["kind"], id: number) => {
+  const rename = (kind: "chat" | "folder", id: number) => {
     setDialog({ op: "rename", kind, id });
   };
 
@@ -575,7 +616,7 @@ export function Roster({
           label: "Archive",
           icon: Archive,
           onSelect: () => {
-            archive({ kind: "chat", id: chat.id }, chat.title, key);
+            archive("chat", chat, key);
           },
         },
       ];
@@ -595,11 +636,7 @@ export function Roster({
             label: "Archive",
             icon: Archive,
             onSelect: () => {
-              archive(
-                { kind: "folder", id: folder.id },
-                folder.title,
-                folderKey(folder.id),
-              );
+              archive("folder", folder, folderKey(folder.id));
             },
           },
         ]
@@ -682,10 +719,47 @@ export function Roster({
         onClose={
           canChange
             ? () => {
-                archive(item, chat.title, key);
+                archive("chat", chat, key);
               }
             : undefined
         }
+      />
+    );
+  };
+
+  /** Only a room in the ordered list has a tree item, never a search hit. */
+  const roomRow = (thread: SharedThread, item?: ChatRoot) => {
+    if (shared === undefined) return null;
+    const { id, title, summary, unread, pending } = thread;
+    const open = () => {
+      shared.open(id);
+    };
+    return (
+      <TreeRow
+        key={`shared:${id}`}
+        rowKey={item === undefined ? `shared:${id}` : itemKey(item)}
+        title={title}
+        owner={compact ? summary : undefined}
+        current={shared.selected === id}
+        selectedRef={selectedRef}
+        unread={unread}
+        state={pending ? "asking" : "idle"}
+        description={summary}
+        details={
+          compact
+            ? undefined
+            : { state: "idle", preview: summary, createdAtMs: 0 }
+        }
+        icon={<ThreadAvatar thread={thread} large={!compact} />}
+        {...(item === undefined ? {} : dragOf(item))}
+        onActivate={(mouseClick) => {
+          if (mouseClick) shared.open(id, true);
+          else open();
+        }}
+        onQuick={openQuick}
+        actions={() => [
+          { label: "Open chat", icon: MessageSquare, onSelect: open },
+        ]}
       />
     );
   };
@@ -711,6 +785,17 @@ export function Roster({
           ref={drag.cardRef}
           icon={folderIcon(folder)}
           title={folder.title}
+        />
+      );
+    }
+    if (item.kind === "room") {
+      const thread = explorer.rooms.get(item.id);
+      return thread === undefined ? null : (
+        <LiftedRow
+          ref={drag.cardRef}
+          icon={<ThreadAvatar thread={thread} large={!compact} />}
+          title={thread.title}
+          detail={thread.summary}
         />
       );
     }
@@ -796,6 +881,10 @@ export function Roster({
         const folder = explorer.folders.get(item.id);
         return folder === undefined ? null : folderRow(folder);
       }
+      if (item.kind === "room") {
+        const thread = explorer.rooms.get(item.id);
+        return thread === undefined ? null : roomRow(thread, item);
+      }
       const chat = explorer.chats.get(item.id);
       return chat === undefined ? null : chatRow(chat, section);
     });
@@ -866,51 +955,21 @@ export function Roster({
     return places;
   };
 
-  const sharedRows =
-    shared === undefined
-      ? undefined
-      : matchingThreads(shared.threads, query).map((thread) => {
-          const { id, title, summary, unread, pending } = thread;
-          const open = () => {
-            shared.open(id);
-          };
-          return (
-            <TreeRow
-              key={`shared:${id}`}
-              rowKey={`shared:${id}`}
-              title={title}
-              owner={compact ? summary : undefined}
-              current={shared.selected === id}
-              selectedRef={selectedRef}
-              unread={unread}
-              state={pending ? "asking" : "idle"}
-              description={summary}
-              details={
-                compact
-                  ? undefined
-                  : { state: "idle", preview: summary, createdAtMs: 0 }
-              }
-              icon={<ThreadAvatar thread={thread} large={!compact} />}
-              onActivate={(mouseClick) => {
-                if (mouseClick) shared.open(id, true);
-                else open();
-              }}
-              onQuick={openQuick}
-              actions={() => [
-                { label: "Open chat", icon: MessageSquare, onSelect: open },
-              ]}
-            />
-          );
-        });
-  const hasShared = sharedRows !== undefined && sharedRows.length > 0;
-  const pinned = rowsOf("pinned");
+  const sharedResults =
+    results === null || shared === undefined
+      ? []
+      : matchingThreads(shared.threads, query);
+  const pinned = results === null ? rowsOf("pinned") : [];
   const roots = explorer.items("loose");
-  const loose = rowsOf("loose", roots);
-  if (hasShared) {
-    // Shared rooms have no place in the engine order. Keep leading folders
-    // ahead of them without changing any manually ordered siblings.
-    const firstChat = roots.findIndex((item) => item.kind === "chat");
-    loose.splice(firstChat < 0 ? loose.length : firstChat, 0, ...sharedRows);
+  const loose = results === null ? rowsOf("loose", roots) : [];
+  if (results === null && unmapped !== undefined) {
+    // Until the tree catches up, show new rooms after leading folders.
+    const firstChat = roots.findIndex((item) => item.kind !== "folder");
+    loose.splice(
+      firstChat < 0 ? loose.length : firstChat,
+      0,
+      ...Array.from(unmapped.values(), (thread) => roomRow(thread)),
+    );
   }
   const pinning = drag.pinTarget === true;
   const unpinning = drag.pinTarget === false;
@@ -1212,7 +1271,7 @@ export function Roster({
           }}
         >
           {results !== null ? (
-            results.length === 0 && !hasShared ? (
+            results.length === 0 && sharedResults.length === 0 ? (
               <p
                 className="
                   px-3 py-2 text-sm text-muted-foreground
@@ -1223,7 +1282,7 @@ export function Roster({
               </p>
             ) : (
               <ul aria-label="Search results" className="flex flex-col">
-                {sharedRows}
+                {sharedResults.map((thread) => roomRow(thread))}
                 {results.map((chat) => chatRow(chat, null))}
               </ul>
             )

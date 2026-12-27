@@ -15,32 +15,29 @@ use crate::chat::tree::{self, Entry, Item};
 /// of items now pinned or archived: neither changes their placement.
 const PARENTS: &str = concat!(
     "WITH hidden AS (SELECT id FROM croffle.archived_chat_folders) \
-     SELECT false, s.id, s.folder_id FROM croffle.sessions s \
+     SELECT 0 AS kind, s.id, s.folder_id FROM croffle.sessions s \
      WHERE NOT s.channel_only AND ($1 OR (NOT s.archived AND NOT s.pinned \
          AND NOT EXISTS (SELECT 1 FROM hidden WHERE id = s.folder_id) \
          AND (NOT s.is_primary OR s.folder_id IS NOT NULL OR s.title <> 'General' OR ",
     tree::activity!(),
     " > 0))) \
      UNION ALL \
-     SELECT true, f.id, f.parent_id FROM croffle.chat_folders f \
-     WHERE $1 OR NOT EXISTS (SELECT 1 FROM hidden WHERE id = f.id)",
+     SELECT 1, f.id, f.parent_id FROM croffle.chat_folders f \
+     WHERE $1 OR NOT EXISTS (SELECT 1 FROM hidden WHERE id = f.id) \
+     UNION ALL \
+     SELECT 2, roster_id, NULL FROM croffle.roster_rooms",
 );
 
-/// Folder flag and ID: a chat and a folder can share a number.
-type Key = (bool, i64);
-type Parents = HashMap<Key, Option<i64>>;
-
-fn key(entry: Entry) -> Key {
-    (entry.kind == Item::Folder, entry.id)
-}
+/// Chats, folders and rooms can all share an ID.
+type Parents = HashMap<Entry, Option<i64>>;
 
 async fn parents(tx: &mut Transaction<'_, Postgres>, undo: bool) -> Result<Parents, Fault> {
-    let mut rows = sqlx::query_as::<_, (bool, i64, Option<i64>)>(PARENTS)
+    let mut rows = sqlx::query_as::<_, (Item, i64, Option<i64>)>(PARENTS)
         .bind(undo)
         .fetch(&mut **tx);
     let mut parents = HashMap::new();
-    while let Some((folder, id, parent)) = rows.try_next().await? {
-        parents.insert((folder, id), parent);
+    while let Some((kind, id, parent)) = rows.try_next().await? {
+        parents.insert(Entry { kind, id }, parent);
     }
     Ok(parents)
 }
@@ -74,14 +71,20 @@ pub(super) async fn arrange(
     made: &[i64],
 ) -> Result<Vec<Placement>, Fault> {
     let visible = parents(tx, false).await?;
-    if !visible.keys().any(|&(folder, _)| folder) {
+    if !visible.keys().any(|entry| entry.kind == Item::Folder) {
         return Ok(Vec::new());
     }
     let mut order = tree::entries(tx).await?;
-    let watched: HashSet<Key> = filed
+    let watched = filed
         .iter()
-        .map(|&id| (false, id))
-        .chain(made.iter().map(|&id| (true, id)))
+        .map(|&id| Entry {
+            kind: Item::Chat,
+            id,
+        })
+        .chain(made.iter().map(|&id| Entry {
+            kind: Item::Folder,
+            id,
+        }))
         .collect();
     let placements = plan(&order, &visible, &watched);
     if placements.iter().any(|p| p.before != p.after) {
@@ -94,27 +97,22 @@ pub(super) async fn arrange(
     Ok(placements)
 }
 
-/// Read each parent's slots twice, folders then chats. Only slots of that
-/// parent can be filled, and each kind keeps its original relative order.
-fn plan(order: &[Entry], visible: &Parents, watched: &HashSet<Key>) -> Vec<Placement> {
+/// Fill only each parent's own slots, folders first. Chats and shared
+/// rooms stay interleaved in their original relative order.
+fn plan(order: &[Entry], visible: &Parents, watched: &HashSet<Entry>) -> Vec<Placement> {
     let mut siblings: HashMap<Option<i64>, Vec<usize>> = HashMap::new();
-    for (slot, &entry) in order.iter().enumerate() {
-        if let Some(&parent) = visible.get(&key(entry)) {
+    for (slot, entry) in order.iter().enumerate() {
+        if let Some(&parent) = visible.get(entry) {
             siblings.entry(parent).or_default().push(slot);
         }
     }
     let mut placements = Vec::new();
     for (parent, slots) in siblings {
-        let of_kind = |kind| {
-            slots
-                .iter()
-                .copied()
-                .filter(move |&i| order[i].kind == kind)
-        };
-        let sorted = of_kind(Item::Folder).chain(of_kind(Item::Chat));
-        for (from, &to) in sorted.zip(&slots) {
+        let folders = slots.iter().filter(|&&i| order[i].kind == Item::Folder);
+        let chats = slots.iter().filter(|&&i| order[i].kind != Item::Folder);
+        for (&from, &to) in folders.chain(chats).zip(&slots) {
             let entry = order[from];
-            if from != to || watched.contains(&key(entry)) {
+            if from != to || watched.contains(&entry) {
                 placements.push(Placement {
                     kind: entry.kind,
                     id: entry.id,
@@ -143,7 +141,7 @@ pub(super) async fn restore(
     for p in placements {
         if p.after >= len
             || order[len - 1 - p.after] != p.entry()
-            || current.get(&key(p.entry())) != Some(&p.parent)
+            || current.get(&p.entry()) != Some(&p.parent)
         {
             return Err(Fault::Conflict);
         }

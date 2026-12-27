@@ -463,6 +463,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0219](adr/0219-import-detected-node-bots.md) | Import only detected bots from a node | proposed; no path prompt. Select a single match automatically or choose among bots by name. Amends 0206 and 0213 in part |
 | [0220](adr/0220-chat-details.md) | Chat details | proposed; open a separate page from the title and remove the room instruction editor. Supersedes 0188 and 0204 in part |
 | [0221](adr/0221-closed-shared-chats.md) | Closed shared chats | proposed; leave in one tap from Chat details, view history in Archived chats |
+| [0222](adr/0222-private-order-for-shared-rooms.md) | Private order for shared rooms | proposed; reorder rooms among top-level chats and folders across one account's devices |
 
 ## Adding an ADR
 

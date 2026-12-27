@@ -104,6 +104,7 @@ export interface TreeDrag {
 
 /** The title of an item the explorer shows, else null. */
 function titleOf(explorer: Explorer, item: ChatRoot): string | null {
+  if (item.kind === "room") return explorer.rooms.get(item.id)?.title ?? null;
   const shown = item.kind === "folder" ? explorer.folders : explorer.chats;
   return shown.get(item.id)?.title ?? null;
 }
@@ -135,22 +136,29 @@ function targetsIn(
   };
 }
 
-/** The center of an adjacent chat means crossing it, not the current seam. */
-function markAt({ above, below }: Targets, at: number, item: ChatRoot): Mark {
+/** Unless filing, the center of an adjacent row means crossing it. */
+function markAt(
+  { above, below }: Targets,
+  at: number,
+  held: ChatRoot,
+  item: ChatRoot,
+): Mark {
   if (at < 1 / 3) return "before";
   if (at >= 2 / 3) return "after";
-  if (item.kind === "folder") return "into";
-  if (above?.kind === "chat" && above.id === item.id) return "before";
-  if (below?.kind === "chat" && below.id === item.id) return "after";
+  if (item.kind === "folder" && held.kind !== "room") return "into";
+  if (above?.kind === item.kind && above.id === item.id) return "before";
+  if (below?.kind === item.kind && below.id === item.id) return "after";
   return at < 0.5 ? "before" : "after";
 }
 
 /**
  * Paste into a folder, or out of it on the folder it is in already;
- * otherwise paste below the row.
+ * otherwise paste below the row. Rooms always paste below.
  */
 function pasteMark(explorer: Explorer, held: ChatRoot, item: ChatRoot): Mark {
-  return item.kind === "folder" && explorer.sectionOf(held) !== item.id
+  return item.kind === "folder" &&
+    held.kind !== "room" &&
+    explorer.sectionOf(held) !== item.id
     ? "into"
     : "after";
 }
@@ -256,7 +264,7 @@ function spotAt(
     typeof previous === "object" && previous?.key === key ? previous : null;
   const item = sameRow?.item ?? keyItem(key);
   if (item === null) return null;
-  const mark = gap === undefined ? markAt(targets, at, item) : "after";
+  const mark = gap === undefined ? markAt(targets, at, held, item) : "after";
   if (sameRow?.mark === mark) return sameRow;
   return changesOn(explorer, held, item, mark).length === 0
     ? null
@@ -308,10 +316,10 @@ function placeOf(items: readonly ChatRoot[], item: ChatRoot): number {
 }
 
 /**
- * Moves chats and folders by dragging their rows: a mouse or pen after a
+ * Moves chats, folders and rooms by dragging: a mouse or pen after a
  * small movement, a finger after a long press (a quick swipe still scrolls).
  * A drop lands above or below the row it rests on, in that row's section,
- * or in a folder when dropped on the middle of its row. On an area marked by
+ * or in a folder on its middle third (except rooms). On an area marked by
  * `bindPin` a chat is only pinned or unpinned. An item resting on a
  * collapsed folder opens it after a moment. The keyboard cuts the focused
  * row with Ctrl/Cmd+X and pastes it on another with Ctrl/Cmd+V (see
@@ -764,8 +772,11 @@ export function useTreeDrag({
           event.preventDefault();
           setMoving({ held: item, by: "keys" });
           setSpot(null);
+          const title = titleOf(explorer, item) ?? "this item";
           setAnnouncement(
-            `Cut ${titleOf(explorer, item) ?? "this item"}. Press ${PASTE} on a folder to move it there, on the folder it is in to take it out, or on another row to move it below, or Escape to cancel.`,
+            item.kind === "room"
+              ? `Cut ${title}. Press ${PASTE} on another top-level row to move it below, or Escape to cancel.`
+              : `Cut ${title}. Press ${PASTE} on a folder to move it there, on the folder it is in to take it out, or on another row to move it below, or Escape to cancel.`,
           );
         } else if (letter === "v" && live?.by === "keys") {
           event.preventDefault();

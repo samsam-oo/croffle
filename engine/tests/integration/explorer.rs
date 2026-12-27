@@ -1,7 +1,7 @@
 //! The chat list end to end: `GET`/`POST /api/chat/tree` list and change
 //! every chat and folder for any active device, each bot keeps exactly one
 //! primary chat, chats with the same members are independent, nested
-//! folders hold any chats, chats and folders share one persisted order,
+//! folders hold any chats, and shared rooms join their persisted order,
 //! the upgrade flattens the folders bots and groups once had, and untitled
 //! chats read their first message as title (automatic titles are tested in
 //! `titles`). A group message is
@@ -214,6 +214,47 @@ impl Env {
     async fn group(&self, lead: i64, members: &[i64], title: &str) -> i64 {
         self.change(json!({"op": "chat", "bot_id": lead, "members": members, "title": title, "folder_id": null}))
             .await
+    }
+
+    /// An open shared room, identified by its public timeline ID.
+    async fn room(&self, title: &str) -> Value {
+        let body = json!({"op":"create", "title":title, "bot_id":null, "allow_bots":false});
+        let response = self.post("/api/people", &body).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        serde_json::from_str::<Value>(&response.body).expect("room")["room"].take()
+    }
+
+    /// Read the persisted tree as a second device on a fresh API instance.
+    async fn reopened_tree(&self) -> Value {
+        let token = self
+            .auth
+            .issue(Kind::Device)
+            .await
+            .expect("issue pairing token");
+        let second = self
+            .auth
+            .redeem(
+                &token,
+                Kind::Device,
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 3)),
+            )
+            .await
+            .expect("redeem pairing token");
+        let restarted = TestServer::serve(
+            http::router(AppState::with_ai(self.pool.clone(), self.ai.clone())),
+            IngressPolicy::default(),
+        )
+        .await;
+        let response = support::request(
+            restarted.addr(),
+            "GET",
+            TREE,
+            &[&format!("Authorization: Bearer {}", second.key)],
+        )
+        .await;
+        restarted.stop().await;
+        assert_eq!(response.status, 200, "{response:?}");
+        serde_json::from_str(&response.body).expect("JSON tree")
     }
 
     /// A new folder.
@@ -1171,37 +1212,7 @@ async fn chats_and_folders_reorder_together_and_stay_ordered() {
         assert_eq!(chats[&id]["folder_id"], json!(place), "{}", chats[&id]);
     }
 
-    // Kept for another device and across a restarted API.
-    let token = env
-        .auth
-        .issue(Kind::Device)
-        .await
-        .expect("issue pairing token");
-    let second = env
-        .auth
-        .redeem(
-            &token,
-            Kind::Device,
-            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 3)),
-        )
-        .await
-        .expect("redeem pairing token");
-    let restarted = TestServer::serve(
-        http::router(AppState::with_ai(env.pool.clone(), env.ai.clone())),
-        IngressPolicy::default(),
-    )
-    .await;
-    let response = support::request(
-        restarted.addr(),
-        "GET",
-        TREE,
-        &[&format!("Authorization: Bearer {}", second.key)],
-    )
-    .await;
-    assert_eq!(response.status, 200, "{response:?}");
-    let seen: Value = serde_json::from_str(&response.body).expect("JSON tree");
-    assert_eq!(order_of(&seen), ordered);
-    restarted.stop().await;
+    assert_eq!(order_of(&env.reopened_tree().await), ordered);
 
     // New items lead and move like any other.
     let later = env.folder("Later").await;
@@ -1260,6 +1271,82 @@ async fn chats_and_folders_reorder_together_and_stay_ordered() {
     }
     assert_eq!(env.tree().await, before, "nothing refused changed the tree");
     assert_eq!(env.tree_events().await, events, "nor emitted an event");
+    env.finish().await;
+}
+
+/// Shared rooms are peers of folders and bot groups, not chats that can
+/// be filed or edited. IDs can coincide across all three kinds.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_rooms_reorder_with_folders_and_bot_groups_across_devices() {
+    let env = Env::start().await;
+    let (bot, primary) = env.bot("Bea").await;
+    let group = env.group(env.bot, &[env.bot, bot], "Bots").await;
+    let b = env.room("Second").await;
+    let a = env.room("First").await;
+    let folder = env.folder("Work").await;
+    let tree = env.tree().await;
+    let rooms = by_id(&tree["rooms"]);
+    let room = |id| ("room".to_owned(), id);
+    let key = |public: &Value| {
+        rooms
+            .iter()
+            .find_map(|(&id, row)| (row["room_id"] == *public).then_some(id))
+            .expect("shared room in tree")
+    };
+    let first = key(&a);
+    let second = key(&b);
+    assert_eq!(second, folder);
+    assert_eq!(second, env.session);
+    assert_eq!(first, primary);
+    let mut ordered = [
+        folder_item(folder),
+        room(first),
+        room(second),
+        chat_item(group),
+        chat_item(primary),
+        chat_item(env.session),
+    ];
+    assert_eq!(order_of(&tree), ordered);
+    let events = env.tree_events().await;
+    env.reorder(("room", first), ("folder", folder), false)
+        .await;
+    ordered.swap(0, 1);
+    assert_eq!(order_of(&env.reopened_tree().await), ordered);
+    env.reorder(("folder", folder), ("room", second), true)
+        .await;
+    ordered.swap(1, 2);
+    assert_eq!(env.order().await, ordered);
+    env.reorder(("room", second), ("room", first), false).await;
+    env.reorder(("chat", group), ("room", first), false).await;
+    let before = env.tree().await;
+    assert_eq!(
+        order_of(&before),
+        [
+            room(second),
+            chat_item(group),
+            room(first),
+            folder_item(folder),
+            chat_item(primary),
+            chat_item(env.session),
+        ]
+    );
+    assert_eq!(before["rooms"], tree["rooms"]);
+    assert_eq!(before["chats"], tree["chats"]);
+    assert_eq!(env.tree_events().await, events + 4);
+
+    for body in [
+        json!({"op":"reorder", "kind":"room", "id":first, "target_kind":"room", "target_id":first, "after":true}),
+        json!({"op":"reorder", "kind":"room", "id":group, "target_kind":"folder", "target_id":folder, "after":false}),
+        json!({"op":"reorder", "kind":"chat", "id":group, "target_kind":"room", "target_id":group, "after":true}),
+        json!({"op":"move", "kind":"room", "id":first, "folder_id":folder}),
+        json!({"op":"rename", "kind":"room", "id":first, "title":"Private"}),
+        json!({"op":"archive", "kind":"room", "id":first, "archived":true}),
+        json!({"op":"pin", "kind":"room", "id":first, "pinned":true}),
+    ] {
+        env.refused(body).await;
+    }
+    assert_eq!(env.tree().await, before);
+    assert_eq!(env.tree_events().await, events + 4);
     env.finish().await;
 }
 

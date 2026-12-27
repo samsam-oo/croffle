@@ -26,6 +26,7 @@ import type {
 import { RequestError } from "../connection/http";
 import { useThreads } from "../people/threads";
 import type { Contact, Local } from "../people/types";
+import { roomKey } from "./explorer";
 import { Roster } from "./Roster";
 
 vi.mock(import("../../ios"), async (importOriginal) => ({
@@ -62,6 +63,33 @@ function chat(
 }
 
 const both = { members: [1, 2] } as const;
+
+function thread(id: string, title: string) {
+  return {
+    id,
+    title,
+    avatar: "",
+    summary: "No messages yet",
+    search: title.toLowerCase(),
+    pending: false,
+    unread: 0,
+  };
+}
+
+const weekendId = "abcdef0123456789abcdef0123456789";
+const clubId = "fedcba9876543210fedcba9876543210";
+
+function sharedRooms(
+  threads = [thread(weekendId, "Weekend"), thread(clubId, "Club")],
+) {
+  return {
+    threads,
+    selected: null,
+    hasFriends: true,
+    admin: false,
+    open: vi.fn(),
+  };
+}
 
 /**
  * Loose: Standup (with both bots), folder Work with Notes, and Trip; Launch
@@ -119,6 +147,7 @@ function show(
 ) {
   const onSelect = vi.fn();
   const onNewChat = vi.fn();
+  const refresh = vi.fn();
   const selectedRef = createRef<HTMLButtonElement>();
   const view = (
     now: ChatTree,
@@ -144,7 +173,7 @@ function show(
       grant: vi.fn(),
       revoke: vi.fn(),
       createBot: vi.fn(),
-      refresh: vi.fn(),
+      refresh,
       tree: now,
       changeTree,
     };
@@ -172,6 +201,7 @@ function show(
   return {
     onSelect,
     onNewChat,
+    refresh,
     /** What a device sees after an engine update or a change of chat. */
     update: (
       next: ChatTree,
@@ -263,25 +293,9 @@ describe("Roster", () => {
     expect(onNewChat).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps leading folders ahead of shared rooms and honors later manual order", () => {
-    const { update } = show(undefined, nested, bots, [], new Set(), {
-      shared: {
-        threads: [
-          {
-            id: "room",
-            title: "Weekend",
-            avatar: "",
-            summary: "No messages yet",
-            search: "weekend",
-            pending: false,
-            unread: 0,
-          },
-        ],
-        selected: null,
-        hasFriends: true,
-        admin: false,
-        open: vi.fn(),
-      },
+  it("shows a newly polled room while waiting for its place, refreshing only once", () => {
+    const { update, refresh } = show(undefined, nested, bots, [], new Set(), {
+      shared: sharedRooms([thread(weekendId, "Weekend")]),
     });
     expect(keysOf("Pinned chats")).toEqual(["c:20"]);
     expect(keysOf("Open chats")).toEqual([
@@ -289,14 +303,20 @@ describe("Roster", () => {
       "f:6",
       "c:40",
       "c:30",
-      "shared:room",
+      `shared:${weekendId}`,
       "c:41",
     ]);
 
+    expect(refresh).toHaveBeenCalledOnce();
+    update({ ...nested });
+    expect(refresh).toHaveBeenCalledOnce();
+
     update({
       ...nested,
+      rooms: [{ id: 5, roomId: weekendId }],
       order: [
         { kind: "chat", id: 41 },
+        { kind: "room", id: 5 },
         { kind: "chat", id: 30 },
         { kind: "folder", id: 5 },
         { kind: "folder", id: 6 },
@@ -304,9 +324,10 @@ describe("Roster", () => {
         { kind: "chat", id: 40 },
       ],
     });
+    expect(refresh).toHaveBeenCalledOnce();
     expect(keysOf("Open chats")).toEqual([
-      "shared:room",
       "c:41",
+      roomKey(5),
       "f:5",
       "c:30",
       "f:6",
@@ -1555,6 +1576,119 @@ describe("Roster moves", () => {
     afterEach(() => {
       vi.useRealTimers();
     });
+
+    const folder = { kind: "folder", id: 5 } as const;
+    const weekend = { kind: "room", id: 5 } as const;
+    const club = { kind: "room", id: 30 } as const;
+    const group = { kind: "chat", id: 30 } as const;
+    // Private order IDs can overlap bot chats and folders. Neither the
+    // position in the mapping nor the public room ID identifies a row.
+    const sharedTree = {
+      folders: tree.folders,
+      chats: [],
+      rooms: [
+        { id: 30, roomId: clubId },
+        { id: 5, roomId: weekendId },
+      ],
+      order: [folder, weekend, club],
+    } satisfies ChatTree;
+
+    it.each([
+      ["folder", work, () => row("Weekend"), folder, weekend, "after"],
+      ["room", () => row("Weekend"), work, weekend, folder, "before"],
+    ] as const)(
+      "drags the %s to put Work between two shared rooms",
+      (_, source, target, from, to, edge) => {
+        const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+        const shared = sharedRooms();
+        const { update, onSelect } = show(
+          changeTree,
+          sharedTree,
+          bots,
+          [],
+          new Set(),
+          { shared },
+        );
+        expect(keysOf("Open chats")).toEqual(["f:5", roomKey(5), roomKey(30)]);
+        const drag = lift(source(), 10);
+        drag.over(target());
+        expect(edges()).toEqual([edge]);
+        expect(work()).not.toHaveAttribute("data-drop");
+        expect(changeTree).not.toHaveBeenCalled();
+        drag.drop();
+        expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+          op: "reorder",
+          ...from,
+          target_kind: to.kind,
+          target_id: to.id,
+          after: edge === "after",
+        });
+        expect(edges()).toEqual([]);
+        fireEvent.click(source(), { detail: 1 });
+        expect(shared.open).not.toHaveBeenCalled();
+
+        update({ ...sharedTree, order: [weekend, folder, club] });
+        expect(keysOf("Open chats")).toEqual([roomKey(5), "f:5", roomKey(30)]);
+        fireEvent.click(row("Weekend"));
+        expect(shared.open).toHaveBeenCalledExactlyOnceWith(weekendId);
+        expect(onSelect).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      [
+        "room above another",
+        () => row("Club"),
+        () => row("Weekend"),
+        club,
+        weekend,
+        "before",
+      ],
+      [
+        "room below a bot group",
+        () => row("Club"),
+        standup,
+        club,
+        group,
+        "after",
+      ],
+      [
+        "bot group above a room",
+        standup,
+        () => row("Club"),
+        group,
+        club,
+        "before",
+      ],
+    ] as const)(
+      "moves a %s without changing its kind",
+      (_, source, target, from, to, edge) => {
+        const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+        show(
+          changeTree,
+          {
+            ...sharedTree,
+            chats: [chat(30, "Standup", both)],
+            order: [folder, weekend, club, group],
+          },
+          bots,
+          [],
+          new Set(),
+          { shared: sharedRooms() },
+        );
+        const drag = lift(source(), 10);
+        drag.over(target());
+        expect(edges()).toEqual([edge]);
+        drag.drop();
+        expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+          op: "reorder",
+          ...from,
+          target_kind: to.kind,
+          target_id: to.id,
+          after: edge === "after",
+        });
+      },
+    );
 
     it.each([
       ["chat", trip, 41],

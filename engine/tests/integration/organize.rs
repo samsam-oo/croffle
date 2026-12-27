@@ -523,6 +523,44 @@ async fn organize_sorts_each_level_once_without_filing() {
     env.finish().await;
 }
 
+#[tokio::test]
+async fn organize_keeps_rooms_between_chats_without_disclosing_them_and_undoes_order() {
+    let env = Env::start().await;
+    let folder = env.folder("Filed").await;
+    let older = env.chat("Travel", None).await;
+    let create =
+        json!({"op":"create", "title":"Private meeting", "bot_id":null, "allow_bots":false});
+    let response = env.post("/api/people", &create).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    let public = serde_json::from_str::<Value>(&response.body).expect("room")["room"].take();
+    let newer = env.chat("Recipes", None).await;
+    let before = env.tree().await;
+    let room = before["rooms"][0]["id"].as_i64().expect("room ID");
+    env.fakes.review(r#"{"folders":[]}"#);
+    let id = env.change(json!({"op":"organize"})).await;
+    assert!(id > 0);
+    let prompts = env.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].contains("Private meeting"));
+    assert!(!prompts[0].contains(public.as_str().expect("timeline ID")));
+    let sorted = env.tree().await;
+    assert_eq!(sorted["rooms"], before["rooms"]);
+    assert_eq!(sorted["chats"], before["chats"]);
+    assert_order(
+        &sorted,
+        &[
+            ("folder", folder),
+            ("chat", newer),
+            ("room", room),
+            ("chat", older),
+            ("chat", env.primary),
+        ],
+    );
+    assert_eq!(env.undo(id).await.status, 200);
+    assert_eq!(env.tree().await, before);
+    env.finish().await;
+}
+
 /// Only loose chats reach the model, those with a title first and then the
 /// most recently active; the chats it groups are filed with one event,
 /// everything else stays, and the undo restores all of it once.

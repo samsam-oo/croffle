@@ -58,20 +58,21 @@ export interface ChatFolder {
   readonly archived: boolean;
 }
 
-/** An item of the explorer that the shared order places. */
+/** An item in the account's order. IDs are unique within each kind. */
 export interface ChatRoot {
-  readonly kind: "chat" | "folder";
+  readonly kind: "chat" | "folder" | "room";
   readonly id: number;
 }
 
 /**
- * Every chat and folder of the engine, shared by all devices. `order` lists
- * them all once, chats inside folders included, as last arranged with new
- * ones first; views filter it.
+ * `order` lists every item once, chats inside folders included, as last
+ * arranged with new ones first; views filter it.
  */
 export interface ChatTree {
   readonly chats: readonly ChatRoom[];
   readonly folders: readonly ChatFolder[];
+  /** Private order IDs paired with the room IDs used by People. */
+  readonly rooms?: readonly { readonly id: number; readonly roomId: string }[];
   readonly order?: readonly ChatRoot[];
 }
 
@@ -81,7 +82,8 @@ export interface ChatTree {
  * of `members`, led by `bot_id`. Each is a new chat of its own, whoever else
  * has the same bots. `reorder` puts item `kind` `id` just before or `after`
  * item `target_kind` `target_id` and leaves its folder alone, which `move`
- * changes; `folder_id` null means outside every folder. `organize` files
+ * changes; `folder_id` null means outside every folder. Shared rooms
+ * stay at the root and only participate in `reorder`. `organize` files
  * loose chats by topic, puts folders first among siblings and answers the ID that
  * `undo_organize` takes back, or 0 when it changed nothing.
  */
@@ -110,7 +112,7 @@ export type TreeChange =
     }
   | {
       readonly op: "move";
-      readonly kind: ChatRoot["kind"];
+      readonly kind: "chat" | "folder";
       readonly id: number;
       readonly folder_id: number | null;
     }
@@ -406,7 +408,7 @@ export interface Engine {
   tree?: ChatTree;
   /**
    * Applies a tree change, and those in `then` one after another up to the
-   * first that fails; resolves to the ID of the chat or folder the last one
+   * first that fails; resolves to the ID of the item the last one
    * created or changed, once the reloaded tree holds them. If that reload
    * fails, a new chat is in `tree` as asked for until the next read, and any
    * other change shows with it. `organize` resolves to its undo ID, or 0
