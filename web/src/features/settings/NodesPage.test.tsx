@@ -882,15 +882,19 @@ describe("a node linked with the device that set it up", () => {
       problem: null,
     };
     const run = vi.fn<(command: string) => Promise<void>>();
+    let granted: number;
 
     beforeEach(() => {
       root.dataset["croffleDesktop"] = "true";
       root.dataset["croffleNode"] = stopped.state;
+      granted = studio.scopes;
       run.mockReset().mockResolvedValue(undefined);
       vi.mocked(invoke)
         .mockReset()
         .mockImplementation((command) =>
-          command === "computer_info" ? Promise.resolve(stopped) : run(command),
+          command === "computer_info"
+            ? Promise.resolve({ ...stopped, granted_scopes: granted })
+            : run(command),
         );
     });
 
@@ -901,7 +905,7 @@ describe("a node linked with the device that set it up", () => {
 
     it("shows one computer and edits its server grant without starting it or changing local permissions", async () => {
       const user = userEvent.setup();
-      const engine = linked(studio, BROWSER.id);
+      const engine = linked({ ...studio, bot_ids: null }, BROWSER.id);
       render(<NodesPage engine={engine} />);
       const local = within(
         screen.getByRole("region", { name: "This computer" }),
@@ -913,22 +917,28 @@ describe("a node linked with the device that set it up", () => {
         local.getByRole("button", { name: "Change access" }),
       ).toBeEnabled();
       expect(screen.getByText("Studio")).toBe(local.getByText("Studio"));
-      const server = local.getByRole("button", {
-        name: "Server access",
-        expanded: false,
-      });
-      expect(local.queryByRole("button", { name: "Details" })).toBeNull();
-      expect(local.queryByRole("button", { name: "Edit access" })).toBeNull();
+      const saved = local.getByRole("group", { name: "Saved access" });
+      const off = local.getByRole("group", { name: "Off on this computer" });
+      expect(local.getByText("Files")).toBe(within(saved).getByText("Files"));
+      expect(local.getByText("Shell")).toBe(within(off).getByText("Shell"));
+      expect(local.getByText(/All bots/u)).toBeVisible();
+      const server = within(
+        local.getByRole("group", { name: "Server access" }),
+      );
+      expect(server.getByText("Approved")).toBeVisible();
+      expect(local.queryByRole("button", { name: "Server access" })).toBeNull();
 
       await openDialog(user, "Attic", "Details");
       await closeDialog(user);
       expect(opener("Attic", "Edit access")).toBeEnabled();
-      await user.click(server);
-      expect(screen.getByText("Studio")).toBeVisible();
-      await openDialog(user, "Studio", "Details");
+      await user.click(server.getByRole("button", { name: "Node details" }));
+      expect(dialogOf("Studio", "Details")).toBeVisible();
       expect(screen.getByRole("button", { name: "Revoke" })).toBeEnabled();
       await closeDialog(user);
-      const edit = within(await openDialog(user, "Studio", "Edit access"));
+      await user.click(
+        server.getByRole("button", { name: "Edit server access" }),
+      );
+      const edit = within(dialogOf("Studio", "Edit access"));
       // Only the server allows Shell. Its editor must not start from the intersection.
       const shell = edit.getByRole("checkbox", { name: "Shell" });
       expect(shell).toBeChecked();
@@ -946,12 +956,12 @@ describe("a node linked with the device that set it up", () => {
       await local.findByRole("button", { name: "Start node" });
       expect(screen.getByText("Studio")).toBeVisible();
       expect(
-        local.getByRole("button", { name: "Server access" }),
+        local.getByRole("button", { name: "Edit server access" }),
       ).toBeVisible();
       expect(screen.queryByRole("button", { name: "Details" })).toBeNull();
     });
 
-    it("reveals Review when the linked grant is withdrawn", async () => {
+    it("switches to review on withdrawal and restores editing only after approval arrives", async () => {
       const user = userEvent.setup();
       const engine = linked(studio, BROWSER.id);
       const { rerender } = render(<NodesPage engine={engine} />);
@@ -959,45 +969,59 @@ describe("a node linked with the device that set it up", () => {
         screen.getByRole("region", { name: "This computer" }),
       );
       await local.findByRole("button", { name: "Start node" });
-      const pending = { ...studio, scopes: 0, supported: 31 };
-      vi.mocked(invoke).mockResolvedValue({ ...stopped, granted_scopes: 0 });
-      rerender(
-        <NodesPage
-          engine={{
-            ...engine,
-            nodes: engine.nodes.map((node) =>
-              node.id === studio.id ? pending : node,
-            ),
-          }}
-        />,
-      );
-      await user.click(await local.findByRole("button", { name: "Review" }));
+      const edit = { name: "Edit server access" };
+      expect(local.getByRole("button", edit)).toBeEnabled();
+      function updateGrant(scopes: number) {
+        granted = scopes;
+        const nodes = engine.nodes.map((node) =>
+          node.id === studio.id ? { ...node, scopes, supported: 31 } : node,
+        );
+        rerender(<NodesPage engine={{ ...engine, nodes }} />);
+      }
+      updateGrant(0);
+      expect(await local.findByText("Pending approval")).toBeVisible();
+      expect(local.queryByRole("button", edit)).toBeNull();
+      expect(
+        await local.findByRole("group", { name: "Off on the server" }),
+      ).toHaveTextContent("Files");
+      await user.click(local.getByRole("button", { name: "Review request" }));
       const review = within(dialogOf("Studio", "Review"));
       expect(engine.grant).not.toHaveBeenCalled();
       await user.click(review.getByRole("button", { name: "Approve node" }));
       expect(lastGrant(engine)).toEqual([studio.id, 31, undefined]);
+      expect(dialogOf("Studio", "Review")).toBeVisible();
+      updateGrant(31);
+      await listShown();
+      expect(local.getByText("Approved")).toBeVisible();
+      expect(
+        local.getByRole("group", { name: "Saved access" }),
+      ).toHaveTextContent("Files");
+      await waitFor(() => {
+        expect(local.getByRole("button", edit)).toHaveFocus();
+      });
+      expect(run).not.toHaveBeenCalled();
     });
 
     it.each([
-      ["", "Details"],
-      ["/scopes", "Edit access"],
+      ["", studio.scopes, "Details", "Node details"],
+      ["/scopes", studio.scopes, "Edit access", "Edit server access"],
+      ["/scopes", 0, "Review", "Review request"],
     ] as const)(
-      "returns focus from a direct link to /3%s to the visible server action",
-      async (suffix, action) => {
+      "returns focus from a direct link to /3%s with grant %i to the visible server action",
+      async (suffix, scopes, action, name) => {
         const user = userEvent.setup();
+        granted = scopes;
         window.history.replaceState(null, "", `${LIST}/3${suffix}`);
-        render(<NodesPage engine={linked(studio, BROWSER.id)} />);
+        const engine = linked({ ...studio, scopes }, BROWSER.id);
+        render(<NodesPage engine={engine} />);
         expect(dialogOf("Studio", action)).toBeVisible();
         await closeDialog(user);
         const local = within(
           screen.getByRole("region", { name: "This computer" }),
         );
         await waitFor(() => {
-          expect(local.getByRole("button", { name: action })).toHaveFocus();
+          expect(local.getByRole("button", { name })).toHaveFocus();
         });
-        expect(
-          local.getByRole("button", { name: "Server access", expanded: true }),
-        ).toBeVisible();
       },
     );
   });

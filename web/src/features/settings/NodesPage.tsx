@@ -9,7 +9,6 @@ import {
 } from "lucide-react";
 import {
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -562,7 +561,7 @@ interface Entry {
   readonly absent: string;
 }
 
-/** The local server grant has no second computer title or icon. */
+/** This computer already shows what works, for which bots, and what’s off. */
 function NodeRow({
   entry: { node, label, owner, open, disabled, absent },
   onOpen,
@@ -574,42 +573,92 @@ function NodeRow({
 }) {
   const local = owner?.current === true;
   const pending = node.scopes === 0;
-  const statusId = useId();
-  const [expanded, setExpanded] = useState(pending || open !== null);
-  const [wasPending, setWasPending] = useState(pending);
-  if (pending !== wasPending) setWasPending(pending);
-  // A withdrawal or a link reveals the server actions. Leave them in view
-  // after the dialog closes so its trigger can receive focus.
-  if (!expanded && (open !== null || (pending && !wasPending))) {
-    setExpanded(true);
-  }
-  const visible = !local || expanded;
   const StateIcon = pending ? Clock : ShieldCheck;
-  const status = (
+  const approval = (
     <span
-      id={statusId}
-      className="
-        flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs
-        text-muted-foreground
-      "
-    >
-      <span
-        className={cn(
-          "inline-flex items-center gap-1",
-          pending && "text-warning",
-        )}
-      >
-        <StateIcon aria-hidden="true" className="size-4 shrink-0" />
-        {pending ? "Pending approval" : "Approved"}
-      </span>
-      {disabled || node.online ? null : (
-        <span className="inline-flex items-center gap-1">
-          <WifiOff aria-hidden="true" className="size-4" />
-          Offline
-        </span>
+      className={cn(
+        "inline-flex items-center gap-1",
+        pending ? "text-warning" : local && "text-success",
       )}
+    >
+      <StateIcon aria-hidden="true" className="size-4 shrink-0" />
+      {pending ? "Pending approval" : "Approved"}
     </span>
   );
+  const review = local ? "Review request" : "Review";
+  const edit = local ? "Edit server access" : "Edit access";
+  const actions = (
+    <>
+      <Button
+        ref={open === "details" ? remember : undefined}
+        variant="ghost"
+        size="sm"
+        className={cn(
+          local
+            ? `
+              px-2 text-sm
+              max-sm:grow
+            `
+            : "max-sm:bg-input max-sm:text-foreground",
+        )}
+        aria-haspopup="dialog"
+        onClick={() => {
+          onOpen("details");
+        }}
+      >
+        {local ? "Node details" : "Details"}
+      </Button>
+      <Button
+        ref={open === "scopes" ? remember : undefined}
+        variant={pending ? "default" : "secondary"}
+        size="sm"
+        className={cn(
+          local &&
+            `
+              px-2 text-sm
+              max-sm:grow
+            `,
+          local && !pending && "bg-background",
+        )}
+        aria-haspopup="dialog"
+        onClick={() => {
+          onOpen("scopes");
+        }}
+      >
+        {pending ? review : edit}
+      </Button>
+    </>
+  );
+
+  if (local) {
+    return (
+      <div
+        role="group"
+        aria-label="Server access"
+        className="
+          flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-lg
+          bg-surface-sunken px-3 py-2
+        "
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <p className="text-base font-semibold text-foreground">
+            Server access
+          </p>
+          <div role="status" className="flex text-sm font-medium">
+            {approval}
+          </div>
+        </div>
+        <div
+          className="
+            ml-auto flex min-w-0 flex-wrap justify-end gap-1
+            max-sm:w-full
+          "
+        >
+          {actions}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -617,50 +666,35 @@ function NodeRow({
       aria-label={label}
       className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2"
     >
-      {local ? (
-        <div
-          className="
-            flex min-w-0 flex-wrap items-center gap-x-2
-            max-sm:basis-full
-            sm:basis-1/2 sm:pl-8
-          "
-        >
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-ml-2 gap-1 px-2 text-sm text-foreground"
-            aria-expanded={expanded}
-            aria-describedby={statusId}
-            onClick={() => {
-              setExpanded(!expanded);
-            }}
+      <div
+        className="
+          flex min-w-0 items-start gap-2
+          max-sm:basis-full
+          sm:basis-1/2
+        "
+      >
+        <Monitor aria-hidden="true" className="mt-0.5 size-6 shrink-0" />
+        <div className="flex min-w-0 flex-col gap-1">
+          <p className="text-lg font-semibold wrap-anywhere text-foreground">
+            <bdi>{label}</bdi>
+          </p>
+          <span
+            className="
+              flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs
+              text-muted-foreground
+            "
           >
-            Server access
-            <ChevronDown
-              aria-hidden="true"
-              className={cn("size-4", !expanded && "-rotate-90")}
-            />
-          </Button>
-          {status}
+            {approval}
+            {disabled || node.online ? null : (
+              <span className="inline-flex items-center gap-1">
+                <WifiOff aria-hidden="true" className="size-4" />
+                Offline
+              </span>
+            )}
+          </span>
         </div>
-      ) : (
-        <div
-          className="
-            flex min-w-0 items-start gap-2
-            max-sm:basis-full
-            sm:basis-1/2
-          "
-        >
-          <Monitor aria-hidden="true" className="mt-0.5 size-6 shrink-0" />
-          <div className="flex min-w-0 flex-col gap-1">
-            <p className="text-lg font-semibold wrap-anywhere text-foreground">
-              <bdi>{label}</bdi>
-            </p>
-            {status}
-          </div>
-        </div>
-      )}
-      {!visible ? null : pending ? (
+      </div>
+      {pending ? (
         <p
           className="
             basis-full text-sm text-muted-foreground
@@ -696,39 +730,15 @@ function NodeRow({
           )}
         </div>
       )}
-      {visible ? (
-        <div
-          className="
-            grid min-w-0 auto-cols-fr grid-flow-col gap-2
-            max-sm:w-full
-            sm:ml-auto sm:flex sm:flex-wrap
-          "
-        >
-          <Button
-            ref={open === "details" ? remember : undefined}
-            variant="ghost"
-            size="sm"
-            className="max-sm:bg-input max-sm:text-foreground"
-            aria-haspopup="dialog"
-            onClick={() => {
-              onOpen("details");
-            }}
-          >
-            Details
-          </Button>
-          <Button
-            ref={open === "scopes" ? remember : undefined}
-            variant={pending ? "default" : "secondary"}
-            size="sm"
-            aria-haspopup="dialog"
-            onClick={() => {
-              onOpen("scopes");
-            }}
-          >
-            {pending ? "Review" : "Edit access"}
-          </Button>
-        </div>
-      ) : null}
+      <div
+        className="
+          grid min-w-0 auto-cols-fr grid-flow-col gap-2
+          max-sm:w-full
+          sm:ml-auto sm:flex sm:flex-wrap
+        "
+      >
+        {actions}
+      </div>
     </div>
   );
 }
