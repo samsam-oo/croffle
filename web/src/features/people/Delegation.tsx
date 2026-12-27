@@ -24,16 +24,14 @@ function destinations(contacts: readonly Contact[], via: number) {
       return [];
     const names = botLabels(bots);
     const address = handle(username);
-    return bots
-      .filter((bot) => bot.allow_bots)
-      .map((bot) => ({
-        // Bot IDs are unique within a workspace, not across friends.
-        value: `${id}:${String(bot.id)}`,
-        label: `${label(names.get(bot.id) ?? bot.name)} (${address})`,
-        user: id,
-        address,
-        bot: bot.id,
-      }));
+    return bots.map((bot) => ({
+      // Bot IDs are unique within a workspace, not across friends.
+      value: `${id}:${String(bot.id)}`,
+      label: `${label(names.get(bot.id) ?? bot.name)} (${address})`,
+      user: id,
+      address,
+      bot: bot.id,
+    }));
   });
 }
 
@@ -165,13 +163,7 @@ function BotQuestions({
   }, [rooms, botId, sent]);
   const target = options.find(({ value }) => value === to);
   const eligible = options.length > 0;
-  const offered =
-    eligible ||
-    contacts.some(
-      ({ relation, bots }) =>
-        relation === "friend" && bots.some((bot) => bot.allow_bots),
-    );
-  if (!offered && history.length === 0) return null;
+  if (!eligible && history.length === 0) return null;
   const Chevron = open ? ChevronUp : ChevronDown;
   return (
     <div className="flex min-w-0 flex-col items-start gap-2">
@@ -184,7 +176,7 @@ function BotQuestions({
         }}
       >
         <MessagesSquare aria-hidden="true" className="size-4" />
-        {offered ? "Ask a friend’s bot" : "Questions for friends’ bots"}
+        {eligible ? "Ask a friend’s bot" : "Questions for friends’ bots"}
         <Chevron aria-hidden="true" className="size-4" />
       </Button>
       {open ? (
@@ -200,11 +192,6 @@ function BotQuestions({
                 setSent("");
               }}
             />
-          ) : offered ? (
-            <p className="text-sm wrap-anywhere text-muted-foreground">
-              Share <PlainText text={botName} strict /> with a friend whose bot
-              accepts bot questions.
-            </p>
           ) : null}
           {target ? (
             <MessageField

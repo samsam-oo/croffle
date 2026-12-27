@@ -31,7 +31,7 @@ async fn a_non_starter_can_add_a_friend_and_a_lower_numbered_bot_to_the_same_his
     let (harness, _home, state) = answers::with_worker().await;
     let (alice, bob, carol) = trio(&harness).await;
     let [maps, guide] = bots(&alice, ["Maps", "Guide"]).await;
-    let access = grant(&guide, true, "No names.");
+    let access = grant(&guide, "No names.");
     alice.post(SOCIAL, &share(&bob, &[&access])).await;
     let mut original = dm(&alice);
     original["members"][0]["bot_id"] = guide.clone();
@@ -81,7 +81,7 @@ async fn a_non_starter_can_add_a_friend_and_a_lower_numbered_bot_to_the_same_his
             owner["bots"],
             json!([
                 {"id":maps,"name":"Maps","allow_bots":false},
-                {"id":guide,"name":"Guide","allow_bots":viewer.user == bob.user}
+                {"id":guide,"name":"Guide","allow_bots":false}
             ])
         );
         let history = &timeline["messages"];
@@ -109,14 +109,14 @@ async fn a_non_starter_can_add_a_friend_and_a_lower_numbered_bot_to_the_same_his
     assert_eq!(room(&bob.get(PEOPLE).await, fresh)["messages"], json!([]));
     // A grant made later in Friends applies to the room too. Revoking it
     // closes the expanded room but not the new DM that doesn't include Maps.
-    let maps_access = grant(&maps, true, "Only mention public roads.");
+    let maps_access = grant(&maps, "Only mention public roads.");
     alice
         .post(SOCIAL, &share(&bob, &[&access, &maps_access]))
         .await;
     let updated = bob.get(PEOPLE).await;
     let owner = member(room(&updated, id), &alice);
     assert_eq!(owner["bots"][0]["id"], maps);
-    assert_eq!(owner["bots"][0]["allow_bots"], true);
+    assert_eq!(owner["bots"][0]["allow_bots"], false);
     alice.post(SOCIAL, &share(&bob, &[&access])).await;
     carol.deny(PEOPLE, &ask).await;
     carol.deny(SOCIAL, &roster(id)).await;
@@ -139,7 +139,7 @@ async fn failed_expansion_grants_nothing_and_stale_consent_cannot_add_more() {
     let [maps, notes] = bots(&alice, ["Maps", "Notes"]).await;
     let [guide] = bots(&bob, ["Guide"]).await;
     assert_eq!(maps, guide);
-    let access = grant(&guide, false, "Dates only.");
+    let access = grant(&guide, "Dates only.");
     bob.post(SOCIAL, &share(&alice, &[&access])).await;
     let id = &alice.post(SOCIAL, &dm(&bob)).await["room"];
     let earlier = "@carol might join us.";
@@ -285,7 +285,7 @@ async fn a_room_member_can_keep_but_not_copy_or_extend_another_owners_permission
     expect_roster(&bob, id, &both).await;
     carol.deny(SOCIAL, &roster(id)).await;
     alice
-        .post(SOCIAL, &share(&carol, &[&grant(&guide, false, "")]))
+        .post(SOCIAL, &share(&carol, &[&grant(&guide, "")]))
         .await;
     bob.post(SOCIAL, &invite).await;
     expect_roster(&carol, id, &trio).await;
@@ -316,7 +316,7 @@ async fn only_the_requester_can_extend_private_ask_and_only_with_that_owners_bot
     let (harness, _home) = start().await;
     let (owner, bob, carol) = trio(&harness).await;
     let [maps, guide] = bots(&owner, ["Maps", "Guide"]).await;
-    let guide_access = grant(&guide, true, "Only trails.");
+    let guide_access = grant(&guide, "Only trails.");
     owner.post(SOCIAL, &share(&bob, &[&guide_access])).await;
     let mut ask = dm(&owner);
     ask["direct"] = json!(true);
@@ -329,7 +329,7 @@ async fn only_the_requester_can_extend_private_ask_and_only_with_that_owners_bot
     expect_roster(&bob, id, &known).await;
     let change = expand(id, &known, &pair);
     bob.deny(SOCIAL, &change).await;
-    let maps_access = grant(&maps, false, "");
+    let maps_access = grant(&maps, "");
     for friend in [&bob, &carol] {
         owner
             .post(SOCIAL, &share(friend, &[&maps_access, &guide_access]))
@@ -351,7 +351,7 @@ async fn only_the_requester_can_extend_private_ask_and_only_with_that_owners_bot
     ];
     bob.deny(SOCIAL, &expand(id, &pair, &group)).await;
     let [planner] = bots(&bob, ["Planner"]).await;
-    bob.post(SOCIAL, &share(&owner, &[&grant(&planner, false, "")]))
+    bob.post(SOCIAL, &share(&owner, &[&grant(&planner, "")]))
         .await;
     let delegated = [seat(&owner, &[&maps, &guide]), seat(&bob, &[&planner])];
     bob.deny(SOCIAL, &expand(id, &pair, &delegated)).await;

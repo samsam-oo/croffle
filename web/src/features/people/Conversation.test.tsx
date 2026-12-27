@@ -54,7 +54,7 @@ const group: Local = {
         allow_bots: false,
         bots: [
           { id: 1, name: "Echo", allow_bots: false },
-          { id: 2, name: "Scout", allow_bots: true },
+          { id: 2, name: "Scout", allow_bots: false },
         ],
       },
       { id: "ben", name: "Ben", bot: "Owl", allow_bots: false },
@@ -450,7 +450,7 @@ describe("Shared conversation", () => {
     );
   }
 
-  it("keeps a private brief out of human messages and honors each destination's bot opt-in", async () => {
+  it("keeps a private brief out of human messages and honors frozen invitation-room choices", async () => {
     const { user, props } = setup();
     render(<Conversation {...props} />);
     expect(screen.queryByText(/Visible to everyone/)).not.toBeInTheDocument();
@@ -804,14 +804,14 @@ describe("Shared conversation", () => {
     });
   });
 
-  it("requires a specific sender and opted-in destination, replacing even a reviewed brief on sender change", async () => {
+  it("lets a selected Friends mention delegate through a specific sender and clears the brief on sender change", async () => {
     const { props, user } = setup();
     render(<Conversation {...props} local={group} />);
     const field = screen.getByRole("textbox");
     await user.type(field, "@Echo (2) Plans?");
     expect(
-      screen.queryByRole("button", { name: "@Echo (2)" }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", { name: "@Echo (2)" }),
+    ).toBeInTheDocument();
     await user.keyboard("{Enter}");
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
       op: "send",
@@ -821,7 +821,8 @@ describe("Shared conversation", () => {
       target_bot: 1,
       via_bot: false,
     });
-    await user.type(field, "@Scout ");
+    await user.type(field, "@Sc");
+    await user.click(screen.getByRole("option", { name: "Scout (Kai)" }));
     await askThrough(user, "Echo (1)");
     await user.type(
       screen.getByRole("textbox", { name: "Private brief" }),
@@ -958,7 +959,7 @@ describe("Shared conversation", () => {
     });
   });
 
-  it("discards a reviewed brief if the target stops accepting bot questions, even if access returns", async () => {
+  it("discards a reviewed brief if an invitation room no longer permits the target, even if access returns", async () => {
     const { props, user } = setup();
     const { rerender } = render(<Conversation {...props} />);
     await user.type(screen.getByRole("textbox"), "@Scout ");
@@ -1386,10 +1387,10 @@ describe("Delegation in a private bot chat", () => {
     avatar: "",
     relation: "friend",
     bots: [
-      { id: 1, name: "Scout", allow_bots: true },
-      { id: 2, name: "Owl", allow_bots: false },
+      { id: 1, name: "Scout" },
+      { id: 2, name: "Owl" },
     ],
-    sharing: [{ bot_id: 1, allow_bots: false, rules: "Only free times" }],
+    sharing: [{ bot_id: 1, rules: "Only free times" }],
   };
 
   function direct() {
@@ -1418,7 +1419,7 @@ describe("Delegation in a private bot chat", () => {
     );
     const select = screen.getByRole("combobox");
     const options = await openOptions(user, select);
-    expect(options.map((o) => o.textContent)).not.toContain("Owl (@kai)");
+    expect(options.map((o) => o.textContent)).toContain("Owl (@kai)");
     await pickOption(user, select, "Scout (@kai)");
     await user.type(screen.getByRole("textbox"), "Avoid Tuesday{Enter}");
     expect(props.chat).not.toHaveBeenCalled();
@@ -1515,10 +1516,9 @@ describe("Delegation in a private bot chat", () => {
       />,
     );
     await user.click(
-      screen.getByRole("button", {
-        name: /Questions for friends’ bots|Ask a friend’s bot/u,
-      }),
+      screen.getByRole("button", { name: "Questions for friends’ bots" }),
     );
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(screen.getByText("Note’s question")).toBeInTheDocument();
     expect(screen.queryByText("Echo’s question")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "No, cancel" }));

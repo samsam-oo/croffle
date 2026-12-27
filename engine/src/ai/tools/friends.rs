@@ -14,8 +14,8 @@ use crate::accounts::{self, directory};
 use crate::{Fault, guard, people};
 
 pub(super) const HELP: &str = "/friends <JSON object> only in a private app chat answering the \
-user. {\"op\":\"list\"} answers {bots:[{name,username,bot,target}],next}, friends whose \
-shared bots accept questions from this bot. If next is not null, repeat with offset set to it. \
+user. {\"op\":\"list\"} answers {bots:[{name,username,bot,target}],next}, bots shared by \
+friends who also have access to this bot. If next is not null, repeat with offset set to it. \
 {\"op\":\"ask\",\"target\":\"…\",\"text\":\"…\"} uses a target string from list. text is the exact \
 public question (1 to 4096 bytes). One proposal per turn. Always waits for device approval; \
 then answers {kind:\"reply\"|\"offer\",text} or {kind:\"sent\"} if no answer yet. Only the \
@@ -76,7 +76,7 @@ async fn routes<'e>(
          WHERE u.id = $1 AND u.provisioned AND NOT u.suspended AND c.relation = 'friend' \
            AND (p.id IS NULL OR (policy.enabled AND NOT (p.domain = ANY(policy.blocked)) \
                 AND (cardinality(policy.allowed) = 0 OR p.domain = ANY(policy.allowed)))) \
-           AND mine.bot_id = $2 AND theirs.allow_bots \
+           AND mine.bot_id = $2 \
            AND ($3::text IS NULL OR c.id || ':' || theirs.bot_id::text = $3) \
          ORDER BY c.username, theirs.bot_id LIMIT $4 OFFSET $5",
     )

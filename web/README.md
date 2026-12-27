@@ -176,9 +176,9 @@ ID. Opening that chat sends no message, copies no draft and shares no bot.
 
 **Start new chat** sends [one `chat` request](../docs/security.md#what-other-people-learn)
 with `fresh: true`, without a sharing step. People can ask your selected
-bots in this room only. A friend's bot must already be shared with every
-other person. No new access in Friends, private Ask or other rooms; no
-change to instructions or bot-to-bot permissions
+bots directly or through their own bots in this room only. A friend's bot
+must already be shared with every other person. No new access in Friends,
+private Ask or other rooms; no change to instructions
 ([ADR 0208](../docs/adr/0208-bots-for-this-chat-only.md), proposed).
 
 In **Friends**, **Ask** as **Myself** opens a
@@ -199,11 +199,10 @@ contacts the person. Asking as your bot still uses a shared room.
 opening a chat. Like **New chat**, it uses a bottom sheet on phones and
 a compact dialog on desktop. Search and check bots, review the count
 and the warnings about AI use and private memory, then confirm **Share**
-for that friend. It doesn't let the friend's bots ask questions.
-For a bot you've already shared, open its **Manage access**
-menu to [change instructions, allow or limit questions from their bots,
-or stop sharing](../README.md#chat-and-share-bots-with-friends). Limiting or
-revoking access ends affected rooms without deleting posts.
+for that friend. New and existing shares include questions through the
+friend's own bot. Open a shared bot's **Manage access** menu to
+[change instructions or stop sharing](../README.md#chat-and-share-bots-with-friends).
+Revoking access ends affected rooms without deleting posts.
 
 In a chat with friends, [Add people or bots](../README.md#add-people-or-bots-to-a-chat)
 reads the current [roster](../docs/security.md#adding-people-and-bots)
@@ -238,7 +237,8 @@ In chats with friends on any engine you can ask several bots, including
 yours, or use `@all`. Show the question once but keep each answer, offer
 and private request separate. In legacy invitation rooms each person can
 bring only one bot and ask only one other person's bot at a time. There
-`@all` is literal text.
+`@all` is literal text. Joining with a bot lets other bots ask it.
+Honor earlier choices in legacy rooms only.
 
 Where mentions apply, activating a bot's reply avatar prefixes its
 mention and focuses the draft without replacing text or sending.

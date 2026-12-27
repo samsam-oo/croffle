@@ -1171,10 +1171,10 @@ output. Report which scenarios were actually exercised:
   and check separate history, also with slow, failed or out-of-order lookups.
 - Mix old and missing grants for different friends on your bots. Choose
   **Start new chat** once: no sharing review or instructions. Check
-  people can ask in the room, with no new access in Friends, private
-  Ask, another room or delegation. Keep existing grants, `allow_bots`
-  and instructions. Try another workspace's bot ID, missing standing
-  grants without `fresh` and `share` or `shares` with and without
+  people can ask directly or through their own bot in the room, with
+  no new access in Friends, private Ask, another room or `/friends`.
+  Keep existing grants and instructions. Try another workspace's bot ID,
+  missing standing grants without `fresh` and `share` or `shares` with and without
   `fresh` (even empty, `null` or with `rules`). Reject without opening
   a room or changing permissions.
 - As a member other than the starter, open [Add people and bots](security.md#adding-people-and-bots)
@@ -1206,15 +1206,17 @@ output. Report which scenarios were actually exercised:
   copied messages and a private original chat.
 - In Friends, check both directions of sharing with the keyboard and at
   320 px. Ask a friend's bot. Only already shared bots of yours should
-  offer management, with instructions hidden until requested. Edit one,
-  cancel and confirm allowing bot questions separately, then limit or
-  revoke after a warning. Check affected rooms close, history and other
-  grants survive, and a stale edit cannot restore revoked access.
+  offer management, with instructions hidden until requested. Edit one
+  without closing a chat, then stop sharing. Check affected rooms close,
+  history and other grants survive, and a stale edit cannot restore
+  revoked access.
 - In **Share bots**, start with nothing selected. Cancel, change friends
   and refresh after a grant changes elsewhere. Check only unshared bots
-  can be added. Grant one, then several. No room, bot questions or
-  instructions should be added. Check immediate access from the other
-  account. Try empty, duplicate, oversized, stale and partly unauthorized
+  can be added. Grant one, then several. No room, message or instructions
+  should be added. Check immediate access as yourself and through a bot
+  shared back, including on earlier shares that excluded bots. Check
+  `allow_bots` is absent from `/api/social` grants and listings.
+  Try empty, duplicate, oversized, stale and partly unauthorized
   `grant` lists. No partial additions or changes to existing permissions.
 - In Friends, **Ask** as **Myself** with no bot of your own. Check bot
   and owner attribution, keyboard use and a narrow screen. Plain text,
@@ -1272,8 +1274,8 @@ output. Report which scenarios were actually exercised:
 - Use distinct private facts and instructions per bot. Inspect fake AI
   input for the right bot and full audience even on an owner's question.
   Delegate through the second of two bots to a friend's second bot.
-  Switch off permission for just that target; another bot's permission
-  must not suffice. Try self-delegation and a reply from a sibling bot.
+  Try an unshared bot outside the room, self-delegation and a reply
+  from a sibling bot. None should post.
 - Give several questions in one batch different outcomes. Confirm one
   offer and cancel another. Check the right private chat and inbox,
   preview and direct author, and that Always changes only that bot in
@@ -1296,6 +1298,8 @@ output. Report which scenarios were actually exercised:
   request, acceptance, account creation, pairing or grants. Try absent
   users, crossed requests, a rename, rejection, blocking and removal.
   Compare profile and grant visibility before and after delivery.
+  Deliver an older grant event with `allow_bots: false`. Check that a
+  friend can still ask through a bot and revocation still works.
 - Mix local and remote friends in New chat. Check owner-only rules and
   secrets stay home, mentions and each follow-up go to the right bot,
   private Ask never exposes its transcript to the owner's device, and
@@ -1308,6 +1312,8 @@ output. Report which scenarios were actually exercised:
   close for both. Try the same without federation.
 - Separately exercise a **legacy invitation room**. A room
   invitation must not create a local account, device or friendship.
+  Join with a bot and ask it through another bot. Verify that an older
+  member's refusal of delegated questions still holds.
   Refuse multi-bot rosters, local bot IDs and batches in both directions.
   Check that neither an own-bot question nor `@all` can invoke local
   room behavior there. Check private bot groups still use their lead.
@@ -1317,7 +1323,7 @@ output. Report which scenarios were actually exercised:
   post or confirm another member's offer.
 - In a room with people, open the roster from the title. Even with one
   bot, the first ordinary post must be yours and start no bot. Ask a bot
-  directly, then separately through another opted-in bot. Cancel the
+  directly, then separately through your own bot. Cancel the
   brief review and switch to
   ordinary posting: no private text may become public. Confirm a fresh
   brief. After either kind of question, the next ordinary post must

@@ -1,6 +1,8 @@
 # 0208 — Bring bots for this chat only
 
 - Status: proposed
+- Item 2 superseded in part by [0223](0223-asking-through-your-bot.md)
+  (proposed): room-only access includes delegation in that room.
 - Confirmation in item 3 superseded by [0217](0217-add-in-one-step.md)
   (proposed).
 - Date: 2026-12-27

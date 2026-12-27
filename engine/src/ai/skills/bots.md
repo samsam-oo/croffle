@@ -7,9 +7,8 @@ Only for the user's own request in a private chat in the app. For example,
 
 1. Use `/friends {"op":"list"}`. Match the friend by name or handle. Check
    all pages. If the friend or bot is ambiguous, use `/ask` to clarify which.
-   If unavailable, explain that both people must share their bots with each
-   other and the friend's bot must accept questions from bots. Do not try
-   another route or change sharing.
+   If unavailable, explain that both people must share their chosen bots
+   with each other in Friends. Do not try another route or change sharing.
 2. With the exact target from the list, call `/friends` with `op` `ask` and
    a short public question, e.g. “Is Jisu free tomorrow evening?” in the
    user's language. Both people see it under your bot name in a shared chat.

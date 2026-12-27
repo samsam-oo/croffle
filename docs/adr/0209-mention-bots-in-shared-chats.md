@@ -1,6 +1,8 @@
 # 0209 — Mention bots in shared chats
 
 - Status: proposed
+- Item 3 superseded in part by [0223](0223-asking-through-your-bot.md)
+  (proposed): no separate recipient permission in chats with friends.
 - Date: 2026-12-27
 - Deciders: project owner
 - Owner direction: replace **Ask a bot** with mentions for one message.

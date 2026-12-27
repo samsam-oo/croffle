@@ -31,10 +31,10 @@ const kai: Contact = {
   status: "",
   relation: "friend",
   bots: [
-    { id: 1, name: "Scout", allow_bots: true },
-    { id: 2, name: "Owl", allow_bots: false },
+    { id: 1, name: "Scout" },
+    { id: 2, name: "Owl" },
   ],
-  sharing: [{ bot_id: 1, allow_bots: false, rules: "Only answer about work" }],
+  sharing: [{ bot_id: 1, rules: "Only answer about work" }],
 };
 const lea: Contact = {
   ...kai,
@@ -579,7 +579,7 @@ describe("New chat with friends", () => {
       kai,
       {
         ...lea,
-        sharing: [{ bot_id: 2, allow_bots: true, rules: "Existing access" }],
+        sharing: [{ bot_id: 2, rules: "Existing access" }],
       },
     ];
     refresh(contacts);
@@ -622,16 +622,14 @@ describe("New chat with friends", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("keeps the selected bots in order when permissions change", async () => {
+  it("keeps selection order when a friend's bot list is reordered", async () => {
     const { toggle, click, social, refresh } = setup([mine, atlas]);
     await click("Add people");
     await toggle("Scout (bot of @kai)");
     await toggle("Owl (bot of @kai)");
     await toggle("Atlas");
     await toggle("Scout");
-    refresh([
-      { ...kai, bots: kai.bots.map((bot) => ({ ...bot, allow_bots: true })) },
-    ]);
+    refresh([{ ...kai, bots: [...kai.bots].reverse() }]);
     await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
@@ -651,7 +649,7 @@ describe("New chat with friends", () => {
       { ...mine, name: "봄" },
     ]);
     refresh([
-      { ...kai, bots: [{ id: 1, name: "봄", allow_bots: true }] },
+      { ...kai, bots: [{ id: 1, name: "봄" }] },
       { ...lea, name: "봄" },
     ]);
     await click("Add people");

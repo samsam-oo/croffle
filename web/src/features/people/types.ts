@@ -27,13 +27,11 @@ export interface Accounts {
 export interface SharedBot {
   id: number;
   name: string;
-  allow_bots: boolean;
 }
 
 /** Instructions belong to the person sharing the bot, never its recipient. */
 export interface Grant {
   bot_id: number;
-  allow_bots: boolean;
   rules: string;
 }
 
@@ -141,10 +139,14 @@ export interface PeopleApi {
 
 export const MAX_ROOM_BOTS = 8;
 
+interface MemberBot extends SharedBot {
+  allow_bots: boolean;
+}
+
 export interface Member extends Profile {
   bot: string | null;
   allow_bots: boolean;
-  bots?: SharedBot[];
+  bots?: MemberBot[];
   /** Number of posts already in this local chat when this person joined. */
   joined_after?: number;
   /** A departed seat stays available for attributing earlier messages. */

@@ -261,8 +261,9 @@ function ShareBots({
             }
             description={
               <>
-                Only {handle(contact.username)} can ask. Replies use your AI
-                quota and may reveal private memory. Stop sharing anytime.
+                {handle(contact.username)} and their bots can ask. Replies use
+                your AI quota and may reveal private memory. Stop sharing
+                anytime.
               </>
             }
             group="Bots to share"
@@ -352,12 +353,8 @@ function FriendBots({
   const toggle = useRef<HTMLButtonElement>(null);
   const names = useMemo(() => botNames(contact.bots), [contact.bots]);
   const multiple = sender === null && contact.bots.length >= 2;
-  const canDelegate =
-    available.length > 0 && contact.bots.some((bot) => bot.allow_bots);
   // A revoked sender must not silently turn a delegated question into my own.
-  const missing =
-    sender !== null &&
-    (!canDelegate || !available.some(({ id }) => id === sender));
+  const missing = sender !== null && !available.some(({ id }) => id === sender);
   // A refresh must not shrink the audience or renumber a selected namesake.
   const stale =
     selected !== null &&
@@ -391,7 +388,7 @@ function FriendBots({
           }
         >
           <SettingsGroup layout="list">
-            {canDelegate || missing ? (
+            {available.length > 0 || missing ? (
               <div className="flex flex-wrap items-center gap-2 px-1 text-sm">
                 <span className="font-medium">Ask as</span>
                 <SettingsSelect
@@ -400,12 +397,7 @@ function FriendBots({
                   value={sender ?? ""}
                   options={[
                     { value: "", label: "Myself" },
-                    ...(canDelegate
-                      ? available.map(({ id, label }) => ({
-                          value: id,
-                          label,
-                        }))
-                      : []),
+                    ...available.map(({ id, label }) => ({ value: id, label })),
                     ...(missing
                       ? [
                           {
@@ -522,9 +514,8 @@ function FriendBots({
               </div>
             ) : null}
             {selected === null
-              ? contact.bots.map(({ id, name, allow_bots }) => {
+              ? contact.bots.map(({ id, name }) => {
                   const label = names.get(id) ?? name;
-                  const restricted = sender !== null && !allow_bots;
                   return (
                     <Button
                       key={id}
@@ -534,7 +525,7 @@ function FriendBots({
                         whitespace-normal text-foreground
                       "
                       aria-describedby={sender === null ? undefined : audience}
-                      disabled={api.busy || missing || restricted}
+                      disabled={api.busy || missing}
                       onClick={() => {
                         ask(id, sender);
                       }}
@@ -549,11 +540,7 @@ function FriendBots({
                           text-secondary-foreground
                         "
                       >
-                        {restricted
-                          ? "Only you can ask"
-                          : sender === null
-                            ? "1:1"
-                            : "Shared chat"}
+                        {sender === null ? "1:1" : "Shared chat"}
                       </span>
                     </Button>
                   );

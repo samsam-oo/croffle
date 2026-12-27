@@ -111,19 +111,19 @@ tied to a single bot: one node holds separate sessions for several bots.
   attachments or model choice go into the room. "Start new chat" opens
   it in one step. People can ask your selected bots in that room only.
   A friend's bot must already be shared with every other person. No new
-  access in Friends, private Ask or other rooms. Existing grants,
-  instructions and permissions for questions from bots stay unchanged
+  access in Friends, private Ask or other rooms. Existing grants and
+  instructions stay unchanged
   ([0208](docs/adr/0208-bots-for-this-chat-only.md), proposed).
   In Friends, "Share bots" uses the same bottom sheet on phones and
   compact dialog on desktop as the New chat picker. Search bots, check
   one to eight and review the count and warnings about AI use and
   private memory. Only confirming "Share" grants the named friend access,
-  without opening a chat, adding instructions or allowing questions
-  from their bots
+  without opening a chat or adding instructions
   ([0195](docs/adr/0195-share-bots-in-friends.md), proposed).
-  Use a shared bot's menu to revoke access, change instructions or separately
-  allow or stop questions from that friend's bots
-  ([0192](docs/adr/0192-share-bots-when-starting-a-chat.md), proposed).
+  Use a shared bot's menu to revoke access or edit instructions for
+  that friend. New and existing shares include questions through a
+  friend's own bot. Room-only access includes the same choice within
+  that room ([0223](docs/adr/0223-asking-through-your-bot.md), proposed).
   In rooms with other people everyone sees every post. Select the title
   to see members and bot owners or add people and bots on the
   **Chat details** page. There's no **Sharing
@@ -157,7 +157,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   to [legacy invitation rooms](README.md#legacy-invitation-rooms).
   Those keep their history, fixed audience, at most one bot per person
   and one other person's bot per question. There `@all` is literal text.
-  No friendship follows from membership.
+  Joining with a bot lets others ask it through their bots. Earlier
+  choices stay fixed. No friendship follows from membership.
   Private chats with one's own bots are distinct from both kinds of room.
   **Ask** as **Myself** in Friends opens a separate one-to-one chat
   with a friend's already shared bot
@@ -179,7 +180,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   or bringing in a different owner's bots uses "Start new chat" for a
   separate room. No private Ask history goes with it.
   In a private chat with one bot, a person can ask it to question a
-  friend's shared bot. It needs approval of the exact public question
+  friend's bot if each has shared their bot with the other in Friends.
+  It needs approval of the exact public question
   even on Auto. Both people see the exchange; the sending bot can relay
   the answer in private. A shared bot reasons from private context.
   Separately, only the requester's yes
@@ -3256,6 +3258,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Explicit bot creation | proposed | Owner-directed 2026-12-27: do not automatically create a default bot. [0186](docs/adr/0186-explicit-bot-creation.md) proposes the empty workspace contract and how to route environment-linked rooms without a default bot. |
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
 | Friends and asking a shared bot | proposed | [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md): separate invitations from friendship, choose people or bots in New chat and confirm a question to a friend's shared bot from a private chat. |
+| Asking through your bot | proposed | Owner-directed 2026-12-27: [0223](docs/adr/0223-asking-through-your-bot.md) removes separate permission for questions from bots. The sender still chooses when to ask through a bot. |
 | Ask a friend's bot one-to-one | proposed | Owner-directed 2026-12-27 ([0193](docs/adr/0193-ask-a-friends-bot-one-to-one.md)): Ask can open a one-to-one conversation. Draft: local friends, as yourself, existing access only. The bot's owner can review a confirmed question, not the conversation. |
 | Share bots in Friends | proposed | [0195](docs/adr/0195-share-bots-in-friends.md): share one or more bots with one friend without starting a chat. Supersedes the New chat restriction in 0192. |
 | Ask several of a friend's bots | proposed | [0196](docs/adr/0196-ask-several-of-a-friends-bots.md): ask multiple shared bots together as yourself without adding their owner. Extends 0193. |
@@ -3460,8 +3463,8 @@ These items are not decided. Do not treat any of them as a requirement.
 - **federation**: Direct exchange between enabled engines. A friend's
   address is their username and home domain, not a sign-in or credential.
 - **friend**: Another user after an accepted request. Friendship
-  alone shares no bot. Each person chooses bots, bot-to-bot permission
-  and disclosure instructions separately for each friend.
+  alone shares no bot. Each person chooses bots and disclosure
+  instructions separately for each friend.
 - **node**: A computer (physical machine or VM) that the engine controls. It
   provides screen, browser, shell, and file capabilities and connects
   outbound to the engine. A standalone node starts with `croffle node run`

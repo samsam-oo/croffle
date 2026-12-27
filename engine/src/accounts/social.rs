@@ -95,7 +95,6 @@ struct Seat {
 #[serde(deny_unknown_fields)]
 struct Grant {
     bot_id: i64,
-    allow_bots: bool,
     rules: String,
 }
 
@@ -529,7 +528,7 @@ async fn grant(
              WHERE me = $1 AND relation = 'friend' AND id = ANY($2)), \
          added AS (INSERT INTO croffle.bot_shares \
              (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
-             SELECT $1, id, bot_id, bot_name, false, '' FROM recipients \
+             SELECT $1, id, bot_id, bot_name, true, '' FROM recipients \
              CROSS JOIN unnest($3::bigint[], $4::text[]) AS bots(bot_id, bot_name) \
              ON CONFLICT DO NOTHING RETURNING 1) \
          SELECT (SELECT count(*) FROM recipients), (SELECT count(*) FROM added)",
@@ -573,7 +572,6 @@ async fn share(
     let before = peer::published(writer.control(), me, user).await?;
     sharing.sort_unstable_by_key(|Object(grant)| grant.bot_id);
     let mut ids = Vec::with_capacity(sharing.len());
-    let mut permissions = Vec::with_capacity(sharing.len());
     let mut rules = Vec::with_capacity(sharing.len());
     for Object(grant) in sharing {
         if grant.bot_id <= 0 || ids.last() == Some(&grant.bot_id) {
@@ -583,7 +581,6 @@ async fn share(
             people::check_text(&grant.rules, 4096)?;
         }
         ids.push(grant.bot_id);
-        permissions.push(grant.allow_bots);
         rules.push(grant.rules);
     }
     if !ids.is_empty() {
@@ -591,18 +588,16 @@ async fn share(
         sqlx::query(
             "INSERT INTO croffle.bot_shares AS s \
              (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
-             SELECT $1, $2, bot_id, bot_name, allow_bots, rules \
-             FROM unnest($3::bigint[], $4::text[], $5::boolean[], $6::text[]) \
-                 AS grants(bot_id, bot_name, allow_bots, rules) \
+             SELECT $1, $2, bot_id, bot_name, true, rules \
+             FROM unnest($3::bigint[], $4::text[], $5::text[]) AS grants(bot_id, bot_name, rules) \
              ON CONFLICT (owner_id, friend_id, bot_id) DO UPDATE \
-             SET allow_bots = EXCLUDED.allow_bots, rules = EXCLUDED.rules, revision = EXCLUDED.revision \
-             WHERE (s.allow_bots, s.rules) IS DISTINCT FROM (EXCLUDED.allow_bots, EXCLUDED.rules)",
+             SET rules = EXCLUDED.rules, revision = EXCLUDED.revision \
+             WHERE s.rules <> EXCLUDED.rules",
         )
         .bind(me)
         .bind(user)
         .bind(&ids)
         .bind(names)
-        .bind(permissions)
         .bind(rules)
         .execute(&mut **writer.control())
         .await?;

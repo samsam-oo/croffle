@@ -74,8 +74,10 @@ export function MessageField({
         readonly title: (bot: RoomParticipant) => string;
         readonly direct: boolean;
         readonly single?: boolean;
-        readonly senders?: readonly RoomParticipant[];
-        readonly onDelegate?: (
+        readonly sendersFor: (
+          recipient: RoomParticipant,
+        ) => readonly RoomParticipant[] | undefined;
+        readonly onDelegate: (
           recipient: RoomParticipant,
           sender: RoomParticipant,
         ) => void;
@@ -124,12 +126,10 @@ export function MessageField({
     !locked && !mentions?.direct && question?.targets.length === 1
       ? question.targets[0]
       : undefined;
+  const senders = recipient && mentions?.sendersFor(recipient);
   const delegate =
-    recipient?.bot.allow_bots &&
-    mentions?.onDelegate &&
-    mentions.senders?.[0] &&
-    recipient.owner !== mentions.senders[0].owner
-      ? { recipient, senders: mentions.senders, choose: mentions.onDelegate }
+    recipient && mentions && senders?.length
+      ? { recipient, senders, choose: mentions.onDelegate }
       : undefined;
   const open = choosing !== null && choosing === delegate?.recipient.key;
   if (choosing !== null && !open) setChoosing(null);

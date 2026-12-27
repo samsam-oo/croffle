@@ -1,6 +1,8 @@
 # 0195 — Share bots in Friends
 
 - Status: proposed
+- Item 2 superseded in part by [0223](0223-asking-through-your-bot.md)
+  (proposed): sharing includes questions through the friend's bot.
 - Item 3 superseded in part by [0208](0208-bots-for-this-chat-only.md)
   (proposed): New chat no longer grants lasting access.
 - Date: 2026-12-27

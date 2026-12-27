@@ -982,7 +982,7 @@ describe("Friends", () => {
               {
                 ...guest,
                 bot: ask ? "Scout" : null,
-                allow_bots: ask !== undefined,
+                allow_bots: false,
               },
               {
                 ...profile,
@@ -1685,12 +1685,8 @@ describe("Friends", () => {
     expect(pane.queryByText("Research")).toBeNull();
   });
 
-  const research = {
-    bot_id: 1,
-    allow_bots: false,
-    rules: "Public sources only",
-  };
-  const inbox = { bot_id: 2, allow_bots: true, rules: "Never quote mail" };
+  const research = { bot_id: 1, rules: "Public sources only" };
+  const inbox = { bot_id: 2, rules: "Never quote mail" };
 
   const newcomer = { id: "e".repeat(32), name: "Eli" };
   const separate = "f".repeat(32);
@@ -1713,8 +1709,8 @@ describe("Friends", () => {
     sending?: Promise<Response>,
   ) {
     const user = userEvent.setup();
-    const scout = { id: 7, name: "Scout", allow_bots: true };
-    const guide = { id: 8, name: "Guide", allow_bots: false };
+    const scout = { id: 7, name: "Scout" };
+    const guide = { id: 8, name: "Guide" };
     const contacts = [
       { ...friend, bots: direct ? [scout, guide] : [], sharing: [research] },
       { ...friend, ...newcomer, username: "eli_here", sharing: [inbox] },
@@ -1729,7 +1725,7 @@ describe("Friends", () => {
       reply_to: null,
     };
     const me = { ...profile, bot: null, allow_bots: false };
-    const owner = { ...guest, bot: scout.name, allow_bots: direct };
+    const owner = { ...guest, bot: scout.name, allow_bots: false };
     const original = {
       id: shared,
       host: guest.id,
@@ -1753,7 +1749,15 @@ describe("Friends", () => {
           room: {
             ...original,
             members: [
-              { ...guest, bot: null, allow_bots: false, bots: [scout, guide] },
+              {
+                ...guest,
+                bot: null,
+                allow_bots: false,
+                bots: [scout, guide].map((bot) => ({
+                  ...bot,
+                  allow_bots: false,
+                })),
+              },
               me,
             ],
             messages: [{ ...post, target_bot: scout.id }],
@@ -2052,7 +2056,7 @@ describe("Friends", () => {
       const user = userEvent.setup();
       const contact = {
         ...friend,
-        bots: [{ id: 7, name: "Scout", allow_bots: true }],
+        bots: [{ id: 7, name: "Scout" }],
         sharing: [research],
       };
       const sent: unknown[] = [];
@@ -2120,8 +2124,8 @@ describe("Friends", () => {
 
   it("asks only the selected bots of one friend in a private chat by keyboard", async () => {
     const user = userEvent.setup();
-    const scout = { id: 7, name: "Scout", allow_bots: false };
-    const guide = { id: 3, name: "Guide", allow_bots: true };
+    const scout = { id: 7, name: "Scout" };
+    const guide = { id: 3, name: "Guide" };
     const contact = {
       ...friend,
       bots: [scout, { ...scout, id: 8 }, guide],
@@ -2156,7 +2160,10 @@ describe("Friends", () => {
                       ...guest,
                       bot: null,
                       allow_bots: false,
-                      bots: [guide, scout],
+                      bots: [guide, scout].map((bot) => ({
+                        ...bot,
+                        allow_bots: false,
+                      })),
                     },
                     { ...profile, bot: null, allow_bots: false },
                   ],
@@ -2174,6 +2181,9 @@ describe("Friends", () => {
     await user.click(await pane.findByRole("button", { name: /@bo_here/u }));
     const sender = pane.getByRole("combobox", { name: "Ask as" });
     await pickOption(user, sender, "Research");
+    expect(
+      pane.getByRole("button", { name: "Ask Scout (1) Shared chat" }),
+    ).toBeEnabled();
     expect(
       pane.queryByRole("button", { name: "Ask multiple bots" }),
     ).toBeNull();
@@ -2216,7 +2226,6 @@ describe("Friends", () => {
       bots: Array.from({ length: 9 }, (_, index) => ({
         id: index + 1,
         name: `Helper ${String(index + 1)}`,
-        allow_bots: false,
       })),
     };
     const sent: unknown[] = [];
@@ -2271,7 +2280,7 @@ describe("Friends", () => {
       const user = userEvent.setup();
       const contact = {
         ...friend,
-        bots: [{ id: 7, name: "Scout", allow_bots: false }],
+        bots: [{ id: 7, name: "Scout" }],
       };
       const direct = "d".repeat(32);
       const sent: unknown[] = [];
@@ -2343,7 +2352,7 @@ describe("Friends", () => {
     const sent: unknown[] = [];
     const contact = {
       ...friend,
-      bots: [{ id: 1, name: "Scout", allow_bots: false }],
+      bots: [{ id: 1, name: "Scout" }],
       sharing,
     };
     vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
@@ -2377,11 +2386,7 @@ describe("Friends", () => {
       { id: 4, name: "Helper", sessionId: 14n },
     );
     const { user, pane, manage, sent, confirmAccess } = await openAccess(
-      [
-        { ...research, rules: "" },
-        inbox,
-        { bot_id: 4, allow_bots: false, rules: "" },
-      ],
+      [{ ...research, rules: "" }, inbox, { bot_id: 4, rules: "" }],
       [inbox],
     );
     async function choose() {
@@ -2391,7 +2396,7 @@ describe("Friends", () => {
       });
       expect(dialog).toHaveTextContent(/private memory/iu);
       expect(dialog).toHaveTextContent(/AI quota/u);
-      expect(dialog).toHaveTextContent(/Only @bo_here can ask/u);
+      expect(dialog).toHaveTextContent(/@bo_here and their bots can ask/u);
       expect(dialog).toHaveTextContent(/stop sharing/iu);
       const picker = within(dialog);
       const search = picker.getByRole("searchbox", { name: "Search bots" });
@@ -2505,6 +2510,10 @@ describe("Friends", () => {
 
     manage("Research").focus();
     await user.keyboard("{Enter}{End}");
+    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
+    expect(
+      screen.getByRole("menuitem", { name: "Private instructions" }),
+    ).toBeVisible();
     expect(
       screen.getByRole("menuitem", { name: "Stop sharing" }),
     ).toHaveFocus();
@@ -2521,36 +2530,7 @@ describe("Friends", () => {
     expect(pane.getByRole("button", { name: "Ask Scout 1:1" })).toBeEnabled();
   });
 
-  it.each([
-    {
-      bot: "Research",
-      action: "Allow questions from their bots",
-      confirm: "Allow questions",
-      sharing: [{ ...research, allow_bots: true }, inbox],
-    },
-    {
-      bot: "Inbox",
-      action: "Limit to @bo_here",
-      confirm: "Limit access",
-      sharing: [research, { ...inbox, allow_bots: false }],
-    },
-  ])(
-    "requires confirmation to $action for $bot and preserves both bots' instructions",
-    async ({ bot, action, confirm, sharing }) => {
-      const { user, manage, sent, confirmAccess } = await openAccess(sharing);
-      await user.click(manage(bot));
-      await user.click(screen.getByRole("menuitem", { name: action }));
-      const dialog = screen.getByRole("dialog");
-      expect(dialog).toHaveTextContent(bot);
-      if (confirm === "Limit access")
-        expect(dialog).toHaveTextContent(/chats will close/iu);
-      expect(sent).toEqual([]);
-      await confirmAccess(confirm);
-      expect(sent).toEqual([{ op: "share", user: guest.id, sharing }]);
-    },
-  );
-
-  it("reveals and edits only the chosen bot's private instructions without changing permissions", async () => {
+  it("reveals and edits only the chosen bot's private instructions", async () => {
     const updated = { ...inbox, rules: "Never quote mail or names" };
     const { user, manage, sent, confirmAccess } = await openAccess([
       research,
@@ -2573,35 +2553,41 @@ describe("Friends", () => {
     ]);
   });
 
-  it("won't restore a different bot revoked elsewhere while editing private instructions", async () => {
-    const updated = { ...research, rules: "Public sources only at work" };
-    const { user, manage, contact, sent, confirmAccess } = await openAccess([
-      updated,
-    ]);
-    await user.click(manage("Research"));
-    await user.click(
-      screen.getByRole("menuitem", { name: "Private instructions" }),
-    );
-    const field = screen.getByRole("textbox", {
-      name: "Private instructions for Research",
-    });
-    await user.type(field, " at work");
-    contact.sharing = [research];
-    fireEvent(document, new Event("visibilitychange"));
-    const reload = await screen.findByRole("button", {
-      name: "Reload sharing",
-    });
-    expect(field).toHaveValue(updated.rules);
-    expect(
-      screen.queryByRole("button", { name: "Save instructions" }),
-    ).toBeNull();
-    await user.click(reload);
-    expect(field).toHaveValue(research.rules);
-    expect(sent).toEqual([]);
-    await user.type(field, " at work");
-    await confirmAccess("Save instructions");
-    expect(sent).toEqual([{ op: "share", user: guest.id, sharing: [updated] }]);
-  });
+  it.each([
+    { change: "revoked", remaining: [] },
+    { change: "edited", remaining: [{ ...inbox, rules: "No mail" }] },
+  ])(
+    "preserves another bot's grant when it is $change while editing private instructions",
+    async ({ remaining }) => {
+      const updated = { ...research, rules: "Public sources only at work" };
+      const sharing = [updated, ...remaining];
+      const { user, manage, contact, sent, confirmAccess } =
+        await openAccess(sharing);
+      await user.click(manage("Research"));
+      await user.click(
+        screen.getByRole("menuitem", { name: "Private instructions" }),
+      );
+      const field = screen.getByRole("textbox", {
+        name: "Private instructions for Research",
+      });
+      await user.type(field, " at work");
+      contact.sharing = [research, ...remaining];
+      fireEvent(document, new Event("visibilitychange"));
+      const reload = await screen.findByRole("button", {
+        name: "Reload sharing",
+      });
+      expect(field).toHaveValue(updated.rules);
+      expect(
+        screen.queryByRole("button", { name: "Save instructions" }),
+      ).toBeNull();
+      await user.click(reload);
+      expect(field).toHaveValue(research.rules);
+      expect(sent).toEqual([]);
+      await user.type(field, " at work");
+      await confirmAccess("Save instructions");
+      expect(sent).toEqual([{ op: "share", user: guest.id, sharing }]);
+    },
+  );
 
   it.each([
     ["Accept", "accept"],
@@ -2955,7 +2941,7 @@ describe("Friends", () => {
     paste("first.example.com");
     const bot = screen.getByRole("combobox", { name: "Bring a bot" });
     await pickOption(user, bot, "Research");
-    await user.click(screen.getByRole("checkbox", { name: /other bots/u }));
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
     await user.click(
       screen.getByRole("checkbox", { name: /trust this host/u }),
     );
@@ -2972,12 +2958,23 @@ describe("Friends", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Could not join",
     );
+    await pickOption(user, bot, "Research");
+    await user.click(
+      screen.getByRole("checkbox", { name: /trust this host/u }),
+    );
+    await user.click(submit);
     expect(sent).toEqual([
       {
         op: "join",
         code: invite("other.example.com"),
         bot_id: null,
         allow_bots: false,
+      },
+      {
+        op: "join",
+        code: invite("other.example.com"),
+        bot_id: 1,
+        allow_bots: true,
       },
     ]);
   });

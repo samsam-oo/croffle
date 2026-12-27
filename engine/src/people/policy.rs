@@ -31,8 +31,7 @@ pub(crate) fn label(text: &str, max: usize) -> Result<(), Fault> {
 enum Scope {
     Exchange,
     LocalPost,
-    // The directory stores no per-viewer grants. Only a live post can check
-    // the target's permission for the particular sender who is delegating.
+    // Earlier posts can involve people who have since left.
     LocalHistory,
 }
 
@@ -108,15 +107,11 @@ fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
 }
 
 // Never interpret an omitted selector as the first bot of a multi-bot owner.
-fn allowance(member: &Member, id: Option<i64>) -> Result<bool, Fault> {
+fn check_bot(member: &Member, id: Option<i64>) -> Result<(), Fault> {
     match id {
-        Some(id) => member
-            .bots
-            .iter()
-            .find(|bot| bot.id == id)
-            .map(|bot| bot.allow_bots)
-            .ok_or(Fault::Invalid),
-        None if member.bot.is_some() => Ok(member.allow_bots),
+        Some(id) if member.bots.iter().any(|bot| bot.id == id) => Ok(()),
+        Some(_) => Err(Fault::Invalid),
+        None if member.bot.is_some() => Ok(()),
         None if member.bots.is_empty() => Err(Fault::Forbidden),
         None => Err(Fault::Invalid),
     }
@@ -164,10 +159,10 @@ fn sender(
     if author == target && (scope == Scope::Exchange || via_bot) {
         return Err(Fault::Forbidden);
     }
-    let allowed = allowance(to, target_bot)?;
+    check_bot(to, target_bot)?;
     if via_bot {
-        allowance(from, author_bot)?;
-        if !allowed && scope != Scope::LocalHistory {
+        check_bot(from, author_bot)?;
+        if scope == Scope::Exchange && !to.allow_bots {
             return Err(Fault::Forbidden);
         }
     }
@@ -712,7 +707,7 @@ mod tests {
         RoomBot {
             id,
             name: "Robin".into(),
-            allow_bots: id == 7,
+            allow_bots: false,
         }
     }
 
@@ -839,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn delegation_checks_the_exact_sender_and_live_target_permission() {
+    fn local_delegation_checks_both_bot_identities_without_viewer_flags() {
         let mut room = group();
         let delegated = Message {
             via_bot: true,
@@ -862,25 +857,12 @@ mod tests {
                 },
             );
         }
-        assert_eq!(
-            can_address(&room, HOST, Some(GUEST), true, Some(3), Some(3), true),
-            Err(Fault::Forbidden)
-        );
-        assert_eq!(
-            append_local(
-                &mut room,
-                Message {
-                    target_bot: Some(3),
-                    ..delegated.clone()
-                }
-            ),
-            Err(Fault::Forbidden)
-        );
+        room.members[1].bots[0].allow_bots = true;
         can_address(&room, HOST, Some(GUEST), true, Some(3), Some(7), true)
-            .expect("only recipient must opt in");
-        append_local(&mut room, delegated).expect("delegated to the allowed bot");
-        room.members[1].bots[1].allow_bots = false;
-        validate_local(&room).expect("the stored log does not carry the sender's grant");
+            .expect("a stale viewer flag on a sibling does not limit addressing");
+        append_local(&mut room, delegated).expect("delegated question");
+        room.members[1].bots[0].allow_bots = false;
+        validate_local(&room).expect("canonical local history");
         append_local(&mut room, ask(2, GUEST, 3)).expect("a human can ask directly");
     }
 
@@ -1027,6 +1009,9 @@ mod tests {
     #[test]
     fn a_departure_keeps_attribution_but_ends_access_and_open_chains() {
         let mut room = room();
+        room.members[1].allow_bots = false;
+        can_address(&room, HOST, Some(GUEST), true, None, None, true)
+            .expect("single-bot local delegation");
         append_local(&mut room, question(1)).expect("before leaving");
         room.members[1].left_after = Some(1);
         validate_local(&room).expect("former target in history");

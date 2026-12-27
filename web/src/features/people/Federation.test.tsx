@@ -25,7 +25,7 @@ const friend: Contact = {
   status: "",
   avatar: "",
   relation: "friend",
-  bots: [{ id: 1, name: "Scout", allow_bots: false }],
+  bots: [{ id: 1, name: "Scout" }],
   sharing: [],
 };
 const link = `https://chat.example.com/chats/people#friend=${friend.username}`;

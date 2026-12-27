@@ -1481,9 +1481,9 @@ For example, when asked
 ```
 
 - `list` finds eligible targets, not an account directory. The sending
-  bot must be shared with the friend and the friend's bot must be shared
-  back and accept questions from bots. Use the returned `target`, not a
-  display name or a bot number.
+  bot and the friend's bot must each be shared with the other person in
+  Friends. Earlier shares count; room-only access doesn't. Use the
+  returned `target`, not a display name or a bot number.
 - `ask` proposes the exact question (up to 4096 bytes). The paired user
   must approve it even on Auto. This isn't an `/ask` questionnaire.
   Approval permits one post as the sending bot, not a rewrite or an

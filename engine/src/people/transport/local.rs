@@ -231,7 +231,6 @@ async fn admit(
             joined_after: 0,
             left_after: None,
             bot,
-            // Projected separately for each viewer, never an aggregate grant.
             allow_bots: false,
             bots,
         });
@@ -239,8 +238,8 @@ async fn admit(
     Ok((roster, missing))
 }
 
-/// Admission still holds every user lock. Never copy instructions or bot
-/// delegation into a room, or add permissions for a different owner.
+/// Admission still holds every user lock. Never copy instructions into a
+/// room or add permissions for a different owner.
 async fn grant_missing(
     tx: &mut Transaction<'_, Postgres>,
     room: &str,
@@ -398,50 +397,37 @@ pub(crate) async fn chat_bots(
 }
 
 /// The directory has real IDs even for legacy single-bot members. Match both
-/// halves of each identity before projecting the viewer's own permissions.
+/// halves of each identity before delivery or publication.
 #[derive(Deserialize, sqlx::FromRow)]
 struct Membership {
     user_id: String,
     bot_ids: Vec<i64>,
-    allowed: Vec<i64>,
 }
 
-fn project(timeline: &mut Timeline, members: &[Membership]) -> Result<(), Fault> {
+fn check_members(timeline: &Timeline, members: &[Membership]) -> Result<(), Fault> {
     let mut matched = 0;
-    for member in &mut timeline.members {
+    for member in &timeline.members {
         let Some(seat) = members.iter().find(|m| m.user_id == member.id) else {
             // A domain introduced later knows earlier authors only through
             // the public history. They must not acquire directory identities.
             if member.left_after.is_none() {
                 return Err(Fault::Conflict);
             }
-            member.allow_bots = false;
-            for bot in &mut member.bots {
-                bot.allow_bots = false;
-            }
             continue;
         };
         matched += 1;
-        let active = !timeline.direct && member.left_after.is_none();
-        if let [id] = seat.bot_ids.as_slice() {
+        if seat.bot_ids.len() == 1 {
             if member.bot.is_none() || !member.bots.is_empty() {
                 return Err(Fault::Conflict);
             }
-            member.allow_bots = active && seat.allowed.contains(id);
-        } else {
-            if member.bot.is_some()
-                || !member
-                    .bots
-                    .iter()
-                    .map(|b| b.id)
-                    .eq(seat.bot_ids.iter().copied())
-            {
-                return Err(Fault::Conflict);
-            }
-            member.allow_bots = false;
-            for bot in &mut member.bots {
-                bot.allow_bots = active && seat.allowed.contains(&bot.id);
-            }
+        } else if member.bot.is_some()
+            || !member
+                .bots
+                .iter()
+                .map(|b| b.id)
+                .eq(seat.bot_ids.iter().copied())
+        {
+            return Err(Fault::Conflict);
         }
     }
     if matched != members.len() {
@@ -495,9 +481,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
         "SELECT m.version, m.delivered, m.policy, m.bot_id, extract(epoch FROM r.created_at)::float8 AS created, \
                 coalesce(m.departure, r.timeline) AS timeline, \
                 CASE WHEN m.departed THEN '[]'::jsonb ELSE (SELECT jsonb_agg(jsonb_build_object( \
-                    'user_id', p.user_id, 'bot_ids', p.bot_ids, 'allowed', ARRAY( \
-                       SELECT s.bot_id FROM croffle.bot_shares s WHERE s.owner_id = p.user_id \
-                       AND s.bot_id = ANY(p.bot_ids) AND s.friend_id = m.user_id AND s.allow_bots))) \
+                    'user_id', p.user_id, 'bot_ids', p.bot_ids)) \
                     FROM croffle.local_members p WHERE p.room = m.room) END AS members \
          FROM croffle.local_members m JOIN croffle.local_rooms r ON r.id = m.room \
          WHERE m.user_id = $1 AND m.delivered < m.version ORDER BY r.created_at",
@@ -505,9 +489,9 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
     .bind(&me)
     .fetch_all(state.accounts.control())
     .await?;
-    for mut item in deliveries {
+    for item in deliveries {
         if !item.members.is_empty() {
-            project(&mut item.timeline, &item.members)?;
+            check_members(&item.timeline, &item.members)?;
         }
         let owner = item
             .timeline
@@ -740,15 +724,11 @@ async fn append_as(
     };
     // Revocation and changes to grant rules take the same room lock. Each
     // selected bot still needs a grant to everyone else, even for a question
-    // from its owner. Only a delegated question needs allow_bots as well.
+    // from its owner.
     let members: Vec<Membership> = sqlx::query_as(
         "WITH pairs AS (SELECT * FROM croffle.room_pairs(ARRAY( \
              SELECT user_id FROM croffle.local_members WHERE room = $1 AND NOT departed))) \
-         SELECT m.user_id, m.bot_ids, \
-            CASE WHEN $5 AND EXISTS (SELECT FROM croffle.remote_people WHERE id = m.user_id) \
-                 THEN m.bot_ids ELSE ARRAY(SELECT s.bot_id FROM croffle.bot_shares s \
-                 WHERE s.owner_id = m.user_id AND s.bot_id = ANY(m.bot_ids) \
-                   AND s.friend_id = $2 AND s.allow_bots) END AS allowed \
+         SELECT m.user_id, m.bot_ids \
          FROM croffle.local_members m WHERE m.room = $1 \
            AND (m.user_id <> $2 OR (NOT m.departed \
                 AND (NOT $5 OR EXISTS (SELECT FROM croffle.remote_people WHERE id = m.user_id)) \
@@ -763,14 +743,12 @@ async fn append_as(
     .bind(author)
     .bind(local.and_then(|l| l.local_policy))
     .bind(local.and_then(|l| l.bot_id))
-    // Remote-to-remote delegation is checked at both endpoints, not by
-    // projecting either participant's private grants onto a third domain.
     .bind(matches!(authority, Authority::Peer))
     // Neither private Ask nor proposals from private turns can use room access.
     .bind((!matches!(authority, Authority::Proposal) && !timeline.direct).then_some(room))
     .fetch_all(&mut *db)
     .await?;
-    project(&mut timeline, &members)?;
+    check_members(&timeline, &members)?;
     let before = timeline.messages.len();
     match publication {
         Publication::Single(msg) => {
@@ -787,12 +765,6 @@ async fn append_as(
         }
     }
     if timeline.messages.len() != before {
-        for member in &mut timeline.members {
-            member.allow_bots = false;
-            for bot in &mut member.bots {
-                bot.allow_bots = false;
-            }
-        }
         if let Some(origin) = origin {
             return federated::submit(db, &origin, &timeline, before).await;
         }
