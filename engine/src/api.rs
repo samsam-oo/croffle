@@ -32,8 +32,13 @@
 //!   `invalid` and an account not signed in is `conflict`; neither adds a
 //!   bot.
 //! - `POST /api/bots/import` adds a new bot as above with at least one of
-//!   `soul`, `memory` (Markdown), or `skills` (up to 64 disabled drafts
-//!   with `title`, `summary`, and `content`). Nothing is imported on error.
+//!   `soul`, `memory` (Markdown), `skills` (up to 64 disabled drafts
+//!   with `title`, `summary`, and `content`), `notes` (up to 512 plain
+//!   documents with `title` and `content`), or `chats` (up to 512 private
+//!   chats with `title` and `messages`). The 50,000 messages allowed in
+//!   total carry `role`, `text`, `created_at_ms`, and optional `images`
+//!   with `mime` and base64 `data`. No message starts a turn. The returned
+//!   session remains the new primary chat. Nothing is imported on error.
 //! - `GET /api/devices` lists every active device and node, oldest first,
 //!   as `[{"id":n,"kind":"device"|"node","paired_at":ms,
 //!   "last_ip":"…"|null,"client":"…"|null,"last_connected_at":ms|null,
@@ -62,9 +67,9 @@
 //!   with a cursor below `before` (positive) or above `after` (not
 //!   negative), the ones closest to it, oldest first;
 //!   `more` tells whether the session has further events in that
-//!   direction. `created_at_ms` is when the engine stored the event, in
-//!   Unix milliseconds, or 0 when unknown (events stored before the time
-//!   was kept). `image_count` is how many images the event has. Exactly one
+//!   direction. `created_at_ms` is when the engine stored the event or
+//!   the source time of an imported message, in Unix milliseconds, or 0
+//!   when unknown. `image_count` is how many images the event has. Exactly one
 //!   of `before` and `after` is given; an unknown session is `invalid`.
 //!
 //! The node routes in [`crate::nodes`] reuse `device`, `read_json`, and
@@ -91,12 +96,13 @@ use croffle_proto::v1;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use tokio::sync::Semaphore;
 
 use crate::Fault;
 use crate::ai::data::BotModel;
 use crate::auth::{Contact, DeviceInfo, Kind};
-use crate::documents::import::{BotImport, Skill};
-use crate::events::Bound;
+use crate::documents::import::{BotImport, Note, Skill};
+use crate::events::{Bound, import};
 use crate::http::{self, AppState, MAX_JSON_BYTES};
 use crate::ingress::ClientAddr;
 use crate::user_agent::Client;
@@ -139,7 +145,14 @@ struct ImportRequest {
     memory: Option<String>,
     #[serde(default)]
     skills: Vec<Skill>,
+    #[serde(default)]
+    notes: Vec<Note>,
+    #[serde(default)]
+    chats: import::Chats,
 }
+
+// Bound memory for simultaneous full-sized bodies, parsed text and images.
+static IMPORTS: Semaphore = Semaphore::const_new(2);
 
 /// A field that may be absent but must otherwise be a JSON object: neither
 /// `null` nor an array, which a derived struct alone would also accept.
@@ -408,17 +421,54 @@ pub(crate) async fn import_bot(State(state): State<AppState>, request: Request) 
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let body: ImportRequest = match read_json_within(request, http::MAX_BOT_IMPORT_BYTES).await {
-        Ok(body) => body,
+    let Ok(permit) = IMPORTS.acquire().await else {
+        return http::fault(Fault::Unavailable);
+    };
+    let bytes = match read_json_bytes(request, http::MAX_BOT_IMPORT_BYTES).await {
+        Ok(bytes) => bytes,
         Err(response) => return response,
     };
-    let import = match BotImport::new(body.soul, body.memory, &body.skills) {
-        Ok(import) => import,
+    // Parsing and credential checks can scan tens of MiB. Keep that work
+    // off the async executor, and finish all decoding before taking locks.
+    let checked = tokio::task::spawn_blocking(move || {
+        if !bytes.trim_ascii_start().starts_with(b"{") {
+            return Err(Fault::Invalid);
+        }
+        let body: ImportRequest = serde_json::from_slice(&bytes).map_err(|_| Fault::Invalid)?;
+        if bytes.len() > http::MAX_BOT_PROFILE_IMPORT_BYTES
+            && body.chats.is_empty()
+            && body.notes.is_empty()
+        {
+            return Ok(None);
+        }
+        let documents = BotImport::new(
+            body.soul,
+            body.memory,
+            &body.skills,
+            body.notes,
+            !body.chats.is_empty(),
+        )?;
+        Ok(Some((permit, body.name, body.ai, documents, body.chats)))
+    })
+    .await;
+    let (_permit, name, ai, documents, chats) = match checked {
+        Ok(Ok(Some(input))) => input,
+        Ok(Ok(None)) => {
+            return http::json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                r#"{"error":"payload_too_large"}"#,
+            );
+        }
+        Ok(Err(fault)) => return http::fault(fault),
+        Err(_) => return http::fault(Fault::Unavailable),
+    };
+    let chats = match chats.decode().await {
+        Ok(chats) => chats,
         Err(fault) => return http::fault(fault),
     };
     match state
         .chat
-        .create_seeded(device, &body.name, body.ai, Some(import))
+        .create_seeded(device, &name, ai, Some((documents, chats)))
         .await
     {
         Ok(session_id) => respond(StatusCode::CREATED, &Created { session_id }),

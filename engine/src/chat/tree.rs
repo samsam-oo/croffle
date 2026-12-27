@@ -33,7 +33,7 @@
 //!   message with images, whose `text` may be empty.
 //!   A chat still titled [`NEW_CHAT`] shows the start of its first `user`
 //!   message with text instead, so the title follows that message without a
-//!   write.
+//!   write. Imported titles are always literal, even [`NEW_CHAT`].
 //!   `order` lists every chat and folder once, those in a folder or
 //!   archived included: the ones created since the last `reorder` first,
 //!   the newest leading, then the others as placed.
@@ -107,15 +107,16 @@ use activity;
 /// The SQL expression of a chat's displayed title, the session being
 /// aliased `s`: its own, or for one titled `$1` ([`NEW_CHAT`]) the first
 /// `$2` characters of its first `user` message with text, if any, on one
-/// line; only a message of images alone has none. Reads that message by
-/// `events_session_cursor`.
+/// line. An import at the start keeps its explicit title even when a user
+/// later continues the chat. Reads that message by `events_session_cursor`.
 macro_rules! displayed_title {
     () => {
         "CASE WHEN s.title = $1 THEN coalesce(( \
-            SELECT nullif(btrim(left(btrim(regexp_replace( \
-                e.text, '[[:space:][:cntrl:]]+', ' ', 'g')), $2)), '') \
+            SELECT CASE WHEN e.kind = 'user' THEN nullif(btrim(left(btrim(regexp_replace( \
+                e.text, '[[:space:][:cntrl:]]+', ' ', 'g')), $2)), '') END \
             FROM croffle.events e \
-            WHERE e.session_id = s.id AND e.kind = 'user' AND e.text <> '' \
+            WHERE e.session_id = s.id AND ((e.kind = 'user' AND e.text <> '') \
+                OR e.kind IN ('import_user', 'import_assistant')) \
             ORDER BY e.cursor LIMIT 1 \
         ), s.title) ELSE s.title END"
     };
@@ -552,7 +553,7 @@ pub(crate) async fn set_auto_title(
 
 /// The `chat_tree` event of a change: everything but its kind empty, so it
 /// shows in no chat and carries no title.
-fn notice() -> v1::Event {
+pub(super) fn notice() -> v1::Event {
     v1::Event {
         kind: "chat_tree".to_owned(),
         ..v1::Event::default()
@@ -561,7 +562,7 @@ fn notice() -> v1::Event {
 
 /// `title` trimmed, when it is 1 to [`MAX_TITLE_CHARS`] characters without
 /// control characters or credentials.
-fn checked(title: &str) -> Result<&str, Fault> {
+pub(crate) fn checked(title: &str) -> Result<&str, Fault> {
     let title = title.trim();
     let chars = title.chars().count();
     if chars == 0 || chars > MAX_TITLE_CHARS || title.chars().any(char::is_control) {
@@ -569,6 +570,50 @@ fn checked(title: &str) -> Result<&str, Fault> {
     }
     guard::check(title)?;
     Ok(title)
+}
+
+/// A new bot gets one primary session and a separate direct session for
+/// each reviewed chat. Take the tree lock before the event lock. Allocate
+/// IDs in request order, including for repeated titles.
+pub(super) async fn bot_chats(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    titles: &[&str],
+) -> Result<(i64, Vec<i64>), Fault> {
+    lock(tx).await?;
+    capacity(tx, 1 + titles.len()).await?;
+    let primary =
+        sqlx::query_scalar("INSERT INTO croffle.sessions (bot_id) VALUES ($1) RETURNING id")
+            .bind(bot)
+            .fetch_one(&mut **tx)
+            .await?;
+    if titles.is_empty() {
+        return Ok((primary, Vec::new()));
+    }
+    let ids = sqlx::query_scalar(
+        "WITH added AS ( \
+             INSERT INTO croffle.sessions (bot_id, is_primary, title) \
+             SELECT $1, false, title FROM unnest($2::text[]) WITH ORDINALITY AS t(title, n) \
+             ORDER BY n RETURNING id \
+         ) SELECT id FROM added ORDER BY id",
+    )
+    .bind(bot)
+    .bind(titles)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok((primary, ids))
+}
+
+/// All writers of listed sessions hold the tree lock through commit.
+async fn capacity(tx: &mut Transaction<'_, Postgres>, count: usize) -> Result<(), Fault> {
+    let chats: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.sessions WHERE NOT channel_only")
+            .fetch_one(&mut **tx)
+            .await?;
+    if chats + count as i64 > MAX_CHATS {
+        return Err(Fault::Limited);
+    }
+    Ok(())
 }
 
 /// Creates a direct chat of `bot_id` (no `members`) or a group chat of
@@ -596,13 +641,7 @@ async fn create_chat(
         return Err(Fault::Invalid);
     }
     check_folder(tx, folder_id).await?;
-    let chats: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM croffle.sessions WHERE NOT channel_only")
-            .fetch_one(&mut **tx)
-            .await?;
-    if chats >= MAX_CHATS {
-        return Err(Fault::Limited);
-    }
+    capacity(tx, 1).await?;
     Ok(sqlx::query_scalar(
         "INSERT INTO croffle.sessions \
              (bot_id, is_primary, members, title, folder_id, auto_title) \

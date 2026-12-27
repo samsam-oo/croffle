@@ -72,6 +72,18 @@ export interface Reply {
 
 export type Item =
   | {
+      /** A message from the source transcript, not a command or an AI turn. */
+      readonly type: "import_user" | "import_assistant";
+      /** Cursor of the final chunk, which also holds any images. */
+      readonly key: string;
+      readonly botId: bigint;
+      readonly actorId: bigint;
+      readonly text: string;
+      readonly images: number;
+      /** Source time, or 0 if unknown. */
+      readonly createdAtMs: number;
+    }
+  | {
       readonly type: "user";
       readonly key: string;
       readonly kind: string;
@@ -333,6 +345,9 @@ export function buildTimeline(
   // The kind of the session's previous event: the turns of one batch start
   // together, their `ai_started` events next to each other.
   let previous = "";
+  // Imported chunks are consecutive within a session. Nothing shows until
+  // the final event, even if a history page ends in the middle of a message.
+  let imported = "";
   // An outcome without an approval or tool call answers the session's latest
   // command. Before M6 a device could type `/say` and `/react` itself; such
   // logged commands still word their outcomes for the room. Today they are
@@ -844,8 +859,26 @@ export function buildTimeline(
     const key = event.cursor.toString();
     const { kind, text, actorId, approvalId, botId } = event;
     const batched = previous === "ai_started";
+    const prior = previous;
     previous = kind;
     switch (kind) {
+      case "import_user_part":
+      case "import_assistant_part":
+        imported = prior === kind ? imported + text : text;
+        break;
+      case "import_user":
+      case "import_assistant":
+        items.push({
+          type: kind,
+          key,
+          botId,
+          actorId,
+          text: prior === `${kind}_part` ? imported + text : text,
+          images: event.imageCount,
+          createdAtMs: Number(event.createdAtMs),
+        });
+        imported = "";
+        break;
       case "user": {
         const typed = unmentioned(text, participants);
         channelCommand = parseChannelCommand(typed) !== null;

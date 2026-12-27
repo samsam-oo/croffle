@@ -36,8 +36,11 @@ import { isPlacement } from "./tree";
 
 /** Largest response body read. */
 const MAX_BODY_BYTES = 1024 * 1024;
-/** Limit on the serialized request, including JSON escapes and model choice. */
+/** Limits on the serialized request, including JSON escapes and model choice. */
 const MAX_BOT_IMPORT_BYTES = 1024 * 1024;
+const MAX_BOT_ARCHIVE_BYTES = 32 * 1024 * 1024;
+/** Leave time for the engine's two-minute upload and import deadline. */
+const BOT_IMPORT_LIMIT_MS = 125_000;
 const BOT_IMPORT_PATH = "/api/bots/import";
 /**
  * Largest chat history reply: a full page whose texts are escaped at worst
@@ -454,6 +457,26 @@ function device(value: Json): Device {
   };
 }
 
+function jsonPayload(
+  path: string,
+  body: Readonly<Record<string, Body>>,
+): string {
+  if (path !== BOT_IMPORT_PATH) return serialize(body);
+  const archive = body["chats"] !== undefined || body["notes"] !== undefined;
+  const limit = archive ? MAX_BOT_ARCHIVE_BYTES : MAX_BOT_IMPORT_BYTES;
+  // Reviewed imports have no bigints. Avoid building and joining a second
+  // copy of every message in a large archive.
+  const payload = JSON.stringify(body);
+  // Each UTF-16 unit takes at most three UTF-8 bytes.
+  if (
+    payload.length > limit ||
+    (payload.length * 3 > limit && encoder.encode(payload).length > limit)
+  ) {
+    throw new RequestError(413, "payload_too_large");
+  }
+  return payload;
+}
+
 /** The text and headers of an accepted reply; otherwise as `request`. */
 async function exchange(
   method: "GET" | "POST",
@@ -483,14 +506,8 @@ async function exchange(
   if (body !== undefined) {
     headers.set("Content-Type", file ? body.type : "application/json");
   }
-  const payload = body === undefined ? null : file ? body : serialize(body);
-  if (
-    path === BOT_IMPORT_PATH &&
-    typeof payload === "string" &&
-    encoder.encode(payload).length > MAX_BOT_IMPORT_BYTES
-  ) {
-    throw new RequestError(413, "payload_too_large");
-  }
+  const payload =
+    body === undefined ? null : file ? body : jsonPayload(path, body);
   if (limitMs !== undefined) {
     const timeout = AbortSignal.timeout(limitMs);
     signal = signal === null ? timeout : AbortSignal.any([signal, timeout]);
@@ -639,7 +656,7 @@ export async function listBots(key: string): Promise<Bot[]> {
 
 /**
  * Adds a bot and resolves to its primary session's ID. Send only the
- * reviewed document fields, never local file names or preview metadata.
+ * reviewed fields, never source paths, tool data or preview metadata.
  */
 export async function createBot(
   key: string,
@@ -661,7 +678,30 @@ export async function createBot(
       content,
     }));
   }
-  const fields = record(await request("POST", path, key, body));
+  if (imported?.notes !== undefined) {
+    body["notes"] = imported.notes.map(({ title, content }) => ({
+      title,
+      content,
+    }));
+  }
+  if (imported?.chats !== undefined) {
+    body["chats"] = imported.chats.map(({ title, messages }) => ({
+      title,
+      messages: messages.map(({ role, text, created_at_ms, images }) => {
+        const message: Record<string, Body> = { role, text, created_at_ms };
+        if (images?.length) {
+          message["images"] = images.map(({ mime, data }) => ({ mime, data }));
+        } else if (text === "") {
+          throw new RequestError(400, "invalid");
+        }
+        return message;
+      }),
+    }));
+  }
+  const limitMs = imported === undefined ? undefined : BOT_IMPORT_LIMIT_MS;
+  const fields = record(
+    await request("POST", path, key, body, undefined, limitMs),
+  );
   return int64(fields["session_id"], 1n);
 }
 
@@ -714,6 +754,7 @@ export async function changeTree(
  */
 export async function listNodes(
   key: string,
+  signal?: AbortSignal,
 ): Promise<{ nodes: NodeInfo[]; defaultBrowser: boolean }> {
   const { raw, headers } = await exchange(
     "GET",
@@ -721,6 +762,9 @@ export async function listNodes(
     key,
     undefined,
     MAX_NODES_BYTES,
+    undefined,
+    null,
+    signal,
   );
   return {
     nodes: list(parse(raw)).map(node),

@@ -1,0 +1,159 @@
+import { byteLength } from "../chat/text";
+import {
+  invalid,
+  list,
+  record,
+  request,
+  RequestError,
+  text,
+  type Json,
+} from "../connection/http";
+import { isBotImportPath } from "./botImport";
+
+const MIB = 1024 * 1024;
+const REQUEST_MS = 185_000;
+
+export function nodeImportProblem(error: unknown): string {
+  if (error instanceof RequestError) {
+    switch (error.status) {
+      case 409:
+        return "Close Hermes so it can finish saving state.db, then try again.";
+      case 413:
+        return "Choose a smaller folder. Load up to 4,096 files and 128 MiB at once.";
+      case 403:
+        return "Check Files access and choose a folder inside the shared root.";
+      case 503:
+        return "Check that the node is connected and up to date, or try a smaller folder.";
+    }
+  }
+  return "Could not read the node files. Check the connection and folder, then try again.";
+}
+
+function validPath(path: string, folder: boolean): boolean {
+  if (
+    path.length > 1024 ||
+    byteLength(path) > 1024 ||
+    /[\\:\p{Cc}]/u.test(path)
+  )
+    return false;
+  const parts = path.split("/");
+  return (
+    parts.length <= 32 &&
+    parts.every(
+      (part) =>
+        part !== "" &&
+        byteLength(part) <= 255 &&
+        (!part.startsWith(".") ||
+          (folder && (part === ".hermes" || part === ".openclaw"))),
+    )
+  );
+}
+
+export function validFolder(folder: string): boolean {
+  return folder === "" || validPath(folder, true);
+}
+
+/** Validate the complete plan before asking for any file, even its first one. */
+function manifest(reply: Json, folder: string, history: boolean) {
+  const entries = record(reply)["files"];
+  if (entries === undefined) throw invalid();
+  const paths = new Set<string>();
+  let total = 0;
+  return list(entries, 4096).map((value) => {
+    const entry = record(value);
+    const path = text(entry["path"]);
+    const size = entry["size"];
+    if (
+      paths.has(path) ||
+      !validPath(path, false) ||
+      (folder !== "" && !validPath(`${folder}/${path}`, true)) ||
+      !isBotImportPath(path, history) ||
+      typeof size !== "bigint" ||
+      size < 0n
+    )
+      throw invalid();
+    paths.add(path);
+    total += Number(size);
+    if (size > (path === "state.db" ? 64 : 10) * MIB || total > 128 * MIB) {
+      throw new RequestError(413, "payload_too_large");
+    }
+    return { path, size: Number(size) };
+  });
+}
+
+/** Count actual bytes even when the response has no Content-Length. */
+async function readFile(
+  response: Response,
+  path: string,
+  size: number,
+): Promise<File> {
+  const length = response.headers.get("Content-Length");
+  if (
+    !response.ok ||
+    response.headers.get("Content-Type") !== "application/octet-stream" ||
+    (length !== null && Number(length) !== size)
+  ) {
+    await response.body?.cancel();
+    throw new RequestError(response.status, "unavailable");
+  }
+  const chunks: BlobPart[] = [];
+  let remaining = size;
+  const reader = response.body?.getReader();
+  if (reader) {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      remaining -= chunk.value.byteLength;
+      if (remaining < 0) {
+        await reader.cancel();
+        throw invalid();
+      }
+      chunks.push(chunk.value);
+    }
+  }
+  if (remaining !== 0) throw invalid();
+  const file = new File(chunks, path.slice(path.lastIndexOf("/") + 1));
+  // Match a directory picker without exposing the user's real shared path.
+  Object.defineProperty(file, "webkitRelativePath", { value: `node/${path}` });
+  return file;
+}
+
+export async function loadNodeFiles(
+  key: string,
+  node: number,
+  folder: string,
+  history: boolean,
+  signal: AbortSignal,
+): Promise<File[]> {
+  if (!validFolder(folder)) throw invalid();
+  const endpoint = `/api/nodes/${String(node)}/bot-import`;
+  const reply = await request(
+    "POST",
+    endpoint,
+    key,
+    { folder, history },
+    512 * 1024,
+    REQUEST_MS,
+    signal,
+  );
+  const files: File[] = [];
+  for (const { path, size } of manifest(reply, folder, history)) {
+    signal.throwIfAborted();
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: new Headers({
+        Accept: "application/octet-stream",
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${key}`,
+      }),
+      body: JSON.stringify({ folder, history, path }),
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]),
+    });
+    files.push(await readFile(response, path, size));
+  }
+  return files;
+}

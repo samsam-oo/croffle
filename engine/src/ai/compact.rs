@@ -11,7 +11,8 @@ use super::{Ai, Hold, Profile, Turn, context, data, web};
 use crate::Fault;
 use crate::config::ApprovalMode;
 
-/// Same access boundary at admission, publication and foreground resume.
+/// Same access boundary at admission, publication, foreground resume and
+/// lookup of imported messages.
 /// `s` is the session row, `$1` the requested chat.
 macro_rules! private_chat {
     () => {
@@ -23,7 +24,33 @@ macro_rules! private_chat {
                          WHERE f.id = s.folder_id AND f.archived) \
          AND NOT EXISTS (SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = s.id)"
     };
+    // $1 bots, $2 session, as in /history. An import is an ordered prefix
+    // of the chat, not a series of AI turns. Each final cursor names one
+    // message, even for consecutive messages from the same speaker.
+    (imports) => {
+        concat!(
+            "SELECT a.cursor AS id, a.bot_id AS bot, a.image_count AS images, \
+                    CASE a.kind WHEN 'import_user' THEN 'user' ELSE 'assistant' END AS role, \
+                    COALESCE(( \
+                        SELECT string_agg(p.text, '' ORDER BY p.cursor) FROM croffle.events p \
+                        WHERE p.session_id = a.session_id AND p.bot_id = a.bot_id \
+                          AND p.kind = a.kind || '_part' AND p.cursor < a.cursor \
+                          AND p.cursor > COALESCE(( \
+                              SELECT e.cursor FROM croffle.events e \
+                              WHERE e.session_id = a.session_id AND e.bot_id = a.bot_id \
+                                AND e.kind IN ('import_user', 'import_assistant') \
+                                AND e.cursor < a.cursor ORDER BY e.cursor DESC LIMIT 1 \
+                          ), 0) \
+                    ), '') || a.text AS text \
+             FROM croffle.sessions s JOIN croffle.events a \
+               ON a.session_id = s.id AND a.bot_id = s.bot_id \
+             WHERE s.id = $2 AND s.bot_id = ANY ($1) AND a.cursor < s.ai_turn \
+               AND a.kind IN ('import_user', 'import_assistant') AND ",
+            private_chat!(scope)
+        )
+    };
 }
+pub(super) use private_chat;
 
 pub(crate) mod api;
 mod history;
@@ -148,27 +175,30 @@ impl Resume {
     ) -> Result<Cow<'a, str>, Fault> {
         let received = self.remote(recovering).map(|_| self.context.as_deref());
         let budget = REPLAY_BYTES.saturating_sub(input.len());
-        if !self.app || (self.pending.is_none() && !recovering) || budget == 0 {
+        if !self.app || (self.pending.is_none() && received.is_some()) || budget == 0 {
             return Ok(context.prompt(input, received));
         }
         let (bot, session, account) = ids;
-        // A confirmed fork already has the compacted context. If that fork
-        // itself was lost, recover with the usual checkpoint and excerpts.
-        let (summary, through): (String, i64) =
-            if !recovering && self.pending.as_deref() == Some("fork") {
-                (String::new(), -1)
-            } else {
-                sqlx::query_as(
-                    "SELECT summary, through_turn FROM croffle.ai_sessions \
-                 WHERE session_id = $1 AND account_id = $2",
-                )
-                .bind(session)
-                .bind(account)
-                .fetch_one(pool)
-                .await?
-            };
-        let mut block =
-            history::replay(pool, bot, session, account, &summary, through, budget).await?;
+        let mut block = if self.remote.is_none() {
+            history::initial(pool, bot, session, budget).await?
+        } else {
+            // A confirmed fork already has the compacted context. If that fork
+            // itself was lost, recover with the usual checkpoint and excerpts.
+            let (summary, through): (String, i64) =
+                if !recovering && self.pending.as_deref() == Some("fork") {
+                    (String::new(), -1)
+                } else {
+                    sqlx::query_as(
+                        "SELECT summary, through_turn FROM croffle.ai_sessions \
+                         WHERE session_id = $1 AND account_id = $2",
+                    )
+                    .bind(session)
+                    .bind(account)
+                    .fetch_one(pool)
+                    .await?
+                };
+            history::replay(pool, bot, session, account, &summary, through, budget).await?
+        };
         if block.is_empty() {
             return Ok(context.prompt(input, received));
         }

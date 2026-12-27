@@ -91,6 +91,19 @@ describe("useUnread", () => {
     expect(unread.counts()).toEqual({ [OTHER]: 2, 30: 1 });
   });
 
+  it("does not count a transcript imported from another device as new messages", () => {
+    const unread = follow();
+    unread.arrive(
+      event(1, "import_user_part", { actorId: OTHER_DEVICE }),
+      event(2, "import_user", { actorId: OTHER_DEVICE }),
+      event(3, "import_assistant_part"),
+      event(4, "import_assistant", { imageCount: 1 }),
+    );
+    expect(unread.counts()).toEqual({});
+    unread.arrive(event(5, "assistant"));
+    expect(unread.counts()).toEqual({ [OTHER]: 1 });
+  });
+
   it("counts the first message of an empty log", () => {
     const unread = follow();
     unread.arrive(event(1, "assistant"));

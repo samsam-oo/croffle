@@ -432,6 +432,35 @@ async fn document(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<Value, 
     .map_err(Fault::from)
 }
 
+/// A reviewed plain note, using the same front matter and search indexing
+/// as `create`. An import never supplies metadata, sources, roles or IDs.
+pub(super) struct NewNote(Change);
+
+impl NewNote {
+    pub(super) fn checked(title: String, content: String) -> Result<Self, Fault> {
+        if content.trim().is_empty() {
+            return Err(Fault::Invalid);
+        }
+        text(&content, MAX_CONTENT_BYTES)?;
+        let title = label(&title, MAX_TITLE_CHARS)?;
+        guard::check(&title)?;
+        guard::check(&content)?;
+        Ok(Self(Change {
+            title: Some(title),
+            content: Some(content),
+            ..Change::default()
+        }))
+    }
+
+    pub(super) async fn insert(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        bot: i64,
+    ) -> Result<i64, Fault> {
+        create(tx, bot, self.0, false).await
+    }
+}
+
 /// Stores a new document of `bot` that the caller may write; `review` for
 /// one that [`review`] generated.
 async fn create(

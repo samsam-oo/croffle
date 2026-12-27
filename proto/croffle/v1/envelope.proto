@@ -174,6 +174,9 @@ message Event {
   // and ignores a replayed one.
   // "ai_fallback" names the next account as "<provider>:<account id>".
   // "settings_changed" carries the changed setting key as its text.
+  // Imported history has no live turn: zero or more "import_user_part"
+  // followed by "import_user", or "import_assistant_part" pieces followed
+  // by "import_assistant". Concatenate their text in cursor order.
   string kind = 2;
   // Related bot, or zero when not relevant. Must not be negative.
   int64 bot_id = 3;
@@ -185,15 +188,15 @@ message Event {
   int64 approval_id = 6;
   // Device that caused the event, set by the engine. Must be positive.
   int64 actor_id = 7;
-  // When the engine appended the event, in Unix milliseconds, set by the
-  // engine: 0 to 8640000000000000 (the latest time a JavaScript Date
-  // holds). Zero means unknown: events logged before the engine recorded
-  // times carry it, and engines that predate this field never send it.
+  // When the engine appended the event, or the message's original time
+  // for imported history (including its parts), in Unix milliseconds:
+  // 0 to 8640000000000000 (the latest time a JavaScript Date holds).
+  // Zero means unknown.
   int64 created_at_ms = 8;
   // Images stored with the event, read from
   // GET /api/chat/images/{cursor}/{index} with index 0 to image_count - 1:
-  // 0 to 6 for "user", 1 to 6 for "assistant_images", and 0 for every other
-  // kind.
+  // 0 to 6 for "user", "import_user" and "import_assistant", 1 to 6 for
+  // "assistant_images", and 0 for every other kind (including all parts).
   uint32 image_count = 9;
 }
 

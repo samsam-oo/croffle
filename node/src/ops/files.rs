@@ -1,6 +1,8 @@
 //! File reads and writes confined to the operator's root directory. See the
 //! parent module for the trust model.
 
+pub(super) mod bot_import;
+
 use std::io::{self, Read, Write};
 
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, OpenOptionsSyncExt};
@@ -79,9 +81,7 @@ pub(super) fn read_bytes(
     let mut file = dir.open_with(name, &options).map_err(fault)?;
     let meta = file.metadata().map_err(fault)?;
     single(&meta)?;
-    if meta.len() > 10 * 1024 * 1024 {
-        return Err("file is larger than 10 MiB");
-    }
+    check_binary(&dir, name, meta.len())?;
     if offset > meta.len() {
         return Err("invalid file offset");
     }
@@ -93,6 +93,27 @@ pub(super) fn read_bytes(
         .read_to_end(&mut bytes)
         .map_err(fault)?;
     Ok((bytes, meta.len()))
+}
+
+fn check_binary(dir: &Dir, name: &str, size: u64) -> Result<(), &'static str> {
+    if name == "state.db" {
+        if size > 64 * 1024 * 1024 {
+            return Err("state.db is larger than 64 MiB");
+        }
+        // A raw database without its uncheckpointed changes is not a snapshot.
+        // Recheck on every chunk, not just when preparing the manifest.
+        for journal in ["state.db-wal", "state.db-journal"] {
+            match dir.symlink_metadata(journal) {
+                Ok(meta) if meta.is_file() && meta.len() == 0 => {}
+                Ok(_) => return Err("state.db has an active journal"),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(fault(error)),
+            }
+        }
+    } else if size > 10 * 1024 * 1024 {
+        return Err("file is larger than 10 MiB");
+    }
+    Ok(())
 }
 
 /// Reads a file of a validated path. The caller has run [`validate`].
@@ -145,19 +166,20 @@ pub(super) fn write(root: &Root, path: &str, content: &str) -> Result<String, &'
 }
 
 /// Opens the directory holding the last component, refusing a symlink at
-/// every step, and returns it with the file name. Every operation starts
-/// here, so this is also where the rules of a shared home folder apply.
+/// every step, and returns it with the file name.
 fn parent<'a>(root: &Root, path: &'a str) -> Result<(Dir, &'a str), &'static str> {
     if let Some(home) = &root.home {
         home.check(path)?;
     }
+    let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
+    Ok((directory(root, parents)?, name))
+}
+
+/// The caller has validated the path and applied the shared-home policy.
+fn directory(root: &Root, path: &str) -> Result<Dir, &'static str> {
     let mut dir = Dir::open_ambient_dir(&**root, ambient_authority())
         .map_err(|_| "root directory is unavailable")?;
-    let (parents, name) = match path.rsplit_once('/') {
-        Some((parents, name)) => (Some(parents), name),
-        None => (None, path),
-    };
-    for step in parents.into_iter().flat_map(|parents| parents.split('/')) {
+    for step in path.split_terminator('/') {
         let meta = dir.symlink_metadata(step).map_err(fault)?;
         if meta.is_symlink() {
             return Err("symlinks are not allowed");
@@ -167,7 +189,7 @@ fn parent<'a>(root: &Root, path: &'a str) -> Result<(Dir, &'a str), &'static str
         }
         dir = dir.open_dir_nofollow(step).map_err(fault)?;
     }
-    Ok((dir, name))
+    Ok(dir)
 }
 
 /// Checks a target found without following symlinks.

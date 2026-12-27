@@ -363,6 +363,39 @@ pub(crate) async fn save(
     Ok(())
 }
 
+/// One bounded batch of imported messages with pictures. The message
+/// limits and image bytes were checked before opening the transaction.
+pub(crate) async fn save_imported(
+    tx: &mut Transaction<'_, Postgres>,
+    cursors: &[i64],
+    messages: &[&[Picture]],
+) -> Result<(), Fault> {
+    let count = messages.iter().map(|m| m.len()).sum();
+    let mut events = Vec::with_capacity(count);
+    let mut positions = Vec::with_capacity(count);
+    let mut types = Vec::with_capacity(count);
+    let mut data = Vec::with_capacity(count);
+    for (&cursor, pictures) in cursors.iter().zip(messages) {
+        for (position, picture) in (0_i16..).zip(pictures.iter()) {
+            events.push(cursor);
+            positions.push(position);
+            types.push(picture.mime());
+            data.push(picture.bytes());
+        }
+    }
+    sqlx::query(
+        "INSERT INTO croffle.chat_images (event_cursor, position, mime, data) \
+         SELECT * FROM unnest($1::bigint[], $2::smallint[], $3::text[], $4::bytea[])",
+    )
+    .bind(&events)
+    .bind(&positions)
+    .bind(&types)
+    .bind(&data)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// The pictures of the event at `cursor`, in order; none for an event
 /// without any.
 pub(crate) async fn load(pool: &PgPool, cursor: i64) -> Result<Vec<Picture>, Fault> {

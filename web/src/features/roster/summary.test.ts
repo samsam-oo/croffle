@@ -42,6 +42,44 @@ function event(cursor: number, kind: string, text = "", botId = 2n): Event {
 const summary = (events: readonly Event[], among = bots, chat = room) =>
   summarize(events, [chat], among, { deviceId: DEVICE }).get(chat.id);
 
+describe("summarize imported messages", () => {
+  it("previews the original message and time, even when replay starts inside it", () => {
+    const chat = { ...room, members: [] };
+    const start = event(1, "import_assistant_part", "Original ", 1n);
+    const end = event(2, "import_assistant", "answer", 1n);
+    const expected = {
+      state: "idle",
+      preview: "Original answer",
+      createdAtMs: 2000,
+    };
+    expect(summary([start, end], bots, chat)).toEqual(expected);
+    expect(
+      summary([end], bots, {
+        ...chat,
+        lastMessage: {
+          kind: "assistant",
+          cursor: end.cursor,
+          actorId: DEVICE,
+          botId: 1n,
+          text: "Original answer",
+          createdAtMs: end.createdAtMs,
+        },
+      }),
+    ).toEqual(expected);
+    expect(
+      summary(
+        [start, end, event(3, "import_user", "/run date", 1n)],
+        bots,
+        chat,
+      ),
+    ).toEqual({
+      state: "idle",
+      preview: `You: ${actionLabels.run}`,
+      createdAtMs: 3000,
+    });
+  });
+});
+
 describe("summarize a chat with channel messages", () => {
   const received = event(3, "channel", "slack 1.1 in U0PERSON1\nsecret plan");
   const refused = event(4, "channel", "slack 1.1 failed Scout\nlimited");

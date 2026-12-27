@@ -259,12 +259,21 @@ function botModelMessage({ status, code }: api.RequestError): string {
   }
 }
 
-function botImportMessage(error: api.RequestError): string {
+function botImportMessage(
+  error: api.RequestError,
+  imported: BotImport,
+): string {
+  // A timed-out request or malformed success reply may have committed.
+  if (error.code === "timeout" || error.status === 0 || error.status === 504) {
+    return MESSAGES.requestFailed;
+  }
   switch (error.status) {
     case 400:
-      return "The engine refused the import. Check the selected text for credentials, and review the bot name and AI choice.";
+      return "The engine refused the import. Deselect items with credentials or oversized messages. Check the titles, bot name and AI choice.";
     case 413:
-      return "The import is over 1 MiB. Shorten the text or select fewer skills.";
+      return imported.chats !== undefined || imported.notes !== undefined
+        ? "The import is too large. Deselect large chats or notes to keep the import within 32 MiB."
+        : "The import is over 1 MiB. Shorten the text or select fewer skills.";
     case 404:
       return "This engine does not support bot imports. Update the engine and try again.";
     default:
@@ -685,7 +694,9 @@ export class EngineClient {
         onCreated(sessionId);
       },
       imported === undefined ? undefined : showImportFailure,
-      imported === undefined ? explain : botImportMessage,
+      imported === undefined
+        ? explain
+        : (error) => botImportMessage(error, imported),
     );
     if (imported === undefined) {
       void result;

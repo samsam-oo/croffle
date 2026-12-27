@@ -4,7 +4,16 @@ import type { Item, Reply } from "./timeline";
 /** Messages and the specific logged reminders and approvals Inbox opens. */
 type Message = Extract<
   Item,
-  { readonly type: "user" | "reply" | "images" | "automation" | "approval" }
+  {
+    readonly type:
+      | "user"
+      | "reply"
+      | "images"
+      | "import_user"
+      | "import_assistant"
+      | "automation"
+      | "approval";
+  }
 >;
 
 /** Event kinds after a turn's start that a reply cut at the front can go by. */
@@ -36,6 +45,8 @@ export function messageAt(
   const named = items.findLast(
     (item): item is Message =>
       (item.type === "user" ||
+        item.type === "import_user" ||
+        item.type === "import_assistant" ||
         item.type === "reply" ||
         item.type === "images" ||
         item.type === "approval" ||

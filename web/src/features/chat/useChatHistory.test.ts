@@ -1010,6 +1010,37 @@ describe("useChatHistory", () => {
     expect(result.current.events.at(-1)?.cursor).toBe(599n);
   });
 
+  it("recovers a whole imported message even if the only replayed piece is its final event", async () => {
+    const chunks = Array.from({ length: 64 }, (_, index) =>
+      event(index + 2, "import_user_part"),
+    );
+    const end = event(66, "import_user");
+    end.createdAtMs = 1700000000123n;
+    end.imageCount = 1;
+    const log = [
+      event(1, "session"),
+      ...chunks,
+      end,
+      ...Array.from({ length: RECENT - 1 }, (_, index) =>
+        event(index + 67, "user", OTHER),
+      ),
+    ];
+    const { result } = mount(
+      engineWith({ ...recent(log), history: serve(log) }),
+    );
+    expect(buildTimeline(result.current.events, OWN)).toEqual([]);
+    await settle();
+    expect(buildTimeline(result.current.events, OWN)).toMatchObject([
+      {
+        type: "import_user",
+        key: "66",
+        text: chunks.map((chunk) => chunk.text).join("") + end.text,
+        images: 1,
+        createdAtMs: Number(end.createdAtMs),
+      },
+    ]);
+  });
+
   describe("with a message asked for", () => {
     interface Props {
       engine: Engine;
@@ -1055,6 +1086,46 @@ describe("useChatHistory", () => {
       const item = items.findLast(({ key }) => Number(key) === cursor);
       return item !== undefined && "text" in item ? item.text : undefined;
     };
+
+    it("opens a long imported answer by its final cursor and reassembles it from either direction", async () => {
+      const before = Array.from({ length: 60 }, (_, index) => event(index + 1));
+      const parts = Array.from({ length: 64 }, (_, index) =>
+        event(index + 61, "import_assistant_part"),
+      );
+      const answer = event(125, "import_assistant");
+      const text = parts.map((part) => part.text).join("") + answer.text;
+      const log = [
+        ...before,
+        ...parts,
+        answer,
+        ...Array.from({ length: RECENT - 1 }, (_, index) => event(index + 126)),
+      ];
+      const engine = engineWith({ ...recent(log), history: serve(log) });
+      // The terminal event alone in the live tail is not a complete message.
+      const linked = open(engine, 125);
+      await settle();
+      expect(linked.result.current.target).toBe(125n);
+      expect(shown(linked.result, engine.events, 125)).toBe(text);
+      linked.unmount();
+
+      const latest = mount(engine);
+      expect(shown(latest.result, engine.events, 125)).toBeUndefined();
+      act(() => {
+        latest.result.current.loadOlder();
+      });
+      await settle();
+      expect(shown(latest.result, engine.events, 125)).toBe(text);
+      latest.unmount();
+
+      // From a link above it, the next page consists entirely of chunks.
+      const earlier = open(engine, 21);
+      await settle();
+      act(() => {
+        earlier.result.current.loadNewer();
+      });
+      await settle();
+      expect(shown(earlier.result, engine.events, 125)).toBe(text);
+    });
 
     it("moves straight to an old message, then pages both ways without a gap", async () => {
       const log = interleaved(2000);

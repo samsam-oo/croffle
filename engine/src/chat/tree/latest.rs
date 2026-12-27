@@ -1,5 +1,5 @@
 //! The latest message of each listed chat, as `GET /api/chat/tree` shows it:
-//! the newest `user`, `assistant`, or `assistant_images` event that says or
+//! the newest user or assistant message (live or imported) that says or
 //! shows anything.
 //!
 //! A reply stored in several events (`assistant_part`, then `assistant`) is
@@ -29,15 +29,15 @@ const READ_CHARS: i32 = 480;
 /// first `$1` characters. A `user` message that may be a node action comes
 /// whole: only that tells whether it is one.
 ///
-/// All lookups go by `events_session_cursor`. The events of one reply are
-/// stored together, so its first one follows the newest event of the chat
-/// that is no `assistant_part` of the same bot.
+/// All lookups go by `events_session_cursor`. The events of one message are
+/// stored together: walk back over only its matching `_part` events.
 const LATEST: &str = "\
     SELECT s.id AS chat, m.cursor, m.kind, m.bot_id, m.actor_id, m.created_at_ms, m.text, \
         m.image_count \
     FROM croffle.sessions s \
     CROSS JOIN LATERAL ( \
-        SELECT e.cursor, CASE e.kind WHEN 'user' THEN 'user' ELSE 'assistant' END AS kind, \
+        SELECT e.cursor, CASE WHEN e.kind IN ('user', 'import_user') THEN 'user' \
+            ELSE 'assistant' END AS kind, \
             e.bot_id, e.actor_id, e.created_at_ms, nullif(e.image_count, 0) AS image_count, \
             CASE WHEN e.kind = 'user' AND e.text ~ '/(run|read|write|computer)' THEN e.text \
                 ELSE coalesce(head.text, '') END AS text \
@@ -49,13 +49,14 @@ const LATEST: &str = "\
                 AND p.cursor > coalesce(( \
                     SELECT b.cursor FROM croffle.events b \
                     WHERE b.session_id = s.id AND b.cursor < e.cursor \
-                        AND NOT (b.kind = 'assistant_part' AND b.bot_id = e.bot_id) \
+                        AND NOT (b.kind = e.kind || '_part' AND b.bot_id = e.bot_id) \
                     ORDER BY b.cursor DESC LIMIT 1 \
                 ), 0) \
                 AND ltrim(p.text, E' \\t\\r\\n') <> '' \
             ORDER BY p.cursor LIMIT 1 \
         ) head ON true \
-        WHERE e.session_id = s.id AND e.kind IN ('user', 'assistant', 'assistant_images') \
+        WHERE e.session_id = s.id AND e.kind IN ('user', 'assistant', 'assistant_images', \
+            'import_user', 'import_assistant') \
             AND (head.text IS NOT NULL OR e.image_count > 0) \
         ORDER BY e.cursor DESC LIMIT 1 \
     ) m \

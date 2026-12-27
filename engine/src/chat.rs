@@ -255,7 +255,7 @@ use crate::auth::{Auth, Kind};
 use crate::channels::Channels;
 use crate::config::ApprovalMode;
 use crate::documents::import::BotImport;
-use crate::events::{self, Events};
+use crate::events::{self, Events, import::Transcript};
 use crate::guard;
 use crate::http::{self, AppState};
 use crate::images::{self, Picture};
@@ -458,16 +458,17 @@ impl Chat {
         self.create_seeded(device, name, ai, None).await
     }
 
-    /// Create the bot and its primary chat, including any reviewed documents
-    /// in the same transaction. No other device can see a partial import.
+    /// Create the bot and its primary chat, including reviewed documents and
+    /// private history atomically. Imported messages never enter a turn.
     pub(crate) async fn create_seeded(
         &self,
         device: i64,
         name: &str,
         ai: Option<BotModel>,
-        import: Option<BotImport>,
+        mut import: Option<(BotImport, Vec<Transcript>)>,
     ) -> Result<i64, Fault> {
         let name = bot_name(name)?;
+        guard::check(name)?;
         self.active(device).await?;
         let mut tx = self.roster().await?;
         let bots: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.bots")
@@ -487,12 +488,27 @@ impl Chat {
                 None
             }
         };
-        let (bot, session) = add_bot(&mut tx, device, name).await?;
+        let bot = add_bot(&mut tx, device, name).await?;
+        let (notes, titles) = match &mut import {
+            Some((documents, chats)) => (
+                documents.insert_notes(&mut tx, bot).await?,
+                chats.iter().map(Transcript::title).collect::<Vec<_>>(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        let (session, ids) = tree::bot_chats(&mut tx, bot, &titles).await?;
+        events::append_in(&mut tx, device, event("bot", bot, 0, 0, name)).await?;
+        events::append_in(&mut tx, device, event("session", bot, session, 0, "")).await?;
         if let Some(choice) = choice {
             settings::put(&mut tx, device, &settings::bot_key(bot), &choice, false).await?;
         }
-        if let Some(import) = import {
-            import.write(&mut tx, bot, device).await?;
+        if let Some((documents, chats)) = import {
+            documents.write(&mut tx, bot, device).await?;
+            events::imported_notes(&mut tx, device, bot, &notes).await?;
+            if !chats.is_empty() {
+                events::import::append(&mut tx, device, bot, &ids, &chats).await?;
+                events::append_in(&mut tx, device, tree::notice()).await?;
+            }
         }
         self.commit(tx).await?;
         Ok(session)
@@ -2206,28 +2222,19 @@ fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Inserts a bot, its session, and their events; returns the bot and
-/// session IDs.
+/// Insert the bot before its documents and chats, still under the roster lock.
 async fn add_bot(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     name: &str,
-) -> Result<(i64, i64), Fault> {
-    let bot_id: i64 = sqlx::query_scalar(
+) -> Result<i64, Fault> {
+    Ok(sqlx::query_scalar(
         "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
     )
     .bind(name)
     .bind(device)
     .fetch_one(&mut **tx)
-    .await?;
-    let session_id: i64 =
-        sqlx::query_scalar("INSERT INTO croffle.sessions (bot_id) VALUES ($1) RETURNING id")
-            .bind(bot_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    events::append_in(tx, device, event("bot", bot_id, 0, 0, name)).await?;
-    events::append_in(tx, device, event("session", bot_id, session_id, 0, "")).await?;
-    Ok((bot_id, session_id))
+    .await?)
 }
 
 fn event(kind: &str, bot_id: i64, session_id: i64, approval_id: i64, text: &str) -> v1::Event {

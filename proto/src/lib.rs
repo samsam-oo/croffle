@@ -249,7 +249,7 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
             let images = event.image_count as usize;
             check(
                 match event.kind.as_str() {
-                    "user" => images <= MAX_CHAT_IMAGES,
+                    "user" | "import_user" | "import_assistant" => images <= MAX_CHAT_IMAGES,
                     ASSISTANT_IMAGES => (1..=MAX_CHAT_IMAGES).contains(&images),
                     _ => images == 0,
                 },
@@ -798,6 +798,17 @@ mod tests {
             (event_images("user", 6), Ok(())),
             (event_images("user", 7), invalid("image_count")),
             (event_images("user", u32::MAX), invalid("image_count")),
+            (event_images("import_user", 0), Ok(())),
+            (event_images("import_user", 6), Ok(())),
+            (event_images("import_assistant", 0), Ok(())),
+            (event_images("import_assistant", 6), Ok(())),
+            (event_images("import_user", 7), invalid("image_count")),
+            (event_images("import_assistant", 7), invalid("image_count")),
+            (event_images("import_user_part", 1), invalid("image_count")),
+            (
+                event_images("import_assistant_part", 1),
+                invalid("image_count"),
+            ),
             (event_images("assistant_images", 1), Ok(())),
             (event_images("assistant_images", 6), Ok(())),
             (event_images("assistant_images", 0), invalid("image_count")),

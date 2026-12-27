@@ -94,7 +94,9 @@ export function isImageIds(ids: readonly string[]): boolean {
 export function isImageCount(kind: string, count: number): boolean {
   switch (kind) {
     case "user":
-      return count <= MAX_IMAGES;
+    case "import_user":
+    case "import_assistant":
+      return count >= 0 && count <= MAX_IMAGES;
     case "assistant_images":
       return count >= 1 && count <= MAX_IMAGES;
     default:

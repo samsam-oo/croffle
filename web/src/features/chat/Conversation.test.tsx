@@ -330,6 +330,50 @@ const MARKDOWN = [
 ].join("\n");
 
 describe("Conversation", () => {
+  it("shows imported speakers, literal text and source times on arrival and on reopening", () => {
+    const first = december(2, 10, 3);
+    const second = december(2, 10, 4);
+    const last = december(3, 9);
+    const events = [
+      event("import_assistant_part", { text: "  **시작**\n" }),
+      event("import_assistant", { text: "끝  ", at: first }),
+      event("import_assistant", { text: "Another answer", at: second }),
+      event("import_user", { text: "No date", actorId: 4n }),
+      event("import_user_part", { text: "/run " }),
+      event("import_user", { text: "date", at: last, actorId: 4n }),
+    ];
+    const append = growing([]);
+    append(...events);
+    const transcript = () => {
+      const bubbles = log().querySelectorAll("[aria-keyshortcuts]");
+      expect(Array.from(bubbles, (bubble) => bubble.textContent)).toEqual([
+        "  **시작**\n끝  ",
+        "Another answer",
+        "No date",
+        "/run date",
+      ]);
+      expect(bubbles[0]?.closest("li")).toHaveTextContent("Scout");
+      expect(bubbles[2]?.closest("li")).toHaveTextContent("You");
+      expect(dayDates()).toEqual(["2026-12-03"]);
+      expect(
+        Array.from(log().querySelectorAll("span > time"), (stamp) =>
+          stamp.getAttribute("datetime"),
+        ),
+      ).toEqual(
+        [first, second, last].map((time) => new Date(time).toISOString()),
+      );
+      expect(log()).not.toHaveTextContent(/Received|From another device/u);
+      expect(log()).toHaveAttribute("aria-busy", "false");
+      expect(screen.queryByText("Running")).toBeNull();
+    };
+    transcript();
+    cleanup();
+    const engine = engineWith({ events });
+    render(<Conversation engine={engine} bot={bot} />);
+    transcript();
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
   it("keeps the reminder behind the reply but reveals it if the bot fails", async () => {
     const user = userEvent.setup();
     const first = event("check_back", { text: "Check the build again" });
@@ -1872,6 +1916,33 @@ describe("Conversation", () => {
 });
 
 describe("Conversation with images in several messages", () => {
+  it("loads imported captions and image-only messages from their final event cursors", async () => {
+    const fetch = vi.fn<(path: string) => Promise<Response>>(() =>
+      Promise.resolve(new Response(Uint8Array.from(PNG))),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const part = event("import_user_part", { text: "Photo " });
+    const sent = event("import_user", { text: "caption", imageCount: 1 });
+    const answer = event("import_assistant", { imageCount: 1 });
+    const engine = engineWith({
+      status: "offline",
+      key: "ab".repeat(32),
+      events: [part, sent, answer],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+    await waitFor(() => {
+      expect(log().querySelectorAll("img[alt='']")).toHaveLength(2);
+    });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      `/api/chat/images/${String(sent.cursor)}/0`,
+      `/api/chat/images/${String(answer.cursor)}/0`,
+    ]);
+    expect(bubble("Photo caption").closest("li")).toHaveTextContent("You");
+    const galleries = within(log()).getAllByRole("group", { name: "1 image" });
+    expect(galleries[1]?.closest("li")).toHaveTextContent("Scout");
+    expect(log().querySelectorAll("[aria-keyshortcuts]")).toHaveLength(1);
+  });
+
   it("keeps the arrow keys to the message whose image is open", async () => {
     // Each image holds the path it was read from, which tells them apart.
     vi.stubGlobal(

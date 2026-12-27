@@ -279,6 +279,26 @@ function latestOf(
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     switch (item?.type) {
+      case "import_user":
+      case "import_assistant":
+        // The live tail may start inside the import. Prefer the tree's
+        // complete message head over a suffix from the same event.
+        if (message?.cursor === BigInt(item.key)) {
+          return listed(message, speakers);
+        }
+        return {
+          preview:
+            item.type === "import_user"
+              ? messageLine(
+                  item.text,
+                  item.images,
+                  item.actorId,
+                  speakers,
+                  false,
+                )
+              : replyLine(item.text, item.images, item.botId, speakers),
+          createdAtMs: item.createdAtMs,
+        };
       case "user": {
         const preview = messageLine(
           item.text,

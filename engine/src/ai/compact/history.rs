@@ -245,6 +245,21 @@ fn continuation(summary: &str, messages: &[Message], tasks: &[Task], budget: usi
     format!("{START}{head}{tail}{END}")
 }
 
+/// No provider session yet: only the selected chat's own import, not
+/// another account's turns, a generated summary or bot-wide tasks.
+pub(super) async fn initial(
+    pool: &PgPool,
+    bot: i64,
+    session: i64,
+    budget: usize,
+) -> Result<String, Fault> {
+    if budget <= START.len() + END.len() {
+        return Ok(String::new());
+    }
+    let messages = transcript::imports(pool, bot, session, 0).await?;
+    Ok(continuation("", &messages, &[], budget))
+}
+
 /// A native fork already contains its own compacted prefix (`through = -1`).
 /// Otherwise load only exchanges after the last local checkpoint, if any.
 pub(super) async fn replay(
@@ -259,7 +274,12 @@ pub(super) async fn replay(
     if budget <= START.len() + END.len() {
         return Ok(String::new());
     }
-    let messages = transcript::load(pool, session, account, through, Some(bot)).await?;
+    let mut messages = transcript::load(pool, session, account, through, Some(bot)).await?;
+    // A reset early in this chat should not lose its imported beginning.
+    // Live messages displace the import; never add it to a native fork.
+    if through == 0 && messages.len() < 2 * transcript::TAIL {
+        messages.extend(transcript::imports(pool, bot, session, messages.len()).await?);
+    }
     if messages.is_empty() {
         return Ok(String::new());
     }

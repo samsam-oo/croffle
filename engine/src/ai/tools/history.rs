@@ -4,7 +4,9 @@
 //! A message is a `user` event or the whole reply of a successful turn: its
 //! `assistant_part` texts and its `assistant` text joined in order, named by
 //! the `assistant` cursor (the `#<id>` the idle MEMORY review cites). An
-//! `assistant_part` cursor names the reply it belongs to. An
+//! `assistant_part` cursor names the reply it belongs to. Imported messages
+//! of a private direct chat also join their own parts, without inferring
+//! any reply links or treating them as turns. An
 //! `assistant_images` event is a message of its own, with its caption as
 //! text, also when its turn failed later: the user got its pictures. A
 //! message with pictures says how many it has (`images`), so that one
@@ -42,6 +44,7 @@ use serde_json::{Map, Value, json};
 
 use super::{cut, parse};
 use crate::Fault;
+use crate::ai::compact::private_chat;
 
 pub(super) const HELP: &str = "/history <JSON object>: search and read earlier messages of this \
 chat: user messages (also of failed or cancelled turns) and finished assistant replies, \
@@ -94,7 +97,8 @@ const PREVIEW_BYTES: usize = 800;
 /// by a turn, or else the last `user` event before the turn.
 macro_rules! messages {
     () => {
-        "WITH bound AS ( \
+        concat!(
+            "WITH bound AS ( \
              SELECT COALESCE(( \
                  SELECT CASE WHEN t.text = '' THEN ( \
                      SELECT max(u.cursor) FROM croffle.events u \
@@ -111,6 +115,10 @@ macro_rules! messages {
              WHERE e.bot_id = ANY ($1) AND e.kind = 'user' AND e.session_id = $2 \
                AND e.cursor < (SELECT message FROM bound) \
              UNION ALL \
+             SELECT i.id, i.role, i.bot, NULL::bigint, NULL::text, i.text, i.images FROM (",
+            private_chat!(imports),
+            ") i WHERE i.id < (SELECT message FROM bound) \
+             UNION ALL \
              SELECT a.cursor, 'assistant', a.bot_id, t.cursor, t.text, \
                     COALESCE(p.text, '') || a.text, a.image_count \
              FROM croffle.events a \
@@ -126,6 +134,7 @@ macro_rules! messages {
              WHERE a.bot_id = ANY ($1) AND a.kind IN ('assistant', 'assistant_images') \
                AND a.session_id = $2 AND a.cursor < $3 AND (a.text <> '' OR a.image_count > 0) \
          ) "
+        )
     };
 }
 
@@ -165,16 +174,23 @@ const SEARCH: &str = concat!(
 
 /// The message an event cursor `$3` of the session names: itself, or the
 /// reply an `assistant_part` belongs to, the next `assistant` of the same
-/// bot unless a turn of that bot starts first. `$1` bots, `$2` session.
-const TARGET: &str = "SELECT CASE e.kind WHEN 'assistant_part' THEN ( \
+/// bot unless a turn of that bot starts first. Imported parts name the
+/// next imported message of the corresponding role. `$1` bots, `$2` session.
+const TARGET: &str = "SELECT CASE WHEN e.kind = 'assistant_part' THEN ( \
          SELECT CASE n.kind WHEN 'assistant' THEN n.cursor END FROM croffle.events n \
          WHERE n.bot_id = e.bot_id AND n.session_id = $2 AND n.cursor > e.cursor \
            AND n.kind IN ('assistant', 'ai_started') \
          ORDER BY n.cursor LIMIT 1) \
+     WHEN e.kind IN ('import_user_part', 'import_assistant_part') THEN ( \
+         SELECT CASE WHEN n.kind || '_part' = e.kind THEN n.cursor END FROM croffle.events n \
+         WHERE n.bot_id = e.bot_id AND n.session_id = $2 AND n.cursor > e.cursor \
+           AND n.kind IN ('import_user', 'import_assistant') \
+         ORDER BY n.cursor LIMIT 1) \
      ELSE e.cursor END \
      FROM croffle.events e \
      WHERE e.cursor = $3 AND e.bot_id = ANY ($1) AND e.session_id = $2 \
-       AND e.kind IN ('user', 'assistant_part', 'assistant', 'assistant_images')";
+       AND e.kind IN ('user', 'assistant_part', 'assistant', 'assistant_images', \
+                      'import_user', 'import_assistant', 'import_user_part', 'import_assistant_part')";
 
 /// `$4` message, `$5` first byte (1-based), `$6` bytes.
 const READ: &str = concat!(

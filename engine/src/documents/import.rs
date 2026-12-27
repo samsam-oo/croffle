@@ -11,6 +11,17 @@ use super::{skill_draft, store, write_device_document};
 use crate::{Fault, api, guard};
 
 const MAX_SKILLS: usize = 64;
+const MAX_NOTES: usize = 512;
+
+#[derive(Deserialize)]
+pub(crate) struct Note(#[serde(deserialize_with = "api::object")] NoteFields);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteFields {
+    title: String,
+    content: String,
+}
 
 #[derive(Deserialize)]
 pub(crate) struct Skill(#[serde(deserialize_with = "api::object")] Fields);
@@ -27,6 +38,7 @@ pub(crate) struct BotImport {
     soul: Option<String>,
     memory: Option<String>,
     drafts: Vec<Value>,
+    notes: Vec<store::NewNote>,
 }
 
 impl BotImport {
@@ -34,9 +46,22 @@ impl BotImport {
         soul: Option<String>,
         memory: Option<String>,
         skills: &[Skill],
+        notes: Vec<Note>,
+        has_chats: bool,
     ) -> Result<Self, Fault> {
-        if (soul.is_none() && memory.is_none() && skills.is_empty()) || skills.len() > MAX_SKILLS {
+        if (soul.is_none()
+            && memory.is_none()
+            && skills.is_empty()
+            && notes.is_empty()
+            && !has_chats)
+            || skills.len() > MAX_SKILLS
+            || notes.len() > MAX_NOTES
+        {
             return Err(Fault::Invalid);
+        }
+        let mut checked = Vec::with_capacity(notes.len());
+        for Note(note) in notes {
+            checked.push(store::NewNote::checked(note.title, note.content)?);
         }
         for text in soul.iter().chain(&memory) {
             store::text(text, store::MAX_CONTEXT_BYTES)?;
@@ -57,7 +82,22 @@ impl BotImport {
             soul,
             memory,
             drafts,
+            notes: checked,
         })
+    }
+
+    /// Do the potentially large indexing work before taking the tree and
+    /// event locks. Only these new IDs need announcements after that.
+    pub(crate) async fn insert_notes(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        bot: i64,
+    ) -> Result<Vec<i64>, Fault> {
+        let mut ids = Vec::with_capacity(self.notes.len());
+        for note in self.notes.drain(..) {
+            ids.push(note.insert(tx, bot).await?);
+        }
+        Ok(ids)
     }
 
     /// Only the insert trigger's two fresh version-1 documents are targets.
