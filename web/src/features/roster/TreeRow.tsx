@@ -546,22 +546,12 @@ export function TreeRow({
       )}
       {expanded === true ? (
         // The group wraps a real list, so its rows stay list items.
-        <div
-          role="group"
-          aria-label={groupLabel}
-          className="
-            relative pl-3
-            max-lg:pl-4
-          "
-        >
+        <div role="group" aria-label={groupLabel} className="flex gap-1">
           <span
             aria-hidden="true"
-            className="
-              pointer-events-none absolute inset-y-0 left-2 border-l
-              border-border/50
-            "
+            className="pointer-events-none roster-guide border-r border-border"
           />
-          <ul className="flex flex-col">{children}</ul>
+          <ul className="flex min-w-0 flex-1 flex-col">{children}</ul>
         </div>
       ) : null}
       {folder && drag !== undefined ? (

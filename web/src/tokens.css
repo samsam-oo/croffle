@@ -1712,6 +1712,13 @@
   scroll-padding-top: 0.25rem;
 }
 
+/* Align the guide with the folder chevron, then narrow the gutter as
+ * nested lists run out of room for titles. */
+@utility roster-guide {
+  width: clamp(0.25rem, 20% - 1.75rem, 1rem);
+  flex-shrink: 0;
+}
+
 /* Readable width of the pairing screen. */
 @utility pairing-width {
   max-width: 26rem;
