@@ -1,8 +1,15 @@
-import { CircleAlert, FolderSync, Monitor, ShieldCheck } from "lucide-react";
+import {
+  CircleAlert,
+  Clock,
+  FolderSync,
+  Monitor,
+  ShieldCheck,
+} from "lucide-react";
 import {
   Fragment,
   useLayoutEffect,
   useRef,
+  useState,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -11,6 +18,7 @@ import { Button, cn, SettingsGroup, SettingsSection } from "../../ui";
 import type { NodeInfo } from "../connection";
 import { botLabels } from "../labels";
 import { BROWSER, FILES, MCP, SCREEN, SHELL } from "../screen/scopes";
+import type { SettingsSheet } from "../settings/detailRoute";
 import type { Access } from "../settings/mcp";
 import { botCount } from "../settings/McpPage";
 import { BotChoices, ScopeChoices, scopeNames } from "../settings/NodeFields";
@@ -24,6 +32,7 @@ import {
   type ComputerControl,
 } from "./computer";
 import { useMacScreen, type ScreenSetupControl } from "./macScreen";
+import { usePageRevealed } from "./navigation";
 import { NODE_STATES } from "./nodeStates";
 import { ScreenNotice, ScreenSetup } from "./ScreenSetup";
 
@@ -316,6 +325,22 @@ function AllowedBots({
   );
 }
 
+/** Approval is distinct from whether the node is running. */
+export function NodeApproval({ pending }: { readonly pending: boolean }) {
+  const Icon = pending ? Clock : ShieldCheck;
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1",
+        pending && "text-warning",
+      )}
+    >
+      <Icon aria-hidden="true" className="size-4 shrink-0" />
+      {pending ? "Pending approval" : "Approved"}
+    </span>
+  );
+}
+
 /** Label and value columns for nodes in the server list. */
 export function AccessGroup({
   label,
@@ -459,25 +484,64 @@ function Shared({
 /** The desktop app checks and confirms each request before sharing. */
 export function ThisComputer({
   id,
-  linked,
+  nodes,
+  linkedId,
+  route,
   children,
 }: {
   readonly id?: string;
-  readonly linked?: NodeInfo | undefined;
+  readonly nodes?: readonly NodeInfo[];
+  readonly linkedId?: number | undefined;
+  readonly route?: SettingsSheet;
   /** Split the server list using the same identity as the local controls. */
-  readonly children?: (nodeId: number | null) => {
+  readonly children?: (
+    nodeId: number | null | undefined,
+    checking: boolean,
+  ) => {
     readonly name: string | undefined;
-    readonly server: ReactNode;
+    readonly details: ReactNode;
     readonly rest: ReactNode;
   };
 }) {
-  const node = useComputer(linked);
-  const { state, computer, choices, editing, pending, stopping } = node;
+  const node = useComputer(nodes, linkedId);
+  const { state, computer, nodeId, choices, editing, pending, stopping } = node;
+  const checking =
+    state !== "unsupported" && computer === null && node.failure === null;
+  const entries = children?.(nodeId, checking);
+  const review = state === "denied" || node.needsApproval;
   const running = isRunning(state);
   const locked = pending !== null || stopping;
   const starting = pending === "start";
   const loaded =
     computer !== null && choices !== null && state !== "unsupported";
+
+  // Enter once per visit, after the app can show its own access. Back drops
+  // the draft. Cancel, a successful apply or a changed grant ends the edit
+  // first; close the address too, without reopening while Back is in flight.
+  const requested = route?.view === "scopes" ? route.id : null;
+  const [opened, setOpened] = useState<string | null>(null);
+  if (requested !== opened) {
+    if (loaded && typeof nodeId === "number" && requested === String(nodeId)) {
+      setOpened(requested);
+      node.edit(true);
+    } else if (opened !== null) {
+      setOpened(null);
+      if (editing) node.edit(false);
+    }
+  }
+  const close = route?.close;
+  useLayoutEffect(() => {
+    if (opened !== null && !editing && !locked) close?.();
+  }, [opened, editing, locked, close]);
+
+  const openAccess = () => {
+    if (route !== undefined && typeof nodeId === "number") {
+      route.show(String(nodeId), "scopes");
+    } else {
+      node.edit(true);
+    }
+  };
+
   const form =
     loaded &&
     (editing ||
@@ -496,32 +560,46 @@ export function ThisComputer({
   const permissions = useRef<HTMLDivElement>(null);
   const screenSetup = useRef<HTMLElement>(null);
   const focusScreen = useRef(false);
-  const wasOpen = useRef(form);
+  // Wait for the list address as well as the form to close. In Chromium
+  // React can commit the new page before Settings finishes blurring the
+  // old one in another popstate listener. Focus after that event on travel.
+  const active = form || opened !== null;
+  const wasOpen = useRef(active);
+  const previous = useRef(requested);
+  const travel = usePageRevealed();
+  const list = route?.id === null;
   useLayoutEffect(() => {
-    if (form === wasOpen.current) return;
-    wasOpen.current = form;
-    if (form && editing) {
-      (focusScreen.current ? screenSetup : permissions).current?.focus();
-    } else if (!form && document.activeElement === document.body) {
-      trigger.current?.focus();
+    const arrived = previous.current !== requested;
+    previous.current = requested;
+    if (active === wasOpen.current) return;
+    wasOpen.current = active;
+    let target: HTMLElement | null = null;
+    if (active && editing) {
+      target = (focusScreen.current ? screenSetup : permissions).current;
+    } else if (!active && (list || document.activeElement === document.body)) {
+      target = trigger.current;
     }
     focusScreen.current = false;
-  }, [form, editing]);
+    if (target === null) return;
+    if (!travel || !arrived) {
+      target.focus();
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      target.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+    };
+  }, [active, editing, list, requested, travel]);
 
-  // The device link can identify this computer before the app answers.
-  // A snapshot that says there is no node supersedes even a cached link.
-  const nodeId =
-    state === "off" || state === "removed" || state === "unsupported"
-      ? null
-      : computer === null
-        ? (linked?.id ?? null)
-        : computer.node_id;
-  const entries = children?.(nodeId);
   const name = entries?.name;
   const shown = NODE_STATES[state ?? ""];
-  const checking =
-    state !== "unsupported" && computer === null && node.failure === null;
-  const status = shown?.text ?? (checking ? "Checking…" : "Status unknown");
+  const approval = entries?.details !== undefined;
+  const status =
+    state === "waiting" && approval
+      ? "Connected"
+      : (shown?.text ?? (checking ? "Checking…" : "Status unknown"));
   let text = "";
   if (checking && shown !== undefined) text = "Checking access…";
   else if (computer?.problem !== "folder" || computer.home_available) {
@@ -535,7 +613,7 @@ export function ThisComputer({
     action = (
       <Button
         key="stop"
-        variant={state === "waiting" ? "secondary" : "default"}
+        variant={overview && review ? "secondary" : "default"}
         size="sm"
         aria-busy={stopping}
         onClick={node.stop}
@@ -547,6 +625,7 @@ export function ThisComputer({
     action = (
       <Button
         key="start"
+        variant={review ? "secondary" : "default"}
         size="sm"
         aria-busy={starting}
         disabled={!computer.home_available || (locked && !starting)}
@@ -578,6 +657,17 @@ export function ThisComputer({
           <div
             role="region"
             aria-label="This computer"
+            data-settings-escape={editing ? "" : undefined}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Escape" &&
+                editing &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                if (!locked) node.edit(false);
+              }
+            }}
             className="
               flex min-w-0 flex-col gap-3 p-3
               sm:gap-4 sm:p-4
@@ -595,13 +685,17 @@ export function ThisComputer({
                   aria-hidden="true"
                   className="mt-0.5 size-6 shrink-0"
                 />
-                <div className="min-w-0 wrap-anywhere">
-                  <p className="text-lg font-semibold text-foreground">
-                    <bdi>{name ?? "This computer"}</bdi>
-                  </p>
+                <div className="min-w-0 flex-1 wrap-anywhere">
+                  <div className="flex flex-wrap items-center gap-x-2">
+                    <p className="min-w-0 text-lg font-semibold text-foreground">
+                      <bdi>{name ?? "This computer"}</bdi>
+                    </p>
+                    {entries?.details}
+                  </div>
                   <div
+                    role="status"
                     className="
-                      flex flex-wrap items-center gap-x-2 text-sm
+                      flex flex-wrap items-center gap-x-3 gap-y-1 text-sm
                       text-muted-foreground
                     "
                   >
@@ -617,8 +711,11 @@ export function ThisComputer({
                           shown?.dot ?? "bg-idle",
                         )}
                       />
-                      <span role="status">{status}</span>
+                      <span>{status}</span>
                     </span>
+                    {approval ? (
+                      <NodeApproval pending={node.needsApproval} />
+                    ) : null}
                   </div>
                 </div>
               </div>
@@ -644,14 +741,12 @@ export function ThisComputer({
                   {overview ? (
                     <Button
                       ref={trigger}
-                      variant="secondary"
+                      variant={review ? "default" : "secondary"}
                       size="sm"
                       disabled={locked}
-                      onClick={() => {
-                        node.edit(true);
-                      }}
+                      onClick={openAccess}
                     >
-                      {state === "denied" ? "Review access" : "Change access"}
+                      {review ? "Review access" : "Change access"}
                     </Button>
                   ) : null}
                 </div>
@@ -669,7 +764,7 @@ export function ThisComputer({
                 disabled={locked}
                 onReview={() => {
                   focusScreen.current = true;
-                  node.edit(true);
+                  openAccess();
                 }}
               />
             ) : null}
@@ -693,7 +788,6 @@ export function ThisComputer({
             ) : (
               <Problems node={node} starts={!running} />
             )}
-            {entries?.server}
           </div>
         </SettingsGroup>
       </SettingsSection>

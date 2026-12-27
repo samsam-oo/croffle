@@ -835,9 +835,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md)): the
   workspace is the chat list and the conversation, without a screen panel.
   Settings → Connections → Nodes has "Add node" beside the title and a
-  single list showing each node's name, state and access, with "Details"
-  and "Edit access", or "Review" while the
-  node waits for approval. Each opens a dialog named for the node, on a
+  single list showing each node's name, state and access. Except for the
+  desktop app's own node (see "This computer" below), the actions are
+  "Details" and "Edit access", or "Review" while the node waits for
+  approval. Each opens a dialog named for the node, on a
   phone a sheet from the bottom, and only one is open at a time (a modal
   instead of forms in the row asked for by the user, 2026-12-24; the rest
   of it drafted). "Details" holds the name and the node's facts and,
@@ -2822,9 +2823,12 @@ tied to a single bot: one node holds separate sessions for several bots.
 - This computer in Settings (proposed
   [0171](docs/adr/0171-this-computer-in-nodes-settings.md)): on desktop,
   Settings → Connections → Nodes lists "This computer" once, first, with
-  local controls, permissions and allowed bots. "Server access" shows the
-  approval status and offers "Node details" and either "Edit server access"
-  or "Review request" in the same entry.
+  local controls and approval status beside the node's state. "Node details"
+  opens the dialog to rename the node, withdraw access or revoke the node.
+  "Change access" ("Review access" while waiting, denied or pending approval)
+  and `/settings/nodes/<ID>/scopes` open the same inline form for permissions
+  and bots without approving or starting the node. From another device,
+  the access dialog changes only the server grant.
   The Nodes entry has a status dot. The icon's menu opens this
   page even after a lost connection; before pairing, the app explains how
   to pair. There is no Node button in Chats or separate setup dialog.

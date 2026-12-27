@@ -1353,10 +1353,12 @@ same way there, with their label and "Disconnect"; in a wider window they
 open in the list itself.
 
 The Nodes list shows each computer's status and access. Choose "Add node"
-beside the page title to connect another computer. "Details" and "Edit access", or
-"Review" while a node waits for approval, each open in a window over the
-list, on a phone in a sheet from the bottom. Permissions and bots chosen
-there count only once you press "Save access" or "Approve node".
+beside the page title to connect another computer. In the desktop app, edit
+permissions and bots directly under
+[This computer](#share-this-computer-from-the-desktop-app). For other nodes,
+"Details" and "Edit access", or "Review" while a node waits for approval,
+each open in a window over the list, on a phone in a sheet from the bottom.
+Changes there count only once you press "Save access" or "Approve node".
 
 Otherwise there is no Save button: a switch, a choice, or a new order is stored at
 once, a text field when you press Enter or leave it, and a failed save
@@ -1433,7 +1435,7 @@ pages you opened. Each address starts with your engine's own, for example
 | `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `reply-finished` ("Replies and questions"), and `helper-model`. |
 | `/settings/integrations/items/mcp` | MCP servers under Integrations. Use `integrations` for Apps or `app-provider` for App provider in place of `mcp`. |
 | `/settings/nodes/3` | Settings → Connections → Nodes with "Details" of node number 3 open. |
-| `/settings/nodes/3/scopes` | The same with its "Edit access" open, or "Review" while the node waits for approval. Opening it approves nothing. |
+| `/settings/nodes/3/scopes` | Opens the access form under "This computer" for the desktop app's own node. For other nodes, opens "Edit access" or, while approval is pending, "Review". Opening the link neither approves nor starts the node. |
 | `/settings/channels/<ID>/access` | One channel connection, on its Access tab. |
 | `/settings/mcp/new` | The empty form for adding an MCP server. |
 | `/settings` | The list of Settings pages, on a phone. |
@@ -3623,11 +3625,13 @@ again; stopping never does, and works while the server is out of reach. No
 other device and no bot can start it. "Quit croffle" stops it too, also when
 the page does not load. "Cancel" discards edits to your choices.
 
-**This computer** shows permissions and allowed bots together. Under
-**Server access**, choose **Node details** to inspect the node or
-**Edit server access** to change only what the server allows. If the status
-is **Pending approval**, choose **Review request** instead.
-Granting access on the server cannot start the node or override local limits.
+**Approved** or **Pending approval** beside the node's state tells you
+whether the server allows access, not whether the node is running.
+Choose **Change access** to edit permissions and bots together under
+**This computer**. The same form opens under **Review access** if approval
+is pending, the node is waiting or the app reports different permissions
+here and on the server. Choose **Apply changes** and confirm in the desktop
+app's review window.
 
 **It stays as you left it** (proposed
 [ADR 0149](docs/adr/0149-desktop-node-starts-again-with-the-app.md)). Once you
@@ -3649,9 +3653,10 @@ you start it again. "Quit croffle" alone does not turn it off for next time.
 
 | To | Do this |
 |---|---|
-| Change permissions or bots | Under "This computer", choose "Change access", even while approval is pending. If you see "This computer and the server allow different permissions", choose "Review access" instead. Choose **Apply changes** and confirm in the desktop app. |
-| Take something away from another device | "Edit access" of the node in Settings → Connections → Nodes. What you did not allow on this computer stays off, whatever is granted there. |
-| Stop sharing for good | Revoke the node in Settings → Connections → Nodes. The app stays paired. |
+| Change only what the server allows | From another paired device, open Settings → Connections → Nodes and choose "Edit access" or, while approval is pending, "Review". This cannot start the node or override local limits. |
+| Rename the node | Open "Node details" and edit the name. |
+| Withdraw access without unpairing | In "Node details", choose "Withdraw" and confirm. The node returns to "Pending approval". |
+| Stop sharing for good | In "Node details", choose "Revoke" and confirm. The app stays paired. |
 | Remove the computer and its node | Revoke the device in Settings → Connections → Devices, from any paired device |
 | Finish or cancel a setup that stopped halfway | Choose "Allow and start" or "Cancel setup". Review the start or removal of the unfinished node in the desktop app. |
 
@@ -3735,15 +3740,17 @@ Every bot can use an approved node unless you choose otherwise, also one
 ([ADR 0143](docs/adr/0143-nodes-with-everything-on-by-default.md); how bots are
 chosen is the proposed
 [ADR 0117](docs/adr/0117-choose-which-bots-may-use-a-node.md)). In
-Settings → Connections → Nodes, open "Review" to approve a waiting node, or
-"Edit access" later, and set "Bot access":
+Settings → Connections → Nodes, choose "Change access" or "Review access"
+under "This computer". For other nodes, choose "Review" to approve a
+waiting node or "Edit access" later. Choose which bots to allow:
 
 - "All" includes bots you create later.
 - Without "All", only the bots you tick have access, or none. Bots you create
   later do not, even if you ticked every bot; add them yourself.
 - Clearing one bot while "All" is ticked keeps the other current bots.
 
-Nothing changes until you choose "Approve node" or "Save access".
+Under "This computer", choose "Apply changes" and confirm in the desktop
+app. For other nodes, choose "Approve node" or "Save access".
 
 The choice holds for everything the node allows, from commands and files to
 its browser and the MCP servers it calls. "Withdraw" and
@@ -3815,9 +3822,10 @@ work as before.
 Update both the engine and the node first. The node needs no MCP variables
 and no restart when you add a server.
 
-**1. Allow it.** "MCP" is preselected when you approve a node. For one
-approved without it, tick it in the node's "Edit access" in Settings →
-Connections → Nodes. To enter a command (stdio) in the app, the node
+**1. Allow it.** "MCP" is preselected for a new node. To add it later,
+open Settings → Connections → Nodes. Tick "MCP" under "Change access" or
+"Review access" for "This computer", or "Edit access" for another approved
+node. To enter a command (stdio) in the app, the node
 needs "Shell" too. The bots that will use the server also need
 [access to the node](#which-bots-may-use-a-node). Or run
 `dc exec engine croffle-engine grant <ID> shell,files,mcp`; the list replaces

@@ -100,7 +100,8 @@ and [ADR 0082](../docs/adr/0082-one-screen-for-computer-and-browser.md),
 proposed). `src/features/screen/` holds the floating screen and the "Add
 node" dialog. `src/features/settings/` holds the Nodes page, with "Add node"
 beside the title and one list of computers. Node details and access open
-one at a time in a dialog, on a phone in a sheet. In `src/features/screen/`,
+one at a time in a dialog, on a phone in a sheet, except that the desktop
+app edits its own node's access in the list. In `src/features/screen/`,
 `ScreenPanel.tsx` is the "Screen" button, the view on standby before
 "Preview", and the choice of what to show, `lifecycle.ts` when it opens,
 follows, and closes on its own, and `ViewerFrame.tsx` the frame shared by
@@ -430,9 +431,14 @@ and Nodes back, and revoking the device removes both. Only the desktop app,
 which marks the page with `data-croffle-desktop`, shows "This computer"
 first in the Nodes list for local setup, start, restart and stop
 ([ADR 0171](../docs/adr/0171-this-computer-in-nodes-settings.md), proposed).
-The same entry groups permissions and allowed bots together. "Server access"
-shows the approval status and direct actions for node details and editing
-or reviewing access. Links to details or access open the same dialogs.
+"Approved" or "Pending approval" appears beside the local state. "Node
+details" opens the dialog for renaming, withdrawing access or revoking
+the node. "Change access" opens one inline form for permissions and bots,
+labelled "Review access" while waiting, denied or pending approval.
+`/settings/nodes/<ID>/scopes` opens that form for the desktop app's own
+node without approving or starting it. For any other node, including the
+same computer viewed from another device, the link opens "Edit access" or
+"Review" to change only the server grant.
 The Node entry in the app's menu sends `croffle-show-node` to open
 `/settings/nodes` even after a lost connection. Before pairing, the page
 shows pairing guidance instead. The node commands are `computer_info`,

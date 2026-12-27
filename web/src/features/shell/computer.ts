@@ -181,6 +181,9 @@ export interface ComputerControl {
   readonly state: string | undefined;
   /** Null before the first answer, and when the app cannot tell. */
   readonly computer: Computer | null;
+  /** Undefined until either Devices or the app identifies this node. */
+  readonly nodeId: number | null | undefined;
+  readonly needsApproval: boolean;
   /** What the form shows, without bots that are gone. */
   readonly choices: Choices | null;
   readonly change: Change;
@@ -206,9 +209,30 @@ export interface ComputerControl {
  * While Nodes is open, ask the app again on a state change or a change
  * to the linked node's server grant. A local action already asks on exit.
  */
-export function useComputer(linked: NodeInfo | undefined): ComputerControl {
+export function useComputer(
+  nodes: readonly NodeInfo[] | undefined,
+  linkedId: number | undefined,
+): ComputerControl {
   const live = useNodeState();
   const [view, setView] = useState(EMPTY);
+  const { computer, failure, editing } = view;
+  const state = live ?? computer?.state;
+  // Devices may arrive first. A snapshot that says there's no node
+  // supersedes even a cached link.
+  const nodeId =
+    state === "unsupported"
+      ? null
+      : computer === null
+        ? linkedId
+        : computer.node_id;
+  const linked =
+    typeof nodeId === "number"
+      ? nodes?.find(({ id }) => id === nodeId)
+      : undefined;
+  const needsApproval =
+    state === "waiting" ||
+    linked?.scopes === 0 ||
+    computer?.granted_scopes === 0;
   const [pending, setPending] = useState<Action | null>(null);
   const [stopping, setStopping] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -225,11 +249,15 @@ export function useComputer(linked: NodeInfo | undefined): ComputerControl {
       do {
         served = wanted.current;
         try {
-          const computer = await invoke<Computer>("computer_info");
-          setView((before) => answered(before, computer));
+          const snapshot = await invoke<Computer>("computer_info");
+          if (served === wanted.current) {
+            setView((before) => answered(before, snapshot));
+          }
         } catch (error) {
-          const code = codeOf(error);
-          setView((before) => failed(before, code));
+          if (served === wanted.current) {
+            const code = codeOf(error);
+            setView((before) => failed(before, code));
+          }
         }
       } while (served !== wanted.current);
       loading.current = null;
@@ -243,9 +271,29 @@ export function useComputer(linked: NodeInfo | undefined): ComputerControl {
   const phase = live === "busy" ? "ready" : live;
   // New snapshots may describe the same grant with a different array.
   const bots = linked?.bot_ids?.join(",");
+  const observed = useRef({ phase, linkedId, nodeId });
   useEffect(() => {
+    const before = observed.current;
+    observed.current = { phase, linkedId, nodeId };
+    // Learning (or losing) an identity from computer_info is not a new
+    // server event. Don't ask again just because that answer arrived.
+    if (
+      before.nodeId !== nodeId &&
+      before.phase === phase &&
+      before.linkedId === linkedId
+    )
+      return;
     if (phase !== "unsupported" && !acting.current) void refresh();
-  }, [phase, linked?.id, linked?.scopes, linked?.effective, bots, refresh]);
+  }, [
+    phase,
+    linkedId,
+    nodeId,
+    linked?.id,
+    linked?.scopes,
+    linked?.effective,
+    bots,
+    refresh,
+  ]);
 
   const act = async (action: Action, work: () => Promise<unknown>) => {
     if (pending !== null || acting.current) return;
@@ -287,7 +335,6 @@ export function useComputer(linked: NodeInfo | undefined): ComputerControl {
     if (!acting.current) void refresh();
   };
 
-  const { computer, failure, editing } = view;
   let choices: Choices | null = null;
   let change: Change = "none";
   if (computer !== null) {
@@ -297,8 +344,12 @@ export function useComputer(linked: NodeInfo | undefined): ComputerControl {
       return access.filter((id) => bots.some((bot) => bot.id === id));
     };
     const saved = {
-      // What was withdrawn on the server does not come back unnoticed.
-      scopes: isFresh(computer.state) ? scopes : scopes & granted,
+      // A withdrawal may reach the page before the app's next answer.
+      scopes: isFresh(computer.state)
+        ? scopes
+        : needsApproval
+          ? 0
+          : scopes & granted,
       access: available(bot_ids),
     };
     choices =
@@ -311,8 +362,10 @@ export function useComputer(linked: NodeInfo | undefined): ComputerControl {
     change = changeOf(computer, saved, choices);
   }
   return {
-    state: live ?? computer?.state,
+    state,
     computer,
+    nodeId,
+    needsApproval,
     choices,
     change,
     editing,
