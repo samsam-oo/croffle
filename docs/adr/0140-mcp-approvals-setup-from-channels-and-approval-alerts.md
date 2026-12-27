@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-24
 - Deciders: project owner
+- Partially superseded by [0229](0229-per-bot-approval-defaults.md)
+  (proposed): without a saved policy, MCP tools in item 2 default to
+  Auto instead of following the environment. MCP setup stays Manual.
 - User direction, 2026-12-24 (summarized from Korean): whether a
   confirmation is needed has to be a choice in the approval settings;
   connecting an MCP server has to be possible from places like Discord too,

@@ -90,7 +90,7 @@
 //!   "schedules":m,"bots":m,"mcp":m,"mcp_setup":m}}]}`, every bot in ID
 //!   order with its effective approvals, each `m` `"auto"` or `"manual"`:
 //!   its stored `bot.<id>.approvals` (see [`settings::Approvals`]), else
-//!   `mcp_setup` manual and every other kind under `CROFFLE_APPROVAL_MODE`.
+//!   `mcp_setup` defaults to `"manual"` and every other kind to `"auto"`.
 //!   One stored before `mcp` and `mcp_setup` existed shows its `commands` as
 //!   `mcp`, and `mcp_setup` manual. A stored value that does not parse is
 //!   `unavailable`, never shown as a laxer mode.

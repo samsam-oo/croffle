@@ -168,7 +168,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
 }
 
 /// Reviews due chats every minute until the engine stops. `fallback` is the
-/// engine's `CROFFLE_APPROVAL_MODE`, for bots without approvals of their own.
+/// Skills approval mode for bots without stored approvals (Auto by default).
 pub async fn worker(pool: PgPool, events: Events, ai: Ai, fallback: ApprovalMode) {
     let mut tick = time::interval(POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);

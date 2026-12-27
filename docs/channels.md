@@ -46,8 +46,10 @@ connection if you allow them, under the platform bot's name.
 
 Allowed people on Discord and Slack can ask the answering bot to use its
 normal app tools, including tools that reach nodes, subject to the bot's
-and node's existing grants and the bot's approval settings. A gated action
-shows a normal approval card in the paired app; deciding it does not expose
+and node's existing grants and the bot's [approval settings](security.md#approval-mode).
+Without saved settings, only "MCP setup" is Manual; the other eight
+categories, including "Channel messages", are Auto. A tool call that needs
+approval shows a normal card in the paired app; deciding it does not expose
 the channel transcript there. Each channel turn uses a fresh provider
 session, and a tool call is not replayed after the first non-lookup tool
 call. A successful `/skill` `read` counts as a lookup: if a message is edited

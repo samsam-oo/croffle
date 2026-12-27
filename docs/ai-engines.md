@@ -113,8 +113,7 @@ the sign-in prompt is unverified until the
   only when the bot's approval for that category ("Commands and
   files", "Computer use", or "Channel messages" in Settings → Bots)
   is Manual, read at each call; in the default `auto` they
-  run like allowed ones. Bots never configured there follow
-  `CROFFLE_APPROVAL_MODE` ([security.md](security.md#approval-mode)).
+  run like allowed ones ([security.md](security.md#approval-mode)).
 - **Browser.** Through the same tool the agent sends
   `/browser <JSON object>` to use the turn's bot's own browser in the
   default browser service, which is not a node, or
@@ -359,9 +358,8 @@ There is no automatic switch between them.
   their own bots qualifies. Shared rooms, a friend's bot, channels,
   connected apps, scheduled or other automatic work, isolated runs,
   reviews, lookups, compaction and helper runs do not.
-- Each acting bot needs **Computer use** on Auto at launch. A saved
-  policy wins over `CROFFLE_APPROVAL_MODE` (default `auto`). Changing
-  it does not reconfigure a running reply, even if you steer it.
+- Each acting bot needs **Computer use** on Auto (the default) at launch.
+  Changing it does not reconfigure a running reply, even if you steer it.
   Manual leaves the provider tools off; it still asks before each
   `/browser` action. A warm process cannot carry a different web policy
   into the next launch.
@@ -1310,10 +1308,9 @@ when you press Enter or leave it
    whole policy at once with `POST /api/ai/approvals`; a failed save is
    shown on the page with a retry, and other devices update on the
    `settings_changed` event. Approvals are independent of the model
-   order. A bot never saved here shows the engine's fallback
-   (`CROFFLE_APPROVAL_MODE`, Auto by default) and "MCP setup" on Manual. A
-   change applies to the
-   bot's next action that could need approval, even later in a reply
+   order. Without saved approval settings, a bot has "MCP setup" on
+   Manual and the other eight categories on Auto. A change applies to
+   the bot's next action that could need approval, even later in a reply
    already running, and never decides a request already waiting.
    [Provider web search](#provider-web-search) is set at launch instead.
    "Manage croffle", on the same tab, lets the bot ask to look up or change

@@ -8,6 +8,8 @@
 # only caddy should join dokploy-network. Traefik must be the outermost proxy
 # and replace untrusted X-Real-IP and X-Forwarded-Proto. Public clients need
 # CROFFLE_ALLOW_PUBLIC=1. Pair in engine: croffle-engine pair device https://<domain>
+# Upgrading: bots without saved approvals now run risky commands without asking.
+# For prompts, set Approval mode to Manual in Settings > Bots > each bot > Access.
 
 services:
   postgres:
@@ -70,7 +72,6 @@ services:
       DATABASE_URL: postgres://croffle_engine:${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD}@postgres:5432/croffle
       CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY}
       CROFFLE_ALLOW_PUBLIC: ${CROFFLE_ALLOW_PUBLIC:-0}
-      CROFFLE_APPROVAL_MODE: ${CROFFLE_APPROVAL_MODE-manual}
     volumes:
       - type: volume
         source: ai-clis

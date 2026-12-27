@@ -450,8 +450,7 @@ async fn run() -> ExitCode {
     }
     let web_assets = web.as_ref().map(web::WebAssets::asset_count);
     let nodes = Hub::with_browser_socket(browser::SOCKET.into());
-    let mut state = http::AppState::with_nodes(pool.clone(), ai, nodes)
-        .with_approval_mode(config.approval_mode());
+    let mut state = http::AppState::with_nodes(pool.clone(), ai, nodes);
     if let Some(web) = web {
         state = state.with_web(web);
     }
@@ -498,7 +497,6 @@ async fn run() -> ExitCode {
             ingress.allow_public = ingress.allow_public(),
             ingress.trusted_proxy = ingress.trusts_proxy(),
             web.assets = web_assets,
-            approval_mode = ?config.approval_mode(),
             "listening"
         ),
         Err(err) => tracing::warn!(error = %err, "listening on an unknown address"),

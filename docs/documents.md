@@ -32,14 +32,12 @@
   [ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md), and for the
   built-in guides in
   [ADR 0135](adr/0135-built-in-guides-read-when-needed.md) and
-  [ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md); approvals
-  apply only with `CROFFLE_APPROVAL_MODE=manual` since
-  [ADR 0046](adr/0046-automatic-approval-by-default.md), and since
-  [ADR 0053](adr/0053-approval-settings-per-bot.md) only where the
-  bot's own approval for that category is Manual ("manual mode" and
-  "auto mode" below mean that category of the acting bot; bots never
-  configured in Settings → Bots follow
-  `CROFFLE_APPROVAL_MODE`). Sending a question with
+  [ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md).
+  For configurable approvals, "manual mode" and "auto mode" below mean
+  the acting bot's setting for that category
+  ([ADR 0053](adr/0053-approval-settings-per-bot.md)). Without saved
+  [approval settings](security.md#approval-mode), only "MCP setup" is
+  Manual; the other eight categories are Auto. Sending a question with
   [`/friends`](#agent-tool-friends) always asks
   ([ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md)).
   `/manage` asks regardless of mode, except

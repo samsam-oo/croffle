@@ -12,10 +12,9 @@
  * it runs the binaries of a plain `cargo build --workspace` in target/debug
  * instead, unchanged otherwise.
  *
- * The run starts the engine on a random loopback port without CROFFLE_AI,
- * so the first bot we create has no AI provider, and without
- * CROFFLE_APPROVAL_MODE, so a bot without a stored approval policy
- * follows the Auto fallback, serving web/dist; checks that a node link
+ * The run starts the engine serving web/dist on a random loopback port
+ * without CROFFLE_AI, so the first bot we create has no AI provider;
+ * checks that a node link
  * from `croffle-engine pair node` pasted into the device pairing form is
  * refused without creating anything; signs up the owner and pairs the first
  * device through the form; opens Add node in Settings → Nodes, checks its
@@ -52,7 +51,7 @@
  * Without a provider, the first message makes the chat, named by that
  * message, but gets no reply but a "signed out" failure
  * and the chat offers no account or model, while `/run` output still comes
- * back and a risky `/run` runs at once on the Auto fallback. It then
+ * back and a risky `/run` runs at once by default. It then
  * checks the first AI sign-in with the fake CLIs of
  * web/e2e/fakes.mjs (one button "Sign in to AI in Settings" where the
  * chat's account and model button will be, no sign-in in the chat itself,
@@ -6636,18 +6635,16 @@ async function checkSetDefault(page, name, shots) {
 }
 
 /**
- * The first bot, which has no stored approval policy and so follows the
- * engine's Auto fallback, set to Manual in Bot settings: its Approvals
- * show Auto for every kind but MCP setup, which writes nothing, one kind on
- * Manual makes the mode Custom, and Approval mode Manual then sets every
- * kind at once, each change saved on its own and still shown when
- * Settings is opened again.
+ * Opening the first bot's approvals shows Auto for every kind but MCP
+ * setup and writes nothing. One kind changed to Manual makes the mode
+ * Custom. Approval mode Manual then sets every kind at once. Each change
+ * is saved on its own and still shown when Settings is opened again.
  */
 async function setManualApprovals(page) {
   let settings = await openSettings(page);
   let bot = await botPage(settings);
   await noSettingsWrite(page, "opening the approvals", () =>
-    assertApprovals(bot, "Auto", "approvals on the Auto fallback"),
+    assertApprovals(bot, "Auto", "default approvals"),
   );
   const approvals = approvalsOf(bot);
   const saved = (stage, action) =>
@@ -7413,10 +7410,7 @@ async function demo(work) {
     DATABASE_URL: process.env.DATABASE_URL ?? "",
     BIND_ADDR: "127.0.0.1:0",
     CROFFLE_WEB_ROOT: WEB_ROOT,
-    // No CROFFLE_AI: the bot starts without a provider. No
-    // CROFFLE_APPROVAL_MODE: bots without a stored policy follow its Auto
-    // fallback until the demo sets the first bot to Manual in Bot
-    // settings.
+    // No CROFFLE_AI: the bot starts without a provider.
     CROFFLE_AI_HOME: aiHome,
     PATH: tools,
   });
@@ -7699,12 +7693,11 @@ async function demo(work) {
   );
   log("/run returned the node's output without an AI");
 
-  // Without a stored policy the bot follows the engine's Auto fallback: a
-  // risky command runs at once, without asking.
+  // Without a stored policy a risky command runs at once, without asking.
   const autoRemoved = path.join(nodeRoot, "e2e-auto.txt");
   await fs.writeFile(autoRemoved, "removed without approval\n");
   await send(page, "/run rm -f e2e-auto.txt");
-  await until("the removal on the Auto fallback on the node", () =>
+  await until("the removal on the node with default approvals", () =>
     fs.access(autoRemoved).then(
       () => false,
       () => true,
@@ -7714,9 +7707,9 @@ async function demo(work) {
     (await chat
       .getByRole("article", { name: "Approval needed", exact: true })
       .count()) === 0,
-    "a risky command on the Auto fallback asked for approval",
+    "a risky command asked for approval by default",
   );
-  log("a risky command ran without approval on the Auto fallback");
+  log("a risky command ran without approval by default");
 
   await installFakeClis(tools);
   await connectAi(page, context, origin, aiHome, shots);
@@ -8194,7 +8187,7 @@ async function demo(work) {
   assertNoProblems("after the chat explorer");
   // Removing an account takes only its own models out of the order.
   // Only the first bot was set to Manual; Scout, added by the chat
-  // explorer, stays on the Auto fallback.
+  // explorer, keeps the default approvals.
   const approvals = { [LEAD]: "Manual", Scout: "Auto" };
   await removeAccount(page, aiHome, "E2E Claude", {
     profiles: 1,

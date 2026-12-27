@@ -16,6 +16,15 @@ paired to the first account. [Prepare PostgreSQL](#local-accounts)
 before inviting others. Below, “all paired devices” means those of one
 account, not every user on the engine.
 
+**Upgrading from engine-wide Manual approvals?** This includes the old
+Dokploy template by default. The engine no longer reads
+`CROFFLE_APPROVAL_MODE`. Bots without saved approval settings can now
+run risky commands and other actions **without asking**, even on a
+schedule. Saved choices and pending requests stay as they are. If you
+need prompts, pause unattended work before upgrading and set **Settings
+→ Bots → each bot → Access → Approval mode** to **Manual** before
+resuming. Do this for new bots too.
+
 Milestone M1 is a runnable skeleton: an engine with a `/healthz`
 endpoint backed by PostgreSQL, a minimal offline node binary, a small
 protobuf schema with Rust and TypeScript codegen, a static web shell with
@@ -126,11 +135,10 @@ quality benchmark or production). Risky node commands, Computer Use, risky
 channel posts, the agent's SOUL changes, skill activations, and
 schedules no longer ask by default (proposed
 [ADR 0046](docs/adr/0046-automatic-approval-by-default.md)). Each bot
-has its own approval settings under Settings → Bots, where any
-of nine categories can be switched back to Manual, which brings back
-the approval cards for it; `CROFFLE_APPROVAL_MODE` (`auto` unless set
-to `manual`) only applies to bots nobody has configured there (proposed
-[ADR 0053](docs/adr/0053-approval-settings-per-bot.md)).
+has its own approval settings under Settings → Bots → the bot → Access.
+Eight categories default to Auto and only MCP setup defaults to Manual
+(proposed [ADR 0053](docs/adr/0053-approval-settings-per-bot.md) and
+[ADR 0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)).
 A macOS node shows its screen and takes "Take over" input without a VNC
 server: it captures the main display with ScreenCaptureKit and posts
 your mouse and keyboard as CoreGraphics events, while AI input still
@@ -281,8 +289,9 @@ private-only IP filter.
    `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD` and `CROFFLE_PROXY_KEY` to
    different results. Public client IPs are blocked by default
    (`CROFFLE_ALLOW_PUBLIC=0`); set `CROFFLE_ALLOW_PUBLIC=1` only for
-   intentional public access. The fallback for bots without their own
-   approval settings is `CROFFLE_APPROVAL_MODE=manual`.
+   intentional public access. Unlike the old Dokploy template, this one
+   uses the same approval defaults as other deployments. See the
+   [upgrade warning](#status) before redeploying.
 3. In **Domains**, set **Host** to the same hostname, **Path** to `/`,
    **Service** to `caddy`, **Container Port** to `8080` and enable
    **HTTPS** with a trusted certificate. Traefik forwards to Caddy over
@@ -347,9 +356,10 @@ another zone. With memory learning on, the first Dream can revisit up to
 seven days of eligible chat, including Discord. Later reviews can reuse
 up to 30 days of eligible exchanges as evidence.
 
-**Approvals are off by default.** Unless you change a bot's approvals,
-the engine runs what used to wait for an "Approval needed" card at
-once: risky `/run`, `/read`, and `/write` commands, calls to MCP servers
+**Only MCP setup defaults to Manual.** Without saved approval settings,
+a bot uses Auto for the other eight categories. These actions can run
+without an "Approval needed" card: risky `/run`, `/read`, and `/write`
+commands, calls to MCP servers
 and app accounts, every `/computer`
 action on a node's screen, every action in a bot's browser (signed-in
 sites included), sensitive-looking channel posts, and the
@@ -365,16 +375,10 @@ files", "MCP tools", "MCP setup", "Computer use", "Channel messages",
 "SOUL changes", "Skills", "Schedules", and "Bot handoffs". A change is
 saved at once and applies
 to the bot's next engine action, even in a reply already running.
-The provider's web tools are set at launch instead (below). Bots you
-never configure follow `CROFFLE_APPROVAL_MODE`: unset (or `auto`) runs
-most actions at once. Asking a friend's bot from a private chat
-[always needs your confirmation](#questions-and-private-requests).
-To have bots ask before other actions too, set
-`CROFFLE_APPROVAL_MODE=manual` in `.env` and run the `up` command above
-again so the engine restarts with it; an empty or other value stops the
-engine. Requests already pending stay pending either way, and switching
-to Auto never approves them. See
-[docs/security.md](docs/security.md#approval-mode).
+The provider's web tools are set at launch instead (below). Switching
+to Auto never approves pending requests. Asking a friend's bot from a
+private chat [always needs your confirmation](#questions-and-private-requests).
+See [docs/security.md](docs/security.md#approval-mode).
 
 **Search the public web.** In a direct or group chat with your own bots,
 ask for current information and links to the original sources. With
@@ -3653,8 +3657,8 @@ such as `shell,files` or `none` always wins; `browser` is only
 ever offered when listed). In chat, `/run`,
 `/read`, `/write`, and `/computer` go to the only eligible node or to
 `@<node-id>`, for example `/run@2 ls`. By default risky commands and
-`/computer` run without asking (see "Approvals are off by default"
-above); grant `shell` and `screen` only where that is acceptable.
+`/computer` run without asking (see [Approval mode](docs/security.md#approval-mode));
+grant `shell` and `screen` only where that is acceptable.
 Plain `http` links are for a trusted LAN only; elsewhere use `https`.
 
 A node is shown by its computer's host name once `croffle node run` has

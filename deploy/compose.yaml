@@ -171,12 +171,6 @@ services:
       # Only a loopback or private address or a dotless host name is
       # accepted, so documents are never sent to an outside service.
       CROFFLE_EMBEDDING_URL: ${CROFFLE_EMBEDDING_URL:-}
-      # Approval mode only for bots without their own approval settings
-      # (Settings > Bot settings in the app always wins): auto (default
-      # while unset) allows risky actions without asking, manual asks for
-      # approval in the app. Set but empty stays empty, which the engine
-      # refuses at startup.
-      CROFFLE_APPROVAL_MODE: ${CROFFLE_APPROVAL_MODE-auto}
       # Exact MCP server URLs, comma-separated, that may be on a loopback
       # or private address (Settings > MCP servers in the app registers
       # servers; without a listed URL only public HTTPS ones connect).

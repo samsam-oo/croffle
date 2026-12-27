@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-22
 - Deciders: project owner
+- Partially superseded by [0229](0229-per-bot-approval-defaults.md)
+  (proposed): without saved approvals, Skills in item 3 defaults to Auto
+  instead of following the environment.
 - Owner direction, 2026-12-22 (summarized from Korean):
   - remove the environment variables for automatic learning, such as
     `CROFFLE_SKILL_REVIEW`;

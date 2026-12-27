@@ -412,10 +412,8 @@ prints a summary of the gates that passed. Gates, in order:
   private `HOME` and `TMPDIR` under a fresh 0700 directory, `DATABASE_URL`,
   `PLAYWRIGHT_BROWSERS_PATH`, and, if set, `CROFFLE_E2E_SCREENSHOTS`. The
   engine listens on a random loopback port without `CROFFLE_AI` (so its
-  bot starts not connected), without `CROFFLE_APPROVAL_MODE` (so the
-  engine's `auto` fallback applies to bots without their own approval
-  settings) and,
-  as its whole `PATH`, an empty private directory in the run directory,
+  bot starts not connected) and with an empty private directory in the
+  run directory as its whole `PATH`,
   and a mock VNC server (RFB 3.8, no
   authentication, one small raw frame) on another; every child process
   gets an empty `HOME` inside the run directory and no XDG or state
@@ -769,8 +767,7 @@ understand a screen stays unverified until people are tested with it.
   first-decision-wins races, and the risk classifier's allow and gate
   table, including bypass attempts. Since the proposed
   [ADR 0046](adr/0046-automatic-approval-by-default.md) it also means
-  `CROFFLE_APPROVAL_MODE` refusing an empty or unknown value, auto mode
-  (the engine's default, also in tests) running risky typed and agent
+  auto mode running risky typed and agent
   actions, SOUL changes, skill activations, and schedules without
   approval events while every other check (grants, secret guard,
   revocation, stale turns, scheduled turns' ban on schedule changes)
@@ -779,8 +776,9 @@ understand a screen stays unverified until people are tested with it.
   [ADR 0053](adr/0053-approval-settings-per-bot.md) it also means
   `POST /api/ai/approvals` refusing a missing, extra, or unknown field
   or value and an unknown bot without storing anything, node and
-  revoked keys refused, a stored policy winning over the fallback in
-  both directions, each category gating only its own actions, a change
+  revoked keys refused, bots without saved policies using Manual for
+  "MCP setup" and Auto for the other eight categories, a saved policy
+  overriding those defaults, each category gating only its own actions, a change
   applying to the next engine action of a running turn, and a switch to
   auto leaving pending approvals pending. For [provider web search](adr/0199-provider-web-search.md)
   (proposed), use offline CLI fixtures: distinguish Auto from Manual

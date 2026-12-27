@@ -355,7 +355,7 @@ async fn invalid_settings_fail_without_echoing_values() {
     let good_url = format!("postgres://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
     let bad_url = format!("mysql://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
     let bad_bind = format!("{FAKE_PASSWORD}:3000");
-    let cases: [(&[(&str, &str)], &str); 13] = [
+    let cases: [(&[(&str, &str)], &str); 10] = [
         (&[("DATABASE_URL", &bad_url)], "DATABASE_URL"),
         (
             &[("DATABASE_URL", &good_url), ("BIND_ADDR", &bad_bind)],
@@ -398,24 +398,6 @@ async fn invalid_settings_fail_without_echoing_values() {
         (
             &[("DATABASE_URL", &good_url), (config::AI, "echo")],
             config::AI,
-        ),
-        (
-            &[
-                ("DATABASE_URL", &good_url),
-                (config::APPROVAL_MODE, FAKE_PASSWORD),
-            ],
-            config::APPROVAL_MODE,
-        ),
-        (
-            &[("DATABASE_URL", &good_url), (config::APPROVAL_MODE, "")],
-            config::APPROVAL_MODE,
-        ),
-        (
-            &[
-                ("DATABASE_URL", &good_url),
-                (config::APPROVAL_MODE, "Manual"),
-            ],
-            config::APPROVAL_MODE,
         ),
     ];
     for (env, variable) in cases {
@@ -752,7 +734,6 @@ async fn compose_defaults_leave_optional_integrations_off() {
         ("CROFFLE_ALLOW_PUBLIC", "0"),
         ("CROFFLE_PUBLIC_HOOKS", "0"),
         (ai::HOME, root),
-        (config::APPROVAL_MODE, "auto"),
     ];
     env.extend(
         [

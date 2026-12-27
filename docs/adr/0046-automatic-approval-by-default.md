@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Partially superseded by [0229](0229-per-bot-approval-defaults.md)
+  (proposed): the environment setting in item 1, retained as a fallback
+  by 0053, no longer applies.
 - Note: on 2026-12-20, after seeing an "Approval needed" card wait for a
   reminder and the list of actions that ask for approval (schedules,
   skills, SOUL changes, Computer Use, risky node commands, and risky

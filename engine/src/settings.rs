@@ -6,7 +6,7 @@
 //! | `telemetry`    | `bool`; absent means the question was never answered         | any active device      |
 //! | `ai.default`   | provider name (`"codex"`, `"claude"`), or `null` for none     | any active device¹     |
 //! | `bot.<id>.ai`  | [`BotAi`] steps, never none; absent means the bot follows `ai.default` | any active device |
-//! | `bot.<id>.approvals` | [`Approvals`]: all nine modes; absent means the bot follows `CROFFLE_APPROVAL_MODE`, except `mcp_setup`, which is manual | any active device |
+//! | `bot.<id>.approvals` | [`Approvals`]: all nine modes; defaults to `manual` for `mcp_setup` and `auto` for the other eight | any active device |
 //! | `bot.<id>.learning` | [`Learning`]: what the bot learns on its own; absent means [`Learning::default`] | any active device |
 //! | `bot.<id>.asking` | [`Asking`]: how often the bot asks the user; absent means [`Asking::Balanced`] | any active device |
 //! | `bot.<id>.permissions` | [`Permissions`]: what the bot may ask for at all; absent means nothing | any active device |
@@ -1273,9 +1273,8 @@ pub async fn get(pool: &PgPool, key: &str) -> Result<Option<Value>, Fault> {
 }
 
 /// The effective approvals of `bot`: its stored ones, else
-/// [`Approvals::fallback`] of `fallback` (the engine's
-/// `CROFFLE_APPROVAL_MODE`). Read fresh on each call, so a change applies
-/// to the next gated action.
+/// [`Approvals::fallback`] with the supplied mode. Read fresh on each call,
+/// so a change applies to the next gated action.
 /// `Unavailable` for a stored value that does not parse, so a damaged row
 /// never decides an action.
 pub async fn approvals(

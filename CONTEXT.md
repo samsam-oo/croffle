@@ -1378,12 +1378,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   bot", "Delegated task", "Task results").
 - Automatic approval by default, engine only (owner direction,
   2026-12-20: keep the approval system but allow everything by default
-  without asking; the variable and event shapes are drafted in the
+  without asking; the event shapes are drafted in the
   proposed [0046](docs/adr/0046-automatic-approval-by-default.md);
   reference in [docs/security.md](docs/security.md#approval-mode)):
-  `CROFFLE_APPROVAL_MODE` is `auto` while unset or `manual`; any other
-  value, empty included, stops the engine. Every approval this list
-  describes applies only in manual mode. In auto mode risky typed
+  the bot's mode for each category decides whether to ask. In Auto, risky typed
   commands and `/computer` take the allowed route, the agent's risky
   node and channel calls are ordinary `ai_tool` calls, its SOUL changes
   ordinary `/doc` writes, and `/skill enable` and `/schedule create`
@@ -1393,13 +1391,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   turns nobody watches. Authentication, pairing, node grants, the
   secret guard, validation, cancellation, revocation, and the scheduled
   turns' ban on schedule changes are unchanged; requests already
-  pending stay pending. The single engine-wide mode is replaced by the
-  next item.
+  pending stay pending. Independent mandatory approvals still apply.
 - Approval settings per bot (owner correction, 2026-12-20: the approval
   mode must be configurable per bot, "Bot AI" becomes "Bot settings"
   with a list of bots, and choosing a bot manages its AI model order
   and detailed approvals, automatic approval staying the default;
-  categories, storage, fallback, route, and layout drafted in the
+  categories, storage, route, and layout drafted in the
   proposed [0053](docs/adr/0053-approval-settings-per-bot.md);
   reference in [docs/security.md](docs/security.md#approval-mode)):
   each bot has one policy of nine fields, all required, each `auto` or
@@ -1416,11 +1413,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   (`/schedule create`, `upgrade`), and `bots` (`/bots send`,
   `delegate`). It is stored as `bot.<id>.approvals` through the
   settings registry with a `settings_changed` event, separate from
-  `bot.<id>.ai`. `CROFFLE_APPROVAL_MODE` (same values and startup
-  refusal) now only fills them for a bot without a stored policy, except
-  `mcp_setup`, which is then `manual`;
-  a stored policy always wins, so a `manual` install keeps asking until
-  a bot is saved. One stored with the earlier seven fields reads `mcp` as
+  `bot.<id>.ai`. Without a saved policy, all eight categories other than
+  `mcp_setup` are `auto`; `mcp_setup` is `manual`, including on Dokploy
+  ([0229](docs/adr/0229-per-bot-approval-defaults.md), proposed).
+  Before upgrading an installation that relied on the former Manual
+  environment setting, save Manual for each affected bot or new actions
+  in those eight categories can proceed without asking.
+  A policy stored with the earlier seven fields reads `mcp` as
   its `commands` and `mcp_setup` as `manual`. The risk classifier runs
   first in both modes for
   typed commands and the agent's node and channel requests; what it
@@ -3239,7 +3238,7 @@ under [Undecided and proposed](#undecided-and-proposed) instead.
 | [0004](docs/adr/0004-database.md) | PostgreSQL as a Compose container, no Redis. Live fan-out is an in-process broadcast; the database serves replay by cursor. SQLite was rejected because it cannot support rolling updates. |
 | [0005](docs/adr/0005-client-app-and-ui-stack.md) | One codebase: a Tauri v2 shell plus the engine-served web UI, built with React and Vite. Liquid Glass starts as a CSS approximation. Goal: very light and web-optimized. A validation spike is still open. |
 | [0006](docs/adr/0006-reverse-proxy-and-tls.md) | Caddy as reverse proxy with automatic certificates. How certificates are obtained with a single exposed port is still open. On 2026-12-19 the owner replaced the TLS requirement for local and local-network use (see [0015](docs/adr/0015-local-network-transport-and-ingress.md), proposed). |
-| [0007](docs/adr/0007-pairing-and-authentication.md) | Pairing by URL plus a random single-use, short-lived token, followed by a per-device key. Nodes pair the same way and are approved in the app with per-node scopes. Optional OLLO account login for push and cloud only; for push superseded by the proposed [0107](docs/adr/0107-phone-notifications-without-an-account.md), which needs no account. Open permissions by default; only risky actions need approval (since the owner's 2026-12-20 direction, drafted in the proposed [0046](docs/adr/0046-automatic-approval-by-default.md), only with `CROFFLE_APPROVAL_MODE=manual`; by default nothing waits; since the proposed [0053](docs/adr/0053-approval-settings-per-bot.md) only for categories a bot's own approvals set to Manual, the variable being the fallback for bots without them). Clarified by the owner on 2026-12-19: device keys survive a browser or app restart, in an encrypted IndexedDB store or else `localStorage` on the web and only the OS keychain in the native app; no chat is persisted, and same-origin script and plain-HTTP attackers can still read the key. |
+| [0007](docs/adr/0007-pairing-and-authentication.md) | Pairing by URL plus a random single-use, short-lived token, followed by a per-device key. Nodes pair the same way and are approved in the app with per-node scopes. Optional OLLO account login for push and cloud only; for push superseded by the proposed [0107](docs/adr/0107-phone-notifications-without-an-account.md), which needs no account. Open permissions by default; risky actions wait for approval when the bot's category is Manual (proposed [0046](docs/adr/0046-automatic-approval-by-default.md), [0053](docs/adr/0053-approval-settings-per-bot.md) and [0229](docs/adr/0229-per-bot-approval-defaults.md)). Clarified by the owner on 2026-12-19: device keys survive a browser or app restart, in an encrypted IndexedDB store or else `localStorage` on the web and only the OS keychain in the native app; no chat is persisted, and same-origin script and plain-HTTP attackers can still read the key. |
 | [0008](docs/adr/0008-screen-control-and-viewing.md) | Screen control through cua-driver; viewing in the OLLO Linux VM image through VNC with a noVNC client. macOS and Windows nodes without a screen capability start in command/file-only mode. Superseded in part for macOS by the proposed [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md) and for Windows by the proposed [0212](docs/adr/0212-windows-desktop-and-screen.md): the node's own capture and takeover input, without VNC. |
 | [0009](docs/adr/0009-channels-and-push.md) | Slack, Discord, and Telegram channels with minimal libraries, focused on receiving events; extra features exposed as command-style adapters. Push notifications come from a closed OLLO-hosted server; superseded in that part by the proposed [0107](docs/adr/0107-phone-notifications-without-an-account.md): a notification gateway without accounts, apart from OLLO. |
 | [0010](docs/adr/0010-licensing-and-contributions.md) | Engine under AGPL-3.0; node and VM image under Apache-2.0; trademark handled separately. No CLA; no external contributions at first; DCO sign-off once contributions open. Clarified by the owner on 2026-12-19: AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; the Apache-2.0 node links no root-licensed code. |
@@ -3308,8 +3307,9 @@ These items are not decided. Do not treat any of them as a requirement.
 | Cua Driver bundled with Mac nodes | proposed | Directed by the owner on 2026-12-20 ([0069](docs/adr/0069-cua-driver-bundled-with-the-macos-node.md)): ship Cua Driver with the Mac node if licensing allows. Checked that day for the pinned official 0.78.0 darwin-universal release only: MIT `LICENSE`, upstream's licensing overview at the `cua-driver-rs-v0.78.0` tag listing Cua Driver releases as MIT, and `THIRD_PARTY_NOTICES.md` with MPL-2.0 crates and their source links (a reading, not legal advice). Drafted, not owner-approved: macOS only, the pinned archive and SHA-256 in `node/install-macos.sh`, the Mac node package from `image/package-macos.sh` with `vendor/`, signature, identifier, team, and version checks that never replace another or older `/Applications/CuaDriver.app`, notices in `~/Library/Application Support/croffle/cua-driver-rs-0.78.0/`, and the explicit `croffle node run --computer-use`. The source package with `vendor/` is replaced by the ready-to-run bundle of the proposed [0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md). Open: upgrading the pin, unpinned newer installed apps, Linux and Windows, and a legal review. |
 | Node key rotation | open | A node key lives in a 0600 state file until the node is revoked; there is no rotation ([0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |
 | Risky actions | proposed | Classification in [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 6: destructive deletion, credential and key access, system path writes, external transfers, privilege elevation, and opaque execution. It is a heuristic, not a sandbox ([docs/security.md](docs/security.md#m2-risky-actions)). Completeness is open. Since the proposed [0046](docs/adr/0046-automatic-approval-by-default.md) it is used only in manual mode; the default auto mode does not classify. Since the proposed [0053](docs/adr/0053-approval-settings-per-bot.md) it runs first in both modes, and only what it gates is decided by the bot's approval settings. |
-| Approval mode | proposed | Directed by the owner on 2026-12-20 after seeing an approval card wait for a reminder ([0046](docs/adr/0046-automatic-approval-by-default.md)): keep the approval system, but allow schedules, skills, SOUL changes, Computer Use, risky node commands, and risky channel text by default without asking. Drafted, not owner-approved: the engine-wide `CROFFLE_APPROVAL_MODE` (`auto` while unset, `manual`, anything else including empty refused at startup, read once), auto decisions as ordinary tool events with approved rows for skills and schedules bound to the turn's device and time, no approval events or pushes in auto mode, pending requests left pending, and manual mode in tests of the approval flow and the end-to-end demo. Amends 0007 (accepted), 0016, 0017, 0019, 0023, 0031, 0039, and 0044 for the default. Open: whether some actions, bots, or nodes should stay manual. The engine-wide mode is amended per bot by 0053. |
-| Approval settings per bot | proposed | Owner correction on 2026-12-20 ([0053](docs/adr/0053-approval-settings-per-bot.md)): the approval mode is configurable per bot; "Bot AI" becomes "Bot settings", a list of bots whose pages manage AI model order and detailed approvals; automatic approval stays the default. Drafted, not owner-approved: the seven `auto`/`manual` categories, `bot.<id>.approvals`, `CROFFLE_APPROVAL_MODE` only as the fallback for bots without a stored policy, the classifier first in both modes and the policy read at each gated action, pending requests never released, `GET`/`POST /api/ai/approvals`, the page layout, and the demo turning a bot to Manual in the app. Open: whether new bots should get a stored policy, and finer categories (per node or channel). Where its bots sit in Settings is amended by 0056. |
+| Approval mode | proposed | Directed by the owner on 2026-12-20 after seeing an approval card wait for a reminder ([0046](docs/adr/0046-automatic-approval-by-default.md)): keep the approval system, but allow schedules, skills, SOUL changes, Computer Use, risky node commands, and risky channel text by default without asking. Drafted, not owner-approved: auto decisions as ordinary tool events with approved rows for skills and schedules bound to the turn's device and time, no approval events or pushes in auto mode, pending requests left pending, and manual mode in tests of the approval flow and the end-to-end demo. Amends 0007 (accepted), 0016, 0017, 0019, 0023, 0031, 0039, and 0044 for the default. Open: whether some actions, bots, or nodes should stay manual. The engine-wide mode is amended per bot by 0053. |
+| Approval settings per bot | proposed | Owner correction on 2026-12-20 ([0053](docs/adr/0053-approval-settings-per-bot.md)): the approval mode is configurable per bot; "Bot AI" becomes "Bot settings", a list of bots whose pages manage AI model order and detailed approvals; automatic approval stays the default. Drafted, not owner-approved: the original seven `auto`/`manual` categories, `bot.<id>.approvals`, the classifier first in both modes and the policy read at each gated action, pending requests never released, `GET`/`POST /api/ai/approvals`, the page layout, and the demo turning a bot to Manual in the app. Open: whether new bots should get a stored policy, and finer categories (per node or channel). Where its bots sit in Settings is amended by 0056. |
+| Per-bot approval defaults | proposed | Owner direction on 2026-12-28 ([0229](docs/adr/0229-per-bot-approval-defaults.md)): remove the environment fallback. Without saved approvals, eight categories are Auto and MCP setup is Manual, including on Dokploy. |
 | Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. |
 | M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
@@ -3766,11 +3766,10 @@ These items are not decided. Do not treat any of them as a requirement.
   paired device changes it, in Settings → Bots → the bot →
   "Access"
   ([0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md), proposed).
-- **approval mode**: The engine-wide `CROFFLE_APPROVAL_MODE`, since
-  [0053](docs/adr/0053-approval-settings-per-bot.md) only the fallback
-  for bots without approval settings: `auto`
-  (default) decides new risky actions, SOUL changes, skill activations,
-  and schedules at once; `manual` makes them wait for an approval.
+- **approval mode**: How a bot handles a new action gated by one of its
+  **approval settings**: `auto` proceeds without asking; `manual` waits
+  for approval. Without saved settings, only MCP setup defaults to Manual
+  ([0229](docs/adr/0229-per-bot-approval-defaults.md), proposed).
 - **action**: A `/run`, `/write`, `/read`, or `/computer` chat command meant
   for a node, as opposed to chat for the AI.
 - **event log**: The append-only record of everything that happens in the

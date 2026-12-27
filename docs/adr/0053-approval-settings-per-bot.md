@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Partially superseded by [0229](0229-per-bot-approval-defaults.md)
+  (proposed): only the environment fallback in item 3 is removed.
 - Note: on 2026-12-20 the owner corrected
   [0046](0046-automatic-approval-by-default.md) (summarized,
   owner-directed, not drafted defaults): the approval mode must be
