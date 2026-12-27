@@ -22,7 +22,7 @@ export interface MentionBackdropProps {
  * input method. It fills the box of the field's wrapper (`relative`), under
  * the field (`relative`, later in the wrapper, transparent), and lays out
  * the draft up to the mentions as the field does: the field's padding and
- * text classes (`px-1` from the Composer, `py-2 text-base
+ * text classes (`px-1 max-lg:text-lg` from the Composer, `py-2 text-base
  * pointer-coarse:text-lg` from Textarea), in transparent ink. The rest of
  * the draft cannot move the mentions, so only that start is copied. It
  * follows the field's scroll position, and reserves a scrollbar's room
@@ -72,6 +72,7 @@ export function MentionBackdrop({
         pointer-events-none absolute inset-0 mention-backdrop overflow-hidden
         px-1 py-2 text-base wrap-break-word whitespace-pre-wrap text-transparent
         select-none
+        max-lg:text-lg
         pointer-coarse:text-lg
       "
     >

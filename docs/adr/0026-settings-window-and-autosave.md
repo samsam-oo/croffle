@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Proposed [0202](0202-mobile-tabs-and-new-chat.md) replaces the dialog
+  below 64rem with a Settings tab, keeping the same pages and autosave.
 - Builds on: [0013](0013-design-system.md) (tokens and lint) and
   [0024](0024-tonal-chat-app-design.md) (tonal surfaces); neither is
   changed. Amends, in part, the Settings wording of

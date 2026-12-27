@@ -53,7 +53,10 @@ export function PersonRow({
   return (
     <Button
       variant="ghost"
-      className="-mx-2 min-w-0 gap-3 rounded-xl p-2 text-left text-foreground"
+      className="
+        -mx-2 min-w-0 gap-3 rounded-xl p-2 text-left text-foreground
+        max-lg:text-base
+      "
       onClick={onClick}
     >
       <ProfileAvatar
@@ -66,7 +69,12 @@ export function PersonRow({
           <bdi
             className={cn(
               "truncate",
-              profile ? "text-lg font-semibold" : "text-base",
+              profile
+                ? "text-lg font-semibold"
+                : `
+                  text-base
+                  max-lg:text-lg
+                `,
             )}
           >
             <PlainText text={person.name} strict />
@@ -99,7 +107,12 @@ export function PersonHeading({ person }: { readonly person: Person }) {
   return (
     <div className="flex flex-col items-center gap-1 text-center wrap-anywhere">
       <ProfileAvatar name={person.name} avatar={person.avatar} size="xl" />
-      <h3 className="mt-2 text-xl font-semibold">
+      <h3
+        className="
+          mt-2 text-xl font-semibold
+          max-lg:text-lg
+        "
+      >
         <bdi>
           <PlainText text={person.name} strict />
         </bdi>

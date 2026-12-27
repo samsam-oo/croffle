@@ -230,6 +230,20 @@ function phoneButton(name: string) {
   );
 }
 
+async function phoneSettings() {
+  const settings = await screen.findByRole("region", { name: "Settings" });
+  expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  expect(within(settings).queryByRole("button", { name: "Close" })).toBeNull();
+  return settings;
+}
+
+function expectCurrentTab(name: string) {
+  const main = screen.getByRole("navigation", { name: "Main" });
+  expect(within(main).getByRole("button", { current: "page" })).toBe(
+    phoneButton(name),
+  );
+}
+
 function chatSearch() {
   return screen.getByRole("searchbox", { name: "Search chats" });
 }
@@ -1000,15 +1014,23 @@ describe("Friends", () => {
     expect(await screen.findByRole("heading", { name: "Inbox" })).toBeVisible();
     expect(phoneButton("Open Inbox")).toHaveAttribute("aria-current", "page");
     await user.click(phoneButton("Settings"));
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "Settings" }),
-    );
-    await user.click(dialog.getByRole("button", { name: "General" }));
-    await user.click(dialog.getByRole("button", { name: "Dark" }));
+    const settings = await phoneSettings();
+    expectCurrentTab("Settings");
+    expect(window.location.pathname).toBe("/settings");
+    const pane = within(settings);
+    expect(pane.getByRole("heading", { name: "Settings" })).toBeVisible();
+    await user.click(pane.getByRole("button", { name: "General" }));
+    expect(phoneNavigation()).toBeNull();
+    await user.click(pane.getByRole("button", { name: "Dark" }));
     expect(document.documentElement).toHaveClass("dark");
-    await user.click(dialog.getByRole("button", { name: "Close" }));
-    expect(phoneButton("Open Inbox")).toHaveAttribute("aria-current", "page");
+    await user.click(pane.getByRole("button", { name: "Back to settings" }));
+    expectCurrentTab("Settings");
+    await user.click(phoneButton("Open Inbox"));
+    expect(settings).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/chats/inbox");
+    expectCurrentTab("Open Inbox");
 
+    await user.click(phoneButton("Settings"));
     await user.click(phoneButton("Chats"));
     expect(window.location.pathname).toBe("/chats");
     expect(chatSearch()).toBeVisible();
@@ -1971,23 +1993,34 @@ describe("Friends", () => {
       expect(dialog).toHaveTextContent(/Only @bo_here can ask/u);
       expect(dialog).toHaveTextContent(/stop sharing/iu);
       const picker = within(dialog);
-      expect(picker.queryByRole("checkbox")).toBeNull();
-      expect(picker.queryByRole("textbox")).toBeNull();
-      expect(picker.queryByRole("button", { name: "Inbox" })).toBeNull();
+      const search = picker.getByRole("searchbox", { name: "Search bots" });
+      expect(search).toHaveValue("");
+      expect(picker.getByRole("status")).toHaveTextContent("0/8 selected");
+      expect(picker.queryByRole("checkbox", { name: "Inbox" })).toBeNull();
       expect(picker.getByRole("button", { name: "Share" })).toBeDisabled();
-      return picker;
+      return { picker, search };
     }
     const first = await choose();
-    await user.click(first.getByRole("button", { name: "Helper (1)" }));
-    await user.keyboard("{Escape}");
-    expect(sent).toEqual([]);
-    const picker = await choose();
-    await user.click(picker.getByRole("button", { name: "Research" }));
-    await user.click(picker.getByRole("button", { name: "Helper (2)" }));
-    expect(picker.getByRole("button", { name: "Helper (1)" })).toHaveAttribute(
-      "aria-pressed",
-      "false",
+    await user.type(first.search, "helper");
+    await user.click(
+      first.picker.getByRole("checkbox", { name: "Helper (1)" }),
     );
+    await user.click(first.picker.getByRole("button", { name: "Cancel" }));
+    expect(sent).toEqual([]);
+    const { picker, search } = await choose();
+    await user.type(search, "research");
+    expect(picker.queryByRole("checkbox", { name: "Helper (1)" })).toBeNull();
+    await user.click(picker.getByRole("checkbox", { name: "Research" }));
+    await user.clear(search);
+    await user.type(search, "helper");
+    expect(
+      picker.getByRole("checkbox", { name: "Research", checked: true }),
+    ).toBeVisible();
+    expect(
+      picker.getByRole("checkbox", { name: "Helper (1)", checked: false }),
+    ).toBeEnabled();
+    await user.click(picker.getByRole("checkbox", { name: "Helper (2)" }));
+    expect(picker.getByRole("status")).toHaveTextContent("2/8 selected");
     expect(sent).toEqual([]);
     await confirmAccess("Share");
     expect(sent).toEqual([{ op: "grant", user: guest.id, bot_ids: [1, 4] }]);
@@ -1997,6 +2030,37 @@ describe("Friends", () => {
     expect(manage("Helper (2)")).toBeEnabled();
     expect(pane.getByRole("button", { name: "Ask Scout 1:1" })).toBeEnabled();
     expect(pane.getByRole("button", { name: "Message" })).toBeEnabled();
+  });
+
+  it("limits sharing to eight bots and blocks the whole grant if one was shared elsewhere", async () => {
+    const helpers = Array.from({ length: 7 }, (_, i) => ({
+      id: i + 3,
+      name: `Helper ${String(i + 1)}`,
+      sessionId: BigInt(i + 13),
+    }));
+    listBots(...helpers);
+    const { user, pane, contact, sent } = await openAccess([], []);
+    await user.click(pane.getByRole("button", { name: "Share bots" }));
+    const picker = within(
+      screen.getByRole("dialog", { name: "Share bots with @bo_here" }),
+    );
+    await user.click(picker.getByRole("checkbox", { name: "Research" }));
+    for (const { name } of helpers) {
+      await user.click(picker.getByRole("checkbox", { name }));
+    }
+    expect(picker.getByRole("status")).toHaveTextContent("8/8 selected");
+    expect(picker.getByRole("checkbox", { name: "Inbox" })).toBeDisabled();
+    const share = picker.getByRole("button", { name: "Share" });
+    expect(share).toBeEnabled();
+
+    contact.sharing = [research];
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await picker.findByRole("alert")).toHaveTextContent(/changed/iu);
+    expect(share).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent).toEqual([]);
+    expect(window.location.pathname).toBe("/chats/people");
   });
 
   it("keeps Message and Ask available without offering to share an empty roster", async () => {
@@ -2276,7 +2340,7 @@ describe("Friends", () => {
     const invite = await screen.findByRole("button", {
       name: "Invite member",
     });
-    const settings = within(screen.getByRole("dialog", { name: "Settings" }));
+    const settings = within(await phoneSettings());
     await waitFor(() => {
       expect(invite).toBeEnabled();
     });
@@ -3653,6 +3717,28 @@ describe("workspace shortcuts", () => {
     expect(chatResults().queryByRole("option")).toBeNull();
   });
 
+  it("switches from the Settings tab to chat search and a new draft by keyboard", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.keyboard("{Control>},{/Control}");
+    const settings = await phoneSettings();
+    expectCurrentTab("Settings");
+    await user.keyboard("{Control>}k{/Control}");
+    expect(settings).not.toBeInTheDocument();
+    expectCurrentTab("Chats");
+    expect(chatSearch()).toHaveFocus();
+
+    await user.click(phoneButton("Settings"));
+    const pane = await phoneSettings();
+    await user.click(within(pane).getByRole("button", { name: "Devices" }));
+    await user.keyboard("{Control>}n{/Control}");
+    expect(pane).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/chats/new");
+    expect(newChat()).toBeInTheDocument();
+    expect(phoneNavigation()).toBeNull();
+  });
+
   it("shows the list to search it on a phone", async () => {
     stubViewport(false);
     window.history.replaceState(null, "", "/chats/21");
@@ -4006,15 +4092,18 @@ describe("design preview chats", () => {
 
 /**
  * A viewport for `matchMedia`: every `min-width` query matches while wide,
- * none on a phone, and nothing else (motion, colour scheme) ever does.
+ * only the Settings split on a tablet, none on a phone. Nothing else
+ * (motion, colour scheme) ever matches.
  * Returns a resize that notifies the listeners as a browser would.
  */
-function stubViewport(wide: boolean) {
+function stubViewport(wide: boolean | "tablet") {
   let current = wide;
   const listeners = new Set<() => void>();
   vi.stubGlobal("matchMedia", (media: string) => ({
     get matches() {
-      return current && media.includes("min-width");
+      return current === "tablet"
+        ? media === "(min-width: 48rem)"
+        : current && media.includes("min-width");
     },
     media,
     addEventListener: (_type: string, listener: () => void) => {
@@ -4263,6 +4352,31 @@ describe("a swipe back in the iOS app", () => {
     swipeFromEdge(screen.getByRole("main"), ACROSS);
     expect(newChat()).not.toBeInTheDocument();
     expect(window.location.pathname).toBe("/chats");
+  });
+
+  it("leaves Settings one step at a time and returns to the previous tab", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(phoneButton("Open Inbox"));
+    await user.click(phoneButton("Settings"));
+    const settings = await phoneSettings();
+    const entry = within(settings).getByRole("button", { name: "Devices" });
+    await user.click(entry);
+    const page = within(settings)
+      .getByRole("button", { name: "Back to settings" })
+      .closest<HTMLElement>('[data-slot="settings-detail"]');
+    if (!page) throw new Error("the page has no pane");
+
+    swipeFromEdge(page, ACROSS);
+    expect(window.location.pathname).toBe("/settings");
+    expect(entry).toHaveFocus();
+    expectCurrentTab("Settings");
+    swipeFromEdge(settings, RETURNED);
+    expectCurrentTab("Settings");
+    swipeFromEdge(settings, ACROSS);
+    expect(window.location.pathname).toBe("/chats/inbox");
+    expectCurrentTab("Open Inbox");
   });
 
   it("does nothing where the list shows beside the chat", async () => {
@@ -4789,11 +4903,8 @@ describe("the page in the address", () => {
     expect(address()).toBe("/settings/devices");
   });
 
-  it.each([
-    ["the chat used last", true, "/chats/11"],
-    ["the list on a phone", false, "/chats"],
-  ])("closes linked Settings and shows %s", async (_what, wide, behind) => {
-    stubViewport(wide);
+  it("closes linked Settings on desktop and shows the chat used last", async () => {
+    stubViewport(true);
     const user = userEvent.setup();
     openAt("/settings/general");
 
@@ -4802,7 +4913,60 @@ describe("the page in the address", () => {
     expect(address()).toBe("/settings/general");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(dialog).not.toBeInTheDocument();
-    expect(address()).toBe(behind);
+    expect(address()).toBe("/chats/11");
+  });
+
+  it("returns from a linked phone page through Settings to the list", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    openAt("/settings/general");
+    const settings = await phoneSettings();
+    expect(address()).toBe("/settings/general");
+    expect(phoneNavigation()).toBeNull();
+    await user.click(
+      within(settings).getByRole("button", { name: "Back to settings" }),
+    );
+    expect(address()).toBe("/settings");
+    expectCurrentTab("Settings");
+    await user.keyboard("{Escape}");
+    expect(settings).not.toBeInTheDocument();
+    expect(address()).toBe("/chats");
+    expectCurrentTab("Chats");
+  });
+
+  it("keeps a direct Settings tab in Back and Forward history", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    openAt("/settings");
+    await phoneSettings();
+    expectCurrentTab("Settings");
+    await user.click(phoneButton("Friends"));
+    expect(address()).toBe("/chats/people");
+    expectCurrentTab("Friends");
+
+    await travel(-1);
+    expect(address()).toBe("/settings");
+    await phoneSettings();
+    expectCurrentTab("Settings");
+    await travel(1);
+    expect(address()).toBe("/chats/people");
+    expectCurrentTab("Friends");
+  });
+
+  it("keeps the tab bar with split Settings below the desktop width", async () => {
+    stubViewport("tablet");
+    const user = userEvent.setup();
+    openAt("/settings/devices");
+    const pane = within(await phoneSettings());
+    expect(pane.getByRole("region", { name: "Devices" })).toBeVisible();
+    expect(pane.getByRole("button", { name: "Devices" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expectCurrentTab("Settings");
+    await user.click(phoneButton("Chats"));
+    expect(address()).toBe("/chats");
+    expectCurrentTab("Chats");
   });
 
   it.each([
@@ -5313,12 +5477,56 @@ describe("the page in the address", () => {
       expect(address()).toBe(link);
     });
 
-    it("says so on a phone, with the way back to the list", async () => {
+    it.each([
+      { id: 22, reason: /this chat is archived/i, kind: "chat", name: "Ideas" },
+      {
+        id: 23,
+        reason: /in an archived folder/i,
+        kind: "folder",
+        name: "Old",
+      },
+    ])("offers $kind restore in Settings on a phone", async (item) => {
+      const { id, reason, kind, name } = item;
       stubViewport(false);
       const user = userEvent.setup();
-      openAt("/chats/99/messages/5");
+      update({ tree: ARCHIVE_TREE });
+      openAt(`/chats/${String(id)}/messages/5`);
 
-      expect(unavailable()).toBeInTheDocument();
+      expect(unavailable()).toHaveTextContent(reason);
+      expect(unavailable()).not.toHaveTextContent(/Ideas|Old|Notes/);
+      await user.click(
+        screen.getByRole("button", { name: "Open archived chats" }),
+      );
+      expect(address()).toBe("/settings/archived-chats");
+      const restore = await screen.findByRole("button", {
+        name: `Restore ${name}`,
+      });
+      expect(fake.get().changeTree).not.toHaveBeenCalled();
+      await user.click(restore);
+      expect(fake.get().changeTree).toHaveBeenCalledExactlyOnceWith({
+        op: "archive",
+        kind,
+        id: kind === "folder" ? 5 : id,
+        archived: false,
+      });
+    });
+
+    it.each([
+      ["an absent chat", 99],
+      ["an unknown bot", 24],
+    ])("offers the list without guessing why for %s", async (_what, id) => {
+      stubViewport(false);
+      const user = userEvent.setup();
+      update({
+        tree: {
+          ...TREE,
+          chats: [...TREE.chats, room(24, 7, "Private", { archived: true })],
+        },
+      });
+      openAt(`/chats/${String(id)}/messages/5`);
+
+      expect(unavailable()).toHaveTextContent(/can’t find this chat/i);
+      expect(unavailable()).not.toHaveTextContent(/deleted|archived|Private/i);
       await user.click(screen.getByRole("button", { name: "Back to chats" }));
       expect(unavailable()).not.toBeInTheDocument();
       expect(address()).toBe("/chats");
@@ -5702,12 +5910,27 @@ describe("devices", () => {
     ).toHaveAccessibleDescription(/the device you are using/);
   });
 
+  it("opens pending nodes from the phone's Settings tab", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    fake.set(makeEngine({ nodes: [{ id: 9, scopes: 0, online: true }] }));
+    render(<App />);
+    const tab = phoneButton("Settings");
+    expect(tab).toHaveAccessibleDescription("1 pending node");
+    await user.click(tab);
+    const pane = within(await phoneSettings());
+    await user.click(pane.getByRole("button", { name: "1 pending node" }));
+    expect(window.location.pathname).toBe("/settings/nodes");
+    expect(phoneNavigation()).toBeNull();
+    expect(pane.getByRole("button", { name: "Review" })).toBeEnabled();
+  });
+
   it("asks before disconnecting from the phone's Settings list", async () => {
     stubViewport(false);
     const user = userEvent.setup();
     render(<App />);
     await user.click(phoneButton("Settings"));
-    const settings = await screen.findByRole("dialog", { name: "Settings" });
+    const settings = await phoneSettings();
     await user.click(
       within(settings).getByRole("button", { name: "Disconnect" }),
     );

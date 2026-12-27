@@ -121,6 +121,7 @@ export function HelperPage({
           control={
             <SettingsSelect
               aria-label="Account"
+              mobileField
               value={accountId ?? ""}
               options={[
                 { value: "", label: "Automatic" },
@@ -153,15 +154,18 @@ export function HelperPage({
         {accountId === null ? null : (
           <SettingsRow
             label={
-              // On the label's own line, so the row keeps its height when
-              // the models arrive.
-              <span className="flex items-baseline gap-2">
+              <span
+                className="
+                  flex items-baseline gap-2
+                  max-lg:flex-wrap
+                "
+              >
                 Model
                 {usable && models === null ? (
                   <span
                     className="
-                      w-0 min-w-0 flex-1 truncate text-sm font-normal
-                      text-muted-foreground
+                      min-w-0 text-base font-normal text-muted-foreground
+                      lg:w-0 lg:flex-1 lg:truncate lg:text-sm
                     "
                   >
                     Loading models…
@@ -177,6 +181,7 @@ export function HelperPage({
             control={
               <SettingsSelect
                 aria-label="Model"
+                mobileField
                 disabled={!usable}
                 value={model}
                 options={[

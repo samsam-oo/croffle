@@ -161,13 +161,21 @@ const AvailableIdeas = memo(function AvailableIdeas({
     <Dialog>
       {first !== undefined ? (
         <div>
-          <h3 className="px-2 py-2 text-sm font-semibold text-muted-foreground">
+          <h3
+            className="
+              px-2 py-2 text-sm font-semibold text-muted-foreground
+              max-lg:text-base max-lg:font-medium
+            "
+          >
             Ideas
           </h3>
           <DialogTrigger asChild>
             <Button
               variant="ghost"
-              className="w-full rounded-xl p-3 text-left text-foreground"
+              className="
+                w-full rounded-xl p-3 text-left text-foreground
+                max-lg:text-base
+              "
             >
               <span
                 aria-hidden="true"
@@ -179,7 +187,12 @@ const AvailableIdeas = memo(function AvailableIdeas({
                 <Lightbulb className="size-4" />
               </span>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="text-base">
+                <span
+                  className="
+                    text-base
+                    max-lg:text-lg max-lg:whitespace-normal
+                  "
+                >
                   {count === 1
                     ? "Review 1 idea"
                     : `Review ${String(count)} ideas`}
@@ -203,7 +216,10 @@ const AvailableIdeas = memo(function AvailableIdeas({
       ) : status === "loading" && fallback !== null ? (
         <p
           role="status"
-          className="py-8 text-center text-sm text-muted-foreground"
+          className="
+            py-8 text-center text-sm text-muted-foreground
+            max-lg:text-base
+          "
         >
           Loading ideas…
         </p>
@@ -288,11 +304,15 @@ function Review({
             <section
               key={id}
               aria-label={name}
-              className="min-w-0 text-sm text-muted-foreground"
+              className="
+                min-w-0 text-sm text-muted-foreground
+                max-lg:text-base
+              "
             >
               <h3
                 className="
                   text-base font-semibold wrap-anywhere text-foreground
+                  max-lg:text-lg
                 "
               >
                 {name}

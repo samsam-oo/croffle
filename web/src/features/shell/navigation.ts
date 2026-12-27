@@ -655,23 +655,30 @@ export function useCleanAddress(): void {
 
 /**
  * Opens the page `value` names, or closes it with null; closing the settings
- * returns to the chat under them. A page the user opens is pushed; one the
- * app falls back to replaces the current entry, as does any chat under open
- * settings, whose address stays the same. Without a change it adds no entry,
- * so none repeats the one before it. A chat opened at a message or with a
- * screen is another page than the chat itself, which thus lets go of either.
+ * returns to the chat under them. `workspace` opens a chat page instead of
+ * Settings, even if that page was already underneath. `chat` alone can
+ * update the page underneath without leaving Settings.
+ * A page the user opens is pushed; one the app falls back to replaces the
+ * current entry, as does any chat under open settings, whose address stays
+ * the same. Without a change it adds no entry, so none repeats the one
+ * before it. A chat opened at a message or with a screen is another page
+ * than the chat itself, which thus lets go of either.
  * The address keeps its fragment, but no query other than the page's own.
  */
 export function navigate(
-  name: RouteParam,
+  name: RouteParam | "workspace",
   value: string | null,
   mode: "push" | "replace" = "push",
   inbox?: InboxDestination,
 ): void {
   const before = currentRoute();
   const previous = window.history.state as EntryState | null;
+  const chat = name === "settings" ? before.chat : value;
+  const settings =
+    name === "workspace" ? null : name === "settings" ? value : before.settings;
   if (
-    before[name] === value &&
+    before.chat === chat &&
+    before.settings === settings &&
     previous?.botProfile === undefined &&
     (inbox === undefined ||
       (previous?.inbox?.mount === inbox.mount &&
@@ -681,8 +688,6 @@ export function navigate(
     cleanAddress();
     return;
   }
-  const chat = name === "chat" ? value : before.chat;
-  const settings = name === "settings" ? value : before.settings;
   const [root, page] =
     settings === null ? [CHATS_PATH, chat] : [SETTINGS_PATH, settings];
   const [path, query] = splitPage(page ?? "");
@@ -695,7 +700,7 @@ export function navigate(
   };
   if (!isAppPage(before)) delete state.workspaceEntry;
   delete state.botProfile;
-  if (name === "chat") {
+  if (name !== "settings") {
     if (inbox === undefined) delete state.inbox;
     else state.inbox = inbox;
   }

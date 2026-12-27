@@ -10,6 +10,8 @@
   [0172](0172-personal-inbox.md) item 1 for narrow navigation, and
   [0103](0103-compact-mode-for-the-chat-list.md) items 2 and 4 for the
   default and how the browser remembers a choice.
+- Proposed [0202](0202-mobile-tabs-and-new-chat.md) replaces the narrow
+  Settings dialog with a fourth page and adds feedback to each tab tap.
 
 ## Context
 

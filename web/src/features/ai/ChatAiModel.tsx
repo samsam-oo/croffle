@@ -425,9 +425,8 @@ export function useChatModels(
  * saved, and a status announces it without adding a line that would move
  * the message field.
  *
- * One line of fixed height that never wraps, as tall as the Fast toggle
- * whether it shows or not; the lists float just above their buttons. No
- * box here is positioned, so the form bounds them.
+ * The row reserves room for Fast and, on mobile, a second line of text
+ * even before either is needed. Lists float just above their buttons.
  */
 export function ChatModelPicker({
   engineKey,
@@ -482,8 +481,10 @@ export function ChatModelPicker({
   return (
     <div
       className="
-        flex h-8 max-w-full min-w-0 flex-nowrap items-center gap-1
-        pointer-coarse:h-12
+        flex max-w-full min-w-0 items-center gap-1
+        max-lg:min-h-12 max-lg:flex-1
+        lg:h-8
+        lg:pointer-coarse:h-12
       "
     >
       <ChatAccountPicker

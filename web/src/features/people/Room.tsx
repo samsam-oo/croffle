@@ -494,9 +494,9 @@ export function Room({
     <>
       <header
         className="
-          flex shrink-0 items-center gap-2 px-3 titlebar-pt-1 pb-1
-          sm:gap-3 sm:px-6
-          lg:titlebar-pt-3 lg:pb-3 lg:pl-5
+          flex shrink-0 items-center
+          max-lg:pane-header
+          lg:gap-3 lg:titlebar-pt-3 lg:pr-6 lg:pb-3 lg:pl-5
         "
       >
         {navigation}

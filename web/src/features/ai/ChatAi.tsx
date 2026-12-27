@@ -168,13 +168,24 @@ function SignInLink() {
       <Button
         variant="ghost"
         size="sm"
-        className="max-w-full min-w-0 shrink rounded-full px-2 text-sm"
+        className="
+          max-w-full min-w-0 shrink rounded-full px-2 text-base
+          whitespace-normal
+          lg:text-sm
+        "
         onClick={() => {
           navigate("settings", "ai-accounts");
         }}
       >
         <Settings aria-hidden="true" className="size-4 shrink-0" />
-        <span className="min-w-0 truncate">Sign in to AI in Settings</span>
+        <span
+          className="
+            min-w-0 wrap-anywhere
+            lg:truncate
+          "
+        >
+          Sign in to AI in Settings
+        </span>
       </Button>
     </div>
   );

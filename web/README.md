@@ -30,10 +30,19 @@ chat tree are normal, including after a socket reconnect. Choose
 friend without creating one ([ADR 0186](../docs/adr/0186-explicit-bot-creation.md),
 proposed).
 
-Below 64rem, the bottom bar switches between **Friends**, **Chats** and
-**Inbox** and opens **Settings**. Without a saved Compact Mode choice,
-the browser shows message previews below that width and compact rows
-above it ([ADR 0200](../docs/adr/0200-mobile-messenger-navigation.md), proposed).
+Below 64rem, the bottom bar switches between **Friends**, **Chats**,
+**Inbox** and **Settings**. Only the current page has `aria-current="page"`.
+Each tap, including a repeat tap, requests native selection feedback in the
+iOS app or a short vibration where supported. Physical feedback is unverified.
+On phones, **Unread only** sits beside the **Inbox** title. `/settings`
+shows the Settings list above the bar. A detail page replaces both until
+**Back to settings**. With room for a rail and page, both sit above the bar.
+At 64rem and up, Settings stays a dialog
+([ADR 0202](../docs/adr/0202-mobile-tabs-and-new-chat.md), proposed).
+
+Without a saved Compact Mode choice, the browser shows message previews
+below 64rem and compact rows at 64rem and up
+([ADR 0200](../docs/adr/0200-mobile-messenger-navigation.md), proposed).
 On wide screens the friends icon beside Settings opens **Friends**
 (`/chats/people`) in the main pane. **Add friend** only sends friend
 requests. Only the owner and admins can find or open `/settings/members`.
@@ -84,8 +93,10 @@ the newest 12 in page memory; `src/features/chat/ShotStrip.tsx` shows them.
 
 The chat list is `src/features/roster/` and **New chat** is in
 `src/features/chat/`. With no recipients, the list opens in place of the
-composer. From a private draft, **To** and **Add people** both show
-checkboxes for friends and bots. **To** starts with the draft's bots
+composer. On mobile the first-message draft sits at the bottom of the
+visible screen, above the keyboard when open. From a private draft, **To**
+and **Add people** show friends and bots in a bottom sheet on phones.
+Desktop keeps the centered draft and dialog. **To** starts with the draft's bots
 checked; **Add people** starts empty. For a private chat, check one or
 more of your bots and choose **Write message**. **Cancel** returns to your draft.
 Escape clears a search first, then closes the dialog. Use
@@ -136,7 +147,10 @@ not a chat list entry, searchable thread or transcript. **Message** still
 contacts the person. Asking as your bot still uses a shared room.
 
 **Friends → Share bots** gives one friend access to selected bots without
-opening a chat. It doesn't let the friend's bots ask questions.
+opening a chat. Like **New chat**, it uses a bottom sheet on phones and
+a compact dialog on desktop. Search and check bots, review the count
+and the warnings about AI use and private memory, then confirm **Share**
+for that friend. It doesn't let the friend's bots ask questions.
 For a bot you've already shared, open its **Manage access**
 menu to [change instructions, allow or limit questions from their bots,
 or stop sharing](../README.md#friends-on-this-engine). Limiting or

@@ -221,9 +221,15 @@ describe("personal Inbox", () => {
     expect(screen.getByText("Standup")).toBeVisible();
     expect(screen.getByText("Digest")).toBeVisible();
     expect(screen.queryByText("Library")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("checkbox", { name: "Unread only" }));
+    const unread = screen.getByRole("checkbox", { name: "Unread only" });
+    await user.click(unread);
     expect(screen.queryByText("Digest")).not.toBeInTheDocument();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Mark all read" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "All" })).toHaveFocus();
     await click("Requests");
+    expect(unread).toBeChecked();
     expect(screen.getByText("Library")).toBeVisible();
     expect(screen.queryByText("Standup")).not.toBeInTheDocument();
     expect(screen.queryByText("Reports")).not.toBeInTheDocument();
@@ -231,6 +237,7 @@ describe("personal Inbox", () => {
     expect(screen.getByText("No unread items")).toBeVisible();
     expect(bell()).toHaveAccessibleDescription("1 unread");
     await click("Show all activity");
+    expect(unread).not.toBeChecked();
     expect(screen.getByText("Reports")).toBeVisible();
   });
 

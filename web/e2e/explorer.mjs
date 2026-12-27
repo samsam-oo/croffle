@@ -91,8 +91,9 @@
  * Organize asks within the screen, and a tap elsewhere takes the question
  * back. New chat on
  * the list, with the group chat still the open one, is to both its bots and
- * shows the draft whole on the screen, its recipients too; unchecking Scout
- * and tapping Write message leaves just croffle.
+ * docks the draft at the bottom, like an open chat. Its recipients open
+ * in a bottom sheet; unchecking Scout and tapping Write message leaves
+ * just croffle.
  *
  * A reload on the wide screen then opens the chat used last and shows
  * every move as the engine saved it, and the run ends there with a chat of
@@ -475,6 +476,35 @@ async function boxOf(locator, what) {
   check(box !== null, `${what} has no box`);
   return box;
 }
+
+/** Measure the space below the composer, including the home indicator. */
+async function composerInset(page) {
+  const form = page.getByRole("form", { name: /^Message / });
+  const box = await boxOf(form, "the message form");
+  return (page.viewportSize() ?? NARROW).height - box.y - box.height;
+}
+
+async function draftDocked(page, inset, stage) {
+  const gap = await composerInset(page);
+  check(
+    Math.abs(gap - inset) <= 0.5,
+    `${stage}: ${gap}px below the draft, compared with ${inset}px in a chat`,
+  );
+}
+
+/** Let the recipient sheet finish rising before measuring its controls. */
+async function sheetDocked(page, choices) {
+  const { width, height } = page.viewportSize() ?? NARROW;
+  await until("recipients to span the bottom of the screen", async () => {
+    const box = await boxOf(choices, "the recipient sheet");
+    return (
+      Math.abs(box.x) <= 0.5 &&
+      Math.abs(box.width - width) <= 0.5 &&
+      Math.abs(box.y + box.height - height) <= 0.5
+    );
+  });
+}
+
 /** The search box stays at the same position and size after a layout change. */
 async function sameBox(locator, original, stage) {
   const next = await boxOf(locator, `${stage}: the bot search`);
@@ -1731,6 +1761,7 @@ export async function checkChatExplorer(page, kit) {
   );
   await fits(page, "a group chat (narrow)");
   await screenshot(page, shots, "explorer-group-narrow");
+  const chatInset = await composerInset(page);
   // A phone shows every suggestion for a leading @ within the screen.
   await message(page).pressSequentially("@");
   const narrowSuggested = await visible(
@@ -2004,6 +2035,7 @@ export async function checkChatExplorer(page, kit) {
     Send: page.getByRole("button", { name: "Send message" }),
   };
   await kit.inView(page, "a group draft on a phone", draftControls);
+  await draftDocked(page, chatInset, "a group draft on a phone");
   await axe(page, "the draft of a new chat (narrow)");
   await screenshot(page, shots, "explorer-draft-narrow");
   const narrowChoices = await openRecipients(page);
@@ -2018,6 +2050,7 @@ export async function checkChatExplorer(page, kit) {
     Cancel: narrowChoices.getByRole("button", { name: "Cancel", exact: true }),
     Write: writeMessage(narrowChoices),
   };
+  await sheetDocked(page, narrowChoices);
   await kit.inView(page, "choosing recipients on a phone", editControls);
   const searchBox = await boxOf(narrowBotSearch, "the bot search (narrow)");
   await narrowBotSearch.fill(OTHER);
@@ -2046,6 +2079,7 @@ export async function checkChatExplorer(page, kit) {
   const touch = await touchscreen(page);
   try {
     await page.setViewportSize({ width: 320, height: 568 });
+    await sheetDocked(page, narrowChoices);
     await fits(page, "the recipients of a new chat (320px)");
     await kit.inView(
       page,
@@ -2058,6 +2092,7 @@ export async function checkChatExplorer(page, kit) {
     await visible(recipient(page, BOTH));
     const reopenedChoices = await openRecipients(page);
     await bothChosen(reopenedChoices);
+    await sheetDocked(page, reopenedChoices);
     await touch.down(botChoice(reopenedChoices, OTHER, true));
     await touch.up();
     await visible(botChoice(reopenedChoices, OTHER, false));
@@ -2074,6 +2109,7 @@ export async function checkChatExplorer(page, kit) {
       ...draftControls,
       "the account and model": chatPicker(page),
     });
+    await draftDocked(page, chatInset, "a draft above a phone keyboard");
     await screenshot(page, shots, "explorer-draft-short");
   } finally {
     await page.setViewportSize(NARROW);

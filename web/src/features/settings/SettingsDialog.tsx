@@ -52,7 +52,11 @@ import type { Bot, ChatEvent, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
 import { DevicesList } from "../shell/DevicesList";
-import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
+import {
+  MobileNavigation,
+  NavigationButton,
+  SettingsPane,
+} from "../shell/MobileNavigation";
 import {
   currentRoute,
   navigate,
@@ -457,8 +461,7 @@ function showPlace(
 ): void {
   if (place?.section === OTHER_ENGINES) {
     // Leave the previous Settings page in history, not a redirect back here.
-    navigate("settings", null);
-    navigate("chat", "people/other", "replace");
+    navigate("workspace", "people/other");
     return;
   }
   navigate("settings", place === null ? LIST : placeRoute(place), mode);
@@ -571,6 +574,7 @@ export function SettingsDialog({
   readonly online: boolean;
 }) {
   const mobile = useContext(MobileNavigation);
+  const renderPane = useContext(SettingsPane);
   const route = useRouteParam("settings");
   useEffect(() => {
     if (!inDesktopApp()) return;
@@ -718,10 +722,11 @@ export function SettingsDialog({
       icon: <BotAvatar name={bot.name} size="sm" />,
     }));
   }, [bots, events, open, tree]);
+  const listMembers = showMembers || (mobile && waiting);
   const sections = useMemo<readonly SettingsShellSection[]>(
     () =>
       settingsPages()
-        .filter((page) => page.id !== MEMBERS_ID || showMembers)
+        .filter((page) => page.id !== MEMBERS_ID || listMembers)
         .map((page) =>
           page.id === "devices" && count > 0
             ? { ...page, count }
@@ -741,7 +746,7 @@ export function SettingsDialog({
                   }
                 : page,
         ),
-    [botEntries, botId, count, loading, nodeCount, showMembers],
+    [botEntries, botId, count, listMembers, loading, nodeCount],
   );
 
   const pageFor = (id: string, subpageId?: number) => {
@@ -831,6 +836,13 @@ export function SettingsDialog({
       case "devices":
         return <DevicesPage {...deviceProps} />;
       case MEMBERS_ID:
+        if (waiting) {
+          return (
+            <SettingsPage title="Members" description="Checking access…">
+              {peopleNotice}
+            </SettingsPage>
+          );
+        }
         // The phone list keeps the last page mounted behind it. Leaving
         // Members must also dismiss its sheet and discard any one-use link.
         return place?.section === MEMBERS_ID && showMembers ? (
@@ -881,21 +893,23 @@ export function SettingsDialog({
 
   return (
     <Dialog
-      open={visible}
+      open={!mobile && visible}
       onOpenChange={(next) => {
         navigate("settings", next ? LIST : null);
       }}
     >
       {mobile ? (
-        <DialogTrigger asChild>
-          <NavigationButton
-            icon={Settings}
-            label="Settings"
-            aria-keyshortcuts={shortcutAria("settings")}
-            description={pendingLabel}
-            indicator={pending}
-          />
-        </DialogTrigger>
+        <NavigationButton
+          icon={Settings}
+          label="Settings"
+          current={open}
+          aria-keyshortcuts={shortcutAria("settings")}
+          description={pendingLabel}
+          indicator={pending}
+          onClick={() => {
+            if (!open) navigate("settings", LIST);
+          }}
+        />
       ) : (
         <Tooltip
           label="Settings"
@@ -938,38 +952,44 @@ export function SettingsDialog({
         </Tooltip>
       )}
       {/* Gone at once when closed, so it never names a page after that. */}
-      {visible && waiting ? (
+      {visible && waiting && !mobile ? (
         <DialogContent>
           <DialogTitle>Settings</DialogTitle>
           <DialogDescription>Checking access…</DialogDescription>
           {peopleNotice}
         </DialogContent>
       ) : visible ? (
-        <SettingsShell
-          sections={sections}
-          listHeader={
-            mobile && pendingLabel !== null ? (
-              <Button
-                variant="ghost"
-                onClick={showPending}
-                className="
-                  w-full justify-start gap-3 rounded-xl bg-warning/10 px-3 py-3
-                  text-base text-warning
-                  hover:text-warning
-                  active:text-warning
-                "
-              >
-                <Monitor aria-hidden="true" className="size-4" />
-                {pendingLabel}
-              </Button>
-            ) : null
-          }
-          listFooter={disconnect}
-          place={denied ? null : place}
-          onPlaceChange={showPlace}
-        >
-          {pageFor}
-        </SettingsShell>
+        renderPane(
+          <SettingsShell
+            inline={mobile}
+            onExit={() => {
+              navigate("settings", null);
+            }}
+            sections={sections}
+            listHeader={
+              mobile && pendingLabel !== null ? (
+                <Button
+                  variant="ghost"
+                  onClick={showPending}
+                  className="
+                    w-full justify-start gap-3 rounded-xl bg-warning/10 px-3
+                    py-3 text-base text-warning
+                    hover:text-warning
+                    active:text-warning
+                  "
+                >
+                  <Monitor aria-hidden="true" className="size-4" />
+                  {pendingLabel}
+                </Button>
+              ) : null
+            }
+            listFooter={disconnect}
+            place={denied ? null : place}
+            onPlaceChange={showPlace}
+          >
+            {pageFor}
+          </SettingsShell>,
+        )
       ) : null}
     </Dialog>
   );

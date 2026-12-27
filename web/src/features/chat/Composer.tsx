@@ -419,10 +419,9 @@ export function Composer({
   // which stands in for the model's while that one is empty.
   const stacked = participants !== undefined && !large;
   const buttonRow = stacked && !modelShown;
-  // In a direct chat there, "Attach images" stands at the end of the model's
-  // row, clear of the field, which Formatting and the main button leave
-  // little room; on the smallest phones those have a row of their own, with it.
   const direct = participants === undefined && !large;
+  // On touch phones with the field beside its actions, leave the field
+  // room by reserving the last touch target of the model row for Attach.
   const attachBelow = takesImages && direct && (modelShown || modelRow);
   // Before the next paint, so the way to set a model up is the addressed
   // bot's; an unfinished mention leaves the lead's.
@@ -843,7 +842,10 @@ export function Composer({
       id={hintId}
       role={alerting ? "alert" : undefined}
       className={cn(
-        "text-xs wrap-break-word text-destructive",
+        `
+          text-base wrap-anywhere text-destructive
+          lg:text-xs
+        `,
         large
           ? "w-full px-1"
           : "mb-2 max-w-full rounded-xl bg-surface-raised px-3 py-1 shadow-sm",
@@ -960,6 +962,7 @@ export function Composer({
                   relative w-full composer-placeholder bg-transparent px-1
                   focus-visible:outline-none
                   aria-invalid:inset-ring-transparent
+                  max-lg:text-lg
                 `,
                 large ? "composer-field-large" : "composer-field",
               )}
@@ -1279,11 +1282,13 @@ export function Composer({
         <div
           className={cn(
             `
-              -mt-1 flex h-8 min-w-0 items-center px-1
-              pointer-coarse:h-12
-              chat-flat:mb-1 chat-flat:max-w-1/2
+              -mt-1 flex min-w-0 items-center
+              max-lg:relative max-lg:min-h-12
+              lg:h-8 lg:px-1
+              lg:pointer-coarse:h-12
+              chat-flat:mb-1 chat-flat:basis-1/2
             `,
-            attachBelow && "composer-beside:pr-12",
+            attachBelow && "composer-beside:mr-12",
           )}
         >
           {model}
@@ -1310,6 +1315,7 @@ export function Composer({
           className={cn(
             `
               -mt-1 h-8
+              max-lg:h-12
               pointer-coarse:h-12
               chat-flat:hidden
             `,

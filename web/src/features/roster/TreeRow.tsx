@@ -132,9 +132,21 @@ export function LiftedRow({
       >
         {icon}
         <div className="flex min-w-0 flex-col pr-1">
-          <span className="truncate text-sm font-medium">{title}</span>
+          <span
+            className="
+              truncate text-sm font-medium
+              max-lg:text-lg
+            "
+          >
+            {title}
+          </span>
           {detail === "" ? null : (
-            <span className="truncate text-xs text-muted-foreground">
+            <span
+              className="
+                truncate text-xs text-muted-foreground
+                max-lg:text-base
+              "
+            >
               {detail}
             </span>
           )}
@@ -346,6 +358,7 @@ export function TreeRow({
               hover:bg-transparent
               active:bg-transparent
               data-held:native-drag-none
+              max-lg:text-lg
             `,
             folder
               ? `
@@ -361,7 +374,7 @@ export function TreeRow({
               `
                 py-2
                 max-lg:gap-3 max-lg:rounded-xl max-lg:py-3 max-lg:pr-0
-                max-lg:text-lg max-lg:font-semibold
+                max-lg:font-semibold
                 pointer-coarse:pr-0
               `,
             // Dimmed by a muted color, not opacity, to keep its contrast.
@@ -392,6 +405,7 @@ export function TreeRow({
                   <span
                     className="
                       min-w-0 flex-1 truncate text-xs text-muted-foreground
+                      max-lg:text-base
                     "
                   >
                     <span className="sr-only">, </span>

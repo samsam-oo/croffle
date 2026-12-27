@@ -93,6 +93,7 @@ export function OrganizeButton({
             aria-disabled:hover:text-muted-foreground
             aria-disabled:active:bg-transparent
             aria-disabled:active:text-muted-foreground
+            max-lg:text-base
             pointer-coarse:w-max pointer-coarse:min-w-12 pointer-coarse:pr-4
           `,
           // Shrinking around its middle, the open button would move the icon.

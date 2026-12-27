@@ -90,9 +90,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   "Share and start chat" grants ongoing access only to the friends listed
   for that bot, not their bots. Existing grants stay unchanged
   ([0187](docs/adr/0187-bring-your-bot-to-new-chat.md), proposed).
-  In Friends, "Share bots" grants one friend access to one to eight
-  selected bots together, without opening a chat, adding instructions or
-  allowing questions from their bots
+  In Friends, "Share bots" uses the same bottom sheet on phones and
+  compact dialog on desktop as the New chat picker. Search bots, check
+  one to eight and review the count and warnings about AI use and
+  private memory. Only confirming "Share" grants the named friend access,
+  without opening a chat, adding instructions or allowing questions
+  from their bots
   ([0195](docs/adr/0195-share-bots-in-friends.md), proposed).
   Use a shared bot's menu to revoke access, change instructions or separately
   allow or stop questions from that friend's bots
@@ -260,7 +263,8 @@ tied to a single bot: one node holds separate sessions for several bots.
     four haptics; on iOS the shell also removes the
     bar above the keyboard, which a tap on an empty area or a swipe down
     closes instead, and keeps the page as a whole from bouncing or
-    scrolling; haptics mark only a message the user sends, a row picked up
+    scrolling. In addition to bottom tab taps, haptics mark a message
+    the user sends, a row picked up
     with a long press, a menu opened by touch (the chat list's menu button
     and a row's "…" button also open on a long press), and the first
     pairing (approved by the owner on 2026-12-22; the missing bar, closing
@@ -521,9 +525,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   or Escape belongs to something open or to another control.
 - Settings window in the web client (owner direction, 2026-12-20;
   defaults in the proposed
-  [0026](docs/adr/0026-settings-window-and-autosave.md)): one large
-  dialog with a side rail (proposed
-  [0168](docs/adr/0168-settings-navigation.md)). General opens first
+  [0026](docs/adr/0026-settings-window-and-autosave.md)): a dialog on
+  wide screens and a separate tab below 64rem. With the side rail
+  (proposed [0168](docs/adr/0168-settings-navigation.md)), General opens first
   with Appearance, Privacy, Notifications, and Helper model. AI Accounts
   and Integrations follow; Integrations combines MCP servers, Apps, and
   App provider on one page. Then come Bots, Connections (including
@@ -573,9 +577,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   place of the ID a form for adding one (Channels, AI Accounts, and MCP
   servers). An entry that no longer exists gives way to its page. Pending
   confirmations and typed values are never in an address, and opening one
-  starts no change or sign-in. A Settings address does not name the chat
-  behind it; the browser's history entry keeps that chat, and closing
-  Settings returns to it. Also asked for by the user that day:
+  starts no change or sign-in. The browser's history entry, not the
+  Settings address, keeps the previous screen. Also asked for by the user
+  that day:
   - `/settings/bot-settings/<bot number>/<part>` names a part of a bot's
     page (`model-order`, `asking`, `learning`, `approvals`, `permissions`,
     `channels`, `connected-apps`, or `app-inbox`) and opens the tab that
@@ -620,8 +624,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   zeros. Opening the link loads the needed part of the chat's history,
   centers the message, and marks it for a moment; a failed load offers
   "Retry", and a message that is not found is reported. "Jump to latest"
-  removes the message from the address. Without the Clipboard API (plain
-  HTTP on a LAN address) the app tries the browser's older copy command;
+  removes the message from the address. If the chat or its folder is
+  known to be archived, the notice identifies which and links to Archived
+  chats for manual restoration. An unknown chat gets "Message unavailable"
+  without guessing why. Neither case opens another chat or restores one.
+  Without the Clipboard API (plain HTTP on a LAN address) the app tries
+  the browser's older copy command;
   if copying fails either way, a dialog shows the link selected for
   copying by hand. The access rules of page addresses apply. The engine
   serves the app at this path too; no API change.
@@ -1028,13 +1036,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0040](docs/adr/0040-account-and-model-for-this-chat.md)): the chat
   header shows no AI status or switch. Under the message field of a
   direct chat (never a group chat, see group chats below) one
-  "<account> · <model>" button opens "Accounts for this chat" with
+  model button opens "Accounts for this chat" with
   "Default" (back to the saved settings, effort and Fast mode included),
   the signed-in accounts as "<account> · <provider>", "Sign in <account>
   again" where relevant, and "Add account"; choosing an account shows
   its models in the same popup ("Back to accounts", "Auto", the CLI's
-  models), and only choosing a model changes anything. Effort and Fast
-  mode stay beside it; effort and Fast mode carry over only within the
+  models), and only choosing a model changes anything. On phones, the
+  model and effort labels stay readable in full, with account names in
+  the picker. Effort and Fast mode stay beside the model; effort and
+  Fast mode carry over only within the
   account that answers by default. A picked model is sent with
   `ChatModel.account_id` and runs on that account alone, never on the
   saved steps or a fallback; a missing, other-provider, signing-in, or
@@ -1520,8 +1530,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   stays where it was dropped until the list is read again and then shows
   as the engine has it; if that read fails too, the steps without an
   answer are taken back. The error shows in both cases. "New chat" with
-  no recipients opens the searchable recipient list. In a private draft,
-  "To" and "Add people" both show checkboxes for friends and bots.
+  no recipients opens the searchable recipient list. On mobile the private
+  draft sits at the bottom of the visible screen rather than in the center.
+  "To" and "Add people" both show checkboxes for friends and bots in a
+  bottom sheet on phones or a dialog on desktop.
   "To" preselects the draft's bots. "Add people" starts empty.
   Adding the first friend clears the preselected bots; check them again
   to include them in the shared chat. For a private chat, confirm one or
@@ -1613,10 +1625,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   drafts and recent places. Typing narrows the results without changing
   the sidebar. Narrow screens keep search in the chat list and filter it
   in place (proposed [0185](docs/adr/0185-chat-search-panel.md)).
-- Below 64rem, a bottom bar switches between Friends, Chats and Inbox
-  and opens Settings over the current screen. It stays off detail screens,
-  conversations and new chats (proposed
-  [0200](docs/adr/0200-mobile-messenger-navigation.md)).
+- Below 64rem, a bottom bar switches between Friends, Chats, Inbox and
+  Settings (proposed [0200](docs/adr/0200-mobile-messenger-navigation.md)
+  and [0202](docs/adr/0202-mobile-tabs-and-new-chat.md)). Only the current
+  tab has a solid icon. The four main screens share a background and
+  use consistent heading and list text sizes. Detail pages align Back
+  at the top left. The bar stays on the Settings
+  list and under the two-pane Settings view, but not on phone detail
+  pages, conversations or new chats. Each tap, including a repeat tap,
+  requests native
+  selection feedback in the iOS app or a short vibration where supported.
+  Tab feedback has not been verified on physical devices.
 - Compact Mode for the chat list (approved as a feature by the user,
   2026-12-22; storage, tree field, and counting drafted in the proposed
   [0103](docs/adr/0103-compact-mode-for-the-chat-list.md)): "Chat list
@@ -2537,6 +2556,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   and keeps pending items first even when read. Read marks sync across
   that account's devices. A focused conversation counts as read; Inbox
   itself does not mark the list read. Neither view needs alerts enabled.
+  On phones, Unread only sits beside the Inbox title and filters any view.
   In All with Unread only off, Ideas sit between Needs attention and
   recent activity, without alerts, badges, read marks or pending counts.
   Above Pinned, the chat list previews only a pending approval, bot
@@ -3113,6 +3133,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Item | State | Notes |
 |---|---|---|
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime. [0201](docs/adr/0201-import-a-bot.md) drafts local review and explicit creation with disabled skills. |
+| Mobile tabs and New chat | proposed | Owner direction, 2026-12-27: a Settings tab, light feedback on every tab tap, better placement for Unread only and a bottom-aligned new chat. [0202](docs/adr/0202-mobile-tabs-and-new-chat.md) drafts the layouts and feedback. |
 | New chat starts fresh | proposed | Owner direction, 2026-12-27: start fresh even with the same group and offer the most recent exact match separately. [0203](docs/adr/0203-new-chat-starts-fresh.md) supersedes two-person reuse in New chat only. |
 | Mobile messenger navigation | proposed | Owner direction, 2026-12-27: separate mobile screens with a navigation bar. [0200](docs/adr/0200-mobile-messenger-navigation.md) drafts the bottom bar and message previews by default below 64rem. |
 | Provider web search and source reading | proposed | Owner direction, 2026-12-27: enable provider research with visible queries and sources, keeping approvals, audit and the interactive browser. [0199](docs/adr/0199-provider-web-search.md) drafts the launch policy and log limits. Open: separate permission. |

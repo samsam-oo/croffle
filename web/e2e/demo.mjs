@@ -103,7 +103,7 @@
  * (wheeling the chat to its start, back to its end, and past it moves
  * neither the app nor the page, with the headers, the message field, and
  * the app controls in view throughout), Settings on a 390px and a 320px
- * screen as a section list whose pages go back to it with focus restored,
+ * screen as a tab whose pages return to the list with focus restored,
  * the bot's page opened from the keyboard under Bots in that list
  * and its only Back to settings restoring focus to the bot's
  * entry there, and the bot's page listing the three
@@ -2678,12 +2678,10 @@ async function checkPendingNarrow(page, shots) {
   await visible(count, NODE_TIMEOUT_MS);
   await button.click();
   const pending = await visible(
-    page
-      .getByRole("dialog", { name: "Settings", exact: true })
-      .getByRole("button", {
-        name: "1 pending node",
-        exact: true,
-      }),
+    settingsSurface(page).getByRole("button", {
+      name: "1 pending node",
+      exact: true,
+    }),
   );
   await pending.click();
   const {
@@ -2691,7 +2689,7 @@ async function checkPendingNarrow(page, shots) {
     shown: nodes,
     close,
   } = await settingsAt(page, "Nodes", stage);
-  await settled(dialog, stage);
+  await animationsEnded(dialog, stage);
   await assertNoHorizontalOverflow(page, stage);
   await assertDialogFits(dialog, stage);
   await axe(page, stage);
@@ -2869,6 +2867,44 @@ const SETTINGS_SECTIONS = [
 /** Below this width Settings shows its section list and one page in turn. */
 const SETTINGS_SPLIT_WIDTH = 768;
 
+/** Some checks resize the same open page from the dialog to the tab and back. */
+function settingsSurface(page) {
+  const name = { name: "Settings", exact: true };
+  return page.getByRole("dialog", name).or(page.getByRole("region", name));
+}
+
+async function visibleSettings(page) {
+  const surface = await visible(settingsSurface(page));
+  const mobile = (page.viewportSize() ?? DESKTOP).width < 1024;
+  await visible(
+    page.getByRole(mobile ? "region" : "dialog", {
+      name: "Settings",
+      exact: true,
+    }),
+  );
+  if (mobile) {
+    await countIs(
+      "Close on the Settings tab",
+      surface.getByRole("button", { name: "Close", exact: true }),
+      0,
+    );
+  }
+  return surface;
+}
+
+async function settingsTab(page) {
+  const main = await visible(
+    page.getByRole("navigation", { name: "Main", exact: true }),
+  );
+  const current = await visible(main.locator('[aria-current="page"]'));
+  check(
+    (await current.getAttribute("aria-label")) === "Settings",
+    "Settings is not the current tab",
+  );
+  await inView(page, "Settings", { "the bottom bar": main });
+  return main;
+}
+
 /**
  * The entry of the only node on the Nodes page `nodes`. Its name is the host
  * name of the machine once the node connected, so it is found by its place.
@@ -2938,9 +2974,7 @@ function pendingBadge(page) {
  * list. Returns the dialog, that page as `shown`, and `close`.
  */
 async function settingsAt(page, title, stage) {
-  const dialog = await visible(
-    page.getByRole("dialog", { name: "Settings", exact: true }),
-  );
+  const dialog = await visibleSettings(page);
   const shown = await visible(
     dialog.getByRole("region", { name: title, exact: true }),
   );
@@ -2951,7 +2985,13 @@ async function settingsAt(page, title, stage) {
     dialog.getByRole("button", { name: "Back to settings", exact: true }),
     narrow ? 1 : 0,
   );
-  if (!narrow) {
+  if (narrow) {
+    await countIs(
+      `${stage}: bottom bar on a detail page`,
+      appControls(page),
+      0,
+    );
+  } else {
     check(
       (await dialog
         .getByRole("navigation", { name: "Settings sections", exact: true })
@@ -2964,7 +3004,17 @@ async function settingsAt(page, title, stage) {
     dialog,
     shown,
     async close() {
-      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      if (narrow) {
+        await dialog
+          .getByRole("button", { name: "Back to settings", exact: true })
+          .click();
+        await settingsTab(page);
+        await page.keyboard.press("Escape");
+      } else {
+        await dialog
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
+      }
       await gone(dialog);
     },
   };
@@ -3073,9 +3123,7 @@ async function openSettings(page) {
   await appControls(page)
     .getByRole("button", { name: "Settings", exact: true })
     .click();
-  const dialog = await visible(
-    page.getByRole("dialog", { name: "Settings", exact: true }),
-  );
+  const dialog = await visibleSettings(page);
   const narrow =
     (page.viewportSize()?.width ?? DESKTOP.width) < SETTINGS_SPLIT_WIDTH;
   const nav = dialog.getByRole("navigation", {
@@ -3129,10 +3177,10 @@ async function openSettings(page) {
     }
   };
   if (narrow) {
-    await countIs(
-      "main navigation over Settings",
-      page.getByRole("navigation", { name: "Main", exact: true }),
-      0,
+    await settingsTab(page);
+    await countIs("chat list behind Settings", chatList(page), 0);
+    await visible(
+      dialog.getByRole("heading", { name: "Settings", exact: true }),
     );
     for (const title of SETTINGS_SECTIONS) {
       check(
@@ -3162,7 +3210,9 @@ async function openSettings(page) {
       await toList();
       await entry(title).click();
       const shownPage = await visible(region(title));
-      if (!narrow) {
+      if (narrow) {
+        await countIs(`bottom bar on ${title}`, appControls(page), 0);
+      } else {
         check(
           (await entry(title).getAttribute("aria-current")) === "page",
           `the Settings list does not mark ${title} as shown`,
@@ -3266,7 +3316,15 @@ async function openSettings(page) {
       }
     },
     async close() {
-      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      if (narrow) {
+        await toList();
+        const main = await settingsTab(page);
+        await main.getByRole("button", { name: "Chats", exact: true }).click();
+      } else {
+        await dialog
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
+      }
       await gone(dialog);
     },
   };
@@ -3840,7 +3898,7 @@ async function assertEfforts(
     );
   }
   const page = fields.effort.page();
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const dialog = settingsSurface(page);
   await fields.effort.scrollIntoViewIfNeeded();
   const before = await cardLayout(fields);
   await noSettingsWrite(page, stage, async () => {
@@ -4007,7 +4065,7 @@ async function assertAccounts(fields, expected, current, stage) {
   );
   const page = fields.account.page();
   const card = fields.account.locator("xpath=ancestor::li[1]");
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const dialog = settingsSurface(page);
   const area = await restingBox(tray, `${stage}: the account choices`);
   /** Where the card's model sits in the card, and the card's size. */
   const layout = async () => {
@@ -4204,17 +4262,50 @@ function overlap(a, b) {
   );
 }
 
-/** Below this width a model card gives its account a line of its own. */
-const CARD_SPLIT_WIDTH = 640;
+/**
+ * Measure the rendered lines, not just the button: an ellipsized span can
+ * have the right accessible name and a perfectly visible parent. Choices
+ * may scroll vertically, but no line should need horizontal scrolling.
+ */
+async function assertModelLabel(container, label, stage) {
+  const text = container.getByText(label, { exact: true });
+  const fits = await text.evaluate((element) => {
+    const range = globalThis.document.createRange();
+    range.selectNodeContents(element);
+    const lines = [...range.getClientRects()];
+    let left = 0;
+    let right = globalThis.innerWidth;
+    for (let box = element; box !== null; box = box.parentElement) {
+      const style = globalThis.getComputedStyle(box);
+      if (style.visibility !== "visible" || style.opacity === "0") return false;
+      if (box === element || style.overflowX !== "visible") {
+        const bounds = box.getBoundingClientRect();
+        left = Math.max(left, bounds.left);
+        right = Math.min(right, bounds.right);
+      }
+    }
+    return (
+      lines.length > 0 &&
+      lines.every(
+        (line) =>
+          line.width > 0 &&
+          line.height > 0 &&
+          line.left >= left - 1 &&
+          line.right <= right + 1,
+      )
+    );
+  });
+  check(fits, `${stage}: "${label}" is missing or clipped`);
+}
 
 /**
  * The `count` cards of a bot's model order are compact and tidy on the
  * current screen, with no choices open: in each, the account button sits
  * on the header line beside the card's actions without touching them, or
- * on phones on its own line under them, and the model, its effort, and its
- * Fast mode follow on one line below, from the account's left edge and
- * close together; none sticks out of the card, and on wider screens none
- * is stretched across it. The models and the Remove buttons of every card
+ * on phones on its own line under them. Effort and Fast mode follow the
+ * model, wrapping together when needed on mobile. None sticks out of
+ * the card, and on wider screens none is stretched across it.
+ * The models and the Remove buttons of every card
  * line up, and a card with a fine pointer and no custom model ID or note
  * takes little height.
  */
@@ -4224,8 +4315,7 @@ async function assertCompactSteps(bot, count, stage) {
     .getByRole("list", { name: "Model order", exact: true })
     .getByRole("listitem");
   const width = (page.viewportSize() ?? DESKTOP).width;
-  const narrowest = width < NARROW.width;
-  const phone = width < CARD_SPLIT_WIDTH;
+  const phone = width < 1024;
   const coarse = await page.evaluate(
     () => globalThis.matchMedia("(pointer: coarse)").matches,
   );
@@ -4256,6 +4346,13 @@ async function assertCompactSteps(bot, count, stage) {
       (await card.getByRole("group").count()) === 0,
       `${at}: the card shows its choices without being asked`,
     );
+    if (phone) {
+      await assertModelLabel(
+        fields.model,
+        await selectedLabel(fields.model),
+        at,
+      );
+    }
     const middle = (shape) => shape.y + shape.height / 2;
     for (const [name, shape] of Object.entries({
       account,
@@ -4263,11 +4360,15 @@ async function assertCompactSteps(bot, count, stage) {
       effort,
       fast,
       remove,
+      up,
+      down: await box(fields.down),
     })) {
       check(
         shape === null ||
-          (shape.x >= frame.x - 0.5 &&
-            shape.x + shape.width <= frame.x + frame.width + 0.5),
+          (shape.width > 0 &&
+            shape.x >= Math.max(0, frame.x) - 0.5 &&
+            shape.x + shape.width <=
+              Math.min(width, frame.x + frame.width) + 0.5),
         `${at}: its ${name} sticks out of the card`,
       );
     }
@@ -4289,16 +4390,18 @@ async function assertCompactSteps(bot, count, stage) {
       effort === null ||
         (Math.abs(middle(model) - middle(effort)) <= 4 &&
           effort.x >= model.x + model.width &&
-          effort.x - (model.x + model.width) <= 16),
-      `${at}: the effort does not follow the model closely on its line`,
+          effort.x - (model.x + model.width) <= 16) ||
+        (phone &&
+          effort.y >= model.y + model.height &&
+          effort.y - (model.y + model.height) <= 16),
+      `${at}: the effort does not follow the model closely`,
     );
     check(
       fast === null ||
         (effort !== null &&
-          ((fast.x >= effort.x + effort.width &&
-            fast.x - (effort.x + effort.width) <= 16 &&
-            Math.abs(middle(fast) - middle(effort)) <= 4) ||
-            (narrowest && fast.y >= effort.y + effort.height))),
+          fast.x >= effort.x + effort.width &&
+          fast.x - (effort.x + effort.width) <= 16 &&
+          Math.abs(middle(fast) - middle(effort)) <= 4),
       `${at}: Fast mode does not follow the effort closely`,
     );
     check(
@@ -4313,7 +4416,7 @@ async function assertCompactSteps(bot, count, stage) {
       await fields.account.getAttribute("aria-label")
     )?.includes(": All ");
     check(
-      coarse || custom || automatic === true || frame.height <= 136,
+      phone || coarse || custom || automatic === true || frame.height <= 136,
       `${at}: the card is ${String(Math.round(frame.height))}px high`,
     );
     lefts.push(model.x);
@@ -4378,7 +4481,11 @@ async function checkSettings(
   const settings = await openSettings(page);
   const { dialog } = settings;
   const fits = async (stage, shown = dialog) => {
-    await settled(shown, stage);
+    if (settings.narrow && shown === dialog) {
+      await animationsEnded(shown, stage);
+    } else {
+      await settled(shown, stage);
+    }
     await assertNoHorizontalOverflow(page, stage);
     await assertDialogFits(shown, stage);
     await axe(page, stage);
@@ -4469,6 +4576,16 @@ async function checkSettings(
   }
   for (const [index, entry] of steps.entries()) {
     if (entry.unbound !== true) {
+      if (settings.narrow && entry.model === CODEX_FAST.label) {
+        const { model } = step(bot, index + 1);
+        const list = await openOptions(model);
+        await restingBox(list, `${label}: the Codex models`);
+        for (const option of CODEX_MODELS) {
+          await assertModelLabel(list, option.label, label);
+        }
+        await closeOptions(list);
+        await until(`${label}: focus back on the model`, () => focused(model));
+      }
       await assertEfforts(
         step(bot, index + 1),
         effortsOf(entry),
@@ -4744,6 +4861,7 @@ async function checkSettings(
     await settings.assertFound(`${label}: the cleared search`);
     await settings.close();
   } else {
+    await settings.toList();
     await page.keyboard.press("Escape");
     await gone(dialog);
   }
@@ -4967,6 +5085,29 @@ async function offersAiSetup(page, name, stage) {
     0,
   );
   await inView(page, stage, { [name]: button });
+  if (name === SELECT_MODEL) await assertModelLabel(button, name, stage);
+}
+
+/** The selected model and the actions sharing the phone composer. */
+async function assertComposerModel(page, label, level, stage) {
+  const picker = await visible(chatPicker(page));
+  const form = page.getByRole("form", { name: /^Message / });
+  const effort = await visible(
+    form.getByRole("button", { name: /^Effort for this chat / }),
+  );
+  await assertModelLabel(picker, label, stage);
+  await assertModelLabel(effort, level, stage);
+  const actions = {
+    picker,
+    effort,
+    send: form.getByRole("button", { name: "Send message", exact: true }),
+  };
+  for (const name of ["Attach images", "Formatting"]) {
+    const button = form.getByRole("button", { name, exact: true });
+    if (await button.isVisible()) actions[name] = button;
+  }
+  await inView(page, stage, actions);
+  await assertNoHorizontalOverflow(page, stage);
 }
 
 /** The chat's account choices, open above its button. */
@@ -5177,6 +5318,9 @@ async function checkChatMenus(
     );
     await assertFieldStays(page, rest, `${stage}: the Codex models open`);
     await assertNoHorizontalOverflow(page, `${stage}: the Codex models`);
+    for (const option of CODEX_MODELS) {
+      await assertModelLabel(codex, option.label, stage);
+    }
     if (audit) {
       await axe(page, `${stage}: the Codex account's models`);
       await screenshot(page, shots, "chat-models-preview");
@@ -5235,6 +5379,26 @@ async function checkChatMenus(
       `${stage}: closing the chat's menu changed its account or model`,
     );
     await assertFieldStays(page, rest, `${stage}: the chat's menu closed`);
+    if ((page.viewportSize() ?? DESKTOP).width < 1024) {
+      await assertModelLabel(trigger, AUTO, stage);
+      await pickChatModel(page, CHAT_CLAUDE, "E2E Claude", CLAUDE_FAST.label);
+      const fast = await visible(
+        page.getByRole("button", { name: "Fast mode for this chat" }),
+      );
+      await assertComposerModel(
+        page,
+        CLAUDE_FAST.label,
+        MODEL_ORDER[0].effort,
+        stage,
+      );
+      await inView(page, stage, { fast });
+      await chatPicker(page).click();
+      await account("Default").click();
+      await gone(accounts);
+      await visible(trigger);
+      await gone(fast);
+      await assertFieldStays(page, rest, `${stage}: back on Default`);
+    }
   });
   log(
     `${stage}: the chat's accounts and the Codex models float above their button, changing nothing`,
@@ -6180,6 +6344,9 @@ async function openModelDialog(page, name, stage) {
   check(page.url() === address, `${stage}: the dialog opened another page`);
   await settled(dialog, stage);
   await assertModelDialogFits(page, fields, stage);
+  for (const label of labels) {
+    await assertModelLabel(account, label, stage);
+  }
   return fields;
 }
 
@@ -6326,6 +6493,7 @@ async function checkSetDefault(page, name, shots) {
   await gone(fields.dialog);
   await visible(chatPicker(page, `E2E Codex · ${CODEX_DEFAULT.label}`));
   await gone(aiSetupButton(page, SELECT_MODEL));
+  await assertComposerModel(page, CODEX_DEFAULT.label, AUTO, narrow);
   check(
     page.url() === address && (await messageField(page).inputValue()) === text,
     `choosing ${name}'s default model left its draft or lost the text`,

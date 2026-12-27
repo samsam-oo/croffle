@@ -1,14 +1,6 @@
-import { Check, SearchIcon, XIcon } from "lucide-react";
-import {
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { XIcon } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
 
-import { moveInList } from "../ai/floatingList";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot, ChatRoom, ChatTree, Engine } from "../connection";
 import { MAX_MEMBERS } from "../connection/tree";
@@ -16,17 +8,9 @@ import { ProfileAvatar } from "../people/ProfileAvatar";
 import { MAX_ROOM_BOTS, type PeopleApi } from "../people/types";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
 import { navigate } from "../shell/navigation";
-import {
-  Button,
-  cn,
-  composes,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-  Input,
-} from "../../ui";
+import { Button, cn } from "../../ui";
 import { ExistingChat } from "./ExistingChat";
-import { PlainText } from "./PlainText";
+import { PickerChoice, PickerFrame, usePickerSearch } from "./Picker";
 import { searchRecipients } from "./recipientSearch";
 import {
   friendRecipients,
@@ -69,79 +53,6 @@ function latestPrivateChat(
     }
   }
   return latest;
-}
-
-function Choice({
-  label,
-  avatar,
-  owner,
-  note,
-  checked,
-  disabled,
-  onSelect,
-}: {
-  readonly label: string;
-  readonly avatar: ReactNode;
-  readonly owner?: string;
-  readonly note: ReactNode;
-  readonly checked: boolean;
-  readonly disabled: boolean;
-  readonly onSelect: () => void;
-}) {
-  const noteId = useId();
-  return (
-    <li className="flex">
-      <Button
-        variant="ghost"
-        className="
-          min-w-0 flex-1 justify-start gap-3 px-2 py-1 text-left text-base
-          font-normal text-foreground
-          aria-checked:bg-muted aria-checked:text-foreground
-          aria-checked:hover:bg-secondary aria-checked:hover:text-foreground
-          aria-checked:active:bg-secondary
-        "
-        role="checkbox"
-        aria-checked={checked}
-        aria-describedby={note ? noteId : undefined}
-        title={label}
-        disabled={disabled}
-        onClick={onSelect}
-      >
-        <span className="shrink-0 py-1">{avatar}</span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <bdi className="truncate font-medium">
-            <PlainText text={label} strict />
-          </bdi>{" "}
-          {owner ? <span className="sr-only">({owner})</span> : null}
-          {owner || note ? (
-            <span
-              aria-hidden="true"
-              className="truncate text-xs text-muted-foreground"
-            >
-              {owner}
-              {owner && note ? " · " : null}
-              {note ? (
-                <span id={noteId} aria-hidden="true">
-                  {note}
-                </span>
-              ) : null}
-            </span>
-          ) : null}
-        </span>
-        <span
-          aria-hidden="true"
-          className={cn(
-            "flex size-5 shrink-0 items-center justify-center rounded-sm border",
-            checked
-              ? "border-primary bg-primary text-primary-foreground"
-              : "border-muted-foreground/60",
-          )}
-        >
-          {checked ? <Check className="size-4" /> : null}
-        </span>
-      </Button>
-    </li>
-  );
 }
 
 function Unavailable({
@@ -219,15 +130,8 @@ export function RecipientPicker({
         : undefined,
     [shared, tree, bots, to, unavailable.length],
   );
-  const listId = useId();
-  const list = useRef<HTMLDivElement>(null);
-  const search = useRef<HTMLInputElement>(null);
-  const composition = useRef({
-    active: false,
-    confirmed: false,
-    endedAt: Number.NEGATIVE_INFINITY,
-  });
-  const [query, setQuery] = useState("");
+  const filter = usePickerSearch(wide);
+  const { query, continueSearch } = filter;
   const {
     people: persons,
     mine,
@@ -236,15 +140,6 @@ export function RecipientPicker({
     () => searchRecipients(query, friends, bots, labels),
     [query, friends, bots, labels],
   );
-  const searchFor = (value: string) => {
-    setQuery(value);
-    if (list.current) list.current.scrollTop = 0;
-  };
-  const continueSearch = () => {
-    // Browsing without a query shouldn't raise the phone keyboard.
-    if (wide || query !== "") search.current?.focus();
-    if (query !== "") searchFor("");
-  };
   const select = (pick: FriendPick) => {
     if (inherited.length > 0) setInherited([]);
     const next = toggleFriend(picks, pick);
@@ -260,29 +155,18 @@ export function RecipientPicker({
     }
     continueSearch();
   };
-  const inSearch = (event: KeyboardEvent<HTMLInputElement>) => {
-    const ime = composition.current;
-    const confirming = event.timeStamp - ime.endedAt < 100;
-    ime.endedAt = Number.NEGATIVE_INFINITY;
-    if (ime.active || composes(event.nativeEvent)) {
-      ime.confirmed = event.key === "Enter";
+  const addressKey = (key: "Backspace" | "Enter") => {
+    if (key === "Enter") {
+      // Never skip a disabled first match to pick a different audience.
+      filter.list.current
+        ?.querySelector<HTMLButtonElement>("ul button")
+        ?.click();
       return;
     }
-    if (event.key === "Backspace" && query === "") {
-      if (event.repeat) return;
-      event.preventDefault();
-      const bot = to.at(-1);
-      const pick = picks.at(-1);
-      if (bot !== undefined) removeBot(bot);
-      else if (pick) select(pick);
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      if (event.repeat || confirming || query.trim() === "") return;
-      // Never skip a disabled first match to pick a different audience.
-      list.current?.querySelector<HTMLButtonElement>("ul button")?.click();
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      moveInList(event, list.current);
-    }
+    const bot = to.at(-1);
+    const pick = picks.at(-1);
+    if (bot !== undefined) removeBot(bot);
+    else if (pick) select(pick);
   };
 
   const choices = (title: string, rows: readonly FriendRecipient[]) =>
@@ -297,7 +181,7 @@ export function RecipientPicker({
               (pick) => pick.owner === friend.id && pick.key !== pick.owner,
             );
           return (
-            <Choice
+            <PickerChoice
               key={key}
               label={label}
               avatar={
@@ -344,117 +228,23 @@ export function RecipientPicker({
     </span>
   );
   const rowCount = friends.length + bots.length;
-  const panel = (
-    <div
-      role="group"
-      aria-label="Recipients"
-      className="flex min-h-0 flex-1 flex-col"
-    >
-      <header
-        className="
-          flex shrink-0 items-center gap-2 px-4 py-3
-          phone-stage:py-2
-          recipient-short:py-1
-        "
-      >
-        {onBack ? (
-          <div
-            className="
-              pr-10
-              recipient-short:flex recipient-short:min-h-10
-              recipient-short:flex-wrap recipient-short:items-center
-              recipient-short:gap-x-2
-              recipient-short:max-lg:min-h-6
-            "
-          >
-            <DialogTitle
-              className="
-                text-xl
-                recipient-short:text-lg
-              "
-            >
-              New chat
-            </DialogTitle>
-            <DialogDescription className="recipient-short:text-xs">
-              {count}
-            </DialogDescription>
-          </div>
-        ) : (
+  return (
+    <PickerFrame
+      title="New chat"
+      count={count}
+      group="Recipients"
+      navigation={navigation}
+      wide={wide}
+      disabled={disabled}
+      reviewing={reviewing}
+      rowCount={rowCount}
+      searchLabel={SEARCH}
+      filter={filter}
+      onAddressKey={addressKey}
+      onBack={onBack}
+      rows={
+        reviewing ? null : (
           <>
-            <div className="lg:hidden">{navigation}</div>
-            <div>
-              <h2 className="text-xl font-semibold">New chat</h2>
-              <p className="text-sm text-muted-foreground">{count}</p>
-            </div>
-          </>
-        )}
-      </header>
-      {reviewing ? null : (
-        <>
-          <div
-            className="
-              relative mx-4 mb-2 flex shrink-0 items-center
-              recipient-short:mb-1
-            "
-          >
-            <SearchIcon
-              aria-hidden="true"
-              className="
-                pointer-events-none absolute left-3 size-4 text-muted-foreground
-              "
-            />
-            <Input
-              ref={search}
-              type="search"
-              aria-label={SEARCH}
-              aria-controls={listId}
-              placeholder={SEARCH}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={disabled}
-              value={query}
-              onChange={(event) => {
-                searchFor(event.target.value);
-              }}
-              onCompositionStart={() => {
-                composition.current.active = true;
-                composition.current.confirmed = false;
-              }}
-              onCompositionEnd={(event) => {
-                const ime = composition.current;
-                ime.active = false;
-                // Safari may send the confirming Enter after compositionend.
-                ime.endedAt = ime.confirmed
-                  ? Number.NEGATIVE_INFINITY
-                  : event.timeStamp;
-              }}
-              onKeyDown={inSearch}
-              className="recipient-search px-10"
-            />
-            {query !== "" ? (
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Clear search"
-                className="absolute right-1"
-                disabled={disabled}
-                onClick={continueSearch}
-              >
-                <XIcon aria-hidden="true" className="size-4" />
-              </Button>
-            ) : null}
-          </div>
-          <div
-            id={listId}
-            ref={list}
-            onKeyDown={(event) => {
-              moveInList(event, list.current);
-            }}
-            className="
-              min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1
-              recipient-short:max-lg:min-h-8 recipient-short:max-lg:py-0
-            "
-          >
             {query === "" ? (
               <>
                 {selected.map((choice, index) =>
@@ -485,7 +275,9 @@ export function RecipientPicker({
             received.length === 0 ? (
               <p
                 role="status"
-                className="px-2 py-4 text-center text-sm text-muted-foreground"
+                className="
+                  px-2 py-4 text-center text-base text-muted-foreground
+                "
               >
                 {rowCount === 0
                   ? "No friends or bots yet"
@@ -501,7 +293,7 @@ export function RecipientPicker({
                   const fromDraft =
                     friends.length > 0 && inherited.includes(id);
                   return (
-                    <Choice
+                    <PickerChoice
                       key={id}
                       label={labels.get(id) ?? name}
                       avatar={<BotAvatar name={name} />}
@@ -531,9 +323,10 @@ export function RecipientPicker({
               </ul>
             ) : null}
             {choices("Shared bots", received)}
-          </div>
-        </>
-      )}
+          </>
+        )
+      }
+    >
       {shared &&
       botCount <= MAX_ROOM_BOTS &&
       people !== null &&
@@ -597,61 +390,6 @@ export function RecipientPicker({
           </div>
         </div>
       )}
-    </div>
-  );
-
-  const escape = (event: globalThis.KeyboardEvent) => {
-    if (
-      disabled ||
-      (!reviewing && composition.current.active) ||
-      composes(event)
-    ) {
-      event.preventDefault();
-    } else if (!reviewing && query !== "") {
-      event.preventDefault();
-      continueSearch();
-    }
-  };
-  return onBack ? (
-    <DialogContent
-      className="
-        recipient-panel gap-0 overflow-hidden rounded-xl p-0 shadow-md
-        sm:w-full
-        md:w-full
-        lg:w-full
-        xl:w-full
-      "
-      data-reviewing={reviewing || undefined}
-      data-compact={
-        rowCount <= 2 ? "small" : rowCount <= 4 ? "medium" : undefined
-      }
-      onOpenAutoFocus={(event) => {
-        event.preventDefault();
-        if (wide) search.current?.focus();
-        else if (event.currentTarget instanceof HTMLElement)
-          event.currentTarget.focus({ preventScroll: true });
-      }}
-      onCloseAutoFocus={(event) => {
-        event.preventDefault();
-      }}
-      onEscapeKeyDown={escape}
-      onInteractOutside={(event) => {
-        if (disabled) event.preventDefault();
-      }}
-    >
-      {panel}
-    </DialogContent>
-  ) : (
-    <div
-      className="
-        recipient-panel mx-auto flex min-h-0 w-full flex-col safe-bottom
-      "
-      data-reviewing={reviewing || undefined}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") escape(event.nativeEvent);
-      }}
-    >
-      {panel}
-    </div>
+    </PickerFrame>
   );
 }
