@@ -1,8 +1,9 @@
 # Dokploy → Docker Compose → Raw (Compose 2.23.1+, Linux amd64).
 # Environment: run `openssl rand -hex 32` separately for POSTGRES_PASSWORD,
 # CROFFLE_DB_PASSWORD and CROFFLE_PROXY_KEY. Keep the DB passwords across deploys.
-# Set CROFFLE_DOMAIN to the bare hostname and CROFFLE_TRAEFIK_IP to Traefik's
-# exact source IP on dokploy-network (no CIDR). Update it if Traefik moves.
+# Set CROFFLE_DOMAIN to the bare hostname.
+# Restrict Caddy's networks to trusted peers: any container that can reach
+# Caddy can supply its own X-Real-IP and X-Forwarded-Proto headers.
 # Domains: HTTPS only → caddy:8080 (HTTP). Leave isolated deployments off;
 # only caddy should join dokploy-network. Traefik must be the outermost proxy
 # and replace untrusted X-Real-IP and X-Forwarded-Proto. Public clients need
@@ -96,7 +97,6 @@ services:
         condition: service_healthy
     environment:
       CROFFLE_DOMAIN: ${CROFFLE_DOMAIN:?set CROFFLE_DOMAIN}
-      CROFFLE_TRAEFIK_IP: ${CROFFLE_TRAEFIK_IP:?set CROFFLE_TRAEFIK_IP}
       CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY}
     labels:
       - traefik.docker.network=dokploy-network
@@ -116,8 +116,7 @@ services:
 
         http://:8080 {
           @traefik <<CEL
-            {http.request.remote.host} == {env.CROFFLE_TRAEFIK_IP}
-            && {http.request.hostport} == {env.CROFFLE_DOMAIN}
+            {http.request.hostport} == {env.CROFFLE_DOMAIN}
             && {http.request.header.X-Forwarded-Proto} in ["https", "wss"]
             && {http.request.header.X-Real-IP}.matches("^[0-9a-fA-F:.]+$$")
             CEL

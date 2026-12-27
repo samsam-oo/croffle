@@ -4887,18 +4887,23 @@ item 2).
 
 The [Raw Compose file](../deploy/dokploy/compose.yaml) trusts Dokploy's
 Traefik as the only edge. TLS ends there; protect the plaintext Docker
-networks. Only Caddy joins `dokploy-network` from this stack. It requires
-Traefik's exact peer IP, the configured Host and `X-Forwarded-Proto: https`.
-Never trust the whole subnet: another container could claim a private client
-address. Recheck the IP after restarts; a stale address can be reassigned.
+networks. Only Caddy joins `dokploy-network` from this stack. Keep only
+trusted workloads on that shared network and never publish Caddy's HTTP
+port on the host.
+
+Caddy requires `Host` to match `CROFFLE_DOMAIN` exactly and
+`X-Forwarded-Proto` to be `https` or `wss`. It does not authenticate
+Traefik. Any peer that can reach Caddy's HTTP listener can supply the
+expected host and scheme and forge a private `X-Real-IP` to bypass the
+engine's default private-only IP filter (`CROFFLE_ALLOW_PUBLIC=0`).
 
 Traefik must see the actual client and overwrite untrusted forwarding
-headers, especially `X-Real-IP`. No upstream proxy or CDN. Caddy replaces
+headers, especially `X-Real-IP` and `X-Forwarded-Proto`. No upstream
+proxy or CDN. Caddy replaces
 `X-Forwarded-For` with that single bare client IP, strips `Forwarded` and
 `X-Real-IP`, and sends `https` as the scheme and the runtime proxy key to
 the engine. The key proves passage through Caddy, not that Traefik saw
-the right client. A forged or rewritten private address could bypass
-`CROFFLE_ALLOW_PUBLIC=0`. Restrict access to Dokploy's environment and
+the right client. Restrict access to Dokploy's environment and
 rendered configuration as well as Docker itself.
 
 ## Local network transport

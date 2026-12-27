@@ -266,20 +266,17 @@ A browser for the bots is another opt-in overlay,
 [deploy/dokploy/compose.yaml](deploy/dokploy/compose.yaml) into **Raw**.
 It includes the configs and uses one digest-pinned preview image for
 `ai-clis` and `engine`. No checkout, build, extra files or host ports.
-Leave **Isolated Deployments** off.
+Leave **Isolated Deployments** off. Keep only trusted workloads on
+`dokploy-network` and never publish Caddy's HTTP port on the host.
+Caddy doesn't authenticate Traefik. Any peer that can reach Caddy can
+forge `X-Real-IP` and `X-Forwarded-Proto` to bypass the engine's
+private-only IP filter.
 
 1. Point your hostname directly at Dokploy's Traefik. It must terminate
    TLS and replace client-supplied forwarding headers, including
-   `X-Real-IP`, with values from the connection. Don't put another proxy
-   or CDN in front. On the Docker host, get Traefik's address (adjust
-   the container name if needed):
-
-   ```sh
-   docker inspect -f '{{(index .NetworkSettings.Networks "dokploy-network").IPAddress}}' dokploy-traefik
-   ```
-
-2. In **Environment**, set `CROFFLE_TRAEFIK_IP` to that single bare IP
-   (not a subnet) and `CROFFLE_DOMAIN` to the bare hostname, e.g.
+   `X-Real-IP` and `X-Forwarded-Proto`, with values from the connection.
+   Don't put another proxy or CDN in front.
+2. In **Environment**, set `CROFFLE_DOMAIN` to the bare hostname, e.g.
    `engine.example.com`. Run `openssl rand -hex 32` three times and set
    `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD` and `CROFFLE_PROXY_KEY` to
    different results. Public client IPs are blocked by default
@@ -300,8 +297,7 @@ Leave **Isolated Deployments** off.
    ```
 
 Keep the secrets and named volumes across redeploys; back up the database,
-AI profiles and engine key before upgrades. Recheck the IP after Traefik
-restarts and update `CROFFLE_TRAEFIK_IP` and redeploy if it changes.
+AI profiles and engine key before upgrades.
 See [Dokploy ingress](docs/security.md#dokploy-ingress).
 
 **See what your bot remembers.** Select its name or picture at the top
