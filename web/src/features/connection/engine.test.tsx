@@ -2430,12 +2430,12 @@ describe("api actions", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Bot name" }), {
       target: { value: "  Scout  " },
     });
-    fireEvent.click(button("Import from Hermes or OpenManus"));
+    fireEvent.click(button("Import from OpenClaw, Hermes or OpenManus"));
     fireEvent.change(screen.getByLabelText("Choose files"), {
       target: { files: [new File(["Original"], "MEMORY.md")] },
     });
     await act(settle);
-    const trust = { name: "I reviewed and trust the selected text" };
+    const trust = { name: "I reviewed and trust the selected content" };
     fireEvent.click(screen.getByRole("checkbox", trust));
     expect(calls.slice(before)).toEqual([]);
     fireEvent.click(button("Create bot"));
@@ -2491,6 +2491,162 @@ describe("api actions", () => {
     expect(dialog).not.toBeInTheDocument();
     expect(onListed).toHaveBeenCalledExactlyOnceWith(3);
   });
+
+  it("imports reviewed chats and notes without paths, tool data or other preview fields", async () => {
+    const path = "/api/bots/import";
+    route("POST", path, 201, `{"session_id":7}`);
+    const { engine } = await online();
+    const before = calls.length;
+    const onCreated = vi.fn<(sessionId: bigint) => void>();
+    const question = "  First line\nSecond line  ";
+    const answer = "답변".repeat(174_762);
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const reviewed = {
+      user: "Excluded profile",
+      chats: [
+        {
+          kind: "chat",
+          source: "agents/main/sessions/private.jsonl",
+          title: "Edited",
+          messages: [
+            { role: "user", text: question, created_at_ms: PAIRED_AT },
+            {
+              role: "assistant",
+              text: answer,
+              created_at_ms: 0,
+              reasoning: "Private",
+              tool_calls: ["Excluded"],
+            },
+            {
+              role: "user",
+              text: "",
+              created_at_ms: CONNECTED_AT,
+              images: [{ mime: "image/png", data: png, path: "private.png" }],
+            },
+          ],
+        },
+      ],
+      notes: [
+        {
+          kind: "note",
+          source: "memory/2026-01-01.md",
+          title: "Garden",
+          content: "North bed",
+        },
+      ],
+    } as const;
+    await expect(
+      engine.createBot("Scout", onCreated, undefined, reviewed),
+    ).resolves.toBeNull();
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith(7n);
+    expect(calls[before]).toMatchObject({
+      method: "POST",
+      url: path,
+      authorization: `Bearer ${KEY}`,
+    });
+    expect(JSON.parse(calls[before]?.body ?? "null")).toEqual({
+      name: "Scout",
+      chats: [
+        {
+          title: "Edited",
+          messages: [
+            { role: "user", text: question, created_at_ms: PAIRED_AT },
+            { role: "assistant", text: answer, created_at_ms: 0 },
+            {
+              role: "user",
+              text: "",
+              created_at_ms: CONNECTED_AT,
+              images: [{ mime: "image/png", data: png }],
+            },
+          ],
+        },
+      ],
+      notes: [{ title: "Garden", content: "North bed" }],
+    });
+  });
+
+  it("rejects an empty imported message without an image before uploading", async () => {
+    const { engine } = await online();
+    const before = calls.length;
+    const onCreated = vi.fn();
+    await expect(
+      engine.createBot("Scout", onCreated, undefined, {
+        chats: [
+          {
+            title: "Garden",
+            messages: [
+              { role: "user", text: "", created_at_ms: 0, images: [] },
+            ],
+          },
+        ],
+      }),
+    ).resolves.toContain("refused");
+    expect(calls.slice(before)).toEqual([]);
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("checks the UTF-8 size of reviewed JSON including escapes before uploading", async () => {
+    const { engine, state } = await online();
+    const before = calls.length;
+    const onCreated = vi.fn();
+    const message = {
+      role: "user",
+      text: "글".repeat(349_525),
+      created_at_ms: 0,
+    } as const;
+    // Each text fits in 1 MiB, but the JSON around them exceeds 32 MiB.
+    await expect(
+      engine.createBot("Scout", onCreated, undefined, {
+        chats: [
+          {
+            title: "Archive",
+            messages: Array.from({ length: 32 }, () => message),
+          },
+        ],
+      }),
+    ).resolves.toContain("32 MiB");
+    const content = "\\".repeat(8192);
+    await expect(
+      engine.createBot("Scout", onCreated, undefined, {
+        skills: Array.from({ length: 64 }, (_, index) => ({
+          title: `Skill ${String(index)}`,
+          summary: "Instructions",
+          content,
+        })),
+      }),
+    ).resolves.toContain("1 MiB");
+    expect(calls.slice(before)).toEqual([]);
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(state().error).toBeNull();
+  });
+
+  it.each([
+    [400, "invalid", "credentials"],
+    [413, "payload_too_large", "32 MiB"],
+    [503, "timeout", "Check your bot list"],
+  ] as const)(
+    "keeps import error %s in the dialog without retrying",
+    async (status, code, hint) => {
+      route(
+        "POST",
+        "/api/bots/import",
+        status,
+        JSON.stringify({ error: code }),
+      );
+      const { engine, state } = await online();
+      const before = calls.length;
+      const onCreated = vi.fn();
+      await expect(
+        engine.createBot("Scout", onCreated, undefined, {
+          notes: [{ title: "Garden", content: "North bed" }],
+        }),
+      ).resolves.toContain(hint);
+      expect(calls.slice(before)).toHaveLength(1);
+      expect(onCreated).not.toHaveBeenCalled();
+      expect(state().error).toBeNull();
+    },
+  );
 
   it.each([
     ["a model", "model-a"],
@@ -4258,16 +4414,25 @@ describe("chat history", () => {
         row(1),
         row(2, { image_count: 6 }),
         row(3, { kind: "assistant_images", image_count: 1 }),
+        row(4, { kind: "import_user", image_count: 2 }),
+        row(5, { kind: "import_assistant", image_count: 6 }),
+        row(6, { kind: "import_assistant", text: "A reply", image_count: 0 }),
       ]),
     );
     const { events } = await engine.history(1n, { after: 0n });
-    expect(events.map(({ imageCount }) => imageCount)).toEqual([0, 6, 1]);
+    expect(events.map(({ imageCount }) => imageCount)).toEqual([
+      0, 6, 1, 2, 6, 0,
+    ]);
 
     for (const bad of [
       row(1, { image_count: 7 }),
       row(1, { image_count: -1 }),
       row(1, { kind: "assistant", image_count: 1 }),
       row(1, { kind: "assistant_images", image_count: 0 }),
+      row(1, { kind: "import_user", image_count: 7 }),
+      row(1, { kind: "import_assistant", image_count: 7 }),
+      row(1, { kind: "import_user_part", image_count: 1 }),
+      row(1, { kind: "import_assistant_part", image_count: 1 }),
     ]) {
       route("POST", HISTORY, 200, reply([bad]));
       await expect(engine.history(1n, { after: 0n })).rejects.toMatchObject({

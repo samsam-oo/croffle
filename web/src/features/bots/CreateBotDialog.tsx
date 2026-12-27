@@ -138,7 +138,11 @@ function CreateBotForm({
             )}
           </div>
           <BotModelFields value={model} />
-          <BotImportFields value={imported} onChange={changeImport} />
+          <BotImportFields
+            engineKey={engineKey}
+            value={imported}
+            onChange={changeImport}
+          />
         </fieldset>
       </div>
       <Problem>{failure}</Problem>

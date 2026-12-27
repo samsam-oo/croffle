@@ -1,6 +1,5 @@
 import { ChevronDown, FileText, FolderOpen, Import } from "lucide-react";
 import {
-  memo,
   useCallback,
   useMemo,
   useRef,
@@ -8,42 +7,23 @@ import {
   type ChangeEvent,
 } from "react";
 
-import { Button, Checkbox, cn, Input, Textarea } from "../../ui";
+import { Button, Checkbox, cn, Input } from "../../ui";
 import { PlainText } from "../chat/PlainText";
-import { byteLength } from "../chat/text";
 import { Problem } from "../settings/Problem";
-import { readBotImport, type BotImport, type ImportItem } from "./botImport";
+import {
+  readBotImport,
+  type BotImport,
+  type ImportedChat,
+  type ImportedNote,
+} from "./botImport";
+import { entry, ReviewItem, ReviewPages, type Entry } from "./ImportReview";
+import { NodeImportSource } from "./NodeImportSource";
 
 /** Undefined creates from scratch; null means the import isn't ready. */
 interface ImportProps {
+  readonly engineKey: string;
   readonly value: BotImport | null | undefined;
   readonly onChange: (value: BotImport | null | undefined) => void;
-}
-
-interface Entry {
-  readonly item: ImportItem;
-  readonly included: boolean;
-  readonly problem: string | null;
-}
-
-/** Keep oversized text intact for editing, including multibyte characters. */
-function entry(item: ImportItem): Entry {
-  let problem: string | null = null;
-  if (item.kind === "skill") {
-    if (!/^[^\p{Cc}]{1,180}$/u.test(item.title.trim())) {
-      problem = "Use a one-line skill title of 1 to 180 characters.";
-    } else if (!item.summary.trim()) {
-      problem = "Enter a skill summary.";
-    } else if (byteLength(item.summary) > 512) {
-      problem = "Shorten the skill summary to 512 bytes or less.";
-    }
-  }
-  if (!item.content.trim()) {
-    problem = "Enter some text or deselect this item.";
-  } else if (byteLength(item.content) > 8192) {
-    problem = "Shorten the text to 8,192 bytes or less, or deselect this item.";
-  }
-  return { item, problem, included: true };
 }
 
 /** Only the checked text goes to the engine, never paths or file metadata. */
@@ -51,13 +31,35 @@ function selection(entries: readonly Entry[]) {
   let soul: string | undefined;
   let memory: string | undefined;
   const skills: NonNullable<BotImport["skills"]>[number][] = [];
+  const chats: ImportedChat[] = [];
+  const notes: ImportedNote[] = [];
   const titles = new Set<string>();
+  const profile: Entry[] = [];
+  const groups: Record<"skill" | "chat" | "note", Entry[]> = {
+    skill: [],
+    chat: [],
+    note: [],
+  };
+  let messages = 0;
   let problem: string | null = null;
   for (const row of entries) {
-    if (!row.included) continue;
     const { item } = row;
-    if (row.problem !== null) problem = "Fix or deselect the marked items.";
-    if (item.kind === "skill") {
+    const group =
+      item.kind === "soul" || item.kind === "memory"
+        ? profile
+        : groups[item.kind];
+    group.push(row);
+    if (!row.included) continue;
+    if (row.problem !== null) {
+      const kind = group === profile ? "profile item" : item.kind;
+      problem = `Fix or deselect ${kind} ${String(group.length)}.`;
+    }
+    if (item.kind === "chat") {
+      chats.push({ title: item.title.trim(), messages: item.messages });
+      messages += item.messages.length;
+    } else if (item.kind === "note") {
+      notes.push({ title: item.title.trim(), content: item.content });
+    } else if (item.kind === "skill") {
       const title = item.title.trim();
       if (titles.has(title)) problem = "Rename or deselect duplicate skills.";
       titles.add(title);
@@ -71,193 +73,160 @@ function selection(entries: readonly Entry[]) {
     }
   }
   if (skills.length > 64) problem = "Select at most 64 skills.";
-  if (soul === undefined && memory === undefined && !skills.length) {
+  if (notes.length > 512) problem = "Select at most 512 notes.";
+  if (chats.length > 512) problem = "Select at most 512 chats.";
+  if (messages > 50_000)
+    problem = "Select chats with at most 50,000 messages in total.";
+  if (
+    soul === undefined &&
+    memory === undefined &&
+    !skills.length &&
+    !notes.length &&
+    !chats.length
+  ) {
     problem = "Select at least one item to import.";
   }
   return {
     problem,
-    count: skills.length,
+    profile,
+    groups: [
+      {
+        kind: "chat",
+        label: "Chats",
+        rows: groups.chat,
+        selected: chats.length,
+      },
+      {
+        kind: "note",
+        label: "Notes",
+        rows: groups.note,
+        selected: notes.length,
+      },
+      {
+        kind: "skill",
+        label: "Skills",
+        rows: groups.skill,
+        selected: skills.length,
+      },
+    ],
+    messages,
     data: {
       ...(soul === undefined ? {} : { soul }),
       ...(memory === undefined ? {} : { memory }),
       ...(skills.length ? { skills } : {}),
+      ...(notes.length ? { notes } : {}),
+      ...(chats.length ? { chats } : {}),
     },
   };
 }
 
-const ReviewItem = memo(function ReviewItem({
-  row,
-  index,
-  expanded,
-  update,
-}: {
-  readonly row: Entry;
-  readonly index: number;
-  readonly expanded: boolean;
-  readonly update: (index: number, row: Entry) => void;
-}) {
-  const { item, included } = row;
-  const [open, setOpen] = useState(expanded);
-  const label =
-    item.kind === "skill"
-      ? `Include skill: ${item.title.slice(0, 360) || item.source}`
-      : item.kind === "soul"
-        ? "Include personality"
-        : "Include memory";
-  return (
-    <div
-      role="group"
-      aria-label={item.source}
-      className="flex min-w-0 flex-col gap-2 rounded-xl bg-surface p-3"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <Checkbox
-          label={label}
-          checked={included}
-          onCheckedChange={(next) => {
-            update(index, { ...row, included: next });
-          }}
-        />
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-expanded={open}
-          onClick={() => {
-            setOpen(!open);
-          }}
-        >
-          {open ? "Hide" : "Review"}
-        </Button>
-      </div>
-      <p className="text-xs wrap-anywhere text-muted-foreground">
-        <PlainText text={item.source} strict />
-      </p>
-      {open ? (
-        <>
-          {item.kind === "skill" ? (
-            <>
-              <label className="flex flex-col gap-1 text-sm">
-                Skill title
-                <Input
-                  value={item.title}
-                  disabled={!included}
-                  autoComplete="off"
-                  onChange={(event) => {
-                    update(
-                      index,
-                      entry({ ...item, title: event.target.value }),
-                    );
-                  }}
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-sm">
-                Skill summary
-                <Textarea
-                  value={item.summary}
-                  disabled={!included}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    update(
-                      index,
-                      entry({ ...item, summary: event.target.value }),
-                    );
-                  }}
-                />
-              </label>
-            </>
-          ) : null}
-          <label className="flex flex-col gap-1 text-sm">
-            {item.kind === "skill"
-              ? "Skill content"
-              : item.kind === "soul"
-                ? "Personality"
-                : "Memory"}
-            <Textarea
-              rows={4}
-              className="composer-field-large"
-              value={item.content}
-              disabled={!included}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                update(index, entry({ ...item, content: event.target.value }));
-              }}
-            />
-          </label>
-        </>
-      ) : null}
-      <Problem>{included ? row.problem : null}</Problem>
-    </div>
-  );
-});
-
-interface Batch {
-  readonly id: number;
-  readonly entries: readonly Entry[];
-  readonly warnings: readonly string[];
-}
-
-/** Only this mounted picker receives the result of its latest local read. */
-function ImportPicker({ value, onChange }: ImportProps) {
+/** Completed picks accumulate. Only the latest in-flight read may add items. */
+function ImportPicker({ engineKey, value, onChange }: ImportProps) {
   const folder = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const latest = useRef(0);
-  const [batch, setBatch] = useState<Batch | "reading" | null>(null);
+  const [nodeKey, setNodeKey] = useState(0);
+  const [pending, setPending] = useState<"node" | "reading" | null>(null);
+  const [entries, setEntries] = useState<readonly Entry[]>([]);
+  const [warnings, setWarnings] = useState<readonly string[]>([]);
 
-  function choose(event: ChangeEvent<HTMLInputElement>) {
-    const picked = event.currentTarget.files;
-    if (!picked?.length) return;
-    const next = Array.from(picked);
-    event.currentTarget.value = "";
-    const id = ++latest.current;
+  const resetSource = useCallback(() => {
+    latest.current++;
     onChange(null);
-    setBatch("reading");
-    void readBotImport(next).then(
-      ({ items, warnings }) => {
-        if (id !== latest.current) return;
-        setBatch({ id, entries: items.map(entry), warnings });
-      },
-      () => {
-        if (id !== latest.current) return;
-        setBatch({
-          id,
-          entries: [],
-          warnings: ["Could not read the selection. Choose other files."],
-        });
-      },
-    );
-  }
+    setPending(null);
+  }, [onChange]);
 
-  const update = useCallback(
-    (index: number, row: Entry) => {
+  const nodePending = useCallback(
+    (loading: boolean) => {
+      if (loading) {
+        resetSource();
+        setPending("node");
+      } else {
+        setPending((current) => (current === "node" ? null : current));
+      }
+    },
+    [resetSource],
+  );
+
+  const load = useCallback(
+    (next: readonly File[]) => {
+      const id = ++latest.current;
       onChange(null);
-      setBatch((current) =>
-        current === null || current === "reading"
-          ? current
-          : { ...current, entries: current.entries.with(index, row) },
+      setPending("reading");
+      void readBotImport(next).then(
+        ({ items, warnings }) => {
+          if (id !== latest.current) return;
+          setEntries((previous) =>
+            previous.concat(
+              items.map((item, i) =>
+                entry(
+                  previous.length + i,
+                  item,
+                  item.kind !== "chat" && item.kind !== "note",
+                ),
+              ),
+            ),
+          );
+          if (warnings.length)
+            setWarnings((previous) => previous.concat(warnings));
+          setPending(null);
+        },
+        () => {
+          if (id !== latest.current) return;
+          setWarnings((previous) => [
+            ...previous,
+            "Could not read the selection. Choose other files.",
+          ]);
+          setPending(null);
+        },
       );
     },
     [onChange],
   );
-  const result = batch === "reading" ? null : batch;
-  const picked = useMemo(
-    () => (result?.entries.length ? selection(result.entries) : null),
-    [result],
+
+  function choose(event: ChangeEvent<HTMLInputElement>) {
+    const picked = event.currentTarget.files;
+    if (!picked?.length) return;
+    setNodeKey((key) => key + 1);
+    load(Array.from(picked));
+    event.currentTarget.value = "";
+  }
+
+  const update = useCallback(
+    (row: Entry) => {
+      onChange(null);
+      setEntries((current) => current.with(row.index, row));
+    },
+    [onChange],
   );
+  const picked = useMemo(() => selection(entries), [entries]);
+
+  function rows(items: readonly Entry[], label: string) {
+    return (
+      <ReviewPages label={label} count={items.length}>
+        {(start, end) =>
+          items
+            .slice(start, end)
+            .map((row) => (
+              <ReviewItem
+                key={row.index}
+                row={row}
+                expanded={entries.length <= 4 && row.item.kind !== "chat"}
+                update={update}
+              />
+            ))
+        }
+      </ReviewPages>
+    );
+  }
+
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      {picked === null ? (
-        <p className="text-sm text-muted-foreground">
-          Choose a Hermes profile or OpenManus project, or select SOUL.md,
-          MEMORY.md, SKILL.md or manus.py. Files stay on this device. Only the
-          selected text is sent when you create the bot.
-        </p>
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          Choosing new files replaces your edits.
-        </p>
-      )}
+      <p className="text-sm text-muted-foreground">
+        {entries.length
+          ? "Add more files or folders without replacing your edits."
+          : "Choose a profile, workspace or exported chats. Close Hermes before selecting state.db."}
+      </p>
       <Input
         ref={folder}
         type="file"
@@ -295,67 +264,118 @@ function ImportPicker({ value, onChange }: ImportProps) {
           <FileText aria-hidden="true" className="size-4" /> Choose files
         </Button>
       </div>
-      {batch === "reading" ? (
+      <div
+        onKeyDown={(event) => {
+          // Return in a node path must not submit a previously reviewed import.
+          if (
+            event.key === "Enter" &&
+            event.target instanceof HTMLInputElement &&
+            !event.nativeEvent.isComposing
+          )
+            event.preventDefault();
+        }}
+      >
+        <NodeImportSource
+          key={nodeKey}
+          engineKey={engineKey}
+          onFiles={load}
+          onSourceChange={resetSource}
+          onPendingChange={nodePending}
+        />
+      </div>
+      {pending === "reading" ? (
         <p role="status" className="text-sm text-muted-foreground">
           Reading files…
         </p>
       ) : null}
-      {result?.warnings.length ? (
-        <ul
-          role="alert"
-          className="exact-request overflow-y-auto text-sm wrap-anywhere"
+      {entries.length || warnings.length ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="self-start"
+          onClick={() => {
+            resetSource();
+            setNodeKey((key) => key + 1);
+            setEntries([]);
+            setWarnings([]);
+          }}
         >
-          {result.warnings.map((warning, index) => (
-            <li key={index}>
-              <PlainText text={warning} strict />
-            </li>
-          ))}
-        </ul>
+          Clear selection
+        </Button>
       ) : null}
-      {result !== null && picked !== null ? (
+      {warnings.length ? (
+        <ReviewPages label="warnings" count={warnings.length}>
+          {(start, end) => (
+            <ul
+              key={start}
+              role="alert"
+              className="exact-request overflow-y-auto text-sm wrap-anywhere"
+            >
+              {warnings.slice(start, end).map((warning, index) => (
+                <li key={index}>
+                  <PlainText text={warning} strict />
+                </li>
+              ))}
+            </ul>
+          )}
+        </ReviewPages>
+      ) : null}
+      {entries.length ? (
         <>
           <p className="text-sm">
-            Remove secrets and unsafe instructions. Personality and memory can
-            affect the first reply. Skills start disabled.
+            Remove secrets and unsafe instructions. Only selected content is
+            saved when you create the bot.
+            {picked.profile.length
+              ? " Personality and memory can affect the first reply."
+              : null}
           </p>
-          {result.entries.some(({ item }) => item.kind === "skill") ? (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm">
-                Skills selected: {picked.count} (up to 64)
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  onChange(null);
-                  setBatch({
-                    ...result,
-                    entries: result.entries.map((row) =>
-                      row.item.kind === "skill"
-                        ? { ...row, included: picked.count === 0 }
-                        : row,
-                    ),
-                  });
-                }}
-              >
-                {picked.count ? "Deselect all skills" : "Select all skills"}
-              </Button>
-            </div>
-          ) : null}
-          {result.entries.map((row, index) => (
-            <ReviewItem
-              key={`${String(result.id)}:${String(index)}`}
-              row={row}
-              index={index}
-              expanded={result.entries.length <= 4}
-              update={update}
-            />
-          ))}
+          {rows(picked.profile, "profile items")}
+          {picked.groups.map(({ kind, label, rows: items, selected }) =>
+            items.length ? (
+              <div key={kind} className="flex min-w-0 flex-col gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium">
+                    {label} selected: {selected} of {items.length}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="ml-auto"
+                    onClick={() => {
+                      onChange(null);
+                      setEntries(
+                        entries.map((row) =>
+                          row.item.kind === kind
+                            ? { ...row, included: selected !== items.length }
+                            : row,
+                        ),
+                      );
+                    }}
+                  >
+                    {selected === items.length ? "Deselect" : "Select"} all{" "}
+                    {label.toLowerCase()}
+                  </Button>
+                </div>
+                {kind === "chat" ? (
+                  <p className="text-xs text-muted-foreground">
+                    Each becomes a separate private chat. Messages selected:{" "}
+                    {picked.messages}
+                  </p>
+                ) : null}
+                {kind === "skill" ? (
+                  <p className="text-xs text-muted-foreground">
+                    Select up to 64. Skills start disabled.
+                  </p>
+                ) : null}
+                {rows(items, label.toLowerCase())}
+              </div>
+            ) : null,
+          )}
           <Problem>{picked.problem}</Problem>
           <Checkbox
-            label="I reviewed and trust the selected text"
+            label="I reviewed and trust the selected content"
             checked={value !== null}
-            disabled={picked.problem !== null}
+            disabled={pending !== null || picked.problem !== null}
             onCheckedChange={(checked) => {
               onChange(checked ? picked.data : null);
             }}
@@ -366,7 +386,7 @@ function ImportPicker({ value, onChange }: ImportProps) {
   );
 }
 
-export function BotImportFields({ value, onChange }: ImportProps) {
+export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
   const enabled = value !== undefined;
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -379,13 +399,15 @@ export function BotImportFields({ value, onChange }: ImportProps) {
         }}
       >
         <Import aria-hidden="true" className="size-4 shrink-0" />
-        Import from Hermes or OpenManus
+        Import from OpenClaw, Hermes or OpenManus
         <ChevronDown
           aria-hidden="true"
           className={cn("ml-auto size-4 shrink-0", enabled && "rotate-180")}
         />
       </Button>
-      {enabled ? <ImportPicker value={value} onChange={onChange} /> : null}
+      {enabled ? (
+        <ImportPicker engineKey={engineKey} value={value} onChange={onChange} />
+      ) : null}
     </div>
   );
 }

@@ -53,6 +53,10 @@
 //! and `effective`, and a new grant that is not 0 keeps a stored one, which
 //! such an app could not show.
 //!
+//! `POST /api/nodes/{id}/bot-import` lists or reads recognized files
+//! for preview by a device with access to the node's [`FILES`] scope.
+//! History requires explicit opt-in.
+//!
 //! [`Hub::execute`] turns a chat action into an MCP `tools/call` request
 //! for one node and waits for its reply; [`Hub::open`] tunnels one screen
 //! stream to a node. Both check the database first, so revocation and
@@ -118,6 +122,9 @@ use crate::node_wire::{
 };
 use crate::risk::{self, Op};
 use crate::settings;
+
+mod import;
+pub(crate) use import::bot_import;
 
 pub mod browser;
 pub(crate) mod mcp;
@@ -607,6 +614,9 @@ struct Link {
     granted: u32,
     /// Effective scopes of the link: granted ∩ offered.
     scopes: u32,
+    /// This link answered a bot import listing, so it supports the
+    /// import file checks (including SQLite journals).
+    import_capable: bool,
     frames: mpsc::Sender<Frame>,
     kick: Option<oneshot::Sender<Kick>>,
 }
@@ -619,7 +629,7 @@ struct Task {
     scope: u32,
     /// Whether an `mcp_result` may answer it too.
     mcp_result: bool,
-    /// Whether this task is the dedicated raw file-read operation.
+    /// Whether this task requires a raw file chunk or import manifest.
     file_result: bool,
     /// Told once the link wrote the `task` frame to the node's socket.
     written: Option<oneshot::Sender<()>>,
@@ -709,7 +719,11 @@ impl Answer {
     fn file(self) -> Result<(u64, Vec<u8>, u64), Fault> {
         let (text, failed) = tool_text(self.id, &self.text)?;
         if failed {
-            return Err(Fault::Unavailable);
+            return Err(if text == "state.db has an active journal" {
+                Fault::Conflict
+            } else {
+                Fault::Unavailable
+            });
         }
         let size = text.parse().map_err(|_| Fault::Unavailable)?;
         Ok((self.id, self.data, size))
@@ -957,31 +971,35 @@ impl Hub {
         path: &str,
     ) -> Result<Vec<u8>, Fault> {
         Auth::new(pool.clone()).check(device, Kind::Device).await?;
-        self.allowed(pool, node, FILES).await?;
-        let conn = self
-            .table()
-            .links
-            .get(&node)
-            .filter(|link| link.scopes & FILES != 0)
-            .map(|link| link.conn)
-            .ok_or(Fault::Unavailable)?;
-        let bytes = self.file_chunks(node, conn, path).await?;
+        let conn = self.file_link(pool, node).await?;
+        let bytes = self.file_chunks(node, conn, path, 10 * 1024 * 1024).await?;
         self.allowed(pool, node, FILES).await?;
         self.current(node, conn, FILES)?;
         Ok(bytes)
     }
 
+    async fn file_link(&self, pool: &PgPool, node: i64) -> Result<u64, Fault> {
+        self.allowed(pool, node, FILES).await?;
+        self.table()
+            .links
+            .get(&node)
+            .filter(|link| link.scopes & FILES != 0)
+            .map(|link| link.conn)
+            .ok_or(Fault::Unavailable)
+    }
+
     /// Reassembles a node file from bounded binary `file_result` frames.
-    async fn file_chunks(&self, node: i64, conn: u64, path: &str) -> Result<Vec<u8>, Fault> {
-        const LIMIT: usize = 10 * 1024 * 1024;
-        const CHUNK: usize = 512 * 1024;
+    async fn file_chunks(
+        &self,
+        node: i64,
+        conn: u64,
+        path: &str,
+        limit: usize,
+    ) -> Result<Vec<u8>, Fault> {
         let mut bytes = Vec::new();
         let mut file_size = None;
         loop {
-            if bytes.len() > LIMIT {
-                return Err(Fault::Invalid);
-            }
-            let length = CHUNK.min(LIMIT + 1 - bytes.len());
+            let length = node_wire::MAX_FILE_DATA.min(limit - bytes.len());
             let params = json!({
                 "name": "read_file_chunk",
                 "arguments": {"path": path, "offset": bytes.len(), "length": length},
@@ -990,7 +1008,7 @@ impl Hub {
                 .send_on(node, Some(conn), FILES, "tools/call", Some(params))
                 .await?;
             let (_, chunk, size) = sent.answer(TASK_TIMEOUT).await?.file()?;
-            if size > LIMIT as u64 || file_size.is_some_and(|previous| previous != size) {
+            if size > limit as u64 || file_size.is_some_and(|previous| previous != size) {
                 return Err(Fault::Invalid);
             }
             file_size = Some(size);
@@ -1001,15 +1019,17 @@ impl Hub {
             if chunk.len() > length || chunk.len() > remaining {
                 return Err(Fault::Invalid);
             }
-            bytes.extend_from_slice(&chunk);
-            if bytes.len() == size as usize {
-                break;
-            }
-            if chunk.len() != length {
+            if chunk.len() != remaining.min(length) {
                 return Err(Fault::Unavailable);
             }
+            if bytes.is_empty() && chunk.len() == remaining {
+                return Ok(chunk);
+            }
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() == size as usize {
+                return Ok(bytes);
+            }
         }
-        Ok(bytes)
     }
 
     /// Runs the chat action `text` (`/run`, `/read`, `/write`, or
@@ -1179,9 +1199,9 @@ impl Hub {
         self.send_on(node, None, scope, method, params).await
     }
 
-    /// [`Hub::send`]; with the link `session` that opened an MCP session,
-    /// the request that uses it up: `Unavailable` once that is no longer the
-    /// node's link, and answered by a `result` or an `mcp_result`.
+    /// [`Hub::send`] pinned to a link when `session` is present. Only a
+    /// pinned MCP call can receive an `mcp_result`; file tasks require a
+    /// `file_result`. `Unavailable` once the link changes.
     async fn send_on(
         &self,
         node: i64,
@@ -1191,12 +1211,16 @@ impl Hub {
         params: Option<Value>,
     ) -> Result<(Sent<'_>, oneshot::Receiver<()>), Fault> {
         let id = self.next_id();
-        let file_result = method == "tools/call"
-            && params
-                .as_ref()
-                .and_then(|value| value.get("name"))
-                .and_then(Value::as_str)
-                == Some("read_file_chunk");
+        let file_result = scope == FILES
+            && method == "tools/call"
+            && matches!(
+                params
+                    .as_ref()
+                    .and_then(|value| value.get("name"))
+                    .and_then(Value::as_str),
+                Some("read_file_chunk" | "list_bot_import")
+            );
+        let mcp_result = session.is_some() && scope & MCP != 0;
         let mut call = json!({ "jsonrpc": "2.0", "id": id, "method": method });
         if let Some(params) = params {
             call["params"] = params;
@@ -1235,7 +1259,7 @@ impl Hub {
                     node,
                     conn,
                     scope,
-                    mcp_result: session.is_some(),
+                    mcp_result,
                     file_result,
                     written: Some(write),
                     reply,
@@ -1247,11 +1271,7 @@ impl Hub {
             pending: Pending { hub: self, id },
             node,
             conn,
-            max_text: if session.is_some() {
-                MAX_MCP_RESULT
-            } else {
-                MAX_TEXT
-            },
+            max_text: if mcp_result { MAX_MCP_RESULT } else { MAX_TEXT },
             reply: replied,
         };
         let frame = Frame {
@@ -1375,6 +1395,7 @@ impl Hub {
             conn,
             granted,
             scopes,
+            import_capable: false,
             frames,
             kick: Some(kick),
         };
@@ -1410,7 +1431,17 @@ impl Hub {
                     Some((false, _)) if kind == "mcp_result" => return Err(Fault::Invalid),
                     Some((_, false)) if kind == "file_result" => return Err(Fault::Invalid),
                     Some((_, false)) if kind == "result" => {}
-                    Some((_, true)) if kind == "result" => return Err(Fault::Invalid),
+                    Some((_, true)) if kind == "result" => {
+                        // Older nodes answer unknown tools with an ordinary
+                        // JSON-RPC error. Fail the task without losing the link.
+                        if frame.data.is_empty()
+                            && matches!(tool_text(frame.id, &frame.text), Err(Fault::Invalid))
+                        {
+                            table.tasks.remove(&frame.id);
+                            return Ok(None);
+                        }
+                        return Err(Fault::Invalid);
+                    }
                     Some(_) => {}
                 }
                 if let Some(task) = table.tasks.remove(&frame.id) {
@@ -2247,7 +2278,10 @@ mod tests {
         let wanted = bytes.clone();
         let reading = tokio::spawn({
             let hub = hub.clone();
-            async move { hub.file_chunks(1, conn, "folder/blob").await }
+            async move {
+                hub.file_chunks(1, conn, "folder/blob", 10 * 1024 * 1024)
+                    .await
+            }
         });
 
         let mut offset = 0;

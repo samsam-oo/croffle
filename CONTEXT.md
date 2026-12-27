@@ -64,10 +64,16 @@ tied to a single bot: one node holds separate sessions for several bots.
   Pairing, `GET /api/bots`, `GET /api/chat/tree` and connecting to `/ws`
   never create one. Friends can message each other without a bot.
   `POST /api/bots` creates a bot from scratch. **New bot** also offers
-  [import from Hermes Agent or OpenManus](docs/documents.md#import-a-bot):
-  `POST /api/bots/import` creates a new bot with selected SOUL, MEMORY
-  or disabled skills. Both return the primary chat's `session_id`.
-  Existing bots, including earlier defaults, keep their chats and history.
+  [import from OpenClaw, Hermes Agent or OpenManus](docs/documents.md#import-a-bot)
+  using local files or a connected node with Files access. A node preview
+  sends matching files through the engine before review; history is off
+  by default there. `POST /api/bots/import` creates a new bot with the
+  selected personality, memory, disabled skills, notes and private chats.
+  Each imported chat keeps the order, roles, text, inline PNG or JPEG
+  pictures and known times of supported messages without starting a
+  turn. Open that chat to continue with bounded recent context. Both
+  creation routes return the primary chat's `session_id`, not an
+  imported chat's. Existing bots keep their chats and history.
 - **Friends and Chats** (proposed [0159](docs/adr/0159-independent-accounts.md),
   [0163](docs/adr/0163-local-accounts-and-friends.md) and
   [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md)): Friends is for
@@ -2050,9 +2056,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   the day changes in a chat; defaults in the proposed
   [0052](docs/adr/0052-date-dividers-and-event-times.md)): migration
   `0027` adds `created_at_ms` to `croffle.events`, the database clock
-  in Unix milliseconds when an event is appended; the engine always
-  stores that time and ignores any it is given. Events from before it
-  read 0 (unknown) and stay undated; nothing is backfilled or guessed.
+  in Unix milliseconds when an event is appended. Only imported
+  messages take the time from the source instead
+  ([0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md),
+  proposed). Missing dates and events from before the migration read
+  0 (unknown); nothing is backfilled or guessed.
   The wire `Event` carries it as field 8 (0 to 8 640 000 000 000 000),
   on the socket and in `POST /api/chat/history` as `created_at_ms`,
   which the app reads as unknown when an older engine leaves it out.
@@ -3142,7 +3150,7 @@ These items are not decided. Do not treat any of them as a requirement.
 
 | Item | State | Notes |
 |---|---|---|
-| Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime. [0201](docs/adr/0201-import-a-bot.md) drafts local review and explicit creation with disabled skills. |
+| Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Mobile conversation details and selection review | proposed | [0204](docs/adr/0204-mobile-conversation-details.md) drafts the group participant list, return to a filtered Inbox and Selected in New chat and Share bots. |
 | Mobile tabs and New chat | proposed | Owner direction, 2026-12-27: a Settings tab, light feedback on every tab tap, better placement for Unread only and a bottom-aligned new chat. [0202](docs/adr/0202-mobile-tabs-and-new-chat.md) drafts the layouts and feedback. |
 | Bring bots for this chat only | proposed | Owner direction, 2026-12-27: choose friends and your bots and start in one step. [0208](docs/adr/0208-bots-for-this-chat-only.md) limits new access to that room. Lasting sharing stays in Friends. |
@@ -3647,9 +3655,10 @@ These items are not decided. Do not treat any of them as a requirement.
   for a node, as opposed to chat for the AI.
 - **event log**: The append-only record of everything that happens in the
   engine. Clients read it as a stream from a cursor and can resume where they
-  stopped. Since migration `0027` each event records when the engine
-  appended it (`created_at_ms`, 0 for older events), used only for
-  **date dividers** in chat
+  stopped. Since migration `0027`, `created_at_ms` records when the
+  engine appended the event, except for imported messages, which
+  carry the source time. Zero means unknown. Chat uses these times for
+  **date dividers**
   ([0052](docs/adr/0052-date-dividers-and-event-times.md), proposed).
 - **Computer Use**: The ability of an LLM agent to operate a computer through
   screen, mouse, keyboard, browser, shell, and file actions. Nodes expose it
@@ -3945,8 +3954,8 @@ These items are not decided. Do not treat any of them as a requirement.
   the reply ends, for an upload to Discord or Slack
   ([0148](docs/adr/0148-upload-a-screenshot-the-ai-just-took.md), proposed) or
   to show it in the chat, which makes a stored **chat image** of it.
-- **chat image**: A PNG or JPEG that the user attached to a message or that a
-  bot showed on purpose, a screenshot it just took included
+- **chat image**: A PNG or JPEG imported with a message, attached by the
+  user or shown by a bot, a screenshot it just took included
   ([0157](docs/adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md),
   proposed). It is stored with that message, unlike a **step
   screenshot**; the event log holds only how many there are

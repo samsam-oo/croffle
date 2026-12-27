@@ -175,6 +175,25 @@ impl Node {
         (task.id, name, call["params"]["arguments"].clone())
     }
 
+    async fn file_result(&mut self, id: u64, data: &[u8], error: Option<&str>) {
+        let size = data.len().to_string();
+        self.send(Frame {
+            kind: "file_result".to_owned(),
+            id,
+            text: json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": {
+                    "content": [{"type": "text", "text": error.unwrap_or(&size)}],
+                    "isError": error.is_some(),
+                },
+            })
+            .to_string(),
+            data: data.to_vec(),
+            ..Frame::default()
+        })
+        .await;
+    }
+
     async fn answer(&mut self, id: u64, text: &str, is_error: bool) {
         let reply = serde_json::json!({
             "jsonrpc": "2.0",
@@ -236,6 +255,151 @@ async fn aware(addr: SocketAddr, key: &str, target: &str, body: Option<&str>) ->
     };
     assert_eq!(response.status, 200, "{target}: {}", response.body);
     serde_json::from_str(&response.body).expect("answer is JSON")
+}
+
+#[tokio::test]
+async fn bot_import_is_a_device_only_files_preview_on_one_live_link() {
+    let (harness, _) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let route = format!("/api/nodes/{}/bot-import", node.id);
+    let list = r#"{"folder":".openclaw"}"#;
+    let read = r#"{"folder":".openclaw","path":"workspace/SOUL.md"}"#;
+    assert_eq!(change(addr, &node.key, &route, list).await.0, 403);
+    assert_eq!(change(addr, &device.key, &route, list).await.0, 403);
+    nodes::grant(&pool, node.id, FILES).await.expect("grant");
+    assert_eq!(change(addr, &device.key, &route, list).await.0, 503);
+    let (mut link, ready) = Node::connect(addr, &node.key, FILES).await;
+    assert_eq!(ready, FILES);
+
+    // An older node has no import tool. It may still speak read_file_chunk;
+    // don't let that bypass the new file checks.
+    let (response, ()) = tokio::join!(change(addr, &device.key, &route, list), async {
+        let (id, name, _) = link.task().await;
+        assert_eq!(name, "list_bot_import");
+        link.send(Frame {
+            kind: "result".to_owned(),
+            id,
+            text: json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"unknown tool"}})
+                .to_string(),
+            ..Frame::default()
+        })
+        .await;
+    });
+    assert_eq!(response.0, 503);
+    assert_eq!(change(addr, &device.key, &route, read).await.0, 503);
+
+    let manifest = r#"{"files":[{"path":"workspace/SOUL.md","size":5}]}"#;
+    let (response, ()) = tokio::join!(change(addr, &device.key, &route, list), async {
+        let (id, name, args) = link.task().await;
+        assert_eq!(name, "list_bot_import");
+        assert_eq!(args, json!({"folder":".openclaw","history":false}));
+        link.file_result(id, manifest.as_bytes(), None).await;
+    });
+    assert_eq!(response, (200, manifest.to_owned()));
+    let auth = format!("Authorization: Bearer {}", device.key);
+    let headers = [auth.as_str(), "Content-Type: application/json"];
+    let (response, ()) = tokio::join!(
+        request_with_body(addr, "POST", &route, &headers, read),
+        async {
+            let (id, name, args) = link.task().await;
+            assert_eq!(name, "read_file_chunk");
+            assert_eq!(
+                args,
+                json!({"path":".openclaw/workspace/SOUL.md","offset":0,"length":524288})
+            );
+            link.file_result(id, b"a\0b\r\n", None).await;
+        }
+    );
+    response.assert_security_headers();
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/octet-stream")
+    );
+    assert_eq!(response.body, "a\0b\r\n");
+
+    let (response, ()) = tokio::join!(change(addr, &device.key, &route, read), async {
+        let (id, _, _) = link.task().await;
+        Auth::new(pool.clone())
+            .revoke(device.id)
+            .await
+            .expect("revoke");
+        link.file_result(id, b"hello", None).await;
+    });
+    assert_eq!(response, (401, r#"{"error":"unauthorized"}"#.to_owned()));
+    drop(link);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn bot_import_checks_both_sides_of_the_allowlist_and_refuses_active_journals() {
+    let (harness, _) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let route = format!("/api/nodes/{}/bot-import", node.id);
+    nodes::grant(&pool, node.id, FILES).await.expect("grant");
+    let (mut link, _) = Node::connect(addr, &node.key, FILES).await;
+    for folder in ["/root", "x/../y", "x//y", "x\\y", ".ssh", "profiles/x"] {
+        let body = json!({"folder":folder}).to_string();
+        assert_eq!(change(addr, &device.key, &route, &body).await.0, 400);
+    }
+    for path in [
+        "USER.md",
+        "../SOUL.md",
+        "skills/scripts/SKILL.md",
+        "state.db",
+        "agents/main/sessions/1.jsonl",
+    ] {
+        let body = json!({"folder":"", "path":path}).to_string();
+        assert_eq!(change(addr, &device.key, &route, &body).await.0, 400);
+    }
+    for data in [
+        r#"{"files":[{"path":"state.db","size":1}]}"#,
+        r#"{"files":[{"path":"SOUL.md","size":10485761}]}"#,
+        r#"{"files":[{"path":"MEMORY.md","size":1,"content":"private"}]}"#,
+        r#"{"files":[{"path":"SOUL.md","size":1},{"path":"SOUL.md","size":2}]}"#,
+    ] {
+        let (response, ()) = tokio::join!(
+            change(addr, &device.key, &route, r#"{"folder":""}"#),
+            async {
+                let (id, name, _) = link.task().await;
+                assert_eq!(name, "list_bot_import");
+                link.file_result(id, data.as_bytes(), None).await;
+            }
+        );
+        assert_eq!(response, (503, r#"{"error":"unavailable"}"#.to_owned()));
+    }
+    let list = r#"{"folder":"","history":true}"#;
+    let manifest = r#"{"files":[{"path":"state.db","size":67108864},{"path":"agents/main/sessions/1.jsonl","size":42}]}"#;
+    let (response, ()) = tokio::join!(change(addr, &device.key, &route, list), async {
+        let (id, _, args) = link.task().await;
+        assert_eq!(args, json!({"folder":"","history":true}));
+        link.file_result(id, manifest.as_bytes(), None).await;
+    });
+    assert_eq!(response, (200, manifest.to_owned()));
+    for path in [
+        "state.db-wal",
+        "sessions/auth.json",
+        "sessions/../config.json",
+        "agents/main/sessions/secrets.jsonl",
+    ] {
+        let body = json!({"folder":"", "history":true, "path":path}).to_string();
+        assert_eq!(change(addr, &device.key, &route, &body).await.0, 400);
+    }
+    let read = r#"{"folder":"","history":true,"path":"state.db"}"#;
+    let (response, ()) = tokio::join!(change(addr, &device.key, &route, read), async {
+        let (id, name, args) = link.task().await;
+        assert_eq!(name, "read_file_chunk");
+        assert_eq!(args["path"], "state.db");
+        link.file_result(id, &[], Some("state.db has an active journal"))
+            .await;
+    });
+    assert_eq!(response, (409, r#"{"error":"conflict"}"#.to_owned()));
+    drop(link);
+    harness.finish().await;
 }
 
 #[tokio::test]

@@ -342,7 +342,15 @@ async fn only_files_are_served_whatever_the_engine_and_environment_say() {
     node.expect_state("ready").await;
 
     let names = tools(&mut socket, 2).await;
-    assert_eq!(names, ["read_file_chunk", "read_file", "write_file"]);
+    assert_eq!(
+        names,
+        [
+            "list_bot_import",
+            "read_file_chunk",
+            "read_file",
+            "write_file"
+        ]
+    );
     let denied = [
         ("shell", json!({"command": "echo hi > marker"})),
         ("computer", json!({"action": {"type": "left_click"}})),
@@ -401,7 +409,13 @@ async fn every_scope_is_served_in_the_home_folder() {
     let names = tools(&mut socket, 1).await;
     assert_eq!(
         names,
-        ["shell", "read_file_chunk", "read_file", "write_file"]
+        [
+            "shell",
+            "list_bot_import",
+            "read_file_chunk",
+            "read_file",
+            "write_file"
+        ]
     );
     let shell = json!({"command": "echo hello > note"});
     let ran = call(&mut socket, 2, "shell", shell).await;

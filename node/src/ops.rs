@@ -17,7 +17,8 @@
 //! every lookup is resolved beneath the root with `cap-std`, so a path cannot
 //! escape it even when the tree changes concurrently. Reads and writes are
 //! limited to [`MAX_OUTPUT`] bytes of UTF-8. Binary reads use bounded chunks
-//! of at most 512 KiB and reject files larger than 10 MiB. When the desktop
+//! of at most 512 KiB and reject files larger than 10 MiB (64 MiB for
+//! `state.db`). Bot import lists only recognized sources. When the desktop
 //! app shares the user's home folder, every read and write also stays out of
 //! the hidden files, settings, keys, and programs in it.
 
@@ -98,6 +99,19 @@ pub async fn read_bytes(
     let root = root.clone();
     let path = path.to_owned();
     blocking_bytes(move || files::read_bytes(&root, &path, offset, length)).await
+}
+
+pub(crate) async fn list_bot_import(
+    root: &Root,
+    folder: &str,
+    history: bool,
+) -> Result<(Vec<u8>, u64), &'static str> {
+    if !folder.is_empty() {
+        files::validate(folder)?;
+    }
+    let root = root.clone();
+    let folder = folder.to_owned();
+    blocking_bytes(move || files::bot_import::list(&root, &folder, history)).await
 }
 
 async fn blocking_bytes<F>(work: F) -> Result<(Vec<u8>, u64), &'static str>

@@ -4,8 +4,8 @@
 //! callers authorize before they read or append. Each stored event carries
 //! `actor_id`, the device that caused it, which is set here from the caller
 //! and never taken from client input, and `created_at_ms`, the Unix
-//! milliseconds the database stored it at, or 0 for events stored before
-//! the time was kept.
+//! milliseconds the database stored it at. Only imported history keeps
+//! the message's original time instead. Zero means unknown.
 //!
 //! Writers serialize on a transaction-scoped advisory lock taken before the
 //! cursor is allocated. Cursors therefore commit in increasing order across
@@ -27,9 +27,9 @@
 //! Images a user sends or the AI shows are stored next to the log (see
 //! `images.rs`); their event carries only their number, `image_count`.
 //!
-//! No event text may carry a credential: [`append_in`] refuses
-//! credential-shaped text ([`crate::guard::check`]) for every kind, so this
-//! is the one sink every chat, AI, approval, node, and channel text passes.
+//! No event text may carry a credential: [`append_in`] and [`import`]
+//! refuse credential-shaped text ([`crate::guard::check`]), the latter
+//! checking each whole message before splitting it into pieces.
 //! Callers that must still record untrusted text pass it through
 //! [`crate::guard::withhold`] first.
 
@@ -42,6 +42,8 @@ use crate::ai::tools::manage;
 use crate::nodes::Image;
 use crate::screenshots::{self, Shot};
 use crate::{Fault, guard};
+
+pub(crate) mod import;
 
 /// Advisory lock key shared by every writer of `croffle.events`.
 const WRITE_LOCK: i64 = i64::from_be_bytes(*b"croflevt");
@@ -392,6 +394,40 @@ impl Events {
     }
 }
 
+/// Serialize every allocation of an event cursor until commit.
+async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(WRITE_LOCK)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Announce a batch of new notes, each with only its database ID as text.
+pub(crate) async fn imported_notes(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    bot: i64,
+    ids: &[i64],
+) -> Result<(), Fault> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    lock(tx).await?;
+    sqlx::query(
+        "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
+         SELECT $1, $2, $3, 0, 0, id::text FROM unnest($4::bigint[]) WITH ORDINALITY AS d(id, n) \
+         ORDER BY n",
+    )
+    .bind(device)
+    .bind(crate::documents::EVENT_KIND)
+    .bind(bot)
+    .bind(ids)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Appends `event` on behalf of device `actor_id` inside `tx`, so it commits
 /// atomically with the caller's other writes. The caller's `cursor`,
 /// `actor_id`, and `created_at_ms` are replaced: the time is the database
@@ -413,10 +449,7 @@ pub async fn append_in(
     event.cursor = i64::MAX;
     event.created_at_ms = MAX_CREATED_AT_MS;
     let mut event = checked(event)?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(WRITE_LOCK)
-        .execute(&mut **tx)
-        .await?;
+    lock(tx).await?;
     // `created_at_ms` takes the column default (migration 0027), the clock
     // at the insert.
     (event.cursor, event.created_at_ms) = sqlx::query_as::<_, (i64, i64)>(

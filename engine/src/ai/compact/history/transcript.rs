@@ -1,4 +1,4 @@
-//! The only source of exchanges is the successful account/turn association.
+//! The only source of live exchanges is the successful account/turn association.
 //! In particular, never infer an account from the most recent AI session or
 //! pair an unanswered queued message with a reply that happened to follow it.
 
@@ -20,6 +20,30 @@ pub(super) struct Message {
     pub role: String,
     pub text: String,
     pub images: i64,
+}
+
+/// Imported messages have no account or pairing. Give each its own
+/// rendering slot, newest first, up to the equivalent of six exchanges.
+/// Import checked the whole message before splitting it; only fetch a
+/// suffix as long as the largest possible prompt for each candidate.
+pub(super) async fn imports(
+    pool: &PgPool,
+    bot: i64,
+    session: i64,
+    live: usize,
+) -> Result<Vec<Message>, Fault> {
+    Ok(sqlx::query_as(concat!(
+        "SELECT id AS turn, id AS event, role, right(text, $3) AS text, images::bigint AS images \
+         FROM (",
+        private_chat!(imports),
+        ") imported ORDER BY id DESC LIMIT $4",
+    ))
+    .bind(std::slice::from_ref(&bot))
+    .bind(session)
+    .bind(super::super::REPLAY_BYTES as i32)
+    .bind((2 * TAIL - live) as i64)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Limit *turns* before collecting their potentially large replies. The

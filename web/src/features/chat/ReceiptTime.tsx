@@ -3,15 +3,25 @@ const clock = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
-/**
- * When this device received a message live, in local time. Only messages
- * that arrived while shown have one; history shows its dates between days.
- */
-export function ReceiptTime({ time }: { readonly time: number }) {
+const originalStamp = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+/** Local arrival time for live messages, original date and time for imports. */
+export function ReceiptTime({
+  time,
+  original = false,
+}: {
+  readonly time: number;
+  readonly original?: boolean;
+}) {
   return (
     <span className="relative px-2 text-xs text-muted-foreground">
-      <span className="sr-only">Received </span>
-      <time dateTime={new Date(time).toISOString()}>{clock.format(time)}</time>
+      <span className="sr-only">{original ? "Sent " : "Received "}</span>
+      <time dateTime={new Date(time).toISOString()}>
+        {(original ? originalStamp : clock).format(time)}
+      </time>
     </span>
   );
 }

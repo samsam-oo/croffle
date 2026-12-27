@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -88,7 +88,9 @@ async function open(user: UserEvent) {
 async function startImport(user: UserEvent) {
   await open(user);
   await user.click(
-    screen.getByRole("button", { name: "Import from Hermes or OpenManus" }),
+    screen.getByRole("button", {
+      name: "Import from OpenClaw, Hermes or OpenManus",
+    }),
   );
 }
 
@@ -100,7 +102,7 @@ function folderFile(path: string, text: string) {
 
 const review = () =>
   screen.getByRole("checkbox", {
-    name: "I reviewed and trust the selected text",
+    name: "I reviewed and trust the selected content",
   });
 const submit = () => screen.getByRole("button", { name: "Create bot" });
 const account = () => screen.getByRole("combobox", { name: "AI account" });
@@ -179,6 +181,246 @@ describe("CreateBotDialog", () => {
         ],
       },
     );
+  });
+
+  it("adds chats from another folder without losing OpenClaw edits or silently selecting history", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([]);
+    await startImport(user);
+    const picker = screen.getByLabelText("Choose folder");
+    await user.upload(picker, [
+      folderFile("workspace/SOUL.md", "Keep it simple."),
+      folderFile("workspace/memory/2026-12-26.md", "Journal entry"),
+    ]);
+    const personality = await screen.findByRole("textbox", {
+      name: "Personality",
+    });
+    await user.type(personality, " Be kind.");
+    const note = screen.getByRole("checkbox", {
+      name: "Include note: 2026-12-26",
+    });
+    expect(note).not.toBeChecked();
+    await user.click(note);
+    await user.type(
+      screen.getByRole("textbox", { name: "Note title" }),
+      " Journal",
+    );
+    await user.click(review());
+    expect(submit()).toBeEnabled();
+
+    const at = 1_700_000_000_123;
+    const text = "  Hello\nthere  ";
+    const data =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const source = "exports/history.json";
+    await user.upload(
+      picker,
+      folderFile(
+        source,
+        JSON.stringify({
+          title: "First talk",
+          messages: [
+            { role: "user", content: text, timestamp: at },
+            {
+              role: "assistant",
+              content: [{ type: "image", mimeType: "image/png", data }],
+              timestamp: at + 1,
+            },
+          ],
+        }),
+      ),
+    );
+    const chat = within(await screen.findByRole("group", { name: source }));
+    const include = chat.getByRole("checkbox", {
+      name: "Include chat: First talk",
+    });
+    expect(include).not.toBeChecked();
+    expect(review()).not.toBeChecked();
+    expect(submit()).toBeDisabled();
+    expect(chat.getByText(/2 messages/u)).toBeVisible();
+    await user.click(chat.getByRole("button", { name: "Review" }));
+    const [first, second] = chat.getAllByRole("listitem");
+    expect(first).toHaveTextContent("User");
+    expect(first?.querySelector("time")).toHaveAttribute(
+      "datetime",
+      new Date(at).toISOString(),
+    );
+    expect(first?.querySelector("p")?.textContent).toBe(text);
+    expect(second).toHaveTextContent("Assistant");
+    expect(chat.getByRole("img")).toHaveAttribute(
+      "src",
+      `data:image/png;base64,${data}`,
+    );
+    await user.click(include);
+    await user.click(review());
+    const title = chat.getByRole("textbox", { name: "Chat title" });
+    await user.clear(title);
+    expect(review()).toBeDisabled();
+    await user.type(title, "  Old chat  ");
+    expect(review()).not.toBeChecked();
+    await user.click(review());
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
+      soul: "Keep it simple. Be kind.",
+      notes: [{ title: "2026-12-26 Journal", content: "Journal entry" }],
+      chats: [
+        {
+          title: "Old chat",
+          messages: [
+            { role: "user", text, created_at_ms: at },
+            {
+              role: "assistant",
+              text: "",
+              images: [{ mime: "image/png", data }],
+              created_at_ms: at + 1,
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("pages long messages without splitting characters, and submits a chat alone while skipping an invalid one", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([]);
+    await startImport(user);
+    const messages = Array.from({ length: 11 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      content:
+        index === 0
+          ? `${"a".repeat(4095)}𐍈 end`
+          : `Message ${String(index + 1)}`,
+    }));
+    await user.upload(screen.getByLabelText("Choose files"), [
+      new File([JSON.stringify({ title: "Keep", messages })], "messages.json"),
+      new File(
+        [
+          JSON.stringify({
+            title: "Skip",
+            messages: [{ role: "user", content: "Private" }],
+          }),
+        ],
+        "history.json",
+      ),
+    ]);
+    const all = await screen.findByRole("button", { name: "Select all chats" });
+    expect(review()).toBeDisabled();
+    await user.click(all);
+    await user.click(review());
+    await user.click(
+      screen.getByRole("button", { name: "Deselect all chats" }),
+    );
+    expect(submit()).toBeDisabled();
+    await user.click(all);
+    const skip = within(screen.getByRole("group", { name: "history.json" }));
+    await user.click(skip.getByRole("button", { name: "Review" }));
+    await user.clear(skip.getByRole("textbox", { name: "Chat title" }));
+    expect(review()).toBeDisabled();
+    await user.click(skip.getByRole("checkbox"));
+    const keep = within(screen.getByRole("group", { name: "messages.json" }));
+    await user.click(keep.getByRole("button", { name: "Review" }));
+    expect(keep.queryByText("Message 11")).not.toBeInTheDocument();
+    await user.click(keep.getByRole("button", { name: "Next message part" }));
+    expect(keep.getByText("𐍈 end")).toBeVisible();
+    await user.click(keep.getByRole("button", { name: "Next messages" }));
+    expect(keep.getByText("Message 11")).toBeVisible();
+    await user.click(review());
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
+      chats: [
+        {
+          title: "Keep",
+          messages: messages.map(({ role, content }) => ({
+            role,
+            text: content,
+            created_at_ms: 0,
+          })),
+        },
+      ],
+    });
+  });
+
+  it("ignores a late file read after a newer choice has been reviewed", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([]);
+    await startImport(user);
+    const picker = screen.getByLabelText("Choose files");
+    const stream = new TransformStream<Uint8Array>();
+    const slowRead = new Response(stream.readable).arrayBuffer();
+    const slow = new File(["Private"], "MEMORY.md");
+    vi.spyOn(slow, "arrayBuffer").mockReturnValueOnce(slowRead);
+    await user.upload(picker, slow);
+    await user.upload(picker, new File(["Current"], "SOUL.md"));
+    await screen.findByRole("textbox", { name: "Personality" });
+    await user.click(review());
+    await act(async () => {
+      const writer = stream.writable.getWriter();
+      await writer.write(new TextEncoder().encode("Private"));
+      await writer.close();
+      await slowRead;
+    });
+    expect(
+      screen.queryByRole("checkbox", { name: "Include memory" }),
+    ).not.toBeInTheDocument();
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
+      soul: "Current",
+    });
+  });
+
+  it("requires new consent when node files are added to a local selection", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([]);
+    await startImport(user);
+    await user.upload(
+      screen.getByLabelText("Choose files"),
+      new File(["Local"], "SOUL.md"),
+    );
+    await screen.findByRole("textbox", { name: "Personality" });
+    await user.click(review());
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json([
+          { id: 3, name: "Desk", online: true, scopes: 2, effective: 2 },
+        ]),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ files: [{ path: "MEMORY.md", size: 4 }] }),
+      )
+      .mockResolvedValueOnce(
+        new Response("Node", {
+          headers: { "Content-Type": "application/octet-stream" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetcher);
+    await user.click(screen.getByRole("button", { name: "From node" }));
+    expect(submit()).toBeDisabled();
+    await pickOption(
+      user,
+      await screen.findByRole("combobox", { name: "Node" }),
+      "Desk",
+    );
+    await user.click(review());
+    await user.type(
+      screen.getByRole("textbox", { name: "Folder on node" }),
+      "Export{Enter}",
+    );
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(review()).not.toBeChecked();
+    await user.click(review());
+    await user.click(screen.getByRole("button", { name: "Load from node" }));
+    expect(await screen.findByRole("textbox", { name: "Memory" })).toHaveValue(
+      "Node",
+    );
+    expect(review()).not.toBeChecked();
+    expect(submit()).toBeDisabled();
+    await user.click(review());
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
+      soul: "Local",
+      memory: "Node",
+    });
   });
 
   it("discards a reviewed import on Cancel without sending it on later creation", async () => {

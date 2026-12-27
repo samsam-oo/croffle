@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { readBotImport } from "./botImport";
+import { isBotImportPath, readBotImport } from "./botImport";
 
 function file(path: string, content: BlobPart): File {
   const name = path.slice(path.lastIndexOf("/") + 1);
@@ -17,7 +17,9 @@ describe("readBotImport", () => {
       ".hermes/memories/USER.md",
       ".hermes/config.yaml",
       ".hermes/.env",
-      ".hermes/state.db",
+      ".hermes/other.db",
+      ".hermes/profiles/other/state.db",
+      ".hermes/profiles/other/sessions/notes.json",
       ".hermes/profiles/other/SOUL.md",
       ".hermes/profiles/other/memories/MEMORY.md",
       ".hermes/profiles/other/skills/notes/SKILL.md",
@@ -97,6 +99,188 @@ Compare headings.`,
     ]);
   });
 
+  it("combines OpenClaw identity before personality and keeps daily notes out of core memory", async () => {
+    const root = ".openclaw/workspace";
+    const { items, warnings } = await readBotImport([
+      file(`${root}/SOUL.md`, "Listen first."),
+      file(`${root}/MEMORY.md`, "Important"),
+      file(`${root}/memory/2026-12-01-project.md`, "첫 줄\r\n둘째 줄"),
+      file(`${root}/IDENTITY.md`, "I am Bell."),
+      file(`${root}/skills/project/SKILL.md`, "# Publish"),
+    ]);
+    expect(warnings).toEqual([]);
+    expect(items).toEqual([
+      {
+        kind: "soul",
+        source: `${root}/IDENTITY.md + ${root}/SOUL.md`,
+        content: "I am Bell.\n\nListen first.",
+      },
+      { kind: "memory", source: `${root}/MEMORY.md`, content: "Important" },
+      {
+        kind: "note",
+        source: `${root}/memory/2026-12-01-project.md`,
+        title: "2026-12-01-project",
+        content: "첫 줄\n둘째 줄",
+      },
+      {
+        kind: "skill",
+        source: `${root}/skills/project/SKILL.md`,
+        title: "Publish",
+        summary: "Publish",
+        content: "# Publish",
+      },
+    ]);
+  });
+
+  it("accepts a workspace or individual files but never joins across folders or ambiguous selections", async () => {
+    for (const prefix of ["workspace/", ""]) {
+      const { items } = await readBotImport([
+        file(`${prefix}IDENTITY.md`, "Bell"),
+        file(`${prefix}SOUL.md`, "Welcome"),
+        file(`${prefix}${prefix ? "memory/" : ""}2026-12-01.md`, "A note"),
+      ]);
+      expect(items).toMatchObject([
+        { kind: "soul", content: "Bell\n\nWelcome" },
+        { kind: "note", title: "2026-12-01", content: "A note" },
+      ]);
+    }
+    const { items, warnings } = await readBotImport([
+      file("first/IDENTITY.md", "A"),
+      file("second/SOUL.md", "B"),
+      file("IDENTITY.md", "C"),
+      file("SOUL.md", "D"),
+      file("SOUL.md", "E"),
+    ]);
+    expect(items).toMatchObject(
+      ["A", "B", "C", "D", "E"].map((content) => ({ kind: "soul", content })),
+    );
+    expect(warnings.join(" ")).toMatch(/duplicate soul/iu);
+  });
+
+  it("retains separate OpenClaw agent paths without reading indexes, unrelated sessions or credentials", async () => {
+    const ignored = [
+      ".openclaw/openclaw.json",
+      ".openclaw/credentials/chat.json",
+      ".openclaw/agents/main/agent/auth-profiles.json",
+      ".openclaw/agents/main/sessions/sessions.json",
+      ".openclaw/agents/main/sessions/private.json",
+      ".openclaw/agents/main/sessions/old.jsonl.deleted",
+      ".openclaw/agents/main/sessions/.hidden.jsonl",
+      ".openclaw/backups/agents/main/sessions/old.jsonl",
+      ".openclaw/workspace/USER.md",
+      ".openclaw/workspace/memory/private.md",
+      ".openclaw/workspace/skills/x/examples/SKILL.md",
+      ".openclaw/workspace-other/SOUL.md",
+      ".openclaw/unrelated.jsonl",
+      "auth-profiles.json",
+      "config.json",
+    ].map((path) => file(path, "private"));
+    const spies = ignored.map((entry) => vi.spyOn(entry, "arrayBuffer"));
+    const paths = ["main", "other"].map(
+      (id) => `.openclaw/agents/${id}/sessions/log.jsonl`,
+    );
+    const { items, warnings } = await readBotImport([
+      ...ignored,
+      ...paths.map((path) =>
+        file(
+          path,
+          [
+            JSON.stringify({ type: "session", id: "abc", version: 3 }),
+            JSON.stringify({
+              type: "message",
+              id: "turn",
+              parentId: null,
+              message: {
+                role: "user",
+                content: [{ type: "text", text: " Hello! " }],
+              },
+            }),
+          ].join("\n"),
+        ),
+      ),
+    ]);
+    expect(items).toMatchObject(
+      paths.map((source) => ({
+        kind: "chat",
+        source,
+        messages: [{ role: "user", text: " Hello! " }],
+      })),
+    );
+    expect(warnings.join(" ")).toMatch(/OpenClaw agent/iu);
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("reads chosen JSON exports, standard session folders and history files without altering text", async () => {
+    const paths = [
+      "my chat.json",
+      "chosen.jsonl",
+      "sessions/a.json",
+      ".hermes/sessions/b.jsonl",
+      "project/messages.json",
+      "project/conversations.jsonl",
+    ];
+    const message = {
+      role: "assistant",
+      content: "  안녕하세요\r\nNext line  ",
+    };
+    const { items } = await readBotImport(
+      paths.map((path) =>
+        file(
+          path,
+          JSON.stringify(
+            path.endsWith(".jsonl") ? message : { messages: [message] },
+          ),
+        ),
+      ),
+    );
+    expect(items).toMatchObject(
+      paths.map((source) => ({
+        kind: "chat",
+        source,
+        messages: [{ role: "assistant", text: message.content }],
+      })),
+    );
+  });
+
+  it("does not offer a potentially incomplete state.db while Hermes still has a journal", async () => {
+    const db = file(".hermes/state.db", "database");
+    const wal = file(".hermes/state.db-wal", "pending changes");
+    const reads = [db, wal].map((entry) => vi.spyOn(entry, "arrayBuffer"));
+    const { items, warnings } = await readBotImport([
+      db,
+      file(".hermes/SOUL.md", "Hello"),
+      wal,
+    ]);
+    expect(items).toEqual([
+      { kind: "soul", source: ".hermes/SOUL.md", content: "Hello" },
+    ]);
+    expect(warnings.join(" ")).toMatch(/state\.db-wal.*close Hermes/iu);
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+  });
+
+  it("reserves profile and full conversations even after exhausting the skill preview", async () => {
+    const skills = Array.from({ length: 513 }, (_, index) =>
+      file(`agent/skills/${String(index)}/SKILL.md`, `# Task ${String(index)}`),
+    );
+    const { items, warnings } = await readBotImport([
+      ...skills,
+      file("agent/SOUL.md", "Welcome"),
+      file(
+        "agent/history.json",
+        JSON.stringify([{ role: "user", content: "Last question" }]),
+      ),
+    ]);
+    expect(items).toContainEqual({
+      kind: "soul",
+      source: "agent/SOUL.md",
+      content: "Welcome",
+    });
+    expect(items.find((item) => item.kind === "chat")).toMatchObject({
+      messages: [{ role: "user", text: "Last question" }],
+    });
+    expect(warnings.join(" ")).toMatch(/512.*preview/iu);
+  });
+
   it("joins OpenManus literals without evaluating or substituting them", async () => {
     const source = "OpenManus/app/prompt/manus.py";
     const { items } = await readBotImport([
@@ -161,12 +345,11 @@ Choose a tool.
       file("SKILL.md", "---\nname: notes\n---\nA"),
       file("SKILL.md", "---\nname: ' notes '\n---\nB"),
     ]);
-    expect(items.map((item) => item.content)).toEqual([
-      "First",
-      "Second",
-      "A",
-      "B",
-    ]);
+    expect(
+      items.map((item) =>
+        item.kind === "chat" ? item.messages : item.content,
+      ),
+    ).toEqual(["First", "Second", "A", "B"]);
     expect(warnings.join(" ")).toMatch(/duplicate soul/iu);
     expect(warnings.join(" ")).toMatch(/duplicate skill/iu);
   });
@@ -197,6 +380,19 @@ Choose a tool.
     expect(warnings).toEqual([]);
   });
 
+  it("never reads history files beyond their separate limits", async () => {
+    const selects = [file("state.db", ""), file("archive.jsonl", "")];
+    const reads = selects.map((entry) => {
+      Object.defineProperty(entry, "size", {
+        value: (entry.name === "state.db" ? 64 : 10) * 1024 * 1024 + 1,
+      });
+      return vi.spyOn(entry, "arrayBuffer");
+    });
+    const { warnings } = await readBotImport(selects);
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+    expect(warnings.join(" ")).toMatch(/64 MiB.*10 MiB/u);
+  });
+
   it("allows editing long items but never reads an oversized file", async () => {
     const tooBig = file("SOUL.md", "x".repeat(128 * 1024 + 1));
     const read = vi.spyOn(tooBig, "arrayBuffer");
@@ -208,5 +404,42 @@ Choose a tool.
     expect(read).not.toHaveBeenCalled();
     expect(items).toMatchObject([{ kind: "memory", content: long }]);
     expect(warnings.join(" ")).toMatch(/128 KiB/u);
+  });
+});
+
+describe("isBotImportPath", () => {
+  it("allows node history only for known paths with explicit consent", () => {
+    for (const path of [
+      "workspace/IDENTITY.md",
+      "memory/2026-12-01.md",
+      "app/prompt/manus.py",
+      "skills/writer/SKILL.md",
+    ]) {
+      expect(isBotImportPath(path, false)).toBe(true);
+    }
+    for (const path of [
+      "state.db",
+      "agents/main/sessions/abc.jsonl",
+      "sessions/sample.json",
+      "history.jsonl",
+    ]) {
+      expect(isBotImportPath(path, false)).toBe(false);
+      expect(isBotImportPath(path, true)).toBe(true);
+    }
+    for (const path of [
+      "state.db-wal",
+      "/SOUL.md",
+      "workspace/../MEMORY.md",
+      "archive.json",
+      "other/history.json",
+      "sessions/config.json",
+      "agents/other/sessions/sessions.json",
+      "profiles/other/SOUL.md",
+      "skills/.trash/x/SKILL.md",
+      "skills/backups/x/SKILL.md",
+      "workspace/USER.md",
+    ]) {
+      expect(isBotImportPath(path, true)).toBe(false);
+    }
   });
 });

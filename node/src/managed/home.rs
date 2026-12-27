@@ -249,6 +249,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bot_import_cannot_list_hidden_or_protected_home_sources() {
+        let (_around, home) = home();
+        let private = home.join("private");
+        let root = root(&home, std::slice::from_ref(&private));
+        for folder in [".hermes", ".openclaw", "Library", "private"] {
+            put(home.join(folder).join("SOUL.md"));
+            assert_eq!(
+                crate::ops::list_bot_import(&root, folder, false).await,
+                Err(PROTECTED)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn ordinary_files_are_read_and_written() {
         let (_around, home) = home();
         let root = root(&home, &[]);

@@ -910,13 +910,19 @@ like tabs, in an order you set and your devices share (proposed
   sent yet stays and is now addressed to the new bot. The list shows a
   chat with the bot once you send the first message. Other paired devices
   stay on the page they show.
-- **Moving from Hermes Agent or OpenManus?** In **New bot**, choose
-  **Import from Hermes or OpenManus**. Pick local files or a folder,
-  review the personality, memories and skills, and remove secrets or
-  instructions you don't trust. Only the items you select are sent when
-  you create the bot. Personality and memories can shape its first reply;
-  skills start disabled. This makes a new croffle bot, not a live link.
-  See [supported files and limits](docs/documents.md#import-a-bot).
+- **Moving from OpenClaw, Hermes Agent or OpenManus?** In **New bot**,
+  choose **Import from OpenClaw, Hermes or OpenManus**. Pick local files
+  or a folder, or choose **From node** on a connected computer with
+  **Files** access. Node previews pass through the engine **before**
+  review. Turn on **Include chat history** there only if you're willing
+  to transfer whole session files and possibly a full database.
+  Review the personality, memories and skills, and select the notes and
+  conversations you want. Remove secrets and instructions you don't trust.
+  Skills start disabled. Each imported conversation appears separately
+  in **Chats**. Open it there to continue; **New chat** starts fresh.
+  Update all clients before importing. The copy includes supported text
+  and inline PNG or JPEG images, not linked files or a running agent. See
+  [supported files, limits and what the AI sees](docs/documents.md#import-a-bot).
 - **Titles** are made in the background from that first message. Rename a
   chat with F2 or from "Actions for <title>"; your name always stays.
 - **Order, pins, and folders:** drag a chat above or below another, into
@@ -1213,7 +1219,8 @@ has several, the arrow buttons or the Left, Right, Home, and End keys show the
 others of that message. Click or tap once, on the image or beside it, press
 the X, or press Escape to close it. Images are stored
 in the engine's database with the message, every paired device can see them,
-and they go to the AI vendor of each bot that answers. croffle does not check
+and images you send go to the AI vendor of each bot that answers.
+Continuing an imported chat doesn't resend its old images. croffle does not check
 what is in them and does not remove a photo's metadata, such as where it was
 taken, and there is no way yet to delete one. This works in the
 app only, not in Discord or Slack, and has not been tried with a real AI CLI

@@ -1,3 +1,5 @@
+import { readChatImport } from "./chatImport";
+import { readHermesHistory } from "./hermesHistory";
 import { readManusPrompts } from "./openManus";
 
 interface ImportedSkill {
@@ -6,15 +8,46 @@ interface ImportedSkill {
   readonly content: string;
 }
 
+export interface ImportedImage {
+  readonly mime: "image/png" | "image/jpeg";
+  readonly data: string;
+}
+
+export interface ImportedMessage {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly created_at_ms: number;
+  readonly images?: readonly ImportedImage[];
+}
+
+export interface ImportedChat {
+  readonly title: string;
+  readonly messages: readonly ImportedMessage[];
+}
+
+export interface ImportedNote {
+  readonly title: string;
+  readonly content: string;
+}
+
 /** Only reviewed text goes to the engine; source paths stay in the preview. */
 export interface BotImport {
   readonly soul?: string;
   readonly memory?: string;
   readonly skills?: readonly ImportedSkill[];
+  readonly chats?: readonly ImportedChat[];
+  readonly notes?: readonly ImportedNote[];
 }
 
 export type ImportItem =
   | { kind: "soul" | "memory"; source: string; content: string }
+  | { kind: "note"; source: string; title: string; content: string }
+  | {
+      kind: "chat";
+      source: string;
+      title: string;
+      messages: readonly ImportedMessage[];
+    }
   | {
       kind: "skill";
       source: string;
@@ -23,30 +56,164 @@ export type ImportItem =
       content: string;
     };
 
-// The local preview can be larger than the final selection: Hermes installs
-// bundled skills, and the user can shorten a long item before importing it.
 const MAX_PATHS = 100_000;
-const MAX_FILES = 512;
-const MAX_FILE_BYTES = 128 * 1024;
-const MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+const MIB = 1024 * 1024;
+const DAILY_NOTE = /^\d{4}-\d{2}-\d{2}[^/]*\.md$/iu;
+const NON_CHAT =
+  /^(?:auth|auth-profiles|backup|backups|config|credentials|models|openclaw|profiles|secrets|sessions|settings|token|tokens|user)\.jsonl?$/iu;
 
-/** The folder picker includes the selected directory itself in every path. */
-function fileKind(source: string) {
-  // Never search recursively for a profile. In particular, a Hermes home
-  // may also contain profiles/<other>/ and backups with identical names.
-  if (/\\|\p{Cc}|\/\.|^\.{1,2}\//u.test(source)) return null;
-  if (/^(?:[^/]+\/)?SOUL\.md$/iu.test(source)) return "soul";
-  if (/^(?:[^/]+\/)?(?:memories\/)?MEMORY\.md$/iu.test(source)) return "memory";
-  if (/^(?:[^/]+\/)?(?:skills\/(?:[^/]+\/)*)?SKILL\.md$/iu.test(source)) {
-    // A bundled example inside another skill is not an installed skill.
+type InputKind =
+  | "soul"
+  | "identity"
+  | "memory"
+  | "note"
+  | "skill"
+  | "manus"
+  | "database"
+  | "history";
+
+function fileKind(source: string, direct: boolean): InputKind | "wal" | null {
+  // A directory pick includes one root name. Never search deeper for
+  // profiles, backups, credentials or other incidentally named files.
+  if (/\\|\p{Cc}|^\/|\/\/|\/\.|^\.{1,2}\//u.test(source)) return null;
+  if (
+    /(?:^|\/)(?:auth|backup|backups|config|credentials|profiles|secrets)\//iu.test(
+      source,
+    )
+  )
+    return null;
+  if (direct && (source.startsWith(".") || source.includes("/"))) return null;
+  const name = source.slice(source.lastIndexOf("/") + 1);
+  const path = source.slice(source.indexOf("/") + 1);
+  const local = path.startsWith("workspace/")
+    ? path.slice("workspace/".length)
+    : path;
+  if (/^SOUL\.md$/iu.test(local)) return "soul";
+  if (/^IDENTITY\.md$/iu.test(local)) return "identity";
+  if (
+    /^MEMORY\.md$/iu.test(name) &&
+    (local === name || path === `memories/${name}`)
+  )
+    return "memory";
+  if (
+    DAILY_NOTE.test(name) &&
+    (direct || local === `memory/${name}` || source === `memory/${name}`)
+  )
+    return "note";
+  if (
+    /^SKILL\.md$/iu.test(name) &&
+    (local === name ||
+      local.startsWith("skills/") ||
+      source.startsWith("skills/"))
+  ) {
     if (/\/(?:assets|examples|references|scripts)\//iu.test(source))
       return null;
     return "skill";
   }
-  if (/^(?:(?:(?:[^/]+\/)?app\/)?prompt\/)?manus\.py$/iu.test(source)) {
+  if (
+    (direct && path === "manus.py") ||
+    path === "app/prompt/manus.py" ||
+    source === "app/prompt/manus.py" ||
+    source === "prompt/manus.py"
+  )
     return "manus";
-  }
+  if (path === "state.db") return "database";
+  if (path === "state.db-wal") return "wal";
+  if (!/\.jsonl?$/u.test(name) || NON_CHAT.test(name)) return null;
+  if (direct || /^(?:history|conversations|messages)\.jsonl?$/u.test(path))
+    return "history";
+  if (path === `sessions/${name}` || source === `sessions/${name}`)
+    return "history";
+  if (/^(?:[^/]+\/)?agents\/[^/]+\/sessions\/[^/]+\.jsonl$/u.test(source))
+    return "history";
   return null;
+}
+
+/** A manifest contains only paths relative to the explicitly granted folder. */
+export function isBotImportPath(path: string, history: boolean): boolean {
+  const kind = fileKind(`node/${path}`, false);
+  if (kind === "history" || kind === "database") return history;
+  return kind !== null && kind !== "wal";
+}
+
+interface Input {
+  readonly file: File;
+  readonly source: string;
+  readonly kind: InputKind;
+}
+
+/** Keep independent budgets so a bundle of installed skills can't crowd
+ * out a profile or its conversations. Only metadata is inspected here. */
+function previewFiles(files: readonly File[], warnings: string[]) {
+  const inputs: Input[] = [];
+  const skills: File[] = [];
+  const journals = new Set<string>();
+  let skipped = 0;
+  let largeDocuments = 0;
+  let largeHistories = 0;
+
+  function budget(label: string, count: number, mib: number) {
+    let remaining = mib * MIB;
+    let warned = false;
+    return (file: File, source: string, kind: InputKind) => {
+      if (count <= 0 || file.size > remaining) {
+        if (!warned)
+          warnings.push(
+            `Skipped files beyond the ${label} preview limit. Choose fewer files.`,
+          );
+        warned = true;
+        return;
+      }
+      count--;
+      remaining -= file.size;
+      inputs.push({ file, source, kind });
+    };
+  }
+
+  const documents = budget("512 document / 8 MiB", 512, 8);
+  const notes = budget("512 daily note / 32 MiB", 512, 32);
+  const history = budget("512 history file / 64 MiB", 512, 64);
+  const database = budget("one state.db / 64 MiB", 1, 64);
+  for (const file of files) {
+    const source = file.webkitRelativePath || file.name;
+    const kind = fileKind(source, !file.webkitRelativePath);
+    if (kind === null) {
+      skipped++;
+    } else if (kind === "wal") {
+      if (file.size) journals.add(source.slice(0, -4));
+    } else if (kind === "database") {
+      database(file, source, kind);
+    } else if (kind === "history") {
+      if (file.size > 10 * MIB) largeHistories++;
+      else history(file, source, kind);
+    } else if (file.size > 128 * 1024) {
+      largeDocuments++;
+    } else if (kind === "skill") {
+      skills.push(file);
+    } else if (kind === "note") {
+      notes(file, source, kind);
+    } else {
+      documents(file, source, kind);
+    }
+  }
+  for (const file of skills)
+    documents(file, file.webkitRelativePath || file.name, "skill");
+  if (largeHistories)
+    warnings.push(
+      `Skipped history files over 10 MiB: ${String(largeHistories)}.`,
+    );
+  if (largeDocuments)
+    warnings.push(`Skipped documents over 128 KiB: ${String(largeDocuments)}.`);
+  if (!inputs.length && !warnings.length) {
+    warnings.push(
+      "No matching files. Choose an agent folder, SOUL.md, IDENTITY.md, MEMORY.md, a daily note, SKILL.md, manus.py, state.db or a JSON or JSONL conversation.",
+    );
+  } else if (skipped > 0) {
+    warnings.push(
+      `Skipped ${String(skipped)} other ${skipped === 1 ? "file" : "files"} outside the supported names and folders.`,
+    );
+  }
+  return { inputs, journals };
 }
 
 /** Read common scalar forms only. Never resolve YAML tags, aliases or objects. */
@@ -122,59 +289,83 @@ export async function readBotImport(
   }
   const items: ImportItem[] = [];
   const warnings: string[] = [];
-  const seen = new Set<string>();
+  const { inputs, journals } = previewFiles(files, warnings);
   const decoder = new TextDecoder("utf-8", { fatal: true });
-  let matched = 0;
-  let bytes = 0;
-  let skipped = 0;
+  const seen = new Set<string>();
+  const personalities = new Map<
+    string,
+    { kind: "identity" | "soul"; source: string; content: string }[]
+  >();
+  let otherAgent = false;
+  let chats = 0;
+  let messages = 0;
+  let warnedAboutOverflow = false;
 
-  function add(item: ImportItem) {
+  function addChats(source: string, entries: readonly ImportedChat[]) {
+    for (const chat of entries) {
+      if (chats >= 1024 || messages + chat.messages.length > 100_000) {
+        if (!warnedAboutOverflow) {
+          warnings.push(
+            "Skipped whole conversations beyond the preview limit of 1,024 chats or 100,000 messages. Choose fewer files.",
+          );
+          warnedAboutOverflow = true;
+        }
+        continue;
+      }
+      chats++;
+      messages += chat.messages.length;
+      items.push({ kind: "chat", source, ...chat });
+    }
+  }
+
+  function add(item: Exclude<ImportItem, { kind: "chat" }>) {
     if (!item.content.trim()) {
       warnings.push(`${item.source}: skipped empty ${item.kind}.`);
       return;
     }
-    const key = item.kind === "skill" ? `skill:${item.title}` : item.kind;
-    if (seen.has(key)) {
-      const reason =
-        item.kind === "skill"
-          ? "Duplicate skill title. Rename one or select only one."
-          : `Duplicate ${item.kind.toUpperCase()}. Select only one.`;
-      warnings.push(`${item.source}: ${reason}`);
-    }
-    seen.add(key);
     items.push(item);
   }
 
-  for (const file of files) {
-    const source = file.webkitRelativePath || file.name;
-    const kind = fileKind(source);
-    if (kind === null) {
-      skipped++;
+  for (const { file, source, kind } of inputs) {
+    if (kind === "database") {
+      if (journals.has(source)) {
+        warnings.push(
+          `${source}: skipped because state.db-wal may contain newer messages. Close Hermes and select the folder again.`,
+        );
+        continue;
+      }
+      if (!file.webkitRelativePath) {
+        warnings.push(
+          `${source}: use a copy saved after closing Hermes. Newer messages in state.db-wal aren't in this file.`,
+        );
+      }
+      const history = await readHermesHistory(file);
+      for (const warning of history.warnings)
+        warnings.push(`${source}: ${warning}`);
+      addChats(source, history.chats);
       continue;
     }
-    if (++matched > MAX_FILES) {
-      warnings.push("Stopped after 512 matching files. Choose fewer files.");
-      break;
-    }
-    if (file.size > MAX_FILE_BYTES) {
-      warnings.push(`${source}: skipped file over 128 KiB.`);
-      continue;
-    }
-    if (bytes + file.size > MAX_TOTAL_BYTES) {
-      warnings.push("Stopped at the 8 MiB preview limit. Choose fewer files.");
-      break;
-    }
-    bytes += file.size;
     let text: string;
     try {
-      text = decoder.decode(await file.arrayBuffer()).replace(/\r\n?/gu, "\n");
+      text = decoder.decode(await file.arrayBuffer());
     } catch {
       warnings.push(`${source}: could not read as UTF-8 text.`);
       continue;
     }
     if (text.includes("\0")) {
       warnings.push(`${source}: skipped binary data.`);
-    } else if (kind === "skill") {
+      continue;
+    }
+    if (kind === "history") {
+      const agent = /(?:^|\/)agents\/([^/]+)\/sessions\//u.exec(source)?.[1];
+      if (agent !== undefined && agent !== "main") otherAgent = true;
+      const history = readChatImport(text, source);
+      for (const warning of history.warnings) warnings.push(warning);
+      addChats(source, history.chats);
+      continue;
+    }
+    text = text.replace(/\r\n?/gu, "\n");
+    if (kind === "skill") {
       const skill = readSkill(text);
       if (skill === null) {
         warnings.push(`${source}: invalid or unsupported skill front matter.`);
@@ -201,17 +392,51 @@ export async function readBotImport(
           content: prompts.next,
         });
       }
-    } else {
+    } else if (kind === "note") {
+      add({ kind, source, title: file.name.slice(0, -3), content: text });
+    } else if (kind === "memory") {
       add({ kind, source, content: text });
+    } else if (!text.trim()) {
+      warnings.push(`${source}: skipped empty ${kind}.`);
+    } else {
+      const folder = source.slice(0, source.lastIndexOf("/") + 1);
+      const group = personalities.get(folder) ?? [];
+      group.push({ kind, source, content: text });
+      personalities.set(folder, group);
     }
   }
-  if (matched === 0) {
+  // Join only unambiguous siblings, never two personalities or two agents.
+  const souls: ImportItem[] = [];
+  for (const group of personalities.values()) {
+    const identity = group.find((entry) => entry.kind === "identity");
+    const soul = group.find((entry) => entry.kind === "soul");
+    if (group.length === 2 && identity && soul) {
+      souls.push({
+        kind: "soul",
+        source: `${identity.source} + ${soul.source}`,
+        content: `${identity.content}\n\n${soul.content}`,
+      });
+    } else {
+      for (const { source, content } of group)
+        souls.push({ kind: "soul", source, content });
+    }
+  }
+  items.unshift(...souls);
+  for (const item of items) {
+    if (item.kind === "chat" || item.kind === "note") continue;
+    const key = item.kind === "skill" ? `skill:${item.title}` : item.kind;
+    if (seen.has(key)) {
+      const reason =
+        item.kind === "skill"
+          ? "Duplicate skill title. Rename one or select only one."
+          : `Duplicate ${item.kind.toUpperCase()}. Select only one.`;
+      warnings.push(`${item.source}: ${reason}`);
+    }
+    seen.add(key);
+  }
+  if (otherAgent) {
     warnings.push(
-      "No matching files. Choose SOUL.md, MEMORY.md, SKILL.md, manus.py or the agent folder.",
-    );
-  } else if (skipped > 0) {
-    warnings.push(
-      `Skipped ${String(skipped)} other ${skipped === 1 ? "file" : "files"} outside the supported names and folders.`,
+      "Check the OpenClaw agent in each chat's source path. Select only conversations for this bot.",
     );
   }
   return { items, warnings };

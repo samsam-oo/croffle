@@ -255,6 +255,9 @@ function LoadFailed({
  */
 function authorOf(item: Item): string | null {
   switch (item.type) {
+    case "import_user":
+    case "import_assistant":
+      return item.type;
     case "user":
       return `user:${item.actorId.toString()}:${item.botId.toString()}`;
     case "reply":
@@ -535,18 +538,28 @@ function Entry({
     BigInt(key) > arrivals &&
     receipts.at(key, false) === undefined &&
     document.visibilityState !== "hidden";
+  const original =
+    item.type === "import_user" || item.type === "import_assistant";
   // Before the receipt below, which marks the entry as seen.
-  const [fresh] = useState(() => arrives(item.key));
+  const [fresh] = useState(() => !original && arrives(item.key));
   const arriving = fresh && arrivals !== null;
-  // An entry that arrived live shows when this device received it.
+  // An import did not arrive live. Keep each source time, even for two
+  // consecutive messages of one speaker, and never guess a missing time.
   const [time] = useState(() =>
-    receipts.at(item.key, cutoff !== null && BigInt(item.key) > cutoff),
+    original
+      ? item.createdAtMs === 0
+        ? undefined
+        : item.createdAtMs
+      : receipts.at(item.key, cutoff !== null && BigInt(item.key) > cutoff),
   );
   switch (item.type) {
+    case "import_user":
     case "user": {
-      const actor = actorName(item.actorId, engine);
+      const actor = original ? "you" : actorName(item.actorId, engine);
       // A node command stays plain text, exactly as the engine reads it.
-      const { command } = item;
+      const command = item.type === "user" && item.command;
+      const caption =
+        item.images === 0 || (original ? item.text !== "" : worded(item));
       // In a group the bots asked show: those its leading mentions name, else
       // the lead.
       const to =
@@ -604,13 +617,13 @@ function Entry({
                 engine={engine}
                 cursor={BigInt(item.key)}
                 count={item.images}
-                linked={linked && !worded(item)}
+                linked={linked && !caption}
               />
             )}
-            {item.images > 0 && !worded(item) ? null : (
+            {!caption ? null : (
               <MessageText
                 text={item.text}
-                literal={command}
+                literal={original || command}
                 participants={participants}
                 linked={linked}
                 onQuickActions={openActions}
@@ -629,7 +642,9 @@ function Entry({
                 )}
               />
             )}
-            {end && time !== undefined ? <ReceiptTime time={time} /> : null}
+            {(original || end) && time !== undefined ? (
+              <ReceiptTime time={time} original={original} />
+            ) : null}
           </Arrival>
         </li>
       );
@@ -655,8 +670,10 @@ function Entry({
           onQuickActions={openActions}
         />
       );
+    case "import_assistant":
     case "images": {
       const by = group ? speaker(item.botId) : bot;
+      const caption = original ? item.text !== "" : worded(item);
       return (
         <li
           className={cn(
@@ -688,15 +705,18 @@ function Entry({
                 {group ? nameOf(item.botId) : by.name}
               </span>
             ) : null}
-            <ImageGallery
-              engine={engine}
-              cursor={BigInt(item.key)}
-              count={item.images}
-              linked={linked && !worded(item)}
-            />
-            {worded(item) ? (
+            {item.images === 0 ? null : (
+              <ImageGallery
+                engine={engine}
+                cursor={BigInt(item.key)}
+                count={item.images}
+                linked={linked && !caption}
+              />
+            )}
+            {caption ? (
               <MessageText
                 text={item.text}
+                literal={original}
                 participants={participants}
                 linked={linked}
                 onQuickActions={openActions}
@@ -714,7 +734,9 @@ function Entry({
                 )}
               />
             ) : null}
-            {end && time !== undefined ? <ReceiptTime time={time} /> : null}
+            {(original || end) && time !== undefined ? (
+              <ReceiptTime time={time} original={original} />
+            ) : null}
           </Arrival>
         </li>
       );

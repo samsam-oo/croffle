@@ -10,6 +10,8 @@
 //! |--------------|---------------------------|-----------------|
 //! | `shell`      | `{command}`               | [`SHELL`]       |
 //! | `read_file`  | `{path}`                  | [`FILES`]       |
+//! | `read_file_chunk` | `{path, offset, length}` | [`FILES`]   |
+//! | `list_bot_import` | `{folder, history}`   | [`FILES`]      |
 //! | `write_file` | `{path, content}`         | [`FILES`]       |
 //! | `computer`   | `{action}` (see below)    | [`SCREEN`]      |
 //! | `computer_observe` | `{action}` (see below) | [`SCREEN`]   |
@@ -326,6 +328,14 @@ fn tools(scopes: u32, computer_configured: bool, browser_configured: bool) -> Ve
     }
     if scopes & FILES != 0 {
         tools.push(json!({
+            "name": "list_bot_import",
+            "description": "List recognized bot import sources in a relative directory.",
+            "inputSchema": object(json!({
+                "folder": text("Relative directory, or empty for the shared root"),
+                "history": {"type": "boolean", "default": false}
+            }), &["folder"]),
+        }));
+        tools.push(json!({
             "name": "read_file_chunk",
             "description": "Read a bounded raw byte chunk from a file by relative path.",
             "inputSchema": object(json!({
@@ -434,7 +444,7 @@ async fn call(
     let (name, arguments) = tool(params)?;
     let (scope, denied) = match name {
         "shell" => (SHELL, "shell scope is not granted on this node"),
-        "read_file" | "read_file_chunk" | "write_file" => {
+        "read_file" | "read_file_chunk" | "write_file" | "list_bot_import" => {
             (FILES, "files scope is not granted on this node")
         }
         "computer" | "computer_observe" => (SCREEN, "screen scope is not granted on this node"),
@@ -452,6 +462,26 @@ async fn call(
         "read_file" => {
             let [path] = strings(arguments, ["path"])?;
             Ok(Answer::tool(crate::ops::read(root, path).await))
+        }
+        "list_bot_import" => {
+            if arguments
+                .keys()
+                .any(|key| !matches!(key.as_str(), "folder" | "history"))
+            {
+                return Err(Fault::Params("invalid bot import arguments"));
+            }
+            let folder = arguments
+                .get("folder")
+                .and_then(Value::as_str)
+                .ok_or(Fault::Params("invalid bot import folder"))?;
+            let history = match arguments.get("history") {
+                Some(Value::Bool(enabled)) => *enabled,
+                None => false,
+                _ => return Err(Fault::Params("invalid bot import history option")),
+            };
+            Ok(Answer::File(
+                crate::ops::list_bot_import(root, folder, history).await,
+            ))
         }
         "read_file_chunk" => {
             if arguments.len() != 3
@@ -738,20 +768,32 @@ mod tests {
         assert_eq!(names(&ask(SHELL, list.clone(), None).await), ["shell"]);
         assert_eq!(
             names(&ask(FILES, list.clone(), None).await),
-            ["read_file_chunk", "read_file", "write_file"]
+            [
+                "list_bot_import",
+                "read_file_chunk",
+                "read_file",
+                "write_file"
+            ]
         );
         // Whether `browser` is listed depends on this machine's operator
         // settings; the next test covers it without them.
         let scopes = ALL & !BROWSER;
         assert_eq!(
             names(&ask(scopes, list.clone(), None).await),
-            ["shell", "read_file_chunk", "read_file", "write_file"]
+            [
+                "shell",
+                "list_bot_import",
+                "read_file_chunk",
+                "read_file",
+                "write_file"
+            ]
         );
         let driver = Driver::new("/nonexistent/cua-driver".into(), std::time::Duration::ZERO);
         assert_eq!(
             names(&ask(scopes, list.clone(), Some(&driver)).await),
             [
                 "shell",
+                "list_bot_import",
                 "read_file_chunk",
                 "read_file",
                 "write_file",
@@ -762,6 +804,7 @@ mod tests {
         assert_eq!(
             names(&ask(SCREEN | FILES, list.clone(), Some(&driver)).await),
             [
+                "list_bot_import",
                 "read_file_chunk",
                 "read_file",
                 "write_file",
@@ -771,14 +814,26 @@ mod tests {
         );
         assert_eq!(
             names(&ask(SHELL | FILES, list.clone(), Some(&driver)).await),
-            ["shell", "read_file_chunk", "read_file", "write_file"]
+            [
+                "shell",
+                "list_bot_import",
+                "read_file_chunk",
+                "read_file",
+                "write_file"
+            ]
         );
         assert!(names(&ask(SCREEN, list, None).await).is_empty());
     }
 
     #[test]
     fn the_browser_needs_its_scope_and_backend() {
-        let files = ["shell", "read_file_chunk", "read_file", "write_file"];
+        let files = [
+            "shell",
+            "list_bot_import",
+            "read_file_chunk",
+            "read_file",
+            "write_file",
+        ];
         let screen = ["computer", "computer_observe"];
         for (scopes, computer, browser, expected) in [
             (BROWSER, false, true, vec!["browser"]),
@@ -873,6 +928,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bot_import_uses_file_frames_and_requires_explicit_history() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        std::fs::write(root.join("SOUL.md"), "hello").expect("soul");
+        std::fs::write(root.join("history.json"), "[]").expect("history");
+        let request = tools_call("list_bot_import", json!({"folder": ""}));
+        let answer = respond(&root, FILES, 7, &request.to_string(), None).await;
+        assert!(answer.file);
+        assert_eq!(
+            parse(&answer.text)["result"]["content"][0]["text"],
+            answer.image.len().to_string()
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer.image).expect("manifest"),
+            json!({"files": [{"path": "SOUL.md", "size": 5}]})
+        );
+
+        for args in [
+            json!({"folder": "../outside", "history": true}),
+            json!({"folder": "", "history": "true"}),
+            json!({"folder": "", "command": "ls"}),
+        ] {
+            let request = tools_call("list_bot_import", args);
+            let failed = respond(&root, FILES, 7, &request.to_string(), None).await;
+            assert!(failed.image.is_empty());
+            let parsed = parse(&failed.text);
+            assert!(parsed["result"]["isError"] == true || parsed["error"].is_object());
+        }
+    }
+
+    #[tokio::test]
     async fn file_chunk_tool_preserves_binary_and_rejects_malformed_ranges() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let bytes = [0, 0xff, 0x80, b'\n', 0, 0x7f];
@@ -919,6 +1005,12 @@ mod tests {
             (
                 "read_file",
                 json!({"path": "a.txt"}),
+                FILES,
+                "files scope is not granted on this node",
+            ),
+            (
+                "list_bot_import",
+                json!({"folder": "", "history": true}),
                 FILES,
                 "files scope is not granted on this node",
             ),

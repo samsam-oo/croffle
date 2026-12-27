@@ -7,7 +7,8 @@
 //! [`crate::api`]), `GET`/`POST /api/people`, `GET /api/people/pending` and
 //! machine-only `POST /api/people/exchange` (see [`crate::people`]),
 //! `GET /api/nodes` and
-//! `POST /api/nodes/{id}/scopes` and `POST /api/nodes/{id}/name` (see
+//! `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/bot-import`
+//! and `POST /api/nodes/{id}/name` (see
 //! [`crate::nodes`]), `GET /ws` (see [`crate::socket`]),
 //! `GET /api/nodes/{id}/screen` (see [`crate::viewer`]),
 //! `GET /api/browser/{bot}` and `GET /api/nodes/{id}/browser/{bot}` (see
@@ -66,6 +67,7 @@
 //! `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
 //! `/api/ai/dreams`, bounded by [`MAX_IDEA_BYTES`],
 //! `/api/nodes/{id}/scopes`, bounded by [`MAX_NODE_GRANT_BYTES`],
+//! `/api/nodes/{id}/bot-import`, bounded by [`MAX_NODE_IMPORT_BYTES`],
 //! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/notifications`
 //! and `/api/notifications/web`,
 //! bounded by [`MAX_NOTIFICATIONS_BYTES`], `/api/inbox`, bounded by
@@ -96,7 +98,9 @@
 //! integration provider, bounded by [`INTEGRATIONS_TIMEOUT`],
 //! `POST /api/channels`, which waits for a chat platform, bounded by
 //! [`CHANNELS_TIMEOUT`], `POST /api/pair`, which can provision a
-//! workspace, bounded by [`ACCOUNTS_TIMEOUT`], `POST /api/people`, which can wait for AI and the
+//! workspace, bounded by [`ACCOUNTS_TIMEOUT`], the two import routes,
+//! bounded by [`BOT_IMPORT_TIMEOUT`] and [`NODE_IMPORT_TIMEOUT`],
+//! `POST /api/people`, which can wait for AI and the
 //! room host, bounded by [`PEOPLE_TIMEOUT`], `POST /api/chat/tree`, whose Organize waits for
 //! the helper AI, bounded by [`TREE_TIMEOUT`], `POST /api/manage`, which may
 //! run any of these, bounded by [`MANAGE_TIMEOUT`], `POST /mcp`, bounded
@@ -141,8 +145,12 @@ pub const MAX_URI_LEN: usize = 2048;
 pub const MAX_JSON_BYTES: usize = 1024;
 /// Largest JSON body of `POST /api/documents` or `POST /api/bots/profile`, in bytes.
 pub const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
-/// Largest JSON body of `POST /api/bots/import`, in bytes.
-pub const MAX_BOT_IMPORT_BYTES: usize = 1024 * 1024;
+/// Largest JSON body of `POST /api/bots/import` with chats or notes, in bytes.
+pub const MAX_BOT_IMPORT_BYTES: usize = 32 * 1024 * 1024;
+/// Imports of only personality, memory and skills retain their smaller bound.
+pub(crate) const MAX_BOT_PROFILE_IMPORT_BYTES: usize = 1024 * 1024;
+/// The selected folder and optional file path of a node preview.
+pub(crate) const MAX_NODE_IMPORT_BYTES: usize = 8 * 1024;
 /// Largest accepted JSON request body of `POST /api/ai/settings`, in bytes:
 /// a bot's largest AI order ([`MAX_STEPS`](crate::settings::MAX_STEPS)
 /// steps of the longest provider, account IDs, models, and efforts, all in
@@ -198,6 +206,10 @@ pub const MAX_AUTHORIZE_URI_LEN: usize = 8 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Accepting a member invitation can create and migrate a PostgreSQL database.
 pub const ACCOUNTS_TIMEOUT: Duration = Duration::from_secs(60);
+/// Receive the reviewed history, check pictures and commit the import.
+const BOT_IMPORT_TIMEOUT: Duration = Duration::from_secs(120);
+/// A node preview can transfer a database in chunks over the node link.
+const NODE_IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
 /// Upper bound for `POST /api/mcp/oauth` and its redirect target, which
 /// contact an MCP server's authorization server.
 pub const MCP_OAUTH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -241,7 +253,7 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
 ];
 
 /// Routes that accept a JSON body with `POST`, besides
-/// `/api/nodes/{id}/scopes`, `/api/nodes/{id}/name`, and
+/// `/api/nodes/{id}/scopes`, `/api/nodes/{id}/name`, `/api/nodes/{id}/bot-import`, and
 /// `/api/devices/{id}/revoke`.
 const JSON_ROUTES: &[&str] = &[
     "/api/pair",
@@ -516,6 +528,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/nodes/{id}/name",
             post(account(nodes::set_name)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/nodes/{id}/bot-import",
+            post(account(nodes::bot_import)).fallback(method_not_allowed),
         )
         .route(
             "/api/nodes/{id}/screen",
@@ -985,6 +1001,8 @@ async fn harden(request: Request, next: Next) -> Response {
 /// server, [`INTEGRATIONS_TIMEOUT`] for the one that waits for an
 /// integration provider, [`CHANNELS_TIMEOUT`] for the one that waits for a
 /// chat platform, [`ACCOUNTS_TIMEOUT`] for account provisioning,
+/// [`BOT_IMPORT_TIMEOUT`] for importing reviewed data and
+/// [`NODE_IMPORT_TIMEOUT`] for node previews,
 /// [`PEOPLE_TIMEOUT`] for shared room changes,
 /// [`TREE_TIMEOUT`] for chat tree changes,
 /// [`MANAGE_TIMEOUT`] for approved management requests,
@@ -1003,6 +1021,10 @@ fn time_limit(request: &Request) -> Duration {
         CHANNELS_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/pair" {
         ACCOUNTS_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/bots/import" {
+        BOT_IMPORT_TIMEOUT
+    } else if request.method() == Method::POST && numbered(path, "/api/nodes/", "/bot-import") {
+        NODE_IMPORT_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/people" {
         PEOPLE_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/chat/tree" {
@@ -1060,14 +1082,15 @@ fn accepts_body(request: &Request) -> bool {
         })
 }
 
+fn numbered(path: &str, prefix: &str, suffix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Largest body the `POST` route `path` takes, or `None` for a route that
 /// takes no body.
 fn body_limit(path: &str) -> Option<usize> {
-    let numbered = |prefix: &str, suffix: &str| {
-        path.strip_prefix(prefix)
-            .and_then(|rest| rest.strip_suffix(suffix))
-            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-    };
     if matches!(path, "/api/documents" | "/api/bots/profile") {
         Some(MAX_DOCUMENT_BYTES)
     } else if path == "/api/bots/import" {
@@ -1110,11 +1133,13 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_OAUTH_BYTES)
     } else if ingress::is_hook(path) {
         Some(channels::webhook::MAX_BYTES)
-    } else if numbered("/api/nodes/", "/scopes") {
+    } else if numbered(path, "/api/nodes/", "/scopes") {
         Some(MAX_NODE_GRANT_BYTES)
+    } else if numbered(path, "/api/nodes/", "/bot-import") {
+        Some(MAX_NODE_IMPORT_BYTES)
     } else if JSON_ROUTES.contains(&path)
-        || numbered("/api/nodes/", "/name")
-        || numbered("/api/devices/", "/revoke")
+        || numbered(path, "/api/nodes/", "/name")
+        || numbered(path, "/api/devices/", "/revoke")
     {
         Some(MAX_JSON_BYTES)
     } else {

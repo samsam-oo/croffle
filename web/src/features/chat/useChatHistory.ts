@@ -452,6 +452,27 @@ function dropEnd(events: readonly ChatEvent[]): readonly ChatEvent[] {
   return cut === -1 ? events : events.slice(0, cut);
 }
 
+const IMPORT_PARTS: Readonly<Record<string, true>> = {
+  import_user_part: true,
+  import_assistant_part: true,
+};
+
+/**
+ * With older events offscreen, the first imported message may be missing
+ * any number of chunks, even when only its final event is here. Hold it
+ * back until we have the preceding event or the start of this session.
+ */
+function leadingImport(events: readonly ChatEvent[]): number {
+  for (const [index, event] of events.entries()) {
+    if (IMPORT_PARTS[event.kind] !== true) {
+      return event.kind === "import_user" || event.kind === "import_assistant"
+        ? index + 1
+        : 0;
+    }
+  }
+  return events.length;
+}
+
 function build(
   state: State,
   live: readonly ChatEvent[],
@@ -509,7 +530,11 @@ function build(
   const target = state.seek?.at;
   const whole =
     target !== undefined && held.some((event) => event.cursor === target);
-  let events = older && !whole ? dropFront(held) : held;
+  const hidden = older ? leadingImport(held) : 0;
+  let events = hidden > 0 ? held.slice(hidden) : held;
+  if (older && !whole) {
+    events = dropFront(events);
+  }
   // Apart from the live tail the window shows only what it holds; one
   // reaching the start already holds every marker.
   if (state.newer) {
@@ -558,7 +583,9 @@ function sparse(view: View): boolean {
   return (
     view.older &&
     !view.full &&
-    (countUpTo(view.held, PAGE) < PAGE || leadingTool(view.held) !== undefined)
+    (countUpTo(view.held, PAGE) < PAGE ||
+      leadingImport(view.held) === view.held.length ||
+      leadingTool(view.held) !== undefined)
   );
 }
 
@@ -744,7 +771,10 @@ function startSeek(
   paged: boolean,
 ): State {
   const { state, held, tail } = view;
-  const event = held.find(({ cursor }) => cursor === seek.cursor);
+  const event = held.find(
+    ({ cursor }, index) =>
+      cursor === seek.cursor && (!view.older || index >= leadingImport(held)),
+  );
   // Pending approvals older than the live window are pinned in front of
   // it. Opening their historical page instead would disable the decision.
   const at =
@@ -1094,6 +1124,35 @@ export function useChatHistory(
     }
     let active = true;
     const last = latest.current.last;
+    // An import can span 65 events. A page of 40 chunks alone advances
+    // neither the visible edge nor a link to the final chunk. Take the
+    // adjacent page as well to reach the message boundary.
+    const load: Load = async (page) => {
+      const result = await history(sessionId, page);
+      const { events } = result;
+      const before = "before" in page;
+      const edge = before ? events[0] : events.at(-1);
+      if (
+        !active ||
+        !result.more ||
+        edge === undefined ||
+        (before
+          ? leadingImport(events) !== events.length
+          : events.some(({ kind }) => IMPORT_PARTS[kind] !== true))
+      ) {
+        return result;
+      }
+      const next = await history(
+        sessionId,
+        before ? { before: edge.cursor } : { after: edge.cursor },
+      );
+      return {
+        events: before
+          ? [...next.events, ...events]
+          : [...events, ...next.events],
+        more: next.more,
+      };
+    };
     if (asked === "target") {
       const settle = (change: (now: View) => State) => {
         if (active) {
@@ -1102,7 +1161,6 @@ export function useChatHistory(
           setState((prev) => (prev === now.state ? next : prev));
         }
       };
-      const load: Load = (page) => history(sessionId, page);
       const reached = latest.current.state.seek?.reached;
       const started =
         reached === undefined
@@ -1129,7 +1187,7 @@ export function useChatHistory(
       };
     }
     const page = asked === "newer" ? { after: cursor } : { before: cursor };
-    history(sessionId, page).then(
+    load(page).then(
       (result) => {
         if (!active) {
           return;

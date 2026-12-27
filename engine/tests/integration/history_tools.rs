@@ -214,6 +214,53 @@ fn ids(list: &Value) -> Vec<i64> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn imported_messages_join_only_their_own_parts_and_have_no_inferred_reply_links() {
+    let mut setup = Setup::start().await;
+    let foreign = setup
+        .add_to(
+            setup.other_bot,
+            setup.other_session,
+            "import_user",
+            "blue elsewhere",
+        )
+        .await;
+    let part = setup.add("import_user_part", "blue").await;
+    let ask = setup.add("import_user", "berry").await;
+    let next = setup.add("import_user", "blue sky").await;
+    let reply_part = setup.add("import_assistant_part", "Bluebe").await;
+    let reply = setup.add("import_assistant", "rry pie").await;
+    let photo = setup.picture(setup.bot, "import_assistant", "", 2).await;
+    let current = setup.add("user", "blue today").await;
+    setup.run(&current.to_string()).await;
+    let late = setup.add("import_user", "blue too late").await;
+
+    let found = setup.search(json!({"op":"search", "q":"blueberry"})).await;
+    assert_eq!(hits(&found), [assistant(reply), user(ask)]);
+    assert_eq!(found["results"][0]["snippet"], "Blueberry pie");
+    assert_eq!(found["results"][0]["reply_to"], Value::Null);
+    let found = setup.search(json!({"op":"search", "q":"blue"})).await;
+    assert_eq!(hits(&found), [assistant(reply), user(next), user(ask)]);
+    let read = setup.search(json!({"op":"read", "id":reply_part})).await;
+    assert_eq!(read["message"]["id"], reply);
+    assert_eq!(read["message"]["text"], "Blueberry pie");
+    assert_eq!(ids(&read["before"]), [ask, next]);
+    assert_eq!(read["before"][1]["preview"], "blue sky");
+    assert_eq!(ids(&read["after"]), [photo]);
+    assert_eq!(read["after"][0]["images"], 2);
+    let read = setup
+        .search(json!({"op":"read", "id":part, "offset":4}))
+        .await;
+    assert_eq!(read["message"]["text"], "berry");
+    for hidden in [foreign, late] {
+        assert_eq!(
+            setup.call(json!({"op":"read", "id":hidden})).await,
+            Err(Fault::Invalid)
+        );
+    }
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn history_sees_only_finished_turns_before_the_current_message() {
     let mut setup = Setup::start().await;
     // A successful turn with streamed pieces and a tool call.
@@ -500,6 +547,8 @@ async fn concurrent_group_replies_are_paired_by_bot() {
     .await
     .expect("add group");
 
+    // An imported private transcript must not be exposed to group members.
+    let private = setup.say(lead, "import_user", "bravo private import").await;
     // A finished batch: the second member started after the lead and
     // finished first, its long reply split in parts.
     let asked = setup.say(lead, "user", "@all 계획을 알려줘").await;
@@ -544,6 +593,10 @@ async fn concurrent_group_replies_are_paired_by_bot() {
     .expect("lease group");
 
     // Each reply joins only its own bot's parts.
+    assert_eq!(
+        setup.call(json!({"op":"read", "id":private})).await,
+        Err(Fault::Invalid)
+    );
     let found = setup.search(json!({"op": "search", "q": "bravo"})).await;
     assert_eq!(hits(&found), [assistant(bravo)]);
     let found = setup.search(json!({"op": "search", "q": "alpha"})).await;
