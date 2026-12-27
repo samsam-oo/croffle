@@ -1,6 +1,8 @@
 # 0208 — Bring bots for this chat only
 
 - Status: proposed
+- Keeping existing instructions in item 2 superseded by
+  [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Item 2 superseded in part by [0223](0223-asking-through-your-bot.md)
   (proposed): room-only access includes delegation in that room.
 - Confirmation in item 3 superseded by [0217](0217-add-in-one-step.md)

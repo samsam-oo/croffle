@@ -1,6 +1,8 @@
 # 0195 — Share bots in Friends
 
 - Status: proposed
+- Private instructions in items 2–3 superseded by
+  [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Item 2 superseded in part by [0223](0223-asking-through-your-bot.md)
   (proposed): sharing includes questions through the friend's bot.
 - Item 3 superseded in part by [0208](0208-bots-for-this-chat-only.md)

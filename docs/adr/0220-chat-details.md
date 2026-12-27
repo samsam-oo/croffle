@@ -1,6 +1,8 @@
 # 0220 — Chat details
 
 - Status: proposed
+- Retaining private rules and Friends instructions superseded by
+  [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner direction: open a separate page from the group title and remove

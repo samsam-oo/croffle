@@ -31,9 +31,8 @@ pub(super) async fn load(state: &AppState, headers: &HeaderMap) -> Result<Respon
     Ok(response)
 }
 
-// Only a grant's author sees its revision. A friend's rule-only edit must
-// not even invalidate the recipient's cache. Include the frozen label in
-// case revocation and a new grant for the same bot happened between polls.
+// Include the frozen label in case revocation and a new grant for the
+// same bot happened between polls.
 async fn validator(db: &mut PgConnection, me: &str) -> Result<HeaderValue, Fault> {
     let stamp: String = sqlx::query_scalar(
         "SELECT COALESCE(json_agg((c.id, c.relation, c.revision, \
@@ -50,15 +49,13 @@ async fn validator(db: &mut PgConnection, me: &str) -> Result<HeaderValue, Fault
     .await?
     .ok_or(Fault::Forbidden)?;
     let digest = Sha256::new()
-        .chain_update(b"social-v2:")
+        .chain_update(b"social-v3:")
         .chain_update(me)
         .chain_update(stamp)
         .finalize();
     HeaderValue::from_str(&format!("W/\"{}\"", hex::encode(digest))).map_err(|_| Fault::Unavailable)
 }
 
-// Project both directions separately. Only the owner's array contains rules;
-// an incoming grant publishes only the bot's label and ID.
 const CONTACTS: &str = "\
     SELECT json_build_object('contacts', COALESCE(json_agg(contact ORDER BY username), '[]'))::text \
     FROM ( \
@@ -67,7 +64,7 @@ const CONTACTS: &str = "\
                 'id', s.bot_id, 'name', s.bot_name) ORDER BY s.bot_id) \
                 FROM croffle.bot_shares s WHERE s.owner_id = c.id AND s.friend_id = $1), '[]') AS bots, \
             COALESCE((SELECT json_agg(json_build_object( \
-                'bot_id', s.bot_id, 'rules', s.rules) ORDER BY s.bot_id) \
+                'bot_id', s.bot_id) ORDER BY s.bot_id) \
                 FROM croffle.bot_shares s WHERE s.owner_id = $1 AND s.friend_id = c.id), '[]') AS sharing \
         FROM croffle.social_contacts c WHERE c.me = $1 \
     ) AS contact";

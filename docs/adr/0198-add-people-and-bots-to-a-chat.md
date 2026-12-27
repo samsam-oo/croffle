@@ -1,6 +1,8 @@
 # 0198 — Add people and bots to a chat
 
 - Status: proposed
+- Keeping room rules in item 1 superseded by
+  [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Confirmation in item 1 superseded by [0217](0217-add-in-one-step.md)
   (proposed).
 - Item 2 superseded in part by [0208](0208-bots-for-this-chat-only.md)

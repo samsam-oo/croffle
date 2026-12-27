@@ -8,14 +8,10 @@ async fn fresh_chat_combines_standing_and_room_only_access_per_bot_and_listener(
     let [maps, planner, journal] = bots(&bob, ["Maps", "Planner", "Journal"]).await;
     assert_eq!(scout, maps);
     assert_eq!(guide, planner);
-    let old_scout = grant(&scout, "Never give exact addresses.");
-    let old_guide = grant(&guide, "Do not name past clients.");
-    alice.post(SOCIAL, &share(&bob, &[&old_scout])).await;
-    alice.post(SOCIAL, &share(&carol, &[&old_guide])).await;
-    let routes = grant(&maps, "Public trails only.");
-    let dates = grant(&planner, "Only next week.");
-    bob.post(SOCIAL, &share(&alice, &[&routes, &dates])).await;
-    bob.post(SOCIAL, &share(&carol, &[&routes])).await;
+    alice.post(SOCIAL, &grant(&bob, &[&scout])).await;
+    alice.post(SOCIAL, &grant(&carol, &[&guide])).await;
+    bob.post(SOCIAL, &grant(&alice, &[&maps, &planner])).await;
+    bob.post(SOCIAL, &grant(&carol, &[&maps])).await;
 
     let group = json!({"op":"chat", "fresh":true, "title":"Trip", "bot_id":null, "bot_ids":[guide, scout],
         "members":[{"user":bob.user, "bot_id":null, "bot_ids":[planner, maps]},
@@ -26,11 +22,9 @@ async fn fresh_chat_combines_standing_and_room_only_access_per_bot_and_listener(
     assert_eq!(alice.get(SOCIAL).await, before);
     assert_eq!(
         contact(&bob.get(SOCIAL).await, &carol)["sharing"],
-        json!([routes])
+        json!([{"bot_id":maps}])
     );
-    let restricted = grant(&planner, "No weekends.");
-    bob.post(SOCIAL, &share(&carol, &[&routes, &restricted]))
-        .await;
+    bob.post(SOCIAL, &grant(&carol, &[&planner])).await;
 
     let mut obsolete = group.clone();
     obsolete["shares"] = json!([{"bot_id":guide,"users":[bob.user]},
@@ -51,8 +45,11 @@ async fn fresh_chat_combines_standing_and_room_only_access_per_bot_and_listener(
 
     let id = &alice.post(SOCIAL, &group).await["room"];
     let after = alice.get(SOCIAL).await;
-    assert_eq!(contact(&after, &bob)["sharing"], json!([old_scout]));
-    assert_eq!(contact(&after, &carol)["sharing"], json!([old_guide]));
+    assert_eq!(contact(&after, &bob)["sharing"], json!([{"bot_id":scout}]));
+    assert_eq!(
+        contact(&after, &carol)["sharing"],
+        json!([{"bot_id":guide}])
+    );
     assert_eq!(
         contact(&bob.get(SOCIAL).await, &alice)["bots"],
         json!([{"id":scout,"name":"Scout"}])
@@ -87,21 +84,24 @@ async fn fresh_chat_combines_standing_and_room_only_access_per_bot_and_listener(
         );
         assert!(member(timeline, &carol).get("bots").is_none());
         assert_eq!(timeline["messages"][0]["text"], "Meet here");
-        let visible = snapshot.to_string();
-        for private in [
-            "Journal",
-            "Never give exact addresses.",
-            "Only next week.",
-            "Do not name past clients.",
-        ] {
-            assert!(!visible.contains(private));
-        }
+        assert!(!snapshot.to_string().contains("Journal"));
     }
 
-    // Removing just Bob's second grant to a silent listener closes the whole room for good.
-    bob.post(SOCIAL, &share(&carol, &[&routes])).await;
-    bob.post(SOCIAL, &share(&carol, &[&routes, &restricted]))
-        .await;
+    // A concurrent grant must neither undo revocation nor drop unrelated access.
+    let remove = revoke(&carol, &planner);
+    let add = grant(&carol, &[&journal]);
+    tokio::join!(bob.post(SOCIAL, &remove), bob.post(SOCIAL, &add));
+    assert_eq!(bob.write(SOCIAL, &remove).await.status, 409);
+    let current = bob.get(SOCIAL).await;
+    let sharing = contact(&current, &carol)["sharing"]
+        .as_array()
+        .expect("grants");
+    assert_eq!(sharing.len(), 2);
+    for bot in [&maps, &journal] {
+        assert!(sharing.contains(&json!({"bot_id":bot})));
+    }
+    // Restoring Planner does not reopen the room.
+    bob.post(SOCIAL, &grant(&carol, &[&planner])).await;
     alice.deny(PEOPLE, &send(id, None, "Too late", false)).await;
     let history = carol.get(PEOPLE).await;
     assert_eq!(room(&history, id)["status"], "closed");
@@ -122,9 +122,8 @@ async fn fresh_chats_keep_separate_histories_and_leave_message_and_ask_reuse_alo
     chat["bot_ids"] = json!([guide, maps]);
     alice.deny(SOCIAL, &chat).await;
     chat["fresh"] = json!(true);
-    let grants = [grant(&guide, ""), grant(&maps, "")];
-    alice.post(SOCIAL, &share(&bob, &grants.each_ref())).await;
-    bob.post(SOCIAL, &share(&alice, &grants.each_ref())).await;
+    alice.post(SOCIAL, &grant(&bob, &[&guide, &maps])).await;
+    bob.post(SOCIAL, &grant(&alice, &[&scout, &routes])).await;
 
     let mut reverse = dm(&alice);
     reverse["members"][0]["bot_ids"] = json!([maps, guide]);
@@ -237,10 +236,8 @@ async fn direct_chats_and_all_targets_distinguish_every_owner_and_bot() {
     friends(&alice, &bob, "bob").await;
     let mine = bots(&alice, ["Scout", "Guide", "Maps", "Planner", "Artist"]).await;
     let his = bots(&bob, ["Scout", "Guide", "Maps", "Planner"]).await;
-    let outgoing = mine.each_ref().map(|id| grant(id, ""));
-    let incoming = his.each_ref().map(|id| grant(id, ""));
-    alice.post(SOCIAL, &share(&bob, &outgoing.each_ref())).await;
-    bob.post(SOCIAL, &share(&alice, &incoming.each_ref())).await;
+    alice.post(SOCIAL, &grant(&bob, &mine.each_ref())).await;
+    bob.post(SOCIAL, &grant(&alice, &his.each_ref())).await;
     let chat = |peer: &Device, own: &[Value], other: &[Value]| {
         json!({"op":"chat", "title":"",
         "bot_id":null, "bot_ids":own,"members":[{"user":peer.user,"bot_id":null,"bot_ids":other}]})
@@ -331,8 +328,7 @@ async fn direct_chats_and_all_targets_distinguish_every_owner_and_bot() {
         assert!(question.get("author_bot").is_none());
     }
     assert_eq!(room(&snapshot, &other["room"])["messages"], json!([]));
-    let keep = [&outgoing[0], &outgoing[1], &outgoing[2], &outgoing[4]];
-    alice.post(SOCIAL, &share(&bob, &keep)).await;
+    alice.post(SOCIAL, &revoke(&bob, &mine[3])).await;
     bob.deny(PEOPLE, &send(id, None, "Closed", false)).await;
     bob.post(PEOPLE, &send(&other["room"], None, "Still open", false))
         .await;

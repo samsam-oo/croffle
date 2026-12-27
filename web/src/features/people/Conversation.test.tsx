@@ -14,6 +14,7 @@ import type {
   Local,
   Message,
   Pending,
+  Result,
   RoomProps,
   User,
 } from "./types";
@@ -21,7 +22,6 @@ import type {
 const local: Local = {
   me: "lea",
   bot_id: 1,
-  rules: "Only share meeting times.",
   revision: 1,
   room: {
     id: "room",
@@ -40,8 +40,6 @@ const local: Local = {
 const group: Local = {
   ...local,
   local: true,
-  rules: "",
-  bot_rules: { "1": "Discuss dates only.", "2": "Share lunch plans." },
   room: {
     ...local.room,
     members: [
@@ -77,7 +75,6 @@ const pending: Pending = {
   requester: "kai",
   via_bot: true,
   draft: "Maybe noon.",
-  rule: "Share lunch plans.",
 };
 
 const question: Message = {
@@ -105,6 +102,14 @@ function setup() {
     user: userEvent.setup(),
     props: { run, local, busy: false, pending: [pending] },
   };
+}
+
+function delayedResult() {
+  let complete!: (value: Result) => void;
+  const promise = new Promise<Result>((resolve) => {
+    complete = resolve;
+  });
+  return { promise, complete };
 }
 
 function phoneChat(room: Local) {
@@ -137,7 +142,6 @@ describe("Direct bot conversation", () => {
     ...local,
     local: true,
     bot_id: null,
-    rules: "",
     room: {
       ...local.room,
       direct: true,
@@ -421,7 +425,7 @@ describe("Direct bot conversation", () => {
   it("lets the owner review only the request and names the sole recipient", async () => {
     const { props, user } = setup();
     const owner = { ...direct, me: "kai", bot_id: 2 };
-    const request = { ...pending, requester: "lea", via_bot: false };
+    const request = { ...pending, requester: "lea", via_bot: false, draft: "" };
     const review = { ...props, local: owner, pending: [request] };
     render(
       <>
@@ -438,14 +442,19 @@ describe("Direct bot conversation", () => {
       "Reply visible only to Lea.",
     );
     expect(screen.queryByText(/everyone/iu)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    const reply = screen.getByRole("textbox", { name: "Bot reply" });
+    expect(reply).toHaveValue("");
+    const allow = screen.getByRole("button", { name: "Allow once" });
+    expect(allow).toBeDisabled();
+    await user.type(reply, "Noon.");
+    await user.click(allow);
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
       op: "resolve",
       room: request.room,
       request: request.request,
       action: "once",
-      text: request.draft,
-      rule: "",
+      text: "Noon.",
     });
   });
 });
@@ -1019,13 +1028,8 @@ describe("Shared conversation", () => {
 
   it("glides a send past an intervening bot post even when its reply arrives together", async () => {
     const { user, run, log, poll } = phoneChat(local);
-    let complete: ((value: { text?: string }) => void) | undefined;
-    run.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          complete = resolve;
-        }),
-    );
+    const { promise, complete } = delayedResult();
+    run.mockReturnValueOnce(promise);
     const field = screen.getByRole("textbox");
     await user.type(field, `@Scout ${question.text}{Enter}`);
     const botPost = { ...question, id: "delegated" };
@@ -1045,8 +1049,8 @@ describe("Shared conversation", () => {
     fireEvent(bubble, new Event("animationcancel", { bubbles: true }));
     expect(bubble).not.toHaveClass("max-lg:animate-send-in");
     await act(async () => {
-      complete?.({});
-      await Promise.resolve();
+      complete({});
+      await promise;
     });
   });
 
@@ -1314,9 +1318,8 @@ describe("Shared conversation", () => {
     );
     expect(screen.queryByRole("log")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByText(/Sharing instructions/u)).toBeNull();
     expect(
-      screen.queryByDisplayValue(/Discuss dates only|Share lunch plans/u),
+      screen.queryByText(/Sharing instructions|Private instructions/u),
     ).toBeNull();
     const members = details.getByRole("list", { name: "Members" });
     const rows = within(members).getAllByRole("listitem");
@@ -1382,7 +1385,7 @@ describe("Shared conversation", () => {
     expect(screen.getByRole("log")).not.toHaveTextContent(pending.question);
     await user.click(screen.getByRole("button", { name: /Chat details/u }));
     expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
-    expect(screen.queryByDisplayValue(local.rules)).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Back to chat" }));
     await user.click(await screen.findByRole("button", { name: "Decline" }));
     expect(message).toHaveValue("Public note");
@@ -1392,7 +1395,6 @@ describe("Shared conversation", () => {
       room: "room",
       request: "first",
       text: "",
-      rule: "",
     });
   });
 
@@ -1517,7 +1519,7 @@ describe("Delegation in a private bot chat", () => {
       { id: 1, name: "Scout" },
       { id: 2, name: "Owl" },
     ],
-    sharing: [{ bot_id: 1, rules: "Only free times" }],
+    sharing: [{ bot_id: 1 }],
   };
 
   function direct() {
@@ -1683,107 +1685,56 @@ describe("Delegation in a private bot chat", () => {
 });
 
 describe("Private inbox", () => {
-  it("reviews the exact sender and destination and checks rule capacity only for the answering bot", async () => {
+  it("reviews the exact sender and answering bot even when names and IDs overlap", async () => {
     const { props, user } = setup();
     const item = { ...pending, author_bot: 1, target_bot: 2 };
-    render(
-      <Inbox
-        {...props}
-        pending={[item]}
-        local={{ ...group, bot_rules: { "1": "", "2": "a".repeat(4090) } }}
-      />,
-    );
+    render(<Inbox {...props} pending={[item]} local={group} />);
     const request = screen.getByRole("article");
     expect(request).toHaveTextContent("Note · How should I answer?");
     expect(request).toHaveTextContent("Bot Echo (2) · Kai asked in Weekend");
-    await user.click(
-      screen.getByRole("checkbox", { name: "Always allow in this room" }),
-    );
-    expect(screen.getByRole("button", { name: "Allow always" })).toBeDisabled();
-    await user.clear(
-      screen.getByRole("textbox", { name: "Rule to add for this room" }),
-    );
-    await user.type(
-      screen.getByRole("textbox", { name: "Rule to add for this room" }),
-      "Time",
-    );
-    await user.click(screen.getByRole("button", { name: "Allow always" }));
+    await user.click(screen.getByRole("button", { name: "Allow once" }));
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
       op: "resolve",
       room: "room",
       request: "first",
-      action: "always",
+      action: "once",
       text: pending.draft,
-      rule: "Time",
     });
   });
 
-  it("previews private instructions without granting anything, then shares exactly the edited reply once", async () => {
+  it("shares exactly the edited reply once without instructions, previews or standing rules", async () => {
     const { props, user } = setup();
-    props.run.mockResolvedValueOnce({ text: "At one." });
     render(<Inbox {...props} />);
     const request = screen.getByRole("article");
     expect(request).toHaveTextContent("Bot Scout · Kai asked in Weekend");
     expect(request).toHaveTextContent("Ben + bot Owl");
-    expect(screen.getByRole("textbox")).toHaveValue(pending.draft);
-    await user.click(screen.getByRole("button", { name: "Give instructions" }));
-    await user.type(
-      screen.getByRole("textbox", { name: "Private instructions" }),
-      "After my appointment",
-    );
-    await user.click(screen.getByRole("button", { name: "Preview reply" }));
+    expect(request).not.toHaveTextContent(/instructions|preview|always|rule/iu);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    const reply = screen.getByRole("textbox");
+    expect(reply).toHaveAccessibleName("Bot reply to everyone");
+    expect(reply).toHaveValue(pending.draft);
+    const allow = screen.getByRole("button", { name: "Allow once" });
+    await user.clear(reply);
+    expect(allow).toBeDisabled();
+    fireEvent.change(reply, { target: { value: "日".repeat(1400) } });
+    expect(screen.getByRole("alert")).toHaveTextContent("4,096");
+    expect(allow).toBeDisabled();
+    await user.clear(reply);
+    await user.type(reply, "At one. Tomorrow.");
+    expect(props.run).not.toHaveBeenCalled();
+    await user.click(allow);
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
-      op: "preview",
-      room: "room",
-      request: "first",
-      text: "After my appointment",
-    });
-    const reply = screen.getByRole("textbox", {
-      name: "Bot reply to everyone",
-    });
-    expect(reply).toHaveValue("At one.");
-    await user.type(reply, " Tomorrow.");
-    await user.click(screen.getByRole("button", { name: "Allow once" }));
-    expect(props.run).toHaveBeenLastCalledWith({
       op: "resolve",
       action: "once",
       room: "room",
       request: "first",
       text: "At one. Tomorrow.",
-      rule: "",
-    });
-  });
-
-  it("requires a reviewed nonempty always rule that fits alongside existing rules", async () => {
-    const { props, user } = setup();
-    render(<Inbox {...props} local={{ ...local, rules: "a".repeat(4089) }} />);
-    await user.click(
-      screen.getByRole("checkbox", { name: "Always allow in this room" }),
-    );
-    const rule = screen.getByRole("textbox", {
-      name: "Rule to add for this room",
-    });
-    expect(rule).toHaveValue(pending.rule);
-    const allow = screen.getByRole("button", { name: "Allow always" });
-    expect(allow).toBeDisabled();
-    await user.clear(rule);
-    expect(allow).toBeDisabled();
-    await user.type(rule, "Lunch.");
-    await user.click(allow);
-    expect(props.run).toHaveBeenCalledExactlyOnceWith({
-      op: "resolve",
-      action: "always",
-      room: "room",
-      request: "first",
-      text: pending.draft,
-      rule: "Lunch.",
     });
   });
 
   it("keeps a direct reply separate from private suggestions and never includes either in a decline", async () => {
     const { props, user } = setup();
     render(<Inbox {...props} />);
-    await user.click(screen.getByRole("checkbox"));
     await user.click(screen.getByRole("button", { name: "Answer directly" }));
     const direct = screen.getByRole("textbox");
     expect(direct).toHaveValue("");
@@ -1796,7 +1747,6 @@ describe("Private inbox", () => {
       room: "room",
       request: "first",
       text: "Not today.",
-      rule: "",
     });
     expect(direct).toHaveValue("Not today.");
     await user.click(screen.getByRole("button", { name: "Decline" }));
@@ -1806,28 +1756,29 @@ describe("Private inbox", () => {
       room: "room",
       request: "first",
       text: "",
-      rule: "",
     });
   });
 
-  it("drops another room's requests and a late preview when the first request has gone away", async () => {
+  it("ignores another room's requests and keeps a late decision bound to its own request", async () => {
     const { props, user } = setup();
-    let complete: ((value: { text: string }) => void) | undefined;
-    props.run.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          complete = resolve;
-        }),
-    );
+    const { promise, complete } = delayedResult();
+    props.run.mockReturnValueOnce(promise);
     const { rerender } = render(
       <Inbox
         {...props}
         pending={[pending, { ...pending, room: "other", request: "foreign" }]}
       />,
     );
-    await user.click(screen.getByRole("button", { name: "Give instructions" }));
+    await user.clear(screen.getByRole("textbox"));
     await user.type(screen.getByRole("textbox"), "First request only");
-    await user.click(screen.getByRole("button", { name: "Preview reply" }));
+    await user.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "resolve",
+      action: "once",
+      room: "room",
+      request: "first",
+      text: "First request only",
+    });
     expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
     const next = {
       ...pending,
@@ -1837,8 +1788,8 @@ describe("Private inbox", () => {
     };
     rerender(<Inbox {...props} pending={[next]} />);
     await act(async () => {
-      complete?.({ text: "Stale preview" });
-      await Promise.resolve();
+      complete({});
+      await promise;
     });
     expect(screen.getByRole("textbox")).toHaveValue(next.draft);
     await user.click(screen.getByRole("button", { name: "Allow once" }));
@@ -1848,7 +1799,6 @@ describe("Private inbox", () => {
       room: "room",
       request: "second",
       text: next.draft,
-      rule: "",
     });
     rerender(
       <Inbox

@@ -2,12 +2,11 @@
 //! AI call, and commit the exact public message before attempting delivery.
 //! Neither a database transaction nor a model waits for a human or a peer.
 
+use sqlx::PgConnection;
 use sqlx::types::Json;
-use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::{
-    AI_TIMEOUT, Local, MAX_TEXT, Message, Notice, Pending, ai, check_text, id, locked, rules,
-    transport,
+    AI_TIMEOUT, Local, MAX_TEXT, Message, Notice, Pending, ai, check_text, id, locked, transport,
 };
 use crate::Fault;
 use crate::http::AppState;
@@ -123,8 +122,8 @@ async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), 
             // worker. Its stale claim need not block the room until expiry.
             return Ok(());
         }
-        // An old policy no longer authorizes an undelivered answer. Use a
-        // fresh ID: the previous attempt may have reached the host already.
+        // An undelivered answer for an earlier roster is stale. Use a fresh
+        // ID: the previous attempt may have reached the host already.
         None
     } else {
         sqlx::query(
@@ -153,20 +152,18 @@ async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), 
         offer: None,
     });
     let kind = if offer.is_some() { "offer" } else { "reply" };
-    // A direct answer sees prior turns. Even after confirmation, its draft
-    // or rule could relay those turns. Only a fresh, question-only preview
-    // may generate wording for the owner.
+    // A direct answer sees prior turns. Consent covers only this question,
+    // so never pass a draft from that conversation to the owner.
     let proposal = offer.filter(|_| !local.room.direct);
     let response = message(&local, question, &question.id, kind, text, true)?;
     let saved = sqlx::query(
-        "UPDATE croffle.people_requests SET response = $3, draft = $4, rule = $5, revision = $6 \
-         WHERE room = $1 AND question_id = $2 AND (response IS NULL OR revision <> $6)",
+        "UPDATE croffle.people_requests SET response = $3, draft = $4, revision = $5 \
+         WHERE room = $1 AND question_id = $2 AND (response IS NULL OR revision <> $5)",
     )
     .bind(room)
     .bind(&question.id)
     .bind(Json(&response))
     .bind(proposal.as_ref().map_or("", |p| p.draft.as_str()))
-    .bind(proposal.as_ref().map_or("", |p| p.rule.as_str()))
     .bind(local.revision)
     .execute(&mut *tx)
     .await?;
@@ -296,25 +293,27 @@ async fn reconcile(state: &AppState, local: &Local) -> Result<Option<Message>, F
     Ok(outgoing)
 }
 
-/// No proposals or timelines in the lightweight notification list.
+/// Match Local::acting against the owner's seat without loading transcripts
+/// or proposals into the lightweight notification list.
 pub(super) async fn notices(state: &AppState) -> Result<Vec<Notice>, Fault> {
     transport::refresh(state).await?;
-    let rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT p.room, CASE WHEN r.bot_rules = '{}'::jsonb THEN r.bot_id \
-                              ELSE (p.question->>'target_bot')::bigint END \
+    Ok(sqlx::query_as(
+        "SELECT p.room, coalesce((p.question->>'target_bot')::bigint, r.bot_id) AS bot_id \
          FROM croffle.people_requests p JOIN croffle.people_rooms r ON r.id = p.room \
+         JOIN LATERAL jsonb_array_elements(r.timeline->'members') m ON m->>'id' = r.me \
          WHERE p.confirmation IS NOT NULL AND p.decision IS NULL \
          AND r.status = 'active' AND r.bot_id IS NOT NULL AND p.question->>'target' = r.me \
-         AND p.response->>'author_bot' IS NOT DISTINCT FROM p.question->>'target_bot' \
-         AND ((r.bot_rules = '{}'::jsonb AND NOT (p.question ? 'target_bot')) \
-              OR r.bot_rules ? (p.question->>'target_bot')) ORDER BY p.started_at",
+         AND p.response->>'author' = r.me AND p.response->>'via_bot' = 'true' \
+         AND p.response->'author_bot' IS NOT DISTINCT FROM p.question->'target_bot' \
+         AND ((m->>'bot' IS NOT NULL AND NOT (m ? 'bots') AND NOT (p.question ? 'target_bot')) \
+              OR (r.local_policy IS NOT NULL AND m->>'bot' IS NULL \
+                  AND m->'bots'->0->'id' = to_jsonb(r.bot_id) \
+                  AND EXISTS (SELECT FROM jsonb_array_elements(m->'bots') b \
+                              WHERE b->'id' = p.question->'target_bot'))) \
+         ORDER BY p.started_at",
     )
     .fetch_all(&state.pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(room, bot_id)| Notice { room, bot_id })
-        .collect())
+    .await?)
 }
 
 #[derive(sqlx::FromRow)]
@@ -323,14 +322,13 @@ struct Inbox {
     confirmation: String,
     revision: i64,
     draft: String,
-    rule: String,
     #[sqlx(flatten)]
     sent: Sent,
 }
 
 pub(super) async fn pending(state: &AppState, rooms: &[Local]) -> Result<Vec<Pending>, Fault> {
     let rows: Vec<Inbox> = sqlx::query_as(
-        "SELECT p.room, p.confirmation, p.revision, p.draft, p.rule, p.question, p.response \
+        "SELECT p.room, p.confirmation, p.revision, p.draft, p.question, p.response \
          FROM croffle.people_requests p JOIN croffle.people_rooms r ON r.id = p.room \
          WHERE p.confirmation IS NOT NULL AND p.decision IS NULL AND r.status = 'active' \
          ORDER BY p.started_at",
@@ -345,7 +343,7 @@ pub(super) async fn pending(state: &AppState, rooms: &[Local]) -> Result<Vec<Pen
         if !row.sent.pending(local, &row.confirmation) {
             continue;
         }
-        // An edit invalidates suggestions, not the requester's question.
+        // A roster change invalidates the draft, not the requester's question.
         let current = row.revision == local.revision;
         let Json(question) = row.sent.question;
         requests.push(Pending {
@@ -357,7 +355,6 @@ pub(super) async fn pending(state: &AppState, rooms: &[Local]) -> Result<Vec<Pen
             author_bot: question.author_bot,
             target_bot: question.target_bot,
             draft: if current { row.draft } else { String::new() },
-            rule: if current { row.rule } else { String::new() },
         });
     }
     Ok(requests)
@@ -379,69 +376,19 @@ async fn confirmed(db: &mut PgConnection, local: &Local, request: &str) -> Resul
     Ok(sent.question.0)
 }
 
-pub(super) async fn preview(
-    state: &AppState,
-    room: &str,
-    request: &str,
-    text: &str,
-) -> Result<String, Fault> {
-    let local = super::local(state, room).await?;
-    let mut question = confirmed(&mut *state.pool.acquire().await?, &local, request).await?;
-    if local.room.direct {
-        // Consent applies to this bot's question, not its other recipients.
-        question.batch = None;
-    }
-    let preview = ai::instruct(state, &local, &question, text).await?;
-    // A late model result is not a current suggestion after withdrawal,
-    // a policy edit, or another device already resolving this request.
-    if local.local_policy.is_some() {
-        transport::refresh(state).await?;
-    }
-    let current: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM croffle.people_requests p \
-         JOIN croffle.people_rooms r ON r.id = p.room \
-         WHERE p.room = $1 AND p.confirmation = $2 AND p.decision IS NULL \
-           AND r.status = 'active' AND r.revision = $3)",
-    )
-    .bind(room)
-    .bind(request)
-    .bind(local.revision)
-    .fetch_one(&state.pool)
-    .await?;
-    if !current {
-        return Err(Fault::Conflict);
-    }
-    Ok(preview)
-}
-
-async fn remember(
-    tx: &mut Transaction<'_, Postgres>,
-    local: &Local,
-    bot: Option<i64>,
-    rule: &str,
-) -> Result<(), Fault> {
-    check_text(rule, MAX_TEXT)?;
-    let (_, current) = local.acting(bot)?;
-    let combined = (!current.is_empty()).then(|| format!("{current}\n{rule}"));
-    let updated = combined.as_deref().unwrap_or(rule);
-    rules(tx, local, updated, local.revision, bot).await
-}
-
-/// The first paired device wins. Its exact wording and any lasting rule are
-/// committed together. A network failure after that point leaves an outbox
-/// item, not a second opportunity to authorize or append the rule.
+/// The first paired device wins. Commit its exact wording before attempting
+/// delivery so a network failure leaves an outbox item, not another decision.
 pub(super) async fn resolve(
     state: &AppState,
     room: &str,
     request: &str,
     action: &str,
     text: &str,
-    rule: &str,
     device: i64,
 ) -> Result<(), Fault> {
     let text = match action {
         "decline" => ai::DECLINE,
-        "once" | "always" | "direct" => {
+        "once" | "direct" => {
             check_text(text, MAX_TEXT)?;
             text
         }
@@ -451,9 +398,6 @@ pub(super) async fn resolve(
     super::device(&mut tx, device).await?;
     let local = locked(&mut tx, room).await?;
     let question = confirmed(&mut tx, &local, request).await?;
-    if action == "always" {
-        remember(&mut tx, &local, question.target_bot, rule).await?;
-    }
     let decision = message(
         &local,
         &question,
@@ -463,7 +407,7 @@ pub(super) async fn resolve(
         action != "direct",
     )?;
     let saved = sqlx::query(
-        "UPDATE croffle.people_requests SET decision = $3, draft = '', rule = '' \
+        "UPDATE croffle.people_requests SET decision = $3, draft = '' \
          WHERE room = $1 AND confirmation = $2 AND decision IS NULL",
     )
     .bind(room)

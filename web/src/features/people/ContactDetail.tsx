@@ -25,7 +25,7 @@ import { botLabels } from "../labels";
 import { searchKey } from "../roster/TreeDialogModel";
 import { useWide } from "../shell/useWide";
 import { handle } from "./address";
-import { BotAccess, type Shared } from "./BotAccess";
+import { BotAccess, type Choice } from "./BotAccess";
 import { PersonHeading } from "./ProfileAvatar";
 import {
   MAX_ROOM_BOTS,
@@ -156,8 +156,6 @@ function botNames(bots: readonly Pick<Bot, "id" | "name">[]) {
     })),
   );
 }
-
-type Choice = Omit<Shared, "grant">;
 
 function ShareBots({
   api,
@@ -344,7 +342,7 @@ function FriendBots({
   available,
   ask,
 }: Pick<Props, "api" | "contact"> & {
-  readonly available: readonly Shared[];
+  readonly available: readonly Choice[];
   readonly ask: (remote: number, sending: number | null) => void;
 }) {
   const audience = useId();
@@ -559,17 +557,13 @@ export function ContactDetail({ api, contact, bots, done }: Props) {
   const { id: user, relation } = contact;
   const { choices, available } = useMemo(() => {
     const choices: Choice[] = [];
-    const available: Shared[] = [];
+    const available: Choice[] = [];
     if (relation === "friend") {
       const mine = botNames(bots);
-      const grants = new Map(
-        contact.sharing.map((grant) => [grant.bot_id, grant]),
-      );
+      const shared = new Set(contact.sharing.map(({ bot_id }) => bot_id));
       for (const { id, name } of bots) {
-        const grant = grants.get(id);
-        const label = mine.get(id) ?? name;
-        if (grant) available.push({ id, name, grant, label });
-        else choices.push({ id, name, label });
+        const list = shared.has(id) ? available : choices;
+        list.push({ id, name, label: mine.get(id) ?? name });
       }
     }
     return { choices, available };

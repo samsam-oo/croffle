@@ -111,31 +111,30 @@ tied to a single bot: one node holds separate sessions for several bots.
   attachments or model choice go into the room. "Start new chat" opens
   it in one step. People can ask your selected bots in that room only.
   A friend's bot must already be shared with every other person. No new
-  access in Friends, private Ask or other rooms. Existing grants and
-  instructions stay unchanged
+  access in Friends, private Ask or other rooms. Existing grants stay unchanged
   ([0208](docs/adr/0208-bots-for-this-chat-only.md), proposed).
   In Friends, "Share bots" uses the same bottom sheet on phones and
   compact dialog on desktop as the New chat picker. Search bots, check
   one to eight and review the count and warnings about AI use and
   private memory. Only confirming "Share" grants the named friend access,
-  without opening a chat or adding instructions
+  without opening a chat
   ([0195](docs/adr/0195-share-bots-in-friends.md), proposed).
-  Use a shared bot's menu to revoke access or edit instructions for
-  that friend. New and existing shares include questions through a
+  Stop sharing one bot with one friend at a time. Set any limits in
+  your own bot harness. Previous private instructions for friends and
+  rooms remain stored but unused
+  ([0226](docs/adr/0226-sharing-without-private-instructions.md), proposed).
+  New and existing shares include questions through a
   friend's own bot. Room-only access includes the same choice within
   that room ([0223](docs/adr/0223-asking-through-your-bot.md), proposed).
   In rooms with other people everyone sees every post. Select the title
   to see members and bot owners or add people and bots on the
-  **Chat details** page. There's no **Sharing
-  instructions** editor there. Mention a bot to ask for something in the
-  conversation, not to change private rules. Any member of an active
+  **Chat details** page. Any member of an active
   shared room can [add people and bots](README.md#add-people-or-bots-to-a-chat)
   without unanimous approval. New members see all earlier posts. The same
   friendship checks apply. Select people and bots, then choose **Add**
   once. The history notice appears with the selection.
   You can include your own bots for this room only. New recipients for
-  other people's bots need prior sharing in Friends. Existing access and
-  room rules stay in force for the larger audience
+  other people's bots need prior sharing in Friends
   ([0198](docs/adr/0198-add-people-and-bots-to-a-chat.md), proposed).
   **Leave chat** in Chat details needs no confirmation and returns to
   Chats on success. It ends a two-person chat for both; in larger groups
@@ -185,9 +184,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   even on Auto. Both people see the exchange; the sending bot can relay
   the answer in private. A shared bot reasons from private context.
   Separately, only the requester's yes
-  sends a follow-up to its owner, who can preview and approve a reply
-  once or with a standing rule for this bot in this room, decline, or
-  answer in person.
+  sends a follow-up to its owner, who can approve the exact reply
+  once, decline or answer in person.
   Trust the operator and host. A model can disclose too much; see the
   [security limits](docs/security.md#local-accounts). Public deployment
   and behavior with real AI providers are unverified.
@@ -3259,6 +3257,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
 | Friends and asking a shared bot | proposed | [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md): separate invitations from friendship, choose people or bots in New chat and confirm a question to a friend's shared bot from a private chat. |
 | Asking through your bot | proposed | Owner-directed 2026-12-27: [0223](docs/adr/0223-asking-through-your-bot.md) removes separate permission for questions from bots. The sender still chooses when to ask through a bot. |
+| Sharing without private instructions | proposed | Owner-directed 2026-12-27: set limits in your own bot harness. [0226](docs/adr/0226-sharing-without-private-instructions.md) removes private instructions, reply previews and standing approvals. |
 | Ask a friend's bot one-to-one | proposed | Owner-directed 2026-12-27 ([0193](docs/adr/0193-ask-a-friends-bot-one-to-one.md)): Ask can open a one-to-one conversation. Draft: local friends, as yourself, existing access only. The bot's owner can review a confirmed question, not the conversation. |
 | Share bots in Friends | proposed | [0195](docs/adr/0195-share-bots-in-friends.md): share one or more bots with one friend without starting a chat. Supersedes the New chat restriction in 0192. |
 | Ask several of a friend's bots | proposed | [0196](docs/adr/0196-ask-several-of-a-friends-bots.md): ask multiple shared bots together as yourself without adding their owner. Extends 0193. |
@@ -3272,7 +3271,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Member invitations in Settings | proposed | Owner-directed 2026-12-26 ([0180](docs/adr/0180-member-invitations-in-settings.md)): only the owner and admins invite from Settings, not Friends. The recipient chooses both names during onboarding. The profile step in device pairing is drafted. Supersedes 0167 in part. |
 | First owner setup | proposed | Owner-directed 2026-12-26 ([0183](docs/adr/0183-first-owner-setup.md)): the first owner signs up and pairs in the same form as invited members. Draft: only the latest operator setup link works; pairing a node leaves setup open, revoking devices never reopens it. Supersedes 0180 in part. |
 | Friends across engines | proposed | Owner direction, 2026-12-27 ([0210](docs/adr/0210-friends-across-engines.md)): add `username@domain` in Friends and use the same chat and sharing controls. Draft: direct HTTPS delivery and a permanent home domain. Open: domain moves. |
-| Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory under rules written by their owners, and ask the requester before asking the owner. One account per engine superseded by 0163; invitation and polling flow retained for legacy rooms only under 0210. Open: stronger identity and delivery assurances, and limits on AI cost. |
+| Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory and ask the requester before asking the owner. One account per engine superseded by 0163; invitation and polling flow retained for legacy rooms only under 0210; private instructions superseded by 0226. Open: stronger identity and delivery assurances, and limits on AI cost. |
 | Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). M4 adds the shell and its mobile build definition ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)); on a real iPhone only its "New chat" screen with the iOS keyboard open has been seen, so none of the three is validated yet. |
 | Windows support in cua-driver | open | Cua Driver itself is MIT-licensed (its optional `cua-perception` extension is not and is not used), and its documentation describes Windows 10/11, macOS 14+, and 64-bit Linux (with limits); croffle has not verified any of them on a real desktop ([0008](docs/adr/0008-screen-control-and-viewing.md), [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |
 | Codex CLI license | owner-directed (2026-12-20) | The Codex CLI is Apache-2.0 with bundled third-party components (for example LGPL libraries); Claude Code is proprietary. The owner directed on 2026-12-20 that both CLIs are present by default and that licensing stays clean by not redistributing them: the engine image built on the operator's machine installs both (`INSTALL_CODEX_CLI` and `INSTALL_CLAUDE_CLI` default to `1`) and is never pushed or published; the VM image build disables both ([0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) item 1, superseding the 2026-12-19 opt-in of [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 8). Install at build time is a drafted default; first-run download is the open alternative. Whether a redistributed image could carry Codex was not evaluated. |
@@ -3463,8 +3462,8 @@ These items are not decided. Do not treat any of them as a requirement.
 - **federation**: Direct exchange between enabled engines. A friend's
   address is their username and home domain, not a sign-in or credential.
 - **friend**: Another user after an accepted request. Friendship
-  alone shares no bot. Each person chooses bots and disclosure
-  instructions separately for each friend.
+  alone shares no bot. Each person chooses which bots to share with
+  each friend.
 - **node**: A computer (physical machine or VM) that the engine controls. It
   provides screen, browser, shell, and file capabilities and connects
   outbound to the engine. A standalone node starts with `croffle node run`

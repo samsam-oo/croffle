@@ -263,8 +263,8 @@ Each [local account](../README.md#local-accounts) has its own USER
 document. It is not the name, avatar or status shown in Friends. A bot
 shared with friends can use this private context when answering
 [private Ask questions](security.md#one-to-one-with-a-friends-bot) or in a
-[shared room](security.md#shared-rooms); the model can reveal too much
-despite sharing instructions. The document is created empty by migration
+[shared room](security.md#shared-rooms); the model can reveal too much.
+The document is created empty by migration
 `0029_user_profile.sql` with nothing copied from earlier SOUL, MEMORY,
 or other documents. It belongs to no bot (`bot_id` `null`, `role`
 `"user"`) and every bot sees the same one in its direct chats. It holds

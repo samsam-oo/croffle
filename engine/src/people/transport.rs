@@ -17,12 +17,12 @@ use crate::{Fault, auth};
 
 pub(crate) use exchange::exchange;
 pub(super) use guest::{join, sync};
+pub(super) use local::authorize_audience;
 pub(crate) use local::refresh;
 pub(crate) use local::{
     ChatMode, chat, chat_bots, closures, deliverable, expand, normalize_roster, post_question,
     receive, rejected, roster,
 };
-pub(super) use local::{Disclosure, disclosure};
 
 const MAX_ROOMS: i64 = 32;
 const INVITE: &str = "Croffle-Invite";
@@ -348,8 +348,8 @@ pub(super) async fn post_delegated(
     .await
 }
 
-/// Automatic and delegated text is authorized only under the policy which
-/// produced it. A delegate must also still have its initiating device.
+/// Automatic and delegated text requires the same audience and grants as
+/// at generation. A delegate must also still have its initiating device.
 async fn publish(
     state: &AppState,
     room: &str,

@@ -153,6 +153,9 @@ async fn group_activity_requires_a_mention_a_personal_reply_or_the_right_consent
     assert_eq!(request["target"], confirm["id"]);
     assert_eq!(request["kind"], "request");
     assert!(!request.to_string().contains("private"));
+    let pending = &owner.get(PEOPLE).await["pending"][0];
+    assert_eq!(pending["draft"], "private draft");
+    assert!(pending.get("rule").is_none());
     owner.post(INBOX, &json!({"read":[request["id"]]})).await;
     let read = only(&owner.read(INBOX).await);
     assert_eq!(read["read"], true);
@@ -161,9 +164,16 @@ async fn group_activity_requires_a_mention_a_personal_reply_or_the_right_consent
         .post(
             PEOPLE,
             &json!({"op":"resolve","room":room,"request":confirm["id"],
-                               "action":"decline","text":"","rule":""}),
+                               "action":"decline","text":""}),
         )
         .await;
     assert_eq!(owner.get(INBOX).await["items"], json!([]));
+    let saved: String =
+        sqlx::query_scalar("SELECT rule FROM croffle.people_requests WHERE room = $1")
+            .bind(room)
+            .fetch_one(&harness.pool)
+            .await
+            .expect("historical request");
+    assert_eq!(saved, "private rule");
     finish(harness).await;
 }

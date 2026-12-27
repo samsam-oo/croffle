@@ -15,7 +15,7 @@ use crate::federation::{self, settings};
 use grants::Bot;
 use profile::Profile;
 
-pub(super) use grants::{publish, published};
+pub(super) use grants::publish;
 pub(crate) use profile::profiles;
 
 #[derive(Deserialize, Serialize)]

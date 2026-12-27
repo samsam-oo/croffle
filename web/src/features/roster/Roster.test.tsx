@@ -398,7 +398,6 @@ describe("Roster", () => {
       local,
       me: profile.id,
       bot_id: null,
-      rules: "",
       revision: 1,
       room: {
         id,

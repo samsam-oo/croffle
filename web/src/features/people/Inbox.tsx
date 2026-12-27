@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
-import { Button, Checkbox, Textarea } from "../../ui";
+import { Button, Textarea } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import {
   ApprovalFrame,
@@ -16,7 +16,6 @@ import {
   bytes,
   isDirectReview,
   ownRoomBot,
-  roomRules,
   type Local,
   type Pending,
   type RoomProps,
@@ -79,7 +78,7 @@ function ReviewField({
   );
 }
 
-type Mode = "bot" | "instructions" | "direct";
+type Mode = "bot" | "direct";
 
 /** A decision belongs to one confirmed question, even while the snapshot refreshes. */
 function Question({
@@ -104,66 +103,26 @@ function Question({
   }, [selected]);
   const [mode, setMode] = useState<Mode>("bot");
   const [reply, setReply] = useState(item.draft);
-  const [instructions, setInstructions] = useState("");
   const [direct, setDirect] = useState("");
-  const [always, setAlways] = useState(false);
-  const [rule, setRule] = useState(item.rule);
-  const [step, setStep] = useState<"editing" | "drafting" | "saving" | "saved">(
-    "editing",
-  );
-  const [previewed, setPreviewed] = useState(false);
+  const [step, setStep] = useState<"editing" | "saving" | "saved">("editing");
   const directReview = isDirectReview(local);
   const locked = busy || step !== "editing";
-  const saveRule = mode === "bot" && always;
-  const text =
-    mode === "instructions" ? instructions : mode === "direct" ? direct : reply;
+  const text = mode === "direct" ? direct : reply;
   const long = bytes(text) > 4096;
-  const existing = roomRules(local, item.target_bot);
-  const ruleTooLong =
-    saveRule &&
-    bytes(rule) + (existing === "" ? 0 : bytes(existing) + 1) > 4096;
-  const invalid =
-    text.trim() === "" ||
-    long ||
-    (saveRule && (rule.trim() === "" || ruleTooLong));
+  const invalid = text.trim() === "" || long;
 
   async function submit(decline: boolean) {
     const { request, room } = item;
     try {
-      if (!decline && mode === "instructions") {
-        setStep("drafting");
-        const result = await run({
-          op: "preview",
-          room,
-          request,
-          text: instructions,
-        });
-        if (result.text !== undefined) {
-          setReply(result.text);
-          setMode("bot");
-          setPreviewed(true);
-          setAlways(false);
-          card.current?.focus();
-        }
-        setStep("editing");
-      } else {
-        setStep("saving");
-        await run({
-          op: "resolve",
-          room,
-          request,
-          action: decline
-            ? "decline"
-            : mode === "direct"
-              ? "direct"
-              : saveRule
-                ? "always"
-                : "once",
-          text: decline ? "" : text,
-          rule: !decline && saveRule ? rule : "",
-        });
-        setStep("saved");
-      }
+      setStep("saving");
+      await run({
+        op: "resolve",
+        room,
+        request,
+        action: decline ? "decline" : mode === "direct" ? "direct" : "once",
+        text: decline ? "" : text,
+      });
+      setStep("saved");
     } catch {
       // The shell announces the error. Keep all edits private and available to retry.
       setStep("editing");
@@ -213,116 +172,34 @@ function Question({
       <blockquote className="text-base wrap-anywhere whitespace-pre-wrap">
         <PlainText text={item.question} strict />
       </blockquote>
-      {mode === "bot" ? (
-        <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={locked}
-            onClick={() => {
-              setMode("instructions");
-            }}
-          >
-            Give instructions
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={locked}
-            onClick={() => {
-              setMode("direct");
-            }}
-          >
-            Answer directly
-          </Button>
-        </div>
-      ) : (
-        <Button
-          className="self-start"
-          size="sm"
-          variant="ghost"
-          disabled={locked}
-          onClick={() => {
-            setMode("bot");
-          }}
-        >
-          Back to bot reply
-        </Button>
-      )}
-      {mode === "instructions" ? (
-        <p className="text-sm text-muted-foreground">
-          Your AI provider sees these instructions.
-        </p>
-      ) : (
-        <Audience local={local} />
-      )}
-      {mode === "bot" && previewed ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Preview · Not sent
-        </p>
-      ) : null}
+      <Button
+        className="self-start"
+        size="sm"
+        variant={mode === "bot" ? "outline" : "ghost"}
+        disabled={locked}
+        onClick={() => {
+          setMode(mode === "bot" ? "direct" : "bot");
+        }}
+      >
+        {mode === "bot" ? "Answer directly" : "Back to bot reply"}
+      </Button>
+      <Audience local={local} />
       <ReviewField
         key={mode}
         label={
-          mode === "instructions"
-            ? "Private instructions"
-            : mode === "direct"
-              ? directReview
-                ? "Your reply"
-                : "Your reply to everyone"
-              : directReview
-                ? "Bot reply"
-                : "Bot reply to everyone"
+          mode === "direct"
+            ? directReview
+              ? "Your reply"
+              : "Your reply to everyone"
+            : directReview
+              ? "Bot reply"
+              : "Bot reply to everyone"
         }
         value={text}
-        change={
-          mode === "instructions"
-            ? setInstructions
-            : mode === "direct"
-              ? setDirect
-              : setReply
-        }
+        change={mode === "direct" ? setDirect : setReply}
         disabled={locked}
         error={long ? "Shorten this to 4,096 bytes or less." : null}
       />
-      {mode === "bot" ? (
-        <Checkbox
-          label={
-            directReview
-              ? "Always allow in this chat"
-              : "Always allow in this room"
-          }
-          checked={always}
-          onCheckedChange={setAlways}
-          disabled={locked}
-        />
-      ) : null}
-      {saveRule ? (
-        <>
-          <p className="text-sm text-muted-foreground">
-            Send this reply and save a private rule for{" "}
-            <bdi>
-              <PlainText text={bot} strict />
-            </bdi>{" "}
-            {directReview ? "in this chat only." : "for everyone in this room."}
-          </p>
-          <ReviewField
-            label={
-              directReview
-                ? "Rule to add for this chat"
-                : "Rule to add for this room"
-            }
-            value={rule}
-            change={setRule}
-            disabled={locked}
-            error={
-              ruleTooLong
-                ? "Shorten the rule. All rules together must fit in 4,096 bytes."
-                : null
-            }
-          />
-        </>
-      ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
           variant="ghost"
@@ -339,15 +216,7 @@ function Question({
             void submit(false);
           }}
         >
-          {mode === "instructions"
-            ? step === "drafting"
-              ? "Drafting…"
-              : "Preview reply"
-            : mode === "direct"
-              ? "Send as myself"
-              : saveRule
-                ? "Allow always"
-                : "Allow once"}
+          {mode === "direct" ? "Send as myself" : "Allow once"}
         </Button>
       </div>
     </ApprovalFrame>

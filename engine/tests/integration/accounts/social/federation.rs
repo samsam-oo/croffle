@@ -417,8 +417,7 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     chat["bot_id"] = mine.clone();
     chat["members"][0]["bot_id"] = guide.clone();
     alice.deny(SOCIAL, &chat).await;
-    let give = json!({"op":"grant", "user":alice.user, "bot_ids":[guide]});
-    bob.post(SOCIAL, &give).await;
+    bob.post(SOCIAL, &grant(alice, &[&guide])).await;
     // Simulate the same disclosure queued by an older peer. It is still
     // current, even though new grants advertise support for bot questions.
     let queued = sqlx::query(
@@ -445,16 +444,6 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     let mut elsewhere = fresh(alice);
     elsewhere["members"][0]["bot_id"] = mine;
     bob.deny(SOCIAL, &elsewhere).await;
-    let rules = "Omit the trailhead address.";
-    bob.post(SOCIAL, &share(alice, &[&grant(&guide, rules)]))
-        .await;
-    exchange(&b, &a).await;
-    let updated = alice.get(SOCIAL).await;
-    assert_eq!(
-        contact(&updated, bob)["bots"],
-        contact(&access, bob)["bots"]
-    );
-    assert!(!updated.to_string().contains(rules));
     for viewer in [alice, bob] {
         let snapshot = viewer.get(PEOPLE).await;
         let timeline = room(&snapshot, id);
@@ -462,10 +451,8 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
         assert_eq!(member(timeline, alice)["allow_bots"], false);
     }
     let draft = "Private draft about the car park.";
-    let proposal = "Consider disclosing weekends.";
-    b.fakes.review(
-        &json!({"kind":"offer", "language":"en", "draft":draft, "rule":proposal}).to_string(),
-    );
+    b.fakes
+        .review(&json!({"kind":"offer", "language":"en", "draft":draft}).to_string());
     let brief = "Ask Guide about times for the surprise party.";
     let public = "When can we meet?";
     a.fakes.review(&json!({"text":public}).to_string());
@@ -492,9 +479,9 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     assert_eq!(pending["question"], public);
     assert_eq!(pending["via_bot"], true);
     assert_eq!(pending["draft"], draft);
-    assert_eq!(pending["rule"], proposal);
+    assert!(pending.get("rule").is_none());
     let resolve = json!({"op":"resolve", "room":id, "request":pending["request"],
-                         "action":"once", "text":"Friday morning.", "rule":""});
+                         "action":"once", "text":"Friday morning."});
     alice.deny(PEOPLE, &resolve).await;
     bob.post(PEOPLE, &resolve).await;
     bob.deny(PEOPLE, &resolve).await;
@@ -512,7 +499,7 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     assert_eq!(reply["text"], "Friday morning.");
     let calls = b.fakes.lines("review-codex-alpha");
     assert_eq!(calls.len(), 1);
-    assert!(calls[0].contains(rules));
+    assert!(calls[0].contains(public));
     assert!(!calls[0].contains(brief));
     assert!(!inbox.to_string().contains(brief));
 
@@ -540,13 +527,8 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     assert_eq!(a.fakes.lines("review-codex-bravo").len(), 2);
     assert_eq!(b.fakes.lines("review-codex-alpha").len(), 2);
     bob.deny(SOCIAL, &elsewhere).await;
-    fakes::assert_no_secret(
-        &a.harness.pool,
-        &[],
-        &[rules, draft, proposal, "Private journal", TOKEN_A],
-    )
-    .await;
-    bob.post(SOCIAL, &share(alice, &[])).await;
+    fakes::assert_no_secret(&a.harness.pool, &[], &[draft, "Private journal", TOKEN_A]).await;
+    bob.post(SOCIAL, &revoke(alice, &guide)).await;
     exchange(&b, &a).await;
     assert_eq!(contact(&alice.get(SOCIAL).await, bob)["bots"], json!([]));
     alice.deny(SOCIAL, &chat).await;

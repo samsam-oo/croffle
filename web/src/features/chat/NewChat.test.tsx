@@ -34,7 +34,7 @@ const kai: Contact = {
     { id: 1, name: "Scout" },
     { id: 2, name: "Owl" },
   ],
-  sharing: [{ bot_id: 1, rules: "Only answer about work" }],
+  sharing: [{ bot_id: 1 }],
 };
 const lea: Contact = {
   ...kai,
@@ -611,7 +611,7 @@ describe("New chat with friends", () => {
       kai,
       {
         ...lea,
-        sharing: [{ bot_id: 2, rules: "Existing access" }],
+        sharing: [{ bot_id: 2 }],
       },
     ];
     refresh(contacts);

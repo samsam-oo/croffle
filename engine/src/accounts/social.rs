@@ -54,9 +54,9 @@ enum Change {
         user: String,
         bot_ids: Vec<i64>,
     },
-    Share {
+    Revoke {
         user: String,
-        sharing: Vec<Object<Grant>>,
+        bot_id: i64,
     },
     Chat {
         members: Vec<Object<Member>>,
@@ -89,13 +89,6 @@ enum Change {
 struct Seat {
     user: String,
     bot_ids: Vec<i64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Grant {
-    bot_id: i64,
-    rules: String,
 }
 
 #[derive(Deserialize)]
@@ -213,9 +206,12 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
                 &names,
             )
             .await?;
-            peer::publish(writer.control(), &me, &user, None).await?;
+            peer::publish(writer.control(), &me, &user, true).await?;
         }
-        Change::Share { user, sharing } => share(&mut writer, &me, &user, sharing).await?,
+        Change::Revoke { user, bot_id } => {
+            revoke(writer.control(), &me, &user, bot_id).await?;
+            peer::publish(writer.control(), &me, &user, false).await?;
+        }
         Change::Chat {
             members,
             bot_id,
@@ -515,7 +511,7 @@ async fn owned_bots(
 }
 
 /// Once users and bots are locked, grant every listed bot to every listed
-/// friend. A stale selection rolls back the transaction, never changing policy.
+/// friend. A stale selection rolls back the whole transaction.
 async fn grant(
     db: &mut PgConnection,
     me: &str,
@@ -548,71 +544,34 @@ async fn grant(
     Ok(())
 }
 
-/// Replace just this direction. Deleting a grant revokes existing rooms;
-/// preserving the row on policy edits lets the room apply its new revision.
-async fn share(
-    writer: &mut Writer,
-    me: &str,
-    user: &str,
-    mut sharing: Vec<Object<Grant>>,
-) -> Result<(), Fault> {
-    lock_pair(writer.control(), me, Some(user), None).await?;
+async fn revoke(db: &mut PgConnection, me: &str, user: &str, bot_id: i64) -> Result<(), Fault> {
+    if bot_id <= 0 {
+        return Err(Fault::Invalid);
+    }
+    lock_pair(db, me, Some(user), None).await?;
     let friends: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM croffle.friends \
          WHERE left_id = $1 AND right_id = $2 AND accepted)",
     )
     .bind(me.min(user))
     .bind(me.max(user))
-    .fetch_one(&mut **writer.control())
+    .fetch_one(&mut *db)
     .await?;
     if !friends {
         return Err(Fault::Forbidden);
     }
 
-    let before = peer::published(writer.control(), me, user).await?;
-    sharing.sort_unstable_by_key(|Object(grant)| grant.bot_id);
-    let mut ids = Vec::with_capacity(sharing.len());
-    let mut rules = Vec::with_capacity(sharing.len());
-    for Object(grant) in sharing {
-        if grant.bot_id <= 0 || ids.last() == Some(&grant.bot_id) {
-            return Err(Fault::Invalid);
-        }
-        if !grant.rules.is_empty() {
-            people::check_text(&grant.rules, 4096)?;
-        }
-        ids.push(grant.bot_id);
-        rules.push(grant.rules);
-    }
-    if !ids.is_empty() {
-        let names = bot_names(writer, &ids).await?;
-        sqlx::query(
-            "INSERT INTO croffle.bot_shares AS s \
-             (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
-             SELECT $1, $2, bot_id, bot_name, true, rules \
-             FROM unnest($3::bigint[], $4::text[], $5::text[]) AS grants(bot_id, bot_name, rules) \
-             ON CONFLICT (owner_id, friend_id, bot_id) DO UPDATE \
-             SET rules = EXCLUDED.rules, revision = EXCLUDED.revision \
-             WHERE s.rules <> EXCLUDED.rules",
-        )
-        .bind(me)
-        .bind(user)
-        .bind(&ids)
-        .bind(names)
-        .bind(rules)
-        .execute(&mut **writer.control())
-        .await?;
-    }
-    sqlx::query(
+    let deleted = sqlx::query(
         "DELETE FROM croffle.bot_shares \
-         WHERE owner_id = $1 AND friend_id = $2 AND NOT (bot_id = ANY($3))",
+         WHERE owner_id = $1 AND friend_id = $2 AND bot_id = $3",
     )
     .bind(me)
     .bind(user)
-    .bind(ids)
-    .execute(&mut **writer.control())
+    .bind(bot_id)
+    .execute(db)
     .await?;
-    if let Some(before) = before {
-        peer::publish(writer.control(), me, user, Some(before)).await?;
+    if deleted.rows_affected() == 0 {
+        return Err(Fault::Conflict);
     }
     Ok(())
 }

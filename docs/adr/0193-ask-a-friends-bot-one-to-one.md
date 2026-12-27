@@ -1,6 +1,8 @@
 # 0193 — Ask a friend's bot one-to-one
 
 - Status: proposed
+- Standing instructions and previews in items 3–4 superseded by
+  [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner direction: let someone who chooses Ask talk to the bot one-to-one.

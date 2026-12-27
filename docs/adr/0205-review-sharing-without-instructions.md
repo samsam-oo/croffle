@@ -1,6 +1,8 @@
 # 0205 — Review sharing without instructions in New chat
 
 - Status: proposed
+- Retaining instructions in Friends and rooms superseded by
+  [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Items 2–3 superseded by [0208](0208-bots-for-this-chat-only.md)
   (proposed): start in one step with access for this room only.
 - Date: 2026-12-27

@@ -1,6 +1,8 @@
 # 0223 — Asking through your bot
 
 - Status: proposed
+- Editable private instructions in item 1 superseded by
+  [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner direction: remove separate permission for questions from bots.

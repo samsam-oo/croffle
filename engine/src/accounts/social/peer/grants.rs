@@ -1,5 +1,5 @@
 //! Standing grants travel in one direction as complete public sets. Room
-//! access and the grantor's instructions are never part of the wire type.
+//! access is never part of the wire type.
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -38,35 +38,20 @@ pub(super) async fn snapshot(
     .await?)
 }
 
-pub(in crate::accounts::social) async fn published(
-    db: &mut PgConnection,
-    owner: &str,
-    peer: &str,
-) -> Result<Option<Vec<Bot>>, Fault> {
-    if link(db, owner, peer).await?.is_none() {
-        return Ok(None);
-    }
-    Ok(Some(snapshot(db, owner, peer).await?))
-}
-
 pub(in crate::accounts::social) async fn publish(
     db: &mut PgConnection,
     owner: &str,
     peer: &str,
-    before: Option<Vec<Bot>>,
+    adding: bool,
 ) -> Result<(), Fault> {
     let Some(link) = link(db, owner, peer).await? else {
         return Ok(());
     };
-    let bots = snapshot(db, owner, peer).await?;
-    // Rules-only edits do not even notify the recipient. Revocation must
-    // always work locally, including while the peer is administratively off.
-    if before.as_ref() == Some(&bots) {
-        return Ok(());
-    }
-    if before.is_none_or(|old| bots.iter().any(|bot| !old.contains(bot))) {
+    // Revocation must work locally even while the peer is administratively off.
+    if adding {
         settings::check(db, &link.domain).await?;
     }
+    let bots = snapshot(db, owner, peer).await?;
     Event::Grants {
         ticket: link.ticket,
         actor: owner.to_owned(),

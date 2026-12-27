@@ -1,6 +1,8 @@
 # 0163 — Local accounts, friends and shared chats
 
 - Status: proposed
+- Per-friend instructions in item 4 superseded by
+  [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Item 4 superseded in part by [0223](0223-asking-through-your-bot.md)
   (proposed): no separate permission for questions from bots.
 - Item 5 amended by [0208](0208-bots-for-this-chat-only.md) (proposed):

@@ -25,23 +25,21 @@ async fn profile_grants_are_atomic_and_only_open_a_chat_when_the_friend_asks() {
     )
     .await;
     let [guide, scout, planner, mail, ..] = &ids;
-    let give = |bots: &[&Value]| json!({"op":"grant", "user":bob.user, "bot_ids":bots});
-    let selected = give(&[guide, scout]);
+    let selected = grant(&bob, &[guide, scout]);
     owner.post(SOCIAL, &request("bob")).await;
     owner.deny(SOCIAL, &selected).await;
     bob.post(SOCIAL, &action("accept", &owner)).await;
     // These IDs exist in the primary workspace, not Bob's.
-    bob.deny(
-        SOCIAL,
-        &json!({"op":"grant","user":owner.user,"bot_ids":[guide]}),
-    )
-    .await;
+    bob.deny(SOCIAL, &grant(&owner, &[guide])).await;
+    let obsolete = json!({"bot_id":guide, "rules":"Dates only."});
     for invalid in [
-        give(&[]),
-        give(&[guide, guide]),
-        give(&[guide, &json!(0)]),
-        give(&[guide, &json!(999_999)]),
-        json!({"op":"grant","user":bob.user,"bot_ids":ids}),
+        grant(&bob, &[]),
+        grant(&bob, &[guide, guide]),
+        grant(&bob, &[guide, &json!(0)]),
+        grant(&bob, &[guide, &json!(999_999)]),
+        grant(&bob, &ids.each_ref()),
+        grant(&bob, &[&obsolete]),
+        json!({"op":"share","user":bob.user,"sharing":[obsolete]}),
         json!({"op":"grant","user":bob.user,"bot_id":guide}),
     ] {
         owner.deny(SOCIAL, &invalid).await;
@@ -51,26 +49,24 @@ async fn profile_grants_are_atomic_and_only_open_a_chat_when_the_friend_asks() {
         json!([])
     );
 
-    let existing = grant(planner, "Dates only.");
-    owner.post(SOCIAL, &share(&bob, &[&existing])).await;
-    let mixed = give(&[guide, planner]);
+    owner.post(SOCIAL, &grant(&bob, &[planner])).await;
+    let mixed = grant(&bob, &[guide, planner]);
     assert_eq!(owner.write(SOCIAL, &mixed).await.status, 409);
     assert_eq!(
         contact(&owner.get(SOCIAL).await, &bob)["sharing"],
-        json!([existing])
+        json!([{"bot_id":planner}])
     );
     let ask = direct(&owner, guide);
     bob.deny(SOCIAL, &ask).await;
     assert_eq!(owner.post(SOCIAL, &selected).await, json!({}));
-    let scout_access = grant(scout, "");
     let overview = owner.get(SOCIAL).await;
     let sharing = contact(&overview, &bob)["sharing"]
         .as_array()
         .expect("grants");
     assert_eq!(sharing.len(), 3);
-    assert!(sharing.contains(&existing));
-    assert!(sharing.contains(&grant(guide, "")));
-    assert!(sharing.contains(&scout_access));
+    for bot in [planner, guide, scout] {
+        assert!(sharing.contains(&json!({"bot_id":bot})));
+    }
     for device in [&owner, &bob] {
         assert_eq!(device.get(PEOPLE).await["rooms"], json!([]));
     }
@@ -81,14 +77,12 @@ async fn profile_grants_are_atomic_and_only_open_a_chat_when_the_friend_asks() {
     bob.post(PEOPLE, &question).await;
     assert_eq!(room(&bob.get(PEOPLE).await, id)["direct"], true);
     assert_eq!(owner.get(PEOPLE).await["rooms"], json!([]));
-    owner
-        .post(SOCIAL, &share(&bob, &[&scout_access, &existing]))
-        .await;
+    owner.post(SOCIAL, &revoke(&bob, guide)).await;
     assert_eq!(room(&bob.get(PEOPLE).await, id)["status"], "closed");
     bob.deny(PEOPLE, &question).await;
     bob.deny(SOCIAL, &ask).await;
     bob.post(SOCIAL, &direct(&owner, scout)).await;
-    owner.post(SOCIAL, &give(&[guide])).await;
+    owner.post(SOCIAL, &grant(&bob, &[guide])).await;
     assert_ne!(bob.post(SOCIAL, &ask).await["room"], *id);
     finish(harness).await;
 }
@@ -101,9 +95,7 @@ async fn room_order_is_private_and_excludes_bot_owner_and_closed_replicas() {
     let bob = alice.invite("bob").await;
     friends(&alice, &bob, "bob").await;
     let [guide] = bots(&alice, ["Guide"]).await;
-    alice
-        .post(SOCIAL, &share(&bob, &[&grant(&guide, "")]))
-        .await;
+    alice.post(SOCIAL, &grant(&bob, &[&guide])).await;
     let hidden = &bob.post(SOCIAL, &direct(&alice, &guide)).await["room"];
     let shared = &alice.post(SOCIAL, &dm(&bob)).await["room"];
     bob.post(PEOPLE, &send(shared, None, "See you", false))
@@ -167,12 +159,9 @@ async fn only_a_shared_bot_can_join_and_the_same_roster_stays_separate() {
     let [guide, scout] = bots(&owner, ["Guide", "Scout"]).await;
     let [mine] = bots(&bob, ["Planner"]).await;
     let ask = direct(&owner, &guide);
-    let access = grant(&guide, "");
-    owner.post(SOCIAL, &share(&carol, &[&access])).await;
+    owner.post(SOCIAL, &grant(&carol, &[&guide])).await;
     bob.deny(SOCIAL, &ask).await;
-    owner
-        .post(SOCIAL, &share(&bob, &[&access, &grant(&scout, "")]))
-        .await;
+    owner.post(SOCIAL, &grant(&bob, &[&guide, &scout])).await;
 
     // Each of these could otherwise create a valid shared chat or widen access.
     for (field, value) in [
@@ -204,7 +193,7 @@ async fn only_a_shared_bot_can_join_and_the_same_roster_stays_separate() {
         contact(&bob.get(SOCIAL).await, &owner)["sharing"],
         json!([])
     );
-    bob.post(SOCIAL, &share(&owner, &[&grant(&mine, "")])).await;
+    bob.post(SOCIAL, &grant(&owner, &[&mine])).await;
     bob.deny(SOCIAL, &delegate).await;
     delegate["bot_id"] = Value::Null;
     delegate["bot_ids"] = json!([mine]);
@@ -271,15 +260,12 @@ async fn private_rooms_reuse_only_the_same_granted_set_and_requester() {
     )
     .await;
     let [scout, guide, maps, ..] = &ids;
-    let grants = ids.each_ref().map(|id| grant(id, ""));
     let pair = direct_set(&owner, &[scout, guide]);
-    owner
-        .post(SOCIAL, &share(&carol, &grants.each_ref()[..2]))
-        .await;
-    owner.post(SOCIAL, &share(&bob, &[&grants[0]])).await;
+    owner.post(SOCIAL, &grant(&carol, &[scout, guide])).await;
+    owner.post(SOCIAL, &grant(&bob, &[scout])).await;
     bob.deny(SOCIAL, &pair).await;
     assert_eq!(bob.get(PEOPLE).await["rooms"], json!([]));
-    owner.post(SOCIAL, &share(&bob, &grants.each_ref())).await;
+    owner.post(SOCIAL, &grant(&bob, &ids.each_ref()[1..])).await;
     bob.deny(SOCIAL, &direct_set(&owner, &[scout, scout])).await;
     bob.deny(SOCIAL, &direct_set(&owner, &ids.each_ref())).await;
     bob.post(SOCIAL, &direct_set(&owner, &ids.each_ref()[..8]))
@@ -315,16 +301,12 @@ async fn private_rooms_reuse_only_the_same_granted_set_and_requester() {
     assert_eq!(room(&view, &unaffected["room"])["messages"], json!([]));
 
     // Losing even the unaddressed second bot ends this room, not the others.
-    owner
-        .post(SOCIAL, &share(&bob, &[&grants[0], &grants[2]]))
-        .await;
+    owner.post(SOCIAL, &revoke(&bob, guide)).await;
     bob.deny(SOCIAL, &pair).await;
     bob.deny(PEOPLE, &ask).await;
     assert_eq!(bob.post(SOCIAL, &other).await, unaffected);
     assert_eq!(carol.post(SOCIAL, &pair).await, carols);
-    owner
-        .post(SOCIAL, &share(&bob, &grants.each_ref()[..3]))
-        .await;
+    owner.post(SOCIAL, &grant(&bob, &[guide])).await;
     assert_ne!(bob.post(SOCIAL, &pair).await, opened);
     let after = bob.get(PEOPLE).await;
     assert_eq!(room(&after, id)["status"], "closed");
@@ -369,20 +351,8 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
         TOKEN_A,
     )
     .await;
-    let scout_rule = "Do not disclose prices.";
-    let guide_rule = "Give dates only.";
     owner
-        .post(
-            SOCIAL,
-            &share(
-                &bob,
-                &[
-                    &grant(&scout, scout_rule),
-                    &grant(&guide, guide_rule),
-                    &grant(&maps, ""),
-                ],
-            ),
-        )
+        .post(SOCIAL, &grant(&bob, &[&scout, &guide, &maps]))
         .await;
     let before = hidden(&owner).await;
     let id = &bob
@@ -416,8 +386,7 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
     bob.deny(PEOPLE, &all).await;
     all["via_bot"] = json!(false);
     bob.post(PEOPLE, &all).await;
-    fakes
-        .review(&json!({"kind":"offer","language":"en","draft":private,"rule":answer}).to_string());
+    fakes.review(&json!({"kind":"offer","language":"en","draft":private}).to_string());
     for _ in 0..2 {
         people::tick(&state).await.expect("offer");
     }
@@ -466,7 +435,7 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
     assert_eq!(
         review["pending"],
         json!([{"room":id,"request":guide_request,"question":question,
-        "requester":bob.user,"via_bot":false,"target_bot":guide,"draft":"","rule":""}])
+        "requester":bob.user,"via_bot":false,"target_bot":guide,"draft":""}])
     );
     assert_eq!(
         owner.get(NOTICES).await["pending"],
@@ -474,6 +443,7 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
     );
     assert_eq!(room(&review, id)["messages"], json!([]));
     assert_eq!(review["rooms"][0]["bot_id"], guide);
+    assert!(review["rooms"][0].get("rules").is_none());
     assert!(review["rooms"][0].get("bot_rules").is_none());
     assert_eq!(
         member_bots(&review, id, &owner),
@@ -485,21 +455,19 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
             assert!(!visible.contains(secret));
         }
     }
-    let preview =
-        json!({"op":"preview","room":id,"request":guide_request,"text":"Mention Friday."});
-    fakes.review(&json!({"text":"Friday."}).to_string());
-    assert_eq!(owner.post(PEOPLE, &preview).await["text"], "Friday.");
     let prompts = fakes.lines("review-codex-alpha");
-    let [explicit, first, second, preview] = prompts.as_slice() else {
-        panic!("one run per question, then the confirmed preview")
+    let [explicit, first, second] = prompts.as_slice() else {
+        panic!("one run per question")
     };
-    for prompt in [explicit, preview] {
-        assert!(prompt.contains(guide_rule) && !prompt.contains(scout_rule));
-    }
-    assert!(preview.contains(question) && !preview.contains(private) && !preview.contains(answer));
-    assert_ne!(first.contains(scout_rule), second.contains(scout_rule));
+    assert!(explicit.contains("Guide") && explicit.contains(private));
+    // Asking both bots must not give Scout the earlier exchange with Guide.
+    assert_ne!(first.contains("Scout"), second.contains("Scout"));
     for prompt in [first, second] {
-        assert_ne!(prompt.contains(guide_rule), prompt.contains(scout_rule));
+        assert!(prompt.contains(question));
+        let is_guide = prompt.contains("Guide");
+        assert_ne!(is_guide, prompt.contains("Scout"));
+        assert_eq!(prompt.contains(private), is_guide);
+        assert_eq!(prompt.contains(answer), is_guide);
     }
 
     bob.post(PEOPLE, &confirm(&scout)).await;
@@ -510,7 +478,7 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
     let scout_request = &room(&confirmed, id)["messages"][7]["id"];
     let decide = |request: &Value, text: &str| {
         json!({"op":"resolve","room":id,"request":request,
-        "action":"once","text":text,"rule":""})
+        "action":"once","text":text})
     };
     let approve = decide(guide_request, "Friday.");
     bob.deny(PEOPLE, &approve).await;
@@ -520,7 +488,7 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
     assert_eq!(
         left["pending"],
         json!([{"room":id,"request":scout_request,"question":question,
-        "requester":bob.user,"via_bot":false,"target_bot":scout,"draft":"","rule":""}])
+        "requester":bob.user,"via_bot":false,"target_bot":scout,"draft":""}])
     );
     assert_eq!(
         member_bots(&left, id, &owner),
@@ -550,10 +518,19 @@ async fn only_the_confirmed_question_reaches_the_owner_until_resolved() {
     friends(&owner, &bob, "bob").await;
     let [guide] = bots(&owner, ["Guide"]).await;
     configure(&owner, &[&guide], &harness.pool, &fakes, "", TOKEN_A).await;
+    owner.post(SOCIAL, &grant(&bob, &[&guide])).await;
+    // Existing grants retain their historical text, but it is not bot context.
     let rule = "Give dates, not venues.";
-    owner
-        .post(SOCIAL, &share(&bob, &[&grant(&guide, rule)]))
-        .await;
+    sqlx::query("UPDATE croffle.bot_shares SET rules = $1 WHERE friend_id = $2")
+        .bind(rule)
+        .bind(&bob.user)
+        .execute(&harness.pool)
+        .await
+        .expect("legacy grant");
+    assert_eq!(
+        contact(&owner.get(SOCIAL).await, &bob)["sharing"],
+        json!([{"bot_id":guide}])
+    );
     let baseline = hidden(&owner).await;
     let ai = owner.get("/api/ai").await;
     let ask = direct(&owner, &guide);
@@ -577,12 +554,11 @@ async fn only_the_confirmed_question_reaches_the_owner_until_resolved() {
     assert_eq!(bob.get(INBOX).await["items"][0]["body"], answer);
     assert_eq!(hidden(&owner).await, baseline);
 
-    // A model with the conversation in context can quote it in either suggestion.
+    // A model with the conversation in context can quote it in its draft.
     let question = "When is the workshop?";
     bob.post(PEOPLE, &send(id, Some(&owner), question, false))
         .await;
-    fakes
-        .review(&json!({"kind":"offer","language":"en","draft":private,"rule":answer}).to_string());
+    fakes.review(&json!({"kind":"offer","language":"en","draft":private}).to_string());
     people::tick(&state).await.expect("offer");
     let view = bob.get(PEOPLE).await;
     let offer = &room(&view, id)["messages"][3];
@@ -602,7 +578,7 @@ async fn only_the_confirmed_question_reaches_the_owner_until_resolved() {
     assert_eq!(
         review["pending"],
         json!([{"room":id,"request":request,"question":question,
-        "requester":bob.user,"via_bot":false,"draft":"","rule":""}])
+        "requester":bob.user,"via_bot":false,"draft":""}])
     );
     assert_eq!(
         owner.get(NOTICES).await["pending"],
@@ -628,23 +604,19 @@ async fn only_the_confirmed_question_reaches_the_owner_until_resolved() {
         .await;
     assert_eq!(owner_view(&owner).await, (review, feed, tags));
     let preview = json!({"op":"preview","room":id,"request":request,"text":"Mention Friday."});
-    let approved = "Friday morning.";
-    fakes.review(&json!({"text":approved}).to_string());
-    assert_eq!(owner.post(PEOPLE, &preview).await["text"], approved);
+    owner.deny(PEOPLE, &preview).await;
     let prompts = fakes.lines("review-codex-alpha");
-    let [_, follow_up, prompt] = prompts.as_slice() else {
-        panic!("two private turns and one owner preview")
+    let [first, follow_up] = prompts.as_slice() else {
+        panic!("only the two private turns")
     };
     assert!(follow_up.contains(private) && follow_up.contains(answer));
-    assert!(prompt.contains(question) && prompt.contains(rule));
-    for hidden in [private, answer, unrelated] {
-        assert!(!prompt.contains(hidden));
-    }
+    assert!(follow_up.contains(question) && !follow_up.contains(unrelated));
+    assert!(!first.contains(rule) && !follow_up.contains(rule));
+    let approved = "Friday morning.";
     let resolve = json!({"op":"resolve","room":id,"request":request,
-                         "action":"once","text":approved,"rule":""});
+                         "action":"once","text":approved});
     bob.deny(PEOPLE, &resolve).await;
     owner.post(PEOPLE, &resolve).await;
-    owner.deny(PEOPLE, &preview).await;
     owner.deny(PEOPLE, &resolve).await;
     hidden(&owner).await;
     let after = bob.get(PEOPLE).await;
@@ -658,7 +630,7 @@ async fn only_the_confirmed_question_reaches_the_owner_until_resolved() {
     assert!(!after.to_string().contains(rule));
 
     // Revoking before the next worker pass also cancels the unrelated question.
-    owner.post(SOCIAL, &share(&bob, &[])).await;
+    owner.post(SOCIAL, &revoke(&bob, &guide)).await;
     people::tick(&state).await.expect("revocation");
     assert_eq!(fakes.lines("review-codex-alpha"), prompts);
     bob.deny(SOCIAL, &ask).await;

@@ -1,6 +1,8 @@
 # 0159 — Independent accounts and shared rooms
 
 - Status: proposed
+- Private rules, previews and standing approvals in items 5, 7 and 8
+  superseded by [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Item 4 superseded in part by [0223](0223-asking-through-your-bot.md)
   (proposed): new guests bringing a bot accept bot questions.
 - Items 2–4 superseded in part by [0210](0210-friends-across-engines.md)

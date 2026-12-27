@@ -1,14 +1,12 @@
 //! The control database owns the audience and the public log. A
-//! workspace pulls only its own deliveries. Only it sees its private room
-//! policy, requests and drafts. There are no credentials or HTTP exchanges
-//! between workspaces.
+//! workspace pulls only its own deliveries. Only it sees its private
+//! requests and drafts. There are no credentials or HTTP exchanges between
+//! workspaces.
 
 mod expand;
 mod federated;
 
-use std::collections::BTreeMap;
-
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
 
@@ -238,8 +236,8 @@ async fn admit(
     Ok((roster, missing))
 }
 
-/// Admission still holds every user lock. Never copy instructions into a
-/// room or add permissions for a different owner.
+/// Admission still holds every user lock. Never add permissions for a
+/// different owner.
 async fn grant_missing(
     tx: &mut Transaction<'_, Postgres>,
     room: &str,
@@ -474,7 +472,7 @@ async fn readdress(db: &mut PgConnection, room: &str) -> Result<(), Fault> {
 }
 
 /// No transaction spans databases. Newer copies win even if two refreshes
-/// finish out of order. Never replace a network room or its policy.
+/// finish out of order. Never replace a network room.
 pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
     let me = state.accounts.id().await?;
     let deliveries: Vec<Delivery> = sqlx::query_as(
@@ -499,25 +497,13 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
             .iter()
             .find(|m| m.id == me)
             .ok_or(Fault::Conflict)?;
-        let rules: BTreeMap<_, _> = owner
-            .bots
-            .iter()
-            .map(|bot| (bot.id.to_string(), ""))
-            .collect();
-        // Merge against the locked row, not a pre-delivery snapshot: a
-        // concurrent rules edit may have committed while we were copying.
         let upsert = sqlx::query(
             "INSERT INTO croffle.people_rooms AS p \
-             (id, me, bot_id, timeline, local_version, local_policy, created_at, bot_rules) \
-             VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8) \
+             (id, me, bot_id, timeline, local_version, local_policy, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7)) \
              ON CONFLICT (id) DO UPDATE SET timeline = excluded.timeline, \
                local_version = excluded.local_version, local_policy = excluded.local_policy, \
                bot_id = excluded.bot_id, \
-               rules = CASE WHEN excluded.bot_rules = '{}' THEN p.rules ELSE '' END, \
-               bot_rules = CASE WHEN p.local_policy = excluded.local_policy THEN p.bot_rules \
-                   WHEN p.bot_id IS NOT NULL AND p.bot_rules = '{}' AND excluded.bot_rules <> '{}' \
-                   THEN excluded.bot_rules || jsonb_build_object(p.bot_id::text, p.rules) \
-                   ELSE excluded.bot_rules || p.bot_rules END, \
                revision = p.revision + (p.local_policy <> excluded.local_policy)::int \
              WHERE p.me = excluded.me AND p.local_version < excluded.local_version",
         )
@@ -527,8 +513,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
         .bind(Json(&item.timeline))
         .bind(item.version)
         .bind(item.policy)
-        .bind(item.created)
-        .bind(Json(rules));
+        .bind(item.created);
         let history = item.delivered < 0 && owner.joined_after != 0;
         let addresses = item.bot_id.is_some()
             && item.policy > 0
@@ -624,7 +609,7 @@ async fn depart(db: &mut PgConnection, room: &str, actor: &str) -> Result<(), Fa
     federated::departure(db, room, actor).await
 }
 
-/// Hold the private policy and device locks through publication. When the
+/// Hold the workspace room and device locks through publication. When the
 /// primary user posts, both sides of the operation use the same transaction.
 pub(super) async fn publish(
     state: &AppState,
@@ -722,7 +707,7 @@ async fn append_as(
         Authority::Proposal if timeline.direct => return Err(Fault::Forbidden),
         _ => None,
     };
-    // Revocation and changes to grant rules take the same room lock. Each
+    // Revocation and changes to grants take the same room lock. Each
     // selected bot still needs a grant to everyone else, even for a question
     // from its owner.
     let members: Vec<Membership> = sqlx::query_as(
@@ -778,34 +763,29 @@ async fn append_as(
     Ok(())
 }
 
-#[derive(Serialize, sqlx::FromRow)]
-pub(in crate::people) struct Disclosure {
-    friend_id: String,
-    rules: String,
-}
-
-/// Rules flow only to their author's model. A caller-chosen remote roster
-/// must never be interpreted as a list of friends, even if IDs coincide.
-pub(in crate::people) async fn disclosure(
+/// Check the acting bot's access for the exact audience before generation.
+/// Invitation rooms have their own admission, not directory friendships.
+pub(in crate::people) async fn authorize_audience(
     state: &AppState,
     local: &Local,
     bot: i64,
-) -> Result<Vec<Disclosure>, Fault> {
+) -> Result<(), Fault> {
     let Some(policy) = local.local_policy else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let me = state.accounts.id().await?;
     if me != local.me {
         return Err(Fault::Forbidden);
     }
-    let rules: Vec<Disclosure> = sqlx::query_as(
-        "SELECT s.friend_id, s.rules FROM croffle.local_members m \
+    // Keep a row even for an ungranted seat so a stale roster cannot hide it.
+    let grants: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT s.friend_id FROM croffle.local_members m \
          JOIN croffle.local_rooms r ON r.id = m.room \
          JOIN croffle.local_members p ON p.room = m.room AND p.user_id <> m.user_id AND NOT p.departed \
-         JOIN croffle.local_grants($5) s ON s.owner_id = m.user_id AND s.bot_id = $3 \
+         LEFT JOIN croffle.local_grants($5) s ON s.owner_id = m.user_id AND s.bot_id = $3 \
              AND s.friend_id = p.user_id \
          WHERE m.room = $1 AND m.user_id = $2 AND $3 = ANY(m.bot_ids) AND m.policy = $4 \
-           AND NOT m.departed AND r.status = 'active' ORDER BY s.friend_id",
+           AND NOT m.departed AND r.status = 'active'",
     )
     .bind(&local.room.id)
     .bind(&me)
@@ -815,10 +795,10 @@ pub(in crate::people) async fn disclosure(
     .fetch_all(state.accounts.control())
     .await?;
     let mut active = local.room.members.iter().filter(|m| m.left_after.is_none());
-    if rules.len() + 1 != active.clone().count()
-        || !active.all(|m| m.id == me || rules.iter().any(|r| r.friend_id == m.id))
+    if grants.len() + 1 != active.clone().count()
+        || !active.all(|m| m.id == me || grants.iter().flatten().any(|id| id == &m.id))
     {
         return Err(Fault::Conflict);
     }
-    Ok(rules)
+    Ok(())
 }

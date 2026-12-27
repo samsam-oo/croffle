@@ -385,7 +385,6 @@ describe("Friends snapshots", () => {
       me: me.id,
       revision: 0,
       bot_id: null,
-      rules: "",
       room: {
         id: "d".repeat(32),
         host: me.id,
@@ -474,7 +473,6 @@ describe("Friends snapshots", () => {
       me: me.id,
       revision: 0,
       bot_id: null,
-      rules: "",
       room: {
         id: "e".repeat(32),
         host: me.id,
