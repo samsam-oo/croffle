@@ -14,12 +14,11 @@
 # report choice is preselected on and reports start after a paired user
 # answers the first-use question (see .env.example).
 #
-# Vendor CLIs (see deploy/engine.Dockerfile): the engine image is built with
-# the OpenAI Codex CLI and Anthropic's Claude Code by default
-# (INSTALL_CODEX_CLI=1, INSTALL_CLAUDE_CLI=1 in the env file; set either to 0
-# to leave it out). The build downloads the pinned official releases on this
-# machine and verifies them. The image then contains third-party software you
-# may not redistribute: keep it local and never push, publish, or share it.
+# Neither image includes Codex or Claude Code. On startup `ai-clis` installs
+# the pinned official releases on the `ai-clis` volume and the engine mounts
+# it read-only. Set INSTALL_CODEX_CLI or INSTALL_CLAUDE_CLI to 0 to disable
+# that provider's CLI, even when cached. A failed download leaves that CLI
+# unavailable but does not stop the engine. Never redistribute the volume.
 # AI accounts sign in through the CLI from the app's settings; each account's
 # CLI login lives in its own directory on the `ai-profiles` volume.
 #
@@ -31,7 +30,7 @@
 # deploy/compose.browser.yaml, which runs it in a container of its own
 # without any pairing (see that file).
 #
-# Outbound network: the engine joins the `egress` network and can reach the
+# Outbound network: the installer and engine join `egress` and can reach the
 # internet (vendor APIs, linked channels, the notification gateway, telemetry),
 # and with it every address the Docker host can reach, including its LAN. To give
 # the engine no route out at all, add deploy/compose.isolated.yaml (see that
@@ -129,22 +128,26 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # Never try to fetch the local image names. To use prebuilt images,
+  # set both image references and pull explicitly (see .env.example).
+  ai-clis:
+    extends:
+      file: compose.ai-clis.yaml
+      service: ai-clis
+    image: ${CROFFLE_AI_CLIS_IMAGE:-croffle-ai-clis:local}
+
   engine:
     build:
       context: ..
       dockerfile: deploy/engine.Dockerfile
-      # Each 1 (default) or 0. Pinned versions and digests live in the
-      # Dockerfile; override them with `build --build-arg NAME=value`.
-      # NEVER push, publish, or share an image built with either set to 1.
-      args:
-        INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-1}
-        INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-1}
-    # Local name only: this image is for this machine and is never pushed.
-    image: croffle-engine:local
+    image: ${CROFFLE_ENGINE_IMAGE:-croffle-engine:local}
+    pull_policy: never
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
+      ai-clis:
+        condition: service_completed_successfully
     environment:
       # On empty volumes, initdb creates a non-superuser with CREATEDB for member databases.
       DATABASE_URL: postgres://croffle_engine:${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD in the env file}@postgres:5432/croffle
@@ -218,6 +221,13 @@ services:
     # only to the device being paired. On a fresh install, the latest link
     # lets its holder choose the owner's username and display name.
     volumes:
+      - type: volume
+        source: ai-clis
+        target: /opt/croffle/cli
+        read_only: true
+        volume:
+          # Only the installer seeds the volume's owner and mode.
+          nocopy: true
       # CLI logins of every AI account, one 0700 directory per account,
       # owned by the engine user (uid 65532; a fresh volume takes owner and
       # mode from the image), and the encrypted MCP OAuth sign-ins in
@@ -293,12 +303,13 @@ networks:
   # Engine and database: no route outside the Compose stack.
   backend:
     internal: true
-  # Ordinary bridge with outbound NAT; only the engine joins it.
+  # Ordinary bridge with outbound NAT for the engine and the CLI installer.
   # deploy/compose.isolated.yaml makes it internal.
   egress: {}
 
 volumes:
   postgres-data: {}
   caddy-data: {}
+  ai-clis: {}
   ai-profiles: {}
   engine-secrets: {}

@@ -1,13 +1,9 @@
 #!/bin/sh
-# Build-time check of a pinned vendor CLI, run in the engine image's vendor
-# stage as root after the download is verified:
-#   sh vendor-cli-check.sh codex|claude <executable> <version>
-# It runs the CLI like the engine does (runtime user 65532, empty environment,
-# private throwaway home) and fails the build when the CLI does not report the
-# pinned version or no longer offers the flags, commands, and app-server
-# protocol surface the engine relies on. Only --version, --help, and the
-# offline schema generator run: no account, no credentials, no network use.
-# Needs setpriv (util-linux), jq, and mktemp.
+# Offline check after integrity verification, as the installer's non-root user:
+#   sh vendor-cli-check.sh codex|claude <absolute executable> <version>
+# With an empty environment and a private throwaway home, check the version,
+# flags, commands and app-server protocol the engine relies on. Only --version,
+# --help and the offline schema generator run: no account or credentials.
 set -eu
 
 if [ "$#" -ne 3 ]; then
@@ -21,13 +17,12 @@ version=$3
 home=$(mktemp -d)
 trap 'rm -rf "$home"' EXIT
 install -d -m 0700 "$home/profile" "$home/tmp"
-chown -R 65532:65532 "$home"
+cd "$home"
 
 # TMPDIR is a child of the home, since Codex warns when CODEX_HOME is at or
 # under TMPDIR. The dead proxy keeps any unexpected request off the network.
 run() {
-    setpriv --reuid=65532 --regid=65532 --clear-groups \
-        env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$home/tmp" \
+    env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$home/tmp" \
         CODEX_HOME="$home/profile" CLAUDE_CONFIG_DIR="$home/profile" \
         DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
         HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
@@ -54,8 +49,9 @@ offers() { # space-separated args, then patterns
     done
 }
 
-case "$(run --version 2>&1)" in
-    *"$version"*) ;;
+reported=$(run --version 2>&1) || fail "--version failed"
+case " $reported " in
+    *" $version "*) ;;
     *) fail "--version did not report the pinned version" ;;
 esac
 

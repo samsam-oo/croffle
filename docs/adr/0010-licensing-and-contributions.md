@@ -20,6 +20,9 @@
   CLIs off. See the proposed
   [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md) item 1.
   The decision below is unchanged.
+- Note (2026-12-27): [0227](0227-first-run-ai-clis.md) (proposed)
+  supersedes the private-image approach above. Operators download the
+  CLIs at first startup. Neither CLI is redistributed.
 
 ## Context
 

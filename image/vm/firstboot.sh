@@ -20,7 +20,7 @@
 #         that user with a fixed environment, for the operator;
 #       - the Compose bundle in /opt/croffle, a fresh /etc/croffle/engine.env
 #         (0600, random secrets generated on this VM, engine on loopback),
-#         the loaded engine/PostgreSQL/Caddy images, and
+#         the loaded engine, AI CLI installer, PostgreSQL and Caddy images, and
 #         /usr/local/sbin/croffle-compose; then starts the engine stack.
 #     Never pairs, approves, or starts the node.
 set -eu
@@ -111,8 +111,9 @@ verify() {
 	(cd "$dir" && find . -type f ! -path ./SHA256SUMS -print) | sed 's|^\./||' | LC_ALL=C sort >"$present"
 	cmp -s "$listed" "$present" || fail 'the bundle has files that SHA256SUMS does not list'
 
-	for required in croffle SOURCE VERSION deploy/compose.yaml images/engine.tar \
-		images/postgres.tar images/caddy.tar LICENSES/AGPL-3.0-or-later.txt LICENSES/Apache-2.0.txt; do
+	for required in croffle SOURCE VERSION deploy/compose.yaml deploy/compose.ai-clis.yaml \
+		images/engine.tar images/ai-clis.tar images/postgres.tar images/caddy.tar \
+		LICENSES/AGPL-3.0-or-later.txt LICENSES/Apache-2.0.txt; do
 		grep -Fqx "$required" "$listed" || fail "required file missing: $required"
 	done
 	grep -q '^source/croffle-.*\.tar\.gz$' "$listed" || fail 'the corresponding source archive is missing'
@@ -146,9 +147,8 @@ CROFFLE_PROXY_KEY=$(random_hex)
 # trusted internal interface and run: croffle-compose up -d
 CROFFLE_BIND_ADDR=127.0.0.1
 CROFFLE_ALLOW_PUBLIC=0
-# This bundle is shared, so its engine image has no vendor AI CLIs (Codex,
-# Claude Code): AI accounts cannot sign in here and bots have no AI
-# provider (CROFFLE_AI stays empty). Keep these 0.
+# Neither image includes Codex or Claude Code. Keep both downloads off at
+# Compose startup; AI sign-in and replies are unavailable on this VM.
 CROFFLE_AI=
 INSTALL_CODEX_CLI=0
 INSTALL_CLAUDE_CLI=0
@@ -222,7 +222,9 @@ install_engine() {
 exec $compose --env-file /etc/croffle/engine.env -f /opt/croffle/deploy/compose.yaml "\$@"
 EOF
 	chmod 0755 /usr/local/sbin/croffle-compose
-	# Images come only from the verified bundle: never build, never pull.
+	# Shell variables override --env-file. Use only the verified images and
+	# the VM's download policy at first boot.
+	unset CROFFLE_ENGINE_IMAGE CROFFLE_AI_CLIS_IMAGE INSTALL_CODEX_CLI INSTALL_CLAUDE_CLI
 	/usr/local/sbin/croffle-compose up --detach --no-build --pull never
 }
 

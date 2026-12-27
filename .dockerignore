@@ -1,6 +1,6 @@
 # Allowlist: the images are built from the repository root, but only the Rust
 # workspace, the web UI sources with their pnpm lockfile, the vendor CLI
-# check script, and the browser image's files are sent to the builder.
+# installer and check scripts, and the browser image's files reach the builder.
 # Everything else (docs, the rest of deploy, git metadata, env files, keys,
 # build output) stays out of the context.
 *
@@ -14,6 +14,7 @@
 !pnpm-lock.yaml
 !pnpm-workspace.yaml
 !web/
+!deploy/install-ai-clis.sh
 !deploy/vendor-cli-check.sh
 !deploy/browser/
 
