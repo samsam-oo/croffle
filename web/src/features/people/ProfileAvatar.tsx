@@ -1,4 +1,4 @@
-import { Pencil } from "lucide-react";
+import { ChevronRight, Pencil } from "lucide-react";
 import { useId, type ReactNode } from "react";
 
 import { Button, cn } from "../../ui";
@@ -57,63 +57,75 @@ export function PersonRow({
 }) {
   const identity = useId();
   return (
-    <Button
-      variant="ghost"
-      aria-label={profile ? "Edit profile" : undefined}
-      aria-describedby={profile ? identity : undefined}
-      className="
-        -mx-2 min-w-0 gap-3 rounded-xl p-2 text-left text-foreground
-        max-lg:text-base
-      "
-      onClick={onClick}
-    >
-      <ProfileAvatar
-        name={person.name}
-        avatar={person.avatar}
-        size={profile ? "profile" : "lg"}
-      />
-      <span id={identity} className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex items-center gap-2">
+    <div className="grid min-w-0 step-columns gap-x-3">
+      <Button
+        variant="ghost"
+        aria-label={profile ? "Edit profile" : undefined}
+        aria-describedby={profile ? identity : undefined}
+        className="
+          col-span-full grid min-w-0 grid-cols-subgrid gap-3 rounded-xl px-0
+          py-2 text-left text-foreground
+          max-lg:text-base
+        "
+        onClick={onClick}
+      >
+        <ProfileAvatar name={person.name} avatar={person.avatar} size="lg" />
+        <span id={identity} className="flex min-w-0 flex-col gap-0.5">
           <bdi
             className={cn(
-              "truncate",
-              profile
-                ? "text-lg font-semibold"
-                : `
-                  text-base
-                  max-lg:text-lg
-                `,
+              `
+                truncate text-base
+                max-lg:text-lg
+              `,
+              profile && "font-semibold",
             )}
           >
             <PlainText text={person.name} strict />
-          </bdi>
-        </span>{" "}
+          </bdi>{" "}
+          <span
+            className="
+              font-normal wrap-anywhere whitespace-normal text-muted-foreground
+            "
+          >
+            <span
+              className={cn(
+                !showAddress && "sr-only",
+                profile && "inline-block max-w-full truncate align-bottom",
+              )}
+            >
+              {domain
+                ? `${person.username}@${domain}`
+                : handle(person.username)}
+            </span>
+            {person.status !== "" ? (
+              <>
+                {showAddress ? " · " : " "}
+                <bdi>
+                  <PlainText text={person.status} />
+                </bdi>
+              </>
+            ) : null}
+          </span>
+        </span>
         <span
           className="
-            font-normal wrap-anywhere whitespace-normal text-muted-foreground
+            flex h-8 min-w-8 items-center justify-center gap-1
+            text-muted-foreground
+            pointer-coarse:h-12 pointer-coarse:min-w-12
           "
         >
-          <span className={cn(!showAddress && "sr-only")}>
-            {domain ? `${person.username}@${domain}` : handle(person.username)}
-          </span>
-          {person.status !== "" ? (
+          {profile ? (
             <>
-              {showAddress ? " · " : " "}
-              <bdi>
-                <PlainText text={person.status} />
-              </bdi>
+              <Pencil aria-hidden="true" className="size-4" />
+              <span className="max-sm:hidden">Edit</span>
             </>
-          ) : null}
+          ) : (
+            <ChevronRight aria-hidden="true" className="size-4" />
+          )}
         </span>
-      </span>
-      {profile ? (
-        <span className="flex shrink-0 items-center gap-1 text-muted-foreground">
-          <Pencil aria-hidden="true" className="size-4" />
-          <span className="max-sm:hidden">Edit</span>
-        </span>
-      ) : null}
+      </Button>
       {children}
-    </Button>
+    </div>
   );
 }
 
