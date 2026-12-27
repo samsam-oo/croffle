@@ -372,9 +372,9 @@ export function TreeRow({
             folder
               ? `
                 font-semibold
-                max-lg:pr-2
+                max-lg:self-stretch max-lg:py-3 max-lg:pr-1
                 lg:pr-10
-                pointer-coarse:pr-2
+                lg:pointer-coarse:pr-2
               `
               : (current || unread > 0 || details !== undefined) &&
                   "font-medium",
@@ -547,7 +547,14 @@ export function TreeRow({
       )}
       {expanded === true ? (
         // The group wraps a real list, so its rows stay list items.
-        <div role="group" aria-label={groupLabel} className="relative pl-3">
+        <div
+          role="group"
+          aria-label={groupLabel}
+          className="
+            relative pl-3
+            max-lg:pl-4
+          "
+        >
           <span
             aria-hidden="true"
             className="

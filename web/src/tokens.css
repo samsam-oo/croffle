@@ -491,6 +491,14 @@
   padding: var(--spacing) calc(3 * var(--spacing));
 }
 
+/* Details slide over an already inset chat. Take back the workspace edges
+ * so the page paints its own status and notch areas throughout the swipe.
+ * Its edge-* utilities keep the header in the same place. */
+@utility detail-edges {
+  margin: calc(-1 * var(--edge-top)) calc(-1 * env(safe-area-inset-right)) 0
+    calc(-1 * env(safe-area-inset-left));
+}
+
 @utility pane-back {
   align-self: flex-start;
   width: calc(12 * var(--spacing));
@@ -524,7 +532,7 @@
 }
 
 @utility workspace-search-bounds {
-  --search-gap: max(1rem, env(safe-area-inset-bottom));
+  --search-gap: max(1rem, var(--home-inset));
   position: absolute;
   /* At the widest rail, grow back over the arrows rather than squeeze
    * the search input and its filters. Keep the field's right edge fixed. */
@@ -568,22 +576,22 @@
   bottom: calc(6rem + var(--keyboard-inset));
 }
 
-/*
- * Bottom padding that clears the home indicator, never under 1rem. The
- * keyboard covers the indicator, so over an open keyboard (an inset of at
- * least 0.5rem) the padding gives way to it, down to 0.5rem.
- */
+/* Use on the last row or fixed controls, not their containing pane. */
 @utility safe-bottom {
-  padding-bottom: max(
-    env(safe-area-inset-bottom) - var(--keyboard-inset),
-    1rem - min(var(--keyboard-inset), 0.5rem)
-  );
+  padding-bottom: var(--bottom-gap);
+}
+
+/* When the scroller itself meets the bottom edge, let rows pass through
+ * the inset but bring a focused control all the way clear of it. */
+@utility scroll-bottom {
+  padding-bottom: var(--bottom-gap);
+  scroll-padding-bottom: var(--bottom-gap);
 }
 
 /* The bottom bar's targets already have equal padding above and below.
  * Reserve just the part of the home indicator not covered by the keyboard. */
 @utility nav-bottom {
-  padding-bottom: max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset));
+  padding-bottom: var(--home-inset);
 }
 
 /* Hide just the mobile tabs. Their row keeps the keyboard inset on its
@@ -917,8 +925,7 @@
     22rem,
     max(
       2.75rem,
-      var(--composer-room) - var(--composer-taken, 0rem) -
-        max(env(safe-area-inset-bottom) - var(--keyboard-inset), 1rem)
+      var(--composer-room) - var(--composer-taken, 0rem) - var(--bottom-gap)
     )
   );
 
@@ -1270,8 +1277,7 @@
  */
 @utility screen-float {
   --screen-room: calc(
-    var(--viewport-height) - var(--safe-top) -
-      max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset))
+    var(--viewport-height) - var(--safe-top) - var(--home-inset)
   );
   --screen-edge: 1rem;
   --screen-available: calc(
@@ -1327,9 +1333,7 @@
 
   &[data-corner^="bottom"] {
     --screen-inward-y: -1;
-    bottom: calc(
-      0.5rem + max(env(safe-area-inset-bottom), var(--keyboard-inset))
-    );
+    bottom: calc(0.5rem + var(--keyboard-inset) + var(--home-inset));
   }
 
   &[data-corner$="left"] {
@@ -1452,10 +1456,7 @@
   );
   padding: calc(var(--safe-top) + var(--screen-edge))
     calc(env(safe-area-inset-right) + var(--screen-edge))
-    calc(
-      max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset)) +
-        var(--screen-edge)
-    )
+    calc(var(--home-inset) + var(--screen-edge))
     calc(env(safe-area-inset-left) + var(--screen-edge));
 
   @media (width >= 48rem) and (height >= 32rem) {
@@ -1494,10 +1495,7 @@
   max-width: 100cqw;
   max-height: min(
     24rem,
-    calc(
-      var(--viewport-height) - var(--safe-top) -
-        max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset)) - 4rem
-    )
+    calc(var(--viewport-height) - var(--safe-top) - var(--home-inset) - 4rem)
   );
   flex-direction: column;
   gap: 0.5rem;
@@ -1656,21 +1654,9 @@
   width: 10rem;
 }
 
-/* The marker overlaps the last pixel so it never adds scrollable height.
- * Keep keyboard focus outlines clear of the fade. */
+/* Leave room for the first row's focus outline below search. */
 @utility roster-scroll {
   scroll-padding-top: 0.25rem;
-
-  & > [data-scroll-end] {
-    pointer-events: none;
-    flex-shrink: 0;
-    height: 1px;
-    margin-top: -1px;
-  }
-
-  &[data-more-below]:not(:focus-visible, :has(:focus-visible)) {
-    mask-image: linear-gradient(currentColor calc(100% - 2.5rem), transparent);
-  }
 }
 
 /* Readable width of the pairing screen. */
@@ -1689,16 +1675,6 @@
  */
 @utility notification-choices {
   max-height: clamp(5.5rem, var(--viewport-height) - 14rem, 13rem);
-}
-
-/*
- * Padding that clears every safe area (notches, home indicator) and the
- * keyboard, which covers the home indicator.
- */
-@utility safe-inset {
-  padding: var(--safe-top) env(safe-area-inset-right)
-    max(env(safe-area-inset-bottom), var(--keyboard-inset))
-    env(safe-area-inset-left);
 }
 
 /*
@@ -2190,6 +2166,22 @@
     }
   }
 
+  /* Safari can pan by the keyboard's full height, and Android can resize
+   * the page. In both cases the keyboard covers the home indicator even
+   * though its overlap with the layout viewport is zero. */
+  :root {
+    --home-inset: max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset));
+    --bottom-gap: max(
+      var(--home-inset),
+      1rem - min(var(--keyboard-inset), 0.5rem)
+    );
+  }
+
+  :root[data-keyboard-open] {
+    --home-inset: 0px;
+    --bottom-gap: 0.5rem;
+  }
+
   /*
    * The top edge. `--safe-top` is what covers it: a status bar or notch, or
    * in the macOS app (marked by native/) the 28px title bar, which shows
@@ -2220,8 +2212,8 @@
    * and moved down with Safari's pan. viewport-fit=cover: it reaches every
    * edge of the screen, and what meets an edge keeps its own content clear
    * of what covers it (`edge-*`), so each pane's color, not the page's, shows
-   * around a status bar, a notch and the keyboard. Dialogs sit outside it;
-   * the panes of the Settings sheet clear the safe areas with `safe-inset`.
+   * around a status bar, a notch and the keyboard. Dialogs sit outside it
+   * and clear their own edges.
    */
   #root {
     position: fixed;

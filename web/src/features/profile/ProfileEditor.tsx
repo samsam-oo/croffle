@@ -284,7 +284,7 @@ export function ProfileEditor({
           </p>
         </div>
       </div>
-      <div className="flex shrink-0 flex-col gap-3 px-5 pt-3">
+      <div className="flex shrink-0 flex-col gap-3 px-5 pt-3 safe-bottom">
         {stale && busy !== "save" && (
           <div
             role="alert"

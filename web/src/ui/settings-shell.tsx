@@ -1193,9 +1193,12 @@ function SettingsBody({
       found = element;
       element.setAttribute("data-settings-highlight", "");
       if (typeof element.scrollIntoView === "function") {
-        /** What the page's tabs, if it has some, cover at the top. */
+        // Center only if the whole setting fits between sticky tabs and
+        // the home indicator, using the same insets as scrollIntoView.
+        const style = getComputedStyle(scroller);
         const covered =
-          Number.parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+          (Number.parseFloat(style.scrollPaddingTop) || 0) +
+          (Number.parseFloat(style.scrollPaddingBottom) || 0);
         element.scrollIntoView({
           // A setting taller than the page shows from its start.
           block:
@@ -1376,7 +1379,10 @@ function SettingsBody({
               edge-top edge-left
               max-md:row-start-1 max-md:row-end-2 max-md:edge-right
             `
-            : "max-md:safe-inset",
+            : `
+              max-md:edge-top max-md:edge-right max-md:edge-bottom
+              max-md:edge-left
+            `,
           detailOpen && "max-md:invisible",
           !inline && listArrives && "max-md:animate-pane-back",
         )}
@@ -1485,11 +1491,15 @@ function SettingsBody({
           ref={railRef}
           data-slot="settings-nav"
           onKeyDown={moveInRail}
-          className="
-            min-h-0 flex-1 scroll-py-1 overflow-y-auto overscroll-contain px-4
-            pt-1 pb-4
-            md:px-3 md:pb-3
-          "
+          className={cn(
+            `
+              min-h-0 flex-1 scroll-py-1 overflow-y-auto overscroll-contain px-4
+              pt-1
+              md:px-3 md:pb-3
+            `,
+            // The inline list ends at the workspace tabs, not the screen.
+            inline ? "max-md:pb-4" : "max-md:scroll-bottom",
+          )}
         >
           {results === null ? (
             <nav aria-label="Settings sections" className="flex flex-col gap-4">
@@ -1584,14 +1594,10 @@ function SettingsBody({
           `
             flex min-h-0 min-w-0 flex-1 flex-col
             data-edge-back:shadow-md
-            max-md:absolute max-md:inset-0 max-md:bg-background
+            max-md:absolute max-md:inset-0 max-md:edge-top max-md:edge-right
+            max-md:edge-bottom max-md:edge-left max-md:bg-background
           `,
-          inline
-            ? `
-              edge-top edge-right
-              max-md:edge-bottom max-md:edge-left max-md:nav-bottom
-            `
-            : "max-md:safe-inset",
+          inline && "md:edge-top md:edge-right",
           detailOpen ? traded && "max-md:animate-pane-in" : "max-md:invisible",
         )}
       >
@@ -1650,9 +1656,10 @@ function SettingsBody({
             }}
             className="
               min-h-0 flex-1 settings-scroll overflow-y-auto overscroll-contain
-              px-4 pt-1 pb-6
+              px-4 pt-1
               focus:outline-none
-              md:px-6
+              max-md:scroll-bottom
+              md:px-6 md:pb-6
             "
           >
             <SettingsJumpContext value={jumps}>

@@ -431,7 +431,7 @@ export function PickerFrame({
     <BottomSheetContent
       {...content}
       className="
-        recipient-panel detail-sheet-height
+        recipient-panel detail-sheet-height safe-bottom
         focus:outline-none
       "
       data-compact={compact}

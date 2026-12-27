@@ -461,7 +461,8 @@ function FriendBots({
                     ) : null}
                     <div
                       className="
-                        flex max-h-screen flex-col gap-1 overflow-y-auto
+                        flex flex-col gap-1
+                        lg:max-h-screen lg:overflow-y-auto
                       "
                     >
                       {contact.bots.map(({ id, name }) => {

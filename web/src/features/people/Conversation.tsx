@@ -662,7 +662,7 @@ function Composer({ children }: { readonly children: ReactNode }) {
     <div className="relative flex max-h-2/3 shrink-0 flex-col">
       <div
         className="
-          overflow-y-auto overscroll-contain px-3 pt-2 safe-bottom
+          scroll-bottom overflow-y-auto overscroll-contain px-3 pt-2
           sm:px-6
         "
       >
@@ -815,7 +815,7 @@ function Messages({ local, run, busy, target, peers }: MessagesProps) {
         {timeline}
         <p
           role="status"
-          className="py-3 text-center text-sm text-muted-foreground"
+          className="pt-3 safe-bottom text-center text-sm text-muted-foreground"
         >
           {direct ? "Conversation closed." : "Room closed."}
         </p>

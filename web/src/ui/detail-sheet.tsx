@@ -141,13 +141,18 @@ export function DetailSheet({
           </div>
         </div>
         <DialogDescription className="sr-only">{description}</DialogDescription>
-        <div className="min-h-0 overflow-y-auto overscroll-contain">
+        <div
+          className="
+            min-h-0 overflow-y-auto overscroll-contain
+            last:scroll-bottom
+          "
+        >
           <div className="flex min-w-0 flex-col gap-3 px-4 py-1">
             {children}
           </div>
         </div>
         {footer === undefined ? null : (
-          <div className="min-w-0 shrink-0 px-4 pt-3">{footer}</div>
+          <div className="min-w-0 shrink-0 px-4 pt-3 safe-bottom">{footer}</div>
         )}
       </BottomSheetContent>
     </Dialog>
