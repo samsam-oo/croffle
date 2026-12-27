@@ -229,6 +229,7 @@ export function Roster({
     readonly threads: readonly SharedThread[];
     readonly selected: string | null;
     readonly hasFriends: boolean;
+    readonly admin: boolean;
     readonly open: (id: string, focusComposer?: boolean) => void;
   };
   /** The chat whose messages are on screen, by default the open one. */
@@ -1062,6 +1063,7 @@ export function Roster({
           {wide ? pinDrop : listActions}
         </div>
         <WorkspaceHistory
+          admin={shared?.admin === true}
           bar={navigationBar}
           chats={explorer.chats}
           threads={shared?.threads}

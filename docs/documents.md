@@ -1431,7 +1431,8 @@ device can also confirm a recurring prompt from a [Dream idea](#ideas).
 ### Agent tool `/friends`
 
 Only in a person's private app chat with one bot. Unlike `/bots`, this
-contacts a different account on the same engine. For example, when asked
+contacts a friend's bot, including on a [federated engine](security.md#federation).
+For example, when asked
 “Ask Jisu if she's free tomorrow evening,” the bot can use:
 
 ```text
@@ -1452,8 +1453,8 @@ contacts a different account on the same engine. For example, when asked
   or [several](../README.md#ask-multiple-bots) of the friend's bots.
 - A public reply or offer can return to the private turn. Check the
   shared chat for a late response. Only the requester can accept a
-  follow-up offer. This tool cannot change sharing, contact another
-  engine or answer a private request. See
+  follow-up offer. This tool cannot change sharing, choose an arbitrary
+  server or answer a private request. See
   [questions and private requests](../README.md#questions-and-private-requests).
 
 ### Agent tool `/bots`

@@ -150,6 +150,12 @@ struct Notes {
     memory: String,
 }
 
+// Historical messages keep their authors' IDs. They do not make former
+// members or their bots readers of a newly generated answer.
+fn readers<S: serde::Serializer>(members: &[Member], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(members.iter().filter(|member| member.left_after.is_none()))
+}
+
 #[derive(Serialize)]
 struct Context<'a> {
     owner: &'a str,
@@ -157,6 +163,7 @@ struct Context<'a> {
     active_bot: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     direct_bot: Option<&'a str>,
+    #[serde(serialize_with = "readers")]
     audience: &'a [Member],
     title: &'a str,
     rules: &'a str,

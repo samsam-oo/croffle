@@ -311,6 +311,7 @@ describe("Roster", () => {
         threads: result.current,
         selected: null,
         hasFriends: true,
+        admin: false,
         open: vi.fn(),
       },
     });

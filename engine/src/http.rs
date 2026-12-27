@@ -3,6 +3,7 @@
 //! Routes: `/healthz` (readiness), `GET /api/app-versions` (mobile minimums),
 //! `POST /api/pair`, `GET`/`POST /api/bots`, `POST /api/bots/import`,
 //! `GET`/`POST /api/accounts` and `GET`/`POST /api/social`,
+//! `GET`/`POST /api/federation` and machine-only `POST /api/federation/exchange`,
 //! `POST /api/nodes/pair` and `GET`/`POST /api/nodes/linked` (see
 //! [`crate::api`]), `GET`/`POST /api/people`, `GET /api/people/pending` and
 //! machine-only `POST /api/people/exchange` (see [`crate::people`]),
@@ -78,7 +79,9 @@
 //! `integrations::choices::MAX_BYTES`, `/api/asking`, bounded by
 //! `ai::tools::asking::MAX_BYTES`, `/api/channels`, bounded by
 //! [`MAX_CHANNELS_BYTES`], `/api/people` and `/api/people/exchange`, bounded
-//! by [`MAX_PEOPLE_BYTES`], `/api/accounts` and `/api/social`, bounded by
+//! by [`MAX_PEOPLE_BYTES`], `/api/federation` and `/api/federation/exchange`,
+//! bounded by `federation::settings::MAX_BYTES` and `federation::MAX_BYTES`,
+//! `/api/accounts` and `/api/social`, bounded by
 //! [`MAX_ACCOUNTS_BYTES`] and [`MAX_SOCIAL_BYTES`], `/mcp` and `/api/connect`, bounded by
 //! [`MAX_CONNECT_BYTES`], and `/oauth/register` and `/oauth/token`, bounded
 //! by [`MAX_OAUTH_BYTES`]. Routes take no query string (credentials never
@@ -90,7 +93,7 @@
 //! redirects to its address without anything else in the query. The API,
 //! OAuth, MCP, and socket routes and the redirect target refuse browser
 //! requests whose `Origin` is not the engine's own; the node link, room
-//! exchange and webhook deliveries refuse every request that carries an
+//! and federation exchanges and webhook deliveries refuse every request that carries an
 //! `Origin`, since none comes from a browser. Handling is bounded by
 //! [`REQUEST_TIMEOUT`], except for the OAuth start and redirect target,
 //! which wait for an authorization server, bounded by
@@ -135,8 +138,8 @@ use crate::notifications::Notifications;
 use crate::telemetry::Telemetry;
 use crate::web::{self, WebAssets};
 use crate::{
-    Fault, api, browser, chat, connect, db, documents, images, inbox, integrations, mcp, nodes,
-    notifications, people, screenshots, socket, telemetry, viewer,
+    Fault, api, browser, chat, connect, db, documents, federation, images, inbox, integrations,
+    mcp, nodes, notifications, people, screenshots, socket, telemetry, viewer,
 };
 
 /// Longest accepted request target (path plus query), in bytes.
@@ -484,6 +487,12 @@ pub fn router(state: AppState) -> Router {
                 .fallback(method_not_allowed),
         )
         .route(
+            "/api/federation",
+            get(account(federation::settings::get))
+                .post(account(federation::settings::post))
+                .fallback(method_not_allowed),
+        )
+        .route(
             "/api/bots",
             get(account(api::bots))
                 .post(account(api::create_bot))
@@ -759,6 +768,10 @@ pub fn router(state: AppState) -> Router {
             post(people::exchange).fallback(method_not_allowed),
         )
         .route(
+            federation::EXCHANGE,
+            post(federation::exchange).fallback(method_not_allowed),
+        )
+        .route(
             "/hooks/{id}",
             post(channels::webhook::receive).fallback(method_not_allowed),
         )
@@ -822,7 +835,7 @@ async fn guard(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// Node links, room exchanges and webhook deliveries: no query string and
+/// Node links, machine exchanges and webhook deliveries: no query string and
 /// no `Origin` at all. These requests never come from a web page.
 async fn machine_guard(request: Request, next: Next) -> Response {
     if request.uri().query().is_some() {
@@ -1125,6 +1138,10 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_ACCOUNTS_BYTES)
     } else if path == "/api/social" {
         Some(MAX_SOCIAL_BYTES)
+    } else if path == "/api/federation" {
+        Some(federation::settings::MAX_BYTES)
+    } else if path == federation::EXCHANGE {
+        Some(federation::MAX_BYTES)
     } else if matches!(path, "/api/people" | "/api/people/exchange") {
         Some(MAX_PEOPLE_BYTES)
     } else if path == connect::MCP_PATH || path == "/api/connect" {
@@ -1432,6 +1449,8 @@ mod tests {
             ("/api/channels", MAX_CHANNELS_BYTES),
             ("/api/accounts", MAX_ACCOUNTS_BYTES),
             ("/api/social", MAX_SOCIAL_BYTES),
+            ("/api/federation", federation::settings::MAX_BYTES),
+            ("/api/federation/exchange", federation::MAX_BYTES),
             ("/api/people", MAX_PEOPLE_BYTES),
             ("/api/people/exchange", MAX_PEOPLE_BYTES),
             ("/api/chat/context", MAX_JSON_BYTES),
@@ -1498,6 +1517,8 @@ mod tests {
             "/api/telemetry/",
             "/api/people/",
             "/api/people/exchange/",
+            "/api/federation/",
+            "/api/federation/exchange/",
             "/api/inbox/",
             "/api/inbox/alerts/",
             "/api/notifications/",

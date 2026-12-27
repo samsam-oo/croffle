@@ -27,12 +27,19 @@ import type {
   SocialAction,
   User,
 } from "./types";
-import { MAX_ROOM_BOTS, isDirectReview, roomBot, roomBots } from "./types";
+import {
+  MAX_ROOM_BOTS,
+  activeMembers,
+  isDirectReview,
+  roomBot,
+  roomBots,
+} from "./types";
+import { qualified, validUsername } from "./address";
 
 const PATH = "/api/people";
 const READ_MS = 15_000;
 const MAX_ROOMS = 96; // 32 local, 32 independent, plus the newest 32 closed.
-const MAX_MESSAGES = 256;
+const MAX_INVITE_MESSAGES = 256;
 const MAX_BYTES = 128 * 1024 * 1024;
 
 function identifier(value: Json | undefined): string {
@@ -64,6 +71,9 @@ function member(value: Json): Member {
   };
   if (fields["joined_after"] !== undefined)
     result.joined_after = id(fields["joined_after"]);
+  if (fields["left_after"] !== undefined)
+    result.left_after =
+      fields["left_after"] === 0n ? 0 : id(fields["left_after"]);
   if (fields["bots"] !== undefined) {
     const bots = list(fields["bots"], MAX_ROOM_BOTS).map(sharedBot);
     if (result.bot !== null || result.allow_bots || bots.length === 0)
@@ -205,30 +215,44 @@ function local(value: Json): Local {
   const status = room["status"];
   if (status !== "open" && status !== "active" && status !== "closed")
     throw invalid();
-  const sameEngine = flag(fields["local"] ?? false);
+  const friends = flag(fields["local"] ?? false);
   const direct = room["direct"] !== undefined && flag(room["direct"]);
   const botId = fields["bot_id"] === null ? null : id(fields["bot_id"]);
-  const messages = list(room["messages"] ?? null, MAX_MESSAGES);
+  // Friends chats keep their full history. Bound the response bytes instead.
+  const messages = room["messages"];
+  if (
+    !Array.isArray(messages) ||
+    (!friends && messages.length > MAX_INVITE_MESSAGES)
+  )
+    throw invalid();
   const members = list(room["members"] ?? null, 8).map(member);
   let count = 0;
   for (const person of members) {
     if (
       person.joined_after !== undefined &&
-      (!sameEngine || direct || person.joined_after > messages.length)
+      (!friends || direct || person.joined_after > messages.length)
+    )
+      throw invalid();
+    if (
+      person.left_after !== undefined &&
+      (!friends ||
+        direct ||
+        person.left_after > messages.length ||
+        person.left_after < (person.joined_after ?? 0))
     )
       throw invalid();
     // A review projects only the bots with pending questions. Even one
     // remaining bot keeps its explicit address from the original roster.
     if (
       person.bots !== undefined &&
-      (!sameEngine || (person.bots.length === 1 && !(direct && botId !== null)))
+      (!friends || (person.bots.length === 1 && !(direct && botId !== null)))
     )
       throw invalid();
     count += person.bots?.length ?? (person.bot === null ? 0 : 1);
   }
   if (count > MAX_ROOM_BOTS) throw invalid();
   const result: Local = {
-    local: sameEngine,
+    local: friends,
     me: identifier(fields["me"]),
     bot_id: botId,
     rules: text(fields["rules"]),
@@ -239,7 +263,7 @@ function local(value: Json): Local {
       host: identifier(room["host"]),
       status,
       members,
-      messages: messages.map((item) => message(item, members, sameEngine)),
+      messages: messages.map((item) => message(item, members, friends)),
     },
   };
   if (direct) {
@@ -335,11 +359,11 @@ export async function load(
   };
 }
 
-function identity(fields: Record<string, Json>) {
+function identity(fields: Record<string, Json>, remoteAllowed: boolean) {
   const username = text(fields["username"]);
   const avatar = text(fields["avatar"]);
   if (
-    !/^[a-z0-9_]{3,32}$/.test(username) ||
+    !(validUsername(username) || (remoteAllowed && qualified(username))) ||
     avatar.length > 96 * 1024 ||
     (avatar !== "" &&
       !/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(avatar))
@@ -359,7 +383,11 @@ function user(value: Json): User {
   const role = fields["role"];
   if (role !== "owner" && role !== "admin" && role !== "member")
     throw invalid();
-  return { ...identity(fields), role, suspended: flag(fields["suspended"]) };
+  return {
+    ...identity(fields, false),
+    role,
+    suspended: flag(fields["suspended"]),
+  };
 }
 
 function contact(value: Json): Contact {
@@ -374,7 +402,7 @@ function contact(value: Json): Contact {
     throw invalid();
   }
   return {
-    ...identity(fields),
+    ...identity(fields, true),
     relation,
     bots: list(fields["bots"] ?? null, 64).map(sharedBot),
     sharing: list(fields["sharing"] ?? null, 64).map((value) => {
@@ -413,12 +441,12 @@ export async function contacts(
   key: string,
   etag: string | null,
 ): Promise<Snapshot<Contact[]> | null> {
-  // 15 contacts with avatars and up to 64 JSON-escaped 4 KiB grants each.
-  const reply = await requestIfChanged(SOCIAL, key, etag, 32 << 20, READ_MS);
+  // 15 local and 128 remote contacts, each with up to 64 escaped 4 KiB grants.
+  const reply = await requestIfChanged(SOCIAL, key, etag, 256 << 20, READ_MS);
   if (reply === null) return null;
   return {
     etag: reply.etag,
-    data: list(record(reply.value)["contacts"] ?? null, 15).map(contact),
+    data: list(record(reply.value)["contacts"] ?? null, 15 + 128).map(contact),
   };
 }
 
@@ -470,11 +498,12 @@ export async function roster(key: string, local: Local): Promise<Seat[]> {
       READ_MS,
     ),
   );
-  const members = list(reply["members"] ?? null, room.members.length);
+  const audience = activeMembers(room.members);
+  const members = list(reply["members"] ?? null, audience.length);
   if (
     Object.keys(reply).length !== 1 ||
     members.length < 2 ||
-    members.length !== room.members.length
+    members.length !== audience.length
   )
     throw invalid();
 
@@ -482,7 +511,7 @@ export async function roster(key: string, local: Local): Promise<Seat[]> {
   const seats = members.map((value) => {
     const fields = record(value);
     const user = identifier(fields["user"]);
-    const member = room.members.find((person) => person.id === user);
+    const member = audience.find((person) => person.id === user);
     if (Object.keys(fields).length !== 2 || !member || seen.has(user))
       throw invalid();
     seen.add(user);
@@ -582,7 +611,9 @@ export function directoryProblem(
     case 403:
     case 404:
       if (action.op === "request")
-        return "Could not send the request. Check the username.";
+        return action.username.includes("@")
+          ? "Could not send the request. Check the full address and ask your admin whether federation is enabled for that server."
+          : "Could not send the request. Check the username.";
       if (action.op === "expand" || (action.op === "chat" && action.fresh))
         return "Check that everyone is friends and that your friends’ bots are available to everyone in the chat.";
       if (action.op === "chat")
@@ -613,7 +644,6 @@ export async function post(key: string, action: Action): Promise<Result> {
     await request("POST", PATH, key, action, undefined, 125_000),
   );
   switch (action.op) {
-    case "create":
     case "join":
       return { room: identifier(data["room"]) };
     case "invite": {
@@ -635,7 +665,7 @@ export function problem(error: unknown, action: Action): string {
       return "This changed on another device. Review the latest version and try again.";
     case "limited":
       return action.op === "send"
-        ? "Room is full. Create a new room to keep chatting."
+        ? "Chat limit reached. Start a new chat to keep talking."
         : "Limit reached. Check the room and try again.";
     case "forbidden":
     case "invalid":

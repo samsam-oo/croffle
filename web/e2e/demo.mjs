@@ -2955,9 +2955,9 @@ const SETTINGS_SECTIONS = [
   "Integrations",
   "Nodes",
   "Devices",
-  "Other engines",
   "Channels",
   "Members",
+  "Federation",
   "Archived chats",
 ];
 /** Below this width Settings shows its section list and one page in turn. */
@@ -4861,6 +4861,24 @@ async function checkSettings(
     members.getByRole("button", { name: "Invite member", exact: true }),
   );
   await fits(`${label}: Members`);
+
+  const federation = await settings.show("Federation");
+  const federate = await visible(
+    federation.getByRole("switch", {
+      name: "Enable federation",
+    }),
+  );
+  check(!(await federate.isChecked()), `${label}: federation must be opt-in`);
+  await fits(`${label}: Federation`);
+  await federate.click();
+  await visible(federation.getByRole("textbox", { name: "Public domain" }));
+  await federation.getByRole("button", { name: "Domain access" }).click();
+  for (const name of ["Allowed domains", "Blocked domains"]) {
+    await visible(federation.getByRole("textbox", { name, exact: true }));
+  }
+  await fits(`${label}: Federation (domain access)`);
+  await federate.click();
+  await gone(federation.getByRole("button", { name: "Apply policy" }));
 
   const archived = await settings.show("Archived chats");
   await visible(archived.getByText("No archived chats.", { exact: true }));

@@ -31,7 +31,7 @@
 //!   schedule, or sending work to bots instead shows the exact
 //!   instructions for approval. Bot, history and
 //!   node replies are untrusted.
-//! - `/friends` lists eligible local friends' bots or asks one a question.
+//! - `/friends` lists eligible friends' bots or asks one a question.
 //!   Only a private app turn answering the user may do either. Even on Auto
 //!   an active device must approve the exact question and both identities.
 //!   Only the public reply or offer is returned, never as an instruction.

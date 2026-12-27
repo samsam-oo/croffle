@@ -10,12 +10,14 @@ import {
 
 import { Button, cn, Tooltip } from "../../ui";
 import type { Bot, Engine } from "../connection";
+import { getFederation } from "../connection/federation";
 import { invalid } from "../connection/http";
 import type { Item } from "../inbox/api";
 import { ChatNotifications } from "../inbox/preferences";
 import { botLabels } from "../labels";
 import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
 import { currentRoute, navigate, useRouteParam } from "../shell/navigation";
+import { validDomain } from "./address";
 import {
   accounts,
   changeAccount,
@@ -47,9 +49,13 @@ import {
 import { usePoll } from "./usePoll";
 
 const HOME = "people";
-const OTHER = "people/other";
-const CREATE = "people/create";
 const JOIN = "people/join";
+
+async function readDomain(key: string) {
+  const { enabled, domain } = await getFederation(key);
+  if (enabled && !validDomain(domain)) throw invalid();
+  return { data: enabled ? domain : "", etag: null };
+}
 
 function show(page: string) {
   navigate("chat", page);
@@ -59,19 +65,10 @@ function isMembers(settings: string | null) {
   return settings === "members" || settings === "members/items/members";
 }
 
-const backToSettings = {
-  label: "Back to Settings",
+const backToFriends = {
+  label: "Back to Friends",
   open() {
-    // Closing Settings must not reopen Other engines underneath it.
-    navigate("chat", "list", "replace");
-    navigate("settings", "list", "replace");
-  },
-};
-
-const backToEngines = {
-  label: "Back to other engines",
-  open() {
-    navigate("chat", OTHER, "replace");
+    navigate("chat", HOME, "replace");
   },
 };
 
@@ -91,6 +88,7 @@ interface PeopleView {
   submit: Submit;
   chat: (user: string, bot: number, via: number) => Promise<string>;
   api: PeopleApi | null;
+  domain: string | null | undefined;
   data: People | null;
   entry: ReactNode;
   contactPage: Destination;
@@ -129,7 +127,9 @@ export function usePeople(
     showContact(linked === null ? "home" : { contact: linked });
   }
   const directory = home || members;
-  const external = route === OTHER || route === CREATE || route === JOIN;
+  const administration =
+    settings === "federation" || settings === "federation/items/federation";
+  const external = route === JOIN;
   // Behind the list on a phone keep the draft, but stop marking messages read.
   const request = destination?.kind === "request" ? destination.target : null;
   const [selected, setSelected] = useState({ room: opened, request });
@@ -158,7 +158,13 @@ export function usePeople(
     if (request !== null) setInbox(room);
     else if (room !== inbox || selected.request !== null) setInbox(null);
   }
-  const users = usePoll(key, online, directory, accounts);
+  const users = usePoll(key, online, directory || administration, accounts);
+  const federation = usePoll(
+    key,
+    online && home,
+    contactPage === "profile",
+    readDomain,
+  );
   const social = usePoll(key, online, directory, contacts);
   const threads = useThreads(rooms.data, social.data, exposed ? opened : null);
   const [working, setWorking] = useState(false);
@@ -388,7 +394,8 @@ export function usePeople(
       openThread(id);
     },
     data: rooms.data,
-    back: route === OTHER ? backToSettings : external ? backToEngines : null,
+    domain: federation.failed ? undefined : federation.data,
+    back: external ? backToFriends : null,
     contactPage,
     showContact,
     entry: (
@@ -633,13 +640,7 @@ export function PeoplePane({
 
   const home = route === HOME;
   const root = home && (api === null || people.contactPage === "home");
-  const title = home
-    ? "Friends"
-    : route === OTHER
-      ? "Other engines"
-      : route === CREATE
-        ? "Create room"
-        : "Join room";
+  const title = home ? "Friends" : "Join room";
   const reviewButton = (id: string, title: string) => (
     <Button
       key={id}
@@ -701,6 +702,8 @@ export function PeoplePane({
           <Contacts
             key={api.accounts.me.id}
             destination={people.contactPage}
+            online={engine.status === "online"}
+            domain={people.domain}
             show={people.showContact}
             navigation={navigation}
             notices={notices}
@@ -734,28 +737,9 @@ export function PeoplePane({
             </div>
             {notices}
             {loading}
-            {route === OTHER ? (
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  onClick={() => {
-                    show(CREATE);
-                  }}
-                >
-                  Create room
-                </Button>
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    show(JOIN);
-                  }}
-                >
-                  Join room
-                </Button>
-              </div>
-            ) : home || data === null ? null : (
+            {home || data === null ? null : (
               <RoomForm
                 key={data.profile.name}
-                mode={route === CREATE ? "create" : "join"}
                 bots={engine.bots}
                 profile={data.profile}
                 submit={submit}

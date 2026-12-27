@@ -1,16 +1,33 @@
-import { ChevronLeft, ChevronRight, Search, UserPlus } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Search,
+  UserPlus,
+} from "lucide-react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
-import { Button, cn, LiveSearchInput } from "../../ui";
+import { Button, cn, Dialog, DialogTrigger, LiveSearchInput } from "../../ui";
 import type { Bot } from "../connection";
 import { searchKey } from "../roster/TreeDialogModel";
+import { friendFragment, handle } from "./address";
+import { FriendAddress, FriendRequest } from "./FriendAddress";
 import { AccountForm } from "./AccountForms";
 import { ContactDetail } from "./ContactDetail";
 import { PersonRow } from "./ProfileAvatar";
-import type { Contact, PeopleApi } from "./types";
+import { repeatedNames, type Contact, type PeopleApi } from "./types";
 
 interface Props {
   readonly api: PeopleApi;
+  readonly online: boolean;
+  readonly domain: string | null | undefined;
   readonly bots: readonly Bot[];
   readonly navigation: ReactNode;
   readonly notices: ReactNode;
@@ -22,7 +39,6 @@ interface Props {
 const titles = {
   home: "Friends",
   profile: "Edit profile",
-  request: "Add friend",
   outgoing: "Sent requests",
   blocked: "Blocked",
 };
@@ -32,13 +48,16 @@ type Show = (page: Destination) => void;
 function ContactRow({
   person,
   show,
+  address = true,
 }: {
   readonly person: Contact;
   readonly show: Show;
+  readonly address?: boolean;
 }) {
   return (
     <PersonRow
       person={person}
+      showAddress={address}
       onClick={() => {
         show({ contact: person.id });
       }}
@@ -53,21 +72,26 @@ function ContactRow({
 
 function Directory({
   api,
+  domain,
   show,
   query,
   setQuery,
-}: Pick<Props, "api"> & {
+}: Pick<Props, "api" | "domain"> & {
   readonly show: Show;
   readonly query: string;
   readonly setQuery: (query: string) => void;
 }) {
   const key = searchKey(query);
+  const repeated = useMemo(() => repeatedNames(api.contacts), [api.contacts]);
   const friends: Contact[] = [];
   const incoming: Contact[] = [];
   const counts = { outgoing: 0, blocked: 0 };
   for (const person of api.contacts) {
     if (person.relation === "friend") {
-      if (!key || searchKey(`${person.name} @${person.username}`).includes(key))
+      if (
+        !key ||
+        searchKey(`${person.name} ${handle(person.username)}`).includes(key)
+      )
         friends.push(person);
     } else if (person.relation === "incoming") incoming.push(person);
     else counts[person.relation]++;
@@ -87,7 +111,7 @@ function Directory({
         />
         <LiveSearchInput
           aria-label="Search friends"
-          placeholder="Search by name or @username"
+          placeholder="Search friends"
           className="rounded-xl pl-10"
           value={query}
           onChange={(event) => {
@@ -105,20 +129,28 @@ function Directory({
           >
             My profile
           </h3>
-          <PersonRow
-            profile
-            person={api.accounts.me}
-            onClick={() => {
-              show("profile");
-            }}
-          />
+          <div className="flex items-center gap-3">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <PersonRow
+                profile
+                person={api.accounts.me}
+                domain={domain}
+                onClick={() => {
+                  show("profile");
+                }}
+              />
+            </div>
+            {domain ? (
+              <FriendAddress me={api.accounts.me} domain={domain} />
+            ) : null}
+          </div>
         </section>
       ) : null}
       {!key && incoming.length > 0 ? (
-        <section className="flex flex-col gap-2">
+        <section className="flex flex-col gap-2 border-t border-border pt-4">
           <h3
             className="
-              flex items-center gap-2 text-sm font-medium
+              flex items-center gap-2 text-sm font-medium text-muted-foreground
               max-lg:text-base
             "
           >
@@ -140,18 +172,18 @@ function Directory({
               </div>
               <div
                 role="group"
-                aria-label={`Request from @${person.username}`}
+                aria-label={`Request from ${handle(person.username)}`}
                 className="
-                  flex gap-2 pl-12
-                  max-lg:flex-wrap
-                  sm:pl-0
+                  flex gap-2
+                  max-sm:pl-12
                 "
               >
                 <Button
                   size="sm"
                   className="
-                    text-sm
+                    rounded-full px-4 text-sm
                     max-lg:text-base
+                    max-sm:flex-1
                   "
                   disabled={api.busy}
                   onClick={() => {
@@ -164,8 +196,9 @@ function Directory({
                   size="sm"
                   variant="secondary"
                   className="
-                    text-sm
+                    rounded-full px-4 text-sm
                     max-lg:text-base
+                    max-sm:flex-1
                   "
                   disabled={api.busy}
                   onClick={() => {
@@ -179,45 +212,60 @@ function Directory({
           ))}
         </section>
       ) : null}
-      <section className="flex flex-col gap-1">
-        <h3
-          className="
-            text-sm font-medium text-muted-foreground
-            max-lg:text-base
-          "
+      {friends.length > 0 ? (
+        <section
+          className={cn(
+            "flex flex-col gap-1",
+            !key && "border-t border-border pt-4",
+          )}
         >
-          Friends · {friends.length}
-        </h3>
-        {friends.map((person) => (
-          <ContactRow key={person.id} person={person} show={show} />
-        ))}
-        {friends.length === 0 ? (
-          <div
-            role="status"
-            className="flex flex-col items-center gap-1 py-6 text-center"
+          <h3
+            className="
+              text-sm font-medium text-muted-foreground
+              max-lg:text-base
+            "
           >
-            <p
-              className="
-                font-medium
-                max-lg:text-lg
-              "
+            Friends · {friends.length}
+          </h3>
+          {friends.map((person) => (
+            <ContactRow
+              key={person.id}
+              person={person}
+              show={show}
+              address={
+                !!key ||
+                !person.username.includes("@") ||
+                repeated.has(person.name)
+              }
+            />
+          ))}
+        </section>
+      ) : key || incoming.length === 0 ? (
+        <div
+          role="status"
+          className="flex flex-col items-center gap-1 py-6 text-center"
+        >
+          <p
+            className="
+              font-medium
+              max-lg:text-lg
+            "
+          >
+            {key ? "No matching friends" : "No friends yet"}
+          </p>
+          {key ? (
+            <Button
+              variant="ghost"
+              className="max-lg:text-base"
+              onClick={() => {
+                setQuery("");
+              }}
             >
-              {key ? "No matching friends" : "No friends yet"}
-            </p>
-            {key ? (
-              <Button
-                variant="ghost"
-                className="max-lg:text-base"
-                onClick={() => {
-                  setQuery("");
-                }}
-              >
-                Clear search
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </section>
+              Clear search
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {!key && (counts.outgoing > 0 || counts.blocked > 0) ? (
         <div className="flex flex-wrap gap-2">
           {(["outgoing", "blocked"] as const).map((relation) =>
@@ -248,9 +296,10 @@ function Detail({
   page,
   show,
   api,
+  domain,
   bots,
   onPair,
-}: Pick<Props, "api" | "bots" | "onPair"> & {
+}: Pick<Props, "api" | "bots" | "onPair" | "domain"> & {
   readonly page: Exclude<Destination, "home">;
   readonly show: Show;
 }) {
@@ -279,9 +328,10 @@ function Detail({
       </div>
     );
   }
-  if (typeof page === "string") {
-    return <AccountForm mode={page} api={api} onPair={onPair} done={home} />;
-  }
+  if (page === "profile")
+    return (
+      <AccountForm domain={domain} api={api} onPair={onPair} done={home} />
+    );
   const contact = api.contacts.find(({ id }) => id === page.contact);
   if (!contact) return <p>This contact is no longer available.</p>;
   return (
@@ -297,6 +347,8 @@ function Detail({
 
 export function Contacts({
   api,
+  online,
+  domain,
   bots,
   navigation,
   notices,
@@ -305,14 +357,52 @@ export function Contacts({
   show,
 }: Props) {
   const [query, setQuery] = useState("");
+  const [request, setRequest] = useState(() =>
+    friendFragment(window.location.hash),
+  );
+  const [queued, setQueued] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const title =
     typeof destination === "string" ? titles[destination] : "Contact";
+  useEffect(() => {
+    if (queued === null) return;
+    const timer = window.setTimeout(() => {
+      setQueued(null);
+    }, 5000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [queued]);
   useLayoutEffect(() => {
-    heading.current?.focus();
-  }, [destination]);
+    function consumeLink() {
+      const address = friendFragment(window.location.hash);
+      if (address !== null) {
+        // Do not leave the address on unrelated pages or re-open it after Back.
+        window.history.replaceState(
+          window.history.state,
+          "",
+          window.location.pathname + window.location.search,
+        );
+      }
+      return address;
+    }
+    function openLink() {
+      const address = consumeLink();
+      if (address === null) return;
+      show("home");
+      setRequest(address);
+    }
+    consumeLink();
+    window.addEventListener("hashchange", openLink);
+    return () => {
+      window.removeEventListener("hashchange", openLink);
+    };
+  }, [show]);
+  useLayoutEffect(() => {
+    if (request === null) heading.current?.focus();
+  }, [destination, request]);
   return (
-    <div key={title} className="flex min-w-0 flex-col gap-4">
+    <div key={title} className="flex min-w-0 flex-col gap-3">
       <header
         className={cn(
           `
@@ -354,30 +444,62 @@ export function Contacts({
           {title}
         </h2>
         {destination === "home" ? (
-          <Button
-            size="sm"
-            className="
-              rounded-full px-2 text-sm
-              max-lg:text-base
-              sm:px-3
-            "
-            onClick={() => {
-              setQuery("");
-              show("request");
+          <Dialog
+            open={request !== null}
+            onOpenChange={(open) => {
+              setRequest(open ? "" : null);
+              if (open) setQueued(null);
             }}
           >
-            <UserPlus aria-hidden="true" className="size-4" /> Add friend
-          </Button>
+            <DialogTrigger asChild>
+              <Button size="sm" className="gap-2 rounded-full text-sm">
+                <UserPlus aria-hidden="true" className="size-4" /> Add friend
+              </Button>
+            </DialogTrigger>
+            {request !== null ? (
+              <FriendRequest
+                key={request}
+                initial={request}
+                domain={domain}
+                api={api}
+                online={online}
+                close={() => {
+                  setRequest(null);
+                }}
+                sent={(address) => {
+                  setQuery("");
+                  setRequest(null);
+                  setQueued(address);
+                }}
+              />
+            ) : null}
+          </Dialog>
         ) : null}
       </header>
       {notices}
+      {destination === "home" && queued !== null ? (
+        <p
+          role="status"
+          className="flex items-center gap-2 text-sm wrap-anywhere"
+        >
+          <Check aria-hidden="true" className="size-4 shrink-0" />
+          Request queued for {queued}
+        </p>
+      ) : null}
       {destination === "home" ? (
-        <Directory api={api} show={show} query={query} setQuery={setQuery} />
+        <Directory
+          api={api}
+          domain={domain}
+          show={show}
+          query={query}
+          setQuery={setQuery}
+        />
       ) : (
         <Detail
           page={destination}
           show={show}
           api={api}
+          domain={domain}
           bots={bots}
           onPair={onPair}
         />

@@ -1,6 +1,8 @@
 # 0167 — Friends and asking a shared bot
 
 - Status: proposed
+- Item 1 superseded in part by [0210](0210-friends-across-engines.md)
+  (proposed): Add friend also takes an address on another engine.
 - Date: 2026-12-26
 - Deciders: project owner (details pending)
 - User direction: make adding friends, starting a chat and sharing bots

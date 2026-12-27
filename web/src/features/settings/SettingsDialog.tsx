@@ -87,6 +87,7 @@ import { ChannelsPage } from "./ChannelsPage";
 import { ChannelStore } from "./channelStore";
 import { ConnectedApps } from "./ConnectedApps";
 import { parseSettingsDetail, settingsDetailPage } from "./detailRoute";
+import { FEDERATION_ID, FederationPage } from "./FederationPage";
 import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
 import { MCP_TARGET, McpPage } from "./McpPage";
 import { MEMBERS_ID, MembersPage } from "./MembersPage";
@@ -105,7 +106,7 @@ import type { Telemetry } from "./useTelemetry";
 
 const GENERAL = "general";
 const BOT_SETTINGS = "bot-settings";
-const OTHER_ENGINES = "other-engines";
+const ADMINISTRATION = "Administration";
 
 /**
  * Every Settings page, in rail order. The rail, the search, and the mobile
@@ -245,19 +246,6 @@ const PAGES: readonly {
     ],
   },
   {
-    id: OTHER_ENGINES,
-    title: "Other engines",
-    group: "Connections",
-    icon: Globe,
-    items: [
-      {
-        id: OTHER_ENGINES,
-        title: "Other engines",
-        keywords: "join create shared room invitation code",
-      },
-    ],
-  },
-  {
     id: CHANNELS_ID,
     title: "Channels",
     group: "Connections",
@@ -274,7 +262,7 @@ const PAGES: readonly {
   {
     id: MEMBERS_ID,
     title: "Members",
-    group: "Administration",
+    group: ADMINISTRATION,
     icon: Users,
     items: [
       {
@@ -282,6 +270,20 @@ const PAGES: readonly {
         title: "Members",
         keywords:
           "local accounts users invite invitation link access roles admin suspend restore transfer ownership",
+      },
+    ],
+  },
+  {
+    id: FEDERATION_ID,
+    title: "Federation",
+    group: ADMINISTRATION,
+    icon: Globe,
+    items: [
+      {
+        id: FEDERATION_ID,
+        title: "Federation",
+        keywords:
+          "public domain address server enable disable allow allowed block blocked domains policy remote friends",
       },
     ],
   },
@@ -415,7 +417,7 @@ function parsePlace(
     };
   }
   const page = settingsPages().find(({ id }) => id === section);
-  if (page === undefined || section === OTHER_ENGINES || rest.length > 0) {
+  if (page === undefined || rest.length > 0) {
     return undefined;
   }
   if (second === undefined) {
@@ -435,10 +437,27 @@ function parsePlace(
     : { section, subpage: null, item: item.id };
 }
 
+export function canAdminister(people: PeopleApi | null) {
+  return (
+    people !== null &&
+    people.accounts.can_invite &&
+    people.accounts.me.role !== "member"
+  );
+}
+
 /** Name the page, not a search target or detail link within it. */
-export function settingsPageTitle(route: string, bots: readonly Bot[]): string {
+export function settingsPageTitle(
+  route: string,
+  bots: readonly Bot[],
+  admin: boolean,
+): string {
   const place = parsePlace(route);
-  if (!place) return "Settings";
+  if (
+    !place ||
+    (!admin &&
+      (place.section === MEMBERS_ID || place.section === FEDERATION_ID))
+  )
+    return "Settings";
   const title =
     place.subpage === null
       ? settingsPages().find(({ id }) => id === place.section)?.title
@@ -459,11 +478,6 @@ function showPlace(
   place: SettingsShellPlace | null,
   mode: "push" | "replace",
 ): void {
-  if (place?.section === OTHER_ENGINES) {
-    // Leave the previous Settings page in history, not a redirect back here.
-    navigate("workspace", "people/other");
-    return;
-  }
   navigate("settings", place === null ? LIST : placeRoute(place), mode);
 }
 
@@ -617,12 +631,11 @@ export function SettingsDialog({
   }
   // Keep a direct link while the directory loads, but never offer management
   // to a member or keep it open after an admin loses access.
-  const showMembers =
-    people !== null &&
-    people.accounts.can_invite &&
-    people.accounts.me.role !== "member";
-  const waiting = place?.section === MEMBERS_ID && people === null;
-  const denied = place?.section === MEMBERS_ID && !waiting && !showMembers;
+  const admin = canAdminister(people);
+  const management =
+    place?.section === MEMBERS_ID || place?.section === FEDERATION_ID;
+  const waiting = management && people === null;
+  const denied = management && !waiting && !admin;
   useEffect(() => {
     if (denied && currentRoute().settings === route) {
       navigate("settings", LIST, "replace");
@@ -722,11 +735,14 @@ export function SettingsDialog({
       icon: <BotAvatar name={bot.name} size="sm" />,
     }));
   }, [bots, events, open, tree]);
-  const listMembers = showMembers || (mobile && waiting);
+  const checking = mobile && waiting ? place.section : null;
   const sections = useMemo<readonly SettingsShellSection[]>(
     () =>
       settingsPages()
-        .filter((page) => page.id !== MEMBERS_ID || listMembers)
+        .filter(
+          (page) =>
+            page.group !== ADMINISTRATION || admin || page.id === checking,
+        )
         .map((page) =>
           page.id === "devices" && count > 0
             ? { ...page, count }
@@ -746,7 +762,7 @@ export function SettingsDialog({
                   }
                 : page,
         ),
-    [botEntries, botId, count, listMembers, loading, nodeCount],
+    [admin, botEntries, botId, checking, count, loading, nodeCount],
   );
 
   const pageFor = (id: string, subpageId?: number) => {
@@ -836,18 +852,23 @@ export function SettingsDialog({
       case "devices":
         return <DevicesPage {...deviceProps} />;
       case MEMBERS_ID:
-        if (waiting) {
+      case FEDERATION_ID:
+        // A phone may keep the last page mounted behind its list. Discard
+        // any invitation or policy draft on leaving or losing access.
+        if (place?.section !== id) return null;
+        if (people === null) {
           return (
-            <SettingsPage title="Members" description="Checking access…">
+            <SettingsPage title="Settings" description="Checking access…">
               {peopleNotice}
             </SettingsPage>
           );
         }
-        // The phone list keeps the last page mounted behind it. Leaving
-        // Members must also dismiss its sheet and discard any one-use link.
-        return place?.section === MEMBERS_ID && showMembers ? (
+        if (!admin) return null;
+        return id === MEMBERS_ID ? (
           <MembersPage api={people} notice={peopleNotice} />
-        ) : null;
+        ) : (
+          <FederationPage key={engineKey} engineKey={engineKey} />
+        );
       case "integrations":
         return (
           <SettingsPage title="Integrations">

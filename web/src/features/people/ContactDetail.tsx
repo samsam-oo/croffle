@@ -24,6 +24,7 @@ import type { Bot } from "../connection";
 import { botLabels } from "../labels";
 import { searchKey } from "../roster/TreeDialogModel";
 import { useWide } from "../shell/useWide";
+import { handle } from "./address";
 import { BotAccess, type Shared } from "./BotAccess";
 import { PersonHeading } from "./ProfileAvatar";
 import {
@@ -109,8 +110,8 @@ function MoreActions({
             <DialogHeader>
               <DialogTitle>
                 {confirm === "block"
-                  ? `Block @${contact.username}?`
-                  : `Remove @${contact.username} as a friend?`}
+                  ? `Block ${handle(contact.username)}?`
+                  : `Remove ${handle(contact.username)} as a friend?`}
               </DialogTitle>
               <DialogDescription>
                 {friend
@@ -252,7 +253,7 @@ function ShareBots({
       >
         {selected ? (
           <PickerFrame
-            title={`Share bots with @${contact.username}`}
+            title={`Share bots with ${handle(contact.username)}`}
             count={
               <span role="status">
                 {selected.length}/{MAX_ROOM_BOTS} selected
@@ -260,8 +261,8 @@ function ShareBots({
             }
             description={
               <>
-                Only @{contact.username} can ask. Replies use your AI quota and
-                may reveal private memory. Stop sharing anytime.
+                Only {handle(contact.username)} can ask. Replies use your AI
+                quota and may reveal private memory. Stop sharing anytime.
               </>
             }
             group="Bots to share"
@@ -385,8 +386,8 @@ function FriendBots({
         <SettingsSection
           title={
             sender === null
-              ? `Private · @${contact.username}’s AI`
-              : `Bots shared by @${contact.username}`
+              ? `Private · ${handle(contact.username)}’s AI`
+              : `Bots shared by ${handle(contact.username)}`
           }
         >
           <SettingsGroup layout="list">
@@ -431,7 +432,7 @@ function FriendBots({
                 id={audience}
                 className="px-1 text-sm wrap-anywhere text-muted-foreground"
               >
-                You and @{contact.username} can read every message.
+                You and {handle(contact.username)} can read every message.
               </p>
             ) : null}
             {multiple || selected !== null ? (

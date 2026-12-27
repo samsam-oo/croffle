@@ -142,6 +142,11 @@ impl Room {
         guest.owner.deny(update.clone()).await;
         host.owner.change(json!({"op":"start", "room":id})).await;
         guest.tick().await;
+        for owner in [&host.owner, &guest.owner] {
+            assert_eq!(owner.get("/api/social").await["contacts"], json!([]));
+            let accounts = owner.get("/api/accounts").await;
+            assert_eq!(accounts["members"], json!([accounts["me"]]));
+        }
 
         // Polling can skip an unchanged response, but a private rule edit
         // must invalidate the tag even though the public timeline is identical.

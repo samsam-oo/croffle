@@ -19,9 +19,11 @@ import { MAX_FRIENDS } from "../chat/recipients";
 import { reveal } from "../chat/text";
 import type { Bot } from "../connection";
 import { displayLabels } from "../labels";
+import { handle } from "./address";
 import { ProfileAvatar } from "./ProfileAvatar";
 import {
   MAX_ROOM_BOTS,
+  activeMembers,
   freshChat,
   roomBot,
   roomBots,
@@ -88,10 +90,16 @@ function options(
     labels: labels(me, bots),
   });
   for (const friend of contacts) {
-    if (friend.relation !== "friend") continue;
+    if (
+      friend.relation !== "friend" ||
+      room.members.some(
+        (member) => member.id === friend.id && member.left_after !== undefined,
+      )
+    )
+      continue;
     people.set(friend.id, {
       id: friend.id,
-      handle: `@${friend.username}`,
+      handle: handle(friend.username),
       name: visible(friend.name),
       avatar: friend.avatar,
       labels: labels(friend.id, friend.bots),
@@ -220,6 +228,14 @@ function Picker({
   const required = own.length > 0 || members.length > known.length;
   const separate = room.direct === true && (inviteOwner || required);
   const count = members.reduce((total, seat) => total + seat.bot_ids.length, 0);
+  const audience = activeMembers(room.members);
+  // Historical seats still occupy space in the immutable room roster.
+  const peopleLimit = MAX_FRIENDS + 1 - (room.members.length - audience.length);
+  const botLimit = room.members.reduce(
+    (limit, member) =>
+      member.left_after === undefined ? limit : limit - roomBots(member).length,
+    MAX_ROOM_BOTS,
+  );
   const changed =
     separate ||
     members.length !== known.length ||
@@ -229,9 +245,9 @@ function Picker({
   // An unrelated post must not interrupt consent. A different audience,
   // renumbered namesake or unavailable choice must never inherit that consent.
   const stale =
-    room.members.length !== known.length ||
+    audience.length !== known.length ||
     known.some(({ user, bot_ids }) => {
-      const member = room.members.find(({ id }) => id === user);
+      const member = audience.find(({ id }) => id === user);
       return (
         !member ||
         roomBots(member).length !== bot_ids.length ||
@@ -304,7 +320,7 @@ function Picker({
     const { id: user, handle, name, labels } = person;
     const initial = known.find((seat) => seat.user === user);
     const selected = members.find((seat) => seat.user === user);
-    const full = !selected && others.length >= MAX_FRIENDS;
+    const full = !selected && members.length >= peopleLimit;
     const owner = user === directOwner;
     if (!initial || owner) {
       choices.push(
@@ -340,7 +356,7 @@ function Picker({
           media={<BotAvatar name={label} size="sm" />}
           label={`${label} · ${handle}`}
           checked={checked}
-          disabled={busy || full || (!checked && count >= MAX_ROOM_BOTS)}
+          disabled={busy || full || (!checked && count >= botLimit)}
           onCheckedChange={(add) => {
             if (!selected) setMembers([...members, { user, bot_ids: [id] }]);
             else
@@ -378,8 +394,8 @@ function Picker({
       <DialogDescription role="status">
         {room.direct && !separate
           ? "Private chat"
-          : `${String(members.length)} of ${String(MAX_FRIENDS + 1)} people`}{" "}
-        · {count} of {MAX_ROOM_BOTS} bots
+          : `${String(members.length)} of ${String(peopleLimit)} people`}{" "}
+        · {count} of {botLimit} bots
         {separate ? (
           <span className="block">
             Separate group with the bot owner. No private messages will be

@@ -28,7 +28,7 @@ const SETTINGS: Readonly<Record<string, string>> = {
   server: "Server",
   nodes: "Nodes",
   devices: "Devices",
-  "other-engines": "Other engines",
+  federation: "Federation",
   channels: "Channels",
   members: "Members",
   "archived-chats": "Archived chats",
@@ -78,10 +78,6 @@ export function chatPageLabel(
       return "Inbox";
     case "people":
       return "Friends";
-    case "people/other":
-      return "Other engines";
-    case "people/create":
-      return "Create room";
     case "people/join":
       return "Join room";
   }
@@ -103,6 +99,7 @@ export function chatPageLabel(
 
 /** Stay mounted with the workspace, including while the rail is hidden. */
 export function WorkspaceHistory({
+  admin,
   bar,
   children,
   chats,
@@ -111,6 +108,7 @@ export function WorkspaceHistory({
   ...search
 }: Labels &
   Omit<ComponentProps<typeof WorkspaceSearch>, "recent"> & {
+    readonly admin: boolean;
     readonly bar: HTMLDivElement | null | undefined;
     readonly children: ReactNode;
   }) {
@@ -118,14 +116,14 @@ export function WorkspaceHistory({
   // Direct bot reviews use a shared route but have no chat to revisit.
   const recent = useMemo(
     () =>
-      visits.filter(
-        ({ chat, settings, profileId }) =>
-          settings !== null ||
-          profileId !== null ||
-          !chat?.startsWith("shared/") ||
-          threads?.some((thread) => `shared/${thread.id}` === chat),
+      visits.filter(({ chat, settings, profileId }) =>
+        settings !== null
+          ? admin || !/^(?:members|federation)(?:\/|$)/u.test(settings)
+          : profileId !== null ||
+            !chat?.startsWith("shared/") ||
+            threads?.some((thread) => `shared/${thread.id}` === chat),
       ),
-    [visits, threads],
+    [visits, threads, admin],
   );
   const places = useMemo(() => {
     const items: SearchPlace[] = [];

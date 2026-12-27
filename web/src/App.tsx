@@ -1,3 +1,4 @@
+import { Check, Copy } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { inDesktopApp, subscribeShowNode } from "./desktop";
@@ -19,6 +20,7 @@ import {
   usePairingOffer,
   type OpenedLink,
 } from "./features/pairing/usePairingOffer";
+import { friendFragment } from "./features/people/address";
 import { recipients } from "./features/roster/explorer";
 import { NotificationBanner } from "./features/settings/NotificationBanner";
 import { NotificationFailureCard } from "./features/settings/NotificationFailureCard";
@@ -31,6 +33,7 @@ import {
 } from "./features/settings/useNotifications";
 import { useTelemetry } from "./features/settings/useTelemetry";
 import { ConnectionStatus } from "./features/shell/ConnectionStatus";
+import { CroffleMark } from "./features/shell/CroffleMark";
 import { Controls } from "./features/shell/Controls";
 import {
   navigate,
@@ -42,7 +45,7 @@ import { Workspace, useOpenChat } from "./features/shell/Workspace";
 import type { Theme } from "./features/theme/theme";
 import { useTheme } from "./features/theme/useTheme";
 import { setupTakesPairingLink, useServerReady } from "./server";
-import { WindowDragStrip } from "./ui";
+import { Button, Input, WindowDragStrip } from "./ui";
 
 /**
  * The bots of the chat a live alert is about, named as in the chat list, the
@@ -114,6 +117,80 @@ export default function App({
   );
 }
 
+/** A shared address may open on the other person's server. Never ask for
+ * pairing credentials there to send a request from a different server. */
+function FriendAddress({ address }: { readonly address: string }) {
+  const [state, setState] = useState<"ready" | "copied" | "manual">("ready");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(address);
+      setState("copied");
+    } catch {
+      setState("manual");
+    }
+  }
+  return (
+    <main
+      className="
+        flex min-h-0 flex-1 overflow-y-auto edge-top edge-right edge-bottom
+        edge-left px-6 py-12
+      "
+    >
+      <div
+        className="
+          m-auto flex w-full pairing-width flex-col items-center gap-5
+          text-center
+        "
+      >
+        <CroffleMark size="lg" />
+        <div className="flex w-full flex-col gap-2">
+          <h1 className="text-2xl font-semibold tracking-tight">
+            Add a friend
+          </h1>
+          <bdi
+            dir="ltr"
+            className="text-lg font-medium wrap-anywhere select-all"
+          >
+            {address}
+          </bdi>
+          <p className="text-sm text-muted-foreground">
+            Paste this address in Friends → Add friend on your server.
+          </p>
+        </div>
+        {state === "manual" ? (
+          <Input
+            aria-label="Copy address manually"
+            autoFocus
+            readOnly
+            value={address}
+            onFocus={(event) => {
+              event.currentTarget.select();
+            }}
+          />
+        ) : (
+          <Button
+            aria-live="polite"
+            className="w-full rounded-xl text-base"
+            onClick={() => {
+              void copy();
+            }}
+          >
+            {state === "copied" ? (
+              <>
+                <Check aria-hidden="true" className="size-4" /> Copied
+              </>
+            ) : (
+              <>
+                <Copy aria-hidden="true" className="size-4" /> Copy address
+              </>
+            )}
+          </Button>
+        )}
+      </div>
+    </main>
+  );
+}
+
 function NodePairingNotice() {
   const [requested, setRequested] = useState(false);
   useLayoutEffect(
@@ -149,6 +226,13 @@ function Session({
   const { status } = engine;
   const unpaired = status === "unpaired" || status === "pairing";
   const openingLink = status === "pairing" || offer.pending;
+  const friend =
+    unpaired &&
+    !openingLink &&
+    connecting === null &&
+    window.location.pathname === "/chats/people"
+      ? friendFragment(window.location.hash)
+      : null;
   const revisions = useMemo(
     () => settingsRevisions(engine.events),
     [engine.events],
@@ -203,6 +287,8 @@ function Session({
         <JoinPage invitation={engine.invitation} />
       ) : status === "suspended" || status === "replaced" ? (
         <SessionEnded engine={engine} offer={offer} />
+      ) : friend !== null ? (
+        <FriendAddress key={friend} address={friend} />
       ) : unpaired && connecting === null && setupTakesPairingLink() ? (
         <LinkEntry
           pairing={openingLink}

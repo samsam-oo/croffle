@@ -392,6 +392,25 @@ function signInPage() {
 }
 
 describe("pairing", () => {
+  it("shows a shared friend address on an unpaired device without asking for credentials", async () => {
+    const user = userEvent.setup();
+    const engine = makeEngine({ status: "unpaired", key: "" });
+    fake.set(engine);
+    window.history.replaceState(
+      null,
+      "",
+      "/chats/people#friend=bo_here@chat.example.com",
+    );
+    render(<App />);
+    expect(screen.getByText("bo_here@chat.example.com")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Copy address" }));
+    expect(await navigator.clipboard.readText()).toBe(
+      "bo_here@chat.example.com",
+    );
+    expect(screen.queryByRole("button", { name: "Paste a link" })).toBeNull();
+    expect(engine.pair).not.toHaveBeenCalled();
+  });
+
   it("leads with a sign-up link and keeps manual entry and server setup separate", async () => {
     const user = userEvent.setup();
     const engine = makeEngine({ status: "unpaired", key: "" });
@@ -843,6 +862,15 @@ describe("Friends", () => {
     }
     if (path === "/api/social")
       return Promise.resolve(Response.json({ contacts }));
+    if (path === "/api/federation")
+      return Promise.resolve(
+        Response.json({
+          enabled: true,
+          domain: "home.example.com",
+          allowed: [],
+          blocked: [],
+        }),
+      );
     return Promise.reject(new TypeError("offline"));
   }
 
@@ -1489,7 +1517,7 @@ describe("Friends", () => {
       name: "Search friends",
     });
     expect(
-      pane.queryByText(/^(?:Inbox|Research|Members|Other engines)$/u),
+      pane.queryByText(/^(?:Inbox|Research|Members|Federation)$/u),
     ).toBeNull();
     await user.type(search, "@BO");
     await user.click(pane.getByRole("button", { name: /@bo_here/u }));
@@ -2358,6 +2386,38 @@ describe("Friends", () => {
     },
   );
 
+  it("prefills a public friend address but only sends the request on confirmation", async () => {
+    const user = userEvent.setup();
+    const sent: unknown[] = [];
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path === "/api/social" && typeof init.body === "string") {
+        sent.push(JSON.parse(init.body));
+        return Promise.resolve(Response.json({}));
+      }
+      return directory(path, "member", []);
+    });
+    window.history.replaceState(
+      null,
+      "",
+      "/chats/people#friend=bo_here@chat.example.com",
+    );
+    render(<App />);
+    const request = within(
+      await screen.findByRole("dialog", { name: "Add friend" }),
+    );
+    const field = request.getByRole("textbox", { name: "Username" });
+    expect(field).toHaveValue("bo_here@chat.example.com");
+    expect(sent).toEqual([]);
+    await user.click(request.getByRole("button", { name: "Send request" }));
+    expect(
+      await screen.findByText(/Request queued for bo_here@chat\.example\.com/u),
+    ).toBeVisible();
+    expect(sent).toEqual([
+      { op: "request", username: "bo_here@chat.example.com" },
+    ]);
+    expect(fake.get().pair).not.toHaveBeenCalled();
+  });
+
   it("lets members request an existing account by handle but not create one", async () => {
     const user = userEvent.setup();
     const sent: unknown[] = [];
@@ -2372,12 +2432,17 @@ describe("Friends", () => {
     render(<App />);
     const pane = within(screen.getByRole("main"));
     await user.click(await pane.findByRole("button", { name: "Add friend" }));
-    expect(pane.queryByRole("button", { name: "Invite by link" })).toBeNull();
+    const request = within(
+      await screen.findByRole("dialog", { name: "Add friend" }),
+    );
+    expect(
+      request.queryByRole("button", { name: "Invite by link" }),
+    ).toBeNull();
     await user.type(
-      pane.getByRole("textbox", { name: "Username" }),
+      request.getByRole("textbox", { name: "Username" }),
       "@BO_here",
     );
-    await user.click(pane.getByRole("button", { name: "Send request" }));
+    await user.click(request.getByRole("button", { name: "Send request" }));
     expect(sent).toEqual([{ op: "request", username: "bo_here" }]);
   });
 
@@ -2401,10 +2466,20 @@ describe("Friends", () => {
       render(<App />);
       const pane = within(screen.getByRole("main"));
       const add = await pane.findByRole("button", { name: "Add friend" });
-      expect(pane.queryByText(/invite/iu)).toBeNull();
+      expect(
+        pane.queryByText(/invite (?:member|by link)|new to this server/iu),
+      ).toBeNull();
       await user.click(add);
-      expect(pane.queryByText(/invite|new to this server/iu)).toBeNull();
-      expect(pane.getByRole("button", { name: "Send request" })).toBeVisible();
+      const request = within(
+        await screen.findByRole("dialog", { name: "Add friend" }),
+      );
+      expect(
+        request.queryByText(/invite (?:member|by link)|new to this server/iu),
+      ).toBeNull();
+      expect(
+        request.getByRole("button", { name: "Send request" }),
+      ).toBeVisible();
+      await user.keyboard("{Escape}");
 
       await user.click(screen.getByRole("button", { name: "Settings" }));
       const admin = within(
@@ -2487,25 +2562,85 @@ describe("Friends", () => {
     });
     role = "member";
     fireEvent(document, new Event("visibilitychange"));
-    await settings.findByRole("button", { name: "Other engines" });
+    await settings.findByRole("button", { name: "Devices" });
     expect(field).not.toBeInTheDocument();
     expect(window.location.pathname).toBe("/settings");
     expect(settings.queryByRole("button", { name: "Members" })).toBeNull();
   });
 
-  it("returns from a direct room link through Other engines to Settings", async () => {
+  it("requires fresh consent to close for both when a third person leaves during confirmation", async () => {
+    const user = userEvent.setup();
+    const sent: unknown[] = [];
+    let departed = false;
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path !== "/api/people") return directory(path);
+      if (typeof init.body === "string") {
+        sent.push(JSON.parse(init.body));
+        return Promise.resolve(Response.json({}));
+      }
+      const room = {
+        id: shared,
+        host: profile.id,
+        title: "Weekend",
+        status: "active",
+        messages: [],
+        members: [
+          { ...profile, bot: null, allow_bots: false },
+          { ...guest, bot: null, allow_bots: false },
+          {
+            ...newcomer,
+            bot: "Scout",
+            allow_bots: false,
+            ...(departed ? { left_after: 0 } : {}),
+          },
+        ],
+      };
+      return Promise.resolve(
+        Response.json({
+          profile,
+          pending: [],
+          rooms: [
+            {
+              local: true,
+              me: profile.id,
+              bot_id: null,
+              rules: "",
+              revision: 0,
+              room,
+            },
+          ],
+        }),
+      );
+    });
+    window.history.replaceState(null, "", `/chats/shared/${shared}`);
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", { name: /Chat details/u }),
+    );
+    const panel = within(screen.getByRole("region", { name: "Chat details" }));
+    await user.click(panel.getByRole("button", { name: "Leave chat" }));
+    expect(panel.getByText(/Others can keep chatting/u)).toBeVisible();
+    departed = true;
+    fireEvent(document, new Event("visibilitychange"));
+    await panel.findByText(/Left the chat:/u);
+    expect(panel.queryByText("Scout")).toBeNull();
+    expect(panel.queryByRole("button", { name: "Close for both" })).toBeNull();
+    await user.click(panel.getByRole("button", { name: "Leave chat" }));
+    expect(sent).toEqual([]);
+    await user.click(panel.getByRole("button", { name: "Close for both" }));
+    expect(sent).toEqual([{ op: "close", room: shared }]);
+  });
+
+  it("returns from a pending room invitation to Friends", async () => {
     const user = userEvent.setup();
     vi.stubGlobal("fetch", (path: string) => directory(path, "member"));
     window.history.replaceState(null, "", "/chats/people/join");
     render(<App />);
     await screen.findByRole("textbox", { name: "One-use invite" });
-    await user.click(
-      screen.getByRole("button", { name: "Back to other engines" }),
-    );
-    expect(window.location.pathname).toBe("/chats/people/other");
-    await user.click(screen.getByRole("button", { name: "Back to Settings" }));
+    await user.click(screen.getByRole("button", { name: "Back to Friends" }));
+    expect(window.location.pathname).toBe("/chats/people");
     expect(
-      await screen.findByRole("dialog", { name: "Settings" }),
+      await screen.findByRole("button", { name: "Add friend" }),
     ).toBeVisible();
   });
 
@@ -2527,16 +2662,13 @@ describe("Friends", () => {
       return directory(path);
     });
     render(<App />);
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    const settings = within(
-      await screen.findByRole("dialog", { name: "Settings" }),
-    );
-    await user.click(
-      await settings.findByRole("button", { name: "Other engines" }),
-    );
-    expect(window.location.pathname).toBe("/chats/people/other");
+    await user.click(screen.getByRole("button", { name: "Friends" }));
     const pane = within(screen.getByRole("main"));
-    await user.click(await pane.findByRole("button", { name: "Join room" }));
+    await user.click(await pane.findByRole("button", { name: "Add friend" }));
+    const request = within(
+      await screen.findByRole("dialog", { name: "Add friend" }),
+    );
+    await user.click(request.getByRole("button", { name: "Join room" }));
     expect(window.location.pathname).toBe("/chats/people/join");
     const input = screen.getByRole("textbox", { name: "One-use invite" });
     const submit = screen.getByRole("button", { name: "Join room" });

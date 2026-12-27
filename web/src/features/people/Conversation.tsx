@@ -22,6 +22,7 @@ import {
   type RoomParticipant,
 } from "./roomMentions";
 import {
+  activeMembers,
   memberLabel,
   roomBots,
   type Local,
@@ -52,7 +53,7 @@ export function Audience({ local }: { readonly local: Local }) {
   return (
     <p className="text-xs wrap-anywhere text-muted-foreground">
       <span className="font-medium text-foreground">Visible to everyone: </span>
-      {members.map((member, index) => (
+      {activeMembers(members).map((member, index) => (
         <span key={member.id}>
           {index === 0 ? null : " · "}
           <bdi>
@@ -171,6 +172,14 @@ export function Waiting({
   readonly message: Message;
   readonly question: Message;
 }) {
+  if (
+    local.room.members.some(
+      (member) =>
+        member.left_after !== undefined &&
+        (member.id === question.author || member.id === question.target),
+    )
+  )
+    return null;
   if (message.kind === "offer" && question.author === local.me) {
     return <Offer local={local} run={run} busy={busy} offer={message} />;
   }
@@ -338,7 +347,10 @@ function Timeline({
                   item.bot.id === message.author_bot,
               )
             : undefined;
-          const botName = bot?.label ?? "Unknown bot";
+          const botName = message.via_bot
+            ? (bot?.label ??
+              roomBotLabel(members, message.author, message.author_bot))
+            : "";
           const sender = mine
             ? "You"
             : message.via_bot

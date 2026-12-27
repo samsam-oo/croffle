@@ -5,7 +5,7 @@ import { PlainText } from "../chat/PlainText";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
 import { inviteOrigin } from "./api";
-import { bytes, type Profile, type Submit } from "./types";
+import type { Profile, Submit } from "./types";
 
 interface FormProps {
   readonly busy: boolean;
@@ -13,74 +13,58 @@ interface FormProps {
 }
 
 export function RoomForm({
-  mode,
   bots,
   profile,
   busy,
   submit,
 }: FormProps & {
-  readonly mode: "create" | "join";
   readonly bots: readonly Bot[];
   readonly profile: Profile;
 }) {
-  const joining = mode === "join";
   const [input, setInput] = useState("");
   const [bot, setBot] = useState<number | null>(null);
   const [allowBots, setAllowBots] = useState(false);
   const [trusted, setTrusted] = useState(false);
   const value = input.trim();
-  const origin = joining ? inviteOrigin(value) : null;
-  const invalid = joining ? origin === null : bytes(value) > 120;
+  const origin = inviteOrigin(value);
+  const invalid = value !== "" && origin === null;
   const labels = botLabels(bots);
   const disabled =
-    busy ||
-    !value ||
-    invalid ||
-    (joining && !trusted) ||
-    (bot !== null && !labels.has(bot));
+    busy || origin === null || !trusted || (bot !== null && !labels.has(bot));
   return (
     <form
       className="flex flex-col items-start gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         if (disabled) return;
-        const selected = { bot_id: bot, allow_bots: allowBots };
-        submit(
-          joining
-            ? { op: "join", code: value, ...selected }
-            : { op: "create", title: value, ...selected },
-        );
+        submit({ op: "join", code: value, bot_id: bot, allow_bots: allowBots });
       }}
     >
       <label className="flex w-full flex-col gap-2 font-medium">
-        {joining ? "One-use invite" : "Room name"}
+        One-use invite
         <Input
           value={input}
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
-          maxLength={joining ? 2049 : 120}
+          maxLength={2049}
           required
           disabled={busy}
-          aria-invalid={value !== "" && invalid}
+          aria-invalid={invalid}
           onChange={(event) => {
             setInput(event.target.value);
-            if (joining) {
-              setBot(null);
-              setAllowBots(false);
-              setTrusted(false);
-            }
+            setBot(null);
+            setAllowBots(false);
+            setTrusted(false);
           }}
         />
       </label>
-      {value !== "" && invalid ? (
+      {invalid ? (
         <p role="alert" className="text-sm text-destructive">
-          {joining
-            ? "Paste a complete room invite, not a device pairing link."
-            : "Use at most 120 bytes for the room name."}
+          Paste a complete room invite, not a device pairing link.
         </p>
       ) : null}
-      {joining && origin !== null ? (
+      {origin !== null ? (
         <div
           className="
             flex w-full flex-col gap-2 rounded-xl bg-surface-raised p-3
@@ -100,8 +84,8 @@ export function RoomForm({
         <bdi>
           <PlainText text={profile.name} strict />
         </bdi>
-        ), account ID, {bot !== null ? "bot and " : "and "}messages.
-        {joining ? " Others can join until the room starts." : null}
+        ), account ID, {bot !== null ? "bot and " : "and "}messages. Others can
+        join until the room starts.
       </p>
       <div className="flex w-full flex-wrap items-center gap-2">
         <span className="font-medium">Bring a bot</span>
@@ -150,7 +134,7 @@ export function RoomForm({
         />
       ) : null}
       <Button type="submit" disabled={disabled}>
-        {joining ? "Join room" : "Create room"}
+        Join room
       </Button>
     </form>
   );

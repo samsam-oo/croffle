@@ -207,7 +207,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
     Ok(Receipt::Done {})
 }
 
-async fn check_avatar(avatar: &str) -> Result<(), Fault> {
+pub(super) async fn check_avatar(avatar: &str) -> Result<(), Fault> {
     if avatar.is_empty() {
         return Ok(());
     }

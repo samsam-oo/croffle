@@ -101,6 +101,15 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   switch (route) {
     case "GET /api/telemetry":
       return json(200, telemetry);
+    case "GET /api/federation":
+      return json(200, {
+        enabled: false,
+        domain: "",
+        allowed: [],
+        blocked: ["blocked.example.com"],
+      });
+    case "POST /api/federation":
+      return json(200, body);
     case "POST /api/telemetry": {
       await server.hold;
       if (server.failures > 0) {
@@ -788,7 +797,7 @@ describe("server membership", () => {
     };
   }
 
-  it("opens Other engines from search and leaves the previous Settings page on Back", async () => {
+  it("keeps administration and room invitations out of member settings and search", async () => {
     const user = userEvent.setup();
     render(<Harness people={directory("member")} />);
     const dialog = await openSettings(user, "Devices");
@@ -800,14 +809,107 @@ describe("server membership", () => {
     expect(
       within(dialog).getByText("No settings match “invite member”."),
     ).toBeVisible();
-    await searchFor(user, dialog, "join room");
-    await user.keyboard("{Enter}");
-    expect(window.location.pathname).toBe("/chats/people/other");
-    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
-    window.history.back();
+    for (const query of ["join room", "federation"]) {
+      await searchFor(user, dialog, query);
+      expect(
+        within(dialog).getByText(`No settings match “${query}”.`),
+      ).toBeVisible();
+    }
+  });
+
+  it("applies the address and both domain lists atomically, then locks the active domain", async () => {
+    const user = userEvent.setup();
+    const view = render(<Harness people={directory("admin")} />);
+    const dialog = await openSettings(user);
+    await searchFor(user, dialog, "blocked domains");
     expect(
-      await screen.findByRole("region", { name: "Devices" }),
+      within(dialog).getByText("Administration › Federation"),
     ).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(window.location.pathname).toBe(
+      "/settings/federation/items/federation",
+    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Enable federation",
+    });
+    const page = within(screen.getByRole("region", { name: "Federation" }));
+    expect(page.queryByRole("textbox")).toBeNull();
+    expect(page.queryByRole("button", { name: "Apply policy" })).toBeNull();
+    await user.click(toggle);
+    const domain = page.getByRole("textbox", { name: "Public domain" });
+    expect(domain).toHaveAccessibleDescription(/permanent once enabled/u);
+    const access = page.getByRole("button", { name: "Domain access" });
+    expect(access).toHaveAccessibleDescription("1 blocked");
+    expect(page.queryByRole("textbox", { name: "Allowed domains" })).toBeNull();
+    const apply = page.getByRole("button", { name: "Apply policy" });
+    await user.type(domain, "https://chat.example.com");
+    await user.click(apply);
+    expect(page.getByRole("alert")).toHaveTextContent(/lowercase domain/u);
+    await user.clear(domain);
+    await user.type(domain, "chat.example.com");
+    await user.click(access);
+    const blocked = page.getByRole("textbox", { name: "Blocked domains" });
+    expect(blocked).toHaveValue("blocked.example.com");
+    await user.type(
+      page.getByRole("textbox", { name: "Allowed domains" }),
+      "one.example.com{Enter}two.example.com",
+    );
+    await user.type(blocked, "{Enter}two.example.com");
+    expect(writes()).toEqual([]);
+    await user.click(apply);
+    expect(await page.findByRole("status")).toHaveTextContent("Saved");
+    expect(access).toHaveAccessibleDescription("2 allowed · 2 blocked");
+    expect(access).toHaveAttribute("aria-expanded", "false");
+    expect(writes()).toEqual([
+      {
+        path: "/api/federation",
+        method: "POST",
+        body: {
+          enabled: true,
+          domain: "chat.example.com",
+          allowed: ["one.example.com", "two.example.com"],
+          blocked: ["blocked.example.com", "two.example.com"],
+        },
+      },
+    ]);
+    expect(domain).not.toBeInTheDocument();
+    const identity = page.getByText("chat.example.com");
+    expect(identity).toBeVisible();
+    expect(page.queryByRole("button", { name: "Apply policy" })).toBeNull();
+    await user.click(toggle);
+    await user.click(page.getByRole("button", { name: "Apply policy" }));
+    expect(await page.findByRole("status")).toHaveTextContent("Saved");
+    expect(toggle).not.toBeChecked();
+    expect(writes().at(-1)?.body).toMatchObject({
+      enabled: false,
+      domain: "chat.example.com",
+    });
+    view.rerender(<Harness people={directory("member")} />);
+    expect(identity).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Federation" })).toBeNull();
+    expect(window.location.pathname).not.toContain("/settings/federation");
+  });
+
+  it("discards a first activation cancelled before applying", async () => {
+    const user = userEvent.setup();
+    render(<Harness people={directory("owner")} />);
+    await openSettings(user, "Federation");
+    const toggle = await screen.findByRole("switch", {
+      name: "Enable federation",
+    });
+    await user.click(toggle);
+    await user.type(
+      screen.getByRole("textbox", { name: "Public domain" }),
+      "draft.example.com",
+    );
+    await user.click(toggle);
+    expect(screen.queryByRole("button", { name: "Apply policy" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Domain access" })).toBeNull();
+    await user.click(toggle);
+    expect(screen.getByRole("textbox", { name: "Public domain" })).toHaveValue(
+      "",
+    );
+    expect(writes()).toEqual([]);
   });
 
   it("drops a pending transfer when the owner's role changes", async () => {
@@ -844,25 +946,34 @@ describe("server membership", () => {
     expect(owner.account).not.toHaveBeenCalled();
   });
 
-  it("waits for the account on a phone link and returns ordinary members to the list", async () => {
-    vi.stubGlobal("matchMedia", (media: string) => ({
-      matches: false,
-      media,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }));
-    window.history.replaceState(null, "", "/settings/members");
-    const view = render(<Harness />);
-    expect(await screen.findByText("Checking access…")).toBeVisible();
-    expect(screen.queryByText("Administration")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
-    view.rerender(<Harness people={directory("member")} />);
-    expect(
-      await screen.findByRole("button", { name: "Other engines" }),
-    ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Members" })).toBeNull();
-    expect(window.location.pathname).toBe("/settings");
-  });
+  it.each(["members", "federation"])(
+    "checks access on a phone link to %s and returns ordinary members to the list",
+    async (section) => {
+      vi.stubGlobal("matchMedia", (media: string) => ({
+        matches: false,
+        media,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      window.history.replaceState(null, "", `/settings/${section}`);
+      const view = render(<Harness />);
+      expect(await screen.findByText("Checking access…")).toBeVisible();
+      expect(screen.queryByText("Administration")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Invite member" }),
+      ).toBeNull();
+      view.rerender(<Harness people={directory("member")} />);
+      expect(
+        await screen.findByRole("button", { name: "Devices" }),
+      ).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Members" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Federation" })).toBeNull();
+      expect(server.calls.some((call) => call.path === "/api/federation")).toBe(
+        false,
+      );
+      expect(window.location.pathname).toBe("/settings");
+    },
+  );
 });
 
 describe("settings pages", () => {
@@ -883,7 +994,6 @@ describe("settings pages", () => {
         "Second",
         "Nodes",
         "Devices",
-        "Other engines",
         "Channels",
         "Archived chats",
       ].map((name) => nav.getByRole("button", { name })),

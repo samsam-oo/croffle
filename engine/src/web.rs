@@ -66,14 +66,12 @@ pub const MAX_ASSETS: usize = 1024;
 /// Routes of the document. The app reads the page from the address, so a
 /// reload or a copied link needs the document there too. A parameter matches
 /// any segment; [`WebAssets::page`] checks its shape.
-pub(crate) const PAGE_ROUTES: [&str; 30] = [
+pub(crate) const PAGE_ROUTES: [&str; 28] = [
     "/",
     "/chats",
     NEW_CHAT,
     INBOX,
     PEOPLE,
-    OTHER_PEOPLE,
-    CREATE_ROOM,
     JOIN_ROOM,
     "/chats/shared/{room}",
     "/chats/{chat}",
@@ -103,8 +101,6 @@ pub(crate) const PAGE_ROUTES: [&str; 30] = [
 const NEW_CHAT: &str = "/chats/new";
 const INBOX: &str = "/chats/inbox";
 const PEOPLE: &str = "/chats/people";
-const OTHER_PEOPLE: &str = "/chats/people/other";
-const CREATE_ROOM: &str = "/chats/people/create";
 const JOIN_ROOM: &str = "/chats/people/join";
 /// Start of the query field naming the bots a new chat is for, lead first.
 const BOTS_FIELD: &str = "bots=";
@@ -129,6 +125,7 @@ const SEARCH_ITEMS: &[(&str, &str)] = &[
     ("nodes", "nodes"),
     ("devices", "devices"),
     ("members", "members"),
+    ("federation", "federation"),
     ("mcp", "mcp"),
     ("integrations", "mcp"),
     ("integrations", "integrations"),
@@ -430,14 +427,7 @@ fn sole_bot_list(query: &str) -> Option<String> {
 fn is_page(path: &str) -> bool {
     if matches!(
         path,
-        "/" | "/chats"
-            | NEW_CHAT
-            | INBOX
-            | PEOPLE
-            | OTHER_PEOPLE
-            | CREATE_ROOM
-            | JOIN_ROOM
-            | "/settings"
+        "/" | "/chats" | NEW_CHAT | INBOX | PEOPLE | JOIN_ROOM | "/settings"
     ) {
         return true;
     }

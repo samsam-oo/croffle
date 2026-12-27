@@ -19,7 +19,8 @@ pub(crate) use exchange::exchange;
 pub(super) use guest::{join, sync};
 pub(crate) use local::refresh;
 pub(crate) use local::{
-    ChatMode, chat, chat_bots, expand, normalize_roster, post_question, roster,
+    ChatMode, chat, chat_bots, closures, deliverable, expand, normalize_roster, post_question,
+    receive, rejected, roster,
 };
 pub(super) use local::{Disclosure, disclosure};
 
@@ -131,6 +132,7 @@ async fn admission(
             id,
             name,
             joined_after: 0,
+            left_after: None,
             bot,
             allow_bots,
             bots: Vec::new(),

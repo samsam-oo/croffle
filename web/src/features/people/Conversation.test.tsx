@@ -551,6 +551,41 @@ describe("Shared conversation", () => {
     });
   });
 
+  it("retains a departed bot’s authorship without letting @all or its avatar address it", async () => {
+    const { props, user } = setup();
+    const room = {
+      ...group.room,
+      members: group.room.members.map((member) =>
+        member.id === "kai" ? { ...member, left_after: 2 } : member,
+      ),
+      messages: [
+        { ...question, via_bot: false, target_bot: 1 },
+        { ...offer, kind: "reply" as const, author_bot: 1, text: "Friday." },
+      ],
+    };
+    render(<Conversation {...props} local={{ ...group, room }} />);
+    const history = within(screen.getByRole("log"));
+    expect(
+      history.getByRole("article", { name: "Bot Echo (2) · Kai" }),
+    ).toHaveTextContent("Friday.");
+    expect(
+      history.queryByRole("button", { name: "Mention Echo (2)" }),
+    ).toBeNull();
+    await user.type(screen.getByRole("textbox"), "@all Still free?{Enter}");
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      text: "Still free?",
+      target: null,
+      via_bot: false,
+      targets: [
+        { user: "lea", bot_id: 1 },
+        { user: "lea", bot_id: 2 },
+        { user: "ben" },
+      ],
+    });
+  });
+
   it("prefixes a reply’s exact bot once, preserving the draft and other mentions without sending", async () => {
     const { props, user } = setup();
     const messages: Message[] = [

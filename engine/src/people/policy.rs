@@ -72,6 +72,12 @@ fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
         if !valid_id(&member.id)
             || member.joined_after > room.messages.len()
             || (member.joined_after != 0 && (room.direct || scope == Scope::Exchange))
+            || member.left_after.is_some_and(|end| {
+                scope == Scope::Exchange
+                    || room.direct
+                    || end < member.joined_after
+                    || end > room.messages.len()
+            })
             || room.members[..index].iter().any(|m| m.id == member.id)
             || (member.allow_bots && (room.direct || member.bot.is_none()))
         {
@@ -138,6 +144,9 @@ fn sender(
         .iter()
         .find(|m| m.id == author)
         .ok_or(Fault::Forbidden)?;
+    if scope == Scope::LocalPost && from.left_after.is_some() {
+        return Err(Fault::Forbidden);
+    }
     let Some(target) = target else {
         return if via_bot || target_bot.is_some() {
             Err(Fault::Invalid)
@@ -149,6 +158,9 @@ fn sender(
         .iter()
         .find(|m| m.id == target)
         .ok_or(Fault::Invalid)?;
+    if scope == Scope::LocalPost && to.left_after.is_some() {
+        return Err(Fault::Forbidden);
+    }
     if author == target && (scope == Scope::Exchange || via_bot) {
         return Err(Fault::Forbidden);
     }
@@ -162,8 +174,8 @@ fn sender(
     Ok(())
 }
 
-/// A question reserves the longest possible continuation: offer, confirm,
-/// decision. Each step consumes one reservation, releasing any unused bytes.
+/// An invitation exchange has a fixed snapshot budget. Each question
+/// reserves its longest continuation (offer, confirm, decision).
 /// An immediate reply or cancellation also releases the rest of the chain.
 #[derive(Default)]
 struct Usage {
@@ -225,7 +237,10 @@ pub(super) fn can_address(
     };
     direct_audience(room, scope)?;
     sender(room, author, target, via_bot, author_bot, target_bot, scope)?;
-    usage(room)?.start(target.is_some(), if via_bot { MAX_TEXT } else { 1 })
+    if !local {
+        usage(room)?.start(target.is_some(), if via_bot { MAX_TEXT } else { 1 })?;
+    }
+    Ok(())
 }
 
 /// Only an original message can address a bot. For subsequent steps the
@@ -262,6 +277,14 @@ fn transition<'a>(
         return Err(Fault::Invalid);
     }
     let parent = prior(parent_id).ok_or(Fault::Invalid)?;
+    if scope == Scope::LocalPost
+        && room
+            .members
+            .iter()
+            .any(|m| m.left_after.is_some() && (m.id == msg.author || m.id == parent.author))
+    {
+        return Err(Fault::Forbidden);
+    }
     let previous = || parent.reply_to.as_deref().and_then(prior);
     let allowed = match (parent.kind.as_str(), msg.kind.as_str()) {
         ("message", "offer" | "reply") => {
@@ -319,7 +342,7 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
         return Err(Fault::Conflict);
     }
     transition(room, &msg, scope, prior)?;
-    if msg.kind == "message" {
+    if scope == Scope::Exchange && msg.kind == "message" {
         usage(room)?.record(&msg)?;
     }
     room.messages.push(msg);
@@ -368,7 +391,6 @@ pub(super) fn append_batch_local(room: &mut Timeline, messages: Vec<Message>) ->
     {
         return Err(Fault::Conflict);
     }
-    let mut used = usage(room)?;
     for (index, msg) in messages.iter().enumerate() {
         if room
             .messages
@@ -379,7 +401,6 @@ pub(super) fn append_batch_local(room: &mut Timeline, messages: Vec<Message>) ->
             return Err(Fault::Conflict);
         }
         transition(room, msg, Scope::LocalPost, |_| None)?;
-        used.record(msg)?;
     }
     room.messages.extend(messages);
     Ok(())
@@ -406,17 +427,37 @@ fn validate_in(room: &Timeline, scope: Scope) -> Result<(), Fault> {
     audience(room, scope)?;
     match room.status.as_str() {
         "open" | "closed" if scope == Scope::Exchange && room.messages.is_empty() => return Ok(()),
-        "active" | "closed" if room.members.len() >= 2 => {}
+        "active" | "closed"
+            if room
+                .members
+                .iter()
+                .filter(|m| m.left_after.is_none())
+                .count()
+                >= 2 => {}
         _ => return Err(Fault::Invalid),
     }
-    if room.messages.len() > MAX_MESSAGES {
+    if scope == Scope::Exchange && room.messages.len() > MAX_MESSAGES {
         return Err(Fault::Limited);
     }
     let mut usage = Usage::default();
     let mut seen: HashMap<&str, (&Message, bool)> = HashMap::with_capacity(room.messages.len());
-    for msg in &room.messages {
+    for (position, msg) in room.messages.iter().enumerate() {
+        let absent = |id: &str| {
+            scope == Scope::LocalHistory
+                && room.members.iter().any(|m| {
+                    m.id == id
+                        && (position < m.joined_after
+                            || m.left_after.is_some_and(|end| position >= end))
+                })
+        };
+        if absent(&msg.author) || msg.target.as_deref().is_some_and(absent) {
+            return Err(Fault::Forbidden);
+        }
         if let Some(parent) = msg.reply_to.as_deref() {
-            let (_, answered) = seen.get_mut(parent).ok_or(Fault::Invalid)?;
+            let (prior, answered) = seen.get_mut(parent).ok_or(Fault::Invalid)?;
+            if absent(&prior.author) {
+                return Err(Fault::Forbidden);
+            }
             if *answered {
                 return Err(Fault::Conflict);
             }
@@ -426,7 +467,9 @@ fn validate_in(room: &Timeline, scope: Scope) -> Result<(), Fault> {
         if seen.insert(&msg.id, (msg, false)).is_some() {
             return Err(Fault::Conflict);
         }
-        usage.record(msg)?;
+        if scope == Scope::Exchange {
+            usage.record(msg)?;
+        }
     }
     Ok(())
 }
@@ -453,6 +496,7 @@ mod tests {
                     id: id.into(),
                     name: "Robin".into(),
                     joined_after: 0,
+                    left_after: None,
                     bot: (id != OTHER).then(|| "봇".repeat(64)),
                     allow_bots: id == GUEST,
                     bots: Vec::new(),
@@ -970,19 +1014,28 @@ mod tests {
     }
 
     #[test]
-    fn batches_reserve_every_chain_before_publishing_any_question() {
+    fn local_history_outlives_the_invitation_exchange_budget() {
         let mut room = group();
-        room.messages = (8..MAX_MESSAGES)
+        room.messages = (8..MAX_MESSAGES + 8)
             .map(|n| post(n, OTHER, "message", None))
             .collect();
-        assert_eq!(append_batch_local(&mut room, batch()), Err(Fault::Limited));
-        assert_eq!(room.messages.len(), MAX_MESSAGES - 8);
-        append_batch_local(&mut room, batch()[..2].to_vec()).expect("two reservations fit");
-        assert_eq!(
-            append_local(&mut room, post(5, OTHER, "message", None)),
-            Err(Fault::Limited)
-        );
-        validate_local(&room).expect("within the limit");
+        append_batch_local(&mut room, batch()).expect("a full batch beyond the old limit");
+        append_local(&mut room, answer(5, "reply", 1, 3)).expect("a late answer");
+        validate_local(&room).expect("long group history");
+    }
+
+    #[test]
+    fn a_departure_keeps_attribution_but_ends_access_and_open_chains() {
+        let mut room = room();
+        append_local(&mut room, question(1)).expect("before leaving");
+        room.members[1].left_after = Some(1);
+        validate_local(&room).expect("former target in history");
+        assert!(validate(&room).is_err());
+        reject_local(&mut room, post(2, GUEST, "reply", Some(1)));
+        reject_local(&mut room, post(3, GUEST, "message", None));
+        reject_local(&mut room, question(4));
+        append_local(&mut room, post(5, OTHER, "message", None)).expect("remaining members");
+        validate_local(&room).expect("group still active");
     }
 
     #[test]

@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { Button, Checkbox, Input } from "../../ui";
 import { pairingToken } from "../connection/protocol";
+import { validUsername } from "./address";
 import { ProfileAvatar } from "./ProfileAvatar";
 import { bytes, type PeopleApi } from "./types";
 
@@ -210,18 +211,17 @@ function SwitchAccount({
 interface FormProps {
   readonly api: PeopleApi;
   readonly done: () => void;
-  readonly mode: "profile" | "request";
+  readonly domain: string | null | undefined;
   readonly onPair: (input: string) => void;
 }
 
-export function AccountForm({ mode, api, onPair, done }: FormProps) {
+export function AccountForm({ domain, api, onPair, done }: FormProps) {
   const me = api.accounts.me;
-  const editing = mode === "profile";
   const picker = useRef<HTMLInputElement>(null);
   const hint = useId();
   const [original, setOriginal] = useState(me);
-  const [name, setName] = useState(editing ? me.name : "");
-  const [handle, setHandle] = useState(editing ? me.username : "");
+  const [name, setName] = useState(me.name);
+  const [handle, setHandle] = useState(me.username);
   const [status, setStatus] = useState(me.status);
   const [avatar, setAvatar] = useState(me.avatar);
   const [photo, setPhoto] = useState<"loading" | "invalid" | null>(null);
@@ -231,19 +231,17 @@ export function AccountForm({ mode, api, onPair, done }: FormProps) {
   } | null>(null);
   const [switching, setSwitching] = useState(false);
   const username = handle.trim().replace(/^@/, "").toLowerCase();
-  const valid = /^[a-z0-9_]{3,32}$/.test(username);
+  const valid = validUsername(username);
   const busy = api.busy || photo === "loading";
-  const missingName = editing && !name.trim();
+  const missingName = !name.trim();
   const longName = bytes(name.trim()) > 80;
-  const longStatus = editing && bytes(status.trim()) > 280;
+  const longStatus = bytes(status.trim()) > 280;
   const stale =
-    editing &&
-    (original.name !== me.name ||
-      original.username !== me.username ||
-      original.status !== me.status ||
-      original.avatar !== me.avatar);
+    original.name !== me.name ||
+    original.username !== me.username ||
+    original.status !== me.status ||
+    original.avatar !== me.avatar;
   const unchanged =
-    editing &&
     name.trim() === me.name &&
     username === me.username &&
     status.trim() === me.status &&
@@ -264,15 +262,13 @@ export function AccountForm({ mode, api, onPair, done }: FormProps) {
         if (token !== undefined) setLink({ token, username: me.username });
         return;
       }
-      if (!editing) await api.social({ op: "request", username });
-      else
-        await api.account({
-          op: "update",
-          name: name.trim(),
-          username,
-          status: status.trim(),
-          avatar,
-        });
+      await api.account({
+        op: "update",
+        name: name.trim(),
+        username,
+        status: status.trim(),
+        avatar,
+      });
       done();
     } catch {
       // The workspace shows the refusal; retain all fields for correction.
@@ -307,6 +303,11 @@ export function AccountForm({ mode, api, onPair, done }: FormProps) {
     );
   return (
     <>
+      {domain === undefined ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Couldn’t load your friend address.
+        </p>
+      ) : null}
       <form
         className="flex flex-col items-start gap-4"
         onSubmit={(event) => {
@@ -314,82 +315,76 @@ export function AccountForm({ mode, api, onPair, done }: FormProps) {
           if (!disabled) void submit();
         }}
       >
-        {editing ? (
-          <>
-            <div className="flex w-full items-center gap-3">
-              <ProfileAvatar name={name} avatar={avatar} size="xl" />
-              <div className="flex flex-col items-start gap-1">
-                <Input
-                  ref={picker}
-                  className="hidden"
-                  type="file"
-                  aria-label="Profile photo"
-                  accept="image/jpeg,image/png,image/webp"
-                  disabled={busy}
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    event.target.value = "";
-                    if (!file) return;
-                    setPhoto("loading");
-                    cropPhoto(file).then(
-                      (image) => {
-                        setAvatar(image);
-                        setPhoto(null);
-                      },
-                      () => {
-                        setPhoto("invalid");
-                      },
-                    );
-                  }}
-                />
-                <Button
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() => {
-                    picker.current?.click();
-                  }}
-                >
-                  <Camera aria-hidden="true" className="size-4" />
-                  {avatar === "" ? "Add photo" : "Change photo"}
-                </Button>
-                {avatar !== "" ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => {
-                      setAvatar("");
-                      setPhoto(null);
-                    }}
-                  >
-                    Remove photo
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-            {photo === "invalid" ? (
-              <p role="alert" className="text-sm text-destructive">
-                Choose a JPEG, PNG or WebP up to 16 MB.
-              </p>
-            ) : null}
-          </>
-        ) : null}
-        {editing ? (
-          <label className="flex w-full flex-col gap-2 font-medium">
-            Display name
+        <div className="flex w-full items-center gap-3">
+          <ProfileAvatar name={name} avatar={avatar} size="xl" />
+          <div className="flex flex-col items-start gap-1">
             <Input
+              ref={picker}
+              className="hidden"
+              type="file"
+              aria-label="Profile photo"
+              accept="image/jpeg,image/png,image/webp"
               disabled={busy}
-              autoComplete="off"
-              value={name}
-              maxLength={80}
-              required
-              aria-invalid={longName}
               onChange={(event) => {
-                setName(event.target.value);
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (!file) return;
+                setPhoto("loading");
+                cropPhoto(file).then(
+                  (image) => {
+                    setAvatar(image);
+                    setPhoto(null);
+                  },
+                  () => {
+                    setPhoto("invalid");
+                  },
+                );
               }}
             />
-          </label>
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() => {
+                picker.current?.click();
+              }}
+            >
+              <Camera aria-hidden="true" className="size-4" />
+              {avatar === "" ? "Add photo" : "Change photo"}
+            </Button>
+            {avatar !== "" ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setAvatar("");
+                  setPhoto(null);
+                }}
+              >
+                Remove photo
+              </Button>
+            ) : null}
+          </div>
+        </div>
+        {photo === "invalid" ? (
+          <p role="alert" className="text-sm text-destructive">
+            Choose a JPEG, PNG or WebP up to 16 MB.
+          </p>
         ) : null}
+        <label className="flex w-full flex-col gap-2 font-medium">
+          Display name
+          <Input
+            disabled={busy}
+            autoComplete="off"
+            value={name}
+            maxLength={80}
+            required
+            aria-invalid={longName}
+            onChange={(event) => {
+              setName(event.target.value);
+            }}
+          />
+        </label>
         {longName ? (
           <p role="alert" className="text-sm text-destructive">
             Use at most 80 bytes for the display name.
@@ -414,32 +409,33 @@ export function AccountForm({ mode, api, onPair, done }: FormProps) {
             }}
           />
         </label>
-        <p id={hint} className="-mt-3 text-sm text-muted-foreground">
-          {editing || (handle !== "" && !valid)
-            ? "3–32 letters (a–z), digits or underscores"
-            : "Exact username on this server"}
+        <p
+          id={hint}
+          className="-mt-3 text-sm wrap-anywhere text-muted-foreground"
+        >
+          {domain && valid
+            ? `${username}@${domain}`
+            : "3–32 letters (a–z), digits or underscores"}
         </p>
-        {editing ? (
-          <label className="flex w-full flex-col gap-2 font-medium">
-            Status
-            <Input
-              disabled={busy}
-              value={status}
-              autoComplete="off"
-              maxLength={280}
-              aria-invalid={longStatus}
-              placeholder="What’s on your mind?"
-              onChange={(event) => {
-                setStatus(event.target.value);
-              }}
-            />
-            {longStatus ? (
-              <span role="alert" className="text-sm text-destructive">
-                Use at most 280 bytes for your status.
-              </span>
-            ) : null}
-          </label>
-        ) : null}
+        <label className="flex w-full flex-col gap-2 font-medium">
+          Status
+          <Input
+            disabled={busy}
+            value={status}
+            autoComplete="off"
+            maxLength={280}
+            aria-invalid={longStatus}
+            placeholder="What’s on your mind?"
+            onChange={(event) => {
+              setStatus(event.target.value);
+            }}
+          />
+          {longStatus ? (
+            <span role="alert" className="text-sm text-destructive">
+              Use at most 280 bytes for your status.
+            </span>
+          ) : null}
+        </label>
         {stale ? (
           <>
             <p role="alert">
@@ -462,34 +458,31 @@ export function AccountForm({ mode, api, onPair, done }: FormProps) {
           </>
         ) : (
           <Button type="submit" disabled={disabled}>
-            {editing ? "Save profile" : "Send request"}
+            Save profile
           </Button>
         )}
       </form>
-      {editing ? (
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Button
-            variant="secondary"
-            disabled={busy}
-            onClick={() => {
-              void submit(true);
-            }}
-          >
-            <Smartphone aria-hidden="true" className="size-4" /> Pair another
-            device
-          </Button>
-          <Button
-            variant="ghost"
-            disabled={busy}
-            onClick={() => {
-              setSwitching(true);
-            }}
-          >
-            <UserRoundCog aria-hidden="true" className="size-4" /> Change
-            account
-          </Button>
-        </div>
-      ) : null}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Button
+          variant="secondary"
+          disabled={busy}
+          onClick={() => {
+            void submit(true);
+          }}
+        >
+          <Smartphone aria-hidden="true" className="size-4" /> Pair another
+          device
+        </Button>
+        <Button
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            setSwitching(true);
+          }}
+        >
+          <UserRoundCog aria-hidden="true" className="size-4" /> Change account
+        </Button>
+      </div>
     </>
   );
 }

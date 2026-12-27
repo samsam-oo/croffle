@@ -33,7 +33,8 @@ use crate::{Fault, api, guard};
 pub(crate) use policy::label;
 pub(crate) use transport::refresh;
 pub(crate) use transport::{
-    ChatMode, chat, chat_bots, exchange, expand, normalize_roster, post_question, roster,
+    ChatMode, chat, chat_bots, closures, deliverable, exchange, expand, normalize_roster,
+    post_question, receive, rejected, roster,
 };
 
 pub(crate) const AI_TIMEOUT: Duration = Duration::from_secs(90);
@@ -60,6 +61,13 @@ struct Member {
         skip_serializing_if = "is_zero"
     )]
     joined_after: usize,
+    /// The author's seat remains for attribution, never for new deliveries.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    left_after: Option<usize>,
     #[serde(deserialize_with = "Option::deserialize")]
     bot: Option<String>,
     allow_bots: bool,
@@ -875,8 +883,9 @@ pub async fn worker(state: AppState) {
     }
 }
 
-/// One complete pass, waiting for every update it starts. As in [`worker`],
-/// a busy room is left for the next pass and failures do not cancel peers.
+/// One complete pass, followed by delivery of queued federation changes.
+/// As in [`worker`], a busy room is left for the next pass and failures do
+/// not cancel peers. The listener runs delivery independently in production.
 pub async fn tick(state: &AppState) -> Result<(), Fault> {
     let mut rooms = stream::iter(due(state).await?)
         .map(|room| async move { poll_room(state, &room).await })
@@ -885,7 +894,7 @@ pub async fn tick(state: &AppState) -> Result<(), Fault> {
     while let Some(update) = rooms.next().await {
         result = result.and(update);
     }
-    result
+    result.and(crate::federation::tick(state).await)
 }
 
 /// A database lease covers overlapping engines as well as concurrent passes.

@@ -18,6 +18,7 @@ import {
   type QuickAction,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { handle } from "./address";
 import { bytes, type Contact, type Grant, type PeopleApi } from "./types";
 
 export interface Shared {
@@ -70,7 +71,8 @@ export function BotAccess({
   const trigger = useRef<HTMLButtonElement | null>(null);
   const error = useId();
   const [draft, setDraft] = useState<Draft | null>(null);
-  const { username, sharing } = contact;
+  const { sharing } = contact;
+  const username = handle(contact.username);
   function actions(bot: Shared): QuickAction[] {
     function edit(action: Action) {
       setDraft({ action, bot, original: sharing, rules: bot.grant.rules });
@@ -85,7 +87,7 @@ export function BotAccess({
       },
       bot.grant.allow_bots
         ? {
-            label: `Limit to @${username}`,
+            label: `Limit to ${username}`,
             icon: UserRound,
             onSelect: () => {
               edit("limit");
@@ -136,10 +138,10 @@ export function BotAccess({
       action === "rules"
         ? `Private instructions for ${bot.label}`
         : action === "allow"
-          ? `Let @${username}’s bots ask ${bot.label}?`
+          ? `Let ${username}’s bots ask ${bot.label}?`
           : action === "limit"
-            ? `Limit ${bot.label} to @${username}?`
-            : `Stop sharing ${bot.label} with @${username}?`;
+            ? `Limit ${bot.label} to ${username}?`
+            : `Stop sharing ${bot.label} with ${username}?`;
     return (
       <DialogContent
         className="wrap-anywhere"
@@ -157,7 +159,7 @@ export function BotAccess({
               ? "Affected chats will close. Past messages stay visible."
               : action === "allow"
                 ? "Everyone in the chat sees questions and replies. Replies use your AI quota and may reveal private memory."
-                : `Your AI provider sees these instructions, not @${username}. Replies may still reveal private memory.`}
+                : `Your AI provider sees these instructions, not ${username}. Replies may still reveal private memory.`}
           </DialogDescription>
         </DialogHeader>
         {action === "rules" ? (
@@ -228,7 +230,7 @@ export function BotAccess({
   return (
     <>
       {available.length > 0 ? (
-        <SettingsSection title={`Bots you share with @${username}`}>
+        <SettingsSection title={`Bots you share with ${username}`}>
           <SettingsGroup layout="list">
             {available.map((bot) => (
               <div key={bot.id} className="flex items-center gap-3 px-1 py-2">
@@ -237,8 +239,8 @@ export function BotAccess({
                   <bdi className="font-medium">{bot.label}</bdi>
                   <span className="text-sm text-muted-foreground">
                     {bot.grant.allow_bots
-                      ? `@${username} and their bots`
-                      : `@${username} only`}
+                      ? `${username} and their bots`
+                      : `${username} only`}
                   </span>
                 </span>
                 <Tooltip label={`Manage access to ${bot.label}`}>

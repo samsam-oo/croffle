@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { Button, SettingsSelect } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { botLabels } from "../labels";
+import { handle } from "./address";
 import { Audience, label, Speaker, threads, Waiting } from "./Conversation";
 import { MessageField } from "./MessageField";
 import { roomParticipants } from "./roomMentions";
@@ -22,14 +23,15 @@ function destinations(contacts: readonly Contact[], via: number) {
     if (relation !== "friend" || !sharing.some(({ bot_id }) => bot_id === via))
       return [];
     const names = botLabels(bots);
+    const address = handle(username);
     return bots
       .filter((bot) => bot.allow_bots)
       .map((bot) => ({
         // Bot IDs are unique within a workspace, not across friends.
         value: `${id}:${String(bot.id)}`,
-        label: `${label(names.get(bot.id) ?? bot.name)} (@${username})`,
+        label: `${label(names.get(bot.id) ?? bot.name)} (${address})`,
         user: id,
-        username,
+        address,
         bot: bot.id,
       }));
   });
@@ -212,7 +214,7 @@ function BotQuestions({
               confirmation={
                 <p className="text-sm font-medium wrap-anywhere">
                   <PlainText text={botName} strict /> will ask{" "}
-                  <bdi>{target.label}</bdi>. You and @{target.username} see the
+                  <bdi>{target.label}</bdi>. You and {target.address} see the
                   question and reply.
                 </p>
               }
