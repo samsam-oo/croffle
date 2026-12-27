@@ -85,7 +85,7 @@ export function DesignPreviewApp() {
   return (
     <div
       className="
-        flex app-viewport flex-col overflow-clip bg-background font-sans
+        app-viewport flex flex-col overflow-clip bg-background font-sans
         text-foreground
       "
     >
@@ -136,7 +136,7 @@ export function DesignPreview() {
   return (
     <div
       className="
-        flex app-viewport flex-col edge-top edge-right edge-bottom edge-left
+        app-viewport flex flex-col edge-top edge-right edge-bottom edge-left
         bg-muted
       "
     >
