@@ -84,16 +84,16 @@ ENV TARGETARCH=${TARGETARCH}
 # GitHub release, checked against the SHA-256 pinned here (the asset digest
 # in the release and in its codex-package_SHA256SUMS). Changing the version
 # needs the matching digests for codex-package-<target>.tar.gz.
-ENV CODEX_CLI_VERSION=0.179.0
-ENV CODEX_CLI_SHA256_AMD64=415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf
-ENV CODEX_CLI_SHA256_ARM64=2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4044bec7d179
+ENV CODEX_CLI_VERSION=0.180.0
+ENV CODEX_CLI_SHA256_AMD64=2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2
+ENV CODEX_CLI_SHA256_ARM64=bb96fb69894e0047233cb116a231cb14048c48245dd3a78cc4133925e5c580d8
 
 # Claude Code (Anthropic, proprietary): the native binary from Anthropic's
 # release bucket, which the official installer (https://claude.ai/install.sh)
 # also downloads, checked against the release manifest whose signature must
 # come from the signing key pinned by fingerprint in install-ai-clis.sh
 # (documented under "Binary integrity" at code.claude.com/docs/en/setup).
-ENV CLAUDE_CLI_VERSION=2.1.352
+ENV CLAUDE_CLI_VERSION=2.1.358
 
 # Node.js for the development watcher (scripts/dev-engine.mjs); only its
 # executable is used. Same Debian release as the dev image, so the shared

@@ -175,9 +175,9 @@ export async function pickFor(
   const named = model !== undefined && model !== "";
   const leveled = effort !== undefined && effort !== "";
   if (named || leveled || fast === true) {
-    const models = await getModels(engineKey, account.id, PICK_LIMIT_MS).catch(
-      (): readonly ModelOption[] => [],
-    );
+    const models = await getModels(engineKey, account.id, {
+      limitMs: PICK_LIMIT_MS,
+    }).catch((): readonly ModelOption[] => []);
     if (models.length === 0) {
       throw new Error("The models of that AI account are unavailable now.");
     }

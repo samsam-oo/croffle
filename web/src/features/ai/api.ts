@@ -461,12 +461,12 @@ export async function saveHelperModel(
 /**
  * The models the signed-in account's CLI reports, with each one's effort
  * levels and Fast mode, and which one is its default (Auto). Asked of the
- * CLI itself, never a prompt; a refusal throws like any request.
+ * CLI itself, never a prompt; `refresh` bypasses the engine's cached list.
  */
 export async function getModels(
   key: string,
   accountId: number,
-  limitMs?: number,
+  options?: { readonly limitMs?: number; readonly refresh?: true },
 ): Promise<ModelOption[]> {
   const entries = list(
     record(
@@ -474,9 +474,11 @@ export async function getModels(
         "POST",
         "/api/ai/models",
         key,
-        { account_id: accountId },
+        options?.refresh
+          ? { account_id: accountId, refresh: true }
+          : { account_id: accountId },
         undefined,
-        limitMs,
+        options?.limitMs,
       ),
     )["models"] ?? null,
   );

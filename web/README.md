@@ -288,6 +288,9 @@ proposed). It sends the order it shows, and the engine refuses the choice if
 that order changed meanwhile. The "New bot" dialog in `src/features/bots/`
 has its own, optional account and model fields
 ([ADR 0092](../docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md),
+proposed). Choosing an account or **Refresh models** requests its current
+CLI list. **Model → Custom…** accepts an unlisted ID for creation or
+import ([ADR 0234](../docs/adr/0234-refresh-models-and-choose-a-custom-id.md),
 proposed).
 The same dialog lets you [import a bot](../docs/documents.md#import-a-bot)
 from local files. Review and edits stay on the device until creation.

@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-22
 - Deciders: project owner
+- Amended by [0234](0234-refresh-models-and-choose-a-custom-id.md)
+  (proposed): item 4 adds refreshing the list and entering a custom ID.
 - Note: on 2026-12-22 the user asked (summarized from Korean) to remove
   the "Connect AI" screen entirely, to offer setting the default in
   Settings instead when there is no model, and to let the model be chosen

@@ -70,7 +70,7 @@ function CreateBotForm({
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (saving || imported === null) return;
+    if (saving || imported === null || model.awaitingModel) return;
     const form = event.currentTarget;
     const trimmed = name.trim();
     const found = nameProblem(trimmed);
@@ -80,7 +80,7 @@ function CreateBotForm({
       return;
     }
     if (model.accountProblem !== null || model.modelProblem !== null) {
-      // The select already says what is wrong with it.
+      // The field already says what is wrong with it.
       event.currentTarget
         .querySelector<HTMLElement>('[aria-invalid="true"]')
         ?.focus();
@@ -90,7 +90,7 @@ function CreateBotForm({
     const aiChoice =
       choice === null
         ? undefined
-        : { accountId: choice.accountId, model: choice.model };
+        : { accountId: choice.accountId, model: choice.model.trim() };
     const result =
       imported === undefined
         ? onCreate(trimmed, aiChoice)
@@ -187,7 +187,10 @@ function CreateBotForm({
             Cancel
           </Button>
         </DialogClose>
-        <Button type="submit" disabled={saving || imported === null}>
+        <Button
+          type="submit"
+          disabled={saving || imported === null || model.awaitingModel}
+        >
           {saving ? "Creating…" : "Create bot"}
         </Button>
       </DialogFooter>

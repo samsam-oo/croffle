@@ -3839,11 +3839,71 @@ async fn models_are_discovered_per_account_without_a_turn() {
             "{bad}"
         );
     }
-    for body in [json!({}), json!({"account_id": alpha, "extra": 1})] {
+    for body in [
+        json!({}),
+        json!({"account_id": alpha, "extra": 1}),
+        json!({"account_id": alpha, "refresh": null}),
+        json!({"account_id": alpha, "refresh": "true"}),
+    ] {
         env.post("/api/ai/models", &body)
             .await
             .assert_json(400, r#"{"error":"invalid"}"#);
     }
+    env.finish(&[]).await;
+}
+
+/// A manual refresh bypasses both cache lifetimes. It never falls back to
+/// a stale list or touches another login's cache.
+#[tokio::test(flavor = "multi_thread")]
+async fn refreshing_models_replaces_only_the_signed_in_accounts_answer() {
+    let env = Env::start().await;
+    let (alpha, _) = env.signed_in("claude", "Claude A", TOKEN_A).await;
+    let (bravo, _) = env.signed_in("claude", "Claude B", TOKEN_B).await;
+    let (unchecked, _) = env.account("claude", "Unchecked").await;
+    let empty = (200, json!({"models": []}));
+    for account in [alpha, bravo] {
+        croffle_engine::ai::data::checked(&env.pool, account, true, None)
+            .await
+            .expect("signed in");
+        assert_eq!(models_of(&env, json!(account)).await, empty);
+    }
+    let refresh = |account| json!({"account_id": account, "refresh": true});
+    env.post("/api/ai/models", &refresh(unchecked))
+        .await
+        .assert_json(409, r#"{"error":"conflict"}"#);
+    env.fakes.models_wire("claude", TOKEN_A, "fail");
+    let cached = json!({"account_id": alpha, "refresh": false});
+    env.post("/api/ai/models", &cached)
+        .await
+        .assert_json(200, r#"{"models":[]}"#);
+    env.post("/api/ai/models", &refresh(alpha))
+        .await
+        .assert_json(503, r#"{"error":"unavailable"}"#);
+    env.fakes.models_wire(
+        "claude",
+        TOKEN_A,
+        r#"[{"value":"default","displayName":"Default","resolvedModel":"claude-lyra-5-6"}]"#,
+    );
+    assert_eq!(models_of(&env, json!(alpha)).await.0, 503);
+    let expected = json!({"models": [{
+        "id": "claude-lyra-5-6", "label": "Lyra 5.6", "default": true,
+        "fast": false, "efforts": [],
+    }]});
+    let response = env.post("/api/ai/models", &refresh(alpha)).await;
+    assert_eq!(response.status, 200);
+    let listed: Value = serde_json::from_str(&response.body).expect("list");
+    assert_eq!(listed, expected);
+    assert_eq!(models_of(&env, json!(alpha)).await, (200, expected));
+    assert_eq!(models_of(&env, json!(bravo)).await, empty);
+    assert_eq!(
+        env.fakes.probes("claude"),
+        [
+            "alpha catalog",
+            "bravo catalog",
+            "alpha catalog",
+            "alpha catalog"
+        ]
+    );
     env.finish(&[]).await;
 }
 

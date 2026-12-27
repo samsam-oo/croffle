@@ -25,8 +25,8 @@ const OLD: Account = { ...WORK, id: 5, label: "Old", status: "signed_out" };
 
 /** The made-up models each account's CLI reports: ID and label. */
 let catalogs: Record<number, readonly (readonly [string, string])[]>;
-/** The accounts whose models were asked for, in order. */
-let asked: number[];
+/** Model requests, in order. */
+let asked: { account_id: number; refresh?: boolean }[];
 
 beforeEach(() => {
   catalogs = {
@@ -42,8 +42,9 @@ beforeEach(() => {
     if (path !== "/api/ai/models" || typeof init.body !== "string") {
       return Promise.reject(new TypeError("offline"));
     }
-    const { account_id: id } = JSON.parse(init.body) as { account_id: number };
-    asked.push(id);
+    const request = JSON.parse(init.body) as (typeof asked)[number];
+    const { account_id: id } = request;
+    asked.push(request);
     const models = (catalogs[id] ?? []).map(([model, label]) => ({
       id: model,
       label,
@@ -140,6 +141,8 @@ const review = () =>
 const submit = () => screen.getByRole("button", { name: "Create bot" });
 const account = () => screen.getByRole("combobox", { name: "AI account" });
 const model = () => screen.getByRole("combobox", { name: "Model" });
+const refresh = () => screen.getByRole("button", { name: "Refresh models" });
+const customId = () => screen.getByRole("textbox", { name: "Custom model ID" });
 const create = (user: UserEvent) => user.click(submit());
 
 /** The options `trigger` offers, as they read; closes its list again. */
@@ -778,18 +781,117 @@ describe("CreateBotDialog", () => {
     await pickOption(user, account(), "Home (Claude Code)");
     expect(model().textContent).toBe("Auto");
     await pickOption(user, model(), "Fake Dawn");
-    expect(await offered(user, model())).toEqual(["Auto", "Fake Dawn"]);
+    expect(await offered(user, model())).toEqual([
+      "Auto",
+      "Fake Dawn",
+      "Custom…",
+    ]);
 
     await create(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", {
       accountId: 4,
       model: "fake-dawn",
     });
-    expect(asked).toEqual([3, 4]);
+    expect(asked).toEqual([
+      { account_id: 3, refresh: true },
+      { account_id: 4, refresh: true },
+    ]);
 
     await user.click(screen.getByRole("button", { name: "New bot" }));
     expect(screen.getByRole("textbox", { name: "Bot name" })).toHaveValue("");
     expect(account().textContent).toBe("Default");
+  });
+
+  it("keeps a listed selection through a failed refresh and retries for new models", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([HOME]);
+    await open(user);
+    await pickOption(user, account(), "Home (Claude Code)");
+    await pickOption(user, model(), "Fake Dawn");
+
+    const stream = new TransformStream<Uint8Array>();
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+      await new Response(stream.readable).text();
+      return Response.json({ error: "unavailable" }, { status: 503 });
+    });
+    await user.click(refresh());
+    expect(model()).toHaveTextContent("Fake Dawn");
+    expect(refresh()).toBeDisabled();
+    expect(submit()).toBeDisabled();
+    await act(() => stream.writable.close());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Fake Dawn");
+    expect(model()).toHaveTextContent("Fake Dawn");
+    await create(user);
+    expect(onCreate).not.toHaveBeenCalled();
+
+    catalogs[4] = [
+      ["fake-dawn", "Fake Dawn"],
+      ["fake-new", "Fake New"],
+    ];
+    await user.click(refresh());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(model()).toHaveTextContent("Fake Dawn");
+    await pickOption(user, model(), "Fake New");
+    expect(asked.at(-1)).toEqual({ account_id: 4, refresh: true });
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", {
+      accountId: 4,
+      model: "fake-new",
+    });
+  });
+
+  it("requires a valid custom ID and keeps it across a catalog refresh", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([HOME]);
+    catalogs[4] = [];
+    await open(user);
+    await pickOption(user, account(), "Home (Claude Code)");
+    expect(await screen.findByText(/Model list unavailable/u)).toBeVisible();
+    await pickOption(user, model(), "Custom…");
+    expect(customId()).toHaveFocus();
+    expect(submit()).toBeDisabled();
+    await user.type(customId(), "bad id");
+    await create(user);
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(customId()).toHaveFocus();
+    expect(customId()).toHaveAccessibleDescription(/Up to 96/u);
+
+    await user.clear(customId());
+    await user.type(customId(), " fake-next:1.2 ");
+    catalogs[4] = [["fake-dawn", "Fake Dawn"]];
+    await user.click(refresh());
+    expect(customId()).toHaveValue(" fake-next:1.2 ");
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", {
+      accountId: 4,
+      model: "fake-next:1.2",
+    });
+  });
+
+  it("resets a custom ID on account change and sends the new one with a reviewed import", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([HOME, WORK]);
+    await startImport(user);
+    await user.upload(
+      screen.getByLabelText("Choose files"),
+      new File(["Be kind."], "SOUL.md"),
+    );
+    await screen.findByRole("textbox", { name: "Personality" });
+    await user.click(review());
+    await pickOption(user, account(), "Work (Codex)");
+    await pickOption(user, model(), "Custom…");
+    await user.type(customId(), "work-only");
+    await pickOption(user, account(), "Home (Claude Code)");
+    expect(model()).toHaveTextContent("Auto");
+    await pickOption(user, model(), "Custom…");
+    expect(customId()).toHaveValue("");
+    await user.type(customId(), "home-preview");
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(
+      "Scout",
+      { accountId: 4, model: "home-preview" },
+      { soul: "Be kind." },
+    );
   });
 
   it("keeps an account that signed out as picked and creates nothing until it is changed", async () => {

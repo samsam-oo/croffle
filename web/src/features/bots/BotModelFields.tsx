@@ -1,11 +1,24 @@
+import { RefreshCw } from "lucide-react";
 import { useId, useState } from "react";
 
-import { SettingsSelect, type SettingsSelectProps } from "../../ui";
+import {
+  Button,
+  Input,
+  SettingsSelect,
+  type SettingsSelectProps,
+} from "../../ui";
 import type { Account } from "../ai/api";
+import { MODEL_PROBLEM } from "../ai/botAutosave";
 import type { AiView } from "../ai/ChatAi";
-import { AUTO_LABEL, useModels, type ModelOption } from "../ai/models";
+import {
+  AUTO_LABEL,
+  CUSTOM_MODEL,
+  type ModelOption,
+  useFreshModels,
+} from "../ai/models";
 import { PROVIDER_NAMES } from "../ai/names";
 import type { BotModel } from "../connection";
+import { MODEL } from "../connection/protocol";
 
 /** What the account select calls leaving the choice to the engine. */
 const DEFAULT_LABEL = "Default";
@@ -15,8 +28,8 @@ const NO_ACCOUNTS: readonly Account[] = [];
 /** The picked account and model, with their names in case they go away. */
 interface Choice extends BotModel {
   readonly accountName: string;
-  /** As its CLI reports it; unused while `model` is Auto. */
-  readonly modelName: string;
+  /** The CLI label, empty for Auto, null only for an explicitly typed ID. */
+  readonly modelName: string | null;
 }
 
 /** A bot's account and model as a form edits them. */
@@ -31,8 +44,12 @@ interface BotModelChoice {
   readonly models: readonly ModelOption[] | null;
   readonly accountProblem: string | null;
   readonly modelProblem: string | null;
+  /** Waiting for a listed model to be checked or a custom ID to be typed. */
+  readonly awaitingModel: boolean;
+  readonly refresh: () => void;
   readonly pickAccount: (account: Account | null) => void;
-  readonly pickModel: (option: ModelOption | null) => void;
+  readonly pickModel: (next: string) => void;
+  readonly typeModel: (text: string) => void;
 }
 
 /** The account as a list of accounts and models names it. */
@@ -52,21 +69,28 @@ export function useBotModelChoice(
 ): BotModelChoice {
   const [choice, setChoice] = useState<Choice | null>(null);
   const known = ai.state?.accounts ?? NO_ACCOUNTS;
-  const models = useModels(engineKey, known, null, choice?.accountId ?? null);
   const accounts = known
     .filter((account) => account.status === "signed_in")
     .sort((a, b) => a.id - b.id);
+  const selected = accounts.find((account) => account.id === choice?.accountId);
+  const { models, refresh } = useFreshModels(engineKey, selected);
 
   let accountProblem: string | null = null;
   let modelProblem: string | null = null;
+  let awaitingModel = false;
   if (choice !== null) {
-    if (!accounts.some((account) => account.id === choice.accountId)) {
+    if (selected === undefined) {
       accountProblem = `${choice.accountName} is no longer signed in. Choose another account or ${DEFAULT_LABEL}.`;
-    } else if (
-      choice.model !== "" &&
-      models?.some((option) => option.id === choice.model) !== true
-    ) {
-      modelProblem = `${choice.modelName} is not available from this account right now. Choose another model or ${AUTO_LABEL}.`;
+    } else if (choice.modelName === null) {
+      const id = choice.model.trim();
+      awaitingModel = id === "";
+      if (!MODEL.test(id)) modelProblem = MODEL_PROBLEM;
+    } else if (choice.model !== "") {
+      if (models === null) {
+        awaitingModel = true;
+      } else if (!models.some((option) => option.id === choice.model)) {
+        modelProblem = `${choice.modelName} is not available from this account right now. Refresh models or choose another model.`;
+      }
     }
   }
 
@@ -77,6 +101,8 @@ export function useBotModelChoice(
     models,
     accountProblem,
     modelProblem,
+    awaitingModel,
+    refresh,
     pickAccount(account) {
       // A model belongs to its account: another one starts on Auto.
       setChoice(
@@ -90,16 +116,17 @@ export function useBotModelChoice(
             },
       );
     },
-    pickModel(option) {
-      setChoice((now) =>
-        now === null
-          ? null
-          : {
-              ...now,
-              model: option?.id ?? "",
-              modelName: option?.label ?? "",
-            },
-      );
+    pickModel(next) {
+      if (choice === null) return;
+      if (next === CUSTOM_MODEL.value) {
+        setChoice({ ...choice, model: "", modelName: null });
+      } else {
+        const option = models?.find((item) => item.id === next);
+        setChoice({ ...choice, model: next, modelName: option?.label ?? "" });
+      }
+    },
+    typeModel(text) {
+      if (choice !== null) setChoice({ ...choice, model: text });
     },
   };
 }
@@ -111,6 +138,7 @@ function SelectField({
   hint = null,
   problem,
   disabled = false,
+  onRefresh,
   options,
   onChange,
 }: {
@@ -119,6 +147,7 @@ function SelectField({
   readonly hint?: string | null;
   readonly problem: string | null;
   readonly disabled?: boolean;
+  readonly onRefresh?: (() => void) | null;
   readonly options: SettingsSelectProps["options"];
   readonly onChange: (value: string) => void;
 }) {
@@ -128,31 +157,57 @@ function SelectField({
     <div
       className="
         flex min-w-0 flex-col gap-2
-        *:*:w-full *:*:justify-between *:*:py-2
         sm:only:col-span-full
       "
     >
-      <label
-        htmlFor={fieldId}
+      <div
         className="
-          text-sm font-medium text-foreground
-          max-lg:text-base
+          flex items-center justify-between gap-2
+          sm:min-h-8
+          sm:pointer-coarse:min-h-11
         "
       >
-        {label}
-      </label>
-      <SettingsSelect
-        id={fieldId}
-        mobileField
-        value={value}
-        options={options}
-        disabled={disabled}
-        aria-invalid={problem === null ? undefined : true}
-        aria-describedby={
-          problem === null && hint === null ? undefined : noteId
-        }
-        onValueChange={onChange}
-      />
+        <label
+          htmlFor={fieldId}
+          className="
+            text-sm font-medium text-foreground
+            max-lg:text-base
+          "
+        >
+          {label}
+        </label>
+        {onRefresh === undefined ? null : (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="px-2"
+            disabled={disabled || onRefresh === null}
+            onClick={onRefresh ?? undefined}
+          >
+            <RefreshCw aria-hidden="true" className="size-4" />
+            Refresh models
+          </Button>
+        )}
+      </div>
+      <div
+        className="
+          flex min-w-0 flex-col
+          *:*:w-full *:*:justify-between *:*:py-2
+        "
+      >
+        <SettingsSelect
+          id={fieldId}
+          mobileField
+          value={value}
+          options={options}
+          disabled={disabled}
+          aria-invalid={problem === null ? undefined : true}
+          aria-describedby={
+            problem === null && hint === null ? undefined : noteId
+          }
+          onValueChange={onChange}
+        />
+      </div>
       {problem !== null ? (
         <p
           id={noteId}
@@ -167,6 +222,7 @@ function SelectField({
       ) : hint === null ? null : (
         <p
           id={noteId}
+          role="status"
           className="
             text-xs text-muted-foreground
             max-lg:text-base
@@ -180,12 +236,14 @@ function SelectField({
 }
 
 /**
- * The AI account of a bot and, once one is picked, its model: Auto or one
- * its CLI reports. A new bot can also be created without an account.
+ * The AI account of a bot and, once one is picked, its model: Auto, one
+ * its CLI reports, or a custom ID. A bot can also be made without an account.
  */
 export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
   const { accounts, loaded, choice, models, accountProblem, modelProblem } =
     value;
+  const customId = useId();
+  const problemId = useId();
   if (choice === null && accounts.length === 0) {
     return loaded ? (
       <p
@@ -235,25 +293,28 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
       {choice === null ? null : (
         <SelectField
           label="Model"
-          value={choice.model}
+          value={choice.modelName === null ? CUSTOM_MODEL.value : choice.model}
           disabled={accountProblem !== null}
+          onRefresh={models === null ? null : value.refresh}
           hint={
             accountProblem !== null
               ? null
               : models === null
                 ? "Loading models…"
                 : models.length === 0
-                  ? "Model list unavailable. Auto only."
+                  ? "Model list unavailable. Use Auto or a custom ID."
                   : null
           }
-          problem={modelProblem}
+          problem={choice.modelName === null ? null : modelProblem}
           options={[
             { value: "", label: AUTO_LABEL },
             ...listed.map((option) => ({
               value: option.id,
               label: option.label,
             })),
-            ...(choice.model === "" ||
+            CUSTOM_MODEL,
+            ...(choice.modelName === null ||
+            choice.model === "" ||
             listed.some((option) => option.id === choice.model)
               ? []
               : [
@@ -264,13 +325,50 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
                   },
                 ]),
           ]}
-          onChange={(next) => {
-            value.pickModel(
-              listed.find((option) => option.id === next) ?? null,
-            );
-          }}
+          onChange={value.pickModel}
         />
       )}
+      {choice?.modelName === null ? (
+        <div className="col-span-full flex min-w-0 flex-col gap-2">
+          <label
+            htmlFor={customId}
+            className="
+              text-sm font-medium text-foreground
+              max-lg:text-base
+            "
+          >
+            Custom model ID
+          </label>
+          <Input
+            id={customId}
+            autoFocus
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            className="max-lg:text-lg"
+            disabled={accountProblem !== null}
+            value={choice.model}
+            aria-invalid={modelProblem !== null}
+            aria-describedby={modelProblem === null ? undefined : problemId}
+            onChange={(event) => {
+              value.typeModel(event.target.value);
+            }}
+          />
+          {modelProblem === null ? null : (
+            <p
+              id={problemId}
+              role="alert"
+              className="
+                text-xs text-destructive
+                max-lg:text-base
+              "
+            >
+              {modelProblem}
+            </p>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

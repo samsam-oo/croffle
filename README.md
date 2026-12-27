@@ -1078,8 +1078,12 @@ like tabs, in an order you set and your devices share (proposed
   or copy your draft.
 - **New bot** creates a bot and opens an empty message to it, ready to
   type. If you like, choose one of your signed-in accounts and its model
-  for the bot right there; otherwise it uses the engine's default AI. Both
-  can be changed later in Settings → Bots. A message you had not
+  for the bot right there; otherwise it uses the engine's default AI.
+  Choosing an account checks its current models, including during import.
+  If a model is missing, try **Refresh models**. If you know its exact
+  ID, choose **Model → Custom…** and enter it in **Custom model ID**.
+  This doesn't grant access to a model your account can't use. You can
+  change the account and model later in Settings → Bots. A message you had not
   sent yet stays and is now addressed to the new bot. The list shows a
   chat with the bot once you send the first message. Other paired devices
   stay on the page they show.

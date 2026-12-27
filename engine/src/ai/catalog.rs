@@ -19,8 +19,9 @@
 //!   gives its `value` (the `--model` ID), `displayName`,
 //!   `supportedEffortLevels` (none when `supportsEffort` is `false`), Fast
 //!   mode when `supportsFastMode` is `true`, and the `resolvedModel` it
-//!   runs. The `default` row is no model of its own: the first other row
-//!   that runs its `resolvedModel` is the default. An account with
+//!   runs. The first row that runs the `default` row's `resolvedModel`
+//!   is the default. If no row does, keep that resolved ID with the
+//!   capabilities the CLI reported for it. An account with
 //!   `tokenSource` `none` is signed out ([`Fault::Conflict`]). A
 //!   `displayName` that is only a family name gets that model's version
 //!   ([`claude_label`]).
@@ -48,7 +49,8 @@
 //! account whose directory is missing is [`Fault::Conflict`].
 //!
 //! Route (an active paired device only): `POST /api/ai/models`
-//! `{"account_id":n}` answers `{"models":[{"id":"…","label":"…",
+//! `{"account_id":n}` (optional `"refresh":true` to bypass a cached
+//! answer) returns `{"models":[{"id":"…","label":"…",
 //! "efforts":["…"],"fast":bool,"default":bool}]}` for an account whose
 //! last known status is signed in. An unknown account is `invalid`; one
 //! not signed in, signed out according to its CLI, or signing in is
@@ -65,6 +67,7 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::data::{self, Profile, Provider};
 use super::{Ai, claude, codex, read_line, spawn};
@@ -145,7 +148,21 @@ impl Model {
 /// The catalogs of the accounts; see the module documentation. Cheap to
 /// clone.
 #[derive(Clone, Default)]
-pub(crate) struct Catalog(Arc<Mutex<HashMap<i64, Slot>>>);
+pub(crate) struct Catalog(Arc<Cache>);
+
+struct Cache {
+    slots: Mutex<HashMap<i64, Slot>>,
+    capacity: Semaphore,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            slots: Mutex::default(),
+            capacity: Semaphore::new(MAX_ACCOUNTS),
+        }
+    }
+}
 
 /// One account's entry; its lock is held while its CLI is asked.
 type Slot = Arc<tokio::sync::Mutex<Option<Entry>>>;
@@ -175,15 +192,22 @@ impl Catalog {
     }
 
     fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Slot>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The entry of `account`, made room for when the catalog is full. With
-    /// every kept entry in use, the account gets an entry that is not kept.
-    fn slot(&self, account: i64) -> Slot {
+    /// Reserve room before taking a reference. Even under load a new
+    /// account gets a shared slot, never two independent CLI probes. At
+    /// most MAX_ACCOUNTS - 1 other references can be held at this point.
+    async fn slot(&self, account: i64) -> Result<(SemaphorePermit<'_>, Slot), Fault> {
+        let permit = self
+            .0
+            .capacity
+            .acquire()
+            .await
+            .map_err(|_| Fault::Unavailable)?;
         let mut slots = self.slots();
         if let Some(slot) = slots.get(&account) {
-            return slot.clone();
+            return Ok((permit, slot.clone()));
         }
         if slots.len() >= MAX_ACCOUNTS {
             // References are only taken under this mutex, so a count of
@@ -200,16 +224,13 @@ impl Catalog {
                     (*account, at)
                 })
                 .min_by_key(|(_, at)| *at)
-                .map(|(account, _)| account);
-            if let Some(oldest) = oldest {
-                slots.remove(&oldest);
-            }
+                .map(|(account, _)| account)
+                .ok_or(Fault::Unavailable)?;
+            slots.remove(&oldest);
         }
         let slot = Slot::default();
-        if slots.len() < MAX_ACCOUNTS {
-            slots.insert(account, slot.clone());
-        }
-        slot
+        slots.insert(account, slot.clone());
+        Ok((permit, slot))
     }
 }
 
@@ -221,15 +242,27 @@ impl Ai {
     /// that is missing, fails, answers malformed data, or exceeds
     /// [`DEADLINE`] is [`Fault::Unavailable`].
     pub(super) async fn models(&self, profile: &Profile) -> Result<Arc<[Model]>, Fault> {
+        self.models_since(profile, None).await
+    }
+
+    /// A refresh needs a probe completed since the request arrived. Check
+    /// under the same lock as ordinary lookups so overlapping refreshes
+    /// share even a failed probe, without evicting an in-flight entry.
+    async fn models_since(
+        &self,
+        profile: &Profile,
+        since: Option<Instant>,
+    ) -> Result<Arc<[Model]>, Fault> {
         // A login may replace the identity at any moment and drops the
         // entry when it starts; nothing is asked or answered meanwhile.
         if self.signing_in(profile.id) {
             return Err(Fault::Conflict);
         }
-        let slot = self.catalog.slot(profile.id);
+        let (_permit, slot) = self.catalog.slot(profile.id).await?;
         let mut entry = slot.lock().await;
         if let Some(found) = entry
             .as_ref()
+            .filter(|entry| since.is_none_or(|start| entry.at >= start))
             .and_then(|entry| entry.fresh(&profile.dir, Instant::now()))
         {
             return found;
@@ -470,41 +503,66 @@ fn claude_catalog(response: &Value) -> Result<Vec<Model>, Fault> {
         return Err(Fault::Conflict);
     }
     let rows = response["models"].as_array().ok_or(Fault::Unavailable)?;
-    let rows = &rows[..rows.len().min(MAX_ROWS)];
-    let default = rows
-        .iter()
-        .find(|row| row["value"] == CLAUDE_DEFAULT)
-        .and_then(|row| model_id(&row["resolvedModel"]));
     let mut found = Found::default();
-    let mut defaulted = false;
-    for row in rows.iter().filter(|row| row["value"] != CLAUDE_DEFAULT) {
-        let mut model = claude_row(row);
-        if let (Some(model), Some(default)) = (&mut model, &default)
-            && !defaulted
-            && model.runs(default)
-        {
-            model.default = true;
-            defaulted = true;
+    let mut default = None;
+    for row in rows.iter().take(MAX_ROWS) {
+        if row["value"] == CLAUDE_DEFAULT {
+            if default.is_none() {
+                default = claude_row(row);
+            }
+        } else if !found.full() {
+            found.push(claude_row(row));
         }
-        found.push(model);
     }
-    Ok(found.models)
+    let mut models = found.models;
+    if let Some(default) = default {
+        if let Some(model) = models.iter_mut().find(|model| model.runs(&default.id)) {
+            model.default = true;
+        } else {
+            // The CLI may recommend a newer model than any of its aliases
+            // run. Keep it selectable, even at the catalog limit.
+            models.truncate(MAX_MODELS - 1);
+            models.push(default);
+        }
+    }
+    Ok(models)
 }
 
 /// One `models` row; `None` for an unusable one.
 fn claude_row(row: &Value) -> Option<Model> {
-    let id = model_id(&row["value"])?;
-    let resolved = model_id(&row["resolvedModel"]);
+    if row["hidden"] == true {
+        return None;
+    }
+    let default = row["value"] == CLAUDE_DEFAULT;
+    let (id, resolved, label) = if default {
+        // "Default (recommended)" describes the choice, not the model.
+        // Name it from the checked wire ID, never from description prose.
+        let id = model_id(&row["resolvedModel"]).filter(|id| id != CLAUDE_DEFAULT)?;
+        let label = claude_id(&id)
+            .map(|(family, version)| {
+                let mut name = format!("{family} {version}");
+                name[..1].make_ascii_uppercase();
+                name
+            })
+            .filter(|name| plain(name).is_some())
+            .unwrap_or_else(|| id.clone());
+        (id, None, label)
+    } else {
+        let id = model_id(&row["value"])?;
+        let resolved = model_id(&row["resolvedModel"]);
+        let label = claude_label(row, resolved.as_deref().unwrap_or(&id), &id);
+        (id, resolved, label)
+    };
     let levels = if row["supportsEffort"] == false {
         None
     } else {
         row["supportedEffortLevels"].as_array()
     };
     Some(Model {
-        label: claude_label(row, resolved.as_deref(), &id),
+        label,
         efforts: efforts(levels.into_iter().flatten()),
         fast: row["supportsFastMode"] == true,
-        default: false,
+        default,
         resolved,
         id,
     })
@@ -514,19 +572,20 @@ fn claude_row(row: &Value) -> Option<Model> {
 /// the version of the model it runs when the name is only that model's
 /// family (`Lyra` running `claude-lyra-5-5` reads `Lyra 5.5`).
 ///
-/// The version comes from `resolved` when it is a plain Claude model ID
-/// ([`claude_id`]) whose family is the name, ignoring ASCII case; one of
-/// another family gives none. When `resolved` is missing or no such ID,
+/// The version comes from the resolved ID (or the row's own ID without a
+/// resolution) when it is a plain Claude model ID ([`claude_id`]) whose
+/// family is the name, ignoring ASCII case; one of another family gives
+/// none. When the CLI reports no such ID,
 /// and the name is one word of letters, it comes from a `description`
 /// that starts with the name and a version ([`described`]); only those
 /// numbers are kept, never the description's text. A name that is not
 /// the bare family (already versioned, or with other words), and a
 /// versioned label that would not pass as a label, stay as reported.
-fn claude_label(row: &Value, resolved: Option<&str>, id: &str) -> String {
+fn claude_label(row: &Value, resolved: &str, id: &str) -> String {
     let Some(name) = row["displayName"].as_str().and_then(plain) else {
         return id.to_owned();
     };
-    let version = match resolved.and_then(claude_id) {
+    let version = match claude_id(resolved) {
         Some((family, version)) => family.eq_ignore_ascii_case(name).then_some(version),
         None if name.chars().all(char::is_alphabetic) => row["description"]
             .as_str()
@@ -693,6 +752,8 @@ fn efforts<'a>(levels: impl Iterator<Item = &'a Value>) -> Vec<String> {
 #[serde(deny_unknown_fields)]
 struct Ask {
     account_id: i64,
+    #[serde(default)]
+    refresh: bool,
 }
 
 #[derive(Serialize)]
@@ -702,6 +763,7 @@ struct Listing<'a> {
 
 /// `POST /api/ai/models`.
 pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> Response {
+    let start = Instant::now();
     if let Err(fault) = device(&state, request.headers()).await {
         return http::fault(fault);
     }
@@ -709,13 +771,17 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
         Ok(body) => body,
         Err(response) => return response,
     };
-    match listed(&state, body.account_id).await {
+    match listed(&state, body.account_id, body.refresh.then_some(start)).await {
         Ok(models) => respond(StatusCode::OK, &Listing { models: &models }),
         Err(fault) => http::fault(fault),
     }
 }
 
-async fn listed(state: &AppState, account: i64) -> Result<Arc<[Model]>, Fault> {
+async fn listed(
+    state: &AppState,
+    account: i64,
+    since: Option<Instant>,
+) -> Result<Arc<[Model]>, Fault> {
     if account <= 0 {
         return Err(Fault::Invalid);
     }
@@ -732,7 +798,7 @@ async fn listed(state: &AppState, account: i64) -> Result<Arc<[Model]>, Fault> {
             .fetch_optional(&state.pool)
             .await?;
     match status.as_deref() {
-        Some("signed_in") => state.ai.models(&profile).await,
+        Some("signed_in") => state.ai.models_since(&profile, since).await,
         Some(_) => Err(Fault::Conflict),
         None => Err(Fault::Invalid),
     }
@@ -1011,18 +1077,47 @@ mod tests {
                 "{replies:?}"
             );
         }
-        // No default row, or one whose model is not listed: no default.
-        let found = claude(&[initialized(
-            json!([
-                claude_entry(CLAUDE_DEFAULT, "full-z"),
-                claude_entry("alias-a", "full-a")
-            ]),
-            "oauth",
-        )])
-        .await
-        .0
+    }
+
+    #[test]
+    fn lists_the_resolved_claude_default_when_no_alias_runs_it() {
+        let found = claude_catalog(&json!({"models": [
+            {"value": "lyra", "displayName": "Lyra", "resolvedModel": "claude-lyra-5-5"},
+            {"value": "default", "displayName": "Default (recommended)",
+             "resolvedModel": "claude-lyra-5-6", "description": "Private text",
+             "supportsFastMode": true, "supportedEffortLevels": ["high", "invalid level"]},
+            {"value": "claude-vega-4-2", "displayName": "Vega"},
+        ]}))
         .expect("catalog");
-        assert!(found.iter().all(|model| !model.default));
+        assert_eq!(found[0].label, "Lyra 5.5");
+        assert!(!found[0].default);
+        assert_eq!(found[1].label, "Vega 4.2");
+        assert_eq!(
+            found[2],
+            model("claude-lyra-5-6", "Lyra 5.6", &["high"], true, true)
+        );
+
+        let only = claude_catalog(&json!({"models": [
+            {"value": "default", "resolvedModel": "vendor:new", "displayName": "Default"}
+        ]}))
+        .expect("catalog");
+        assert_eq!(only, [model("vendor:new", "vendor:new", &[], false, true)]);
+    }
+
+    #[test]
+    fn ignores_hidden_or_unusable_claude_defaults() {
+        let secret = format!("sk-{}-{}", "proj", "Ab1".repeat(14));
+        let found = claude_catalog(&json!({"models": [
+            {"value": "default"},
+            {"value": "default", "resolvedModel": "default"},
+            {"value": "default", "resolvedModel": "not a model"},
+            {"value": "default", "resolvedModel": secret},
+            {"value": "default", "resolvedModel": "hidden", "hidden": true},
+            {"value": "hidden", "hidden": true},
+            {"value": "visible", "displayName": "Visible"},
+        ]}))
+        .expect("catalog");
+        assert_eq!(found, [model("visible", "Visible", &[], false, false)]);
     }
 
     #[test]
@@ -1240,25 +1335,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn overlapping_refreshes_share_a_probe_but_not_another_profiles_answer() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let cli = dir.path().join("claude");
+        let answer = initialized(json!([{"value": "new"}]), "oauth");
+        // A second invocation fails, making a duplicate probe observable.
+        let script =
+            format!("#!/bin/sh\nread -r line\nmkdir \"$HOME/probed\" || exit 1\necho '{answer}'\n");
+        fs::write(&cli, script).expect("write fake");
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("executable");
+        let ai = Ai::new(dir.path().join("ai")).with_bins(cli.clone(), cli);
+        let mut profile = Profile {
+            id: 1,
+            provider: Provider::Claude,
+            dir: "a".repeat(32),
+        };
+        let _hold = ai.hold(profile.id).await;
+        ai.profile_dir(&profile.dir).expect("profile");
+        let start = Some(Instant::now());
+        let (first, second) = tokio::join!(
+            ai.models_since(&profile, start),
+            ai.models_since(&profile, start)
+        );
+        assert_eq!(first.expect("first probe")[0].id, "new");
+        assert_eq!(second.expect("shared probe")[0].id, "new");
+        profile.dir = "b".repeat(32);
+        assert_eq!(ai.models_since(&profile, start).await, Err(Fault::Conflict));
+    }
+
+    #[tokio::test]
     async fn keeps_a_bounded_set_of_accounts() {
         let catalog = Catalog::default();
-        let first = catalog.slot(1);
-        *first.lock().await = Some(entry("dir-1", Err(Fault::Unavailable)));
-        assert!(Arc::ptr_eq(&first, &catalog.slot(1)));
-        catalog.forget(1);
-        assert!(!Arc::ptr_eq(&first, &catalog.slot(1)));
-        // Every kept entry in use: a new account gets one that is not kept.
-        let held: Vec<_> = (1..=MAX_ACCOUNTS as i64).map(|n| catalog.slot(n)).collect();
-        let loose = catalog.slot(1000);
-        assert!(!Arc::ptr_eq(&loose, &catalog.slot(1000)));
-        assert_eq!(catalog.slots().len(), MAX_ACCOUNTS);
-        // Once idle, the oldest entry (an empty one first) makes room.
-        for (n, slot) in held.iter().enumerate().skip(1) {
-            *slot.lock().await = Some(entry(&format!("dir-{n}"), Err(Fault::Unavailable)));
+        {
+            let (_permit, first) = catalog.slot(1).await.expect("slot");
+            *first.lock().await = Some(entry("dir-1", Err(Fault::Unavailable)));
+            let (_other, same) = catalog.slot(1).await.expect("same account");
+            assert!(Arc::ptr_eq(&first, &same));
+            catalog.forget(1);
+            let (_new, fresh) = catalog.slot(1).await.expect("new login");
+            assert!(!Arc::ptr_eq(&first, &fresh));
         }
+
+        // Fill every slot. A new account waits rather than starting a
+        // separate probe for each concurrent request.
+        let mut held = Vec::new();
+        for account in 1..=MAX_ACCOUNTS as i64 {
+            let lease = catalog.slot(account).await.expect("slot");
+            if account > 1 {
+                *lease.1.lock().await = Some(entry("dir", Err(Fault::Unavailable)));
+            }
+            held.push(lease);
+        }
+        tokio::select! {
+            biased;
+            _ = catalog.slot(1000) => panic!("no free slot"),
+            () = std::future::ready(()) => {}
+        }
+        // Once idle, the oldest entry (an empty one first) makes room.
         drop(held);
-        let kept = catalog.slot(1000);
-        assert!(Arc::ptr_eq(&kept, &catalog.slot(1000)));
+        let (_permit, kept) = catalog.slot(1000).await.expect("room made");
+        let (_other, same) = catalog.slot(1000).await.expect("same account");
+        assert!(Arc::ptr_eq(&kept, &same));
         let slots = catalog.slots();
         assert_eq!(slots.len(), MAX_ACCOUNTS);
         assert!(!slots.contains_key(&1));

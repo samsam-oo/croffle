@@ -17,6 +17,7 @@ import {
   forgetModels,
   modelLabel,
   supportsFast,
+  useFreshModels,
   useModels,
 } from "./models";
 
@@ -579,6 +580,30 @@ describe("useModels", () => {
     expect(asked).toEqual([2]);
     first.unmount();
     second.unmount();
+  });
+
+  it("refreshes an already open picker and shares one fresh probe", async () => {
+    const { asked, answer } = serveModels();
+    const chat = renderHook(() => useModels(KEY, ACCOUNTS, "codex", 3));
+    answer(3, { models: [wireModel()] });
+    await waitFor(() => {
+      expect(chat.result.current?.[0]?.id).toBe("model-a");
+    });
+
+    const first = renderHook(() => useFreshModels(KEY, ACCOUNTS[2]));
+    const second = renderHook(() => useFreshModels(KEY, ACCOUNTS[2]));
+    expect(first.result.current.models).toBeNull();
+    expect(chat.result.current?.[0]?.id).toBe("model-a");
+    expect(asked).toEqual([3, 3]);
+    answer(3, { models: [wireModel({ id: "model-new" })] });
+    await waitFor(() => {
+      expect(chat.result.current?.[0]?.id).toBe("model-new");
+    });
+    expect(first.result.current.models).toBe(chat.result.current);
+    expect(second.result.current.models).toBe(chat.result.current);
+    first.unmount();
+    second.unmount();
+    chat.unmount();
   });
 
   it("never shows the previous account's models after a switch", async () => {

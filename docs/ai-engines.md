@@ -7,7 +7,8 @@ CLI by hand. The decisions behind this are in
 and, for signing in from chat,
 [ADR 0025](adr/0025-m7-ai-sign-in-from-chat.md), and, for the guided
 sign-in and models read from the CLIs,
-[ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md) (all
+[ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md) and
+[ADR 0234](adr/0234-refresh-models-and-choose-a-custom-id.md) (all
 proposed); the
 security boundaries and risks are in
 [docs/security.md](security.md#m6-ai-clis-and-accounts).
@@ -196,15 +197,15 @@ the sign-in prompt is unverified until the
 
 ### Protocols
 
-Pinned versions: Codex CLI 0.179.0 and Claude Code 2.1.352
+Pinned versions: Codex CLI 0.180.0 and Claude Code 2.1.358
 (`deploy/engine.Dockerfile`; the installer checks versions and required
-flags and protocol features). The flags and the signed-out behavior below
-were checked against those releases without an account; the signed-in
-output of every command is unverified. That M6 check missed the sign-in
-link the pinned Claude Code prints and Codex's need for an existing
-config directory, so M6's in-app Claude login could never show its
-link and a Codex login could fail before its prompt; both were found
-by running the pinned login commands in a
+flags and protocol features). Earlier checks of the flags and signed-out
+behavior below used Codex 0.179.0 and Claude Code 2.1.352, not these new
+pins. The signed-in output of every command is unverified. The M6 check
+missed the sign-in link Claude Code prints and Codex's need for an existing
+config directory, so M6's in-app Claude login could never show its link
+and a Codex login could fail before its prompt; both were found
+by running the login commands in a
 development container without credentials and are fixed in M7
 ([ADR 0025](adr/0025-m7-ai-sign-in-from-chat.md) item 7).
 
@@ -272,34 +273,34 @@ development container without credentials and are fixed in M7
   the answer, is unclear. When the turn completes while a steer is
   unanswered, the engine keeps reading, within the idle limit, for that
   answer.
-- **Model lists**: `POST /api/ai/models` starts the account's CLI with
-  the same profile and environment as a status check and sends no
-  prompt. Codex: `codex app-server`, then `initialize`, `initialized`,
+- **Model lists**: `POST /api/ai/models` with `{"account_id":n}` uses
+  the [account's cache](#models-effort-and-fast-mode). Add `"refresh":true`
+  to ask again even after a recent success or failure. Overlapping requests
+  for that account share a probe. It starts the account's CLI with the
+  same profile and environment as a status check and sends no prompt.
+  Codex: `codex app-server`, then `initialize`, `initialized`,
   `account/read`, and `model/list` without hidden models, page by page;
   each entry's `displayName`, `supportedReasoningEfforts`, `isDefault`,
   and a `priority` service tier or `fast` speed tier become the name,
   levels, default mark, and Fast mode. Claude Code: the stream-json
   `initialize` control request; the `models` in its answer give
   `displayName`, `supportedEffortLevels`, and `supportsFastMode`, and
-  its `default` entry marks the model it resolves to. The pinned Claude
-  Code names its models by family only (`value` `opus`, `displayName`
-  `Opus`, the version only in the prose and prices of `description`,
-  `resolvedModel` `claude-opus-5-5`). When a `displayName` is exactly
-  the family (any letter case) and `resolvedModel` is
-  `claude-<family>-<major>[-<minor>]` of that family, optionally ending
-  in an 8-digit release date that is dropped, the name gets that version
-  ("Opus 5.5"); without such a `resolvedModel`, a one-word name takes
-  the version only from a `description` that starts with the name and
-  a version ("Opus 5.5 · …"), keeping the numbers alone. `value` stays
-  the ID the run uses. A name that is not the bare family, a
-  `resolvedModel` of another family, or a result that fails the label
-  checks keeps the reported name; the rest of `description` (prose,
-  prices) is never shown, and croffle holds no list of names or
-  versions. The process is
-  stopped after the answer or 8 s. The field names were taken from the
-  pinned versions' protocol sources (Codex's app-server protocol, Claude
-  Code's Agent SDK types), and the implementers report checking them
-  against the pinned binaries while signed out; what a signed-in CLI
+  its `default` entry marks the first model that runs its `resolvedModel`.
+  If none does, the list includes that checked ID, marked as default, with
+  the capabilities reported on the default row. It is named by its family
+  and version for a plain Claude ID, otherwise by the ID itself.
+  For other rows, `value` stays the ID the run uses. When `displayName`
+  is exactly the family (any letter case), croffle adds the version from
+  `resolvedModel` (or `value` without a resolution) for an ID of the
+  form `claude-<family>-<major>[-<minor>]`, dropping an optional 8-digit
+  release date. For example, `opus` resolving to `claude-opus-5-6` reads
+  “Opus 5.6”. Without such an ID, a one-word name can take the version
+  from a `description` starting with that name and version, keeping the
+  numbers alone. Another family, a name already more than the family, or
+  a result failing the label checks leaves the reported name unchanged.
+  Description prose and prices are never shown. The process is stopped
+  after the answer or 8 s. The field names come from Codex's app-server
+  protocol and Claude Code's Agent SDK types; what a signed-in CLI
   really lists is unverified.
 - **Claude Code chat**: one `claude -p --verbose --input-format
   stream-json --output-format stream-json --include-partial-messages`
@@ -333,8 +334,8 @@ development container without credentials and are fixed in M7
   it started (its `command_lifecycle` `started`, its replay, or its
   UUID among the replayed user messages), as refused only when its
   lifecycle reads `cancelled` before that, and as unclear when the CLI
-  fails, exits, or ends with an error result first. In the pinned
-  CLI, checked by the implementer against a fake offline API, a steer
+  fails, exits, or ends with an error result first. In the earlier
+  CLI checked by the implementer against a fake offline API, a steer
   that arrives mid-text cuts that stream (the `aborted_streaming`
   result is skipped, the text so far kept) and the CLI's next internal
   turn answers it, within the same croffle turn; during a croffle call
@@ -1148,12 +1149,14 @@ button to Settings and the model for a new bot in
 7. **A model for a new bot.** "New bot" shows "AI account" once an account
    is signed in. "Default", chosen at first, stores nothing: the bot
    follows the engine's default provider, or has no account yet while there
-   is none. Choosing an account adds "Model" with "Auto" and the models
-   that account's CLI reports; that account and model become the bot's only
-   step. If the account signs out or the model is no longer listed before
-   you press "Create bot", the dialog says so and creates nothing until you
-   choose again. A custom model ID, effort, Fast mode, and fallbacks are
-   set in "Model order" afterwards.
+   is none. Choosing an account asks its CLI for a fresh list. Under
+   "Model", choose "Auto", a listed model, or "Custom…" to enter an ID
+   the CLI doesn't list. "Refresh models" asks again. These choices also
+   apply when you import a bot. The account and model become the bot's
+   only step. If the account signs out or a listed choice disappears,
+   choose again before creating the bot. A custom ID is checked for
+   [syntax](#models-effort-and-fast-mode), not availability. Set effort,
+   Fast mode, and fallbacks in "Model order" afterwards.
 
 ### Settings → AI Accounts and Bots
 
@@ -1374,8 +1377,8 @@ the account signed out; sign it in again.
 
 croffle ships no list of models, effort levels, or Fast mode models
 ([ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md),
-proposed). Every choice below comes from the signed-in account's own
-CLI, which the app asks through `POST /api/ai/models` (see
+proposed). The app asks the signed-in account's CLI for its choices
+through `POST /api/ai/models` (see
 [security notes](security.md#implementation-boundaries)).
 
 - **Where the lists come from.** For each signed-in account the engine
@@ -1385,20 +1388,29 @@ CLI, which the app asks through `POST /api/ai/models` (see
   what each model reports (its ID, name, effort levels, Fast mode, and
   whether it is the CLI's default) in memory per account for 10 minutes
   (15 seconds after a failure; a new sign-in of that account clears it)
-  and never shares one account's list with another. A Claude Code
-  model the CLI names only by its family ("Opus") is listed with the
-  version of the model it runs ("Opus 5.5"), taken from what the CLI
+  and never shares one account's list with another. A fresh request in
+  "New bot" replaces that cached answer, including after a failure.
+  A Claude Code model the CLI names only by its family ("Opus") is listed
+  with the version of the model it runs ("Opus 5.6"), taken from what the CLI
   reports ([model lists](#protocols)); when the CLI
   reports no version, the name is shown as the CLI gives it. Asking takes at
   most 8 seconds. When the CLI is
   missing, the account is signed out, or the CLI does not answer, there
   is no list, never a made-up one: the pickers then still offer "Auto",
-  keep every saved value, and Settings still takes a custom model ID.
+  keep every saved value, and "New bot" and Settings still take custom IDs.
   When an account is checked again, as a reply may do, the app keeps
   showing the list it has until the new answer, or its failure, replaces
   it; an account signed in as someone else starts without a list.
   What a CLI reports can change with its version, the provider, and the
   account's plan.
+- **A model is missing.** In "New bot", choose the account and try
+  "Refresh models". This asks the installed CLI again; it does not update
+  the program or change the account's access. For example,
+  [Anthropic requires Claude Code 2.1.354 or later for Sonnet and Opus 5.6](https://code.claude.com/docs/en/model-config#model-aliases).
+  With [Compose](#with-compose), update the engine image and start the
+  stack with its matching installer. Without Docker, update the CLI on
+  the engine's `PATH`. If you know the exact model ID you can also enter
+  it under "Custom…". A provider can still reject it when the bot runs.
 - **Auto.** An empty model or effort is shown as "Auto": croffle passes
   none and the CLI uses its own default. croffle never sends `auto` and
   picks no model itself.
@@ -1862,7 +1874,11 @@ sign-in link.
    [Fast mode](#models-effort-and-fast-mode)), pick a model for which
    the CLI reports Fast mode, turn on "Fast mode for this chat", send one short message,
    and write down whether it is answered, falls back, or fails.
-6. Repeat 3 to 5 with `claude-1` as the only step.
+6. Repeat 3 to 5 with `claude-1` as the only step. In "New bot", choose
+   that account and compare the list before and after "Refresh models".
+   Check that any model shown only as the CLI's resolved default can be
+   chosen by name. Try "Custom…" with a full model ID your account can
+   use, then check that the new bot's "Model 1" shows that ID.
 7. Fallback: add a Codex account `codex-2`, press "Cancel sign-in" so it
    stays signed out, and save the steps `codex-2` (Auto), `claude-1`
    (one listed model), `claude-1` (another). Send a message and expect a

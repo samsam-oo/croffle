@@ -8,6 +8,7 @@ import { MODEL_PROBLEM, allAccounts } from "./botAutosave";
 import { focusPickerButton, useFloatingList } from "./floatingList";
 import {
   AUTO_LABEL,
+  CUSTOM_MODEL,
   type ModelOption,
   effortOptions,
   supportsFast,
@@ -15,9 +16,6 @@ import {
 import { PROVIDER_NAMES } from "./names";
 
 const PROVIDERS: readonly api.Provider[] = ["codex", "claude"];
-
-/** The "Custom…" entry of the model picker; no model ID contains "@". */
-const CUSTOM = "@custom";
 
 /** The account picker's value for every account of a provider. */
 const ALL = "all:";
@@ -360,17 +358,17 @@ export function ModelPicker({
       mobileField
       aria-label={`Model ${String(number)}`}
       disabled={disabled}
-      value={custom ? CUSTOM : model}
+      value={custom ? CUSTOM_MODEL.value : model}
       options={[
         { value: "", label: AUTO_LABEL },
         ...listed.map((option) => ({ value: option.id, label: option.label })),
         ...(models === null && model !== "" && !custom
           ? [{ value: model, label: model }]
           : []),
-        ...(disabled ? [] : [{ value: CUSTOM, label: "Custom…" }]),
+        ...(disabled ? [] : [CUSTOM_MODEL]),
       ]}
       onValueChange={(next) => {
-        if (next === CUSTOM) {
+        if (next === CUSTOM_MODEL.value) {
           onCustom();
         } else {
           onPick(next);

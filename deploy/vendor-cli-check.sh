@@ -87,7 +87,7 @@ case "$cli" in
                     fail "app-server $file lacks $method"
             done
         }
-        has ClientRequest.json initialize account/read thread/start thread/resume \
+        has ClientRequest.json initialize account/read model/list thread/start thread/resume \
             turn/start turn/steer turn/interrupt
         has ServerRequest.json item/tool/call
         has ServerNotification.json item/agentMessage/delta item/started item/completed turn/completed error
@@ -96,6 +96,9 @@ case "$cli" in
                 and has("ephemeral") and has("sandbox") and has("approvalPolicy")
                 and has("useSearchMcp"))
             and (.ThreadResumeParams.properties | has("useSearchMcp"))
+            and (.ModelListParams.properties | has("cursor") and has("limit") and has("includeHidden"))
+            and (.ModelListResponse.properties | has("data") and has("nextCursor"))
+            and (.Model.properties | has("model") and has("hidden") and has("defaultReasoningEffort"))
             and (.TurnStartParams.properties | has("environments") and has("additionalContext"))
             and (.TurnSteerParams.required | index("expectedTurnId") != null
                 and index("input") != null and index("threadId") != null)
@@ -104,7 +107,7 @@ case "$cli" in
             and (.AdditionalContextKind.enum | index("application") != null)
             and (.InitializeCapabilities.properties | has("experimentalApi"))' \
             "$schema/codex_app_server_protocol.v2.schemas.json" >/dev/null ||
-            fail "app-server schema lacks the thread, turn, steer, additional context, or dynamic tool fields"
+            fail "app-server schema lacks required model, thread, turn, steer, additional context, or dynamic tool fields"
         ;;
     *)
         fail "unknown CLI (expected codex or claude)"

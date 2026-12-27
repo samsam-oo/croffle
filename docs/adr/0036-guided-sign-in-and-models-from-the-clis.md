@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Amended by [0234](0234-refresh-models-and-choose-a-custom-id.md)
+  (proposed): item 4 also supports an explicit refresh, a resolved
+  Claude default not separately listed and custom IDs in New bot.
 - Amends, in part: [0025](0025-m7-ai-sign-in-from-chat.md) item 2 (how
   the sign-in dialog shows its progress);
   [0029](0029-per-conversation-model-choice.md) items 1 and 2 and its

@@ -6,7 +6,7 @@
  * stays valid and shows as is. An empty model or effort is "Auto": the CLI
  * chooses its own default, so the literal "auto" is never sent.
  */
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useReducer, useSyncExternalStore } from "react";
 
 import { type Account, type Provider, getModels } from "./api";
 
@@ -29,6 +29,12 @@ type Models = readonly ModelOption[] | null;
 /** The provider default, as the pickers name it. */
 export const AUTO_LABEL = "Auto";
 
+/** No model ID contains "@". */
+export const CUSTOM_MODEL = { value: "@custom", label: "Custom…" } as const;
+
+/** Leave room for the CLI probe, but let a stalled refresh be retried. */
+const REFRESH_LIMIT_MS = 12_000;
+
 const NONE: readonly ModelOption[] = [];
 const NO_EFFORTS: readonly string[] = [];
 
@@ -36,6 +42,8 @@ const NO_EFFORTS: readonly string[] = [];
 interface Entry {
   /** The last answer, kept while asking again. */
   models: Models;
+  /** A fresh CLI list is pending, even if another picker has a list. */
+  refreshing: boolean;
   /** The last request failed: the next picker to subscribe asks again. */
   failed: boolean;
   /** The account's last check (`lastCheck`) the models were asked at. */
@@ -113,22 +121,30 @@ function load(
   accountId: number,
   checked: number | null,
   entry: Entry,
+  refresh: boolean,
 ): void {
   entry.request += 1;
   entry.checked = checked;
   const request = entry.request;
   entry.failed = false;
-  if (entry.models === NONE) {
-    settle(entry, null);
+  entry.refreshing = refresh;
+  if (entry.models === NONE || refresh) {
+    settle(entry, entry.models === NONE ? null : entry.models);
   }
-  getModels(engineKey, accountId).then(
+  getModels(
+    engineKey,
+    accountId,
+    refresh ? { refresh: true, limitMs: REFRESH_LIMIT_MS } : undefined,
+  ).then(
     (models) => {
       if (entry.request === request) {
+        entry.refreshing = false;
         settle(entry, models);
       }
     },
     () => {
       if (entry.request === request) {
+        entry.refreshing = false;
         entry.failed = true;
         settle(entry, NONE);
       }
@@ -157,8 +173,9 @@ function keep(
 
 /**
  * Watches the models of `accountId`, signed in as `user`, as of its check
- * `checked`, asking again only after a failure or a newer check. `kept`
- * follows every answer.
+ * `checked`. A fresh subscription bypasses both the shared answer and
+ * the engine's cache, but joins a refresh in progress. `kept` follows
+ * every answer.
  */
 function watch(
   engineKey: string,
@@ -166,6 +183,7 @@ function watch(
   user: string | null,
   checked: number | null,
   kept: KeptModels | undefined,
+  refresh: boolean,
   onChange: () => void,
 ): () => void {
   const key = keyOf(accountId, user);
@@ -179,15 +197,21 @@ function watch(
   if (entry === undefined) {
     entry = {
       models: known(byAccount, accountId, user),
+      refreshing: false,
       failed: false,
       checked,
       request: 0,
       listeners: new Set(),
     };
     byAccount.set(key, entry);
-    load(engineKey, accountId, checked, entry);
-  } else if (entry.failed || entry.checked !== checked) {
-    load(engineKey, accountId, checked, entry);
+  }
+  if (
+    entry.request === 0 ||
+    entry.failed ||
+    entry.checked !== checked ||
+    (refresh && !entry.refreshing)
+  ) {
+    load(engineKey, accountId, checked, entry, refresh || entry.refreshing);
   }
   const current = entry;
   const remember = () => {
@@ -262,7 +286,29 @@ export function useModels(
   accountId: number | null,
   kept?: KeptModels,
 ): Models {
-  const found = source(accounts, provider, accountId);
+  return useCatalog(engineKey, source(accounts, provider, accountId), kept);
+}
+
+/**
+ * A new bot asks for a fresh list on selection and on explicit refresh.
+ * Only this picker waits for it before accepting a listed model. Other
+ * pickers keep their last answer until the shared request settles.
+ */
+export function useFreshModels(
+  engineKey: string,
+  account: Account | undefined,
+) {
+  const [revision, refresh] = useReducer((n: number) => n + 1, 0);
+  const models = useCatalog(engineKey, account, undefined, revision);
+  return { models, refresh };
+}
+
+function useCatalog(
+  engineKey: string,
+  found: Account | undefined,
+  kept: KeptModels | undefined,
+  revision?: number,
+): Models {
   const target = found?.id ?? null;
   const user = found?.accountLabel ?? null;
   // A new check of the account subscribes again and asks again.
@@ -271,17 +317,24 @@ export function useModels(
     (listener: () => void) =>
       target === null
         ? () => undefined
-        : watch(engineKey, target, user, checked, kept, listener),
-    [engineKey, target, user, checked, kept],
+        : watch(
+            engineKey,
+            target,
+            user,
+            checked,
+            kept,
+            revision !== undefined,
+            listener,
+          ),
+    [engineKey, target, user, checked, kept, revision],
   );
-  const snapshot = useCallback(
-    () =>
-      target === null
-        ? NONE
-        : (known(shared.get(engineKey), target, user) ??
-          known(kept, target, user)),
-    [engineKey, target, user, kept],
-  );
+  const snapshot = useCallback(() => {
+    if (target === null) return NONE;
+    const entries = shared.get(engineKey);
+    if (revision !== undefined && entries?.get(keyOf(target, user))?.refreshing)
+      return null;
+    return known(entries, target, user) ?? known(kept, target, user);
+  }, [engineKey, target, user, kept, revision]);
   return useSyncExternalStore(subscribe, snapshot);
 }
 

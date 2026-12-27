@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Superseded in part by [0234](0234-refresh-models-and-choose-a-custom-id.md)
+  (proposed): custom IDs in item 3 can also be entered in New bot.
 - Amends, in part: [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md)
   item 6 (the saved model is now the bot's default and a sent message may
   carry a model for that message). The rest of 0021 stands. The wire

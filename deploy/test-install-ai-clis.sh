@@ -83,13 +83,16 @@ case "$*" in
     'app-server generate-json-schema --experimental --out '*)
         mkdir -p "$5"
         cd "$5" || exit 1
-        echo '{"oneOf":[{"properties":{"method":{"enum":["initialize","account/read","thread/start","thread/resume","turn/start","turn/steer","turn/interrupt"]}}}]}' >ClientRequest.json
+        echo '{"oneOf":[{"properties":{"method":{"enum":["initialize","account/read","model/list","thread/start","thread/resume","turn/start","turn/steer","turn/interrupt"]}}}]}' >ClientRequest.json
         echo '{"oneOf":[{"properties":{"method":{"enum":["item/tool/call"]}}}]}' >ServerRequest.json
         echo '{"oneOf":[{"properties":{"method":{"enum":["item/agentMessage/delta","item/started","item/completed","turn/completed","error"]}}}]}' >ServerNotification.json
         cat >codex_app_server_protocol.v2.schemas.json <<'SCHEMA'
 {"definitions":{
   "ThreadStartParams":{"properties":{"dynamicTools":{},"environments":{},"ephemeral":{},"sandbox":{},"approvalPolicy":{},"useSearchMcp":{}}},
   "ThreadResumeParams":{"properties":{"useSearchMcp":{}}},
+  "ModelListParams":{"properties":{"cursor":{},"limit":{},"includeHidden":{}}},
+  "ModelListResponse":{"properties":{"data":{},"nextCursor":{}}},
+  "Model":{"properties":{"model":{},"hidden":{},"defaultReasoningEffort":{}}},
   "TurnStartParams":{"properties":{"environments":{},"additionalContext":{}}},
   "TurnSteerParams":{"required":["expectedTurnId","input","threadId"]},
   "TurnSteerResponse":{"properties":{"turnId":{}}},
@@ -201,7 +204,7 @@ if grep -q downloads.claude.ai "$work/requests"; then fail 'Codex upgrade downlo
 run 'changed package checksum at same version' - "$claude" "CODEX_CLI_SHA256_AMD64=$(sha "$work/claude")"
 run 'restore Codex pin' "$codex" "$claude"
 
-claude_release 2.1.353
+claude_release 2.1.358
 echo 0000000000000000000000000000000000000000 >"$work/signer"
 run 'unexpected manifest signer' "$codex" -
 echo "$signer" >"$work/signer"
@@ -210,9 +213,9 @@ run 'bad signature' "$codex" -
 cp "$work/manifest.json" "$work/manifest.json.sig"
 printf '\n# altered\n' >>"$work/claude"
 run 'wrong manifest checksum' "$codex" -
-claude_release 2.1.353 incompatible
+claude_release 2.1.358 incompatible
 run 'signed but incompatible CLI' "$codex" -
-claude_release 2.1.353
+claude_release 2.1.358
 run 'retry Claude upgrade' "$codex" "$claude"
 if grep -q github.com "$work/requests"; then fail 'Claude upgrade downloaded Codex'; fi
 
