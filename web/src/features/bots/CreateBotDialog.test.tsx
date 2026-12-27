@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openOptions, pickOption } from "../../test/select";
 import type { Account } from "../ai/api";
 import { CreateBotDialog } from "./CreateBotDialog";
+import * as desktop from "./desktopImport";
 
 /** Not a real key. */
 const KEY = "fake-device-key-for-new-bot-tests";
@@ -140,6 +141,22 @@ async function offered(user: UserEvent, trigger: HTMLElement) {
   return labels;
 }
 
+const claw = { id: "openclaw", label: "OpenClaw" };
+const hermes = { id: "hermes", label: "Hermes" };
+const detected = () => screen.getByRole("combobox", { name: "Detected bot" });
+const loadBot = () => screen.getByRole("button", { name: "Load bot" });
+const includeHistory = () =>
+  screen.getByRole("checkbox", { name: "Include chat history" });
+
+function onDesktop(...bots: desktop.DesktopBot[]) {
+  vi.spyOn(desktop, "hasDesktopImport").mockReturnValue(true);
+  const discover = vi
+    .spyOn(desktop, "discoverDesktopBots")
+    .mockResolvedValue(bots);
+  const load = vi.spyOn(desktop, "loadDesktopBot");
+  return { discover, load };
+}
+
 describe("CreateBotDialog", () => {
   it("creates a bot by name alone without a signed-in account", async () => {
     const user = userEvent.setup();
@@ -149,6 +166,133 @@ describe("CreateBotDialog", () => {
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     await create(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined);
+  });
+
+  it("discovers desktop bots without a file dialog and reviews local history before creation", async () => {
+    const user = userEvent.setup();
+    const { load } = onDesktop(hermes, claw);
+    const at = 1_700_000_000_123;
+    load.mockResolvedValue([
+      folderFile("workspace/SOUL.md", "Be kind."),
+      folderFile("workspace/memory/2026-12-26.md", "Diary"),
+      folderFile(
+        "exports/history.json",
+        JSON.stringify({
+          title: "Hello",
+          messages: [{ role: "user", content: "Hi", timestamp: at }],
+        }),
+      ),
+    ]);
+    const { onCreate } = show([]);
+    await open(user);
+    await user.click(screen.getByRole("button", { name: /Import a bot/iu }));
+    const folder = vi.spyOn(screen.getByLabelText("Choose folder"), "click");
+    await pickOption(user, sourcePicker(), "Local");
+    expect(folder).not.toHaveBeenCalled();
+    expect(loadBot()).toBeDisabled();
+    await pickOption(user, detected(), "Hermes");
+    await user.click(includeHistory());
+    await pickOption(user, detected(), "OpenClaw");
+    expect(includeHistory()).not.toBeChecked();
+    expect(load).not.toHaveBeenCalled();
+    await user.click(includeHistory());
+    await user.click(loadBot());
+    expect(load).toHaveBeenCalledExactlyOnceWith(claw, true);
+    const chat = await screen.findByRole("checkbox", {
+      name: "Include chat: Hello",
+    });
+    const note = screen.getByRole("checkbox", {
+      name: "Include note: 2026-12-26",
+    });
+    expect(chat).not.toBeChecked();
+    expect(note).not.toBeChecked();
+    await user.click(chat);
+    await user.click(note);
+    expect(submit()).toBeDisabled();
+    await user.click(review());
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
+      soul: "Be kind.",
+      notes: [{ title: "2026-12-26", content: "Diary" }],
+      chats: [
+        {
+          title: "Hello",
+          messages: [{ role: "user", text: "Hi", created_at_ms: at }],
+        },
+      ],
+    });
+  });
+
+  it("offers manual picks after empty or failed search and retries without opting into history", async () => {
+    const user = userEvent.setup();
+    const { discover, load } = onDesktop(hermes);
+    discover
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("private"));
+    load.mockResolvedValueOnce([]).mockRejectedValueOnce("cancelled");
+    show([]);
+    await startImport(user);
+    const retry = () => screen.getByRole("button", { name: "Search again" });
+    expect(screen.getByText(/No local bots found/u)).toBeVisible();
+    await user.click(retry());
+    expect(screen.getByText(/Could not search this computer/u)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Choose folder" })).toBeVisible();
+    await user.click(retry());
+    expect(detected()).toHaveTextContent("Hermes");
+    expect(includeHistory()).not.toBeChecked();
+    await user.click(loadBot());
+    expect(load).toHaveBeenCalledExactlyOnceWith(hermes, false);
+    expect(screen.getByText(/Turn on Include chat history/u)).toBeVisible();
+    await user.click(includeHistory());
+    await user.click(loadBot());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Can't find your bot?" }),
+    );
+    await user.upload(
+      screen.getByLabelText("Choose files"),
+      new File(["Manual"], "SOUL.md"),
+    );
+    expect(
+      await screen.findByRole("textbox", { name: "Personality" }),
+    ).toHaveValue("Manual");
+  });
+
+  it("invalidates consent and ignores a desktop load after switching to a node", async () => {
+    const user = userEvent.setup();
+    const { load } = onDesktop(claw);
+    const stale = new File(["Private"], "MEMORY.md");
+    const read = vi.spyOn(stale, "arrayBuffer");
+    const stream = new TransformStream<Uint8Array>();
+    const wait = new Response(stream.readable).text();
+    load
+      .mockResolvedValueOnce([new File(["Current"], "SOUL.md")])
+      .mockImplementationOnce(async () => {
+        await wait;
+        return [stale];
+      });
+    show([]);
+    vi.stubGlobal("fetch", manualNode());
+    await startImport(user);
+    await user.click(loadBot());
+    await screen.findByRole("textbox", { name: "Personality" });
+    await user.click(review());
+    expect(submit()).toBeEnabled();
+    await user.click(loadBot());
+    expect(review()).toBeDisabled();
+    expect(submit()).toBeDisabled();
+    await pickOption(user, sourcePicker(), "Node · Desk");
+    await screen.findByRole("textbox", { name: "Folder on node" });
+    await act(async () => {
+      await stream.writable.close();
+      await wait;
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("checkbox", { name: "Include memory" }),
+    ).not.toBeInTheDocument();
+    expect(review()).not.toBeChecked();
+    expect(review()).toBeEnabled();
   });
 
   it("opens the local folder picker on choice and still offers individual files after cancellation", async () => {

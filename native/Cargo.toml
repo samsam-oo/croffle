@@ -41,9 +41,17 @@ zeroize = "1.9.1"
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rust"] }
 
+# Local bot import reads only recognized layouts under fixed home directories.
+[target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies]
+cap-fs-ext = "4.0.3"
+cap-std = "4.0.3"
+
 # Saves the server address chosen in the app, and on desktop the view settings.
 [target.'cfg(any(target_os = "macos", target_os = "ios", windows))'.dependencies]
 tempfile = "3.27.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rfd = { version = "0.18.0", default-features = false }
@@ -86,6 +94,8 @@ tokio = { version = "1.54.2", features = ["process"] }
 # The same as above, so that the tests of that code run on every platform.
 [dev-dependencies]
 base64 = "0.23.1"
+cap-fs-ext = "4.0.3"
+cap-std = "4.0.3"
 minisign-verify = "0.3.2"
 rfd = { version = "0.18.0", default-features = false, features = ["gtk3"] }
 tauri = { version = "2.13.1", default-features = false, features = ["tray-icon"] }

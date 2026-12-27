@@ -475,11 +475,20 @@ project and keep the original files.
 **Source** lists **Local** and each online computer with **Files**
 access by name. Opening the list doesn't search any computer.
 
-- **Local** opens the folder picker. Choose the folder containing your
-  export. The app looks for bot files inside your selection, not elsewhere
-  on this device. If several bots match, choose a bot folder. Use
-  **Choose folder** to reopen the picker or **Choose files instead**
-  for individual files. Local previews stay on this device.
+- **Local in the desktop app** (macOS, Windows or Linux) checks only
+  `.hermes`, `.openclaw`,
+  `OpenManus` and `.openmanus` in your home folder. Choose a **Detected bot**,
+  optionally turn on **Include chat history**, then click **Load bot**.
+  The page served by your engine can see which installations matched.
+  Only after you confirm in the desktop app does it receive the matching
+  files for review, including whole logs or databases if you chose history.
+  For a different location, use **Can't find your bot?** If discovery is
+  unavailable (including in older apps), fails or finds nothing, choose
+  a folder or files manually. You don't need a node for local discovery.
+- **Local in a browser or on mobile** opens the folder picker. As with
+  manual selection on desktop, the app searches only your selection.
+  If several bots match, choose a bot folder. Use **Choose folder** to
+  reopen the picker or **Choose files instead** for individual files.
 - **Choose a computer by name** to search that node automatically.
   The node checks its shared root and folders up to two
   levels below it. Only matching folder paths and whether the search was
@@ -493,7 +502,7 @@ or `Hermes`, including a shared root with that name. For a different
 folder name, enter the folder manually and turn on **Include chat history**
 to load the database.
 
-The [desktop node](security.md#node-in-the-desktop-app) protects hidden
+When chosen by name, the [desktop node](security.md#node-in-the-desktop-app) protects hidden
 folders: copy the export to an ordinary folder under your home folder
 instead of pointing to `~/.hermes` or `~/.openclaw`. On a
 [standalone node](../README.md#self-hosted-nodes) the operator sets
@@ -670,8 +679,9 @@ or paths. For example:
   creates another bot, not a merge or sync.
 
 See [ADR 0201](adr/0201-import-a-bot.md),
-[ADR 0206](adr/0206-import-chat-history-and-read-from-a-node.md) and
-[ADR 0213](adr/0213-discover-bot-folders.md) (proposed).
+[ADR 0206](adr/0206-import-chat-history-and-read-from-a-node.md),
+[ADR 0213](adr/0213-discover-bot-folders.md) and
+[ADR 0215](adr/0215-detect-local-bots-on-desktop.md) (proposed).
 
 ## Bot profile API
 

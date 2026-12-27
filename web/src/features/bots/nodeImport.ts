@@ -36,7 +36,7 @@ const EXCLUDED =
 const DEVICE =
   /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])\s*(?:\.|$)/iu;
 
-function validPath(path: string, folder: boolean): boolean {
+export function validPath(path: string, folder: boolean): boolean {
   if (
     path.length > 1024 ||
     byteLength(path) > 1024 ||

@@ -455,6 +455,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0212](adr/0212-windows-desktop-and-screen.md) | Windows desktop and screen sharing | proposed; setup, System theme, local alerts and unread count, tray controls, optional login startup, screen sharing with local consent, signed installers and updates, install and pairing workflow. Extends 0179 and amends earlier Windows exclusions only |
 | [0213](adr/0213-discover-bot-folders.md) | Discover bot folders on this device or a node | proposed; one Source list with Local and named nodes, automatic discovery after selection requested by the owner. Bounded folder search before node preview drafted. Extends 0206 |
 | [0214](adr/0214-device-pairing-qr.md) | Device pairing by QR code | proposed; show the existing link as a private QR code and scan at connection by request. Local capture, origin review and confirmation drafted. Amends 0018 in part for camera permission and extends 0152 and 0179 |
+| [0215](adr/0215-detect-local-bots-on-desktop.md) | Detect local bots on desktop | proposed; show detected bots instead of a folder picker on desktop by request. Fixed locations and separate app confirmation on macOS, Windows and Linux drafted. Amends 0213 and 0018 in part |
 
 ## Adding an ADR
 

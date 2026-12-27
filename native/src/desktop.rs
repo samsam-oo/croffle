@@ -13,13 +13,16 @@
 //! question, until they stop it; see [`resume`]. Whatever else ends the node,
 //! such as quitting or leaving the engine, does not change that.
 
+mod bot_files;
 mod confirm;
 mod consent;
 mod icon;
+pub(crate) mod import;
 #[cfg(any(windows, test))]
 mod login;
 mod menu;
 pub(crate) mod prompt;
+mod question;
 #[cfg(target_os = "macos")]
 pub(crate) mod screen;
 #[cfg(any(windows, test))]
@@ -39,9 +42,10 @@ use tokio::sync::Notify;
 use crate::managed::{Apply, Manager, Setup, Snapshot};
 use crate::shell::{Session, Shell};
 use crate::{EngineCaller, FORBIDDEN, INVALID, MAIN};
-use confirm::{Access, Question};
+use confirm::Access;
 use consent::Consent;
 use menu::{Action, Item};
+use question::Question;
 
 /// The permissions of the engine page for the commands here.
 pub(crate) const PERMISSIONS: [&str; 5] = [
