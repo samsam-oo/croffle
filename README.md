@@ -272,30 +272,39 @@ A browser for the bots is another opt-in overlay,
 **Dokploy (Docker Compose → Raw).** On `linux/amd64` with Docker Compose
 2.23.1 or newer, paste all of
 [deploy/dokploy/compose.yaml](deploy/dokploy/compose.yaml) into **Raw**.
-It includes the configs and uses one digest-pinned preview image for
-`ai-clis` and `engine`. No checkout, build, extra files or host ports.
-Leave **Isolated Deployments** off. Keep only trusted workloads on
-`dokploy-network` and never publish Caddy's HTTP port on the host.
-Caddy doesn't authenticate Traefik. Any peer that can reach Caddy can
-forge `X-Real-IP` and `X-Forwarded-Proto` to bypass the engine's
-private-only IP filter.
+Leave **Isolated Deployments** off. Only `engine` joins `dokploy-network`
+from this stack. Never publish its port on the host. The engine trusts
+the network, not a proxy key or fixed Traefik IP. A private peer that
+can reach it can forge the forwarding headers and bypass the private IP
+filter. If you can't exclude untrusted workloads, use the ordinary
+Caddy stack with an isolated engine network instead.
 
 1. Point your hostname directly at Dokploy's Traefik. It must terminate
-   TLS and replace client-supplied forwarding headers, including
-   `X-Real-IP` and `X-Forwarded-Proto`, with values from the connection.
-   Don't put another proxy or CDN in front.
-2. In **Environment**, set `CROFFLE_DOMAIN` to the bare hostname, e.g.
-   `engine.example.com`. Run `openssl rand -hex 32` three times and set
-   `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD` and `CROFFLE_PROXY_KEY` to
-   different results. Public client IPs are blocked by default
-   (`CROFFLE_ALLOW_PUBLIC=0`); set `CROFFLE_ALLOW_PUBLIC=1` only for
+   TLS, preserve `Host` and replace untrusted forwarding headers with
+   the actual client IP, host and scheme. Don't put another proxy or CDN
+   in front. From the current checkout on the Dokploy host, build the
+   image for both `ai-clis` and `engine`:
+
+   ```sh
+   docker build -f deploy/engine.Dockerfile -t croffle-engine:dokploy-traefik .
+   ```
+
+2. In **Environment**, set `CROFFLE_ENGINE_IMAGE` to
+   `croffle-engine:dokploy-traefik` or supply a trusted compatible image
+   instead of building locally. Older previews such as `preview-7af502fffa`
+   don't support direct Traefik ingress. Set `CROFFLE_DOMAIN` to one bare
+   DNS hostname, e.g. `engine.example.com` (no scheme or port). The
+   template sets `CROFFLE_TRAEFIK_HOST` from it. Run `openssl rand -hex 32`
+   twice and set `POSTGRES_PASSWORD` and `CROFFLE_DB_PASSWORD` to different
+   results. Leave `CROFFLE_PROXY_KEY` unset. Public client IPs are blocked
+   by default (`CROFFLE_ALLOW_PUBLIC=0`); set `CROFFLE_ALLOW_PUBLIC=1` only for
    intentional public access. Unlike the old Dokploy template, this one
    uses the same approval defaults as other deployments. See the
    [upgrade warning](#status) before redeploying.
 3. In **Domains**, set **Host** to the same hostname, **Path** to `/`,
-   **Service** to `caddy`, **Container Port** to `8080` and enable
-   **HTTPS** with a trusted certificate. Traefik forwards to Caddy over
-   HTTP. Give no other service a domain or access to `dokploy-network`.
+   **Service** to `engine`, **Container Port** to `3000` and enable
+   **HTTPS** with a trusted certificate. Use that one hostname for HTTPS
+   and WSS. Traefik forwards to `engine:3000` over HTTP.
 4. Deploy. Once the engine is healthy, run this directly on the Docker
    host, substituting the engine container name and your hostname.
    Don't open a shell in the engine. Open the private first-owner link

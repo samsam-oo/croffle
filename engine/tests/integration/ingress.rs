@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::routing::get;
-use croffle_engine::ingress::{ALLOW_PUBLIC, ClientAddr, IngressPolicy, PROXY_KEY, PUBLIC_HOOKS};
+use croffle_engine::ingress::{
+    ALLOW_PUBLIC, ClientAddr, IngressPolicy, PROXY_KEY, PUBLIC_HOOKS, TRAEFIK_HOST,
+};
 
 use crate::support::{self, RawResponse, TestServer};
 
@@ -17,11 +19,15 @@ use crate::support::{self, RawResponse, TestServer};
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const WRONG_KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const FORBIDDEN: &str = r#"{"error":"forbidden"}"#;
-const PASSED_THROUGH: [&str; 4] = [
+const PASSED_THROUGH: [&str; 8] = [
+    "forwarded",
     "x-croffle-proxy-key",
     "x-forwarded-for",
     "x-forwarded-host",
+    "x-forwarded-port",
     "x-forwarded-proto",
+    "x-forwarded-server",
+    "x-real-ip",
 ];
 
 /// Reports the admitted client and whether any proof or forwarding header
@@ -33,9 +39,10 @@ async fn probe(State(hits): State<Arc<AtomicUsize>>, request: Request) -> String
         .any(|name| request.headers().contains_key(*name));
     match request.extensions().get::<ClientAddr>() {
         Some(client) => format!(
-            "{}|{}|{}",
+            "{}|{}{}|{}",
             client.ip(),
             client.via_proxy(),
+            if client.https() { "|https" } else { "" },
             if leaked { "leaked" } else { "clean" }
         ),
         None => "no-client".to_owned(),
@@ -230,6 +237,49 @@ async fn proxy_mode_requires_a_valid_proof_and_one_private_client() {
 }
 
 #[tokio::test]
+async fn traefik_requires_consistent_forwarding_for_https_and_websocket_upgrades() {
+    let host = "engine.example.com";
+    let probe = Probe::start(&[(TRAEFIK_HOST, host)]).await;
+    let addr = probe.server.addr();
+    let client = private_v4(3, 4);
+    let send = |headers: &str| {
+        let request = format!("GET /probe HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n\r\n");
+        async move { support::send_raw(addr, request.as_bytes()).await }
+    };
+    let edge = format!(
+        "X-Forwarded-Host: {host}\r\nX-Real-IP: {client}\r\n\
+         X-Forwarded-Port: 443\r\nX-Forwarded-Server: edge.example.com"
+    );
+    let https = format!("{edge}\r\nX-Forwarded-Proto: https\r\nConnection: close");
+    let wss = format!("{edge}\r\nX-Forwarded-Proto: wss");
+    let upgrade = "Connection: Upgrade, close\r\nUpgrade: websocket\r\n\
+                   Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==";
+    let client_header = forwarded_for(client);
+    for headers in [
+        format!("{https}\r\n{client_header}"),
+        format!("{wss}\r\n{upgrade}\r\n{client_header}"),
+    ] {
+        let response = send(&headers).await;
+        assert_eq!(response.status, 200, "{headers}: {response:?}");
+        assert_eq!(response.body, format!("{client}|true|https|clean"));
+    }
+
+    let other = private_v4(3, 5);
+    for headers in [
+        "Connection: close".to_owned(),
+        format!("{wss}\r\nConnection: close\r\n{client_header}"),
+        format!("{https}\r\nX-Forwarded-For: {other}"),
+        format!("{https}\r\nX-Forwarded-For: {other}, {client}"),
+        format!("{https}\r\n{client_header}\r\nForwarded: for={other}"),
+        format!("{https}\r\n{client_header}\r\n{}", proof(KEY)),
+    ] {
+        send(&headers).await.assert_json(403, FORBIDDEN);
+    }
+    assert_eq!(probe.hits.load(Ordering::SeqCst), 2);
+    probe.finish().await;
+}
+
+#[tokio::test]
 async fn denial_precedes_routing_and_keeps_the_connection_usable() {
     let probe = Probe::start(&[]).await;
     let forged = forwarded_for(private_v4(0, 9));
@@ -269,7 +319,7 @@ async fn public_hooks_admit_only_https_deliveries_of_public_clients() {
     let addr = probe.server.addr();
     let response = support::request(addr, "POST", &hook, &delivery).await;
     assert_eq!(response.status, 200, "{response:?}");
-    assert_eq!(response.body, format!("{public}|true|clean"));
+    assert_eq!(response.body, format!("{public}|true|https|clean"));
 
     let query = format!("{hook}?a=1");
     let http = [key.as_str(), client.as_str(), "X-Forwarded-Proto: http"];

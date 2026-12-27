@@ -14,20 +14,26 @@
 //!   exactly `/hooks/<32 lowercase hex digits>` without a query that the
 //!   proxy states the client sent over HTTPS. The proxy itself, and every
 //!   other request, stay under the address policy.
-//! - **Direct mode** (no `CROFFLE_PROXY_KEY`): the TCP peer is the client.
-//!   Forwarding headers are never trusted; a request carrying one is denied.
-//! - **Trusted proxy mode** (`CROFFLE_PROXY_KEY` set): a request from the
+//! - **Direct mode** (neither proxy configured): the TCP peer is the client.
+//!   Forwarding headers are never trusted.
+//! - **Keyed proxy mode** (`CROFFLE_PROXY_KEY` set): a request from the
 //!   proxy proves itself with exactly one `X-Croffle-Proxy-Key` header equal
 //!   to the key and names the client in exactly one `X-Forwarded-For` header
 //!   holding one bare IP address. Both the proxy (TCP peer) and the client
 //!   must pass the address policy, public hooks aside. Without the proof only
 //!   a loopback peer without forwarding headers is admitted, so the local
 //!   health check keeps working and nothing else bypasses the proxy.
+//! - **Traefik mode** (`CROFFLE_TRAEFIK_HOST` set): the network, not a
+//!   key, is the trust boundary. Only trusted workloads may reach the
+//!   listener. The outermost proxy must sanitize forwarding headers. A
+//!   private peer must report the configured host, one consistent client
+//!   address and TLS. Only a bare loopback `GET /healthz` may bypass it.
 //!
-//! `Forwarded` and `X-Real-IP` are always denied. Every denial looks the
-//! same to the client. Admitted requests carry a [`ClientAddr`] extension and
-//! no longer contain the proof or forwarding headers, so handlers and logs
-//! cannot see the key or trust a forwarded value by accident.
+//! `Forwarded` is always denied, `X-Real-IP` outside Traefik too. Every
+//! denial looks the same to the client. Admitted requests carry a
+//! [`ClientAddr`] extension and no longer contain the proof or forwarding
+//! headers, so handlers and logs cannot see the key or trust a forwarded
+//! value by accident.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -35,23 +41,28 @@ use std::net::IpAddr;
 
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, Uri};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use subtle::ConstantTimeEq;
 
 use crate::config::{ConfigError, read_var};
 
-/// Variable that allows public client and peer addresses when set to `1`.
+/// Allows public clients when set to `1`, but never a public Traefik peer.
 pub const ALLOW_PUBLIC: &str = "CROFFLE_ALLOW_PUBLIC";
 /// Variable that allows public clients to deliver webhooks over HTTPS
-/// through the trusted proxy when set to `1`; needs [`PROXY_KEY`].
+/// through the trusted proxy when set to `1`; needs [`PROXY_KEY`] or [`TRAEFIK_HOST`].
 pub const PUBLIC_HOOKS: &str = "CROFFLE_PUBLIC_HOOKS";
 /// Variable holding the shared proxy key: 64 hexadecimal characters.
 pub const PROXY_KEY: &str = "CROFFLE_PROXY_KEY";
+/// Bare DNS hostname for direct Traefik ingress, exclusive with [`PROXY_KEY`].
+pub const TRAEFIK_HOST: &str = "CROFFLE_TRAEFIK_HOST";
 /// Header in which the trusted proxy presents [`PROXY_KEY`].
 pub const PROXY_KEY_HEADER: HeaderName = HeaderName::from_static("x-croffle-proxy-key");
 /// Header in which the trusted proxy names the client address.
 pub const FORWARDED_FOR_HEADER: HeaderName = HeaderName::from_static("x-forwarded-for");
 
 const FLAG_MAX_LEN: usize = 8;
+const HOST_MAX_LEN: usize = 253;
 const HOOK_ID_DIGITS: usize = 32;
 const PROXY_KEY_BYTES: usize = 32;
 const PROXY_KEY_HEX_LEN: usize = PROXY_KEY_BYTES * 2;
@@ -59,40 +70,73 @@ const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 
+#[derive(Clone)]
+enum Proxy {
+    Key(ProxyKey),
+    Traefik(String),
+}
+
+impl fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Key(_) => "Key(<redacted>)",
+            Self::Traefik(_) => "Traefik(<redacted>)",
+        })
+    }
+}
+
 /// Validated admission policy.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct IngressPolicy {
     allow_public: bool,
     public_hooks: bool,
-    proxy_key: Option<ProxyKey>,
+    proxy: Option<Proxy>,
 }
 
 impl IngressPolicy {
-    /// Reads [`ALLOW_PUBLIC`], [`PUBLIC_HOOKS`], and [`PROXY_KEY`] through
-    /// `lookup`. Unset variables mean private addresses only and direct
-    /// mode. Public hooks without a proxy key are refused: no request could
-    /// prove HTTPS.
+    /// Reads [`ALLOW_PUBLIC`], [`PUBLIC_HOOKS`], [`PROXY_KEY`] and [`TRAEFIK_HOST`].
+    /// Defaults to private addresses only and direct mode. Public hooks
+    /// require a proxy to establish HTTPS.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, ConfigError> {
         let allow_public = flag(&lookup, ALLOW_PUBLIC)?;
         let public_hooks = flag(&lookup, PUBLIC_HOOKS)?;
-        let proxy_key = read_var(&lookup, PROXY_KEY, PROXY_KEY_HEX_LEN)?
-            .map(|raw| {
-                ProxyKey::from_hex(raw.as_bytes()).ok_or(ConfigError::Invalid {
+        let key = read_var(&lookup, PROXY_KEY, PROXY_KEY_HEX_LEN)?;
+        let host = read_var(&lookup, TRAEFIK_HOST, HOST_MAX_LEN)?;
+        let proxy = match (key, host) {
+            (Some(_), Some(_)) => {
+                return Err(ConfigError::Invalid {
+                    name: TRAEFIK_HOST,
+                    reason: "cannot be combined with CROFFLE_PROXY_KEY",
+                });
+            }
+            (Some(raw), None) => {
+                let key = ProxyKey::from_hex(raw.as_bytes()).ok_or(ConfigError::Invalid {
                     name: PROXY_KEY,
                     reason: "expected exactly 64 hexadecimal characters",
-                })
-            })
-            .transpose()?;
-        if public_hooks && proxy_key.is_none() {
-            return Err(ConfigError::Invalid {
-                name: PUBLIC_HOOKS,
-                reason: "needs CROFFLE_PROXY_KEY",
-            });
-        }
+                })?;
+                Some(Proxy::Key(key))
+            }
+            (None, Some(host)) => {
+                if !dns_hostname(&host) {
+                    return Err(ConfigError::Invalid {
+                        name: TRAEFIK_HOST,
+                        reason: "expected one bare ASCII DNS hostname",
+                    });
+                }
+                Some(Proxy::Traefik(host))
+            }
+            (None, None) if public_hooks => {
+                return Err(ConfigError::Invalid {
+                    name: PUBLIC_HOOKS,
+                    reason: "needs CROFFLE_PROXY_KEY or CROFFLE_TRAEFIK_HOST",
+                });
+            }
+            (None, None) => None,
+        };
         Ok(Self {
             allow_public,
             public_hooks,
-            proxy_key,
+            proxy,
         })
     }
 
@@ -103,7 +147,7 @@ impl IngressPolicy {
 
     /// Whether trusted proxy mode is configured.
     pub fn trusts_proxy(&self) -> bool {
-        self.proxy_key.is_some()
+        self.proxy.is_some()
     }
 
     /// Decides whether a `method` request for `uri` from TCP peer `peer`
@@ -118,61 +162,51 @@ impl IngressPolicy {
         headers: &mut HeaderMap,
     ) -> Result<ClientAddr, Denial> {
         let peer = peer.to_canonical();
-        if !self.allows(peer) {
+        let traefik = matches!(self.proxy, Some(Proxy::Traefik(_)));
+        let allowed = if traefik {
+            is_private(peer)
+        } else {
+            self.allows(peer)
+        };
+        if !allowed {
             return Err(Denial::PeerNotAllowed);
         }
-        if headers.contains_key(header::FORWARDED) || headers.contains_key(X_REAL_IP) {
+        if headers.contains_key(header::FORWARDED) || (!traefik && headers.contains_key(X_REAL_IP))
+        {
             return Err(Denial::ForwardedUnverified);
         }
         let proof = single(headers, &PROXY_KEY_HEADER).map_err(|()| Denial::ProofInvalid)?;
-        let client = match (&self.proxy_key, proof) {
+        let client = match (&self.proxy, proof) {
+            (Some(Proxy::Key(key)), Some(proof)) => {
+                if !key.matches(proof.as_bytes()) {
+                    return Err(Denial::ProofInvalid);
+                }
+                self.forwarded(method, uri, headers, None)?
+            }
+            (_, Some(_)) => return Err(Denial::ProofNotConfigured),
+            (Some(Proxy::Traefik(host)), None) => {
+                if peer.is_loopback()
+                    && method == Method::GET
+                    && uri.authority().is_none()
+                    && uri.path() == "/healthz"
+                    && uri.query().is_none()
+                    && !headers.contains_key(header::UPGRADE)
+                    && !headers.keys().any(traefik_header)
+                {
+                    return Ok(ClientAddr::direct(peer));
+                }
+                let client = self.forwarded(method, uri, headers, Some(host))?;
+                headers.retain(|name, _| !traefik_header(name));
+                return Ok(client);
+            }
             (_, None) => {
                 if headers.contains_key(FORWARDED_FOR_HEADER) {
                     return Err(Denial::ForwardedUnverified);
                 }
-                if self.proxy_key.is_some() && !peer.is_loopback() {
+                if self.trusts_proxy() && !peer.is_loopback() {
                     return Err(Denial::ProofRequired);
                 }
-                ClientAddr {
-                    ip: peer,
-                    via_proxy: false,
-                    https: false,
-                }
-            }
-            (None, Some(_)) => return Err(Denial::ProofNotConfigured),
-            (Some(key), Some(proof)) => {
-                if !key.matches(proof.as_bytes()) {
-                    return Err(Denial::ProofInvalid);
-                }
-                let ip = single(headers, &FORWARDED_FOR_HEADER)
-                    .ok()
-                    .flatten()
-                    .and_then(parse_ip)
-                    .ok_or(Denial::ForwardedInvalid)?
-                    .to_canonical();
-                let allowed = self.allows(ip);
-                let hook = self.public_hooks
-                    && usable(ip)
-                    && method == Method::POST
-                    && uri.query().is_none()
-                    && is_hook(uri.path());
-                if !allowed && !hook {
-                    return Err(Denial::ClientNotAllowed);
-                }
-                let https = match single(headers, &X_FORWARDED_PROTO) {
-                    Ok(None) => false,
-                    Ok(Some(value)) if value == "http" => false,
-                    Ok(Some(value)) if value == "https" => true,
-                    _ => return Err(Denial::ForwardedInvalid),
-                };
-                if !allowed && !https {
-                    return Err(Denial::ClientNotAllowed);
-                }
-                ClientAddr {
-                    ip,
-                    via_proxy: true,
-                    https,
-                }
+                ClientAddr::direct(peer)
             }
         };
         for name in [
@@ -186,20 +220,100 @@ impl IngressPolicy {
         Ok(client)
     }
 
+    fn forwarded(
+        &self,
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+        traefik_host: Option<&str>,
+    ) -> Result<ClientAddr, Denial> {
+        let ip = forwarded_ip(headers, &FORWARDED_FOR_HEADER)?;
+        let allowed = self.allows(ip);
+        if !(allowed
+            || (self.public_hooks
+                && usable(ip)
+                && method == Method::POST
+                && uri.query().is_none()
+                && is_hook(uri.path())))
+        {
+            return Err(Denial::ClientNotAllowed);
+        }
+        let https = if let Some(host) = traefik_host {
+            validate_traefik(headers, host, ip, method)?;
+            true
+        } else {
+            match single(headers, &X_FORWARDED_PROTO) {
+                Ok(None) => false,
+                Ok(Some(value)) if value == "http" => false,
+                Ok(Some(value)) if value == "https" => true,
+                _ => return Err(Denial::ForwardedInvalid),
+            }
+        };
+        if !allowed && !https {
+            return Err(Denial::ClientNotAllowed);
+        }
+        Ok(ClientAddr {
+            ip,
+            via_proxy: true,
+            https,
+        })
+    }
+
     /// Address policy for an already canonical address.
     fn allows(&self, ip: IpAddr) -> bool {
         usable(ip) && (self.allow_public || is_private(ip))
     }
 }
 
-impl fmt::Debug for IngressPolicy {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IngressPolicy")
-            .field("allow_public", &self.allow_public)
-            .field("public_hooks", &self.public_hooks)
-            .field("proxy_key", &self.proxy_key.as_ref().map(|_| "<redacted>"))
-            .finish()
+/// Only ASCII hostname labels, and no IP literal or numeric URL shortcut.
+fn dns_hostname(host: &str) -> bool {
+    host.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) && matches!(url::Host::parse(host), Ok(url::Host::Domain(_)))
+}
+
+fn traefik_header(name: &HeaderName) -> bool {
+    *name == X_REAL_IP || name.as_str().starts_with("x-forwarded-")
+}
+
+fn validate_traefik(
+    headers: &HeaderMap,
+    host: &str,
+    ip: IpAddr,
+    method: &Method,
+) -> Result<(), Denial> {
+    for name in [&header::HOST, &X_FORWARDED_HOST] {
+        let value = required(headers, name)?;
+        if !value.as_bytes().eq_ignore_ascii_case(host.as_bytes()) {
+            return Err(Denial::ForwardedInvalid);
+        }
     }
+    if forwarded_ip(headers, &X_REAL_IP)? != ip {
+        return Err(Denial::ForwardedInvalid);
+    }
+    match required(headers, &X_FORWARDED_PROTO)?.as_bytes() {
+        b"https" => Ok(()),
+        b"wss" if method == Method::GET && websocket_upgrade(headers) => Ok(()),
+        _ => Err(Denial::ForwardedInvalid),
+    }
+}
+
+fn websocket_upgrade(headers: &HeaderMap) -> bool {
+    required(headers, &header::UPGRADE)
+        .is_ok_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
+        && required(headers, &header::CONNECTION).is_ok_and(|v| {
+            v.as_bytes()
+                .split(|&b| b == b',')
+                .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"upgrade"))
+        })
+        && required(headers, &header::SEC_WEBSOCKET_VERSION).is_ok_and(|v| v == "13")
+        && required(headers, &header::SEC_WEBSOCKET_KEY)
+            .is_ok_and(|v| matches!(STANDARD.decode_slice(v.as_bytes(), &mut [0; 16]), Ok(16)))
 }
 
 /// The strict `0` or `1` of variable `name`; unset is `0`.
@@ -257,9 +371,21 @@ fn single<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Result<Option<&'a He
     Ok(first)
 }
 
+fn required<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Result<&'a HeaderValue, Denial> {
+    single(headers, name)
+        .ok()
+        .flatten()
+        .ok_or(Denial::ForwardedInvalid)
+}
+
 /// One bare IP address: no list, port, brackets, zone, or whitespace.
-fn parse_ip(value: &HeaderValue) -> Option<IpAddr> {
-    value.to_str().ok()?.parse().ok()
+fn forwarded_ip(headers: &HeaderMap, name: &HeaderName) -> Result<IpAddr, Denial> {
+    required(headers, name)?
+        .to_str()
+        .ok()
+        .and_then(|s| s.parse::<IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
+        .ok_or(Denial::ForwardedInvalid)
 }
 
 /// The shared proxy key. Never printed.
@@ -309,6 +435,14 @@ pub struct ClientAddr {
 }
 
 impl ClientAddr {
+    fn direct(ip: IpAddr) -> Self {
+        Self {
+            ip,
+            via_proxy: false,
+            https: false,
+        }
+    }
+
     /// Client address: the forwarded address in trusted proxy mode,
     /// otherwise the TCP peer. IPv4-mapped IPv6 is reported as IPv4.
     pub fn ip(&self) -> IpAddr {
@@ -340,9 +474,9 @@ pub enum Denial {
     ProofInvalid,
     /// A proof although no proxy key is configured.
     ProofNotConfigured,
-    /// A forwarding header without a valid proof, or `Forwarded`/`X-Real-IP`.
+    /// A forwarding header this proxy mode cannot trust.
     ForwardedUnverified,
-    /// A valid proof with a missing, duplicate, or malformed `X-Forwarded-For`.
+    /// Missing, duplicate, malformed, or inconsistent proxy headers.
     ForwardedInvalid,
     /// The forwarded client fails the address policy.
     ClientNotAllowed,
@@ -479,7 +613,10 @@ mod tests {
         assert!(policy(&[(PUBLIC_HOOKS, "0")]).is_ok());
         assert!(policy(&[(PROXY_KEY, KEY), (PUBLIC_HOOKS, "1")]).is_ok());
         for (vars, reason) in [
-            (&[(PUBLIC_HOOKS, "1")][..], "needs CROFFLE_PROXY_KEY"),
+            (
+                &[(PUBLIC_HOOKS, "1")][..],
+                "needs CROFFLE_PROXY_KEY or CROFFLE_TRAEFIK_HOST",
+            ),
             (
                 &[(PROXY_KEY, KEY), (PUBLIC_HOOKS, "true")][..],
                 "expected 0 or 1",
@@ -707,6 +844,248 @@ mod tests {
 
     fn ula() -> Ipv6Addr {
         Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)
+    }
+
+    const DOMAIN: &str = "Engine.Example.com";
+
+    fn traefik() -> IngressPolicy {
+        policy(&[(TRAEFIK_HOST, DOMAIN)]).expect("valid host")
+    }
+
+    fn traefik_headers(client: &str) -> HeaderMap {
+        headers(&[
+            (&header::HOST, "engine.example.com"),
+            (&X_FORWARDED_HOST, "ENGINE.EXAMPLE.COM"),
+            (&X_FORWARDED_PROTO, "https"),
+            (&X_REAL_IP, client),
+            (&FORWARDED_FOR_HEADER, client),
+        ])
+    }
+
+    #[test]
+    fn traefik_requires_one_bare_dns_hostname_and_no_proxy_key() {
+        assert!(traefik().trusts_proxy());
+        assert!(!format!("{:?}", traefik()).contains(DOMAIN));
+        let conflict = policy(&[(TRAEFIK_HOST, DOMAIN), (PROXY_KEY, KEY)]).expect_err("exclusive");
+        assert_eq!(conflict.variable(), TRAEFIK_HOST);
+        assert!(!format!("{conflict} {conflict:?}").contains(KEY));
+
+        let label = "a".repeat(63);
+        let longest = format!("{label}.{label}.{label}.{}", "b".repeat(61));
+        assert!(policy(&[(TRAEFIK_HOST, &longest)]).is_ok());
+        for bad in [
+            "",
+            ".example.com",
+            "example.com.",
+            "engine..example.com",
+            "-a.example.com",
+            "a-.example.com",
+            "a_b.example.com",
+            "é.example.com",
+            "*.example.com",
+            "https://example.com",
+            "example.com:443",
+            "example.com/path",
+            "example.com,example.org",
+            "example.com ",
+            "192.0.2.1",
+            "127.1",
+            "::1",
+            &format!("{label}0.example.com"),
+            &format!("{longest}0"),
+        ] {
+            let err = policy(&[(TRAEFIK_HOST, bad)]).expect_err("invalid host");
+            assert_eq!(err.variable(), TRAEFIK_HOST, "{bad}");
+        }
+    }
+
+    #[test]
+    fn traefik_limits_the_peer_even_when_public_clients_are_enabled() {
+        let open = policy(&[(TRAEFIK_HOST, DOMAIN), (ALLOW_PUBLIC, "1")]).expect("open");
+        let send = |policy: &IngressPolicy, peer, client: &str| {
+            policy.admit(
+                peer,
+                &Method::GET,
+                &Uri::from_static("/"),
+                &mut traefik_headers(client),
+            )
+        };
+        let public = Ipv4Addr::new(203, 0, 113, 7);
+        let client = public.to_ipv6_mapped().to_string();
+        assert_eq!(
+            send(&traefik(), proxy_peer(), &client),
+            Err(Denial::ClientNotAllowed)
+        );
+        for peer in [proxy_peer(), IpAddr::V6(ula()), mapped(private_v4(0, 2))] {
+            assert_eq!(
+                send(&open, peer, &client).map(|c| c.ip()),
+                Ok(public.into())
+            );
+        }
+        for peer in [IpAddr::V4(public), mapped(public), v4(0, 0, 0, 0)] {
+            assert_eq!(send(&open, peer, &client), Err(Denial::PeerNotAllowed));
+        }
+        for never in ["::", "255.255.255.255", "ff02::1", "::ffff:0.0.0.0"] {
+            assert_eq!(
+                send(&open, proxy_peer(), never),
+                Err(Denial::ClientNotAllowed)
+            );
+        }
+    }
+
+    #[test]
+    fn traefik_reconciles_mapped_addresses_and_strips_forwarding_metadata() {
+        let ip = private_v4(0, 1);
+        let mut map = traefik_headers(&ip.to_ipv6_mapped().to_string());
+        map.insert(X_REAL_IP, ip.to_string().parse().expect("IP"));
+        map.append("x-forwarded-port", HeaderValue::from_static("443"));
+        map.append("x-forwarded-server", HeaderValue::from_static("edge"));
+        map.append("x-forwarded-prefix", HeaderValue::from_static("/"));
+        map.append("x-forwarded-prefix", HeaderValue::from_static("/other"));
+        map.insert(header::USER_AGENT, HeaderValue::from_static("probe"));
+        assert_eq!(
+            traefik().admit(proxy_peer(), &Method::GET, &Uri::from_static("/"), &mut map),
+            Ok(ClientAddr {
+                ip: ip.into(),
+                via_proxy: true,
+                https: true,
+            })
+        );
+        assert_eq!(map.len(), 2);
+        assert_eq!(map[header::HOST], "engine.example.com");
+        assert_eq!(map[header::USER_AGENT], "probe");
+    }
+
+    #[test]
+    fn traefik_checks_all_five_headers_individually() {
+        let policy = traefik();
+        let request = traefik_headers("::1");
+        let reject = |mut map: HeaderMap| {
+            assert_eq!(
+                policy.admit(proxy_peer(), &Method::GET, &Uri::from_static("/"), &mut map),
+                Err(Denial::ForwardedInvalid),
+                "{map:?}"
+            );
+        };
+        for (name, bad) in [
+            (
+                header::HOST,
+                ["engine.example.com:443", "other.example.com", ""],
+            ),
+            (
+                X_FORWARDED_HOST,
+                ["engine.example.com.", "other.example.com", ""],
+            ),
+            (X_FORWARDED_PROTO, ["http", "ws", "https,https"]),
+            (X_REAL_IP, ["[::1]", "::1, ::1", "::1 "]),
+            (FORWARDED_FOR_HEADER, ["[::1]:443", "unknown", " ::1"]),
+        ] {
+            let mut missing = request.clone();
+            let value = missing.remove(&name).expect("present");
+            reject(missing);
+            let mut duplicate = request.clone();
+            duplicate.append(&name, value);
+            reject(duplicate);
+            for invalid in bad {
+                let mut map = request.clone();
+                map.insert(&name, HeaderValue::from_static(invalid));
+                reject(map);
+            }
+        }
+    }
+
+    #[test]
+    fn traefik_wss_requires_a_get_websocket_handshake() {
+        let mut request = traefik_headers("::1");
+        request.insert(X_FORWARDED_PROTO, HeaderValue::from_static("wss"));
+        let handshake = [
+            (header::CONNECTION, "keep-alive, Upgrade", "notupgrade"),
+            (header::UPGRADE, "WebSocket", "h2c"),
+            (header::SEC_WEBSOCKET_VERSION, "13", "12"),
+            (header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==", "bad"),
+        ];
+        for (name, value, _) in &handshake {
+            request.insert(name, HeaderValue::from_static(value));
+        }
+        let policy = traefik();
+        let send = |method, mut map| {
+            policy.admit(proxy_peer(), &method, &Uri::from_static("/ws"), &mut map)
+        };
+        assert_eq!(
+            send(Method::POST, request.clone()),
+            Err(Denial::ForwardedInvalid)
+        );
+        for (name, _, invalid) in handshake {
+            let mut map = request.clone();
+            map.insert(name, HeaderValue::from_static(invalid));
+            assert_eq!(send(Method::GET, map), Err(Denial::ForwardedInvalid));
+        }
+    }
+
+    #[test]
+    fn traefik_only_opens_public_hooks_for_exact_https_posts() {
+        let hooks = policy(&[(TRAEFIK_HOST, DOMAIN), (PUBLIC_HOOKS, "1")]).expect("hooks");
+        let path = "/hooks/0123456789abcdef0123456789abcdef";
+        let send = |method, target: &str, client: &str, proto| {
+            let mut map = traefik_headers(client);
+            map.insert(X_FORWARDED_PROTO, HeaderValue::from_static(proto));
+            hooks.admit(
+                proxy_peer(),
+                &method,
+                &target.parse().expect("URI"),
+                &mut map,
+            )
+        };
+        let public = "203.0.113.7";
+        assert!(send(Method::POST, path, public, "https").is_ok());
+        assert!(send(Method::GET, path, public, "https").is_err());
+        assert!(send(Method::POST, &format!("{path}?"), public, "https").is_err());
+        assert!(send(Method::POST, "/api/pair", public, "https").is_err());
+        assert!(send(Method::POST, path, public, "http").is_err());
+        assert!(send(Method::POST, path, public, "wss").is_err());
+        assert!(send(Method::POST, path, "::", "https").is_err());
+    }
+
+    #[test]
+    fn traefik_bypasses_only_for_bare_loopback_health_checks() {
+        let policy = traefik();
+        let check = |peer, method, target, mut map| {
+            policy.admit(peer, &method, &Uri::from_static(target), &mut map)
+        };
+        let path = "/healthz";
+        let local = headers(&[(&header::HOST, "localhost")]);
+        assert_eq!(
+            check(
+                mapped(Ipv4Addr::LOCALHOST),
+                Method::GET,
+                path,
+                local.clone()
+            ),
+            Ok(ClientAddr {
+                ip: loopback(),
+                via_proxy: false,
+                https: false,
+            })
+        );
+        assert!(check(proxy_peer(), Method::GET, path, local.clone()).is_err());
+        assert!(check(loopback(), Method::HEAD, path, local.clone()).is_err());
+        for other in ["/healthz?", "/healthz?x", "/healthz/", "/ws"] {
+            assert!(check(loopback(), Method::GET, other, local.clone()).is_err());
+        }
+        for name in [
+            PROXY_KEY_HEADER,
+            header::FORWARDED,
+            X_REAL_IP,
+            X_FORWARDED_HOST,
+            X_FORWARDED_PROTO,
+            FORWARDED_FOR_HEADER,
+            HeaderName::from_static("x-forwarded-port"),
+            HeaderName::from_static("x-forwarded-server"),
+        ] {
+            let mut map = local.clone();
+            map.insert(&name, HeaderValue::from_static("1"));
+            assert!(check(loopback(), Method::GET, path, map).is_err(), "{name}");
+        }
     }
 
     #[test]

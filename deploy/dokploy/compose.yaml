@@ -1,13 +1,13 @@
 # Dokploy → Docker Compose → Raw (Compose 2.23.1+, Linux amd64).
-# Environment: run `openssl rand -hex 32` separately for POSTGRES_PASSWORD,
-# CROFFLE_DB_PASSWORD and CROFFLE_PROXY_KEY. Keep the DB passwords across deploys.
-# Set CROFFLE_DOMAIN to the bare hostname.
-# Restrict Caddy's networks to trusted peers: any container that can reach
-# Caddy can supply its own X-Real-IP and X-Forwarded-Proto headers.
-# Domains: HTTPS only → caddy:8080 (HTTP). Leave isolated deployments off;
-# only caddy should join dokploy-network. Traefik must be the outermost proxy
-# and replace untrusted X-Real-IP and X-Forwarded-Proto. Public clients need
-# CROFFLE_ALLOW_PUBLIC=1. Pair in engine: croffle-engine pair device https://<domain>
+# Run `openssl rand -hex 32` separately for POSTGRES_PASSWORD and CROFFLE_DB_PASSWORD.
+# Keep both across deploys. Set CROFFLE_DOMAIN to the bare DNS hostname and
+# CROFFLE_ENGINE_IMAGE to a build with direct Traefik support (e.g. croffle-engine:dokploy-traefik).
+# Domains: HTTPS only → engine:3000 (HTTP). Leave isolated deployments off;
+# Dokploy should attach only engine to dokploy-network. Only trusted workloads
+# may reach engine: forwarded headers are not authenticated. Traefik must be
+# outermost and replace untrusted forwarding headers, including X-Real-IP.
+# Public clients need CROFFLE_ALLOW_PUBLIC=1.
+# Pair in engine: croffle-engine pair device https://<domain>
 # Upgrading: bots without saved approvals now run risky commands without asking.
 # For prompts, set Approval mode to Manual in Settings > Bots > each bot > Access.
 
@@ -40,7 +40,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   ai-clis:
-    image: &engine-image ghcr.io/samsam-oo/croffle-engine:preview-7af502fffa@sha256:cca41ceab0061ec4a6dcb030cdf4600a3886a23e173e4faebfccfde0d2b70072
+    image: &engine-image ${CROFFLE_ENGINE_IMAGE:?set CROFFLE_ENGINE_IMAGE}
     entrypoint: [/usr/local/libexec/install-ai-clis.sh]
     healthcheck:
       disable: true
@@ -70,8 +70,10 @@ services:
         condition: service_completed_successfully
     environment:
       DATABASE_URL: postgres://croffle_engine:${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD}@postgres:5432/croffle
-      CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY}
+      CROFFLE_TRAEFIK_HOST: ${CROFFLE_DOMAIN:?set CROFFLE_DOMAIN}
       CROFFLE_ALLOW_PUBLIC: ${CROFFLE_ALLOW_PUBLIC:-0}
+    labels:
+      - traefik.docker.network=dokploy-network
     volumes:
       - type: volume
         source: ai-clis
@@ -86,59 +88,6 @@ services:
       - /usr/bin:ro,nosuid,nodev,noexec
       - /usr/sbin:ro,nosuid,nodev,noexec
     networks: [backend, egress]
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-
-  caddy:
-    image: caddy:2.11-alpine
-    restart: unless-stopped
-    depends_on:
-      engine:
-        condition: service_healthy
-    environment:
-      CROFFLE_DOMAIN: ${CROFFLE_DOMAIN:?set CROFFLE_DOMAIN}
-      CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY}
-    labels:
-      - traefik.docker.network=dokploy-network
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        exec caddy run --config - --adapter caddyfile <<'CADDY'
-        {
-          admin off
-          auto_https off
-          persist_config off
-          servers {
-            protocols h1
-          }
-        }
-
-        http://:8080 {
-          @traefik <<CEL
-            {http.request.hostport} == {env.CROFFLE_DOMAIN}
-            && {http.request.header.X-Forwarded-Proto} in ["https", "wss"]
-            && {http.request.header.X-Real-IP}.matches("^[0-9a-fA-F:.]+$$")
-            CEL
-          handle @traefik {
-            request_header -X-Forwarded-*
-            reverse_proxy engine:3000 {
-              header_up X-Croffle-Proxy-Key {env.CROFFLE_PROXY_KEY}
-              header_up X-Forwarded-For {http.request.header.X-Real-IP}
-              header_up X-Forwarded-Proto https
-              header_up -X-Forwarded-Host
-              header_up -Forwarded
-              header_up -X-Real-IP
-            }
-          }
-          handle {
-            respond 403
-          }
-        }
-        CADDY
-    tmpfs: [/data, /config]
-    networks: [backend]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
