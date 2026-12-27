@@ -375,7 +375,9 @@ async fn run_leased(
                         let _ = reply.send(result);
                         typing.step(Step::Answer);
                     }
-                    Some(Piece::Images(_) | Piece::Steered(_)) => return Err(Fault::Forbidden),
+                    Some(Piece::Images(_) | Piece::Steered(_) | Piece::Web { .. }) => {
+                        return Err(Fault::Forbidden);
+                    }
                     None => {
                         let result = match finished {
                             Some(result) => result,

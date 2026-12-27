@@ -482,6 +482,10 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
   },
   discord: connectionOps("Discord"),
   slack: connectionOps("Slack"),
+  web: {
+    search: phrase("Searching the web", "Searched the web", "Search the web"),
+    read: phrase("Reading a web page", "Read a web page", "Read a web page"),
+  },
   webhook: {
     connections: phrase("Listing webhooks", "Listed webhooks", "List webhooks"),
     send: phrase("Posting to webhook", "Posted to webhook", "Post to webhook"),
@@ -620,10 +624,13 @@ export function targetOf({
   tool,
   scope,
   host,
+  query,
+  sources,
   page,
   continued,
 }: ToolDetail): string | null {
   const parts = [
+    query ?? sources?.join(", "),
     service,
     tool,
     scope === undefined ? undefined : scopeName(scope),

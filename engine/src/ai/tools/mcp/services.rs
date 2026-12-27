@@ -44,7 +44,7 @@ pub(in crate::ai) async fn index(pool: &PgPool, bot: i64) -> String {
 /// [`safe_service`] lets pass: a dot inside it, several colons, or
 /// `localhost`. This also takes names such as `Node.js`: they lose only the
 /// hint.
-fn host(word: &str) -> bool {
+pub(in crate::ai) fn host(word: &str) -> bool {
     let dotted = word
         .split(['.', '\u{3002}', '\u{ff0e}', '\u{ff61}'])
         .filter(|label| label.contains(char::is_alphanumeric))

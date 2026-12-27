@@ -1,7 +1,7 @@
 //! `ask`, with which a connected app chats with its bot, through the real
 //! MCP endpoint: with `questions:ask` alone, a message of the app runs
-//! exactly the turn that the same message typed in croffle would, with the
-//! bot's whole context, tools, and approvals, in one ordinary direct chat
+//! with the bot's context, croffle tools and approvals, but not the native
+//! web tools of a message typed in croffle, in one ordinary direct chat
 //! per connection that the user sees, writes in, and stops like any other.
 //! It needs a consent of its own, and ends with it. The turns run on the
 //! fake Claude Code CLI in its chat mode, like those of [`crate::ai`].
@@ -300,10 +300,9 @@ impl Node {
     }
 }
 
-/// With `questions:ask` alone, an app reaches everything a direct chat
-/// does: its tools take effect, its chat stands in the list with the whole
-/// exchange, and a message starts the very turn the same message typed in
-/// croffle starts, SOUL, USER, MEMORY, skills, guidance, and tools included.
+/// With `questions:ask` alone, an app reaches a direct chat's croffle
+/// tools and context. Its chat stands in the list with the whole exchange,
+/// but only the message typed in croffle gets native web tools.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ask_is_an_ordinary_direct_chat_turn() {
     const QUESTION: &str = "What is left to do?";
@@ -401,6 +400,10 @@ async fn an_ask_is_an_ordinary_direct_chat_turn() {
     assert_eq!(asked.text, "Hello from alpha");
     assert_eq!(env.fakes.runs(), typed);
     assert_eq!(offered(), typed_tools);
+    assert_eq!(
+        env.fakes.lines("web-claude-alpha"),
+        ["disabled", "live", "disabled"]
+    );
 
     let [(prompt, guidance)] = typed.as_slice() else {
         panic!("one turn: {typed:?}");

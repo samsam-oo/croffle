@@ -47,6 +47,8 @@
 //!   reply the same way;
 //! - tool events of [`tools::execute`] for each tool call; calls run one at
 //!   a time, except that a question card (`tools::asking`) waits beside them;
+//! - `ai_tool` and `result` or `error` together for each provider-reported
+//!   web operation, with the same reply boundaries and tool budget;
 //! - `assistant_images` for images the provider itself answers with, as
 //!   [Images](#images) describes;
 //! - `ai_steered` once the adapter took a queued message into the running
@@ -1026,7 +1028,7 @@ impl Chat {
                 tx: sender,
                 inbox,
                 images,
-                app_chat: running.app_chat,
+                app_fallback: running.app_chat.then_some(self.approval_mode),
             },
         );
         tokio::pin!(run);
@@ -1068,7 +1070,7 @@ impl Chat {
         let mut open = true;
         loop {
             if !open && outcome.is_some() {
-                // Images still waiting behind it are stored below.
+                // Completed web operations and images are still stored below.
                 call = None;
                 asks.clear();
             }
@@ -1088,6 +1090,17 @@ impl Chat {
                             asks.push(async move { (tool.await, answer) });
                         } else {
                             call = Some((tool, answer));
+                        }
+                    }
+                    Step::Web { label, failed } => {
+                        let result = (!failed).then_some(()).ok_or(Fault::Unavailable);
+                        match self.web(running, reply, at, label, result).await {
+                            Ok(()) => {}
+                            Err(Fault::Unauthorized) => return End::Revoked,
+                            Err(fault) => return End::Failed(fault),
+                        }
+                        if limits.finished(&result) {
+                            return End::Failed(self.overrun(running, reply, &limits).await);
                         }
                     }
                     Step::Images(pictures) => {
@@ -1153,6 +1166,17 @@ impl Chat {
                                 }
                                 Verdict::End => Err(self.overrun(running, reply, &limits).await),
                             }
+                        }
+                        Some(Piece::Web { label, failed }) => {
+                            // A native call has already run: we cannot tell
+                            // the provider to slow down by refusing it.
+                            if limits.arrived(Instant::now()) != Verdict::Run {
+                                return End::Failed(self.overrun(running, reply, &limits).await);
+                            }
+                            flush_at = None;
+                            reply.pause();
+                            steps.push_back((Step::Web { label, failed }, reply.units));
+                            self.flush(running, reply).await
                         }
                         Some(Piece::Images(_)) if !running.app_chat => Ok(()),
                         Some(Piece::Images(pictures)) => {
@@ -1287,16 +1311,36 @@ impl Chat {
             return Ok(());
         }
         let mut tx = self.pool.begin().await?;
-        let offset = at.to_string();
-        events::append_in(
-            &mut tx,
-            running.device,
-            running.event("ai_boundary", &offset),
-        )
-        .await?;
-        self.commit(tx).await?;
-        reply.marked = at;
-        Ok(())
+        reply.mark(&mut tx, running, at).await?;
+        self.commit(tx).await
+    }
+
+    /// Audit a completed native operation in one transaction. Unlike a
+    /// `croffle` action this cannot request approval or dispatch work.
+    async fn web(
+        &self,
+        running: &Running<'_>,
+        reply: &mut Reply,
+        at: usize,
+        label: String,
+        result: Result<(), Fault>,
+    ) -> Result<(), Fault> {
+        self.auth.active().await?;
+        let mut tx = self.pool.begin().await?;
+        tools::schedule::lock_devices(&mut tx, &[running.device]).await?;
+        tools::turn_runs(&mut *tx, running.session, running.bot, running.turn).await?;
+        reply.mark(&mut tx, running, at).await?;
+        let call = v1::Event {
+            text: label,
+            ..running.event("ai_tool", "")
+        };
+        let outcome = match result {
+            Ok(()) => running.event("result", "ok"),
+            Err(fault) => running.event("error", fault.code()),
+        };
+        events::append_in(&mut tx, running.device, call).await?;
+        events::append_in(&mut tx, running.device, outcome).await?;
+        self.commit(tx).await
     }
 
     /// Stores `pictures`, which the provider answered with at the reply
@@ -1317,10 +1361,7 @@ impl Chat {
         if let Some(end) = stopped(&mut *tx, locked, running).await? {
             return Ok(Some(end));
         }
-        if at > reply.marked {
-            let boundary = running.event("ai_boundary", &at.to_string());
-            events::append_in(&mut tx, running.device, boundary).await?;
-        }
+        reply.mark(&mut tx, running, at).await?;
         let gallery = v1::Event {
             image_count: image_count(pictures.len())?,
             ..running.event("assistant_images", "")
@@ -1328,7 +1369,6 @@ impl Chat {
         let gallery = events::append_in(&mut tx, running.device, gallery).await?;
         images::save(&mut tx, gallery.cursor, pictures).await?;
         self.commit(tx).await?;
-        reply.marked = reply.marked.max(at);
         Ok(None)
     }
 
@@ -1447,14 +1487,16 @@ impl Chat {
         }
         self.commit(tx).await?;
         if let Some((completion, settings)) = idle {
-            completion.committed(
-                &self.ai,
-                &self.pool,
-                running.bot,
-                running.session,
-                running.turn,
-                settings,
-            );
+            completion
+                .committed(
+                    &self.ai,
+                    &self.pool,
+                    (running.bot, running.session),
+                    running.turn,
+                    settings,
+                    self.approval_mode,
+                )
+                .await;
         }
         if revoked {
             return Err(Fault::Unauthorized);
@@ -2033,6 +2075,7 @@ type Answer = oneshot::Sender<Result<ToolOutput, Fault>>;
 /// What a turn does in the order the adapter sent it.
 enum Step {
     Tool { action: String, answer: Answer },
+    Web { label: String, failed: bool },
     Images(Vec<Picture>),
 }
 
@@ -2090,6 +2133,21 @@ impl Reply {
     /// call.
     fn pause(&mut self) {
         self.text.push_str(&self.guard.pause());
+    }
+
+    /// Record a step's split point once, alongside its events when known.
+    async fn mark(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        running: &Running<'_>,
+        at: usize,
+    ) -> Result<(), Fault> {
+        if at > self.marked {
+            let boundary = running.event("ai_boundary", &at.to_string());
+            events::append_in(tx, running.device, boundary).await?;
+            self.marked = at;
+        }
+        Ok(())
     }
 
     fn unstored(&self) -> &str {

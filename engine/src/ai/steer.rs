@@ -24,6 +24,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::Piece;
 use crate::Fault;
+use crate::config::ApprovalMode;
 use crate::images::Picture;
 
 /// Where an interactive turn ([`super::Ai::run_interactive`]) sends its
@@ -34,10 +35,9 @@ pub(crate) struct Stream {
     pub inbox: Option<Inbox>,
     /// The pictures of the user's message, in order.
     pub images: Arc<[Picture]>,
-    /// Whether a paired app device started the turn in a chat of the app:
-    /// only then may the model's own pictures come back
-    /// ([`Piece::Images`]) and Codex generate them.
-    pub app_chat: bool,
+    /// Only for a paired user's own app chat: the fallback when the bot
+    /// has no stored approvals. Only these turns may also return pictures.
+    pub app_fallback: Option<ApprovalMode>,
 }
 
 /// A user message offered to a running turn. Dropped without an answer, it

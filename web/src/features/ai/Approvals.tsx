@@ -24,7 +24,8 @@ const DESCRIPTIONS: Readonly<Record<ApprovalKind, string>> = {
   mcp: "Using tools of MCP servers and app accounts, and listing the tools of a server run by a command.",
   mcp_setup:
     "Adding MCP servers by address, also when someone asks from Discord or Slack, and choosing which bots use them. Works only with “Manage croffle” on. Auto never signs in for you, and servers on nodes and removals still ask.",
-  computer: "Mouse and keyboard on a node, and all browser use.",
+  computer:
+    "Mouse and keyboard on a node, and browser use. Auto also lets the AI search the web and read pages directly in app chats. On Manual, it must ask to use the browser instead.",
   channels:
     "Risky messages and reactions, uploads, edits, deletions, pins, and platform API calls.",
   soul: "Editing or linking the bot's SOUL.",
@@ -84,8 +85,9 @@ export function Approvals({
       description={
         <>
           Auto runs an allowed action without asking; Manual asks you in the
-          chat first. Neither allows more. Changes apply from the bot&apos;s
-          next action. <PolicyStatus settings={settings} botId={botId} />
+          chat first. Changes apply from the next action, except for direct web
+          access, which is set at the start of each reply.{" "}
+          <PolicyStatus settings={settings} botId={botId} />
         </>
       }
     >

@@ -241,8 +241,10 @@ development container without credentials and are fixed in M7
   are disabled by flag, but the code-mode host stays on: the pinned
   Codex offers dynamic tools only inside its code-mode `exec` tool, an
   isolated JavaScript dispatcher that calls `tools.croffle({action})`.
-  The thread config turns web search, sub-agents, and model listing
-  off; code mode, a clock, and a few message and wait tools remain, so
+  On start and resume the thread config sets `web_search` to `live`
+  [where allowed](#provider-web-search) and `disabled` otherwise.
+  Sub-agents and model listing stay off; code mode, a clock, and a
+  few message and wait tools remain, so
   this is a restricted configuration, not a hard sandbox. Every
   `turn/start`, in a new or resumed thread, carries the engine's
   built-in [memory skill](documents.md#built-in-memory-skill) as an
@@ -303,10 +305,12 @@ development container without credentials and are fixed in M7
 - **Claude Code chat**: one `claude -p --verbose --input-format
   stream-json --output-format stream-json --include-partial-messages`
   process per turn, with `--setting-sources=`, `--disable-slash-commands`,
-  `--permission-mode=dontAsk`, built-in tools off (`--tools=`),
-  `--strict-mcp-config`, and croffle's tool served over the stream-json
-  control channel as `mcp__croffle__croffle`, the only allowed tool;
-  the next turn adds `--resume <session id>`. Every run, resumed or not,
+  `--permission-mode=dontAsk`, `--strict-mcp-config`, and croffle's tool
+  served over the stream-json control channel as `mcp__croffle__croffle`.
+  The only built-ins enabled and allowed are `WebSearch` and `WebFetch`
+  [where allowed](#provider-web-search); otherwise `--tools=` leaves
+  all built-ins off. The next turn adds `--resume <session id>`.
+  Every run, resumed or not,
   adds the built-in
   [memory skill](documents.md#built-in-memory-skill) with
   `--append-system-prompt` and `--system-prompt-snapshot off` (without
@@ -341,6 +345,39 @@ development container without credentials and are fixed in M7
   `result` until it does. Croffle calls are answered while the engine
   keeps reading, so steering never waits for an approval. The idle
   review takes no steering.
+
+### Provider web search
+
+For public research, ask a bot to check current sources. No browser
+service, node or extra API key is needed. Codex can search live and
+open sources through its search tool. Claude Code can search and fetch
+pages. Neither uses the bot's browser profile or opens Screen. For a
+login, navigation or interaction, ask for `/browser` in plain language.
+There is no automatic switch between them.
+
+- Only a paired user's message in a direct chat or private group of
+  their own bots qualifies. Shared rooms, a friend's bot, channels,
+  connected apps, scheduled or other automatic work, isolated runs,
+  reviews, lookups, compaction and helper runs do not.
+- Each acting bot needs **Computer use** on Auto at launch. A saved
+  policy wins over `CROFFLE_APPROVAL_MODE` (default `auto`). Changing
+  it does not reconfigure a running reply, even if you steer it.
+  Manual leaves the provider tools off; it still asks before each
+  `/browser` action. A warm process cannot carry a different web policy
+  into the next launch.
+- Once the CLI reports starting web work, a failure cannot send the
+  request to the next account. Reported operations count toward the
+  reply's [tool limits](#limits), but the request can already have run.
+  A completed operation gives an `ai_tool` step followed by `result`
+  `ok` or `error` `unavailable`. `ok` means no failure was reported.
+  Codex has no reliable success indicator. Only an explicit failure
+  counts as one; missing sources alone do not.
+  `/web` is an event label, not a command.
+- The model is asked to cite original links in its answer. The tool
+  steps show only the [details below](#details-in-a-tool-label), not
+  proof of what was read. Access depends on the provider, account,
+  model and network. Live searches, reads and citations are unverified.
+  See [privacy and network risks](security.md#provider-web-search).
 
 ### Channel tools
 
@@ -419,8 +456,13 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   not count as silence. There is no size cap below 4 MiB
   per reply; long replies are stored as several events.
 - **Too many tool calls.** A reply starts with room for 8 calls across all
-  tools and regains one every 2 seconds, up to 8. An excess call does not
-  run or leave a tool event; the CLI is told to stop and answer with what
+  tools and regains one every 2 seconds, up to 8. A [provider web
+  operation](#provider-web-search) may already have run when reported.
+  Its first excess report ends the reply with `runaway` without a step
+  for that report: the engine cannot refuse the request after the fact.
+  Reported web failures count toward the same four consecutive faults.
+  An excess `croffle` call does not run or leave a tool event; the CLI
+  is told to stop and answer with what
   it has. Even a useful batch can hit this limit. The third refusal in the
   reply, fourth consecutive fault or 201st attempt (including refusals)
   ends the reply with `ai_failed` `runaway`. A denied or forbidden call
@@ -1235,6 +1277,7 @@ when you press Enter or leave it
    change applies to the
    bot's next action that could need approval, even later in a reply
    already running, and never decides a request already waiting.
+   [Provider web search](#provider-web-search) is set at launch instead.
    "Manage croffle", on the same tab, lets the bot ask to look up or change
    croffle's own settings; it is off by default and approves nothing
    ([documents.md](documents.md#agent-tool-manage)).
@@ -1624,6 +1667,7 @@ proposed):
 | `/memory read`, `edit`, `link` | `scope`: `soul`, `user`, `memory`, or `thread` |
 | `/doc context` | `scope`: always `context`; it marks a call whose success is logged as `ok`, which older ones without it are not |
 | `/browser open`, `new_tab`, also `/browser@<node>` | `host`: a public name such as `example.com` or `www.example.com`; one with another subdomain is left out |
+| `/web search`, `/web read` | `query`: checked search text, at most 200 UTF-8 bytes; `sources`: up to five distinct public host names from reported results or the read target |
 
 A `/manage` request has no such object: its approval request, or its `ai_tool`
 when [MCP setup](documents.md#mcp-setup-without-a-card) runs on Auto, is only
@@ -1631,9 +1675,11 @@ when [MCP setup](documents.md#mcp-setup-without-a-card) runs on Auto, is only
 ([0104](adr/0104-the-ai-manages-croffle-itself.md), proposed).
 
 For example `/mcp tools {"service":"Gmail","page":2}` or
-`/browser@3 open {"host":"example.com"}`. Every field is optional: one that
-is unknown or refused by its check is left out, and older events have none.
-The object never holds arguments, answers, IDs, account names, or a whole
+`/web search {"query":"solar eclipse dates","sources":["example.com"]}`.
+Every field is optional: one that is unknown or refused by its check is
+left out. With none, only the label remains. Apart from the checked web
+query the object excludes arguments. It omits answers, IDs and account
+names, and never includes a whole
 address; what the checks do and do not catch is in
 [security.md](security.md#tool-details-in-the-shared-log).
 
@@ -1641,7 +1687,9 @@ The app takes the time of a call from the `created_at_ms` of its `ai_tool`
 and of its `result` or `error`. That is the time between the two entries,
 waiting included, not a measurement of the service. It shows none for
 events without a time, for calls that waited for an approval, and where it
-cannot tell which outcome belongs to the call.
+cannot tell which outcome belongs to the call. `/web` steps show no elapsed
+time: the engine records both events together on the CLI's completion
+report, not when the search or read began.
 
 ## Real sign-in start check (script)
 

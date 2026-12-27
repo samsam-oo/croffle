@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Amended in part by [0199](0199-provider-web-search.md) (proposed):
+  item 2's disabled built-ins have an exception for web research in
+  eligible app chats, not for channel turns or shells.
 - Note: on 2026-12-20 the project owner directed (owner-directed, not
   drafted defaults):
   - channel features are commands the AI agent calls during a chat turn,

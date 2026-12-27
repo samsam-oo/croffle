@@ -336,7 +336,8 @@ pub struct Rooms {
 pub struct Approvals {
     /// Risky `/run`, `/read`, and `/write` node commands.
     pub commands: ApprovalMode,
-    /// Every `/computer` and `/browser` action.
+    /// Every `/computer` and `/browser` action. Auto also permits provider
+    /// web search and source reading at launch in a user-started app chat.
     pub computer: ApprovalMode,
     /// Risky `/say` and `/react` channel text.
     pub channels: ApprovalMode,

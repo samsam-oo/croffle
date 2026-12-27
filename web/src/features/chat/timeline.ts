@@ -1069,7 +1069,10 @@ export function buildTimeline(
         const kind = toolKind(action);
         // A memory step answers only where the engine names its scope.
         const answers = !kind.silent || detail?.scope !== undefined;
-        start(botId, index, answers, event.createdAtMs);
+        // Providers report web steps at completion. Match their outcomes,
+        // but the log has no start time from which to measure a duration.
+        const began = action.startsWith("/web ") ? 0n : event.createdAtMs;
+        start(botId, index, answers, began);
         owe(botId, index, action, kind);
         break;
       }

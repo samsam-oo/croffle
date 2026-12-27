@@ -29,6 +29,15 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Public web research** (proposed [0199](docs/adr/0199-provider-web-search.md)):
+  in direct and group chats a paired user starts with their own bots,
+  each bot with Computer use on Auto at launch can search and read
+  sources through its AI provider. Chat shows reported steps with a
+  checked query and source sites where available. Manual disables those
+  tools rather than asking after the fact. The [bot's browser](README.md#browser-for-bots)
+  still handles interactive and signed-in work. Live provider behavior
+  is unverified. See [operations](docs/ai-engines.md#provider-web-search).
+
 - **Node and channel CLI** (proposed
   [0189](docs/adr/0189-one-cli-for-node-and-channel.md)): `croffle-node`
   is the Cargo package, `croffle` the standalone executable. Use
@@ -1337,7 +1346,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   typed commands and the agent's node and channel requests; what it
   allows runs without reading a policy, and every action that could be
   gated reads the bot's policy afresh, so a change applies to the next
-  action, also within a running turn. Switching to Auto never releases
+  engine action, also within a running turn. Provider web tools are set
+  at launch instead. Switching to Auto never releases
   a pending request. `GET /api/ai/approvals` →
   `{"bots":[{"bot_id","approvals"}]}` lists every bot's effective
   policy in ID order; `POST /api/ai/approvals` `{"bot_id","approvals"}`
@@ -3082,6 +3092,7 @@ These items are not decided. Do not treat any of them as a requirement.
 
 | Item | State | Notes |
 |---|---|---|
+| Provider web search and source reading | proposed | Owner direction, 2026-12-27: enable provider research with visible queries and sources, keeping approvals, audit and the interactive browser. [0199](docs/adr/0199-provider-web-search.md) drafts the launch policy and log limits. Open: separate permission. |
 | Dream across chats | proposed | Independent nightly review per bot, richer evidence, note maintenance and actions on ideas endorsed as a direction 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md), [0164](docs/adr/0164-dream-evidence-and-ideas.md)); defaults, limits and approval flow drafted. |
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
 | Context compaction in direct chats | proposed | Owner direction, 2026-12-27: manage long chats using OpenMausBot as a methodology reference, keeping about six recent turns verbatim. [0191](docs/adr/0191-context-compaction-in-direct-chats.md) drafts the scope, controls, idle timing, fallback and recovery rules. Open: tuning for real account costs and latency. |

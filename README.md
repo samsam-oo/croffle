@@ -293,7 +293,8 @@ Manual, or choose Auto or Manual below it separately for "Commands and
 files", "MCP tools", "MCP setup", "Computer use", "Channel messages",
 "SOUL changes", "Skills", "Schedules", and "Bot handoffs". A change is
 saved at once and applies
-to the bot's next action, even in a reply already running. Bots you
+to the bot's next engine action, even in a reply already running.
+The provider's web tools are set at launch instead (below). Bots you
 never configure follow `CROFFLE_APPROVAL_MODE`: unset (or `auto`) runs
 most actions at once. Asking a friend's bot from a private chat
 [always needs your confirmation](#questions-and-private-requests).
@@ -303,6 +304,19 @@ again so the engine restarts with it; an empty or other value stops the
 engine. Requests already pending stay pending either way, and switching
 to Auto never approves them. See
 [docs/security.md](docs/security.md#approval-mode).
+
+**Search the public web.** In a direct or group chat with your own bots,
+ask for current information and links to the original sources. With
+**Computer use** on Auto (the default), Codex or Claude Code can search
+and read sources without opening the bot's browser or asking first.
+Open the tool steps to see the query and source sites when available.
+Search terms can leave the engine and stay in chat. Avoid private details.
+
+Set **Computer use** to Manual before sending to disable these provider
+tools. Stop a running reply if you need the change now. For signed-in
+sites, clicks or a page you want to watch, ask the bot to use its
+[browser](#browser-for-bots) instead. On Manual it asks before each
+browser action, even a read. See [availability and limits](docs/ai-engines.md#provider-web-search).
 
 **Ask the AI to set croffle up.** First choose which bot may do this: turn on
 Settings → Bots → the bot → Access → "Manage croffle". It is off

@@ -1892,7 +1892,7 @@ async fn group_actions_follow_the_answering_bots_approval_policy() {
     let lead = env.bot;
     let (bea, _) = env.bot("Bea").await;
     let room = env.group(lead, &[lead, bea], "Pair").await;
-    crate::chat::store_approvals(&env.pool, env.device, bea, &["commands"]).await;
+    crate::chat::store_approvals(&env.pool, env.device, bea, &["commands", "computer"]).await;
     let channels = Channels::default();
     let dispatched = |bot_id: i64| -> Result<Option<Action>, Fault> {
         Ok(Some(Action {
@@ -2013,6 +2013,8 @@ async fn group_actions_follow_the_answering_bots_approval_policy() {
         Some(&("ai_tool", "/shell command"))
     );
     assert_eq!(env.answers("alpha").len(), 1);
+    // Only the lead has automatic Computer use in this room.
+    assert_eq!(env.fakes.lines("web-claude-alpha"), ["disabled", "live"]);
     env.finish().await;
 }
 

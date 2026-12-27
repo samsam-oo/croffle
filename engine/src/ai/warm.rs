@@ -33,6 +33,7 @@ struct Key {
     session: i64,
     attempt: Attempt,
     remote: String,
+    web: bool,
 }
 
 impl Key {
@@ -47,6 +48,7 @@ impl Key {
             && self.attempt.model == turn.model
             && self.attempt.effort.as_deref() == turn.effort
             && self.attempt.fast == turn.fast
+            && self.web == turn.web
             && turn.resume == Some(self.remote.as_str())
     }
 }
@@ -158,6 +160,7 @@ impl Ai {
         session: i64,
         attempt: &Attempt,
         remote: &str,
+        web: bool,
     ) {
         let Ok(slot) = SLOTS.try_acquire() else {
             return;
@@ -174,6 +177,7 @@ impl Ai {
         let (tx, _) = mpsc::channel(1);
         let mut turn = Turn::new("", &attempt.model, Some(remote), &tx, self.settings.idle);
         turn.app_chat = true;
+        turn.web = web;
         turn.effort = attempt.effort.as_deref();
         turn.fast = attempt.fast;
         let child = match profile.provider {
@@ -188,6 +192,7 @@ impl Ai {
                 session,
                 attempt: attempt.clone(),
                 remote: remote.to_owned(),
+                web,
             };
             self.warm.put(key, child, helper, slot, expires);
         }
@@ -264,6 +269,7 @@ mod tests {
             bot: 7,
             session: 8,
             remote: "remote".to_owned(),
+            web: false,
             attempt: Attempt {
                 account_id: profile.id,
                 provider: profile.provider,
@@ -278,10 +284,12 @@ mod tests {
     #[test]
     fn stale_account_session_and_launch_flags_do_not_match() {
         let ai = Ai::new(PathBuf::new());
-        let key = key(&ai);
+        let mut key = key(&ai);
+        key.web = true;
         let (tx, _) = mpsc::channel(1);
         let mut turn = Turn::new("new prompt", "model", Some("remote"), &tx, IDLE);
         turn.app_chat = true;
+        turn.web = true;
         turn.effort = Some("high");
         turn.fast = true;
         let mut account = profile();
@@ -295,6 +303,9 @@ mod tests {
         assert!(!key.matches(&ai, &account, 7, &turn));
         account = profile();
         let matches = |turn: &Turn<'_>| key.matches(&ai, &account, 7, turn);
+        turn.web = false;
+        assert!(!matches(&turn));
+        turn.web = true;
         turn.fast = false;
         assert!(!matches(&turn));
         turn.fast = true;

@@ -69,6 +69,13 @@ function failureOf({ action, outcome }: Tool, kind: ToolKind): string | null {
     return null;
   }
   const { text } = outcome;
+  // The provider never sends its page or search results to the chat log.
+  if (action.startsWith("/web ")) {
+    if (outcome.kind === "error") {
+      return text === "unavailable" ? agentErrorMessage(text) : "";
+    }
+    return text === "ok" ? null : "";
+  }
   if (kind.shell !== null) {
     if (outcome.kind === "error") {
       return shellErrorMessage(text);
@@ -259,7 +266,8 @@ function Facts({
   readonly action: string;
   readonly state: State;
 }) {
-  const { service, tool, scope, host, page, continued } = detail;
+  const { service, tool, scope, host, query, sources, page, continued } =
+    detail;
   const memory = scope === undefined ? undefined : scopeName(scope);
   return (
     <dl className="flex min-w-0 flex-col gap-1">
@@ -281,6 +289,14 @@ function Facts({
         <Fact label="Site">
           <PlainText text={host} strict />
         </Fact>
+      )}
+      {query === undefined ? null : (
+        <Fact label="Query">
+          <PlainText text={query} strict />
+        </Fact>
+      )}
+      {sources === undefined ? null : (
+        <Fact label="Sources">{sources.join(", ")}</Fact>
       )}
       {page === undefined ? null : <Fact label="Page">{page}</Fact>}
       {continued === true ? (
@@ -462,6 +478,16 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
   );
 }
 
+function sameSources(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) {
+    return a === b;
+  }
+  return a.length === b.length && a.every((host, i) => host === b[i]);
+}
+
 /** The timeline rebuilds calls, including their outcome and facts, on every event. */
 function sameCall(a: Tool, b: Tool): boolean {
   return (
@@ -484,6 +510,8 @@ function sameCall(a: Tool, b: Tool): boolean {
           a.detail.tool === b.detail.tool &&
           a.detail.scope === b.detail.scope &&
           a.detail.host === b.detail.host &&
+          a.detail.query === b.detail.query &&
+          sameSources(a.detail.sources, b.detail.sources) &&
           a.detail.page === b.detail.page &&
           a.detail.continued === b.detail.continued)))
   );
