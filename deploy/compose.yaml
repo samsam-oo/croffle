@@ -1,6 +1,6 @@
 # Local Docker Compose stack: engine + PostgreSQL + Caddy.
 # Run from the repository root with an env file (see .env.example):
-#   docker compose --env-file .env -f deploy/compose.yaml up --build
+#   docker compose --env-file .env -f deploy/compose.yaml up -d --build
 #
 # The engine image contains the built web UI and serves it at / through the
 # same Caddy ingress as the API, so the app opens at the published address
@@ -14,9 +14,10 @@
 # report choice is preselected on and reports start after a paired user
 # answers the first-use question (see .env.example).
 #
-# Neither image includes Codex or Claude Code. On startup `ai-clis` installs
-# the pinned official releases on the `ai-clis` volume and the engine mounts
-# it read-only. Set INSTALL_CODEX_CLI or INSTALL_CLAUDE_CLI to 0 to disable
+# The engine image includes neither Codex nor Claude Code. On startup
+# `ai-clis` runs the same image to install the pinned official releases on
+# the `ai-clis` volume. The engine mounts it read-only.
+# Set INSTALL_CODEX_CLI or INSTALL_CLAUDE_CLI to 0 to disable
 # that provider's CLI, even when cached. A failed download leaves that CLI
 # unavailable but does not stop the engine. Never redistribute the volume.
 # AI accounts sign in through the CLI from the app's settings; each account's
@@ -51,7 +52,7 @@
 # The optional `https` profile adds `caddy-https` on
 # ${CROFFLE_BIND_ADDR}:8443 with a certificate for `localhost` from Caddy's
 # own local CA (no ACME); `caddy` keeps running next to it:
-#   docker compose --env-file .env -f deploy/compose.yaml --profile https up --build
+#   docker compose --env-file .env -f deploy/compose.yaml --profile https up -d --build
 # Export the local root certificate to trust it explicitly:
 #   docker compose --env-file .env -f deploy/compose.yaml --profile https \
 #     cp caddy-https:/data/caddy/pki/authorities/local/root.crt ./croffle-local-root.crt
@@ -128,13 +129,13 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  # Never try to fetch the local image names. To use prebuilt images,
-  # set both image references and pull explicitly (see .env.example).
+  # Only engine builds the shared image. Neither service pulls it on `up`;
+  # pull a prebuilt image explicitly first (see .env.example).
   ai-clis:
     extends:
       file: compose.ai-clis.yaml
       service: ai-clis
-    image: ${CROFFLE_AI_CLIS_IMAGE:-croffle-ai-clis:local}
+    image: ${CROFFLE_ENGINE_IMAGE:-croffle-engine:local}
 
   engine:
     build:
@@ -248,6 +249,10 @@ services:
     # CLI runs) and a link to it; removed when the turn ends.
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
+      # Hide the installer's shell and tools in the engine only. Debian's
+      # /bin and /sbin point here; engine commands live in /usr/local/bin.
+      - /usr/bin:ro,nosuid,nodev,noexec
+      - /usr/sbin:ro,nosuid,nodev,noexec
     networks:
       - backend
       - egress

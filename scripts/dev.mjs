@@ -13,7 +13,7 @@
 // `pnpm dev` running it runs the engine's CLI in that container; otherwise it
 // starts the database and builds and runs the CLI in a one-off container.
 // Either way it never retries, so each run creates at most one link, and
-// never builds or starts the browser or the AI CLI installer.
+// never runs the AI CLI installer or builds or starts the browser.
 //
 // Compose settings of the shell never apply: the project, env file, and
 // compose file are always passed explicitly, and COMPOSE_* variables and the
@@ -63,8 +63,7 @@ const MANIFESTS = ['Cargo.toml', 'Cargo.lock'];
 const MOUNTS = ['engine', 'proto', 'native', 'node'];
 const DEBOUNCE_MS = 100;
 const STOP_TIMEOUT_MS = 10_000;
-// Compose cancels a build or stops the container (stop grace period
-// included) before this runs out.
+// Compose stops the container (stop grace period included) before this runs out.
 const ENGINE_STOP_TIMEOUT_MS = 30_000;
 const DEV_HOME = devHome();
 const DB_STOP = `docker ${COMPOSE.join(' ')} stop`;
@@ -412,15 +411,16 @@ async function dev() {
   }
   if (stopping) return;
   startBrowser();
-  // Run both dependencies separately: --no-deps on the attached engine
-  // keeps Ctrl-C from stopping the database. Pairing needs only PostgreSQL.
-  await compose('run', '--rm', '-T', '--no-deps', '--build', 'ai-clis');
+  // Build the shared dev image before running its one-shot installer.
+  await compose('build', 'engine');
   if (stopping) return;
-  // Attached: the engine's build and logs appear here, and SIGINT makes
-  // Compose stop the container (or cancel the image build).
+  await compose('run', '--rm', '-T', '--no-deps', 'ai-clis');
+  if (stopping) return;
+  // Attached: SIGINT stops only the engine. --no-deps leaves the database
+  // running and avoids a second installer run.
   engine = spawnGroup(
     'docker',
-    [...COMPOSE, 'up', '--build', '--no-deps', 'engine'],
+    [...COMPOSE, 'up', '--no-build', '--no-deps', 'engine'],
     { env: composeEnv(), stdio: ['ignore', 'inherit', 'inherit'] },
     'SIGINT',
   );

@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-19
 - Deciders: project owner
+- Note (2026-12-27): [0228](0228-one-engine-image.md) (proposed)
+  supersedes only the distroless engine base in item 8.
 - Note: on 2026-12-19 the project owner approved the defaults marked
   "approved for M1" below as defaults for the M1 code. That approval
   does not accept this ADR, or any other ADR, as a whole. The owner also

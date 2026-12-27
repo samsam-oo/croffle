@@ -24,7 +24,7 @@ speak the same protocols. Since M7, the
 [sign-in start check](#real-sign-in-start-check-script) can start and
 cancel the real pinned logins without signing in. It is manual; an
 earlier version passed once on 2026-12-20 against the M7 engine
-image built from this source (both CLIs' prompts, retries, cleanup, and
+image of that date (both CLIs' prompts, retries, cleanup, and
 leak scans; see the script section). No real Codex
 or Claude Code sign-in has been completed, and no real chat, rate limit,
 or quota error has been run as part of this work, so everything after
@@ -781,10 +781,13 @@ when its `work` directory is not empty.
 
 ### With Compose
 
-[Build locally or supply a matching pair of verified images](../README.md#quick-start).
-The engine and the one-shot `ai-clis` installer contain no vendor CLIs.
-`ai-clis` runs before the engine, with no access to AI profiles. On first
-use it fetches each enabled release, verifies it and checks compatibility.
+[Build locally or supply one verified engine image](../README.md#quick-start).
+The `engine` and `ai-clis` services use the same image, selected by
+`CROFFLE_ENGINE_IMAGE` (default `croffle-engine:local`). It contains the
+installer, not the vendor CLIs. The one-shot `ai-clis` container runs the
+installer instead of the engine, with no engine credentials or AI profiles.
+Only it can write the CLI volume. On first use it fetches each enabled
+release, verifies it and checks compatibility.
 It reuses matching installations on the named `ai-clis` volume across
 container replacements. A changed pin requires a matching verified
 installation. Only enabled, current CLIs are exposed on the engine's
@@ -796,8 +799,16 @@ This does not sign out accounts. A failed download or check leaves that
 provider unavailable; the other can still work and the engine can start.
 A healthy engine or successful installer exit does not prove either CLI
 is ready. [Read the installer logs and retry](../README.md#ai-engines-codex-and-claude-code)
-without deleting volumes. For development, pass the same flags in the
-environment of `pnpm dev`; its images are local and its cache is separate.
+without deleting volumes.
+
+The Debian image includes a shell and download tools for installation.
+In the production `engine` container, Compose hides them by mounting
+empty, read-only, non-executable filesystems over `/usr/bin` and
+`/usr/sbin` (also reached through `/bin` and `/sbin`). This restriction
+does not apply to the image run directly or to development. `pnpm dev`
+builds the `dev` target locally as `croffle-engine:dev` for both services
+and keeps a separate CLI cache. Pass the same install flags in its
+environment.
 
 ## Licensing
 
@@ -895,7 +906,14 @@ over a Unix socket, not that network, so no exception is needed.
 
 ## Upgrading an existing stack
 
-**Warning: the upgrade deletes stored AI credentials.** The migration
+**From the two-image preview:** Use `deploy/compose.yaml` and
+`deploy/compose.ai-clis.yaml` from the same revision as the new shared
+engine image. The old engine image cannot run the installer. Remove the
+separate installer image setting from `.env` and follow the
+[local build or prebuilt instructions](../README.md#quick-start).
+Keep the existing volumes; the CLI cache is separate from your logins.
+
+**From before M6: the upgrade deletes imported AI credentials.** The migration
 `0009_ai_profiles.sql` drops the `croffle.accounts` table, so every
 account imported with the former `croffle-engine import` is gone and
 cannot be restored by croffle; sign each account in again in the app
@@ -918,11 +936,10 @@ pg pg_dump --username=postgres --dbname=croffle --format=custom > croffle-before
 # 2. Update the checkout, then edit .env: delete CROFFLE_ACCOUNT_KEY and
 #    compare the rest with .env.example (INSTALL_* now default to 1).
 git pull --ff-only
-# 3. Build both images locally, then recreate the stack. Volumes stay.
+# 3. Recreate the stack with a local build. Volumes stay.
 #    The installer needs network on first start for enabled CLIs.
-dc build engine ai-clis
 dc down
-dc up -d
+dc up -d --build
 curl http://localhost:8080/healthz
 ```
 
@@ -1724,16 +1741,16 @@ device code). Run it from the repository root as your normal user; it
 takes a few minutes with a warm build cache and longer from a cold one:
 
 ```sh
-node scripts/check-ai-login.mjs   # build both images from this checkout
-# Or use two matching local images:
-node scripts/check-ai-login.mjs --image <ENGINE_REF> --ai-clis-image <INSTALLER_REF>
+node scripts/check-ai-login.mjs   # build the engine image from this checkout
+# Or use an existing local engine image:
+node scripts/check-ai-login.mjs --image croffle-engine:local
 ```
 
-Supply both image options or neither. With them the script checks those
-images, not necessarily the current source. Otherwise it builds both
-targets of `deploy/engine.Dockerfile` with temporary local tags and
-removes the tags at the end (`--keep-image` keeps both). In either case
-it installs and checks both CLIs on a fresh Docker volume before login.
+With `--image` the script checks the specified image, not necessarily
+the current source. Otherwise it builds `deploy/engine.Dockerfile` and
+removes the temporary local tag at the end unless you pass `--keep-image`.
+It uses the same image for the installer and engine containers, installing
+and checking both CLIs on a fresh Docker volume before login.
 That volume is disposable even with `--keep-image`. The script does not
 read `.env` or reuse the Compose stack. It uses a throwaway PostgreSQL
 cluster on a Unix socket only, a temporary AI home and a read-only engine
@@ -1766,7 +1783,7 @@ findings are reported as counts and labels. Exit status `0` means every
 check passed, `1` a failed check, `2` a usage error.
 
 **Result (2026-12-20, reported by the maintainer's run on the M7 image
-built from this source):** passed for both CLIs, first start and retry:
+built at the time):** passed for both CLIs, first start and retry:
 Claude Code showed its `claude.ai` link with one opaque value and Codex
 its device page and code; the profile directories were `0700`; the
 second device was refused; `cancel` had removed the directory when it
@@ -1775,7 +1792,7 @@ log, and profile file names held none of the shown values or
 credential-shaped text; and the default bot stayed on Echo. No sign-in
 was completed and no model was asked. Run it again after any change to
 the pinned versions or the login code. That run predates the removal
-of Echo and the separate installer. It does not verify the current script
+of Echo and first-run downloads. It does not verify the current script
 or first-run installation.
 
 What it does not show: that a sign-in completes, that Claude's pasted
@@ -1886,7 +1903,7 @@ sign-in link.
     `claude-1` `signed_in` and `codex-2` `signed_out`, the bot's steps
     under `bot.<id>.ai`, and a count of `0`.
 11. List the directories on the AI volume without extracting anything
-    (the engine image has no shell). Expect one `0700` directory with a
+    (production Compose hides the shell in `engine`). Expect one `0700` directory with a
     32-character hexadecimal name per account, owned by `65532`, plus
     `work`. The tar stream contains the credentials: only list it, never
     save or extract it.

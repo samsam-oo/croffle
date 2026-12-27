@@ -5,11 +5,11 @@
  * (the installer downloads the CLIs; Codex asks OpenAI for a device code).
  *
  *   node scripts/check-ai-login.mjs [--keep-image]
- *   node scripts/check-ai-login.mjs --image <ref> --ai-clis-image <ref>
+ *   node scripts/check-ai-login.mjs --image <ref>
  *
- * By default it builds both images from deploy/engine.Dockerfile into
- * unique local tags removed at the end unless `--keep-image` is given.
- * Alternatively, supply the matching local engine and installer images.
+ * By default it builds deploy/engine.Dockerfile with a unique local tag
+ * removed at the end unless `--keep-image` is given. Alternatively, supply
+ * a local engine image. Both containers run the same inspected image.
  *
  * Everything else is throwaway and private to this run, deleted at the end
  * also after a failure or Ctrl-C:
@@ -120,10 +120,9 @@ const CREDENTIAL_PATTERNS = [
 ];
 
 const USAGE = `usage: node scripts/check-ai-login.mjs [--keep-image]
-   or: node scripts/check-ai-login.mjs --image <ref> --ai-clis-image <ref>
-  --keep-image            keep both locally built images
-  --image <ref>           use an existing local engine image
-  --ai-clis-image <ref>   use its matching local ai-clis installer image
+   or: node scripts/check-ai-login.mjs --image <ref>
+  --keep-image    keep the locally built engine image
+  --image <ref>   use an existing local engine image
 Both modes download and verify both CLIs in a disposable volume.`;
 
 class CheckFailure extends Error {}
@@ -141,26 +140,24 @@ function ok(message) {
 }
 
 function parseArgs(argv) {
-  const options = { image: null, installer: null, keepImage: false };
+  const options = { image: null, keepImage: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--image" || arg === "--ai-clis-image") {
-      const key = arg === "--image" ? "image" : "installer";
+    if (arg === "--image") {
       const ref = argv[(index += 1)];
       if (
-        options[key] ||
+        options.image ||
         !ref ||
         !/^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$/.test(ref)
       )
         return null;
-      options[key] = ref;
+      options.image = ref;
     } else if (arg === "--keep-image") {
       options.keepImage = true;
     } else {
       return null;
     }
   }
-  if (Boolean(options.image) !== Boolean(options.installer)) return null;
   if (options.image && options.keepImage) return null;
   return options;
 }
@@ -387,53 +384,39 @@ function imageEnv(image, key) {
   return image.Config.Env?.find((v) => v.startsWith(prefix))?.slice(prefix.length);
 }
 
-async function prepareImages(state, options) {
-  let { image, installer } = options;
+async function prepareImage(state, options) {
+  let { image } = options;
   if (!image) {
-    const suffix = randomBytes(6).toString("hex");
-    image = `croffle-engine:ai-login-${suffix}`;
-    installer = `croffle-ai-clis:ai-login-${suffix}`;
-    for (const tag of [image, installer]) {
-      say(`building ${tag} from deploy/engine.Dockerfile`);
-      await run(
-        "docker",
-        [
-          "build",
-          "--file",
-          "deploy/engine.Dockerfile",
-          "--tag",
-          tag,
-          ...(tag === installer ? ["--target", "ai-clis"] : []),
-          ".",
-        ],
-        { inherit: true },
-      );
-      if (!options.keepImage) state.builtImages.push(tag);
-    }
+    image = `croffle-engine:ai-login-${randomBytes(6).toString("hex")}`;
+    say(`building ${image} from deploy/engine.Dockerfile`);
+    await run(
+      "docker",
+      ["build", "--file", "deploy/engine.Dockerfile", "--tag", image, "."],
+      { inherit: true },
+    );
+    if (!options.keepImage) state.builtImage = image;
   } else {
-    say("using the supplied local images, not rebuilding from this checkout");
+    say("using the supplied local image, not rebuilding from this checkout");
   }
 
-  const inspect = await run("docker", ["image", "inspect", image, installer]);
-  const [engine, clis] = JSON.parse(inspect.stdout);
+  const inspect = await run("docker", ["image", "inspect", image]);
+  const [engine] = JSON.parse(inspect.stdout);
   if (
-    engine.Architecture !== clis.Architecture ||
-    engine.Architecture !== imageEnv(clis, "TARGETARCH") ||
+    engine.Architecture !== imageEnv(engine, "TARGETARCH") ||
     engine.Config.Entrypoint?.[0] !== "/usr/local/bin/croffle-engine" ||
-    !imageEnv(engine, "PATH")?.split(":").includes(`${CLI_ROOT}/bin`) ||
-    clis.Config.Entrypoint?.[0] !== "/usr/local/libexec/install-ai-clis.sh"
+    !imageEnv(engine, "PATH")?.split(":").includes(`${CLI_ROOT}/bin`)
   )
-    fail("expected matching engine and ai-clis images for the same platform");
+    fail("expected a croffle engine image with CLI support for its architecture");
   const pins = {
-    codex: imageEnv(clis, "CODEX_CLI_VERSION"),
-    claude: imageEnv(clis, "CLAUDE_CLI_VERSION"),
+    codex: imageEnv(engine, "CODEX_CLI_VERSION"),
+    claude: imageEnv(engine, "CLAUDE_CLI_VERSION"),
   };
   for (const [cli, pin] of Object.entries(pins)) {
     if (!pin || !/^\d+\.\d+\.\d+$/.test(pin))
-      fail(`installer image has no valid ${cli} version pin`);
+      fail(`engine image has no valid ${cli} version pin`);
   }
-  // Use the inspected IDs even if a local tag changes during the downloads.
-  return { engine: engine.Id, installer: clis.Id, pins };
+  // Use the inspected ID even if the local tag changes during the downloads.
+  return { id: engine.Id, pins };
 }
 
 // Only one container runs at a time. Record it before creation so cleanup
@@ -460,12 +443,14 @@ function containerArgs(state, installing = false) {
       : [
           `--user=${process.getuid()}:${process.getgid()}`,
           "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777",
+          "--tmpfs=/usr/bin:ro,noexec,nosuid,nodev",
+          "--tmpfs=/usr/sbin:ro,noexec,nosuid,nodev",
           `${mount},readonly,volume-nocopy`,
         ]),
   ];
 }
 
-async function installClis(state, { engine, installer, pins }) {
+async function installClis(state, { id, pins }) {
   say("downloading and verifying both CLIs in a throwaway volume");
   state.volume = `croffle-ai-login-${randomBytes(12).toString("hex")}`;
   await run("docker", ["volume", "create", state.volume]);
@@ -474,9 +459,11 @@ async function installClis(state, { engine, installer, pins }) {
     [
       ...containerArgs(state, true),
       "--rm",
+      "--entrypoint=/usr/local/libexec/install-ai-clis.sh",
+      "--no-healthcheck",
       "--env=INSTALL_CODEX_CLI=1",
       "--env=INSTALL_CLAUDE_CLI=1",
-      installer,
+      id,
     ],
     { quiet: true },
   );
@@ -493,7 +480,7 @@ async function installClis(state, { engine, installer, pins }) {
         "--network=none",
         "--env=HOME=/tmp",
         `--entrypoint=${CLI_ROOT}/bin/${cli}`,
-        engine,
+        id,
         "--version",
       ],
       { allowFailure: true, quiet: true },
@@ -901,12 +888,12 @@ async function check(state, options) {
   state.keyDir = join(state.dir, "ai.secrets");
   await mkdir(state.keyDir, { mode: 0o700 });
 
-  const images = await prepareImages(state, options);
-  await installClis(state, images);
+  const image = await prepareImage(state, options);
+  await installClis(state, image);
   say("starting a throwaway PostgreSQL on a private Unix socket");
   await startPostgres(state);
   say("starting the engine container");
-  await startEngine(state, images.engine);
+  await startEngine(state, image.id);
   ok("engine healthy on a loopback-only port");
   await checkGeneratedKey(state);
 
@@ -991,7 +978,8 @@ async function cleanup(state) {
       clean = false;
     }
   }
-  for (const tag of state.builtImages) {
+  const tag = state.builtImage;
+  if (tag) {
     const removed = await run("docker", ["image", "rm", tag], {
       allowFailure: true,
     });
@@ -1017,7 +1005,7 @@ async function main() {
     console.error(USAGE);
     return 2;
   }
-  const state = { secrets: [], builtImages: [] };
+  const state = { secrets: [] };
   let cleaning = null;
   const stop = (status) => {
     cleaning ??= cleanup(state).finally(() => process.exit(status));

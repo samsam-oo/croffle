@@ -16,7 +16,9 @@
 # out when nothing in the stack may connect out.
 # Pass it on every command that creates containers, after deploy/compose.yaml:
 #   docker compose --env-file .env -f deploy/compose.yaml \
-#     -f deploy/compose.isolated.yaml up -d
+#     -f deploy/compose.isolated.yaml up -d --build
+# For a prebuilt engine, pull it first as in .env.example and use --no-build
+# instead of --build.
 # Switching an existing stack between isolated and default changes the
 # network, which Docker cannot do in place: run `down` (without --volumes, so
 # databases and logins stay) with the files the stack was started with, then

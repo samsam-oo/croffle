@@ -37,8 +37,8 @@ verify_sha256() {
     fi
 }
 
-# Distroless cc-debian13 has glibc, libgcc and libstdc++ only. Never use
-# ldd (or run a compatibility probe) until after integrity verification.
+# Allow only glibc, libgcc and libstdc++, not extra libraries pulled in by
+# installer tools. Run ldd and compatibility probes only after verification.
 check_libraries() {
     status=0
     report=$(ldd "$1" 2>&1) || status=$?

@@ -12,8 +12,8 @@
 #     builds from an export of HEAD, so the bundled corresponding source is
 #     exactly what the binaries were built from:
 #       - croffle via image/vm/node.Dockerfile;
-#       - croffle-engine:local and croffle-ai-clis:local via
-#         deploy/engine.Dockerfile (neither contains vendor AI CLIs);
+#       - croffle-engine:local via deploy/engine.Dockerfile, shared by
+#         the engine and CLI installer (no vendor AI CLIs);
 #       - every third-party image in deploy/compose.yaml, pulled by the
 #         digest pinned in <file> (one `<image>:<tag>@sha256:<digest>` per
 #         line, `#` comments allowed, one per third-party image). Get a
@@ -81,12 +81,11 @@ require_fresh() {
 	[[ ! -e $1 && ! -L $1 ]] || fail "$1 already exists; choose a new output path"
 }
 
-# Only third-party images need pins. The VM always uses the two local builds,
-# not image overrides from the build machine.
+# Only third-party images need pins. Both croffle services use the local
+# engine build, not an image override from the build machine.
 compose_images() {
 	sed -n 's/^[[:space:]]*image:[[:space:]]*\([^[:space:]#]*\).*$/\1/p' "$repo_root/deploy/compose.yaml" |
-		grep -Fvx -e '${CROFFLE_ENGINE_IMAGE:-croffle-engine:local}' \
-			-e '${CROFFLE_AI_CLIS_IMAGE:-croffle-ai-clis:local}' | LC_ALL=C sort -u
+		grep -Fvx '${CROFFLE_ENGINE_IMAGE:-croffle-engine:local}' | LC_ALL=C sort -u
 }
 
 # Prints the validated pins, one `<ref>@sha256:<hex>` per line.
@@ -101,6 +100,10 @@ read_pins() {
 			fail 'malformed pin; expected <image>:<tag>@sha256:<64 hex digits>'
 		ref=${BASH_REMATCH[1]}
 		grep -Fqx -- "$ref" <<<"$refs" || fail "pin for an image deploy/compose.yaml does not use: $ref"
+		case $ref in
+		postgres:* | caddy:*) ;;
+		*) fail "unsupported VM image: $ref" ;;
+		esac
 		if grep -Fqx -- "$ref" <<<"$pinned"; then
 			fail "duplicate pin: $ref"
 		fi
@@ -111,11 +114,6 @@ read_pins() {
 		grep -Fqx -- "$ref" <<<"$pinned" || fail "missing pin for $ref"
 	done <<<"$refs"
 	printf '%s' "$out"
-}
-
-archive_name() {
-	local name=${1%%:*}
-	printf '%s\n' "${name##*/}"
 }
 
 cmd_artifacts() {
@@ -141,11 +139,6 @@ cmd_artifacts() {
 	esac
 	require_fresh "$out"
 	pins=$(read_pins "$pins_file")
-	while IFS= read -r pin; do
-		case $(archive_name "${pin%@*}") in
-		engine | ai-clis) fail 'a third-party image may not overwrite a local image archive' ;;
-		esac
-	done <<<"$pins"
 
 	[[ -z $(git -C "$repo_root" status --porcelain --untracked-files=normal) ]] ||
 		fail 'the git tree is not clean; commit first so the bundled source matches the binaries'
@@ -164,8 +157,6 @@ cmd_artifacts() {
 	# Export only this build, not other variants stored under a local tag.
 	docker build --platform "$platform" -f "$ctx/deploy/engine.Dockerfile" \
 		-t croffle-engine:local --output "type=docker,dest=$out/images/engine.tar" "$ctx"
-	docker build --platform "$platform" -f "$ctx/deploy/engine.Dockerfile" \
-		--target ai-clis -t croffle-ai-clis:local --output "type=docker,dest=$out/images/ai-clis.tar" "$ctx"
 	docker build --platform "$platform" -f "$ctx/image/vm/node.Dockerfile" \
 		--output "type=local,dest=$tmp/node" "$ctx"
 	install -m 0755 "$tmp/node/croffle" "$out/croffle"
@@ -173,7 +164,7 @@ cmd_artifacts() {
 	while IFS= read -r pin; do
 		ref=${pin%@*}
 		digest_ref=${ref%:*}@${pin#*@}
-		name=$(archive_name "$ref")
+		name=${ref%:*}
 		docker pull --platform "$platform" "$digest_ref"
 		docker tag "$digest_ref" "$ref"
 		docker image save --output "$out/images/$name.tar" "$ref"
@@ -193,9 +184,9 @@ cmd_artifacts() {
 	cat >"$out/SOURCE" <<EOF
 croffle bundle built from git commit $commit.
 
-The engine and web app in images/engine.tar and the installer scripts in
-images/ai-clis.tar are licensed under AGPL-3.0-or-later
-(LICENSES/AGPL-3.0-or-later.txt). Neither image includes Codex or Claude Code.
+The engine, web app and installer scripts in images/engine.tar are licensed
+under AGPL-3.0-or-later (LICENSES/AGPL-3.0-or-later.txt). The image includes
+neither Codex nor Claude Code.
 The standalone croffle CLI, the engine's channel helper and the VM definition
 are licensed under Apache-2.0 (LICENSES/Apache-2.0.txt). Their corresponding
 source and that of the engine, web app and installer are in

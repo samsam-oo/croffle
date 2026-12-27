@@ -615,10 +615,11 @@ prints a summary of the gates that passed. Gates, in order:
   outside the repository, saves screenshots there, with the sign-in link
   and code masked; nothing is written into the repository.
 - **Real sign-in start check (manual, not a gate).**
-  `node scripts/check-ai-login.mjs` builds the engine and installer
-  images, installs the pinned CLIs on a disposable volume, and starts
-  and cancels their real logins in a throwaway
-  container, database, and AI home, without signing in (see
+  `node scripts/check-ai-login.mjs` builds one engine image or uses an
+  existing local one with `--image croffle-engine:local`. It runs the
+  installer and engine in separate containers from that image, installs
+  the pinned CLIs on a disposable volume, and starts and cancels their
+  real logins with a throwaway database and AI home, without signing in (see
   [ai-engines.md](ai-engines.md#real-sign-in-start-check-script)). It
   needs Docker and network, so `pnpm quality` does not run it; a passing
   `pnpm quality` says nothing about the real CLIs.
@@ -1390,8 +1391,8 @@ real-provider verification separately; do not use production data.
   Composio For You account (tests use synthetic keys and mocks only), and any
   real Slack, Discord, Telegram, or telemetry endpoint, notification gateway,
   APNs, browser push service, or phone are not covered. Starting
-  the Compose stack (with or without egress), building the engine and
-  installer images, downloading the real AI CLIs, building or booting
+  the Compose stack (with or without egress), building the shared engine
+  image, downloading the real AI CLIs, building or booting
   the VM image, and bundling the native shell are not gates;
   `docker compose ... config` validation and any local run are reported
   separately (see [security.md](security.md#implementation-boundaries)).
