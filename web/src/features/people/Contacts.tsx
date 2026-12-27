@@ -179,13 +179,6 @@ function Directory({
             <p className="font-medium">
               {key ? "No matching friends" : "No friends yet"}
             </p>
-            <p className="text-sm text-muted-foreground">
-              {key
-                ? "Try another name or use Add friend to send a request."
-                : incoming.length > 0
-                  ? "Accept a request above to start chatting."
-                  : "Choose Add friend to send a request by @username."}
-            </p>
             {key ? (
               <Button
                 variant="ghost"

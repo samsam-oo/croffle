@@ -49,7 +49,7 @@ export function MembersPage({
   return (
     <SettingsPage
       title="Members"
-      description="Manage who can use this server. Each member has a private workspace."
+      description="Each member has a private workspace."
       action={
         <Button
           size="sm"

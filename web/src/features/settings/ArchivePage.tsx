@@ -248,26 +248,15 @@ export function ArchivePage({
   }
 
   return (
-    <SettingsPage
-      title="Archived chats"
-      description="Closed chats and archived folders of every bot. Nothing here is deleted."
-    >
+    <SettingsPage title="Archived chats">
       <SettingsSection
         id={ARCHIVE_ID}
         // Search waits for the list, unless it cannot load while offline.
         busy={tree === undefined && online}
         description={
-          <>
-            Restoring puts a chat or folder back in the chat list where it was.
-            {canRestore || items.length === 0 ? null : (
-              <>
-                {" "}
-                <span role="status">
-                  Connect to the engine to restore chats.
-                </span>
-              </>
-            )}
-          </>
+          canRestore || items.length === 0 ? undefined : (
+            <span role="status">Connect to the engine to restore chats.</span>
+          )
         }
       >
         <SettingsGroup layout="list">

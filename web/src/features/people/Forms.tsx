@@ -86,25 +86,22 @@ export function RoomForm({
             flex w-full flex-col gap-2 rounded-xl bg-surface-raised p-3
           "
         >
-          <p className="text-sm text-muted-foreground">
-            Your engine will connect to
-          </p>
+          <p className="text-sm text-muted-foreground">Room host</p>
           <bdi dir="ltr" className="font-mono wrap-anywhere">
             {origin}
           </bdi>
           <p className="text-sm">
-            The host controls room history and member names. Verify this address
-            with the person who invited you.
+            Verify this address. The host controls history and member names.
           </p>
         </div>
       ) : null}
       <p className="wrap-anywhere">
-        Everyone in the room sees your profile name (
+        Everyone sees your name (
         <bdi>
           <PlainText text={profile.name} strict />
         </bdi>
-        ), account identity, any bot you bring and every message. The host can
-        invite more people until the room starts.
+        ), account ID, {bot !== null ? "bot and " : "and "}messages.
+        {joining ? " Others can join until the room starts." : null}
       </p>
       <div className="flex w-full flex-wrap items-center gap-2">
         <span className="font-medium">Bring a bot</span>
@@ -130,9 +127,8 @@ export function RoomForm({
         <div className="flex w-full flex-col gap-2 rounded-xl bg-warning/10 p-3">
           <p className="font-medium">Anyone in this room can ask your bot.</p>
           <p className="text-sm">
-            It uses your AI account and can reason with private memory. It may
-            reveal private information, even with sharing instructions. Choose
-            No bot to keep it out of this room.
+            Replies use your AI quota and may reveal private memory, even with
+            instructions.
           </p>
           <Checkbox
             checked={allowBots}

@@ -212,9 +212,6 @@ function EmptyConversation({
         >
           No bots yet
         </h2>
-        <p className="text-center text-sm text-muted-foreground">
-          Create a bot or open Friends to add someone.
-        </p>
         <CreateBotDialog
           engineKey={engine.key}
           ai={ai}

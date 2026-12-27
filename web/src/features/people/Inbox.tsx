@@ -208,12 +208,6 @@ function Question({
       <blockquote className="text-base wrap-anywhere whitespace-pre-wrap">
         <PlainText text={item.question} strict />
       </blockquote>
-      <p className="text-sm text-muted-foreground">
-        {directReview
-          ? "You can review this question, not the rest of the chat. Your edits stay private until you send a reply."
-          : "Private review. Your edits stay here until you send a reply to everyone."}{" "}
-        Declining shares no draft or explanation.
-      </p>
       {mode === "bot" ? (
         <div className="flex flex-wrap gap-2">
           <Button
@@ -252,15 +246,14 @@ function Question({
       )}
       {mode === "instructions" ? (
         <p className="text-sm text-muted-foreground">
-          Tell me what to say. Your AI provider sees the instructions. You’ll
-          review the draft before anyone else sees the reply.
+          Your AI provider sees these instructions.
         </p>
       ) : (
         <Audience local={local} />
       )}
       {mode === "bot" && previewed ? (
         <p role="status" className="text-sm text-muted-foreground">
-          Preview only. Edit the reply before sending.
+          Preview · Not sent
         </p>
       ) : null}
       <ReviewField
@@ -302,13 +295,11 @@ function Question({
       {saveRule ? (
         <>
           <p className="text-sm text-muted-foreground">
+            Send this reply and save a private rule for{" "}
             <bdi>
               <PlainText text={bot} strict />
             </bdi>{" "}
-            {directReview
-              ? "will send this reply and follow the new rule only in this chat. It won’t apply to other bots."
-              : "will send this reply and follow the new rule for everyone in this room, not just the person who asked."}{" "}
-            The rule stays private.
+            {directReview ? "in this chat only." : "for everyone in this room."}
           </p>
           <ReviewField
             label={

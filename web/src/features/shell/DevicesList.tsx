@@ -37,8 +37,6 @@ import {
   cn,
 } from "../../ui";
 
-export const DEVICES_DESCRIPTION = "Select a device to manage its access.";
-
 /** The full date and time, for a device's details. */
 const exact = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",

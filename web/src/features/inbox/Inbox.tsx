@@ -393,7 +393,7 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
         <p role="status" className="text-base font-medium">
           {unreadOnly ? "No unread items" : empty[filter]}
         </p>
-        {filtered ? (
+        {filtered && (
           <Button
             variant="secondary"
             size="sm"
@@ -404,10 +404,6 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
           >
             Show all activity
           </Button>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            Replies, mentions and requests will appear here.
-          </p>
         )}
       </div>
     );

@@ -1461,10 +1461,9 @@ describe("Friends", () => {
     const { user, sent, select, review, resolve } = await openAdditions(true);
     await select(/Guide.*@bo_here/u);
     await review();
-    expect(document.body).toHaveTextContent(/full chat history/u);
-    expect(document.body).toHaveTextContent(
-      /owner still can.t read this chat/u,
-    );
+    const dialog = screen.getByRole("dialog", { name: "Add people or bots" });
+    expect(dialog).toHaveAccessibleDescription(/only their own exchanges/u);
+    expect(dialog).toHaveAccessibleDescription(/owner can.t read this chat/u);
     await user.click(screen.getByRole("button", { name: "Add bots" }));
     expect(sent.slice(1)).toEqual([
       {
@@ -1491,8 +1490,10 @@ describe("Friends", () => {
     const { user, sent, select, review, resolve } = await openAdditions(true);
     await select(/Bo.*@bo_here/u);
     await review();
-    expect(document.body).toHaveTextContent(
-      /No messages from this private chat will be copied/u,
+    expect(
+      screen.getByRole("dialog", { name: "Add people or bots" }),
+    ).toHaveAccessibleDescription(
+      /Separate group with the bot owner.*No private messages will be copied/u,
     );
     await user.click(
       screen.getByRole("button", { name: "Start separate group" }),
@@ -1515,7 +1516,7 @@ describe("Friends", () => {
   });
 
   it.each(["direct", "reopen", "delegated"] as const)(
-    "opens the right chat and explains who can read it when asking a friend's bot (%s)",
+    "opens the right chat and identifies shared messages when asking a friend's bot (%s)",
     async (ask) => {
       const user = userEvent.setup();
       const contact = {
@@ -1557,11 +1558,10 @@ describe("Friends", () => {
       const button = pane.getByRole("button", {
         name: direct ? "Ask Scout 1:1" : "Ask Scout Shared chat",
       });
-      expect(button).toHaveAccessibleDescription(
-        direct
-          ? /confirm.*@bo_here sees that question, not the chat/u
-          : /@bo_here can read every message/u,
-      );
+      if (!direct)
+        expect(button).toHaveAccessibleDescription(
+          /@bo_here can read every message/u,
+        );
       await user.click(button);
       expect(
         await screen.findByRole("textbox", {
@@ -1651,9 +1651,7 @@ describe("Friends", () => {
       pane.getByRole("button", { name: "Ask Scout (1) 1:1" }),
     ).toBeEnabled();
     const open = pane.getByRole("button", { name: "Ask multiple bots" });
-    expect(open).toHaveAccessibleDescription(
-      /confirm.*@bo_here sees that question, not the chat/u,
-    );
+    expect(pane.getByText(/Private.*@bo_here/u)).toBeVisible();
     open.focus();
     await user.keyboard("{Enter}{Tab}[Space]");
     expect(
@@ -1861,7 +1859,9 @@ describe("Friends", () => {
         name: "Share bots with @bo_here",
       });
       expect(dialog).toHaveTextContent(/private memory/iu);
-      expect(dialog).toHaveTextContent(/\bAI\b/u);
+      expect(dialog).toHaveTextContent(/AI quota/u);
+      expect(dialog).toHaveTextContent(/Only @bo_here can ask/u);
+      expect(dialog).toHaveTextContent(/stop sharing/iu);
       const picker = within(dialog);
       expect(picker.queryByRole("checkbox")).toBeNull();
       expect(picker.queryByRole("textbox")).toBeNull();

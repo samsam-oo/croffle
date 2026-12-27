@@ -48,7 +48,7 @@ function Members({
         <span className="text-sm text-muted-foreground">
           {status === "open"
             ? `${String(members.length)} of 8`
-            : "Everyone here can see every message."}
+            : "All messages visible to everyone"}
         </span>
       </div>
       <ul className="flex flex-col gap-3">
@@ -112,10 +112,7 @@ function Invitation({ local, busy, submit }: Controls) {
   const field = useRef<HTMLInputElement>(null);
   return (
     <div className="flex flex-col items-start gap-2">
-      <p>
-        Send a separate invite privately to each person. Each works once for 10
-        minutes.
-      </p>
+      <p>Share privately · One use · 10 minutes</p>
       {code !== "" ? (
         <>
           <Input
@@ -176,9 +173,8 @@ function Lobby({
     <>
       <p className="text-muted-foreground">
         {host
-          ? "Invite up to seven people. Starting locks this member list and ends all invites."
-          : "Waiting for the host to start. More people can join until then."}{" "}
-        Everyone will see all messages.
+          ? "Starting locks membership and ends all invites."
+          : "Waiting for the host to start. Others can still join."}
       </p>
       {host && room.members.length < 8 ? <Invitation {...props} /> : null}
       <Members local={local} thread={thread} />
@@ -290,24 +286,16 @@ function Instructions({
   return (
     <>
       <p id={hint} className="text-sm wrap-anywhere text-muted-foreground">
-        Tell{" "}
-        <bdi>
-          <PlainText
-            text={roomBotLabel(local.room.members, local.me, botId)}
-            strict
-          />
-        </bdi>{" "}
-        what it can share here. Your AI provider sees these instructions, not
-        other members.{" "}
-        {local.local ? "Your rules for each friend still apply. " : ""}
-        Instructions can’t guarantee privacy.
+        Your AI provider sees these rules, not other members.{" "}
+        {local.local ? "Friend rules still apply. " : ""}
+        Privacy isn’t guaranteed.
       </p>
       <Textarea
         aria-labelledby={heading}
         aria-describedby={hint}
         rows={2}
         maxLength={4097}
-        placeholder="Share when I’m free, but not what’s on my calendar."
+        placeholder="What can this bot share here?"
         value={rules}
         disabled={busy}
         aria-invalid={long}
@@ -326,10 +314,7 @@ function Instructions({
       ) : null}
       {changed ? (
         <>
-          <p role="alert">
-            Sharing settings changed. Copy any edits you want to keep before
-            reloading.
-          </p>
+          <p role="alert">Sharing changed. Copy your edits before reloading.</p>
           <Button
             variant="secondary"
             onClick={() => {
@@ -387,10 +372,9 @@ function DirectDetails({
         </ul>
       ) : null}
       <p className="text-muted-foreground">
-        {bots.length > 1
-          ? "Each bot can use only its own exchanges from this chat. Messages go to all bots unless you start with specific @mentions. Their owner can’t see the chat in croffle."
-          : "You’re chatting one-to-one with this bot. Its owner can’t see the chat in croffle."}{" "}
-        Only questions you choose to share go to them for review.
+        {bots.length > 1 ? "Each bot sees only its own exchanges. " : null}
+        The owner’s AI processes messages, but the owner sees only questions you
+        approve.
       </p>
     </div>
   );
@@ -404,8 +388,8 @@ function CloseRoom({ local, busy, submit }: Controls) {
     <div className="flex flex-col gap-3 text-sm">
       <p>
         {direct
-          ? "Close this chat? You can still read past messages, but you can’t send new ones here."
-          : "Close this room for everyone? This stops new messages and bot access. It cannot recall copies of past messages."}
+          ? "Close this chat? Past messages stay readable."
+          : "Close for everyone? Messaging and bot access end here. Past copies remain."}
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -556,7 +540,7 @@ export function Room({
                       truncate text-xs font-normal text-muted-foreground
                     "
                   >
-                    {bots > 1 ? `${String(bots)} bots · ` : null}
+                    Private · {bots > 1 ? `${String(bots)} bots · ` : null}
                     Shared by{" "}
                     <bdi>
                       <PlainText text={thread.directOwner} strict />

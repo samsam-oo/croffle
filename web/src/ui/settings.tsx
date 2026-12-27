@@ -21,7 +21,7 @@ export function SettingsPage({
   children,
 }: {
   readonly title: string;
-  readonly description: string;
+  readonly description?: string;
   /** One page-level action beside the title, such as "Add account". */
   readonly action?: ReactNode;
   /**
@@ -69,14 +69,16 @@ export function SettingsPage({
           >
             {title}
           </h3>
-          <p
-            className="
-              text-base leading-normal text-muted-foreground
-              max-sm:order-1 max-sm:basis-full
-            "
-          >
-            {description}
-          </p>
+          {description === undefined ? null : (
+            <p
+              className="
+                text-base leading-normal text-muted-foreground
+                max-sm:order-1 max-sm:basis-full
+              "
+            >
+              {description}
+            </p>
+          )}
         </div>
         {action === undefined ? null : (
           <div className="flex shrink-0 items-center gap-2">{action}</div>
