@@ -1,11 +1,17 @@
 import { BotPlus, Plus } from "lucide-react";
-import { useCallback, useId, useState, type SubmitEvent } from "react";
+import {
+  useCallback,
+  useId,
+  useState,
+  type ReactElement,
+  type SubmitEvent,
+} from "react";
 import type { AiView } from "../ai/ChatAi";
 import {
   Button,
+  CreationDialogContent,
   Dialog,
   DialogClose,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -14,6 +20,7 @@ import {
   Input,
 } from "../../ui";
 import { Problem } from "../settings/Problem";
+import { useWide } from "../shell/useWide";
 import type { BotImport } from "./botImport";
 import { BotImportFields } from "./BotImportFields";
 import { BotModelFields, useBotModelChoice } from "./BotModelFields";
@@ -117,7 +124,9 @@ function CreateBotForm({
       {/* Leave space for focus outlines without indenting the fields. */}
       <div
         className="
-          -m-1 min-h-0 scroll-p-1 overflow-y-auto overscroll-contain p-1
+          -m-1 min-h-0 scroll-p-1 overflow-y-auto p-1
+          max-lg:min-h-16
+          lg:overscroll-contain
         "
       >
         <fieldset disabled={saving} className="flex min-w-0 flex-col gap-4">
@@ -145,7 +154,14 @@ function CreateBotForm({
               }}
             />
             {problem === null ? null : (
-              <p id={errorId} role="alert" className="text-xs text-destructive">
+              <p
+                id={errorId}
+                role="alert"
+                className="
+                  text-xs text-destructive
+                  max-lg:text-base
+                "
+              >
                 {problem}
               </p>
             )}
@@ -162,7 +178,8 @@ function CreateBotForm({
       <DialogFooter
         className="
           shrink-0
-          max-sm:grid max-sm:grid-cols-2
+          max-lg:grid max-lg:grid-cols-2
+          max-lg:*:text-base
         "
       >
         <DialogClose asChild>
@@ -191,6 +208,7 @@ export function CreateBotDialog({
   disabled,
   triggerLabel = "New bot",
   trigger = "button",
+  children,
 }: {
   readonly engineKey: string;
   readonly ai: AiView;
@@ -199,9 +217,43 @@ export function CreateBotDialog({
   readonly disabled: boolean;
   readonly triggerLabel?: string;
   readonly trigger?: "button" | "icon" | "quiet";
+  /** Move the trigger between toolbar rows without remounting the form. */
+  readonly children?: (trigger: ReactElement) => ReactElement;
 }) {
+  const wide = useWide();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const button = (
+    <DialogTrigger asChild>
+      {trigger === "icon" ? (
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={triggerLabel}
+          disabled={disabled}
+        >
+          <Plus aria-hidden="true" className="size-4" />
+        </Button>
+      ) : trigger === "quiet" ? (
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={triggerLabel}
+          title={triggerLabel}
+          disabled={disabled}
+          className="rounded-md"
+        >
+          <BotPlus aria-hidden="true" className="size-4" />
+        </Button>
+      ) : (
+        <Button variant="outline" size="sm" disabled={disabled}>
+          <Plus aria-hidden="true" className="size-4" />
+          {triggerLabel}
+        </Button>
+      )}
+    </DialogTrigger>
+  );
 
   return (
     <Dialog
@@ -210,35 +262,13 @@ export function CreateBotDialog({
         if (!saving) setOpen(next);
       }}
     >
-      <DialogTrigger asChild>
-        {trigger === "icon" ? (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={triggerLabel}
-            disabled={disabled}
-          >
-            <Plus aria-hidden="true" className="size-4" />
-          </Button>
-        ) : trigger === "quiet" ? (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={triggerLabel}
-            title={triggerLabel}
-            disabled={disabled}
-            className="ml-auto rounded-md"
-          >
-            <BotPlus aria-hidden="true" className="size-4" />
-          </Button>
-        ) : (
-          <Button variant="outline" size="sm" disabled={disabled}>
-            <Plus aria-hidden="true" className="size-4" />
-            {triggerLabel}
-          </Button>
-        )}
-      </DialogTrigger>
-      <DialogContent
+      {children ? children(button) : button}
+      <CreationDialogContent
+        wide={wide}
+        aria-busy={saving}
+        onDismiss={() => {
+          if (!saving) setOpen(false);
+        }}
         className="
           max-h-full recipient-width gap-4 overflow-hidden
           max-sm:p-4
@@ -255,8 +285,8 @@ export function CreateBotDialog({
         }}
       >
         <DialogHeader className="shrink-0">
-          <DialogTitle>New bot</DialogTitle>
-          <DialogDescription>
+          <DialogTitle className="max-lg:text-xl">New bot</DialogTitle>
+          <DialogDescription className="max-lg:text-base">
             Visible on all your paired devices.
           </DialogDescription>
         </DialogHeader>
@@ -272,7 +302,7 @@ export function CreateBotDialog({
             setOpen(false);
           }}
         />
-      </DialogContent>
+      </CreationDialogContent>
     </Dialog>
   );
 }

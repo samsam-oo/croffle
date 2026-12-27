@@ -37,6 +37,11 @@ iOS app or a short vibration where supported. Checking or unchecking
 entries in **New chat** or **Share bots**, changing Inbox filters and
 changing a chat's model, effort or **Fast** setting also request this
 feedback. Physical feedback is unverified.
+Below 64rem, **New chat** floats at the bottom right above the tab bar.
+**Organize**, **New bot** (icon only), **New folder** and **Chat list
+options** sit beside the **Chats** heading, with search below.
+Like the **New chat** picker, **New bot** and **New folder** open as bottom
+sheets on mobile. At 64rem and up, both open in centered dialogs.
 On phones, **Unread only** sits beside the **Inbox** title. Back from a
 conversation opened there restores the Inbox view and filter. Tap a private
 group chat's title or bot count to see all bots and the lead
