@@ -483,6 +483,7 @@ export function Room({
   navigation,
   notifications,
   notice,
+  posting = false,
   inbox: review,
   onReview,
   request,
@@ -496,6 +497,7 @@ export function Room({
   readonly navigation?: ReactNode;
   readonly notifications?: ReactNode;
   readonly notice?: ReactNode;
+  readonly posting?: boolean;
   readonly inbox: boolean;
   readonly onReview: (open: boolean) => void;
   readonly request?: string | null;
@@ -618,7 +620,7 @@ export function Room({
             api={api}
             local={local}
             bots={available}
-            busy={busy || api.busy}
+            blocked={(busy || api.busy) && !posting}
           />
         ) : null}
         {notifications}
