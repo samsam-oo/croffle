@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useState } from "react";
 
 import { Button, cn, Input } from "../../ui";
-import { openThread } from "../people/People";
+import type { ChatTree } from "../connection";
+import { openThread, roomInArchive } from "../people/People";
 import { suggestChat, type ChatSuggestion } from "../people/api";
 import { freshChat, type PeopleApi, type Seat } from "../people/types";
 import { ExistingChat } from "./ExistingChat";
@@ -16,6 +17,7 @@ interface Audience {
 /** Only opens a conversation. There is no access to the private composer. */
 export function SharedStart({
   engineKey,
+  tree,
   people,
   picks,
   bots,
@@ -26,6 +28,7 @@ export function SharedStart({
   onName,
 }: {
   readonly engineKey: string;
+  readonly tree: ChatTree | undefined;
   readonly people: PeopleApi;
   readonly picks: readonly FriendPick[];
   readonly bots: Recipients;
@@ -85,6 +88,12 @@ export function SharedStart({
     };
   }, [audience]);
 
+  const suggestion = match?.audience === audience ? match.room : null;
+  const archived = useMemo(
+    () => suggestion !== null && roomInArchive(tree, suggestion.id),
+    [tree, suggestion],
+  );
+
   function start() {
     if (!audience) return;
     setError(null);
@@ -140,12 +149,12 @@ export function SharedStart({
           {error.message}
         </p>
       ) : null}
-      {match?.audience === audience ? (
+      {suggestion !== null && !archived ? (
         <ExistingChat
-          title={match.room.title}
+          title={suggestion.title}
           disabled={people.busy}
           onOpen={() => {
-            openThread(match.room.id);
+            openThread(suggestion.id);
           }}
         />
       ) : null}

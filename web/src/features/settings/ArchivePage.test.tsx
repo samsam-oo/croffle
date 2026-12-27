@@ -26,9 +26,15 @@ it("keeps history available while the bot archive loads or cannot restore", () =
     page({
       chats: [],
       folders: [{ id: 1, title: "Work", archived: true }],
+      rooms: [
+        { id: 1, roomId: "a".repeat(32), folderId: 1 },
+        { id: 2, roomId: "b".repeat(32), folderId: 1 },
+      ],
     }),
   );
-  expect(screen.getByRole("button", { name: "Restore Work" })).toBeDisabled();
+  const restore = screen.getByRole("button", { name: "Restore Work" });
+  expect(restore).toBeDisabled();
+  expect(restore).toHaveAccessibleDescription("Folder · 1 chat");
   expect(history).toBeEnabled();
 });
 
@@ -47,6 +53,11 @@ it("lists only the outermost archives and counts chats each restore reveals", ()
       { id: 2, title: "Plans", parentId: 1, archived: false },
       { id: 3, title: "Old", parentId: 2, archived: true },
     ],
+    rooms: [
+      { id: 10, roomId: "a".repeat(32), folderId: 2 },
+      { id: 11, roomId: "b".repeat(32), folderId: 3 },
+      { id: 12, roomId: "c".repeat(32) },
+    ],
     chats: [
       { ...chat, id: 10, title: "Pinned", pinned: true },
       { ...chat, id: 11, title: "Done", archived: true },
@@ -61,7 +72,7 @@ it("lists only the outermost archives and counts chats each restore reveals", ()
   const { rerender } = render(<ArchivePage {...props} tree={tree} />);
   expect(screen.getByRole("button")).toHaveAccessibleName("Restore Work");
   expect(screen.getByRole("button")).toHaveAccessibleDescription(
-    "Folder · 1 chat",
+    "Folder · 2 chats",
   );
 
   const folders = tree.folders.map((folder) =>
@@ -71,7 +82,7 @@ it("lists only the outermost archives and counts chats each restore reveals", ()
   expect(screen.getAllByRole("button")).toHaveLength(2);
   expect(
     screen.getByRole("button", { name: "Restore Old" }),
-  ).toHaveAccessibleDescription("Folder · 1 chat · In Work › Plans");
+  ).toHaveAccessibleDescription("Folder · 2 chats · In Work › Plans");
   expect(
     screen.getByRole("button", { name: "Restore Done" }),
   ).toHaveAccessibleDescription("Chat · Research · In Work › Plans");

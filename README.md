@@ -986,13 +986,12 @@ like tabs, in an order you set and your devices share (proposed
   anything in a room. You can drop anywhere across the list,
   even in the indent beside nested chats. A line shows where it will go.
   To swap places with an adjacent chat, drop on its center.
-  **Shared rooms** stay at the top level. For example, if a folder
-  comes first, then group chats A and B, drag A to the top edge of the
-  folder to get A, the folder, then B. You can also drag rooms past
-  one another or past private chats. You can't put a shared room in a
-  folder, pin it, rename it or archive it. Groups with only your own
-  bots work like other private chats.
-  To move a private chat or folder, drop it on the top third of a
+  **Shared rooms** move into and out of folders and subfolders just
+  like private chats. To bring a room back to the main list, drop it
+  before or after a top-level row. You can't pin, rename or individually
+  archive a shared room. Groups with only your own bots work like other
+  private chats.
+  To move a chat, room or folder, drop it on the top third of a
   folder row to place it before that folder, the middle third to move
   it inside, or the bottom third to place it after the folder and all
   its contents. Dropping in the gap after an expanded folder's
@@ -1007,21 +1006,26 @@ like tabs, in an order you set and your devices share (proposed
   the chat's folder: it returns there when you unpin it.
 - **Organize** puts folders above chats in the main list and inside
   every folder, even when no chats need filing. "Pinned" stays first.
-  Folders keep their relative order. Shared rooms and private chats
-  left at the top level keep their order relative to one another.
+  At each level, folders keep their relative order. So do shared rooms
+  and private chats together after filing.
   Organize never files shared rooms or sends their details to the helper.
   You can reorder the list again afterward.
   The first press only reveals "Organize"; press again to run it, or
   press Escape or elsewhere to cancel. Organize also files related loose
-  chats into existing or new top-level folders using the helper model
-  (see below). It doesn't refile chats already in folders, pinned chats
-  or chats you moved yourself. "Undo" reverses both filing and ordering,
+  bot chats into matching folders up to eight levels deep. One chat can
+  join an existing folder. A new folder needs at least two chats and
+  always starts at the top level. Organize skips chats already in folders,
+  pinned or archived chats, channel-only chats and chats you moved yourself.
+  "Undo" reverses both filing and ordering,
   even if only the order changed. Use it before the notice disappears.
 - **Archive** removes a private bot chat from the list and search
   without deleting it. Use the archive icon on its row or, on a phone
   or touch screen, "Archive" in "Actions for <title>". "Undo" in the
   notice or Settings → Other → Archived chats brings it
   back; until then it cannot be opened.
+  Archiving a folder hides its whole branch, including shared rooms,
+  until you restore the folder. It doesn't close those rooms or hide
+  them from anyone else.
 
 On wide screens, **Back**, **Forward**, **Recent pages** (the clock),
 and **Search chats** share the top row with the Croffle logo, **Organize**,
@@ -1065,8 +1069,9 @@ its quota:
 - for Organize, up to 150 loose chats' titles, up to 3 bot names per chat,
   and the start of the first and up to 2 latest messages you wrote, at
   most 200 characters each. The helper also gets topic keywords from
-  across those chats, top-level folder titles and keywords from the
-  titles of recent chats directly in those folders, not their messages.
+  across those chats, full folder paths (including parent names) and
+  keywords from the titles of recent bot chats directly in those folders,
+  not their messages. Folder data takes up to 8 KiB of the 64 KiB request.
 
 The engine saves up to 6 keywords per loose chat to reuse until you write
 again. It picks them from your messages locally, without another AI request

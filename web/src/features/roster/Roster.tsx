@@ -89,31 +89,39 @@ const BRIEF_MS = 3000;
 
 const NO_CHATS: ReadonlySet<number> = new Set();
 
-function matchingThreads(threads: readonly SharedThread[], query: string) {
-  if (query.trim() === "") return threads;
-  const words = searchKey(query).split(/\s+/u);
-  return threads.filter((thread) =>
-    words.every((word) => thread.search.includes(word)),
-  );
-}
+const NO_THREADS: readonly SharedThread[] = [];
 
 /**
  * A people poll can see a new room before the tree has its ordering ID.
  * Show it immediately, and request one refresh for each new batch. An older
  * engine may never supply IDs, even as the threads and tree keep updating.
  */
-function useUnmappedRooms(
+function useRosterRooms(
   engine: Engine,
-  threads: readonly SharedThread[] | undefined,
+  threads: readonly SharedThread[],
+  mappings: ChatTree["rooms"],
   rooms: ReadonlyMap<number, SharedThread>,
 ) {
-  const missing = useMemo(() => {
-    if (threads === undefined || threads.length === rooms.size) return;
-    const byId = new Map<string, SharedThread>();
-    for (const thread of threads) byId.set(thread.id, thread);
-    for (const thread of rooms.values()) byId.delete(thread.id);
-    return byId;
-  }, [threads, rooms]);
+  // A room under an archived folder is mapped but absent from the explorer.
+  // It must not come back as a new room at the root or in search.
+  const byThread = useMemo(() => {
+    const index = new Map<string, NonNullable<ChatTree["rooms"]>[number]>();
+    if (mappings !== undefined) {
+      for (const room of mappings) index.set(room.roomId, room);
+    }
+    return index;
+  }, [mappings]);
+  const { visible, missing } = useMemo(() => {
+    if (threads.length === rooms.size) return { visible: threads };
+    const missing = new Map<string, SharedThread>();
+    const visible = threads.filter((thread) => {
+      const room = byThread.get(thread.id);
+      if (room !== undefined) return rooms.has(room.id);
+      missing.set(thread.id, thread);
+      return true;
+    });
+    return { visible, missing: missing.size === 0 ? undefined : missing };
+  }, [threads, rooms, byThread]);
   const requested = useRef<typeof missing>(undefined);
   const ready = engine.status === "online" && engine.tree !== undefined;
   const { refresh } = engine;
@@ -129,7 +137,7 @@ function useUnmappedRooms(
       }
     }
   }, [ready, missing, refresh]);
-  return missing;
+  return { byThread, visible, missing };
 }
 
 /** What the last change did, and how to take it back. */
@@ -218,8 +226,8 @@ function treeKeys(
  * can be undone from the notice they leave at the bottom of the list;
  * that no chats were related goes away by itself.
  * Rows open chats; their actions rename, pin, and archive.
- * Dragging reorders rows, moves chats and folders, and pins or unpins
- * chats; shared rooms only reorder at the top level. See `useTreeDrag`.
+ * Dragging reorders rows and moves chats, shared rooms and folders.
+ * Only private chats can be pinned or unpinned. See `useTreeDrag`.
  * A line ends the pinned chats: a chat
  * dropped just above it or on their heading is pinned, one dropped just
  * below it or on the free space under the list unpinned, and neither moves
@@ -385,19 +393,34 @@ export function Roster({
     () => explore(tree, bots, states, shared?.threads),
     [tree, bots, states, shared?.threads],
   );
-  const unmapped = useUnmappedRooms(engine, shared?.threads, explorer.rooms);
-  useUnreadBadge(appBadge, explorer.chats, unread, shared?.threads);
+  const {
+    byThread,
+    visible: threads,
+    missing: unmapped,
+  } = useRosterRooms(
+    engine,
+    shared?.threads ?? NO_THREADS,
+    tree.rooms,
+    explorer.rooms,
+  );
+  useUnreadBadge(appBadge, explorer.chats, unread, threads);
   const folderUnread = useMemo(() => {
     const totals = new Map<number, number>();
-    for (const [chatId, count] of unread) {
-      const chat = explorer.chats.get(chatId);
-      if (chat === undefined || chat.pinned) continue;
-      for (const { id } of folderChain(explorer.folders, chat.folderId)) {
+    const add = (folderId: number | null | undefined, count: number) => {
+      for (const { id } of folderChain(explorer.folders, folderId)) {
         totals.set(id, (totals.get(id) ?? 0) + count);
       }
+    };
+    for (const [chatId, count] of unread) {
+      const chat = explorer.chats.get(chatId);
+      if (chat !== undefined && !chat.pinned) add(chat.folderId, count);
+    }
+    for (const thread of explorer.rooms.values()) {
+      if (thread.unread > 0)
+        add(byThread.get(thread.id)?.folderId, thread.unread);
     }
     return totals;
-  }, [explorer, unread]);
+  }, [explorer, unread, byThread]);
   const names = useMemo(
     () => new Map(bots.map((bot) => [bot.id, bot.name])),
     [bots],
@@ -438,16 +461,47 @@ export function Roster({
     onReveal?.();
   });
 
-  // A newly opened chat reveals its whole path.
-  const [revealed, setRevealed] = useState(selectedId);
-  if (revealed !== selectedId) {
-    setRevealed(selectedId);
-    const folder =
-      selectedId === null
+  const roomFolder = (id: string) => {
+    const folderId = byThread.get(id)?.folderId;
+    return folderId === undefined ? undefined : explorer.folders.get(folderId);
+  };
+
+  // Reveal the whole path, including when a room's mapping arrives after
+  // the user has opened it. Closing a folder by hand still sticks.
+  const selected = shared?.selected ?? selectedId;
+  const section =
+    typeof selected === "string"
+      ? roomFolder(selected)?.id
+      : selected === null
         ? null
-        : explorer.sectionOf({ kind: "chat", id: selectedId });
-    if (typeof folder === "number") toggle(folder, true);
+        : explorer.sectionOf({ kind: "chat", id: selected });
+  const [revealed, setRevealed] = useState({ selected, section });
+  if (revealed.selected !== selected || revealed.section !== section) {
+    setRevealed({ selected, section });
+    if (typeof section === "number") toggle(section, true);
   }
+
+  const openRoom = (id: string, focusComposer = false) => {
+    if (shared === undefined) return;
+    if (selected === id && typeof section === "number") toggle(section, true);
+    if (focusComposer) shared.open(id, true);
+    else shared.open(id);
+  };
+
+  const matchingThreads = (text: string) => {
+    if (text.trim() === "") return threads;
+    const words = searchKey(text).split(/\s+/u);
+    return threads.filter((thread) => {
+      let label = thread.search;
+      const folderId = byThread.get(thread.id)?.folderId;
+      if (folderId !== undefined) {
+        for (const folder of folderChain(explorer.folders, folderId)) {
+          label += `\n${searchKey(folder.title)}`;
+        }
+      }
+      return words.every((word) => label.includes(word));
+    });
+  };
 
   /** The archived row and the one to focus in its place once it is gone. */
   const leaving = useRef<{
@@ -706,20 +760,27 @@ export function Roster({
   const roomRow = (thread: SharedThread, item?: ChatRoot) => {
     if (shared === undefined) return null;
     const { id, title, summary, unread, pending } = thread;
-    const open = () => {
-      shared.open(id);
-    };
+    const folder = roomFolder(id);
     return (
       <TreeRow
         key={`shared:${id}`}
         rowKey={item === undefined ? `shared:${id}` : itemKey(item)}
+        parentKey={
+          item !== undefined && folder !== undefined
+            ? folderKey(folder.id)
+            : undefined
+        }
         title={title}
         owner={compact ? summary : undefined}
         current={shared.selected === id}
         selectedRef={selectedRef}
         unread={unread}
         state={pending ? "asking" : "idle"}
-        description={summary}
+        description={
+          item === undefined && folder !== undefined
+            ? `${summary}. In ${folder.title}`
+            : summary
+        }
         details={
           compact
             ? undefined
@@ -728,12 +789,17 @@ export function Roster({
         icon={<ThreadAvatar thread={thread} large={!compact} />}
         {...(item === undefined ? {} : dragOf(item))}
         onActivate={(mouseClick) => {
-          if (mouseClick) shared.open(id, true);
-          else open();
+          openRoom(id, mouseClick);
         }}
         onQuick={openQuick}
         actions={() => [
-          { label: "Open chat", icon: MessageSquare, onSelect: open },
+          {
+            label: "Open chat",
+            icon: MessageSquare,
+            onSelect: () => {
+              openRoom(id);
+            },
+          },
         ]}
       />
     );
@@ -826,6 +892,7 @@ export function Roster({
         {open ? (
           children.length === 0 ? (
             <li
+              data-drop-into={key}
               className="
                 p-2 text-xs text-muted-foreground
                 max-lg:text-base
@@ -888,20 +955,20 @@ export function Roster({
         });
       }
     }
-    if (shared !== undefined) {
-      for (const thread of matchingThreads(shared.threads, text)) {
-        places.push({
-          key: `chat:shared/${thread.id}`,
-          title: thread.title,
-          kind: "shared",
-          thread,
-          unread: thread.unread,
-          draft: false,
-          open: (mouseClick) => {
-            shared.open(thread.id, mouseClick);
-          },
-        });
-      }
+    for (const thread of matchingThreads(text)) {
+      const folder = roomFolder(thread.id);
+      places.push({
+        key: `chat:shared/${thread.id}`,
+        title: thread.title,
+        ...(folder === undefined ? {} : { detail: folder.title }),
+        kind: "shared",
+        thread,
+        unread: thread.unread,
+        draft: false,
+        open: (mouseClick) => {
+          openRoom(thread.id, mouseClick);
+        },
+      });
     }
     for (const chat of search(
       explorer,
@@ -930,10 +997,7 @@ export function Roster({
     return places;
   };
 
-  const sharedResults =
-    results === null || shared === undefined
-      ? []
-      : matchingThreads(shared.threads, query);
+  const sharedResults = results === null ? NO_THREADS : matchingThreads(query);
   const pinned = results === null ? rowsOf("pinned") : [];
   const roots = explorer.items("loose");
   const loose = results === null ? rowsOf("loose", roots) : [];
@@ -1129,7 +1193,7 @@ export function Roster({
           admin={shared?.admin === true}
           bar={navigationBar}
           chats={explorer.chats}
-          threads={shared?.threads}
+          threads={threads}
           names={names}
           searchRef={searchRef}
           find={find}

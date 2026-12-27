@@ -3836,8 +3836,8 @@ describe("chat tree", () => {
       { op: "move", kind: "folder", id: 4, folder_id: -1 },
       { op: "move", kind: "folder", id: 4, folder_id: 5 },
       { op: "move", kind: "bot", id: 4, folder_id: 5 } as unknown as TreeChange,
+      { op: "move", kind: "room", id: 1, folder_id: 0 },
       ...([
-        { op: "move", kind: "room", id: 1, folder_id: 5 },
         { op: "pin", kind: "room", id: 1, pinned: true },
         { op: "rename", kind: "room", id: 1, title: "Work" },
         { op: "archive", kind: "room", id: 1, archived: true },
@@ -3941,6 +3941,8 @@ describe("chat tree", () => {
       [a, { ...b, id: 3 }],
       [a, { ...b, room_id: a.room_id }],
       [a, { ...b, room_id: "invalid" }],
+      [a, { ...b, folder_id: 0 }],
+      [a, { ...b, folder_id: null }],
     ]) {
       route(
         "GET",
@@ -4183,6 +4185,65 @@ describe("dropping chats before the engine answers", () => {
     await posts[1]?.answer(409, refusal("conflict"));
     await expect(refused).resolves.toBe("conflict");
     expect(state().tree).toMatchObject({ order: saved, rooms: links });
+  });
+
+  it("moves a room into a subfolder and back, rolling back a refused move alone", async () => {
+    const other = { id: 2, roomId: "b".repeat(32), folderId: 2 };
+    const loose = { id: 1, roomId: "a".repeat(32) };
+    const nested = { ...loose, folderId: 1 };
+    const replyRooms = (inside: boolean) =>
+      JSON.stringify({
+        chats: [chatRow(1)],
+        folders: [
+          { id: 2, title: "Work", archived: false },
+          { id: 1, title: "Team", archived: false, parent_id: 2 },
+        ],
+        rooms: [
+          { id: 2, room_id: other.roomId, folder_id: 2 },
+          { id: 1, room_id: loose.roomId, ...(inside ? { folder_id: 1 } : {}) },
+        ],
+        order: [
+          { kind: "folder", id: 2 },
+          { kind: "room", id: 1 },
+          { kind: "folder", id: 1 },
+          { kind: "chat", id: 1 },
+          { kind: "room", id: 2 },
+        ],
+      });
+    route("GET", TREE, 200, replyRooms(false));
+    const { engine, state } = await online();
+    const initial = state().tree;
+    const filed = { ...initial, rooms: [other, nested] };
+    const posts = hold("POST");
+    const move = { op: "move", kind: "room", id: 1, folder_id: 1 } as const;
+    const out = { ...move, folder_id: null };
+
+    const saving = engine.changeTree(move);
+    expect(state().tree).toStrictEqual(filed);
+    await settle();
+    expect(posts[0]?.body).toEqual(move);
+    route("GET", TREE, 200, replyRooms(true));
+    await posts[0]?.answer(200, `{"id":1}`);
+    await expect(saving).resolves.toBe(1);
+    expect(state().tree).toStrictEqual(filed);
+
+    const reads = hold("GET");
+    const refused = outcome(engine.changeTree(out));
+    expect(state().tree).toStrictEqual(initial);
+    await settle();
+    await posts[1]?.answer(409, refusal("conflict"));
+    await expect(refused).resolves.toBe("conflict");
+    expect(state().tree).toStrictEqual(filed);
+
+    const back = engine.changeTree(out);
+    expect(state().tree?.rooms).toStrictEqual([other, loose]);
+    await settle();
+    expect(posts[2]?.body).toEqual(out);
+    await reads[0]?.answer(200, replyRooms(true));
+    await posts[2]?.answer(200, `{"id":1}`);
+    await reads[1]?.answer(200, replyRooms(false));
+    await expect(back).resolves.toBe(1);
+    expect(state().tree).toStrictEqual(initial);
   });
 
   it("moves folders optimistically without moving the same-numbered chat or allowing cycles", async () => {

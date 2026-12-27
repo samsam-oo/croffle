@@ -242,22 +242,27 @@ interface Applied {
   readonly id: number;
 }
 
+function visible(
+  byId: ReadonlyMap<number, ChatFolder>,
+  parent: number | null,
+): boolean {
+  while (parent !== null) {
+    const folder = byId.get(parent);
+    if (!folder || folder.archived) return false;
+    parent = folder.parentId ?? null;
+  }
+  return true;
+}
+
 /** Only exchange visible siblings' slots in the shared manual order. */
 function foldersFirst(
   order: readonly ChatRoot[],
-  folders: readonly ChatFolder[],
+  byId: ReadonlyMap<number, ChatFolder>,
   chats: readonly ChatRoom[],
+  rooms: ChatTree["rooms"],
 ): readonly ChatRoot[] {
-  const byId = new Map(folders.map((folder) => [folder.id, folder]));
-  const rooms = new Map(chats.map((chat) => [chat.id, chat]));
-  const visible = (parent: number | null) => {
-    while (parent !== null) {
-      const folder = byId.get(parent);
-      if (!folder || folder.archived) return false;
-      parent = folder.parentId ?? null;
-    }
-    return true;
-  };
+  const byChat = new Map(chats.map((chat) => [chat.id, chat]));
+  const byRoom = rooms && new Map(rooms.map((room) => [room.id, room]));
   const slots = new Map<number | null, number[]>();
   for (const [at, item] of order.entries()) {
     let parent: number | null;
@@ -266,13 +271,15 @@ function foldersFirst(
       if (!folder || folder.archived) continue;
       parent = folder.parentId ?? null;
     } else if (item.kind === "room") {
-      parent = null;
+      const room = byRoom?.get(item.id);
+      if (!room) continue;
+      parent = room.folderId ?? null;
     } else {
-      const chat = rooms.get(item.id);
+      const chat = byChat.get(item.id);
       if (!chat || chat.archived || chat.pinned) continue;
       parent = chat.folderId;
     }
-    if (!visible(parent)) continue;
+    if (!visible(byId, parent)) continue;
     const siblings = slots.get(parent);
     if (siblings) siblings.push(at);
     else slots.set(parent, [at]);
@@ -304,6 +311,7 @@ function organize(demo: Demo): Applied {
   let { chats, folders, order } = demo;
   const moved = new Map<number, number>();
   const created: number[] = [];
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
   for (const [title, filed] of FILING) {
     const loose = chats.filter(
       (chat) =>
@@ -314,17 +322,26 @@ function organize(demo: Demo): Applied {
         !demo.placed.includes(chat.id),
     );
     if (loose.length === 0) continue;
-    let folderId = folders.find(
-      (folder) =>
-        folder.parentId === undefined &&
-        folder.title === title &&
-        !folder.archived,
-    )?.id;
+    let folderId: number | undefined;
+    let ambiguous = false;
+    for (const folder of folders) {
+      if (folder.title !== title || !visible(byId, folder.id)) continue;
+      if (folder.parentId === undefined) {
+        folderId = folder.id;
+        ambiguous = false;
+        break;
+      }
+      ambiguous = folderId !== undefined;
+      folderId = folder.id;
+    }
+    if (ambiguous) continue;
     if (folderId === undefined) {
       if (loose.length < 2) continue;
       folderId = nextId(folders);
       created.push(folderId);
-      folders = [...folders, { id: folderId, title, archived: false }];
+      const folder = { id: folderId, title, archived: false };
+      byId.set(folderId, folder);
+      folders = [...folders, folder];
       order = [{ kind: "folder", id: folderId }, ...order];
     }
     const target = folderId;
@@ -333,7 +350,7 @@ function organize(demo: Demo): Applied {
       loose.includes(chat) ? { ...chat, folderId: target } : chat,
     );
   }
-  order = foldersFirst(order, folders, chats);
+  order = foldersFirst(order, byId, chats, demo.rooms);
   if (moved.size === 0 && order === demo.order) return { demo, id: 0 };
   const id = demo.organized + 1;
   return {
@@ -461,6 +478,15 @@ function applyChange(
         };
       }
       if (!isFolder(change.folder_id)) return "invalid";
+      if (change.kind === "room") {
+        if (!demo.rooms?.some((room) => room.id === change.id))
+          return "invalid";
+        const { rooms } = place(demo, change);
+        return {
+          demo: rooms && rooms !== demo.rooms ? { ...demo, rooms } : demo,
+          id: change.id,
+        };
+      }
       const moved = edit(change.id, { folderId: change.folder_id });
       return moved === "invalid"
         ? moved
@@ -491,6 +517,10 @@ function applyChange(
         restored.some(
           (chat) =>
             chat.folderId !== null && undo.created.includes(chat.folderId),
+        ) ||
+        demo.rooms?.some(
+          (room) =>
+            room.folderId !== undefined && undo.created.includes(room.folderId),
         )
       ) {
         return "conflict";

@@ -71,8 +71,12 @@ export interface ChatRoot {
 export interface ChatTree {
   readonly chats: readonly ChatRoom[];
   readonly folders: readonly ChatFolder[];
-  /** Private order IDs paired with the room IDs used by People. */
-  readonly rooms?: readonly { readonly id: number; readonly roomId: string }[];
+  /** Private placements paired with People room IDs. Loose rooms omit folderId. */
+  readonly rooms?: readonly {
+    readonly id: number;
+    readonly roomId: string;
+    readonly folderId?: number;
+  }[];
   readonly order?: readonly ChatRoot[];
 }
 
@@ -83,8 +87,8 @@ export interface ChatTree {
  * has the same bots. `reorder` puts item `kind` `id` just before or `after`
  * item `target_kind` `target_id` and leaves its folder alone, which `move`
  * changes; `folder_id` null means outside every folder. Shared rooms
- * stay at the root and only participate in `reorder`. `organize` files
- * loose chats by topic, puts folders first among siblings and answers the ID that
+ * only participate in `move` and `reorder`. `organize` files loose bot
+ * chats by topic, puts folders first among siblings and answers the ID that
  * `undo_organize` takes back, or 0 when it changed nothing.
  */
 export type TreeChange =
@@ -112,7 +116,7 @@ export type TreeChange =
     }
   | {
       readonly op: "move";
-      readonly kind: "chat" | "folder";
+      readonly kind: ChatRoot["kind"];
       readonly id: number;
       readonly folder_id: number | null;
     }

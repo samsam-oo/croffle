@@ -257,6 +257,9 @@ function Unavailable({
   );
 }
 
+const ARCHIVED_FOLDER =
+  "This chat is in an archived folder. Restore the folder in Settings to open the chat.";
+
 /** Settings lists an archived folder before any archived chat inside it. */
 function archiveExplanation(
   tree: ChatTree,
@@ -272,7 +275,7 @@ function archiveExplanation(
   if (archive.hiddenFolder(chat.folderId)) {
     return chat.archived
       ? "This chat and its folder are archived. Restore the folder first, then the chat in Settings."
-      : "This chat is in an archived folder. Restore the folder in Settings to open the chat.";
+      : ARCHIVED_FOLDER;
   }
   return "This chat is archived. Restore it in Settings to open it.";
 }
@@ -700,8 +703,12 @@ export function Workspace({
   if (visited !== reached) {
     setVisited(reached);
   }
-  const missing = tree !== null && linked !== reached;
-  const explanation = missing ? archiveExplanation(tree, bots, linked) : null;
+  const missing = tree !== null && (people.archived || linked !== reached);
+  const explanation = people.archived
+    ? ARCHIVED_FOLDER
+    : missing
+      ? archiveExplanation(tree, bots, linked)
+      : null;
   const page =
     tree === null || missing || people.active || inInbox
       ? route
@@ -1612,7 +1619,7 @@ export function Workspace({
             inboxActive ? null : (
               inboxContent
             )
-          ) : peoplePane ? (
+          ) : peoplePane && !people.archived ? (
             <PaneContent
               key={people.room ?? page}
               fades={arrival.motion === "fade"}
@@ -1657,11 +1664,13 @@ export function Workspace({
               {missing ? (
                 <Unavailable
                   title={
-                    decision
-                      ? "Request unavailable"
-                      : viewer !== null
-                        ? "Screen unavailable"
-                        : "Message unavailable"
+                    people.archived
+                      ? "Chat unavailable"
+                      : decision
+                        ? "Request unavailable"
+                        : viewer !== null
+                          ? "Screen unavailable"
+                          : "Message unavailable"
                   }
                 >
                   <p className="text-center text-sm text-muted-foreground">
