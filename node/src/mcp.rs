@@ -13,6 +13,7 @@
 //! | `read_file_chunk` | `{path, offset, length}` | [`FILES`]   |
 //! | `discover_bot_import` | `{}`             | [`FILES`]      |
 //! | `list_bot_import` | `{folder, history}`   | [`FILES`]      |
+//! | `read_bot_import_chunk` | `{folder, path, history, offset, length}` | [`FILES`] |
 //! | `write_file` | `{path, content}`         | [`FILES`]       |
 //! | `computer`   | `{action}` (see below)    | [`SCREEN`]      |
 //! | `computer_observe` | `{action}` (see below) | [`SCREEN`]   |
@@ -342,6 +343,17 @@ fn tools(scopes: u32, computer_configured: bool, browser_configured: bool) -> Ve
             }), &["folder"]),
         }));
         tools.push(json!({
+            "name": "read_bot_import_chunk",
+            "description": "Read a recognized bot import file from a hidden installation.",
+            "inputSchema": object(json!({
+                "folder": {"type": "string", "enum": crate::managed::Home::BOT_FOLDERS},
+                "path": text("Path relative to the installation folder"),
+                "history": {"type": "boolean"},
+                "offset": {"type": "integer", "minimum": 0},
+                "length": {"type": "integer", "minimum": 1, "maximum": 524288}
+            }), &["folder", "path", "history", "offset", "length"]),
+        }));
+        tools.push(json!({
             "name": "read_file_chunk",
             "description": "Read a bounded raw byte chunk from a file by relative path.",
             "inputSchema": object(json!({
@@ -451,6 +463,7 @@ async fn call(
     let (scope, denied) = match name {
         "shell" => (SHELL, "shell scope is not granted on this node"),
         "read_file"
+        | "read_bot_import_chunk"
         | "read_file_chunk"
         | "write_file"
         | "list_bot_import"
@@ -497,12 +510,9 @@ async fn call(
                 crate::ops::list_bot_import(root, folder, history).await,
             ))
         }
-        "read_file_chunk" => {
-            if arguments.len() != 3
-                || arguments
-                    .keys()
-                    .any(|key| !["path", "offset", "length"].contains(&key.as_str()))
-            {
+        "read_file_chunk" | "read_bot_import_chunk" => {
+            let import = name == "read_bot_import_chunk";
+            if arguments.len() != if import { 5 } else { 3 } {
                 return Err(Fault::Params("invalid file range"));
             }
             let path = arguments
@@ -519,7 +529,19 @@ async fn call(
                 .and_then(|n| usize::try_from(n).ok())
                 .filter(|n| (1..=512 * 1024).contains(n))
                 .ok_or(Fault::Params("invalid file length"))?;
-            let bytes = crate::ops::read_bytes(root, path, offset, length).await;
+            let bytes = if import {
+                let folder = arguments
+                    .get("folder")
+                    .and_then(Value::as_str)
+                    .ok_or(Fault::Params("invalid bot import folder"))?;
+                let history = arguments
+                    .get("history")
+                    .and_then(Value::as_bool)
+                    .ok_or(Fault::Params("invalid bot import history option"))?;
+                crate::ops::read_bot_import_chunk(root, folder, path, history, offset, length).await
+            } else {
+                crate::ops::read_bytes(root, path, offset, length).await
+            };
             Ok(Answer::File(bytes))
         }
         "write_file" => {
@@ -785,6 +807,7 @@ mod tests {
             [
                 "discover_bot_import",
                 "list_bot_import",
+                "read_bot_import_chunk",
                 "read_file_chunk",
                 "read_file",
                 "write_file"
@@ -799,6 +822,7 @@ mod tests {
                 "shell",
                 "discover_bot_import",
                 "list_bot_import",
+                "read_bot_import_chunk",
                 "read_file_chunk",
                 "read_file",
                 "write_file"
@@ -811,6 +835,7 @@ mod tests {
                 "shell",
                 "discover_bot_import",
                 "list_bot_import",
+                "read_bot_import_chunk",
                 "read_file_chunk",
                 "read_file",
                 "write_file",
@@ -823,6 +848,7 @@ mod tests {
             [
                 "discover_bot_import",
                 "list_bot_import",
+                "read_bot_import_chunk",
                 "read_file_chunk",
                 "read_file",
                 "write_file",
@@ -836,6 +862,7 @@ mod tests {
                 "shell",
                 "discover_bot_import",
                 "list_bot_import",
+                "read_bot_import_chunk",
                 "read_file_chunk",
                 "read_file",
                 "write_file"
@@ -850,6 +877,7 @@ mod tests {
             "shell",
             "discover_bot_import",
             "list_bot_import",
+            "read_bot_import_chunk",
             "read_file_chunk",
             "read_file",
             "write_file",
@@ -1007,6 +1035,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bot_import_chunks_require_history_and_return_file_frames() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        std::fs::create_dir(root.join(".hermes")).expect("installation");
+        std::fs::write(root.join(".hermes/state.db"), [0, 255, 1]).expect("history");
+        let args = json!({
+            "folder": ".hermes", "path": "state.db", "history": true, "offset": 1, "length": 2
+        });
+        let call = |args| tools_call("read_bot_import_chunk", args).to_string();
+        let answer = respond(&root, FILES, 7, &call(args.clone()), None).await;
+        assert!(answer.file);
+        assert_eq!(answer.image, [255, 1]);
+        assert_eq!(parse(&answer.text)["result"]["content"][0]["text"], "3");
+
+        let mut disabled = args.clone();
+        disabled["history"] = json!(false);
+        let denied = respond(&root, FILES, 7, &call(disabled), None).await;
+        assert!(denied.file && denied.image.is_empty());
+        assert_eq!(parse(&denied.text)["result"]["isError"], true);
+
+        let mut missing = args.clone();
+        missing.as_object_mut().expect("args").remove("history");
+        let mut wrong = args.clone();
+        wrong["history"] = json!("true");
+        let mut extra = args;
+        extra["extra"] = json!(0);
+        for args in [missing, wrong, extra] {
+            let failed = respond(&root, FILES, 7, &call(args), None).await;
+            assert!(failed.image.is_empty());
+            assert_eq!(parse(&failed.text)["error"]["code"], -32602);
+        }
+    }
+
+    #[tokio::test]
     async fn file_chunk_tool_preserves_binary_and_rejects_malformed_ranges() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let bytes = [0, 0xff, 0x80, b'\n', 0, 0x7f];
@@ -1065,6 +1127,12 @@ mod tests {
             (
                 "list_bot_import",
                 json!({"folder": "", "history": true}),
+                FILES,
+                "files scope is not granted on this node",
+            ),
+            (
+                "read_bot_import_chunk",
+                json!({"folder": ".hermes", "path": "SOUL.md", "history": false, "offset": 0, "length": 32}),
                 FILES,
                 "files scope is not granted on this node",
             ),

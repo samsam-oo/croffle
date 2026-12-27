@@ -9,7 +9,8 @@ use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncEx
 use cap_std::fs::{Dir, OpenOptions};
 use serde::Serialize;
 
-use super::{Root, check_binary, directory, fault, single, validate};
+use super::{Root, check_binary, chunk, directory, fault, single, validate};
+use crate::managed::Home;
 use bot_layout::{Section, excluded};
 
 const MAX_ENTRIES: usize = 16_384;
@@ -22,37 +23,62 @@ struct Discovery {
     truncated: bool,
 }
 
+type Check<'a> = dyn Fn(&str) -> Result<(), &'static str> + 'a;
+
+fn checker(root: &Root) -> Result<impl Fn(&str) -> Result<(), &'static str> + '_, &'static str> {
+    let home = root
+        .home
+        .as_deref()
+        .map(Home::bot_import_check)
+        .transpose()?;
+    Ok(move |path: &str| {
+        validate(path)?;
+        if let Some(check) = &home {
+            check(path)?;
+        }
+        Ok(())
+    })
+}
+
 /// Only search for export roots two levels down. Inside an export, follow
 /// the same sections as the manifest, stopping at the first usable source.
 pub(in crate::ops) fn discover(root: &Root) -> Result<(Vec<u8>, u64), &'static str> {
     let dir = directory(root, "")?;
+    let check = checker(root)?;
     let mut search = Search {
         root,
+        check: &check,
         entries_left: MAX_ENTRIES,
         directories_left: MAX_DIRECTORIES - 1, // Already opened the root.
         result: Discovery::default(),
     };
+    // Probe directly: a busy home can hit the directory enumeration
+    // limit before we even see these names. Give each its own slice of
+    // the budget, leaving at least half for visible exports.
+    for folder in Home::BOT_FOLDERS.into_iter().chain(["OpenManus"]) {
+        if dir.symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
+            let reserve_entries = search.entries_left - MAX_ENTRIES / 8;
+            let reserve_dirs = search.directories_left - MAX_DIRECTORIES / 8;
+            search.entries_left = MAX_ENTRIES / 8;
+            search.directories_left = MAX_DIRECTORIES / 8;
+            search.descend(&dir, "", folder, Section::Base);
+            search.entries_left += reserve_entries;
+            search.directories_left += reserve_dirs;
+        }
+    }
     search.visit(&dir, Section::Base, "");
     encode(&search.result)
 }
 
 struct Search<'a> {
     root: &'a Root,
+    check: &'a Check<'a>,
     entries_left: usize,
     directories_left: usize,
     result: Discovery,
 }
 
 impl Search<'_> {
-    fn permitted(&self, path: &str) -> bool {
-        validate(path).is_ok()
-            && self
-                .root
-                .home
-                .as_ref()
-                .is_none_or(|home| home.check(path).is_ok())
-    }
-
     fn descend(&mut self, dir: &Dir, folder: &str, name: &str, section: Section) -> bool {
         if self.directories_left == 0 || self.entries_left == 0 {
             self.result.truncated = true;
@@ -60,7 +86,7 @@ impl Search<'_> {
         }
         self.directories_left -= 1;
         let path = relative(folder, name);
-        self.permitted(&path)
+        (self.check)(&path).is_ok()
             && dir
                 .open_dir_nofollow(name)
                 .is_ok_and(|child| self.visit(&child, section, &path))
@@ -70,7 +96,9 @@ impl Search<'_> {
         let Ok(entries) = dir.entries() else {
             return false;
         };
-        let candidates = matches!(section, Section::Base) && !folder.contains('/');
+        let candidates = matches!(section, Section::Base)
+            && !folder.contains('/')
+            && !Home::BOT_FOLDERS.contains(&folder);
         let mut children = Vec::new();
         let mut sections = Vec::new();
         let mut found = false;
@@ -98,7 +126,7 @@ impl Search<'_> {
                     if name == "state.db" && !self.hermes(folder) {
                         continue;
                     }
-                    found = self.permitted(&relative(folder, &name))
+                    found = (self.check)(&relative(folder, &name)).is_ok()
                         && matches!(source_size(dir, &name), Ok(Some(_)));
                     if found && !candidates {
                         break;
@@ -109,6 +137,7 @@ impl Search<'_> {
                 }
                 None if kind.is_dir()
                     && allowed_folder(&name)
+                    && !(folder.is_empty() && name == "OpenManus")
                     && !crate::client::is_secret(&name) =>
                 {
                     children.push(name);
@@ -117,6 +146,16 @@ impl Search<'_> {
             }
         }
 
+        // Check profile sections before potentially large skill and log
+        // trees, regardless of filesystem enumeration order.
+        if matches!(section, Section::Base) {
+            sections.sort_unstable_by_key(|(_, section)| {
+                !matches!(
+                    section,
+                    Section::Workspace | Section::Memories | Section::App
+                )
+            });
+        }
         // Never report workspace, skills, individual agent IDs, etc. as
         // other bots: their files belong to this export.
         let found = found
@@ -152,10 +191,9 @@ impl Search<'_> {
 }
 
 fn priority(name: &str) -> u8 {
-    if matches!(name, ".openclaw" | ".hermes")
-        || ["hermes", "openclaw", "openmanus"]
-            .iter()
-            .any(|agent| name.eq_ignore_ascii_case(agent))
+    if ["hermes", "openclaw", "openmanus"]
+        .iter()
+        .any(|agent| name.eq_ignore_ascii_case(agent))
     {
         0
     } else if name.eq_ignore_ascii_case("exports") || name.eq_ignore_ascii_case("botexport") {
@@ -176,7 +214,7 @@ fn relative(folder: &str, name: &str) -> String {
 }
 
 fn allowed_folder(name: &str) -> bool {
-    !excluded(name) && (!name.starts_with('.') || matches!(name, ".hermes" | ".openclaw"))
+    !excluded(name) && !name.starts_with('.')
 }
 
 #[derive(Serialize)]
@@ -196,13 +234,12 @@ pub(in crate::ops) fn list(
     folder: &str,
     history: bool,
 ) -> Result<(Vec<u8>, u64), &'static str> {
+    if !Home::BOT_FOLDERS.contains(&folder) && !folder.split('/').all(allowed_folder) {
+        return Err("invalid bot import folder");
+    }
+    let check = checker(root)?;
     if !folder.is_empty() {
-        if !folder.split('/').all(allowed_folder) {
-            return Err("invalid bot import folder");
-        }
-        if let Some(home) = &root.home {
-            home.check(folder)?;
-        }
+        check(folder)?;
     }
     let dir = directory(root, folder)?;
     let mut path = folder.to_owned();
@@ -210,7 +247,7 @@ pub(in crate::ops) fn list(
         path.push('/');
     }
     let mut scan = Scan {
-        root,
+        check: &check,
         history,
         prefix: path.len(),
         visited: 0,
@@ -221,6 +258,38 @@ pub(in crate::ops) fn list(
         .files
         .sort_unstable_by(|a, b| a.path.cmp(&b.path));
     encode(&scan.manifest)
+}
+
+/// A manifest isn't an authorization token: recheck the complete layout,
+/// home policy and file handle on every chunk.
+pub(in crate::ops) async fn read_chunk(
+    root: &Root,
+    folder: &str,
+    path: &str,
+    history: bool,
+    offset: u64,
+    length: usize,
+) -> Result<(Vec<u8>, u64), &'static str> {
+    if !Home::BOT_FOLDERS.contains(&folder) {
+        return Err("invalid bot import folder");
+    }
+    let section = path
+        .split('/')
+        .try_fold(Section::Base, |section, name| section.child(name, history));
+    if !matches!(section, Some(Section::File)) {
+        return Err("invalid bot import source");
+    }
+    let full = relative(folder, path);
+    validate(&full)?;
+    let root = root.clone();
+    crate::ops::blocking_bytes(move || {
+        if let Some(home) = &root.home {
+            home.bot_import_check()?(&full)?;
+        }
+        let (parent, name) = full.rsplit_once('/').ok_or("invalid bot import source")?;
+        chunk(&directory(&root, parent)?, name, offset, length)
+    })
+    .await
 }
 
 fn encode(result: &impl Serialize) -> Result<(Vec<u8>, u64), &'static str> {
@@ -247,7 +316,7 @@ fn source_size(dir: &Dir, name: &str) -> Result<Option<u64>, &'static str> {
 }
 
 struct Scan<'a> {
-    root: &'a Root,
+    check: &'a Check<'a>,
     history: bool,
     prefix: usize,
     visited: usize,
@@ -280,10 +349,7 @@ impl Scan<'_> {
             }
             path.truncate(start);
             path.push_str(name);
-            validate(path)?;
-            if let Some(home) = &self.root.home {
-                home.check(path)?;
-            }
+            (self.check)(path)?;
             if source {
                 let Some(size) = source_size(dir, name)? else {
                     continue;
@@ -408,6 +474,26 @@ mod tests {
         assert!(folders.contains(&json!(".openclaw")));
         assert!(folders.contains(&json!("Exports/One")));
         assert_eq!(result["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn large_skill_trees_do_not_hide_other_installations_or_visible_exports() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        for index in 0..super::MAX_DIRECTORIES {
+            fs::create_dir_all(root.join(format!(".hermes/skills/{index}"))).expect("skill");
+        }
+        put(&root, ".openclaw/workspace/SOUL.md");
+        put(&root, ".openmanus/app/prompt/manus.py");
+        put(&root, "OpenManus/app/prompt/manus.py");
+        put(&root, "Documents/BotExport/MEMORY.md");
+        assert_eq!(
+            discovery(&root).await,
+            json!({
+                "folders": [".openclaw", ".openmanus", "Documents/BotExport", "OpenManus"],
+                "truncated": true
+            })
+        );
     }
 
     #[tokio::test]

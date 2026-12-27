@@ -14,11 +14,11 @@
 //! - `croffle node run` keeps the outbound engine link up, serving the
 //!   capabilities in `CROFFLE_NODE_SCOPES` (default `shell,files,mcp`, plus
 //!   `screen` on macOS; `none` or an explicit list always wins) that the
-//!   engine granted, inside `CROFFLE_NODE_ROOT`. The root has no default on
-//!   purpose: the operator picks what the node's tools may touch. The screen
+//!   engine granted. Shell commands start in the user's home folder; file
+//!   tools are confined there and leave keys and settings alone. The screen
 //!   is the node's own on macOS and Windows, or the loopback VNC server named by
 //!   `CROFFLE_VNC_PORT` on any platform (see [`croffle_node::screen`]).
-//!   Once the state file and root are accepted, it prints one stderr line
+//!   Once the state file and home are accepted, it prints one stderr line
 //!   saying whether the AI's Computer Use is on (with the cua-driver path)
 //!   or off and why (see [`croffle_node::mcp::Computer`]). Plain `run`
 //!   takes the driver only from `CROFFLE_CUA_DRIVER`. When the scopes offer
@@ -57,7 +57,7 @@
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use croffle_node::client::{self, Config, State};
@@ -79,7 +79,6 @@ const NODE_USAGE: &str = "usage: croffle node [--help | --version | pair | run]"
 /// Exit status for invalid command-line usage (BSD `EX_USAGE`).
 const EXIT_USAGE: u8 = 64;
 
-const ROOT_ENV: &str = "CROFFLE_NODE_ROOT";
 const SCOPES_ENV: &str = "CROFFLE_NODE_SCOPES";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -165,13 +164,6 @@ fn node(command: Command) -> ExitCode {
     }
 }
 
-/// A path from the environment, or `None` when unset or empty.
-fn env_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-}
-
 /// Adds the state file path to a state file error, so the operator knows
 /// which file to fix or remove.
 fn at(path: &Path) -> impl Fn(&str) -> String {
@@ -191,9 +183,6 @@ fn pair() -> Result<(), String> {
     let path = state_path.file();
     // Check the destination before spending the single-use link.
     State::check_new(path).map_err(at(path))?;
-    if let Some(root) = env_path(ROOT_ENV) {
-        client::check_root(&root, path)?;
-    }
     let stdin = std::io::stdin();
     let link = if stdin.is_terminal() {
         let mut stderr = std::io::stderr();
@@ -226,11 +215,6 @@ fn run(computer_use: bool) -> Result<(), String> {
     let state_path = StatePath::from_env()?;
     state_path.prepare(false)?;
     let path = state_path.file();
-    let root = env_path(ROOT_ENV).ok_or(
-        "CROFFLE_NODE_ROOT is not set: set it to the absolute path of an existing directory \
-         the node may work in (its shell and file tools act there), for example a new empty \
-         folder",
-    )?;
     let scopes = match std::env::var_os(SCOPES_ENV) {
         None => client::parse_scopes(None)?,
         Some(value) => client::parse_scopes(Some(
@@ -242,7 +226,7 @@ fn run(computer_use: bool) -> Result<(), String> {
     } else {
         Computer::from_env(scopes)
     };
-    let config = Config::new(path, &root, scopes, computer).map_err(at(path))?;
+    let config = Config::new(path, scopes, computer).map_err(at(path))?;
     eprintln!("croffle node: {}", config.computer());
     if let Some(summary) = mcp::browser_summary(scopes) {
         eprintln!("croffle node: {summary}");

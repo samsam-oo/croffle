@@ -489,24 +489,27 @@ access by name. Opening the list doesn't search any computer. Selecting
   what you provide. These options also work if desktop detection misses
   your bot. Use **Choose folder** only if you prefer a folder picker.
 - **Choose a computer by name** to search that node automatically.
-  The node checks its shared root and folders up to two
-  levels below it. Only matching folder paths and whether the search was
-  cut short go through the engine. A single match is selected automatically,
-  even at the shared root. If several bots match, choose one by name under
-  **Detected bot**. You can't enter a path. If the search fails or finds
-  nothing, use **Search again**. Update older nodes that don't support
-  discovery.
+  Both desktop and standalone nodes check `.hermes`, `.openclaw`,
+  `.openmanus` and `OpenManus` directly in the home folder of the user
+  running the node. They also look for exports at home and in ordinary
+  folders up to two levels below it. Only matching folder paths and
+  whether the search was cut short go through the engine. A single match
+  is selected automatically. If several bots match, choose one by name
+  under **Detected bot**. You can't enter a path.
+
+**Nothing found?** Check which OS user runs the node. Update the engine
+and the node, then restart the node and choose **Search again**. For a
+desktop node, update and restart the app on that computer. For a
+[standalone node](../README.md#self-hosted-nodes), review Files access
+before restarting: the same grant can now reach personal documents
+outside the old working folder. Only the three hidden folders named
+above are eligible, not hidden installations in other folders. For
+custom locations or a search that hit a limit, use **Local** with
+an export or put a copy in an ordinary folder just under the node
+user's home.
 
 A `state.db` alone is a match on a node only in a folder named `.hermes`
-or `Hermes`, including a shared root with that name. If yours is elsewhere,
-copy the export into a `Hermes` folder within reach of the search, then
-use **Search again**. Turn on **Include chat history** to load the database.
-
-When chosen by name, the [desktop node](security.md#node-in-the-desktop-app) protects hidden
-folders: it won't find `~/.hermes` or `~/.openclaw`. Copy the export to
-an ordinary folder under your home folder. On a
-[standalone node](../README.md#self-hosted-nodes) the operator sets
-`CROFFLE_NODE_ROOT`.
+or `Hermes`. Turn on **Include chat history** to load the database.
 
 **Load from node** sends matching files through the engine to your device
 for review. **Include chat history** is off by default. If you turn it on,
@@ -613,7 +616,7 @@ both routes. Both require a paired device in its own workspace.
 `POST /api/nodes/{id}/bot-import` with exactly `{"discover":true}`
 returns, for example, `{"folders":["","Exports/Bell"],"truncated":false}`.
 The list holds up to 128 distinct relative folder paths, `""` for the
-shared root. The node scans up to 512 directories, including recognized
+node user's home folder. The node scans up to 512 directories, including recognized
 sections of an export, and 16,384 entries in total (4,096 per directory).
 `truncated` means the search hit a limit. Don't include `folder`,
 `history` or `path` in a discovery request.
@@ -624,6 +627,12 @@ Paths are relative to `folder` (`""` for the root); sizes are bytes.
 Set `history` to `true` to include transcripts and `state.db`. Add
 `"path":"SOUL.md"` to the same request to read one matching file as
 `application/octet-stream`. This route creates nothing.
+
+For hidden installations, `folder` must be exactly `.hermes`, `.openclaw`
+or `.openmanus`. For example, `{"folder":".hermes","history":true,"path":"state.db"}`
+requests the database, not a general read of that directory. Keep
+subdirectories in `path`, never in a hidden `folder`. Both the engine
+and node enforce the [import restrictions](security.md#bot-import).
 
 `POST /api/bots/import` accepts the selected content, not source files
 or paths. For example:

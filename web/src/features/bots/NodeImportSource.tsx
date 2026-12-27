@@ -13,6 +13,7 @@ import { nodeLabel } from "../screen/nodeLabel";
 import { FILES } from "../screen/scopes";
 import { Problem } from "../settings/Problem";
 import {
+  botName,
   discoverNodeFolders,
   loadNodeFiles,
   nodeImportProblem,
@@ -33,13 +34,6 @@ const LOCAL: Options = [
 ];
 
 const CHOOSE = { id: "", value: "", label: "Choose a bot", disabled: true };
-
-function botName(folder: string) {
-  const name = folder.slice(folder.lastIndexOf("/") + 1);
-  if (name === ".hermes") return "Hermes Agent";
-  if (name === ".openclaw") return "OpenClaw";
-  return name || "Shared folder";
-}
 
 function botOptions(folders: readonly string[]): Options {
   if (folders.length < 2) return [];
@@ -226,14 +220,14 @@ export function NodeImportSource({
               : "Search limit reached before any bots were found."
             : found.length
               ? null
-              : "No bots found in this node’s shared folder.",
+              : "No bots found. Check the home folder of the user running this node. Update and restart older nodes.",
         );
       },
       () => {
         if (controller.signal.aborted) return;
         setBusy(null);
         setHint(
-          "Could not search for bots. Check that the node is connected and up to date.",
+          "Could not search for bots. Check the connection. Update and restart older nodes.",
         );
       },
     );
@@ -262,7 +256,11 @@ export function NodeImportSource({
         setBusy(null);
         onPendingChange?.(false);
         if (files.length === 0) {
-          setProblem("No supported files found for this bot.");
+          setProblem(
+            history
+              ? "No supported files found for this bot."
+              : "No supported files found. For a history-only bot, turn on Include chat history and try again.",
+          );
         } else {
           onFiles(files);
         }

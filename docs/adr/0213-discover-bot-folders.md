@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
+- Amended by [0233](0233-node-home-and-bot-import.md) (proposed):
+  named nodes also check three specific hidden home folders.
 - Owner direction: offer Local and connected nodes by name in one
   Source list and find bots automatically after selection.
 - Extends [0206](0206-import-chat-history-and-read-from-a-node.md) items 1 and 2.

@@ -20,9 +20,10 @@ First line of the new contents
 
 `@3` right after the verb names node 3; without it the action needs exactly one
 node with that scope. `/run` needs the tool `shell`, `/read` `read_file`, and
-`/write` `write_file`. Commands start in the node's root directory, get no
-input, and stop after 10 seconds. File paths are relative to that directory,
-without `..`. Command output and each file read or written hold at most 12 KiB
+`/write` `write_file`. Commands start in the node user's home folder, get no
+input, and stop after 10 seconds. File paths are relative to that home folder,
+without `..`. Hidden files, settings, keys and program folders are off limits
+to file tools. Command output and each file read or written hold at most 12 KiB
 of text. `/write` replaces the whole file, and its directory must exist: read
 an existing file first and keep what should stay. `/browser@3 <JSON action>` is
 your own browser on node 3; `/browser` without an id is your default browser,

@@ -186,21 +186,12 @@ fn commands_need_their_environment() {
 
     let dir = private_dir();
     let state = dir.path().join("node.state");
-    let output = run_with(&["run"], &[("CROFFLE_NODE_STATE", state.as_path())], "");
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        text(output.stderr),
-        "croffle node: CROFFLE_NODE_ROOT is not set: set it to the absolute path of an existing \
-         directory the node may work in (its shell and file tools act there), for example a new \
-         empty folder\n"
-    );
-
-    let root = private_dir();
     let output = run_with(
         &["run"],
         &[
+            ("HOME", dir.path()),
+            ("USERPROFILE", dir.path()),
             ("CROFFLE_NODE_STATE", state.as_path()),
-            ("CROFFLE_NODE_ROOT", root.path()),
         ],
         "",
     );
@@ -237,7 +228,6 @@ fn computer_use_flag_is_refused_off_macos() {
 #[test]
 fn computer_use_flag_needs_the_screen_scope_whatever_the_driver_setting() {
     let dir = private_dir();
-    let root = private_dir();
     let state = dir.path().join("node.state");
     let driver = dir.path().join("cua-driver");
     std::fs::write(&driver, "#!/bin/sh\n").expect("driver");
@@ -249,7 +239,7 @@ fn computer_use_flag_needs_the_screen_scope_whatever_the_driver_setting() {
         &["run", "--computer-use"],
         &[
             ("CROFFLE_NODE_STATE", state.as_path()),
-            ("CROFFLE_NODE_ROOT", root.path()),
+            ("HOME", dir.path()),
             ("CROFFLE_NODE_SCOPES", Path::new("shell,files")),
             ("CROFFLE_CUA_DRIVER", driver.as_path()),
         ],
@@ -282,7 +272,7 @@ fn a_broken_app_beside_the_node_fails_the_start() {
             .args(["node", "run", "--computer-use"])
             .env_clear()
             .env("CROFFLE_NODE_STATE", elsewhere.path().join("node.state"))
-            .env("CROFFLE_NODE_ROOT", bundle.path())
+            .env("HOME", elsewhere.path())
             .current_dir(elsewhere.path())
             .stdin(Stdio::null())
             .output()
@@ -387,7 +377,6 @@ fn pair_reads_the_link_from_stdin_and_writes_a_private_state_file() {
 #[test]
 fn run_refuses_bad_mcp_programs() {
     let dir = private_dir();
-    let root = private_dir();
     let state = dir.path().join("node.state");
     let (_, output) = pair_with(&[("CROFFLE_NODE_STATE", state.as_path())], 13);
     assert!(output.status.success());
@@ -396,7 +385,8 @@ fn run_refuses_bad_mcp_programs() {
         &["run"],
         &[
             ("CROFFLE_NODE_STATE", state.as_path()),
-            ("CROFFLE_NODE_ROOT", root.path()),
+            ("HOME", dir.path()),
+            ("USERPROFILE", dir.path()),
             ("CROFFLE_NODE_SCOPES", Path::new("mcp")),
             ("CROFFLE_NODE_MCP_STDIO", Path::new(programs)),
         ],
@@ -425,16 +415,11 @@ fn default_state(home: &Path) -> std::path::PathBuf {
 #[test]
 fn pair_and_run_use_the_private_default_state_file() {
     let home = private_dir();
-    let root = private_dir();
     let state = default_state(home.path());
     let dir = state.parent().expect("dir");
 
     // `run` before pairing points at `pair` and creates nothing.
-    let output = run_with(
-        &["run"],
-        &[("HOME", home.path()), ("CROFFLE_NODE_ROOT", root.path())],
-        "",
-    );
+    let output = run_with(&["run"], &[("HOME", home.path())], "");
     assert_eq!(
         text(output.stderr),
         format!(
@@ -478,11 +463,7 @@ fn pair_and_run_use_the_private_default_state_file() {
     // A loosened directory or file is refused, naming the file.
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-    let output = run_with(
-        &["run"],
-        &[("HOME", home.path()), ("CROFFLE_NODE_ROOT", root.path())],
-        "",
-    );
+    let output = run_with(&["run"], &[("HOME", home.path())], "");
     assert_eq!(
         text(output.stderr),
         format!(
@@ -541,6 +522,7 @@ fn pair_refuses_a_link_in_place_of_a_line() {
 #[tokio::test]
 async fn run_closes_the_link_and_exits_cleanly_on_sigterm() {
     use croffle_node::client::{Engine, State};
+    use croffle_node::paths::{Platform, StatePath};
     use croffle_node::wire::{self, Frame};
     use futures_util::{SinkExt, StreamExt};
     use std::time::Duration;
@@ -552,18 +534,20 @@ async fn run_closes_the_link_and_exits_cleanly_on_sigterm() {
         .expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
     let dir = private_dir();
-    let root = private_dir();
-    let state = dir.path().join("node.state");
+    let state = StatePath::resolve(Platform::CURRENT, |name| {
+        (name == "HOME").then(|| dir.path().as_os_str().to_owned())
+    })
+    .expect("state path");
+    state.prepare(true).expect("directory");
     State::new(Engine::parse(&origin).expect("engine"), 3, KEY.to_owned())
         .expect("state")
-        .save(&state)
+        .save(state.file())
         .expect("save");
 
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_croffle"))
         .args(["node", "run"])
         .env_clear()
-        .env("CROFFLE_NODE_STATE", state.as_path())
-        .env("CROFFLE_NODE_ROOT", root.path())
+        .env("HOME", dir.path())
         .env("CROFFLE_NODE_SCOPES", "files,screen")
         .env("CROFFLE_CUA_DRIVER", "relative-secret/cua-driver")
         .stdin(Stdio::null())

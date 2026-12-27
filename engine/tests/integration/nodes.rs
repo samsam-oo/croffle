@@ -270,7 +270,7 @@ async fn bot_import_discovery_requires_live_files_access_and_never_unlocks_reads
     nodes::grant(&pool, node.id, FILES).await.expect("grant");
     assert_eq!(change(addr, &device.key, &route, discover).await.0, 503);
     let (mut link, _) = Node::connect(addr, &node.key, FILES).await;
-    let folders = r#"{"folders":["",".hermes",".openclaw","Exports/봇"],"truncated":true}"#;
+    let folders = r#"{"folders":["",".hermes",".openclaw",".openmanus","OpenManus","Exports/봇"],"truncated":true}"#;
     let (response, ()) = tokio::join!(change(addr, &device.key, &route, discover), async {
         let (id, name, args) = link.task().await;
         assert_eq!(name, "discover_bot_import");
@@ -322,6 +322,8 @@ async fn bot_import_discovery_rejects_mixed_requests_and_untrusted_folder_lists(
         json!({"folders":["",""],"truncated":false}),
         json!({"folders":["bot","a/b/c"],"truncated":false}),
         json!({"folders":[".ssh"],"truncated":false}),
+        json!({"folders":[".hermes/sub"],"truncated":false}),
+        json!({"folders":["bot/.openclaw"],"truncated":false}),
         json!({"folders":["bot/Secrets"],"truncated":false}),
         json!({"folders":["../bot"],"truncated":false}),
         json!({"folders":["bot/"],"truncated":false}),
@@ -390,10 +392,13 @@ async fn bot_import_is_a_device_only_files_preview_on_one_live_link() {
         request_with_body(addr, "POST", &route, &headers, read),
         async {
             let (id, name, args) = link.task().await;
-            assert_eq!(name, "read_file_chunk");
+            assert_eq!(name, "read_bot_import_chunk");
             assert_eq!(
                 args,
-                json!({"path":".openclaw/workspace/SOUL.md","offset":0,"length":524288})
+                json!({
+                    "folder":".openclaw", "path":"workspace/SOUL.md", "history":false,
+                    "offset":0, "length":524288
+                })
             );
             link.file_result(id, b"a\0b\r\n", None).await;
         }
@@ -428,7 +433,18 @@ async fn bot_import_checks_both_sides_of_the_allowlist_and_refuses_active_journa
     let route = format!("/api/nodes/{}/bot-import", node.id);
     nodes::grant(&pool, node.id, FILES).await.expect("grant");
     let (mut link, _) = Node::connect(addr, &node.key, FILES).await;
-    for folder in ["/root", "x/../y", "x//y", "x\\y", ".ssh", "profiles/x"] {
+    for folder in [
+        "/root",
+        "x/../y",
+        "x//y",
+        "x\\y",
+        ".ssh",
+        "profiles/x",
+        ".hermes/sub",
+        ".openclaw/workspace",
+        "x/.openmanus",
+        ".OpenManus",
+    ] {
         let body = json!({"folder":folder}).to_string();
         assert_eq!(change(addr, &device.key, &route, &body).await.0, 400);
     }
@@ -474,6 +490,44 @@ async fn bot_import_checks_both_sides_of_the_allowlist_and_refuses_active_journa
     ] {
         let body = json!({"folder":"", "history":true, "path":path}).to_string();
         assert_eq!(change(addr, &device.key, &route, &body).await.0, 400);
+    }
+    for (folder, path, history) in [
+        (".hermes", "state.db", false),
+        (".openclaw", "agents/main/sessions/1.jsonl", false),
+        (".openmanus", "skills/.hermes/SKILL.md", true),
+        (".hermes", "config.yaml", true),
+    ] {
+        let body = json!({"folder":folder,"path":path,"history":history}).to_string();
+        assert_eq!(change(addr, &device.key, &route, &body).await.0, 400);
+    }
+    for (folder, path, history) in [
+        (".hermes", "state.db", true),
+        (".openmanus", "app/prompt/manus.py", false),
+        ("OpenManus", "app/prompt/manus.py", false),
+        ("Exports/봇", "SOUL.md", false),
+    ] {
+        let body = json!({"folder":folder,"path":path,"history":history}).to_string();
+        let (response, ()) = tokio::join!(change(addr, &device.key, &route, &body), async {
+            let (id, name, args) = link.task().await;
+            if folder.starts_with('.') {
+                assert_eq!(name, "read_bot_import_chunk");
+                assert_eq!(
+                    args,
+                    json!({
+                        "folder":folder, "path":path, "history":history,
+                        "offset":0, "length":524288
+                    })
+                );
+            } else {
+                assert_eq!(name, "read_file_chunk");
+                assert_eq!(
+                    args,
+                    json!({"path":format!("{folder}/{path}"),"offset":0,"length":524288})
+                );
+            }
+            link.file_result(id, b"hello", None).await;
+        });
+        assert_eq!(response, (200, "hello".to_owned()));
     }
     let read = r#"{"folder":"","history":true,"path":"state.db"}"#;
     let (response, ()) = tokio::join!(change(addr, &device.key, &route, read), async {

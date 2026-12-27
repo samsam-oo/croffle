@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Superseded in part by [0233](0233-node-home-and-bot-import.md)
+  (proposed): item 4 no longer requires a working folder setting for
+  `run`. The pairing state path is separate and unchanged.
 - Note: on 2026-12-20 the project owner ran `croffle-node pair`, got
   `croffle-node: CROFFLE_NODE_STATE must name the node state file`, and
   directed (owner-directed, not drafted defaults):

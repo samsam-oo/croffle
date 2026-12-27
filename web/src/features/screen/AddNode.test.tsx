@@ -213,9 +213,7 @@ describe("Add node", () => {
     // A driver path left in the shell cannot turn AI control on.
     expect(
       within(dialog).getByRole("group", { name: "Start the node" }),
-    ).toHaveTextContent(
-      'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" CROFFLE_CUA_DRIVER= croffle node run',
-    );
+    ).toHaveTextContent("CROFFLE_CUA_DRIVER= croffle node run");
     expect(dialog).not.toHaveTextContent(/send them to its provider/);
     expect(dialog).not.toHaveTextContent(/Cua ?Driver|--computer-use/);
 
@@ -226,10 +224,7 @@ describe("Add node", () => {
     expect(
       within(
         within(dialog).getByRole("group", { name: "Start the node" }),
-      ).getByText(
-        'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run',
-        { selector: "code" },
-      ),
+      ).getByText("croffle node run", { selector: "code" }),
     ).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Windows" }));
@@ -239,10 +234,7 @@ describe("Add node", () => {
     expect(
       within(
         within(dialog).getByRole("group", { name: "Start the node" }),
-      ).getByText(
-        'mkdir $HOME\\croffle-work -Force; $env:CROFFLE_NODE_ROOT="$HOME\\croffle-work"; croffle node run',
-        { selector: "code" },
-      ),
+      ).getByText("croffle node run", { selector: "code" }),
     ).toBeInTheDocument();
   });
 
@@ -293,7 +285,7 @@ describe("Add node", () => {
       within(dialog).queryByRole("group", { name: "Start the node" }),
     ).not.toBeInTheDocument();
     expect(dialog).toHaveTextContent(
-      /screenshots of everything on this Mac’s screen.*send them to its provider.*beyond the working folder/,
+      /screenshots of everything on this Mac’s screen.*send them to its provider.*click and type anywhere on the desktop without asking/,
     );
     expect(dialog).toHaveTextContent(/Already paired this Mac\? Skip the link/);
     expect(dialog).toHaveTextContent(
@@ -314,7 +306,7 @@ describe("Add node", () => {
       within(start).getByRole("button", { name: "Copy command" }),
     );
     await expect(navigator.clipboard.readText()).resolves.toBe(
-      'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle node run --computer-use',
+      "./croffle node run --computer-use",
     );
     expect(within(dialog).getByRole("status")).toHaveTextContent(
       "Command copied. Paste it into the terminal and press Enter.",

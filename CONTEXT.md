@@ -50,6 +50,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   still handles interactive and signed-in work. Live provider behavior
   is unverified. See [operations](docs/ai-engines.md#provider-web-search).
 
+- **Node home folder** (proposed
+  [0233](docs/adr/0233-node-home-and-bot-import.md)): both the desktop
+  node and `croffle node run` use the home of the user running the node.
+  [Review access before upgrading](README.md#self-hosted-nodes): Files
+  can now reach personal documents outside a former working folder.
+  Choosing a node by name in **Import a bot** checks ordinary exports,
+  including `OpenManus`, and three hidden home folders: `.hermes`,
+  `.openclaw` and `.openmanus`. Only [recognized import files](docs/security.md#bot-import)
+  get this exception, not ordinary reads or writes. Update the engine
+  and restart the updated node.
+
 - **Node and channel CLI** (proposed
   [0189](docs/adr/0189-one-cli-for-node-and-channel.md)): `croffle-node`
   is the Cargo package, `croffle` the standalone executable. Use
@@ -263,8 +274,8 @@ tied to a single bot: one node holds separate sessions for several bots.
     there always wins);
   - `/run`, `/read`, `/write`, and `/computer` actions (optionally
     `@<node-id>`) sent as MCP `tools/call` tasks; shell commands in the
-    node's root directory (not a sandbox), file access confined to that
-    root, and six input actions (since the proposed
+    node user's home folder (not a sandbox), file access confined to
+    permitted paths there, and six input actions (since the proposed
     [0058](docs/adr/0058-ai-screen-observation-through-cua-driver.md)
     also screen observations for the agent) through an operator-installed Cua
     Driver (off by default; every one needs approval; on macOS since the
@@ -2863,7 +2874,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   first setup in that app has Shell, Files, Screen, Browser, and MCP on, for
   all bots, later ones included; approving any other
   node preselects the same scopes and bots. All of it can be turned off before
-  or after. Existing nodes, updates, and restarts gain nothing, and a scope
+  or after. Existing nodes gain no new scopes or bots by default, and a scope
   still needs what the system asks for. Setup, start, and stop are in one
   place in Settings, also reached from the icon's menu. File actions in the home
   folder leave out known places of keys, settings, and programs, while Shell
@@ -2878,9 +2889,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   setup, never for stopping; the page learns no path; a node set up with
   another folder, or whose home folder changed, is reviewed once, and no
   permission the engine had denied is silently turned on; without a usable home
-  folder it does not start.
-  `croffle node run` keeps `CROFFLE_NODE_ROOT`. Being built; not
-  verified on real macOS or Windows.
+  folder it does not start. Not verified on real macOS or Windows.
 - Friends and Node controls (proposed
   [0165](docs/adr/0165-people-and-node-controls.md) and
   [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md)): the icon
@@ -3287,6 +3296,7 @@ These items are not decided. Do not treat any of them as a requirement.
 |---|---|---|
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
+| Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |
 | Closed shared chats | proposed | [0221](docs/adr/0221-closed-shared-chats.md): read history in Archived chats without restoring access. |
 | Private order for shared rooms | proposed | [0222](docs/adr/0222-private-order-for-shared-rooms.md): drag shared rooms among top-level chats and folders. Each account keeps its own order across devices. |
 | Private folders for shared rooms | proposed | [0224](docs/adr/0224-private-folders-for-shared-rooms.md) replaces the top-level restriction in 0222. Move shared rooms into and out of nested folders without changing anyone else's list. |
@@ -3549,8 +3559,9 @@ These items are not decided. Do not treat any of them as a requirement.
   viewer that took control. The engine enforces it, unlike **takeover** of
   a desktop, which does not stop the bot
   ([0079](docs/adr/0079-browser-for-bots-on-a-node.md), proposed).
-- **node root**: The directory (`CROFFLE_NODE_ROOT`) where a node runs shell
-  commands and below which its file access is confined.
+- **node root**: The home folder of the OS user running the node. Files
+  works only on permitted paths under it. Shell and stdio MCP commands
+  start there but can reach anything that user can.
 - **bot**: An agent configured in the engine, with its own chats,
   memory, routines, and its own ordered AI steps (accounts and models).
 - **shared room**: A direct or group chat for two to eight people.

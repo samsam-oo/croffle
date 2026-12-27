@@ -132,6 +132,15 @@ pub(crate) mod observe;
 
 use observe::{Action, Observation};
 
+enum FileSource<'a> {
+    Path(&'a str),
+    BotInstallation {
+        folder: &'a str,
+        path: &'a str,
+        history: bool,
+    },
+}
+
 /// Time a node has to send its `auth` frame.
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Interval of the database check of a linked node and its grant.
@@ -972,7 +981,9 @@ impl Hub {
     ) -> Result<Vec<u8>, Fault> {
         Auth::new(pool.clone()).check(device, Kind::Device).await?;
         let conn = self.file_link(pool, node).await?;
-        let bytes = self.file_chunks(node, conn, path, 10 * 1024 * 1024).await?;
+        let bytes = self
+            .file_chunks(node, conn, FileSource::Path(path), 10 * 1024 * 1024)
+            .await?;
         self.allowed(pool, node, FILES).await?;
         self.current(node, conn, FILES)?;
         Ok(bytes)
@@ -993,17 +1004,31 @@ impl Hub {
         &self,
         node: i64,
         conn: u64,
-        path: &str,
+        source: FileSource<'_>,
         limit: usize,
     ) -> Result<Vec<u8>, Fault> {
         let mut bytes = Vec::new();
         let mut file_size = None;
         loop {
             let length = node_wire::MAX_FILE_DATA.min(limit - bytes.len());
-            let params = json!({
-                "name": "read_file_chunk",
-                "arguments": {"path": path, "offset": bytes.len(), "length": length},
-            });
+            let offset = bytes.len();
+            let params = match source {
+                FileSource::Path(path) => json!({
+                    "name": "read_file_chunk",
+                    "arguments": {"path": path, "offset": offset, "length": length},
+                }),
+                FileSource::BotInstallation {
+                    folder,
+                    path,
+                    history,
+                } => json!({
+                    "name": "read_bot_import_chunk",
+                    "arguments": {
+                        "folder": folder, "path": path, "history": history,
+                        "offset": offset, "length": length,
+                    },
+                }),
+            };
             let (sent, _) = self
                 .send_on(node, Some(conn), FILES, "tools/call", Some(params))
                 .await?;
@@ -1218,7 +1243,12 @@ impl Hub {
                     .as_ref()
                     .and_then(|value| value.get("name"))
                     .and_then(Value::as_str),
-                Some("read_file_chunk" | "list_bot_import" | "discover_bot_import")
+                Some(
+                    "read_file_chunk"
+                        | "read_bot_import_chunk"
+                        | "list_bot_import"
+                        | "discover_bot_import"
+                )
             );
         let mcp_result = session.is_some() && scope & MCP != 0;
         let mut call = json!({ "jsonrpc": "2.0", "id": id, "method": method });
@@ -2279,7 +2309,7 @@ mod tests {
         let reading = tokio::spawn({
             let hub = hub.clone();
             async move {
-                hub.file_chunks(1, conn, "folder/blob", 10 * 1024 * 1024)
+                hub.file_chunks(1, conn, FileSource::Path("folder/blob"), 10 * 1024 * 1024)
                     .await
             }
         });

@@ -18,9 +18,9 @@
 //! escape it even when the tree changes concurrently. Reads and writes are
 //! limited to [`MAX_OUTPUT`] bytes of UTF-8. Binary reads use bounded chunks
 //! of at most 512 KiB and reject files larger than 10 MiB (64 MiB for
-//! `state.db`). Bot import lists only recognized sources. When the desktop
-//! app shares the user's home folder, every read and write also stays out of
-//! the hidden files, settings, keys, and programs in it.
+//! `state.db`). The home folder excludes hidden files, settings, keys and
+//! programs. Only bot import can read recognized sources in the supported
+//! hidden installations.
 
 mod files;
 mod shell;
@@ -38,7 +38,7 @@ pub const MAX_OUTPUT: usize = 12 * 1024;
 #[derive(Clone, Debug)]
 pub struct Root {
     path: PathBuf,
-    /// The rules for its files when it is the desktop user's home folder.
+    /// The rules for its files when it is the user's home folder.
     home: Option<Arc<Home>>,
 }
 
@@ -117,6 +117,20 @@ pub(crate) async fn list_bot_import(
     let root = root.clone();
     let folder = folder.to_owned();
     blocking_bytes(move || files::bot_import::list(&root, &folder, history)).await
+}
+
+pub(crate) async fn read_bot_import_chunk(
+    root: &Root,
+    folder: &str,
+    path: &str,
+    history: bool,
+    offset: u64,
+    length: usize,
+) -> Result<(Vec<u8>, u64), &'static str> {
+    if !(1..=512 * 1024).contains(&length) {
+        return Err("invalid file range");
+    }
+    files::bot_import::read_chunk(root, folder, path, history, offset, length).await
 }
 
 async fn blocking_bytes<F>(work: F) -> Result<(Vec<u8>, u64), &'static str>

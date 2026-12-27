@@ -324,7 +324,6 @@ async fn only_files_are_served_whatever_the_engine_and_environment_say() {
     let mut command = command(&home);
     command
         .env("CROFFLE_NODE_STATE", &state)
-        .env("CROFFLE_NODE_ROOT", home.dir.path())
         .env("CROFFLE_NODE_SCOPES", "shell,files,screen,browser,mcp")
         .env("CROFFLE_NODE_MCP_STDIO", "not JSON")
         .env("CROFFLE_CUA_DRIVER", env!("CARGO_BIN_EXE_croffle"))
@@ -351,6 +350,7 @@ async fn only_files_are_served_whatever_the_engine_and_environment_say() {
         [
             "discover_bot_import",
             "list_bot_import",
+            "read_bot_import_chunk",
             "read_file_chunk",
             "read_file",
             "write_file"
@@ -400,7 +400,6 @@ async fn every_scope_is_served_in_the_home_folder() {
     let mut command = command(&home);
     command
         .env("CROFFLE_NODE_STATE", &state)
-        .env("CROFFLE_NODE_ROOT", &home.root)
         .env("CROFFLE_NODE_SCOPES", "none")
         .env("CROFFLE_NODE_MCP_STDIO", "not JSON")
         .env("CROFFLE_CUA_DRIVER", home.root.join("missing"));
@@ -418,6 +417,7 @@ async fn every_scope_is_served_in_the_home_folder() {
             "shell",
             "discover_bot_import",
             "list_bot_import",
+            "read_bot_import_chunk",
             "read_file_chunk",
             "read_file",
             "write_file"
@@ -448,12 +448,16 @@ async fn every_scope_is_served_in_the_home_folder() {
 }
 
 #[tokio::test]
-async fn bot_import_discovery_leaves_protected_home_folders_alone() {
+async fn bot_import_discovers_agent_homes_but_not_other_protected_folders() {
     let home = home();
     let root = home.dir.path().canonicalize().expect("canonical");
     for folder in [
         ".hermes",
         ".openclaw",
+        ".openmanus",
+        "OpenManus",
+        ".ssh",
+        "Documents/.hermes",
         "Library",
         "Documents/PowerShell",
         "Private",
@@ -477,7 +481,10 @@ async fn bot_import_discovery_leaves_protected_home_folders_alone() {
     assert_eq!((frame.kind.as_str(), frame.id), ("file_result", 1));
     assert_eq!(
         serde_json::from_slice::<Value>(&frame.data).expect("folders"),
-        json!({"folders": ["Documents/Bell"], "truncated": false})
+        json!({
+            "folders": [".hermes", ".openclaw", ".openmanus", "Documents/Bell", "OpenManus"],
+            "truncated": false
+        })
     );
     assert_eq!(node.abandon().await, Some(0));
 }
@@ -498,7 +505,12 @@ async fn a_wider_grant_adds_nothing_to_the_chosen_scopes() {
     let refused = call(&mut socket, 2, "write_file", write).await;
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     assert!(!home.root.join("note").exists());
-    let servers = ask(&mut socket, 3, "croffle/mcp.list", json!({})).await;
+    let import = json!({
+        "folder": ".hermes", "path": "SOUL.md", "history": false, "offset": 0, "length": 10
+    });
+    let refused = call(&mut socket, 3, "read_bot_import_chunk", import).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let servers = ask(&mut socket, 4, "croffle/mcp.list", json!({})).await;
     assert_eq!(servers["error"]["code"], -32001, "{servers}");
     assert_eq!(node.abandon().await, Some(0));
 }

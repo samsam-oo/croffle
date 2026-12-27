@@ -173,9 +173,9 @@ describe("node import", () => {
     ]);
   });
 
-  it("distinguishes the shared root from a missing choice and keeps history opt-in", async () => {
+  it("distinguishes the home folder from a missing choice and keeps history opt-in", async () => {
     const { fetcher, user } = await chooseNode(discovery([""]));
-    expect(screen.getByText("Shared folder")).toBeVisible();
+    expect(screen.getByText("Home folder")).toBeVisible();
     expect(screen.getAllByRole("combobox")).toEqual([source()]);
     fetcher.mockResolvedValueOnce(Response.json({ files: [] }));
     await user.click(load());
@@ -190,9 +190,47 @@ describe("node import", () => {
     );
   });
 
+  it("distinguishes both OpenManus installs and loads only the selected home bot", async () => {
+    const { fetcher, user, onFiles } = await chooseNode(
+      discovery([".hermes", ".openclaw", ".openmanus", "OpenManus"]),
+    );
+    const select = await detected();
+    await user.click(select);
+    expect(
+      screen.getAllByRole("option").map((item) => item.textContent),
+    ).toEqual([
+      "Choose a bot",
+      "Hermes Agent",
+      "OpenClaw",
+      "OpenManus (hidden install)",
+      "OpenManus",
+    ]);
+    await pickOption(user, select, "OpenManus (hidden install)");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const path = "app/prompt/manus.py";
+    const prompt = 'SYSTEM_PROMPT = "Welcome"';
+    fetcher
+      .mockResolvedValueOnce(
+        Response.json({ files: [{ path, size: prompt.length }] }),
+      )
+      .mockResolvedValueOnce(binary(prompt));
+    await user.click(load());
+    await waitFor(() => {
+      expect(onFiles).toHaveBeenCalledOnce();
+    });
+    const file = onFiles.mock.calls[0]?.[0][0];
+    expect(file?.webkitRelativePath).toBe(`node/${path}`);
+    expect(await file?.text()).toBe(prompt);
+    const selection = { folder: ".openmanus", history: false };
+    expect(fetcher.mock.calls.slice(2).map(([, init]) => init?.body)).toEqual([
+      JSON.stringify(selection),
+      JSON.stringify({ ...selection, path }),
+    ]);
+  });
+
   it("keeps duplicate bot names distinct without exposing or changing their paths", async () => {
     const { fetcher, user } = await chooseNode(
-      discovery(["one/.openclaw", "two/OpenClaw", "OpenClaw (1)"]),
+      discovery([".openclaw", "two/OpenClaw", "OpenClaw (1)"]),
     );
     const select = await detected();
     await user.click(select);
@@ -212,7 +250,7 @@ describe("node import", () => {
   });
 
   it.each([
-    { reply: discovery([]), message: "No bots found" },
+    { reply: discovery([]), message: /No bots found.*home folder.*restart/ },
     { reply: discovery([], true), message: "Search limit reached" },
     {
       reply: new Response("private details", { status: 503 }),
@@ -378,6 +416,8 @@ describe("node import", () => {
     { folders: ["../home"] },
     { folders: ["a/.ssh"] },
     { folders: [".HERMES"] },
+    { folders: ["Exports/.openclaw"] },
+    { folders: [".openmanus/app"] },
     { folders: ["AUTH/export"] },
     { folders: ["config"] },
     { folders: ["device/COM1.txt"] },
@@ -400,23 +440,31 @@ describe("node import", () => {
     },
   );
 
-  it.each(["../home", "a//b", "C:\\profile", "/root", "a/./b", "a/.ssh"])(
-    'rejects folder "%s" before contacting the node',
-    async (folder) => {
-      const fetcher = vi.fn<typeof fetch>();
-      vi.stubGlobal("fetch", fetcher);
-      await expect(
-        loadNodeFiles("device", 1, folder, false, new AbortController().signal),
-      ).rejects.toThrow();
-      expect(fetcher).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    "../home",
+    "a//b",
+    "C:\\profile",
+    "/root",
+    "a/./b",
+    "a/.ssh",
+    ".hermes/other",
+    "team/.openmanus",
+    ".openclaw/.hermes",
+  ])('rejects folder "%s" before contacting the node', async (folder) => {
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+    await expect(
+      loadNodeFiles("device", 1, folder, false, new AbortController().signal),
+    ).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
 
   it.each([
     { path: "../SOUL.md" },
     { path: "profiles/other/SOUL.md" },
     { path: "skills/../SKILL.md" },
     { path: "skills/.private/SKILL.md" },
+    { path: "skills/.openmanus/SKILL.md" },
     { path: "USER.md" },
     { path: "sessions/auth.json" },
     { path: "config.json" },
@@ -443,6 +491,21 @@ describe("node import", () => {
       expect(fetcher).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([
+    `skills/${"a/".repeat(30)}SKILL.md`,
+    `skills/${`${"a".repeat(250)}/`.repeat(4)}SKILL.md`,
+  ])("counts the hidden folder toward path limits (#$#)", async (path) => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ files: [{ path, size: 1 }] }));
+    vi.stubGlobal("fetch", fetcher);
+    const { signal } = new AbortController();
+    await expect(
+      loadNodeFiles("device", 1, ".hermes", false, signal),
+    ).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
 
   it("checks the aggregate size before downloading even with history consent", async () => {
     const files = Array.from({ length: 13 }, (_, index) => ({

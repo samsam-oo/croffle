@@ -293,8 +293,12 @@ CLI list. **Model → Custom…** accepts an unlisted ID for creation or
 import ([ADR 0234](../docs/adr/0234-refresh-models-and-choose-a-custom-id.md),
 proposed).
 The same dialog lets you [import a bot](../docs/documents.md#import-a-bot)
-from local files. Review and edits stay on the device until creation.
-Only the selected text goes to the engine with the name and optional model.
+from local files or a named online node with Files access. Choosing a node
+sends matching paths through the engine, including standard installations
+in its user's home folder. **Load from node** transfers raw files through
+the engine before review, potentially whole logs or databases if history
+is on. Unlike local desktop detection, this needs no confirmation on
+the node. See [Bot import](../docs/security.md#bot-import).
 
 What is already loaded stays on screen while it is loaded again. A new
 chat opens at once and stays open even if the chat list could not be

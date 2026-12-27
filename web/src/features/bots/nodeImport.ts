@@ -22,9 +22,9 @@ export function nodeImportProblem(error: unknown): string {
       case 413:
         return "This bot exceeds the import limit of 4,096 files or 128 MiB.";
       case 403:
-        return "Check Files access. If the folder is protected, copy the export to a visible folder inside the shared root.";
+        return "Check Files access or copy the export to a visible folder in the node user’s home folder.";
       case 503:
-        return "Check that the node is connected and up to date.";
+        return "Check that the node is connected. Update and restart older nodes.";
     }
   }
   return "Could not read the node files. Check the connection and try again.";
@@ -36,16 +36,32 @@ const EXCLUDED =
 const DEVICE =
   /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])\s*(?:\.|$)/iu;
 
-export function validPath(path: string, folder: boolean): boolean {
+// These exact home folders are valid selections, never path components
+// within another export or a file path in a manifest.
+function hiddenBotName(folder: string): string | null {
+  if (folder === ".hermes") return "Hermes Agent";
+  if (folder === ".openclaw") return "OpenClaw";
+  if (folder === ".openmanus") return "OpenManus (hidden install)";
+  return null;
+}
+
+export function botName(folder: string): string {
+  return (
+    hiddenBotName(folder) ??
+    (folder.slice(folder.lastIndexOf("/") + 1) || "Home folder")
+  );
+}
+
+export function validPath(path: string, prefixBytes = 0, prefixDepth = 0) {
   if (
-    path.length > 1024 ||
-    byteLength(path) > 1024 ||
+    path.length + prefixBytes > 1024 ||
+    byteLength(path) + prefixBytes > 1024 ||
     /[\\:*?"<>|\p{Cc}\p{Cs}]/u.test(path)
   )
     return false;
   const parts = path.split("/");
   return (
-    parts.length <= 32 &&
+    parts.length + prefixDepth <= 32 &&
     parts.every(
       (part) =>
         part !== "" &&
@@ -53,14 +69,13 @@ export function validPath(path: string, folder: boolean): boolean {
         !/[. ]$/u.test(part) &&
         !EXCLUDED.test(part) &&
         !DEVICE.test(part) &&
-        (!part.startsWith(".") ||
-          (folder && (part === ".hermes" || part === ".openclaw"))),
+        !part.startsWith("."),
     )
   );
 }
 
 function validFolder(folder: string): boolean {
-  return folder === "" || validPath(folder, true);
+  return folder === "" || hiddenBotName(folder) !== null || validPath(folder);
 }
 
 /** A discovery reply contains folder names only, never a file manifest. */
@@ -104,6 +119,9 @@ function manifest(reply: Json, folder: string, history: boolean) {
   const entries = record(reply)["files"];
   if (entries === undefined) throw invalid();
   const paths = new Set<string>();
+  // Count the validated folder and separator toward the full path limits.
+  const prefixBytes = folder === "" ? 0 : byteLength(folder) + 1;
+  const prefixDepth = folder === "" ? 0 : folder.split("/").length;
   let total = 0;
   return list(entries, 4096).map((value) => {
     const entry = record(value);
@@ -111,8 +129,7 @@ function manifest(reply: Json, folder: string, history: boolean) {
     const size = entry["size"];
     if (
       paths.has(path) ||
-      !validPath(path, false) ||
-      (folder !== "" && !validPath(`${folder}/${path}`, true)) ||
+      !validPath(path, prefixBytes, prefixDepth) ||
       !isBotImportPath(path, history) ||
       typeof size !== "bigint" ||
       size < 0n
@@ -159,7 +176,7 @@ async function readFile(
   }
   if (remaining !== 0) throw invalid();
   const file = new File(chunks, path.slice(path.lastIndexOf("/") + 1));
-  // Match a directory picker without exposing the user's real shared path.
+  // Match a directory picker without exposing the user's real home path.
   Object.defineProperty(file, "webkitRelativePath", { value: `node/${path}` });
   return file;
 }

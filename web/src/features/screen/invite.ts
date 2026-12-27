@@ -43,20 +43,14 @@ const CLIPBOARD_PAIR: Readonly<Record<Os, string>> = {
   windows: `Get-Clipboard | ${PAIR_COMMAND}`,
 };
 
-const POSIX_RUN =
-  'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run';
-
 /**
- * Starts the paired node in a working folder its tools act in. AI screen
- * control on a Mac is opt-in, so the plain macOS line empties
+ * AI screen control on a Mac is opt-in, so the plain macOS line empties
  * `CROFFLE_CUA_DRIVER`: a value left in the shell cannot turn it on.
  */
 export const RUN_COMMAND: Readonly<Record<Os, string>> = {
-  linux: POSIX_RUN,
-  macos:
-    'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" CROFFLE_CUA_DRIVER= croffle node run',
-  windows:
-    'mkdir $HOME\\croffle-work -Force; $env:CROFFLE_NODE_ROOT="$HOME\\croffle-work"; croffle node run',
+  linux: "croffle node run",
+  macos: "CROFFLE_CUA_DRIVER= croffle node run",
+  windows: "croffle node run",
 };
 
 /**
@@ -69,13 +63,8 @@ export const MACOS_BUNDLE_PAIR: Readonly<Record<Method, string>> = {
   prompt: `./${PAIR_COMMAND}`,
 };
 
-/**
- * Starts the bundled node with AI screen control: the same working folder as
- * {@link RUN_COMMAND}, and `--computer-use` to opt in to the CuaDriver.app
- * next to it, which asks for its own macOS permissions.
- */
-export const MACOS_BUNDLE_RUN =
-  'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle node run --computer-use';
+/** Opt in to AI screen control with the bundled CuaDriver.app. */
+export const MACOS_BUNDLE_RUN = "./croffle node run --computer-use";
 
 /** The pairing step alone, for a node that is already installed. */
 export function pairCommand(os: Os, method: Method): string {

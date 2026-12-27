@@ -208,8 +208,8 @@ function AiControlRisk() {
       <Caution>
         The AI can take screenshots of everything on this Mac’s screen,
         passwords and messages included, and send them to its provider
-        (Anthropic or OpenAI). It can click and type anywhere on the desktop,
-        beyond the working folder, by default without asking.
+        (Anthropic or OpenAI). By default, it can click and type anywhere on the
+        desktop without asking.
       </Caution>
       <p className="text-xs text-muted-foreground">
         The Mac bundle includes the croffle command and Cua Driver (MIT, by Cua)
@@ -547,7 +547,8 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
         <Step number={3} title="Approve and start">
           <p className="text-sm text-muted-foreground">
             Choose Review under Nodes. The computer can’t act until you approve
-            its permissions. Files stay in the working folder; shell commands
+            its permissions. With Files access, bots can read and change files
+            in your home folder. Shell commands
             {aiControl ? " and AI screen control" : ""} can go beyond it.
           </p>
           {aiControl ? <AiControlSetup /> : null}

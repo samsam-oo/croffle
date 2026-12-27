@@ -170,9 +170,8 @@ install_node() {
 		useradd --system --user-group --home-dir "$node_home" --no-create-home \
 			--shell /usr/sbin/nologin croffle-node
 	fi
-	# Root directory for shell and file actions; the state (node key) lives
-	# outside it in a private directory.
-	for dir in "$node_home" "$node_home/work" "$node_home/state"; do
+	# Keep the node user's home and its protected pairing state private.
+	for dir in "$node_home" "$node_home/state"; do
 		install -d -o croffle-node -g croffle-node -m 0700 "$dir"
 	done
 	cat >/usr/local/sbin/croffle-node-session <<EOF
@@ -187,7 +186,7 @@ set -eu
 exec runuser -u croffle-node -- env -i \\
 	PATH=/usr/local/bin:/usr/bin:/bin \\
 	LANG=C.UTF-8 \\
-	CROFFLE_NODE_ROOT=$node_home/work \\
+	HOME=$node_home \\
 	CROFFLE_NODE_STATE=$node_home/state/node.state \\
 	CROFFLE_NODE_SCOPES=shell,files \\
 	/usr/local/bin/croffle node "\$@"

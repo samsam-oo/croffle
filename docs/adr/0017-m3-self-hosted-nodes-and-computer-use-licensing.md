@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-19
 - Deciders: project owner
+- Superseded in part by [0233](0233-node-home-and-bot-import.md)
+  (proposed): in item 6 the node user's home replaces the configurable root.
 - Note (2026-12-27): under [0227](0227-first-run-ai-clis.md) (proposed),
   the offline VM disables both CLI downloads at runtime rather than
   at image build. The bundle still carries neither CLI.

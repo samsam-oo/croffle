@@ -2,16 +2,18 @@
 //! the protected state file, and the node WebSocket protocol.
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
-use croffle_node::client::{self, Config, Engine, State};
+use croffle_node::client::{self, Engine, State};
 use croffle_node::host;
-use croffle_node::mcp::Computer;
 use croffle_node::wire::{self, Frame};
 use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
@@ -156,9 +158,38 @@ async fn pairing_fails_on_refusals_redirects_and_bad_answers() {
 }
 
 struct Paths {
-    _dirs: [tempfile::TempDir; 2],
+    home: tempfile::TempDir,
     state: PathBuf,
-    root: PathBuf,
+}
+
+impl Paths {
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_croffle"));
+        command
+            .arg("node")
+            .env_clear()
+            .env("HOME", self.home.path())
+            .env("USERPROFILE", self.home.path())
+            .env("TOKIO_WORKER_THREADS", "2")
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        for name in ["SystemRoot", "COMPUTERNAME"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        command
+    }
+
+    fn run(&self, origin: &str, scopes: Option<&str>) -> Child {
+        save(&self.state, origin);
+        let mut command = self.command();
+        command.arg("run").env("CROFFLE_NODE_STATE", &self.state);
+        if let Some(scopes) = scopes {
+            command.env("CROFFLE_NODE_SCOPES", scopes);
+        }
+        command.spawn().expect("spawn")
+    }
 }
 
 /// A fresh directory that only its owner can write, as the node requires
@@ -176,11 +207,9 @@ fn private_dir() -> tempfile::TempDir {
 
 fn paths() -> Paths {
     let home = private_dir();
-    let root = private_dir();
     Paths {
         state: home.path().join("node.state"),
-        root: root.path().to_owned(),
-        _dirs: [home, root],
+        home,
     }
 }
 
@@ -211,13 +240,6 @@ fn state_file_is_fresh_private_and_checked_on_load() {
     assert!(again.save(&paths.state).is_err(), "never replaced");
     assert_eq!(State::load(&paths.state).expect("loaded").id(), 4);
     assert!(State::load(Path::new("relative.state")).is_err());
-    assert!(Config::new(&paths.state, &paths.root, 0, Computer::from_env(0)).is_ok());
-    let nested = paths.root.join("node.state");
-    save(&nested, "https://engine.example.com");
-    assert_eq!(
-        Config::new(&nested, &paths.root, 0, Computer::from_env(0)).map(|_| ()),
-        Err("the state file must be outside CROFFLE_NODE_ROOT")
-    );
 }
 
 #[cfg(unix)]
@@ -329,21 +351,32 @@ fn frame(kind: &str, id: u64, text: &str, scopes: u32) -> Frame {
     }
 }
 
-fn start(
-    paths: &Paths,
-    origin: &str,
-    scopes: u32,
-) -> (watch::Sender<bool>, JoinHandle<Result<(), &'static str>>) {
-    save(&paths.state, origin);
-    let config = Config::new(
-        &paths.state,
-        &paths.root,
-        scopes,
-        Computer::from_env(scopes),
-    )
-    .expect("config");
-    let (stop, stopped) = watch::channel(false);
-    (stop, tokio::spawn(client::run(config, stopped)))
+/// Exercise the link with an isolated home and a portable shutdown signal:
+/// closing the desktop app's pipe requests a graceful stop on every OS.
+async fn start(paths: &Paths, origin: &str, scopes: u32) -> (ChildStdin, Child) {
+    let mut node = paths
+        .command()
+        .arg("managed")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let mut input = node.stdin.take().expect("stdin");
+    let home = paths.home.path().canonicalize().expect("canonical home");
+    let request = json!({"origin": origin, "key": KEY, "root": home, "scopes": scopes});
+    input
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .expect("start");
+    (input, node)
+}
+
+async fn exit_code(mut node: Child) -> Option<i32> {
+    timeout(WAIT, node.wait())
+        .await
+        .expect("node exits")
+        .expect("wait")
+        .code()
 }
 
 async fn expect_auth(socket: &mut Socket, scopes: u32) {
@@ -357,7 +390,7 @@ async fn expect_auth(socket: &mut Socket, scopes: u32) {
 async fn host_name_goes_only_to_an_engine_that_takes_it() {
     let paths = paths();
     let (listener, origin) = bind().await;
-    let (stop, node) = start(&paths, &origin, wire::FILES);
+    let (stop, node) = start(&paths, &origin, wire::FILES).await;
     let mut socket = accept_announcing(&listener, &[wire::HOSTNAME_HEADER]).await;
     let auth = next_frame(&mut socket).await;
     assert_eq!(
@@ -367,12 +400,9 @@ async fn host_name_goes_only_to_an_engine_that_takes_it() {
             ..frame("auth", 0, KEY, wire::FILES)
         }
     );
-    stop.send(true).expect("stop");
+    drop(stop);
     finish(socket).await;
-    assert_eq!(
-        timeout(WAIT, node).await.expect("stops").expect("join"),
-        Ok(())
-    );
+    assert_eq!(exit_code(node).await, Some(0));
 }
 
 /// Engines from before the `mcp` scope drop a link that offers it, so they
@@ -386,15 +416,12 @@ async fn mcp_is_offered_only_to_an_engine_that_knows_it() {
     for (headers, offered) in cases {
         let paths = paths();
         let (listener, origin) = bind().await;
-        let (stop, node) = start(&paths, &origin, wire::FILES | wire::MCP);
+        let (stop, node) = start(&paths, &origin, wire::FILES | wire::MCP).await;
         let mut socket = accept_announcing(&listener, headers).await;
         expect_auth(&mut socket, offered).await;
-        stop.send(true).expect("stop");
+        drop(stop);
         finish(socket).await;
-        assert_eq!(
-            timeout(WAIT, node).await.expect("stops").expect("join"),
-            Ok(())
-        );
+        assert_eq!(exit_code(node).await, Some(0));
     }
 }
 
@@ -414,34 +441,147 @@ async fn run_offers_mcp_unless_an_explicit_scope_list_leaves_it_out() {
     for (scopes, offered) in cases {
         let paths = paths();
         let (listener, origin) = bind().await;
-        save(&paths.state, &origin);
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_croffle"));
-        command
-            .args(["node", "run"])
-            .env_clear()
-            .env("CROFFLE_NODE_STATE", &paths.state)
-            .env("CROFFLE_NODE_ROOT", &paths.root)
-            .kill_on_drop(true);
-        // Windows checks access lists with the system's PowerShell.
-        #[cfg(windows)]
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            command.env("SystemRoot", root);
-        }
-        if let Some(scopes) = scopes {
-            command.env("CROFFLE_NODE_SCOPES", scopes);
-        }
-        let mut node = command.spawn().expect("spawn");
+        let mut node = paths.run(&origin, scopes);
         let mut socket = accept_announcing(&listener, &[wire::MCP_HEADER]).await;
         expect_auth(&mut socket, offered).await;
         node.kill().await.expect("kill");
     }
 }
 
+async fn tool(socket: &mut Socket, id: u64, name: &str, arguments: Value) -> (Value, Vec<u8>) {
+    let params = json!({"name": name, "arguments": arguments});
+    send_task(socket, id, "tools/call", params).await;
+    let frame = next_frame(socket).await;
+    let kind = match name {
+        "read_file" | "write_file" | "shell" => "result",
+        _ => "file_result",
+    };
+    assert_eq!((frame.kind.as_str(), frame.id), (kind, id));
+    let response: Value = serde_json::from_str(&frame.text).expect("json");
+    assert_eq!(response["id"], id);
+    (response, frame.data)
+}
+
+#[tokio::test]
+async fn run_refuses_an_unusable_home_instead_of_sharing_another_directory() {
+    let paths = paths();
+    let (listener, origin) = bind().await;
+    save(&paths.state, &origin);
+    let root = paths.home.path().ancestors().last().expect("root");
+    let missing = paths.home.path().join("missing");
+    for home in [Path::new("relative"), missing.as_path(), root] {
+        let mut command = paths.command();
+        command
+            .arg("run")
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("CROFFLE_NODE_STATE", &paths.state);
+        let output = timeout(WAIT, command.output())
+            .await
+            .expect("node exits")
+            .expect("run");
+        assert_eq!(output.status.code(), Some(1));
+        let message = String::from_utf8(output.stderr).expect("message");
+        assert!(message.contains("home folder"), "{message}");
+    }
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn run_starts_in_the_home_and_keeps_the_state_and_hidden_files_private() {
+    let paths = paths();
+    let home = paths.home.path();
+    std::fs::write(home.join(".env"), "private").expect("file");
+    let (listener, origin) = bind().await;
+    let mut node = paths.run(&origin, Some("shell,files"));
+    let mut socket = accept(&listener).await;
+    let scopes = wire::SHELL | wire::FILES;
+    expect_auth(&mut socket, scopes).await;
+    send(&mut socket, frame("ready", 0, "", scopes)).await;
+
+    let command = json!({"command": "echo hello > note"});
+    let (ran, _) = tool(&mut socket, 1, "shell", command).await;
+    assert_eq!(ran["result"]["isError"], false, "{ran}");
+    let note = std::fs::read_to_string(home.join("note")).expect("note");
+    assert_eq!(note.trim(), "hello");
+    let (read, _) = tool(&mut socket, 2, "read_file", json!({"path": "note"})).await;
+    assert_eq!(read["result"]["content"][0]["text"], note);
+
+    let mut id = 3;
+    for path in ["node.state", ".env"] {
+        for (name, args) in [
+            ("read_file", json!({"path": path})),
+            ("write_file", json!({"path": path, "content": "changed"})),
+            (
+                "read_file_chunk",
+                json!({"path": path, "offset": 0, "length": 4}),
+            ),
+        ] {
+            let (reply, data) = tool(&mut socket, id, name, args).await;
+            assert_eq!(reply["result"]["isError"], true, "{name} {path}");
+            assert!(data.is_empty());
+            id += 1;
+        }
+    }
+    node.kill().await.expect("kill");
+    assert_eq!(State::load(&paths.state).expect("state").id(), 4);
+    assert_eq!(std::fs::read(home.join(".env")).expect("file"), b"private");
+}
+
+#[tokio::test]
+async fn run_imports_only_recognized_files_from_a_hidden_agent_home() {
+    let paths = paths();
+    let agent = paths.home.path().join(".hermes");
+    std::fs::create_dir(&agent).expect("agent");
+    std::fs::write(agent.join("SOUL.md"), "hello").expect("soul");
+    std::fs::write(agent.join("history.jsonl"), "chat").expect("history");
+    std::fs::write(agent.join("auth.json"), "private").expect("private");
+    let (listener, origin) = bind().await;
+    let mut node = paths.run(&origin, Some("files"));
+    let mut socket = accept(&listener).await;
+    expect_auth(&mut socket, wire::FILES).await;
+    send(&mut socket, frame("ready", 0, "", wire::FILES)).await;
+
+    let (_, data) = tool(&mut socket, 1, "discover_bot_import", json!({})).await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&data).expect("discovery"),
+        json!({"folders": [".hermes"], "truncated": false})
+    );
+    let list = json!({"folder": ".hermes", "history": false});
+    let (_, data) = tool(&mut socket, 2, "list_bot_import", list).await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&data).expect("manifest"),
+        json!({"files": [{"path": "SOUL.md", "size": 5}]})
+    );
+    let chunk = |path, history| json!({"folder": ".hermes", "path": path, "history": history, "offset": 1, "length": 3});
+    let read = "read_bot_import_chunk";
+    let (reply, data) = tool(&mut socket, 3, read, chunk("SOUL.md", false)).await;
+    assert_eq!(reply["result"]["content"][0]["text"], "5");
+    assert_eq!(data, b"ell");
+    for (id, (name, args)) in (4..).zip([
+        (read, chunk("auth.json", true)),
+        (read, chunk("history.jsonl", false)),
+        (
+            "read_file_chunk",
+            json!({"path": ".hermes/SOUL.md", "offset": 0, "length": 5}),
+        ),
+    ]) {
+        let (reply, data) = tool(&mut socket, id, name, args).await;
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert!(data.is_empty());
+    }
+    node.kill().await.expect("kill");
+}
+
 #[tokio::test]
 async fn serves_tasks_within_granted_and_local_scopes_and_stops_gracefully() {
     let paths = paths();
     let (listener, origin) = bind().await;
-    let (stop, node) = start(&paths, &origin, wire::FILES);
+    let (stop, node) = start(&paths, &origin, wire::FILES).await;
     let mut socket = accept(&listener).await;
     expect_auth(&mut socket, wire::FILES).await;
     // The engine grants everything; locally only files are offered.
@@ -459,7 +599,7 @@ async fn serves_tasks_within_granted_and_local_scopes_and_stops_gracefully() {
     assert_eq!(response["jsonrpc"], "2.0");
     assert_eq!(response["id"], 7);
 
-    let marker = paths.root.join("marker");
+    let marker = paths.home.path().join("marker");
     let shell = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 8,
@@ -477,7 +617,7 @@ async fn serves_tasks_within_granted_and_local_scopes_and_stops_gracefully() {
     );
     assert!(!marker.exists(), "the command must not run");
 
-    stop.send(true).expect("stop");
+    drop(stop);
     // Reading on after the close frame sends the close reply; the stream
     // must then end without a reset.
     let mut closed = false;
@@ -492,17 +632,14 @@ async fn serves_tasks_within_granted_and_local_scopes_and_stops_gracefully() {
     assert!(closed, "the node sends a close frame");
     // A real engine drops the connection once the handshake is done.
     drop(socket);
-    assert_eq!(
-        timeout(WAIT, node).await.expect("stops").expect("join"),
-        Ok(())
-    );
+    assert_eq!(exit_code(node).await, Some(0));
 }
 
 #[tokio::test]
 async fn pending_node_reconnects_when_the_grant_changes() {
     let paths = paths();
     let (listener, origin) = bind().await;
-    let (stop, node) = start(&paths, &origin, wire::SHELL | wire::FILES);
+    let (stop, node) = start(&paths, &origin, wire::SHELL | wire::FILES).await;
 
     let mut socket = accept(&listener).await;
     expect_auth(&mut socket, wire::SHELL | wire::FILES).await;
@@ -523,12 +660,9 @@ async fn pending_node_reconnects_when_the_grant_changes() {
     let mut socket = accept(&listener).await;
     expect_auth(&mut socket, wire::SHELL | wire::FILES).await;
 
-    stop.send(true).expect("stop");
+    drop(stop);
     finish(socket).await;
-    assert_eq!(
-        timeout(WAIT, node).await.expect("stops").expect("join"),
-        Ok(())
-    );
+    assert_eq!(exit_code(node).await, Some(0));
 }
 
 /// Screen streams need the scope both offered locally and granted by the
@@ -542,18 +676,15 @@ async fn screen_needs_the_local_offer_and_the_grant() {
     ] {
         let paths = paths();
         let (listener, origin) = bind().await;
-        let (stop, node) = start(&paths, &origin, offered);
+        let (stop, node) = start(&paths, &origin, offered).await;
         let mut socket = accept(&listener).await;
         expect_auth(&mut socket, offered).await;
         send(&mut socket, frame("ready", 0, "", granted)).await;
         send(&mut socket, frame("open", 5, "", 0)).await;
         assert_eq!(next_frame(&mut socket).await, frame("close", 5, "", 0));
-        stop.send(true).expect("stop");
+        drop(stop);
         finish(socket).await;
-        assert_eq!(
-            timeout(WAIT, node).await.expect("stops").expect("join"),
-            Ok(())
-        );
+        assert_eq!(exit_code(node).await, Some(0));
     }
 }
 
@@ -561,7 +692,7 @@ async fn screen_needs_the_local_offer_and_the_grant() {
 async fn rejected_key_stops_the_node() {
     let paths = paths();
     let (listener, origin) = bind().await;
-    let (_stop, node) = start(&paths, &origin, wire::FILES);
+    let (_stop, node) = start(&paths, &origin, wire::FILES).await;
     let mut socket = accept(&listener).await;
     expect_auth(&mut socket, wire::FILES).await;
     let rejected = CloseFrame {
@@ -570,15 +701,14 @@ async fn rejected_key_stops_the_node() {
     };
     socket.close(Some(rejected)).await.expect("close");
     finish(socket).await;
-    let result = timeout(WAIT, node).await.expect("ends").expect("join");
-    assert!(result.is_err());
+    assert_eq!(exit_code(node).await, Some(1));
 }
 
 #[tokio::test]
 async fn protocol_violations_end_the_link_and_retry() {
     let paths = paths();
     let (listener, origin) = bind().await;
-    let (stop, node) = start(&paths, &origin, wire::FILES);
+    let (stop, node) = start(&paths, &origin, wire::FILES).await;
     let mut socket = accept(&listener).await;
     expect_auth(&mut socket, wire::FILES).await;
     socket
@@ -589,12 +719,9 @@ async fn protocol_violations_end_the_link_and_retry() {
     // The node drops the link and retries after the first backoff step.
     let mut socket = accept(&listener).await;
     expect_auth(&mut socket, wire::FILES).await;
-    stop.send(true).expect("stop");
+    drop(stop);
     finish(socket).await;
-    assert_eq!(
-        timeout(WAIT, node).await.expect("stops").expect("join"),
-        Ok(())
-    );
+    assert_eq!(exit_code(node).await, Some(0));
 }
 
 /// A loopback MCP server naming its sessions `s1`, `s2`, and so on. Its one
@@ -682,7 +809,7 @@ async fn mcp_sessions_run_beside_other_tasks_and_end_with_the_link() {
     let paths = paths();
     let (listener, origin) = bind().await;
     let (url, mut ended) = mcp_server().await;
-    let (stop, node) = start(&paths, &origin, wire::MCP);
+    let (stop, node) = start(&paths, &origin, wire::MCP).await;
     let mut socket = accept_announcing(&listener, &[wire::MCP_HEADER]).await;
     expect_auth(&mut socket, wire::MCP).await;
     send(&mut socket, frame("ready", 0, "", wire::MCP)).await;
@@ -736,10 +863,7 @@ async fn mcp_sessions_run_beside_other_tasks_and_end_with_the_link() {
     send_task(&mut socket, 7, "croffle/mcp.request", list).await;
     let (_, refused) = response(&mut socket, 7).await;
     assert_eq!(refused["error"]["code"], -32000, "{refused}");
-    stop.send(true).expect("stop");
+    drop(stop);
     finish(socket).await;
-    assert_eq!(
-        timeout(WAIT, node).await.expect("stops").expect("join"),
-        Ok(())
-    );
+    assert_eq!(exit_code(node).await, Some(0));
 }

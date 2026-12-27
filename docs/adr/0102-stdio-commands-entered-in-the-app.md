@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-22
 - Deciders: project owner
+- Superseded in part by [0233](0233-node-home-and-bot-import.md)
+  (proposed): the starting directory in item 6 is the node user's home.
 - Owner request, 2026-12-22 (summarized from Korean): why does a stdio
   server need environment variables? It should be possible to enter it
   directly on the web.

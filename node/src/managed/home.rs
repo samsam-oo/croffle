@@ -1,8 +1,9 @@
 //! The user's home folder as the shared folder.
 //!
 //! Unlike an ordinary folder, it also holds keys, settings, and programs.
-//! [`Home::check`] keeps the file tools away from those and runs before
-//! every read and write, on what the path really leads to: another letter
+//! [`Home::check`] keeps the file tools away from those. Bot import alone
+//! may inspect recognized sources in three hidden folders. Both checks
+//! consider what the path really leads to: another letter
 //! case, a short Windows name, or a link does not get around it. Links and
 //! hard links are refused on top, as in every root (see [`crate::ops`]).
 //!
@@ -10,12 +11,13 @@
 //! it limits only the file tools: a shell command or program reaches
 //! whatever its user can.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use super::folder::{CREDENTIALS, MISSING, UNSAFE, chain, contains, id, is_local};
+use super::folder::{CREDENTIALS, Id, MISSING, UNSAFE, chain, contains, id, is_local};
 
 const PROTECTED: &str = "hidden files, settings, keys, and programs in the home folder are off \
                          limits";
@@ -81,8 +83,30 @@ impl Home {
     /// Whether the file tools may use the file at `path`, which passed the
     /// checks every root has and need not exist.
     pub(crate) fn check(&self, path: &str) -> Result<(), &'static str> {
+        let real = self.checked_path(path, false)?;
+        self.protection()?.check(&real)
+    }
+
+    pub(crate) const BOT_FOLDERS: [&str; 3] = [".hermes", ".openclaw", ".openmanus"];
+
+    /// Snapshot protected identities and settings links once per discovery,
+    /// manifest or chunk, not once per directory entry. The caller must
+    /// restrict paths below the installation to the bot import layout.
+    pub(crate) fn bot_import_check(
+        &self,
+    ) -> Result<impl Fn(&str) -> Result<(), &'static str> + '_, &'static str> {
+        let protection = self.protection()?;
+        Ok(move |path: &str| {
+            let real = self.checked_path(path, true)?;
+            protection.check(&real)
+        })
+    }
+
+    fn checked_path(&self, path: &str, bot_import: bool) -> Result<PathBuf, &'static str> {
+        let (folder, rest) = path.split_once('/').unwrap_or((path, ""));
+        let installation = bot_import && Self::BOT_FOLDERS.contains(&folder);
         // First as it was asked for, which tells nothing about the disk.
-        if is_private(Path::new(path)) {
+        if is_private(Path::new(if installation { rest } else { path })) {
             return Err(PROTECTED);
         }
         let real = resolve(&self.path.join(path)).map_err(|error| match error.kind() {
@@ -92,32 +116,23 @@ impl Home {
             _ => "file access failed",
         })?;
         let inside = real.strip_prefix(&self.path).map_err(|_| PROTECTED)?;
-        if is_private(inside) || self.is_protected(&real).map_err(|_| PROTECTED)? {
+        // A short name or link must never turn a layout match into a
+        // different file in a hidden installation.
+        if installation && inside != Path::new(path) || !installation && is_private(inside) {
             return Err(PROTECTED);
         }
-        Ok(())
+        Ok(real)
     }
 
-    /// Whether the resolved path `real` is one of the known places, or in
-    /// one. They are looked up anew, as they may come and go meanwhile.
-    fn is_protected(&self, real: &Path) -> io::Result<bool> {
-        let mut ids = Vec::new();
-        for path in real.ancestors() {
-            match id(path) {
-                Ok(id) => ids.push(id),
-                Err(error) if error.kind() == ErrorKind::NotFound && path == real => {}
-                Err(error) => return Err(error),
-            }
-        }
-        let holds = |place: &Path| {
-            id(place).is_ok_and(|id| ids.contains(&id)) || is_named_after(real, place)
-        };
+    fn protection(&self) -> Result<Protection, &'static str> {
+        let mut places = self.linked().map_err(|_| PROTECTED)?;
         for place in &self.places {
-            if find(place)?.is_some_and(|place| holds(&place)) {
-                return Ok(true);
+            if let Some(place) = find(place).map_err(|_| PROTECTED)? {
+                places.push(place);
             }
         }
-        Ok(self.linked()?.iter().any(|place| holds(place)))
+        let ids = places.iter().filter_map(|place| id(place).ok()).collect();
+        Ok(Protection { places, ids })
     }
 
     /// Where the links lead that stand for settings: these are often kept
@@ -145,6 +160,27 @@ impl Home {
             }
         }
         Ok(found)
+    }
+}
+
+struct Protection {
+    places: Vec<PathBuf>,
+    ids: HashSet<Id>,
+}
+
+impl Protection {
+    fn check(&self, real: &Path) -> Result<(), &'static str> {
+        for path in real.ancestors() {
+            match id(path) {
+                Ok(id) if !self.ids.contains(&id) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound && path == real => {}
+                _ => return Err(PROTECTED),
+            }
+        }
+        if self.places.iter().any(|place| is_named_after(real, place)) {
+            return Err(PROTECTED);
+        }
+        Ok(())
     }
 }
 
@@ -218,7 +254,10 @@ fn is_ignored(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Home, PROTECTED, UNSAFE};
-    use crate::ops::{Root, read, read_bytes, write};
+    use crate::ops::{
+        Root, discover_bot_import, list_bot_import, read, read_bot_import_chunk, read_bytes, write,
+    };
+    use serde_json::{Value, json};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -249,17 +288,136 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bot_import_cannot_list_hidden_or_protected_home_sources() {
+    async fn bot_import_reads_only_recognized_home_sources() {
         let (_around, home) = home();
-        let private = home.join("private");
-        let root = root(&home, std::slice::from_ref(&private));
-        for folder in [".hermes", ".openclaw", "Library", "private"] {
-            put(home.join(folder).join("SOUL.md"));
+        let root = root(&home, &[]);
+        let sources = [
+            (".hermes", "memories/MEMORY.md"),
+            (".openclaw", "workspace/SOUL.md"),
+            (".openmanus", "app/prompt/manus.py"),
+        ];
+        for (folder, path) in sources {
+            put(home.join(folder).join(path));
+            put(home.join(folder).join(".env"));
+            put(home.join(folder).join("unrelated/SOUL.md"));
+        }
+        put(home.join("OpenManus/app/prompt/manus.py"));
+        put(home.join("Exports/Bot/SOUL.md"));
+        put(home.join("Exports/.hermes/SOUL.md"));
+        put(home.join(".ssh/SOUL.md"));
+        let (bytes, _) = discover_bot_import(&root).await.expect("discover");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).expect("discovery"),
+            json!({
+                "folders": [".hermes", ".openclaw", ".openmanus", "Exports/Bot", "OpenManus"],
+                "truncated": false
+            })
+        );
+        for (folder, path) in sources {
+            let (bytes, _) = list_bot_import(&root, folder, false).await.expect("list");
             assert_eq!(
-                crate::ops::list_bot_import(&root, folder, false).await,
-                Err(PROTECTED)
+                serde_json::from_slice::<Value>(&bytes).expect("manifest"),
+                json!({"files": [{"path": path, "size": 6}]})
+            );
+            assert_eq!(
+                read_bot_import_chunk(&root, folder, path, false, 1, 2).await,
+                Ok((b"ec".to_vec(), 6))
+            );
+            refused(&root, &format!("{folder}/{path}")).await;
+        }
+        for folder in [".ssh", ".HERMES", "Exports/.hermes", ".openclaw/workspace"] {
+            assert!(list_bot_import(&root, folder, true).await.is_err());
+            assert!(
+                read_bot_import_chunk(&root, folder, "SOUL.md", true, 0, 1)
+                    .await
+                    .is_err()
             );
         }
+        for path in [
+            ".env",
+            "unrelated/SOUL.md",
+            "skills/../SOUL.md",
+            "skills/.hidden/SKILL.md",
+            "sessions/credentials.json",
+            "sessions/NUL.json",
+        ] {
+            assert!(
+                read_bot_import_chunk(&root, ".hermes", path, true, 0, 1)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            read_bot_import_chunk(&root, "Exports/Bot", "SOUL.md", false, 0, 1)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_import_checks_history_journals_and_protected_places_on_each_chunk() {
+        let (_around, home) = home();
+        let state = home.join(".openclaw/workspace/SOUL.md");
+        let root = root(&home, &[state.clone(), home.join("private")]);
+        for folder in ["Library", "private"] {
+            put(home.join(folder).join("SOUL.md"));
+            assert_eq!(list_bot_import(&root, folder, false).await, Err(PROTECTED));
+        }
+        put(state);
+        assert_eq!(
+            list_bot_import(&root, ".openclaw", false).await,
+            Err(PROTECTED)
+        );
+        assert_eq!(
+            read_bot_import_chunk(&root, ".openclaw", "workspace/SOUL.md", false, 0, 1).await,
+            Err(PROTECTED)
+        );
+        put(home.join(".hermes/state.db"));
+        let (bytes, _) = list_bot_import(&root, ".hermes", false)
+            .await
+            .expect("list");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).expect("manifest"),
+            json!({"files": []})
+        );
+        let read_db = |history| read_bot_import_chunk(&root, ".hermes", "state.db", history, 0, 1);
+        assert!(read_db(false).await.is_err());
+        assert_eq!(read_db(true).await, Ok((vec![b's'], 6)));
+        put(home.join(".hermes/state.db-wal"));
+        assert_eq!(read_db(true).await, Err("state.db has an active journal"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bot_import_refuses_links_and_newly_linked_settings() {
+        use std::os::unix::fs::symlink;
+        let (_around, home) = home();
+        let root = root(&home, &[]);
+        let file = put(home.join(".hermes/SOUL.md"));
+        list_bot_import(&root, ".hermes", false)
+            .await
+            .expect("list");
+        symlink(&file, home.join(".profile")).expect("settings link");
+        fs::hard_link(put(home.join("keys")), home.join(".hermes/MEMORY.md")).expect("hard link");
+        symlink("MEMORY.md", home.join(".hermes/IDENTITY.md")).expect("file link");
+        symlink(".hermes", home.join(".openclaw")).expect("folder link");
+        for (folder, path) in [
+            (".hermes", "SOUL.md"),
+            (".hermes", "MEMORY.md"),
+            (".hermes", "IDENTITY.md"),
+            (".openclaw", "SOUL.md"),
+        ] {
+            assert!(
+                read_bot_import_chunk(&root, folder, path, false, 0, 1)
+                    .await
+                    .is_err()
+            );
+        }
+        let (bytes, _) = discover_bot_import(&root).await.expect("discover");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).expect("discovery"),
+            json!({"folders": [], "truncated": false})
+        );
     }
 
     #[tokio::test]

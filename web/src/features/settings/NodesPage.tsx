@@ -861,7 +861,8 @@ function NodeDialogs({
       {pending && (draft & SHELL) !== 0 ? (
         <p className="text-sm text-muted-foreground">
           <strong className="font-medium text-foreground">Shell</strong> lets
-          bots run commands as the computer’s user, beyond the working folder.
+          bots run commands as the computer’s user, even outside their home
+          folder.
         </p>
       ) : null}
       {pending && (known & (BROWSER | MCP)) !== 0 ? (

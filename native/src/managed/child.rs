@@ -34,7 +34,7 @@ const GRACE: Duration = Duration::from_secs(3);
 /// The settings of a node set up by hand that the child gets as well: where
 /// its browser and screen control are, for the scopes that need them, and
 /// which file it must not share. Not those that add programs or addresses,
-/// or that choose the folder and scopes.
+/// or that choose the scopes.
 const SETTINGS: [&str; 5] = [
     "CROFFLE_AGENT_BROWSER",
     "CROFFLE_BROWSER_PROFILES",
@@ -363,7 +363,6 @@ mod tests {
     fn settings_that_widen_a_node_are_withheld() {
         for name in [
             "CROFFLE_NODE_SCOPES",
-            "CROFFLE_NODE_ROOT",
             "CROFFLE_NODE_MCP_STDIO",
             "CROFFLE_NODE_MCP_ENDPOINTS",
             "croffle_node_mcp_stdio",

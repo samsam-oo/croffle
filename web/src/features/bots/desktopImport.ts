@@ -84,7 +84,7 @@ export async function loadDesktopBot(
     offset += length;
     if (
       records.has(path) ||
-      !validPath(path, false) ||
+      !validPath(path) ||
       !isBotImportPath(path, history)
     )
       throw new Error("invalid");

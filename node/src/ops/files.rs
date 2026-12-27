@@ -75,13 +75,22 @@ pub(super) fn read_bytes(
     length: usize,
 ) -> Result<(Vec<u8>, u64), &'static str> {
     let (dir, name) = parent(root, path)?;
+    chunk(&dir, name, offset, length)
+}
+
+fn chunk(
+    dir: &Dir,
+    name: &str,
+    offset: u64,
+    length: usize,
+) -> Result<(Vec<u8>, u64), &'static str> {
     regular(&dir.symlink_metadata(name).map_err(fault)?)?;
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
     let mut file = dir.open_with(name, &options).map_err(fault)?;
     let meta = file.metadata().map_err(fault)?;
     single(&meta)?;
-    check_binary(&dir, name, meta.len())?;
+    check_binary(dir, name, meta.len())?;
     if offset > meta.len() {
         return Err("invalid file offset");
     }

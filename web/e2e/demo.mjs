@@ -26,7 +26,8 @@
  * so the state lands on the default path in a 0700 directory as a 0600
  * file; and grants the node from its review in Settings → Nodes, opened
  * straight from the pending badge beside Settings, after which Screen in the
- * chat header offers its Preview and nothing to manage nodes with.
+ * chat header offers its Preview and nothing to manage nodes with. New bot
+ * finds and previews a Hermes profile in the node's isolated home folder.
  * Before that it checks the first run (no bots, chats, or draft on the
  * new account), creates croffle without a model, and checks the new draft
  * addressed to it (its unused General chat shows nowhere),
@@ -206,8 +207,8 @@
  * settings-model-order-narrow and settings-model-order-320, each followed
  * by the first model's effort levels open in the same name with -effort).
  * A pending node is saved as nodes-pending and nodes-pending-narrow, its
- * review as node-review and node-review-narrow, Screen
- * before Preview as screen-standby, the viewer as screen-small,
+ * review as node-review and node-review-narrow, a Hermes preview as
+ * node-import, Screen before Preview as screen-standby, the viewer as screen-small,
  * screen-bottom, and takeover, and Screen on a phone as
  * screen-narrow, screen-narrow-small, and screen-narrow-large. The first
  * run is saved as first-run and first-run-narrow, and the helper's page
@@ -386,7 +387,10 @@ function childEnv(extra) {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: childHome,
     ...(process.platform === "win32"
-      ? { LOCALAPPDATA: path.join(childHome, "AppData", "Local") }
+      ? {
+          USERPROFILE: childHome,
+          LOCALAPPDATA: path.join(childHome, "AppData", "Local"),
+        }
       : {}),
     TMPDIR: os.tmpdir(),
     LANG: "C.UTF-8",
@@ -7251,9 +7255,8 @@ async function addNodeLink(page, nodes, context, origin, shots) {
     );
   }
   check(
-    (
-      await commandText(dialog, "Start the node with AI screen control")
-    ).endsWith(" ./croffle node run --computer-use"),
+    (await commandText(dialog, "Start the node with AI screen control")) ===
+      "./croffle node run --computer-use",
     "Add node (Mac bundle): the start command does not run the bundled node",
   );
   await countIs(
@@ -7294,9 +7297,10 @@ async function addNodeLink(page, nodes, context, origin, shots) {
       }
       const start = await commandText(dialog, "Start the node");
       check(
-        start.includes("croffle node run") &&
-          !HEX_KEY.test(start) &&
-          !/pair=/i.test(start),
+        start ===
+          (name === "macOS"
+            ? "CROFFLE_CUA_DRIVER= croffle node run"
+            : "croffle node run"),
         `${stage}: the start command does not just run the node`,
       );
     }
@@ -7321,6 +7325,35 @@ async function addNodeLink(page, nodes, context, origin, shots) {
   );
   await assertNoKeyInDom(page, "the Add node dialog after Copy link");
   return { dialog, link };
+}
+
+/** Preview a hidden installation on the paired node, without creating a bot. */
+async function checkNodeImport(page, shots) {
+  const hermes = path.join(childHome, ".hermes");
+  await fs.mkdir(hermes, { mode: 0o700 });
+  const soul = "Keep replies brief.";
+  await fs.writeFile(path.join(hermes, "SOUL.md"), soul);
+  await newBot(page).click();
+  const dialog = await visible(
+    page.getByRole("dialog", { name: "New bot", exact: true }),
+  );
+  await dialog.getByRole("button", { name: /Import a bot/ }).click();
+  await gone(dialog.getByText("Finding nodes…", { exact: true }));
+  const source = dialog.getByRole("combobox", { name: "Source" });
+  await pickOption(source, /^Node · /);
+  await visible(dialog.getByText("Hermes Agent", { exact: true }));
+  const history = dialog.getByRole("checkbox", {
+    name: "Include chat history",
+  });
+  check(!(await history.isChecked()), "node import opted in to history");
+  await dialog.getByRole("button", { name: "Load from node" }).click();
+  const profile = await visible(
+    dialog.getByRole("textbox", { name: "Personality" }),
+  );
+  check((await profile.inputValue()) === soul, "wrong Hermes profile preview");
+  await screenshot(page, shots, "node-import");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await gone(dialog);
 }
 
 /** Where `croffle node` keeps its state when CROFFLE_NODE_STATE is unset. */
@@ -7596,16 +7629,13 @@ async function demo(work) {
   await nodeSettings.close();
   await assertNoKeyInDom(page, "after Add node closed");
 
-  const nodeRoot = path.join(work, "node-root");
-  await fs.mkdir(nodeRoot, { mode: 0o700 });
-  const keep = path.join(nodeRoot, "e2e-keep.txt");
+  const keep = path.join(childHome, "e2e-keep.txt");
   await fs.writeFile(keep, "kept until an approved removal\n");
   const node = service(
     "croffle node run",
     NODE_BIN,
     ["node", "run"],
     childEnv({
-      CROFFLE_NODE_ROOT: nodeRoot,
       CROFFLE_NODE_SCOPES: "shell,files,screen",
       CROFFLE_VNC_PORT: String(rfb.port),
     }),
@@ -7681,6 +7711,7 @@ async function demo(work) {
     focused(screenButton(page)),
   );
   log(`node ${String(nodeId)} approved in Settings and online`);
+  await checkNodeImport(page, shots);
 
   // An ordinary command runs on the node without approval, and without an
   // AI.
@@ -7694,7 +7725,7 @@ async function demo(work) {
   log("/run returned the node's output without an AI");
 
   // Without a stored policy a risky command runs at once, without asking.
-  const autoRemoved = path.join(nodeRoot, "e2e-auto.txt");
+  const autoRemoved = path.join(childHome, "e2e-auto.txt");
   await fs.writeFile(autoRemoved, "removed without approval\n");
   await send(page, "/run rm -f e2e-auto.txt");
   await until("the removal on the node with default approvals", () =>

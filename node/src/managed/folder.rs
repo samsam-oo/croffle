@@ -1,4 +1,5 @@
-//! Which folders the desktop app's node may share.
+//! The protected home folder shared by both kinds of node, and checks for
+//! ordinary folders from earlier desktop setups.
 //!
 //! The node's file tools can read and replace every file below the folder, so
 //! a folder that reaches keys, settings, or programs would give the engine
@@ -58,7 +59,7 @@ const VARIABLES: [&str; 12] = [
 
 /// More variables that name keys, settings, or programs. They count only in
 /// a shared home folder: ones chosen earlier must stay usable.
-const HOME_VARIABLES: [&str; 20] = [
+const HOME_VARIABLES: [&str; 19] = [
     "XDG_STATE_HOME",
     "CARGO_HOME",
     "RUSTUP_HOME",
@@ -76,8 +77,6 @@ const HOME_VARIABLES: [&str; 20] = [
     "PASSWORD_STORE_DIR",
     "PYTHONSTARTUP",
     "BASH_ENV",
-    // The key of a node set up by hand, and the bots' sign-ins.
-    "CROFFLE_NODE_STATE",
     "CROFFLE_BROWSER_PROFILES",
     "CROFFLE_CUA_DRIVER",
 ];
@@ -109,31 +108,55 @@ const SYSTEM: &[&str] = &[
 #[cfg(not(unix))]
 const SYSTEM: &[&str] = &[];
 
-/// `folder` by its canonical path when it may be shared.
+/// A standalone node always uses the protected home, even if the state
+/// file was explicitly placed among the user's ordinary files.
+pub(crate) fn standalone_home(state: &Path) -> Result<Root, &'static str> {
+    let home = canonical_home().map_err(|_| "could not locate the user's home folder")?;
+    share_home(home, [state.to_owned()])
+        .map_err(|_| "the user's home folder cannot be opened or is unsafe to share")
+}
+
+/// The folder named by the desktop app, by its canonical path.
 pub(super) fn check(folder: &Path) -> Result<Root, &'static str> {
-    // Without a known home folder nothing can be ruled out.
-    let home = env::home_dir()
+    let home = canonical_home()?;
+    if !is_exactly(folder, &home) {
+        return check_in(folder, &home, protected()?).map(Root::new);
+    }
+    share_home(home, named(&[crate::paths::STATE_ENV]))
+}
+
+fn canonical_home() -> Result<PathBuf, &'static str> {
+    env::home_dir()
         .filter(|home| home.is_absolute())
-        .ok_or(UNSAFE)?;
+        .ok_or(UNSAFE)?
+        .canonicalize()
+        .map_err(|_| UNSAFE)
+}
+
+fn protected() -> Result<impl Iterator<Item = PathBuf>, &'static str> {
     let program = env::current_exe().map_err(|_| UNSAFE)?;
     let program = program.canonicalize().map_err(|_| UNSAFE)?;
-    let system = || SYSTEM.iter().map(PathBuf::from);
-    let protected = named(&VARIABLES)
-        .chain(system())
+    Ok(named(&VARIABLES)
+        .chain(SYSTEM.iter().map(PathBuf::from))
         // Replacing the app's programs would run code.
-        .chain(program.parent().map(Path::to_owned));
-    let canonical = fs::canonicalize(&home).map_err(|_| UNSAFE)?;
-    if !is_exactly(folder, &canonical) {
-        return check_in(folder, &home, protected).map(Root::new);
-    }
-    let places = protected
+        .chain(program.parent().map(Path::to_owned)))
+}
+
+fn share_home(
+    home: PathBuf,
+    state: impl IntoIterator<Item = PathBuf>,
+) -> Result<Root, &'static str> {
+    let places = protected()?
+        .chain(state)
         .chain(named(&HOME_VARIABLES))
-        .chain(programs_in(&canonical))
+        .chain(programs_in(&home))
         .collect();
-    let apart = system()
+    let apart = SYSTEM
+        .iter()
+        .map(PathBuf::from)
         .chain(HOMES.iter().map(PathBuf::from))
         .chain(named(&SYSTEM_VARIABLES));
-    Home::new(canonical, places, apart).map(Root::home)
+    Home::new(home, places, apart).map(Root::home)
 }
 
 /// The absolute paths in the environment `variables`, some of which may hold

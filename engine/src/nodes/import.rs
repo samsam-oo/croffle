@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{FILES, Hub, TASK_TIMEOUT};
+use super::{FILES, FileSource, Hub, TASK_TIMEOUT};
 use crate::auth::Kind;
 use crate::http::{self, AppState};
 use crate::{Fault, api};
@@ -89,7 +89,7 @@ impl Preview {
                 for folder in &discovery.folders {
                     if !seen.insert(folder)
                         || !folder.is_empty()
-                            && (folder.matches('/').count() > 1 || !portable(folder, true))
+                            && (folder.matches('/').count() > 1 || !valid_folder(folder))
                     {
                         return Err(Fault::Unavailable);
                     }
@@ -104,7 +104,7 @@ impl Preview {
                 if !folder.is_empty()
                     && (folder.len() > 1024
                         || folder.matches('/').count() >= 32
-                        || !portable(&folder, true))
+                        || !valid_folder(&folder))
                 {
                     return Err(Fault::Invalid);
                 }
@@ -159,10 +159,19 @@ impl Hub {
             {
                 return Err(Fault::Unavailable);
             }
-            if !folder.is_empty() {
-                path = format!("{folder}/{path}");
-            }
-            let bytes = self.file_chunks(node, conn, &path, limit).await?;
+            let source = if installation(folder) {
+                FileSource::BotInstallation {
+                    folder,
+                    path: &path,
+                    history,
+                }
+            } else {
+                if !folder.is_empty() {
+                    path = format!("{folder}/{path}");
+                }
+                FileSource::Path(&path)
+            };
+            let bytes = self.file_chunks(node, conn, source, limit).await?;
             return Ok(
                 ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
             );
@@ -211,11 +220,19 @@ fn excluded(name: &str) -> bool {
     )
 }
 
-fn portable(path: &str, folder: bool) -> bool {
+fn installation(folder: &str) -> bool {
+    matches!(folder, ".hermes" | ".openclaw" | ".openmanus")
+}
+
+fn valid_folder(folder: &str) -> bool {
+    installation(folder) || portable(folder)
+}
+
+fn portable(path: &str) -> bool {
     path.split('/').all(|part| {
         !part.is_empty()
             && part.len() <= 255
-            && (!part.starts_with('.') || folder && matches!(part, ".hermes" | ".openclaw"))
+            && !part.starts_with('.')
             && !part.ends_with(['.', ' '])
             && !part
                 .chars()
@@ -244,7 +261,7 @@ fn file_limit(folder: &str, path: &str, history: bool) -> Option<usize> {
     if folder.len() + usize::from(!folder.is_empty()) + path.len() > 1024
         || folder.matches('/').count() + usize::from(!folder.is_empty()) + path.matches('/').count()
             >= 32
-        || !portable(path, false)
+        || !portable(path)
     {
         return None;
     }

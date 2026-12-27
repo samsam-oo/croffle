@@ -483,26 +483,6 @@ fn state_dir(path: &Path) -> Result<&Path, &'static str> {
     Ok(dir)
 }
 
-/// The canonical working directory. The state file must lie outside it, so
-/// file tools and shell commands rooted there do not reach the node key by
-/// relative path.
-pub fn check_root(root: &Path, state: &Path) -> Result<PathBuf, &'static str> {
-    const BAD_ROOT: &str = "CROFFLE_NODE_ROOT must be an absolute path to an existing directory";
-    if !root.is_absolute() {
-        return Err(BAD_ROOT);
-    }
-    let root = fs::canonicalize(root).map_err(|_| BAD_ROOT)?;
-    if !root.is_dir() {
-        return Err(BAD_ROOT);
-    }
-    let dir = fs::canonicalize(state_parent(state)?)
-        .map_err(|_| "the state file's directory does not exist")?;
-    if dir.starts_with(&root) {
-        return Err("the state file must be outside CROFFLE_NODE_ROOT");
-    }
-    Ok(root)
-}
-
 /// What the link is doing, for a parent process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -574,21 +554,15 @@ pub struct Config {
 }
 
 impl Config {
-    /// Loads the state file and checks the working directory and, when
+    /// Loads the state file and checks the user's home folder and, when
     /// `scopes` offer MCP, the operator's stdio programs in
     /// `CROFFLE_NODE_MCP_STDIO`. `scopes` are the locally offered
     /// capabilities and `computer` the local Computer Use checked once for
     /// them (see [`Computer`]).
-    pub fn new(
-        state: &Path,
-        root: &Path,
-        scopes: u32,
-        computer: Computer,
-    ) -> Result<Self, &'static str> {
-        // Load first: without a pairing, the root does not matter yet.
+    pub fn new(state: &Path, scopes: u32, computer: Computer) -> Result<Self, &'static str> {
         let State { engine, id, key } = State::load(state)?;
         Ok(Self {
-            root: Root::new(check_root(root, state)?),
+            root: crate::managed::standalone_home(state)?,
             engine,
             key,
             scopes,

@@ -1097,8 +1097,12 @@ like tabs, in an order you set and your devices share (proposed
   In a browser, on mobile or in an older app, drop exported files or a
   folder where supported, or choose individual files. No folder is required.
   To search a connected computer with **Files** access, choose its name
-  under **Source**. The search sends matching folder paths through the
-  engine, not files. A single match is selected automatically. If several
+  under **Source**. Both standalone and desktop nodes check `.hermes`,
+  `.openclaw`, `.openmanus` and `OpenManus` in the node user's home as
+  well as ordinary exports. If a bot is missing, update the engine and
+  [update and restart the node](#self-hosted-nodes), then **Search again**.
+  The search sends matching folder paths through the engine, not files.
+  A single match is selected automatically. If several
   bots match, choose one by name under **Detected bot**. No path is needed.
   **Load from node** sends raw files through the engine **before** review.
   Turn on **Include chat history** only if you're willing to transfer
@@ -3628,8 +3632,9 @@ croffle --version                 # croffle 0.0.0
 
 **Upgrading?** The `croffle-node` Cargo package now installs `croffle`.
 Use `croffle node` in scripts and services; there is no old command alias.
-Stop the old process and start the new one with the same settings. Keep
-your state file and skip pairing if already paired. `croffle node --help`
+Stop the old process, update the binary and **review access before
+restarting**. Keep the state file and skip pairing if already paired.
+`croffle node --help`
 lists node commands; `croffle node --version` prints the same version.
 The other command group, [`croffle channel`](docs/ai-engines.md#channel-tools),
 is for AI turns only. [Operator commands](#pairing-and-operator-commands)
@@ -3715,13 +3720,26 @@ pair again, remove the node in the app (or `croffle-engine revoke
 <ID>`), delete the state file, and run `croffle node pair` with a new
 link.
 
-Approve and run (`CROFFLE_NODE_ROOT` is required: an existing absolute
-directory outside the state directory that only you can write):
+**Before you approve or restart:** `croffle node run` always uses the
+home folder of the OS user running it. Remove any old working folder
+setting from scripts and services. **Existing Files access may now cover
+personal documents outside the old folder**, without a new approval.
+No files move. Update relative paths in jobs and commands. If this
+exposes too much, turn off Files or use a separate OS account with only
+the files you intend to share. Shell and programs started through MCP
+are not confined to that folder.
+
+Ordinary file tools exclude hidden files, the pairing state and
+[known locations for settings, keys and programs](docs/security.md#node-in-the-desktop-app).
+A paired device with Files access can also [import recognized bot files](docs/security.md#bot-import)
+from three hidden folders without a prompt on the node. If the home
+folder can't be used, the node won't start.
+
+Approve and run:
 
 ```sh
 dc exec engine croffle-engine grant <ID> shell,files   # or approve in the app; or: none
-mkdir -p -m 700 "$HOME/croffle-work"
-CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run   # foreground; Ctrl-C stops
+croffle node run   # foreground; Ctrl-C stops
 ```
 
 A paired node is pending until a device approves it under "Review" in Settings →
@@ -3812,10 +3830,11 @@ whole login session.
 personal documents included. Hidden files such as `.ssh` and `.env`, `Library`,
 `AppData`, `Applications`, and other known places of keys, settings, and
 programs are off limits to file actions. A key with an ordinary name, say in
-Downloads, is not. The app has no setting for another folder. To share only a
-smaller one, run
-[`croffle node run`](#self-hosted-nodes) with `CROFFLE_NODE_ROOT`, or
-turn Files off here; neither helps while Shell is on. If your home folder
+Downloads, is not. [Bot import](docs/security.md#bot-import) can read
+matching files from `.hermes`, `.openclaw` and `.openmanus` directly
+under your home folder. Neither the app nor the standalone node can
+share a smaller folder. Turn Files off if needed; this does not limit
+Shell. If your home folder
 cannot be used, the node does not start and "This computer" offers "Try again".
 
 **Later**, return to "This computer" for the current state, "Start node"
@@ -3873,8 +3892,8 @@ changes before trying again.
   permissions need to change, the app warns you before restarting a running
   node. Finish work on it first.
 
-A node set up in an earlier version with another folder, such as
-`croffle-work`, needs one review before it runs again. "This computer" shows its
+A desktop node set up in an earlier version with another folder needs
+one review before it runs again. "This computer" shows its
 permissions and bots as they were and says that it will use your home folder;
 that happens only after "Allow and start" (or "Allow and restart" if running)
 and the confirmation. A permission
@@ -4079,8 +4098,8 @@ in your shell's `PATH`. Enter other programs with the full path that
 Run the command once in Terminal first (Ctrl-C ends it): the first `npx`
 start downloads the server, which can take longer than croffle waits.
 
-- **It runs as your user**, without a shell, in `CROFFLE_NODE_ROOT`, but it
-  is not confined to that folder or to the ones you name. Enter only
+- **It runs as your user**, without a shell, starting in your home folder.
+  It is not confined to that folder or to the ones you name. Enter only
   programs you trust. `npx` and `uvx` run code from the internet; add a
   version to the package name to stay on one.
 - **Every use starts it anew**, also when a bot only lists its tools. Both
@@ -4136,7 +4155,7 @@ your Mac's processor (see "Mac bundle" above):
 3. Grant the node Screen in the app. The agent's `/nodes capabilities`
    then lists `computer` and `computer_observe`, always together.
 4. Start it:
-   `mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle node run --computer-use`
+   `./croffle node run --computer-use`
 5. The first time, Cua Driver's own window should ask for Accessibility
    and Screen Recording. Allow both for `CuaDriver` in System Settings →
    Privacy & Security. They belong to Cua Driver, not to your terminal,
@@ -4179,7 +4198,7 @@ not yet run on a real Mac):
    too, because coordinates come from a screenshot.
 3. Start the node from a terminal in your desktop session (not over
    SSH):
-   `CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run --computer-use`.
+   `croffle node run --computer-use`.
    With no `CuaDriver.app` beside `croffle`, it uses only
    `/Applications/CuaDriver.app` and checks its signature
    (Cua AI, team `YCK386LBJ7`, `com.trycua.driver`) once at start;
@@ -4200,7 +4219,7 @@ not yet run on a real Mac):
 2. Start the node from a terminal in that desktop session with
    `CROFFLE_CUA_DRIVER` set to the driver's absolute path
    (`command -v cua-driver` prints it), for example
-   `CROFFLE_CUA_DRIVER="$HOME/.local/bin/cua-driver" CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run`.
+   `CROFFLE_CUA_DRIVER="$HOME/.local/bin/cua-driver" croffle node run`.
    Keep that file writable only by you: the node runs whatever it
    names. The same still works on a Mac without `--computer-use`.
 3. Check the line `croffle node run` prints at start: AI control is on
@@ -4383,7 +4402,7 @@ approval stay as they are; the state file is not touched:
    Connections → Nodes), or run
    `dc exec engine croffle-engine grant <ID> shell,files,screen`.
 5. Start it again, from a terminal in your logged-in desktop session
-   (not over SSH): `CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run`,
+   (not over SSH): `croffle node run`,
    or with `--computer-use` at the end if you use AI control.
 
 **Permissions on first use.** The node asks macOS for nothing at start.

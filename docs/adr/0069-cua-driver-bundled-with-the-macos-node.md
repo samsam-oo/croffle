@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-21
 - Deciders: project owner
+- Superseded in part by [0233](0233-node-home-and-bot-import.md)
+  (proposed): the start line in item 6 no longer sets up a working folder.
 - Note: on 2026-12-20 the owner directed (summarized and translated from
   Korean; owner-directed): if licensing allows it, ship Cua Driver with
   the node instead of asking Mac users to install it themselves. The

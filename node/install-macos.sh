@@ -404,8 +404,8 @@ main() {
     "  If this node is not paired yet, pair it from the app." \
     "  Allow Cua Driver's macOS permissions (Accessibility, Screen Recording):" \
     "    DO_NOT_TRACK=1 $APP/Contents/MacOS/$EXECUTABLE permissions grant" \
-    "  Start the node with AI screen control:" \
-    '    CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run --computer-use'
+    "  Start the node with AI screen control (it uses your home folder):" \
+    "    croffle node run --computer-use"
   if [ -n "${NOTICES_DIR:-}" ]; then
     say "Cua Driver's license and third-party notices: $NOTICES_DIR"
   fi

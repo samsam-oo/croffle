@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-24
 - Deciders: project owner
+- Superseded in part by [0233](0233-node-home-and-bot-import.md)
+  (proposed): standalone nodes also use only the home folder. Bot import
+  may read recognized files in three hidden installations on either node.
 - Owner direction, 2026-12-24 (summarized from Korean), after seeing the Node
   panel of the desktop app:
   - its node has no setting for a working folder at all;

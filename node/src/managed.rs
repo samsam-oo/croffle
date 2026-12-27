@@ -62,6 +62,7 @@ use tokio::sync::watch;
 use crate::client::{self, Config, Engine, Status};
 use crate::{mcp, wire};
 
+pub(crate) use folder::standalone_home;
 pub(crate) use home::Home;
 
 /// Longest accepted input line, with its line break.
