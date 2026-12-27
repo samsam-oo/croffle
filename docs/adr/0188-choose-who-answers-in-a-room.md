@@ -1,6 +1,8 @@
 # 0188 — Choose who answers in a room
 
 - Status: proposed
+- Respondent selection in item 2 superseded by
+  [0209](0209-mention-bots-in-shared-chats.md) (proposed): use leading mentions.
 - Item 1 superseded in part by [0208](0208-bots-for-this-chat-only.md)
   (proposed): no grant review when starting a chat.
 - Date: 2026-12-27

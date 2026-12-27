@@ -422,7 +422,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0185](adr/0185-chat-search-panel.md) | Chat search panel | proposed; on wide screens, search opens over the workspace without filtering the sidebar; extends 0182 |
 | [0186](adr/0186-explicit-bot-creation.md) | Explicit bot creation | proposed; no automatic default bot (owner-directed); keeps existing bots and routes environment-linked rooms to an existing primary chat; supersedes 0016 in part and amends 0019, 0023 and 0047 |
 | [0187](adr/0187-bring-your-bot-to-new-chat.md) | Bring your bot to New chat with friends | proposed; choose friends and your bot in either order; instructions at creation superseded by 0205 and grants by 0208 |
-| [0188](adr/0188-choose-who-answers-in-a-room.md) | Choose who answers in a room | proposed; separate recipient selection from writing, ask a bot or delegate only by explicit choice |
+| [0188](adr/0188-choose-who-answers-in-a-room.md) | Choose who answers in a room | proposed; ask a bot or delegate only by explicit choice; respondent selection superseded by 0209 |
 | [0189](adr/0189-one-cli-for-node-and-channel.md) | One CLI for node and channel | proposed; owner-directed `croffle node` and `croffle channel` only, with `croffle-engine` separate; changes command and executable names in 0017, 0022, 0023, 0069, 0080 and 0138, not turn permissions |
 | [0190](adr/0190-several-people-and-bots-in-one-chat.md) | Several people and bots in one chat | proposed; up to eight people and eight bots in one local chat; fixed roster superseded by 0198 |
 | [0191](adr/0191-context-compaction-in-direct-chats.md) | Context compaction in direct chats | proposed; owner direction to manage context and keep about six recent turns verbatim. Native compaction, idle preparation, a summary or excerpts for a fresh session, `/context`, `/compact` and bounded recovery |
@@ -439,8 +439,10 @@ the project owner has not accepted yet; it is not a requirement.
 | [0202](adr/0202-mobile-tabs-and-new-chat.md) | Mobile tabs and New chat | proposed; separate Settings tab, feedback on every tab tap, Unread only beside Inbox and a bottom-aligned draft with a recipient sheet on phones; amends 0026, 0074 and 0200 in part |
 | [0203](adr/0203-new-chat-starts-fresh.md) | New chat starts fresh | proposed; offer the most recent exact match separately; supersedes automatic reuse in New chat in 0163 and 0190 |
 | [0204](adr/0204-mobile-conversation-details.md) | Mobile conversation details and selection review | proposed; show group members on tap, return to a filtered Inbox and review checked friends and bots |
-| [0205](adr/0205-review-sharing-without-instructions.md) | Review sharing without instructions in New chat | proposed; confirm who gains access without setting instructions; supersedes 0187 and 0195 in part |
+| [0205](adr/0205-review-sharing-without-instructions.md) | Review sharing without instructions in New chat | proposed; no instructions at creation; sharing review and grants superseded by 0208 |
 | [0206](adr/0206-import-chat-history-and-read-from-a-node.md) | Import chat history and read from a node | proposed; include OpenClaw, import selected conversations as private chats and review files from a connected node. Extends 0201 and amends 0052 and 0113 for imported times and pictures |
+| [0208](adr/0208-bots-for-this-chat-only.md) | Bring bots for this chat only | proposed; start a local chat in one step, grant lasting access only in Friends. Supersedes sharing review and grants at creation and expansion |
+| [0209](adr/0209-mention-bots-in-shared-chats.md) | Mention bots in shared chats | proposed; leading mentions instead of a selector for each message, reply avatars to insert mentions and optional delegation from an eligible mention. Supersedes 0188 in part |
 
 ## Adding an ADR
 
