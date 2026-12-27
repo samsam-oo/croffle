@@ -6,6 +6,10 @@
 - User request (summarized from Korean): support Windows in the app too.
   The implementation and distribution choices below are drafted, not
   individually approved.
+- [0212](0212-windows-desktop-and-screen.md) (proposed) extends
+  setup, appearance and the tray and adds live alerts and screen sharing.
+  It amends item 4 with local signing, signed NSIS updates and a Windows
+  installation and pairing check. Workflow artifacts remain unsigned.
 
 ## Context
 

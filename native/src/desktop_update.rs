@@ -1,8 +1,12 @@
-//! Manual updates of a directly distributed Mac bundle. Neither the launcher
-//! nor the engine page gets the updater's commands, chooses a channel or sees
-//! the system dialog's answer.
+//! Signed updates for direct Mac bundles and Windows NSIS installations.
+//! Windows checks once on launch; either platform can check from the menu.
+//! Neither the launcher nor the engine page gets the updater's commands,
+//! chooses a channel or sees the system dialog's answer.
 
+#[cfg(any(not(windows), test))]
 use std::path::Path;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -16,12 +20,28 @@ use url::Url;
 
 use crate::desktop;
 
-const CHECK_FAILED: &str = "Could not check for updates. Try again later.";
-const INSTALL_FAILED: &str = "Could not download, verify or install the update. Try again later.";
 const INSTALL: &str = "Install and Restart";
+
+enum Failure {
+    Check,
+    Install,
+}
+
+impl Failure {
+    fn message(self, manual: bool) -> Option<&'static str> {
+        match self {
+            Self::Check if !manual => None,
+            Self::Check => Some("Could not check for updates. Try again later."),
+            Self::Install => {
+                Some("Could not download, verify or install the update. Try again later.")
+            }
+        }
+    }
+}
 
 /// Only replace an actual bundle, never an App Store installation. For a bare
 /// executable the updater would otherwise target its entire containing directory.
+#[cfg(any(not(windows), test))]
 fn direct_bundle(executable: &Path) -> bool {
     let Some(contents) = executable.parent().and_then(Path::parent) else {
         return false;
@@ -129,10 +149,47 @@ fn valid_key(key: &str) -> bool {
     })
 }
 
-/// Absent on builds without a release channel. No network at startup.
+/// Tauri can also launch MSI packages. Accept only our x64 setup executable,
+/// with the filename and version in the *signed* part of the CLI signature.
+/// This is a format check only; install verifies the signature on the bytes
+/// and this comment before the Windows exit hook runs.
+#[cfg(any(windows, test))]
+fn nsis_asset(url: &Url, version: &str, comment: &str) -> bool {
+    let Some(name) = url.path_segments().and_then(|mut path| path.next_back()) else {
+        return false;
+    };
+    let mut fields = comment.split('\t');
+    fields.next().is_some_and(|s| s.starts_with("timestamp:"))
+        && !version.contains(['-', '+'])
+        && name
+            .strip_prefix("croffle_")
+            .and_then(|s| s.strip_suffix("_x64-setup.exe"))
+            == Some(version)
+        && fields.next().and_then(|s| s.strip_prefix("file:")) == Some(name)
+        && fields.next().and_then(|s| s.strip_prefix("version:")) == Some(version)
+        && fields.next().is_none()
+}
+
+#[cfg(windows)]
+fn nsis_update(update: &tauri_plugin_updater::Update) -> bool {
+    BASE64_STANDARD
+        .decode(&update.signature)
+        .is_ok_and(|bytes| {
+            std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|text| minisign_verify::Signature::decode(text).ok())
+                .is_some_and(|sig| {
+                    nsis_asset(&update.download_url, &update.version, sig.trusted_comment())
+                })
+        })
+}
+
+/// Absent on builds without a release channel.
 struct Channel {
     endpoint: Url,
     step: Mutex<Step>,
+    #[cfg(windows)]
+    cleaned_up: AtomicBool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,6 +202,15 @@ pub(crate) enum Step {
 }
 
 impl Channel {
+    fn new(endpoint: Url) -> Self {
+        Self {
+            endpoint,
+            step: Mutex::new(Step::Idle),
+            #[cfg(windows)]
+            cleaned_up: AtomicBool::new(false),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Step> {
         self.step.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -191,6 +257,15 @@ pub(crate) fn configure(app: &AppHandle) {
     ) else {
         return;
     };
+    // Tauri stamps the binary at bundle time. Do not switch MSI installs
+    // over to NSIS, or offer a setup program from a development build.
+    #[cfg(windows)]
+    if !cfg!(target_arch = "x86_64")
+        || tauri::utils::platform::bundle_type() != Some(tauri::utils::config::BundleType::Nsis)
+    {
+        return;
+    }
+    #[cfg(not(windows))]
     if !tauri::utils::platform::current_exe().is_ok_and(|exe| direct_bundle(&exe)) {
         return;
     }
@@ -212,10 +287,9 @@ pub(crate) fn configure(app: &AppHandle) {
     });
     let mut plugin = tauri_plugin_updater::Builder::new().build();
     if plugin.initialize(app, config).is_ok() {
-        app.manage(Channel {
-            endpoint,
-            step: Mutex::new(Step::Idle),
-        });
+        app.manage(Channel::new(endpoint));
+        #[cfg(windows)]
+        start_check(app, false);
     }
 }
 
@@ -230,6 +304,10 @@ pub(crate) fn can_quit(app: &AppHandle) -> bool {
 }
 
 pub(crate) fn check(app: &AppHandle) {
+    start_check(app, true);
+}
+
+fn start_check(app: &AppHandle, manual: bool) {
     let Some(channel) = app.try_state::<Channel>() else {
         return;
     };
@@ -240,7 +318,21 @@ pub(crate) fn check(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         desktop::refresh_menu(&app);
         let channel = app.state::<Channel>();
-        let result = run(&app, &channel).await;
+        let result = run(&app, &channel, manual).await;
+        #[cfg(windows)]
+        if channel.cleaned_up.load(Ordering::Relaxed) {
+            // Successful NSIS handoff never returns. If Windows refused to
+            // start setup the tray and window have already been torn down.
+            AsyncMessageDialog::new()
+                .set_title("croffle Update")
+                .set_description(
+                    "Windows could not start setup. croffle will reopen without updating.",
+                )
+                .show()
+                .await;
+            app.request_restart();
+            return;
+        }
         if let Ok(true) = result {
             // RunEvent::Exit stops the node as for Quit, preserving the
             // user's choice to start it again with the app.
@@ -255,7 +347,9 @@ pub(crate) fn check(app: &AppHandle) {
             *step = Step::Idle;
         }
         desktop::refresh_menu(&app);
-        if let Err(message) = result {
+        if let Err(error) = result
+            && let Some(message) = error.message(manual)
+        {
             AsyncMessageDialog::new()
                 .set_title("croffle Update")
                 .set_description(message)
@@ -267,49 +361,83 @@ pub(crate) fn check(app: &AppHandle) {
 
 /// True only after a signed bundle was installed. No release notes or
 /// server-provided error text is shown in a system dialog.
-async fn run(app: &AppHandle, channel: &Channel) -> Result<bool, &'static str> {
-    let updater = app
+async fn run(app: &AppHandle, channel: &Channel, manual: bool) -> Result<bool, Failure> {
+    let builder = app
         .updater_builder()
-        .version_comparator(|current, release| release.version.cmp_precedence(&current).is_gt())
-        .build()
-        .map_err(|_| CHECK_FAILED)?;
+        .version_comparator(|current, release| release.version.cmp_precedence(&current).is_gt());
+    #[cfg(windows)]
+    let builder = {
+        let app = app.clone();
+        // The plugin exits the process directly, bypassing RunEvent::Exit.
+        // Replacing its default hook also makes us responsible for cleanup.
+        builder
+            .target("windows-x86_64-nsis")
+            .on_before_exit(move || {
+                app.state::<Channel>()
+                    .cleaned_up
+                    .store(true, Ordering::Relaxed);
+                crate::windows_alerts::reset(&app);
+                desktop::shutdown(&app);
+                // This hook runs on the blocking installer worker. Preserve
+                // a pending Stop just as Quit does before the app relaunches.
+                tauri::async_runtime::block_on(desktop::saved_stops(&app));
+                app.cleanup_before_exit();
+            })
+    };
+    let updater = builder.build().map_err(|_| Failure::Check)?;
     let client = Client::builder()
         .https_only(true)
         .redirect(redirect::Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_secs(10))
         .build()
-        .map_err(|_| CHECK_FAILED)?;
-    let feed = Redirects::feed(&channel.endpoint).ok_or(CHECK_FAILED)?;
+        .map_err(|_| Failure::Check)?;
+    let feed = Redirects::feed(&channel.endpoint).ok_or(Failure::Check)?;
     let manifest = fetch(&client, channel.endpoint.clone(), feed, 15, 128 * 1024)
         .await
-        .ok_or(CHECK_FAILED)?;
+        .ok_or(Failure::Check)?;
+    if *channel.lock() != Step::Checking {
+        return Ok(false);
+    }
     // Feed bounded bytes to Tauri's own platform and version selection.
-    let release = serde_json::from_slice(&manifest).map_err(|_| CHECK_FAILED)?;
-    let Some(update) = updater.restore_update(release).map_err(|_| CHECK_FAILED)? else {
-        AsyncMessageDialog::new()
-            .set_title("croffle is up to date")
-            .set_description(format!("You have croffle {}.", app.package_info().version))
-            .show()
-            .await;
+    let release = serde_json::from_slice(&manifest).map_err(|_| Failure::Check)?;
+    let Some(update) = updater
+        .restore_update(release)
+        .map_err(|_| Failure::Check)?
+    else {
+        if manual {
+            AsyncMessageDialog::new()
+                .set_title("croffle is up to date")
+                .set_description(format!("You have croffle {}.", app.package_info().version))
+                .show()
+                .await;
+        }
         return Ok(false);
     };
     let redirects = channel
         .package(&update.download_url, &update.version)
-        .ok_or(CHECK_FAILED)?;
+        .ok_or(Failure::Check)?;
     if update.version.len() > 128 || update.signature.trim().is_empty() {
-        return Err(CHECK_FAILED);
+        return Err(Failure::Check);
     }
+    #[cfg(windows)]
+    if !nsis_update(&update) {
+        return Err(Failure::Check);
+    }
+    // On Windows the first custom button is the default. An unexpected
+    // prompt at launch must not treat Enter as permission to install.
+    let buttons = if cfg!(windows) {
+        MessageButtons::OkCancelCustom("Not Now".into(), INSTALL.into())
+    } else {
+        MessageButtons::OkCancelCustom(INSTALL.into(), "Cancel".into())
+    };
     let answer = AsyncMessageDialog::new()
         .set_title(format!("Update croffle to {}?", update.version))
         .set_description(
             "croffle will download the update and restart. This interrupts work on this \
              computer’s node. A node set to start with the app will start again.",
         )
-        .set_buttons(MessageButtons::OkCancelCustom(
-            INSTALL.into(),
-            "Cancel".into(),
-        ))
+        .set_buttons(buttons)
         .show()
         .await;
     if !matches!(answer, MessageDialogResult::Custom(button) if button == INSTALL)
@@ -326,7 +454,11 @@ async fn run(app: &AppHandle, channel: &Channel) -> Result<bool, &'static str> {
         512 * 1024 * 1024,
     )
     .await
-    .ok_or(INSTALL_FAILED)?;
+    .ok_or(Failure::Install)?;
+    #[cfg(windows)]
+    if !package.starts_with(b"MZ") {
+        return Err(Failure::Install);
+    }
     if !channel.advance(Step::Downloading, Step::Installing) {
         return Ok(false);
     }
@@ -335,8 +467,8 @@ async fn run(app: &AppHandle, channel: &Channel) -> Result<bool, &'static str> {
     // unpacking. It may need the main thread for macOS authorization.
     tauri::async_runtime::spawn_blocking(move || update.install(package))
         .await
-        .map_err(|_| INSTALL_FAILED)?
-        .map_err(|_| INSTALL_FAILED)?;
+        .map_err(|_| Failure::Install)?
+        .map_err(|_| Failure::Install)?;
     Ok(true)
 }
 
@@ -396,9 +528,44 @@ mod tests {
     use super::*;
 
     fn channel(step: Step) -> Channel {
-        Channel {
-            endpoint: Url::parse("https://releases.example.com/latest.json").expect("feed"),
-            step: Mutex::new(step),
+        let channel = Channel::new(url("https://releases.example.com/latest.json"));
+        *channel.lock() = step;
+        channel
+    }
+
+    #[test]
+    fn silent_startup_check_still_reports_failures_after_consent() {
+        assert!(Failure::Check.message(false).is_none());
+        assert!(Failure::Check.message(true).is_some());
+        assert!(Failure::Install.message(false).is_some());
+    }
+
+    #[test]
+    fn the_windows_setup_name_and_version_must_match_the_signed_fields() {
+        let name = "croffle_1.2.3_x64-setup.exe";
+        let setup = url(&format!("https://releases.example.com/{name}"));
+        let comment = format!("timestamp:1\tfile:{name}\tversion:1.2.3");
+        assert!(nsis_asset(&setup, "1.2.3", &comment));
+        for other in [
+            "croffle_1.2.3_x64.msi",
+            "croffle_1.2.3_arm64-setup.exe",
+            "croffle_1.2.2_x64-setup.exe",
+            "croffle_1.2.3_x64-setup.exe.zip",
+        ] {
+            let renamed = url(&format!("https://releases.example.com/{other}"));
+            assert!(!nsis_asset(
+                &renamed,
+                "1.2.3",
+                &comment.replace(name, other)
+            ));
+            assert!(!nsis_asset(&setup, "1.2.3", &comment.replace(name, other)));
+        }
+        for malformed in [
+            format!("timestamp:1\tfile:{name}"),
+            format!("timestamp:1\tfile:{name}\tversion:1.2.2"),
+            format!("{comment}\tversion:1.2.2"),
+        ] {
+            assert!(!nsis_asset(&setup, "1.2.3", &malformed));
         }
     }
 

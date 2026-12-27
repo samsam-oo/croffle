@@ -73,16 +73,20 @@ async function boot() {
 async function openPage() {
   vi.resetModules();
   vi.doMock("./App", async () => {
+    // Load the controls with this boot's modules, not a previous page's store.
     const { useTheme } = await import("./features/theme/useTheme");
+    const { AppearancePage } =
+      await import("./features/settings/AppearancePage");
     const { useCompactChats } =
       await import("./features/roster/useCompactChats");
     const { PaneColumns } = await import("./features/shell/PaneColumns");
     function Choices({ pairingLink }: { readonly pairingLink: string | null }) {
-      const { theme, toggleTheme } = useTheme();
+      const { theme, toggleTheme, choice, chooseTheme } = useTheme();
       const { compact, setCompact } = useCompactChats();
       return (
         <PaneColumns wide rosterId="roster">
           <p>{pairingLink}</p>
+          <AppearancePage theme={choice} onChooseTheme={chooseTheme} />
           <div
             id="roster"
             role="switch"
@@ -160,11 +164,30 @@ afterEach(() => {
   vi.useRealTimers();
   vi.doUnmock("./App");
   html.removeAttribute("data-croffle-preferences");
+  html.removeAttribute("data-croffle-windows");
+  html.removeAttribute("data-croffle-theme");
   html.removeAttribute("style");
   html.classList.remove("dark");
   document.body.replaceChildren();
   localStorage.clear();
 });
+
+/** Change Windows' app colors while the same page stays open. */
+function windowsColors(dark: boolean) {
+  html.dataset["croffleWindows"] = "true";
+  const scheme = Object.assign(new EventTarget(), { matches: dark });
+  vi.stubGlobal("matchMedia", (media: string) =>
+    media === "(prefers-color-scheme: dark)"
+      ? scheme
+      : Object.assign(new EventTarget(), { matches: false }),
+  );
+  return (matches: boolean) => {
+    act(() => {
+      scheme.matches = matches;
+      scheme.dispatchEvent(new Event("change"));
+    });
+  };
+}
 
 describe("when the app script fails before the first render", () => {
   beforeAll(() => {
@@ -241,6 +264,78 @@ describe("when the app script fails before the first render", () => {
     invoked.mockRejectedValue("unavailable");
     await failToOpen();
     expect(html).toHaveClass("dark");
+  });
+
+  it("uses Windows colors on the startup screen without a saved choice", async () => {
+    windowsColors(true);
+    invoked.mockRejectedValue("unavailable");
+    await failToOpen();
+    expect(html).toHaveClass("dark");
+  });
+
+  it("keeps an explicit Windows Light hint even when the system is dark", async () => {
+    windowsColors(true);
+    html.dataset["croffleTheme"] = "light";
+    invoked.mockRejectedValue("unavailable");
+    await failToOpen();
+    expect(html).not.toHaveClass("dark");
+  });
+});
+
+describe("Windows appearance", () => {
+  it("follows live changes without saving their colors over System", async () => {
+    const change = windowsColors(true);
+    kept = { ...CHOSEN, theme: "system" };
+    await openPage();
+    expectShown(CHOSEN);
+    const system = screen.getByRole("button", { name: "System" });
+    expect(system).toHaveAttribute("aria-pressed", "true");
+    change(false);
+    expectShown({ ...CHOSEN, theme: "light" });
+    expect(system).toHaveAttribute("aria-pressed", "true");
+    expect(saves()).toEqual([]);
+    toggle("Compact");
+    await settle();
+    expect(kept).toEqual({ ...CHOSEN, theme: "system", compact: true });
+
+    // Pin the color that is already visible, then resume following Windows.
+    fireEvent.click(screen.getByRole("button", { name: "Light" }));
+    await settle();
+    change(true);
+    expect(html).not.toHaveClass("dark");
+    expect(system).toHaveAttribute("aria-pressed", "false");
+    expect(kept).toEqual({ ...CHOSEN, theme: "light", compact: true });
+    fireEvent.click(system);
+    await settle();
+    expect(html).toHaveClass("dark");
+    expect(kept).toEqual({ ...CHOSEN, theme: "system", compact: true });
+    expect(localStorage).toHaveLength(0);
+  });
+
+  it("toggles opposite the current system colors and keeps that choice after restart", async () => {
+    windowsColors(true);
+    kept = { ...DEFAULTS, theme: "system" };
+    await openPage();
+    toggle("Dark");
+    await settle();
+    expect(kept).toEqual(DEFAULTS);
+    await restart();
+    expectShown(DEFAULTS);
+    expect(screen.getByRole("button", { name: "Light" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("keeps a saved Dark rather than following a light system", async () => {
+    windowsColors(false);
+    kept = CHOSEN;
+    await openPage();
+    expectShown(CHOSEN);
+    expect(screen.getByRole("button", { name: "Dark" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 });
 

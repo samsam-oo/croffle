@@ -137,6 +137,10 @@ your mouse and keyboard as CoreGraphics events, while AI input still
 goes through Cua Driver (proposed
 [ADR 0051](docs/adr/0051-built-in-screen-on-macos-nodes.md)); it has not
 been built or run on a real Mac.
+A [Windows node](#screen-on-windows) can also share its primary display
+without VNC after someone at the computer agrees to viewing and control
+(proposed [ADR 0212](docs/adr/0212-windows-desktop-and-screen.md);
+unverified on Windows).
 With Cua Driver set up on a node, the AI agent can also look at the
 screen (desktop screenshots, a window with its accessibility tree, and
 zoom) and check what its clicks did; the images go to the AI vendor
@@ -1489,8 +1493,8 @@ diagnostic build showed the pairing screen. Pairing and
 dragging the window by hand are not verified there. On one real iPhone a
 build signed with an Apple Development certificate was installed, and a
 user's screenshot shows its "New chat" screen with the iOS keyboard open;
-pairing and the Keychain are not verified there. It has not been
-run on Windows or Android. `cargo build --workspace --release` compiles it into
+pairing and the Keychain are not verified there. Real Windows and Android
+use is unverified. `cargo build --workspace --release` compiles it into
 `target/release/croffle-native`; to run it on a desktop against an engine
 that serves the app:
 
@@ -1562,7 +1566,7 @@ bar or in the Windows notification area. Closing the window hides the app and
 ends any screen or browser view open in it; notifications go on. The first
 time, a separate croffle window explains where to find the app. "Open
 croffle" in the icon's menu brings the window back, "Quit croffle" ends the
-app. The app does not start at login. If the system gives it no icon, closing
+app. If the system gives it no icon, closing
 the window quits. Between the two is the state of the
 [node on this computer](#share-this-computer-from-the-desktop-app), such as
 "Node: Running"; choosing it opens Settings → Connections → Nodes. Proposed
@@ -1680,7 +1684,7 @@ real Android pairing and delivery have not been verified.
 
 **Install a supporting build once.** Updating the engine changes the web
 page, not an installed app. Older builds cannot offer these updates.
-Browsers, Linux and Windows are unchanged.
+Browsers and Linux are unchanged.
 
 - **iPhone and Android:** When you open an engine, the app checks whether
   it is older than the minimum for that phone. It checks again on return
@@ -1700,6 +1704,13 @@ Browsers, Linux and Windows are unchanged.
   **Install and Restart** to let Tauri verify and replace the app in
   place, or **Cancel**. Finish work on the bundled node first: restarting
   interrupts it.
+- **[Windows x64](#windows-x64):** An NSIS install built for signed updates
+  checks once at startup and on **Check for Updates…** in the tray.
+  An offline or up-to-date startup is quiet. You can decline before
+  downloading the installer. Finish work on the linked node before accepting:
+  after verification the app stops it and starts the installer. MSI,
+  unpackaged apps and builds without an update feed and key need a manual
+  upgrade.
 
 **Preparing a phone release.** Bump the app version in
 `native/Cargo.toml` and the store build number or Android `versionCode`.
@@ -1791,10 +1802,47 @@ GitHub downloads and signed Mac replacement are unverified.
 
 #### Windows x64
 
-Use 64-bit Windows with the Microsoft Edge WebView2 Evergreen Runtime. If it
-is missing, install it from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
-You need a reachable engine serving the web app; neither installer sets up
-an engine.
+Use 64-bit Windows with the Microsoft Edge WebView2 Evergreen Runtime.
+You need a reachable engine serving the web app. Neither installer sets
+up an engine. Install either the [MSI or NSIS installer](#windows-installers),
+then open **croffle** from Start.
+
+1. Copy a [pairing link](#choose-the-server-iphone-and-mac) from your
+   engine. Choose **Paste link** or use Ctrl+V in **Server address**.
+   The button accepts only a complete pairing link. Check the server
+   before choosing **Connect**. Pasting alone does not connect.
+2. The app keeps a separate key per server in Windows Credential Manager.
+   On later launches it opens the saved server. To change it or recover
+   from a [connection error](#choose-the-server-iphone-and-mac), use the
+   server setup screen again.
+3. If setup itself fails to load, choose **Try again**. If WebView2
+   cannot start, use the separate recovery dialog to open
+   [Microsoft's WebView2 page](https://developer.microsoft.com/microsoft-edge/webview2/).
+   Install or repair the Evergreen Runtime, then restart croffle. You
+   can also quit. The app does not install a runtime or restart on its own
+   from this dialog.
+
+The standard title bar keeps Windows controls and Snap. Setup follows
+Windows. In the app, **Settings → General → Appearance → System** follows
+Windows changes as they happen. Each server starts on System unless
+you already chose Light or Dark. The sidebar switch picks the opposite
+light or dark theme until you select System again.
+
+**Closing the window leaves croffle running.** Use the tray icon to open
+it or choose **Quit croffle**. Turn on [live notifications and the unread
+count](#notifications-optional) separately. For the bundled
+[linked node](#share-this-computer-from-the-desktop-app), choose **Set up
+node…** or **Review node…** to open Nodes in Settings. **Start node…**
+still asks you to review the configured node locally. **Stop node** is
+immediate, even offline.
+
+**Start at login…** in the tray is off by default. Confirm only if you
+want croffle to start when you sign in to Windows. **A node left on can
+start with it**, without asking again. **Turn off Start at login** removes
+the startup entry, not the node's saved choice. To leave the node off
+choose **Stop node**, not just **Quit croffle**.
+
+##### Windows installers
 
 **Get an installer.** In GitHub Actions select
 [windows-app](.github/workflows/windows-app.yml) → **Run workflow** on a
@@ -1802,24 +1850,26 @@ trusted branch. No server address or secret is needed. Download and extract
 `croffle-app-windows-x64` from that run within 14 days. Compare the installer's
 PowerShell `Get-FileHash` result with `SHA256SUMS` to check the download.
 The hashes come from the same run: they do not authenticate the publisher.
-Both installers are unsigned; Windows may warn or block them.
+Both workflow installers are unsigned; Windows may warn or block them.
+The workflow does not publish a release. Its [install and pairing
+check](docs/quality.md#windows-desktop) uses test servers, not a live
+engine. Interactive use, signing and update delivery remain unverified.
 
 **Or build locally.** Install Visual Studio Build Tools with **Desktop
-development with C++** (MSVC x64 and Windows SDK), CMake, Node 24, and
-Rust via rustup (MSVC host). From the repository root in PowerShell:
+development with C++** (MSVC x64 and Windows SDK), CMake, Node 24 and
+Rust via rustup (MSVC host). From the repository root in PowerShell 7.3
+or later, for unsigned installers:
 
 ```powershell
 cargo install tauri-cli --version 2.13.1 --locked
 cargo test --locked -p croffle-native
 cd native
-cargo tauri build --no-sign --target x86_64-pc-windows-msvc --config tauri.node.conf.json --bundles msi,nsis -- --locked
+pwsh -NoProfile -File windows/package.ps1
 ```
 
 Find the installers under `target\x86_64-pc-windows-msvc\release\bundle`
 at the repository root, in `msi` and `nsis`.
 
-**Install one**, either the `.msi` or the NSIS `-setup.exe`, then open
-**croffle** from Start and [choose the server](#choose-the-server-iphone-and-mac).
 For a development run without installing, from the repository root:
 
 ```powershell
@@ -1829,11 +1879,61 @@ Copy-Item target/debug/croffle.exe target/debug/croffle-node.exe
 ```
 
 Quit from the tray before starting another copy or trying a run-time
-override. The app keeps a separate device key per server in Windows
-Credential Manager. The [linked node](#share-this-computer-from-the-desktop-app)
-is bundled but needs local setup. There is no Windows native push or automatic
-update; install a newer build manually. The workflow does not publish a
-release. Installation and use on Windows are unverified.
+override.
+
+##### Signing Windows installers and updates
+
+Use a trusted Windows build machine, not the unsigned workflow. Put
+the Windows SDK's x64 `signtool.exe` on `PATH`. Use a trusted code
+signing certificate with its private key in `Cert:\CurrentUser\My`.
+From `native/`, set a new stable version and the certificate's 40-hex
+SHA-1 thumbprint. The thumbprint selects the certificate, not the
+signature algorithm.
+
+For [automatic update checks](#native-app-updates) on NSIS installs,
+generate a dedicated Tauri signing key pair once outside the repository
+as for Mac. Set the following **public** values before packaging, keeping
+the feed and key stable across releases. Replace `OWNER/REPO` with your
+public repository or use a dedicated HTTPS host ending in `/windows.json`.
+Omit both settings for manual upgrades only.
+
+```powershell
+$env:CROFFLE_UPDATER_ENDPOINT = 'https://github.com/OWNER/REPO/releases/latest/download/windows.json'
+$env:CROFFLE_UPDATER_PUBKEY = Get-Content -Raw '<KEY_PATH>.pub'
+```
+
+```powershell
+$thumbprint = '<CERTIFICATE_THUMBPRINT>'
+pwsh -NoProfile -File windows/package.ps1 -Version 1.2.3 -Thumbprint $thumbprint
+```
+
+This signs the app, bundled node and both installers with SHA-256
+Authenticode and a DigiCert timestamp. To check an installer separately,
+use the expected thumbprint from a trusted source:
+
+```powershell
+pwsh -NoProfile -File windows/sign.ps1 -VerifyOnly -Thumbprint $thumbprint -Path '<INSTALLER_PATH>'
+```
+
+**NSIS updater package only:** Keep the two public settings above.
+Supply `TAURI_SIGNING_PRIVATE_KEY_PATH` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` securely for this step only,
+never to the build or in source or logs. Use the final signed installer:
+
+```powershell
+$installer = '..\target\x86_64-pc-windows-msvc\release\bundle\nsis\croffle_1.2.3_x64-setup.exe'
+pwsh -NoProfile -File windows/package-update.ps1 -Thumbprint $thumbprint -Installer $installer
+```
+
+This checks Authenticode and writes the Tauri `.exe.sig` and
+`windows.json` beside the installer. The feed includes the signature for
+`windows-x86_64-nsis`. Nothing is uploaded. For a release, attach the
+installer and feed to the matching `v1.2.3` release before marking it
+latest. Keep the files for every supported platform on each latest
+release. On a custom HTTPS host serve both files from the same directory
+without redirects. Serve HTTP 200 and keep the feed within 128 KiB and
+the installer within 512 MiB. See [trust boundaries](docs/security.md#native-app-updates)
+and [update checks](docs/quality.md#native-app-updates).
 
 <a id="choose-the-server-iphone-and-mac"></a>
 
@@ -2067,13 +2167,14 @@ An alert without a destination can only bring you back to croffle.
 | Where you use croffle | What to expect |
 |---|---|
 | Mac app | A local macOS alert while the app is running and connected. With the Apple push setup below, you can also get alerts after quitting. |
+| [Windows app](#windows-x64) | A local Windows notification while running and connected, including in the tray. No push after quitting or catch-up on reconnect. |
 | iPhone app | Apple push. The gateway is required. |
 | [Android app](#android) | Firebase Cloud Messaging (FCM) through the gateway. |
 | Browser over `https://` | Web Push, even with the tab closed if the browser and system support it. No croffle gateway needed. |
 | Browser over `http://`, **including localhost** | Only a notice inside an open, connected tab. No system permission or alert, and no catch-up notices when you reconnect. |
 
 **App icon badges.** With notifications on and badges allowed by the
-system, the iPhone, Android and Mac apps use the total unread messages in
+system, the iPhone, Android, Mac and Windows apps use the total unread messages in
 Chats, including group chats and shared rooms. Reading a chat reduces the
 total. Turning off notifications, disconnecting or changing servers clears
 it. On Android 8 or later the count needs a silent “Unread messages”
@@ -2082,8 +2183,15 @@ the estimate until another reply arrives or the page updates the count.
 Your launcher may show only a dot or no badge at all. Earlier Android
 versions still receive alerts but have no unread badge.
 
-While the app sleeps or is closed, only authenticated reply alerts that
-reach the device can add to the estimate, not questions or approvals.
+On Windows the taskbar shows the live count up to 99+, not a background
+estimate. Windows controls whether it appears. If alerts or the count
+are missing, use the installed app with its Start shortcut, check
+**Settings → System → Notifications** and taskbar badge settings in
+Windows, and check **Notify this device** in croffle on this server.
+
+On iPhone, Android and Mac while the app sleeps or is closed, only
+authenticated reply alerts that reach the device can add to the estimate,
+not questions or approvals.
 When the page resumes, its own total replaces the estimate. A fresh page
 starts at zero. These message counts do not sync between devices.
 
@@ -2101,7 +2209,7 @@ previews described below. Generic pushes do not count.
 | Mac app | Type a reply in the alert | Type the answer, or Yes / No; choices open the chat | Opens the chat |
 | Notice in an open HTTP tab | Type a reply in the notice | Type the answer, Yes / No, or pick a choice | Opens the chat |
 | Browser over `https://` | “Open chat” and “Dismiss”, if the browser supports buttons | Same | Same |
-| iPhone or Android app | Tap to open the chat | Same | Same |
+| iPhone, Android or Windows app | Open the chat | Same | Same |
 
 - **Simple** means a card with one question that the alert can show in full,
   with the card's title in front: a text, a yes or no, or a choice of 2 to 5
@@ -3398,9 +3506,10 @@ Screen (unverified on real desktops): the floating screen in a chat shows
 a node's screen through the relay `GET /api/nodes/{id}/screen` as a
 view-only preview or, after "Take over" in the large view, with your mouse
 and keyboard.
-On Linux and Windows set `CROFFLE_VNC_PORT` to a VNC server listening on
-the node's `127.0.0.1`; on macOS the node has its own screen (see
-"Screen on a Mac" below). Separately, Cua Driver lets the AI agent act
+On Linux set `CROFFLE_VNC_PORT` to a VNC server listening on
+the node's `127.0.0.1`. [Windows](#screen-on-windows) and
+[macOS](#screen-on-a-mac) nodes can share the screen themselves.
+Separately, Cua Driver lets the AI agent act
 on and look at the screen
 ([below](#ai-control-and-vision-with-cua-driver)).
 
@@ -3442,7 +3551,7 @@ Allowed does not always mean available. For Screen on a Mac, "This computer" sho
 |---|---|
 | Shell, Files | Always |
 | Screen on a Mac | You [allow croffle](#allow-the-screen-on-a-mac) Screen Recording and, to control it, Accessibility |
-| Screen on Windows | A VNC server runs on this computer and `CROFFLE_VNC_PORT` names its port |
+| Screen on Windows | Someone at the PC [allows the viewer](#screen-on-windows) or you provide your own loopback VNC server |
 | AI seeing and controlling the screen | [Cua Driver](#ai-control-and-vision-with-cua-driver) is installed; it does not come with the app. On a Mac the signed app in `/Applications` is found by itself, else `CROFFLE_CUA_DRIVER` names the program. It needs [permissions of its own](#allow-the-screen-on-a-mac) there. |
 | Browser on a Mac | You set it up as for [a browser on a node](#browser-for-bots), without `CROFFLE_NODE_SCOPES`. Not available on Windows. |
 | MCP | You add a server that [this node calls](#mcp-servers-on-your-own-computer-figma-and-stdio); one entered as a command also needs Shell. `CROFFLE_NODE_MCP_STDIO` and `CROFFLE_NODE_MCP_ENDPOINTS` do not count here. |
@@ -3478,7 +3587,7 @@ have started the node, it starts by itself, without asking, whenever you open
 the app. After "Stop node" it stays off, however often you open the app, until
 you start it again. "Quit croffle" alone does not turn it off for next time.
 
-- The app itself does not start at login.
+- The app does not start at login unless you [opt in on Windows](#windows-x64).
 - If the node cannot start when the app opens, for example because the server is
   out of reach, it is not tried again. Choose "Start node" once the cause is
   gone.
@@ -3950,6 +4059,41 @@ account's profile directory, which archiving the chat does not remove. Codex mod
 without image input get a placeholder instead; with Codex's code mode
 the model has to open the image itself. An image near 4 MiB may exceed
 Anthropic's per-image limit; normal captures are far smaller.
+
+### Screen on Windows
+
+A Windows node can share the primary display with one viewer at a time
+on the existing connection. No VNC server, listening port or VNC password
+is needed. This is for a **person** using the app, not
+[AI control](#ai-control-and-vision-with-cua-driver).
+
+1. In the desktop app, allow **Screen** for
+   [This computer](#share-this-computer-from-the-desktop-app). For a
+   standalone node, include `screen` in `CROFFLE_NODE_SCOPES` before
+   `croffle node run` (for example, `$env:CROFFLE_NODE_SCOPES = 'screen'`
+   for Screen alone). In either case also grant Screen on the server.
+   Leave `CROFFLE_VNC_PORT` unset.
+2. Open the screen from a chat on a paired device. Someone at the
+   unlocked PC must choose **Yes** within eight seconds for this stream.
+   **That allows both viewing and control**, even if the viewer starts
+   in preview. Decline unexpected requests. Everyone who can see the
+   display can see sensitive text and notifications.
+3. To send mouse and keyboard input, open the large view and choose
+   **Take over**. Update the engine's web app as well as the node:
+   older viewers can watch but cannot signal takeover. Hand back
+   control to release held keys and buttons.
+4. On the PC press **Ctrl+Alt+F8**, lock it or stop the node to end
+   sharing. Hiding the desktop app is not enough. A disconnect or change
+   of primary display or resolution also ends the stream. Unlock the
+   computer and open the viewer again for a new approval.
+
+The built-in view is limited to 1280 × 800 and 10 frames per second.
+It needs an interactive desktop. Don't rely on controlling an elevated
+window or a secure desktop. There is no audio or clipboard sharing.
+With `CROFFLE_VNC_PORT` set to a valid port the node instead relays your
+VNC server on `127.0.0.1`, **without the built-in approval prompt**.
+Secure that server separately. An invalid value disables the view rather
+than switching to built-in capture.
 
 ### Screen on a Mac
 

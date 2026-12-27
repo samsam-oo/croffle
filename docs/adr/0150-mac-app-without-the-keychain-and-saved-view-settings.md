@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-24
 - Deciders: project owner
+- [0212](0212-windows-desktop-and-screen.md) (proposed) amends item 5
+  on Windows only: System is a third theme choice and the default.
 - Owner direction, 2026-12-24 (summarized from Korean):
   - the Mac app does not use the Keychain at all, not even once to move or
     delete what is there. Pairing and the node are set up again by hand;

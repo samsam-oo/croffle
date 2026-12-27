@@ -454,8 +454,12 @@ function Harness({
           onAccountsChanged={() => {
             void ai.reload();
           }}
-          theme="light"
-          onToggleTheme={vi.fn()}
+          theme={{
+            theme: "light",
+            choice: "light",
+            toggleTheme: vi.fn(),
+            chooseTheme: vi.fn(),
+          }}
         />
       )}
     />

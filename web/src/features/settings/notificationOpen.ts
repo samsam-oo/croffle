@@ -266,7 +266,10 @@ export function useNotificationOpen(
     if (
       !online ||
       key === "" ||
-      (platform !== "ios" && platform !== "android" && platform !== "mac")
+      (platform !== "ios" &&
+        platform !== "android" &&
+        platform !== "mac" &&
+        platform !== "windows")
     ) {
       return;
     }

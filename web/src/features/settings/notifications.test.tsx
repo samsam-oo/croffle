@@ -251,29 +251,30 @@ afterEach(() => {
   document.documentElement.removeAttribute("data-croffle-ios");
   document.documentElement.removeAttribute("data-croffle-android");
   document.documentElement.removeAttribute("data-croffle-mac");
+  document.documentElement.removeAttribute("data-croffle-windows");
   localStorage.clear();
 });
 
+const chats = new Map<number, ChatRoom>();
+const counts = new Map<number, number>();
+
+function useBadge(unread: number) {
+  const notifications = useNotifications(KEY, true);
+  useUnreadBadge(notifications.appBadge, chats, counts, [
+    {
+      id: "one",
+      title: "Chat",
+      avatar: "",
+      summary: "",
+      search: "",
+      pending: false,
+      unread,
+    },
+  ]);
+  return notifications;
+}
+
 describe("unread messages on the app icon", () => {
-  const chats = new Map<number, ChatRoom>();
-  const counts = new Map<number, number>();
-
-  function useBadge(unread: number) {
-    const notifications = useNotifications(KEY, true);
-    useUnreadBadge(notifications.appBadge, chats, counts, [
-      {
-        id: "one",
-        title: "Chat",
-        avatar: "",
-        summary: "",
-        search: "",
-        pending: false,
-        unread,
-      },
-    ]);
-    return notifications;
-  }
-
   it.each(["ios", "android"])(
     "syncs on %s only when opted in, including an unchanged total on resume",
     async (platform) => {
@@ -1185,6 +1186,122 @@ describe("the Android app", () => {
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the Windows app", () => {
+  beforeEach(() => {
+    document.documentElement.removeAttribute("data-croffle-ios");
+    document.documentElement.dataset["croffleWindows"] = "true";
+    let enabled = false;
+    vi.mocked(invoke).mockImplementation((command, args) => {
+      if (command === "set_unread_count") return badge(args);
+      if (command === "windows_notify") return Promise.resolve();
+      if (command !== "windows_notifications")
+        return Promise.reject(new Error("Unexpected command"));
+      const { action } = args as { action: Action };
+      if (action !== "sync") enabled = action === "enable";
+      return Promise.resolve(enabled);
+    });
+  });
+
+  it("opts in only this pairing, delivers live previews and clears the badge on disable", async () => {
+    const view = renderHook(useBadge, { initialProps: 12 });
+    await waitFor(() => {
+      expect(view.result.current.on).toBe(false);
+    });
+    notifyLive(1n);
+    expect(engine.previewRequests).toEqual([]);
+    expect(view.result.current.appBadge).toBe(false);
+    act(() => {
+      view.result.current.choose(true);
+    });
+    await waitFor(() => {
+      expect(badge).toHaveBeenLastCalledWith({ count: 12 });
+    });
+    expect(invoke).toHaveBeenCalledWith("windows_notifications", {
+      action: "enable",
+      binding: BINDING,
+    });
+    expect(engine.choices).toEqual([{ legacy: false }]);
+
+    engine.preview = { ...QUESTION, binding: "a".repeat(32) };
+    notifyLive(2n);
+    engine.preview = { ...QUESTION, title: "x".repeat(97) };
+    notifyLive(3n);
+    engine.preview = QUESTION;
+    notifyLive(4n);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("windows_notify", {
+        kind: QUESTION.kind,
+        title: QUESTION.title,
+        body: QUESTION.body,
+        binding: BINDING,
+        sessionId: QUESTION.session_id,
+      });
+    });
+    engine.preview = INBOX;
+    notifyInboxItem(KEY, MENTION);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenLastCalledWith("windows_notify", {
+        kind: INBOX.kind,
+        title: INBOX.title,
+        body: INBOX.body,
+        binding: BINDING,
+        sessionId: INBOX.session_id,
+      });
+    });
+    act(() => {
+      view.result.current.choose(false);
+    });
+    await waitFor(() => {
+      expect(view.result.current.on).toBe(false);
+      expect(badge).toHaveBeenLastCalledWith({ count: 0 });
+    });
+    notifyLive(5n);
+    expect(engine.previewRequests).toEqual([
+      { cursor: "2" },
+      { cursor: "3" },
+      { cursor: "4" },
+      { item: MENTION.id },
+    ]);
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "windows_notify"),
+    ).toHaveLength(2);
+    expect(engine.registrations).toEqual([]);
+    expect(fetch).not.toHaveBeenCalledWith(
+      "/api/notifications",
+      expect.anything(),
+    );
+    expect(fetch).not.toHaveBeenCalledWith(
+      "/api/notifications/web",
+      expect.anything(),
+    );
+    expect(localStorage).toHaveLength(0);
+  });
+
+  it("explains a Windows denial and checks again without enabling push", async () => {
+    const user = userEvent.setup();
+    vi.mocked(invoke).mockRejectedValueOnce("denied").mockResolvedValue(true);
+    render(<Page />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Windows Settings → System → Notifications",
+    );
+    notifyLive(1n);
+    expect(engine.previewRequests).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(invoke).toHaveBeenLastCalledWith("windows_notifications", {
+      action: "sync",
+      binding: BINDING,
+    });
+    expect(await toggle()).toBeChecked();
+    expect(screen.getByText(/taskbar badge/)).toBeVisible();
+    expect(engine.registrations).toEqual([]);
   });
 });
 

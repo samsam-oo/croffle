@@ -25,7 +25,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
 const MIN_MACOS = "14.0";
 const UNIVERSAL = "universal-apple-darwin";
@@ -89,6 +89,25 @@ function rustNotices(release) {
   );
 }
 
+// Vendored libraries can have notices of their own, for example the copy
+// of fiat in aws-lc-sys. Do not follow links out of the crate.
+function licenseFiles(source, nested) {
+  const files = [];
+  function visit(directory) {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (nested && entry.isDirectory()) {
+        visit(join(directory, entry.name));
+      } else if (entry.isFile() && LICENSE_FILE.test(entry.name)) {
+        files.push(
+          relative(source, join(directory, entry.name)).replaceAll(sep, "/"),
+        );
+      }
+    }
+  }
+  visit(source);
+  return files.sort();
+}
+
 /** The license files of every crate linked into the node for `targets`. */
 function crateNotices(targets, packages) {
   const sources = new Map(
@@ -108,6 +127,7 @@ function crateNotices(targets, packages) {
     "--format={p}|{l}",
   ]);
   const parts = ["croffle-node contains the following Rust crates.\n"];
+  const windows = targets.some((target) => target.endsWith("-windows-msvc"));
   for (const line of [...new Set(tree.split(/\r?\n/))].filter(Boolean).sort()) {
     const [spec, license] = line.split("|");
     const crate = spec.split(" ", 2).join(" ");
@@ -115,10 +135,7 @@ function crateNotices(targets, packages) {
     const source =
       sources.get(crate) ?? die(`the source of ${crate} was not found`);
     parts.push(`\n==== ${crate} (${license})\n`);
-    const files = readdirSync(source, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && LICENSE_FILE.test(entry.name))
-      .map((entry) => entry.name)
-      .sort();
+    const files = licenseFiles(source, windows);
     if (files.length === 0) {
       if (license !== "Apache-2.0")
         die(`${crate} (${license}) has no license file to include`);
@@ -126,11 +143,9 @@ function crateNotices(targets, packages) {
       parts.push("\nThe Apache License 2.0 is in LICENSE.\n");
     }
     for (const file of files) {
-      parts.push(
-        `\n---- ${file}\n\n`,
-        readFileSync(join(source, file), "utf8"),
-        "\n",
-      );
+      const text = readFileSync(join(source, file), "utf8");
+      if (!text.trim()) die(`${crate} has an empty notice: ${file}`);
+      parts.push(`\n---- ${file}\n\n`, text, "\n");
     }
   }
   return parts.join("");

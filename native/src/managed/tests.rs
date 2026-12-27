@@ -502,6 +502,7 @@ cat >/dev/null
         assert_eq!((shown.node_id, &shown.bot_ids), (None, &None));
         assert_eq!((shown.scopes, shown.granted_scopes), (ALL, 0));
         assert_eq!((shown.home_available, shown.needs_review), (true, false));
+        assert!(!shown.can_start());
         assert!(fixture.apply(&shown, ALL, Some(&[2])).is_err());
         assert_eq!(fixture.changes(), 0);
 
@@ -876,6 +877,7 @@ cat >/dev/null
         let shown = fixture.look();
         assert_eq!(shown.state, "ready");
         assert_eq!((shown.home_available, shown.needs_review), (false, false));
+        assert!(!shown.can_start());
         let changes = fixture.changes();
         // Not even ended for a change that is refused.
         assert_eq!(fixture.start(&shown, setup_of(ALL, None)), Err(FOLDER));
@@ -1139,7 +1141,9 @@ cat >/dev/null
         fixture.move_home("other");
         assert_eq!(fixture.resume(), Err(FORBIDDEN));
         assert_eq!(fixture.manager.status(), "stopped");
-        assert!(fixture.look().needs_review);
+        let shown = fixture.look();
+        assert!(shown.needs_review);
+        assert!(!shown.can_start());
 
         fs::remove_dir(fixture.path("home")).expect("remove");
         fixture.relaunch();
@@ -1191,6 +1195,31 @@ cat >/dev/null
         assert_eq!((stopped, resumed), (Ok(()), Ok(())));
         assert_eq!(fixture.manager.status(), "off");
         assert_eq!(fixture.served().len(), 1);
+    }
+
+    #[test]
+    fn a_tray_stop_is_immediate_and_its_save_cannot_undo_a_later_start() {
+        let fixture = Fixture::running();
+        let manager = &fixture.manager;
+        let session = &fixture.session;
+        let save = manager.stop_by_user(session);
+        assert_eq!(manager.status(), "stopped");
+        let shown = fixture.look();
+        // The later click gets to run first, before the save has even begun.
+        let (started, saved) = block_on(async {
+            tokio::join!(biased; manager.start_from_tray(session, &shown), save)
+        });
+        assert_eq!((started, saved), (Ok(()), Ok(())));
+        fixture.wait("ready");
+        assert!(fixture.stored().expect("record").resume);
+
+        // A stop after the review was opened invalidates that review.
+        assert_eq!(fixture.turn_off(), Ok(()));
+        assert_eq!(
+            block_on(manager.start_from_tray(session, &shown)),
+            Err(STOPPED)
+        );
+        assert!(!fixture.stored().expect("record").resume);
     }
 
     #[test]

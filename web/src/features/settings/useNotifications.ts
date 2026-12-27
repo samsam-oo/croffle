@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   nativeNotifications,
   notificationKey,
-  notifyMac,
+  notifyDesktop,
+  windowsNotifications,
   type NotificationsAnswer,
   type NotificationsFault,
 } from "../../nativeNotifications";
@@ -50,7 +51,7 @@ type NotificationsProblem =
 interface State {
   /** The engine's notification gateway, null for none; undefined until known. */
   readonly gateway: string | null | undefined;
-  /** The Mac app has opted into live alerts without remote delivery. */
+  /** The desktop app has opted into live alerts without remote delivery. */
   readonly local?: boolean;
   /** Whether this device wants notifications; null until known. */
   readonly on: boolean | null;
@@ -86,11 +87,12 @@ const UNKNOWN: State = {
 class DeviceNotifications {
   readonly platform = notificationPlatform();
   #state = UNKNOWN;
-  /** A check in progress must not overwrite a newer browser choice. */
-  #browserRevision = 0;
+  /** A check in progress must not overwrite a newer browser or Windows choice. */
+  #choiceRevision = 0;
   #browserReady = false;
   readonly #listeners = new Set<() => void>();
   #key = "";
+  #windowsBinding: string | undefined;
   /** Steps run one at a time, so the engine ends up with the last token. */
   #steps = Promise.resolve();
   /** Which device already has a native registration check queued. */
@@ -118,6 +120,7 @@ class DeviceNotifications {
   follow(key: string, online: boolean): void {
     if (key !== this.#key) {
       this.#key = key;
+      this.#windowsBinding = undefined;
       ++this.#revision;
       this.#checkWaits = "";
       this.#browserReady = false;
@@ -165,6 +168,10 @@ class DeviceNotifications {
       if (this.#state.switching === null) void this.#browser("check");
       return;
     }
+    if (this.platform === "windows") {
+      if (this.#state.switching === null) void this.#windows(this.#key, "sync");
+      return;
+    }
     if (this.#checkWaits === this.#key) return;
     this.#checkWaits = this.#key;
     this.#run((key) => {
@@ -184,6 +191,9 @@ class DeviceNotifications {
     if (this.platform === "web") {
       // Do not enqueue this: browsers require the click's user activation.
       void this.#browser(on ? "on" : "off");
+    } else if (this.platform === "windows") {
+      // Disabling must not wait for a pending network lookup.
+      void this.#windows(this.#key, on ? "enable" : "disable");
     } else if (on) {
       this.#run((key) => this.#turnOn(key));
     } else {
@@ -192,6 +202,49 @@ class DeviceNotifications {
       this.#run((key) => this.#turnOff(key, app));
     }
   };
+
+  /** No push token, gateway or legacy all-replies opt-in on Windows. */
+  async #windows(
+    key: string,
+    action: "sync" | "enable" | "disable",
+  ): Promise<void> {
+    const revision = ++this.#choiceRevision;
+    const current = () =>
+      key === this.#key && revision === this.#choiceRevision;
+    const checking = action === "sync";
+    const problem = checking ? "check" : action === "enable" ? "on" : "off";
+    let binding: string | undefined;
+    if (action !== "disable") {
+      try {
+        binding = await api.notificationBinding(key);
+        if (!current() || !this.#canRegister(key)) return;
+        if (action === "enable") {
+          await api.alertPreferences(key, { legacy: false });
+          if (!current() || !this.#canRegister(key)) return;
+        }
+      } catch {
+        if (current()) this.#apply(key, { problem, switching: null });
+        return;
+      }
+    }
+    const answer = await windowsNotifications(action, binding);
+    if (!current()) return;
+    if (typeof answer !== "boolean") {
+      this.#apply(key, {
+        on: checking && answer === "denied" ? true : this.#state.on,
+        switching: null,
+        problem: answer === "unavailable" ? problem : answer,
+      });
+      return;
+    }
+    this.#windowsBinding = answer ? binding : undefined;
+    this.#apply(key, {
+      local: answer,
+      on: answer,
+      switching: null,
+      problem: null,
+    });
+  }
 
   #canRegister(key: string): boolean {
     return (
@@ -286,6 +339,7 @@ class DeviceNotifications {
       revision !== this.#revision ||
       this.#listeners.size === 0 ||
       alert === null ||
+      (this.platform === "windows" && alert.binding !== this.#windowsBinding) ||
       suppressAlert(key, chat ?? `chat:${alert.session_id}`)
     ) {
       return;
@@ -298,10 +352,11 @@ class DeviceNotifications {
       else this.#showBanner(alert);
       return;
     }
-    const fault = await notifyMac(alert);
+    const fault = await notifyDesktop(alert);
     // Older apps reject a non-chat destination like a missing permission.
     // That must not end the alerts they can show.
     if (
+      this.platform === "mac" &&
       fault === "denied" &&
       (alert.session_id === CHANNEL_APPROVALS || alert.session_id === "inbox")
     )
@@ -315,13 +370,13 @@ class DeviceNotifications {
 
   async #browser(action: "check" | "on" | "off"): Promise<void> {
     const key = this.#key;
-    const revision = ++this.#browserRevision;
+    const revision = ++this.#choiceRevision;
     try {
       let on = false;
       if (action === "on") on = await enableBrowserPush(key);
       else if (action === "off") await disableBrowserPush(key);
       else on = await checkBrowserPush(key);
-      if (key !== this.#key || revision !== this.#browserRevision) return;
+      if (key !== this.#key || revision !== this.#choiceRevision) return;
       if (action !== "off") this.#browserReady = true;
       this.#apply(key, {
         on,
@@ -333,7 +388,7 @@ class DeviceNotifications {
             : null,
       });
     } catch (error) {
-      if (key !== this.#key || revision !== this.#browserRevision) return;
+      if (key !== this.#key || revision !== this.#choiceRevision) return;
       const reason = error instanceof Error ? error.message : "";
       const refused = reason === "denied" || reason === "unsupported";
       if (action === "check") this.#browserReady = reason === "denied";
@@ -526,7 +581,8 @@ export function useNotifications(key: string, online: boolean): Notifications {
         window.removeEventListener(TOKEN_CHANGED, device.check);
       };
     }
-    if (platform !== "mac" && platform !== "web") return;
+    if (platform !== "mac" && platform !== "windows" && platform !== "web")
+      return;
     const shown = () => {
       if (document.visibilityState === "visible") device.check();
     };
@@ -548,7 +604,9 @@ export function useNotifications(key: string, online: boolean): Notifications {
     return undefined;
   }, [enabled, key, online]);
 
-  const live = enabled && (platform === "mac" || platform === "tab");
+  const live =
+    enabled &&
+    (platform === "mac" || platform === "windows" || platform === "tab");
   useEffect(() => {
     if (live) return subscribeLiveNotifications(device.alertLive);
     return undefined;
@@ -568,7 +626,10 @@ export function useNotifications(key: string, online: boolean): Notifications {
       ...state,
       platform,
       appBadge:
-        platform === "mac" || platform === "ios" || platform === "android"
+        platform === "mac" ||
+        platform === "windows" ||
+        platform === "ios" ||
+        platform === "android"
           ? enabled
           : undefined,
       online,

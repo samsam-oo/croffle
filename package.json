@@ -6,6 +6,9 @@
   "engines": {
     "node": ">=24"
   },
+  "devDependencies": {
+    "ws": "8.23.4"
+  },
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:pair": "node scripts/dev.mjs pair",

@@ -97,8 +97,9 @@ below a line that tells how many calls there were in a row, and live
 reply text revealed
 smoothly, and development reloads that let running replies finish (a turn
 cut by an engine stop fails as `interrupted`), and a built-in
-screen preview and takeover on macOS nodes without a VNC server (not
-run on a real Mac), and on macOS an installer for a checkout and a
+screen preview and takeover on macOS and [Windows](../README.md#screen-on-windows)
+nodes without a VNC server (real desktop use unverified), and on macOS an
+installer for a checkout and a
 packager for a ready-to-run bundle that bring the pinned, signed Cua
 Driver app with its licence notices, an explicit `croffle node run
 --computer-use`, and Cua's visible AI cursor (no bundle published; none
@@ -192,9 +193,9 @@ an MCP server by asking the bot in Discord or Slack, with approval and
 sign-in in the app (not run against either), and an
 [Inbox](../README.md#inbox) with account-wide read marks and pending
 requests, and optional [notifications](../README.md#notifications-optional)
-per device (live on Mac and in HTTP tabs, Apple push on
+per device (live on Mac, Windows and in HTTP tabs, Apple push on
 iPhone and for a closed Mac app, FCM on Android, Web Push in HTTPS browsers;
-unread badges on iOS, Android and macOS app icons where supported; automatic
+unread badges on iOS, Android, macOS and the Windows taskbar where supported; automatic
 previews and a click to open the chat; a reply or the answer to a simple
 question typed right in a Mac alert or an HTTP tab's notice; not verified on real
 devices or push services), and images in chat, several at once, sent to the AI and shown by it
@@ -222,6 +223,7 @@ implemented. Start with [CONTEXT.md](../CONTEXT.md).
 | Document | Purpose |
 |---|---|
 | [CONTEXT.md](../CONTEXT.md) | Product scope, current status, decided and open items, glossary. |
+| [Windows x64](../README.md#windows-x64) | Install, pair, use the tray, [share a screen](../README.md#screen-on-windows), sign installers and prepare updates. See [Windows checks](quality.md#windows-desktop). |
 | [Standalone CLI](../README.md#self-hosted-nodes) | Install `croffle`, pair and run a node, and distinguish [channel commands](ai-engines.md#channel-tools) from [engine operator commands](../README.md#pairing-and-operator-commands). |
 | [AGENTS.md](../AGENTS.md) | Working rules for agents and contributors, including commit rules. |
 | [quality.md](quality.md) | Shared quality contract, gate commands, and the first-view review every new or changed UI gets (proposed). |
@@ -387,7 +389,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0146](adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md) | The desktop node uses the home folder, in croffle's own UI | proposed; no setting for a working folder and a screen that matches the existing design system, owner-directed 2026-12-24; a dialog of the web app instead of a separate page of the app, its commands to the app, an OS confirmation (superseded in part by 0149 and 0165, both proposed), what the page learns, one review for a node set up with another folder, no start while the home folder cannot be used, and the "All" list for its bots drafted; standalone node unaffected; supersedes 0143 items 2 and 3, 0138 items 2 and 5, and a point of 0145 in part, amends 0018 item 6; not verified on real macOS or Windows |
 | [0147](adr/0147-one-model-list-and-a-guarded-default.md) | One model list, and a default saved only over what was seen | proposed; improvements to "Select model" that the user agreed to 2026-12-24: a time limit and a retry when saving gets no answer, the saved result shown at once, a change on another device noticed, and every account's models in one list; the groups and order of the list, a second body of `POST /api/ai/settings` with the order the user saw, merged by the engine and refused with `conflict` when the order changed or something already answers the bot, 12 seconds, and no automatic retry drafted; Settings, "New bot", and `GET /api/ai` unchanged; no migration; supersedes 0137 items 2 and 6 in part and amends 0034 item 5 |
 | [0148](adr/0148-upload-a-screenshot-the-ai-just-took.md) | Upload a screenshot the AI just took | proposed; sending a screenshot to Discord without saving it as a file first, user-directed 2026-12-24; the `screenshot` source with the number of one capture, only the newest picture of the same reply, kept in memory and never stored, Slack too, the faults, and "Use chat images and screenshots" as the label of `files.source.image` drafted; approvals unchanged; amends 0086 items 4 and 5 and 0132 items 1 and 2; not run with a real AI CLI or platform |
-| [0149](adr/0149-desktop-node-starts-again-with-the-app.md) | The desktop node starts again with the app | proposed; a node that was turned on starting by itself when the app is opened, and one that was turned off staying off until it is turned on again, user-directed 2026-12-24; what counts as on and off, no question at an automatic start, one attempt per start of the app with the checks of any start, nodes set up before staying off, and an error when "Stop node" cannot be remembered drafted; no new setting and no start at login; standalone node unaffected; supersedes 0138 items 1 and 7, 0143 item 1, and 0146 item 3 in part; not verified on real macOS or Windows |
+| [0149](adr/0149-desktop-node-starts-again-with-the-app.md) | The desktop node starts again with the app | proposed; a node that was turned on starting by itself when the app is opened, and one that was turned off staying off until it is turned on again, user-directed 2026-12-24; what counts as on and off, no question at an automatic start, one attempt per start of the app with the checks of any start, nodes set up before staying off, and an error when "Stop node" cannot be remembered drafted; no start at login amended for Windows by 0212; standalone node unaffected; supersedes 0138 items 1 and 7, 0143 item 1, and 0146 item 3 in part; not verified on real macOS or Windows |
 | [0150](adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md) | The Mac app without the Keychain, and view settings kept in the desktop apps | proposed; no Keychain access at all in the Mac app, no migration, private files of the user instead (`0700`, `0600`) with the risk from the same account's other programs explained, and UI settings no longer reset at every start, owner-directed 2026-12-24; paths and checks, an App Group file for the preview key, theme, Compact Mode, and chat-list width kept per server by the Mac and Windows apps, `load_preferences` and `save_preferences`, and the webview staying private drafted; the Mac is paired and its node set up again, and the earlier device revoked by hand; other platforms' credential stores unchanged; supersedes 0007, 0018 item 4, 0114 item 8, 0121 item 2, 0130 item 5, and 0138 item 5 in part, on macOS only, and amends 0033, 0043, and 0103; not verified on real macOS or Windows |
 | [0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md) | Built-in guides for Discord and Slack answers | proposed; answers in Discord and Slack reading the tool reference by name when needed instead of carrying it, as chats in the app do, user-directed 2026-12-24; a tool description of at most 4 KiB that names the guides, the channel's own instructions first, and the guide `channel-setup`, apart from `manage`, drafted; chats in the app, answers without app tools, permissions, and approvals unchanged; supersedes 0135 item 5 and a point of item 2; no migration; not run with a real AI CLI, Discord, or Slack |
 | [0152](adr/0152-pair-with-the-server-address.md) | Pair with the server address | proposed; one address field instead of an address and then a token in the iPhone and Mac app, owner-directed 2026-12-24; the full pairing link choosing the server and pairing in one step, the address alone only where the app is already paired, the token handed once to that server's page and never saved, consent before a stored key is replaced, and two fixed codes for returning to the screen drafted; browsers, Linux, Android, and older apps unchanged; Windows extended by 0179 (proposed); amends 0114 items 3, 5, 6, and 8 to 10; no API change or migration; not tried on a real iPhone or Mac |
@@ -417,7 +419,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0176](adr/0176-organize-by-chat-and-folder-topics.md) | Organize by chat and folder topics | proposed; reuse chat keywords, infer folder topics from saved chat titles and allow broader categories; supersedes 0155 in part |
 | [0177](adr/0177-apply-desktop-node-access.md) | Apply desktop node access without turning it on | proposed; preserve the start choice, change bots live and check for competing grant edits; amends 0171 and 0117 in part |
 | [0178](adr/0178-question-cards-and-remembered-preferences.md) | Question cards and remembered preferences | proposed; use cards even for single questions, let the bot select lasting preferences without a checkbox and distinguish questions from answers in history; amends 0116 in part |
-| [0179](adr/0179-windows-app.md) | Windows app | proposed; server choice and pairing in WebView2, unsigned x64 installers from a manual workflow; extends 0114, 0124, and 0152 and amends 0018 and 0138 on Windows; not verified on Windows |
+| [0179](adr/0179-windows-app.md) | Windows app | proposed; server choice and pairing in WebView2, unsigned x64 installers from a manual workflow; extends 0114, 0124, and 0152 and amends 0018 and 0138 on Windows; extended by 0212 |
 | [0180](adr/0180-member-invitations-in-settings.md) | Member invitations in Settings | proposed; only the owner and admins invite from Settings → Administration → Members, the recipient chooses both names at first pairing; supersedes 0167 in part, extends 0163 and 0168 and amends 0020; superseded in part by 0183 (proposed) |
 | [0181](adr/0181-ideas-in-the-chat-list.md) | Ideas in the chat list | proposed; grouped review across bots without alerts or automatic actions; extends 0164; placement superseded by 0184 |
 | [0182](adr/0182-workspace-navigation.md) | Workspace navigation | proposed; Back, Forward, Recent pages, and chat search in a toolbar above both panes on wide screens; supersedes 0027 and 0126 in part |
@@ -450,6 +452,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0209](adr/0209-mention-bots-in-shared-chats.md) | Mention bots in shared chats | proposed; leading mentions instead of a selector for each message, reply avatars to insert mentions and optional delegation from an eligible mention. Supersedes 0188 in part |
 | [0210](adr/0210-friends-across-engines.md) | Friends across engines | proposed; `username@domain`, opt-in HTTPS federation, shared chats and bot access without room invitations. Supersedes 0159, 0167 and 0180 in part |
 | [0211](adr/0211-organize-folders-first.md) | Organize folders first | proposed; folders above chats at every level on Organize requested by the user; stable order, undo and folder moves drafted. Supersedes only the one-level restriction of 0074 |
+| [0212](adr/0212-windows-desktop-and-screen.md) | Windows desktop and screen sharing | proposed; setup, System theme, local alerts and unread count, tray controls, optional login startup, screen sharing with local consent, signed installers and updates, install and pairing workflow. Extends 0179 and amends earlier Windows exclusions only |
 
 ## Adding an ADR
 

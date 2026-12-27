@@ -13,6 +13,8 @@
 //!   permission on the first authorized `open` and for the Accessibility
 //!   permission on the viewer's first input; while either is missing, the
 //!   stream is closed.
+//! - Unset on Windows: ask at this PC for permission to share the primary
+//!   display and allow takeover for this stream only. Ctrl+Alt+F8 stops it.
 //! - Unset elsewhere: every `open` is answered with `close`.
 //!
 //! Without the `screen` scope every `open` is answered with `close` too.
@@ -31,10 +33,12 @@
 mod input;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod pixels;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod rfb;
+#[cfg(any(windows, test))]
+mod windows;
 
 use std::ffi::OsStr;
 use std::net::Ipv4Addr;
@@ -67,8 +71,8 @@ pub struct Screen {
 enum Backend {
     /// The operator's VNC server on this loopback port.
     Vnc(u16),
-    /// The node's own screen through ScreenCaptureKit and CoreGraphics.
-    #[cfg(target_os = "macos")]
+    /// The node's own primary display, subject to local permission.
+    #[cfg(any(target_os = "macos", windows))]
     Native,
     /// No screen: every `open` is refused.
     Off,
@@ -140,7 +144,7 @@ impl Screen {
         let (input, queue) = mpsc::channel(INPUT_QUEUE);
         let task = match self.backend {
             Backend::Vnc(port) => tokio::spawn(relay(id, port, queue, self.tx.clone())),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Backend::Native => tokio::spawn(native(id, queue, self.tx.clone())),
             Backend::Off => {
                 self.refuse(id).await;
@@ -232,11 +236,14 @@ async fn relay(id: u64, port: u16, mut input: mpsc::Receiver<Vec<u8>>, tx: mpsc:
 
 /// Serves the node's own screen until the viewer, the capture, or the link
 /// ends; then reports `close`. Cancelled by aborting its task.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 async fn native(id: u64, mut input: mpsc::Receiver<Vec<u8>>, tx: mpsc::Sender<Frame>) {
     // The reason stays local: the engine only needs `close`, and nothing
     // here logs.
+    #[cfg(target_os = "macos")]
     let _ = macos::serve(id, &mut input, &tx).await;
+    #[cfg(windows)]
+    windows::serve(id, &mut input, &tx).await;
     end(id, &mut input, &tx).await;
 }
 
@@ -263,9 +270,9 @@ fn backend(value: Option<&OsStr>) -> Backend {
             .to_str()
             .and_then(parse_port)
             .map_or(Backend::Off, Backend::Vnc),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         None => Backend::Native,
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         None => Backend::Off,
     }
 }
@@ -470,10 +477,15 @@ mod tests {
             let invalid = OsStr::from_bytes(b"59\xff0");
             assert_eq!(backend(Some(invalid)), Backend::Off);
         }
-        // Only macOS has a screen of its own; checked without touching it.
-        #[cfg(target_os = "macos")]
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            let invalid = std::ffi::OsString::from_wide(&[0xd800]);
+            assert_eq!(backend(Some(&invalid)), Backend::Off);
+        }
+        #[cfg(any(target_os = "macos", windows))]
         assert_eq!(backend(None), Backend::Native);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         assert_eq!(backend(None), Backend::Off);
     }
 }

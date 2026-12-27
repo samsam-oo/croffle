@@ -16,7 +16,7 @@
 //!   `screen` on macOS; `none` or an explicit list always wins) that the
 //!   engine granted, inside `CROFFLE_NODE_ROOT`. The root has no default on
 //!   purpose: the operator picks what the node's tools may touch. The screen
-//!   is the node's own on macOS, or the loopback VNC server named by
+//!   is the node's own on macOS and Windows, or the loopback VNC server named by
 //!   `CROFFLE_VNC_PORT` on any platform (see [`croffle_node::screen`]).
 //!   Once the state file and root are accepted, it prints one stderr line
 //!   saying whether the AI's Computer Use is on (with the cua-driver path)

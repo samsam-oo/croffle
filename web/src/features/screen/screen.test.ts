@@ -116,6 +116,18 @@ it("releases held keys before it disconnects under control", async () => {
   expect(sent).toEqual(["-ffe1", "-61", "disconnect"]);
 });
 
+it("brackets each Windows takeover without enabling input during preview", async () => {
+  const { session, rfb } = await takeOver("croffle Windows");
+  session.setInteractive(true);
+  rfb.key("ShiftLeft", true, SHIFT);
+  session.setInteractive(false);
+  rfb.key("KeyA", true, LETTER_A);
+  session.setInteractive(true);
+  session.setInteractive(false);
+  expect(sent).toEqual(["+ffffff", "+ffe1", "-ffffff", "+ffffff", "-ffffff"]);
+  session.close();
+});
+
 it("releases everything at once on the built-in screen", async () => {
   const { session, rfb } = await takeOver("croffle macOS");
   rfb.key("ShiftLeft", true, SHIFT);

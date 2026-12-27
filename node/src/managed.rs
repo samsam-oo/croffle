@@ -26,8 +26,9 @@
 //! Without the field it offers `files` alone, as setups from before it did.
 //! The capabilities are those of `croffle node run` and need the same local
 //! programs and settings: a browser needs `CROFFLE_AGENT_BROWSER` and
-//! `CROFFLE_BROWSER_PROFILES`, and a screen other than the Mac's own
-//! `CROFFLE_VNC_PORT`. The AI's Computer Use needs `CROFFLE_CUA_DRIVER` or,
+//! `CROFFLE_BROWSER_PROFILES`; without `CROFFLE_VNC_PORT`, screen sharing
+//! is built in on macOS and Windows (local permission required).
+//! The AI's Computer Use needs `CROFFLE_CUA_DRIVER` or,
 //! on macOS, the Cua-signed app, which is used without being asked for.
 //! Whatever is missing never keeps the rest from working. MCP reaches
 //! servers on loopback and, together with `shell`, programs entered in the

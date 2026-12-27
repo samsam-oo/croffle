@@ -48,6 +48,14 @@ fn main() {
             "macos_notify",
             "computer_screen_setup",
         ]);
+    } else if os == "windows" {
+        commands.extend([
+            "paste_pairing_link",
+            "windows_notifications",
+            "windows_notify",
+            "set_unread_count",
+            "notification_open",
+        ]);
     }
     let manifest = tauri_build::AppManifest::new().commands(commands.leak());
     if let Err(error) =

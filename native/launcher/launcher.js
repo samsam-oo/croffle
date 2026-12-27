@@ -59,6 +59,9 @@ const CORRECTABLE = /^[a-z0-9 .,:;/[\]_-]*$/i;
 
 const byId = (id) => document.getElementById(id);
 const field = byId("address");
+const pasteButton = byId("paste-link");
+const isWindows = () =>
+  document.documentElement.dataset.croffleWindows === "true";
 const connectButton = byId("connect");
 const backButton = byId("back");
 
@@ -70,6 +73,8 @@ let saved = null;
 let savedUnpaired = false;
 /** Whether the app is connecting; the page then takes no input. */
 let pending = false;
+/** An intervening edit or connection cancels the clipboard result. */
+let pasteRequest = null;
 
 // Async, so a page without the app's interface gets a rejection as well.
 async function invoke(command, args) {
@@ -110,6 +115,10 @@ function shortName(origin) {
 function describe(code, entered) {
   const link = entered?.link === true;
   switch (code) {
+    case "clipboard_invalid":
+      return "Copy the full link, including the server address and #pair=. For an address alone, use Ctrl+V.";
+    case "clipboard_unavailable":
+      return "Couldn’t read the clipboard. Copy your link and press Ctrl+V in Server address.";
     case "empty":
       return "Paste a pairing link or enter an address.";
     case "invalid":
@@ -129,12 +138,21 @@ function describe(code, entered) {
         ? "No answer. For plain HTTP, start the address with http://."
         : "No answer. Check the address and your connection.";
     case "not_engine":
+      if (isWindows()) {
+        return "This isn’t a croffle server. Check the address or ask your admin to check the engine and web app.";
+      }
       return "This address answered, but not as a croffle server.";
     case "not_loaded":
+      if (isWindows()) {
+        return "The server page didn’t start in 12 seconds. Check your connection and choose Connect. If it keeps failing, check for engine and WebView2 updates.";
+      }
       return "croffle didn’t load. Check the connection and try again.";
     case "pairing_required":
       return "This device isn’t paired yet. Paste the full pairing link.";
     case "not_paired":
+      if (isWindows()) {
+        return "This link may be used, expired or for a node. Get a new device link and use it within 5 minutes.";
+      }
       return "Pairing didn’t finish. The link may be used or expired.";
     default:
       return link
@@ -154,6 +172,10 @@ function showError(code, entered = null) {
 
 /** Follows the field: no old error, where it leads, and the way back. */
 function readField() {
+  if (pasteRequest) {
+    pasteRequest = null;
+    pasteButton.removeAttribute("aria-disabled");
+  }
   const typed = field.value.trim().toLowerCase();
   const entered = parse(typed);
   let hint = TEXT[mode].hint;
@@ -203,7 +225,7 @@ function setPending(next, origin) {
   pending = next;
   // Not `disabled`, which would drop the focus.
   field.readOnly = next;
-  for (const button of [connectButton, backButton]) {
+  for (const button of [connectButton, backButton, pasteButton]) {
     button.setAttribute("aria-disabled", String(next));
   }
   byId("connect-label").textContent = next ? "Connecting…" : "Connect";
@@ -233,15 +255,31 @@ async function connect(address, entered = parse(address)) {
   }
 }
 
+function showStartupError() {
+  byId("startup").hidden = false;
+  byId("retry").focus();
+}
+
 async function start() {
   let info;
+  const timeout = window.setTimeout(() => {
+    if (isWindows()) showStartupError();
+  }, 12000);
   try {
     info = await invoke("server_info");
   } catch {
-    showForm("setup", "");
-    showError("unavailable");
+    if (isWindows()) {
+      showStartupError();
+    } else {
+      showForm("setup", "");
+      showError("unavailable");
+    }
     return;
+  } finally {
+    window.clearTimeout(timeout);
   }
+  // A late reply must not connect after we've offered a manual retry.
+  if (!byId("startup").hidden) return;
   saved = info.saved;
   if (info.mode === "resume") {
     mode = "resume";
@@ -288,6 +326,35 @@ backButton.addEventListener("click", () => {
   void connect(saved);
 });
 
+byId("retry").addEventListener("click", () => window.location.reload());
+
+pasteButton.addEventListener("click", async () => {
+  if (!isWindows() || pending || pasteRequest) return;
+  pasteButton.setAttribute("aria-disabled", "true");
+  const request = invoke("paste_pairing_link");
+  pasteRequest = request;
+  let link;
+  let error = "clipboard_invalid";
+  try {
+    link = await request;
+  } catch (code) {
+    if (code !== "invalid") error = "clipboard_unavailable";
+  }
+  if (pasteRequest !== request) return;
+  if (typeof link !== "string" || !parse(link)?.link) {
+    readField();
+    showError(error);
+    field.focus();
+    field.select();
+    return;
+  }
+  // Keep the origin in view for review; Connect is a separate decision.
+  field.value = link;
+  readField();
+  field.focus();
+  field.setSelectionRange(0, 0);
+});
+
 field.addEventListener("input", readField);
 
 // A pasted link replaces the address that is already there, wherever the
@@ -298,7 +365,15 @@ field.addEventListener("paste", (event) => {
   const pasted = (event.clipboardData?.getData("text/plain") ?? "")
     .replace(/[\r\n]+/g, "")
     .trim();
-  if (!parse(pasted)?.link) return;
+  const entered = parse(pasted);
+  if (!entered?.link) {
+    if (isWindows() && !entered) {
+      event.preventDefault();
+      readField();
+      showError("clipboard_invalid");
+    }
+    return;
+  }
   event.preventDefault();
   field.value = pasted;
   readField();

@@ -9,6 +9,7 @@ import {
   type NotificationAlert,
   type NotificationTarget,
 } from "./liveNotifications";
+import { inWindowsApp } from "./windows";
 
 export function inMacApp(): boolean {
   return document.documentElement.dataset["croffleMac"] === "true";
@@ -20,11 +21,12 @@ const COMMAND = {
   mac: "macos_notifications",
 };
 
-export type NativeNotificationPlatform = keyof typeof COMMAND;
+export type NativeNotificationPlatform = keyof typeof COMMAND | "windows";
 
 export function nativeNotificationPlatform(): NativeNotificationPlatform | null {
   if (inAndroidApp()) return "android";
   if (inIosApp()) return "ios";
+  if (inWindowsApp()) return "windows";
   return inMacApp() ? "mac" : null;
 }
 
@@ -59,7 +61,8 @@ export async function nativeNotifications(
   gateway: string,
 ): Promise<NotificationsAnswer> {
   const platform = nativeNotificationPlatform();
-  if (platform === null) return { fault: "unsupported" };
+  if (platform === null || platform === "windows")
+    return { fault: "unsupported" };
   let answer: unknown;
   try {
     answer = await invoke<unknown>(COMMAND[platform], { action, gateway });
@@ -88,6 +91,22 @@ export async function nativeNotifications(
     answer.http_preview === true
     ? { token, httpPreview: true }
     : { token };
+}
+
+/** Windows has no push registration. Its local choice belongs to one pairing. */
+export async function windowsNotifications(
+  action: "enable" | "sync" | "disable",
+  binding?: string,
+): Promise<boolean | NotificationsFault> {
+  try {
+    const enabled = await invoke<unknown>("windows_notifications", {
+      action,
+      binding,
+    });
+    return typeof enabled === "boolean" ? enabled : "unsupported";
+  } catch (error) {
+    return fault(error);
+  }
 }
 
 // One icon per app, even across a change of pairing. Keep only the latest
@@ -200,14 +219,17 @@ export async function takeNativeNotification(
     : { target, response: nativeResponse(response) };
 }
 
-/** A live Mac alert never requests permission. */
-export async function notifyMac({
+/** A live desktop alert never requests permission. */
+export async function notifyDesktop({
   session_id: sessionId,
   ...alert
 }: NotificationAlert): Promise<NotificationsFault | null> {
   try {
     // Without `scheduled` and `question` unless the alert has them.
-    await invoke("macos_notify", { ...alert, sessionId });
+    await invoke(inWindowsApp() ? "windows_notify" : "macos_notify", {
+      ...alert,
+      sessionId,
+    });
     return null;
   } catch (error) {
     return fault(error);

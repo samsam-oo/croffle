@@ -2,39 +2,57 @@ import { isTauri } from "@tauri-apps/api/core";
 import { Check } from "lucide-react";
 
 import { keepsPreferences } from "../../preferences";
-import { Button, SettingsGroup, SettingsSection, ThemeScope } from "../../ui";
-import type { Theme } from "../theme/theme";
+import {
+  Button,
+  cn,
+  SettingsGroup,
+  SettingsSection,
+  ThemeScope,
+} from "../../ui";
+import { inWindowsApp } from "../../windows";
+import type { ThemeChoice } from "../theme/theme";
 
-const THEMES: readonly { theme: Theme; name: string }[] = [
+const THEMES = [
   { theme: "light", name: "Light" },
   { theme: "dark", name: "Dark" },
-];
+] as const;
+const WINDOWS_THEMES = [
+  ...THEMES,
+  { theme: "system", name: "System" },
+] as const;
 
 /**
  * A miniature of the app in one theme, drawn with that theme's tokens: the
  * roster rail with the selected bot, the conversation, and the composer.
  */
-function Preview({ theme }: { readonly theme: Theme }) {
+function Preview({ theme }: { readonly theme: ThemeChoice }) {
+  const rail = (
+    <span className="flex w-1/3 flex-col gap-1 bg-sidebar p-1">
+      <span className="flex items-center rounded-sm bg-selected p-1">
+        <span className="mr-1 h-2 w-2 rounded-full bg-avatar-pine" />
+        <span className="h-1 flex-1 rounded-full bg-foreground" />
+      </span>
+      <span className="flex items-center p-1">
+        <span className="mr-1 h-2 w-2 rounded-full bg-avatar-clay" />
+        <span className="h-1 w-1/2 rounded-full bg-muted-foreground" />
+      </span>
+      <span className="flex items-center p-1">
+        <span className="mr-1 h-2 w-2 rounded-full bg-avatar-blue" />
+        <span className="h-1 w-2/3 rounded-full bg-muted-foreground" />
+      </span>
+    </span>
+  );
   return (
-    <ThemeScope theme={theme}>
+    <ThemeScope theme={theme === "system" ? "light" : theme}>
       <span
         aria-hidden="true"
         className="flex h-24 w-full overflow-hidden rounded-lg bg-background"
       >
-        <span className="flex w-1/3 flex-col gap-1 bg-sidebar p-1">
-          <span className="flex items-center rounded-sm bg-selected p-1">
-            <span className="mr-1 h-2 w-2 rounded-full bg-avatar-pine" />
-            <span className="h-1 flex-1 rounded-full bg-foreground" />
-          </span>
-          <span className="flex items-center p-1">
-            <span className="mr-1 h-2 w-2 rounded-full bg-avatar-clay" />
-            <span className="h-1 w-1/2 rounded-full bg-muted-foreground" />
-          </span>
-          <span className="flex items-center p-1">
-            <span className="mr-1 h-2 w-2 rounded-full bg-avatar-blue" />
-            <span className="h-1 w-2/3 rounded-full bg-muted-foreground" />
-          </span>
-        </span>
+        {theme === "system" ? (
+          <ThemeScope theme="dark">{rail}</ThemeScope>
+        ) : (
+          rail
+        )}
         <span className="flex min-w-0 flex-1 flex-col gap-1 p-2">
           <span className="h-3 w-2/3 rounded-md bg-bubble-other" />
           <span className="ml-auto h-3 w-1/2 rounded-md bg-bubble-self" />
@@ -53,17 +71,18 @@ function Preview({ theme }: { readonly theme: Theme }) {
 }
 
 /**
- * Light or dark, side by side as previews. The theme applies at once, to
+ * Preview each choice side by side. The theme applies at once, to
  * this browser or app only, which remembers it. An app that does not keep
  * the preferences, as on iOS, forgets it when it is closed.
  */
 export function AppearancePage({
   theme,
-  onToggleTheme,
+  onChooseTheme,
 }: {
-  readonly theme: Theme;
-  readonly onToggleTheme: () => void;
+  readonly theme: ThemeChoice;
+  readonly onChooseTheme: (theme: ThemeChoice) => void;
 }) {
+  const windows = inWindowsApp() && keepsPreferences();
   const inApp = isTauri();
   const host = inApp ? "this app" : "this browser";
   const remembered = !inApp || keepsPreferences();
@@ -71,18 +90,23 @@ export function AppearancePage({
     <SettingsSection
       title="Appearance"
       description={
-        remembered
-          ? `Your theme is saved only in ${host}.`
-          : "This app starts in Light each time it opens."
+        windows
+          ? "System follows Windows. Your choice is saved in this app for this server."
+          : remembered
+            ? `Your theme is saved only in ${host}.`
+            : "This app starts in Light each time it opens."
       }
     >
       <SettingsGroup id="theme">
         <div
           role="group"
           aria-label="Theme"
-          className="grid grid-cols-2 gap-2 p-2"
+          className={cn(
+            "grid gap-2 p-2",
+            windows ? "grid-cols-3" : "grid-cols-2",
+          )}
         >
-          {THEMES.map((option) => {
+          {(windows ? WINDOWS_THEMES : THEMES).map((option) => {
             const chosen = option.theme === theme;
             return (
               <Button
@@ -90,7 +114,7 @@ export function AppearancePage({
                 variant="ghost"
                 aria-pressed={chosen}
                 onClick={() => {
-                  if (!chosen) onToggleTheme();
+                  if (!chosen) onChooseTheme(option.theme);
                 }}
                 className="flex-col items-stretch gap-2 rounded-xl p-2"
               >

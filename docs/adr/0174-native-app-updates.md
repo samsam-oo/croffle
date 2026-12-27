@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-26
 - Deciders: project owner (platform flows requested; details proposed)
+- [0212](0212-windows-desktop-and-screen.md) (proposed) extends
+  signed desktop updates to configured Windows x64 NSIS installs.
+  The startup check is Windows only. Local confirmation still applies.
 
 ## Context
 

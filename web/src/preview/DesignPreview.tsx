@@ -66,7 +66,7 @@ function useLocalNotifications(): Notifications {
 export function DesignPreviewApp() {
   useCleanAddress();
   const engine = useFixtureEngine();
-  const { theme, toggleTheme } = useTheme();
+  const theme = useTheme();
   const telemetry = useLocalTelemetry();
   const notifications = useLocalNotifications();
   // No link: the preview never pairs, so no consent notice shows.
@@ -115,7 +115,6 @@ export function DesignPreviewApp() {
               void ai.reload();
             }}
             theme={theme}
-            onToggleTheme={toggleTheme}
           />
         )}
       />

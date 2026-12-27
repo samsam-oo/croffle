@@ -3,6 +3,9 @@
 - Status: accepted
 - Date: 2026-12-24
 - Deciders: project owner
+- [0212](0212-windows-desktop-and-screen.md) (proposed) amends the
+  Windows VNC prerequisite and tray actions, not the defaults for a
+  new node or the need for local review.
 - Owner decisions, 2026-12-24 (summarized from Korean):
   - everything is on by default: all permissions of a node, Shell, Files,
     Screen, Browser, and MCP, and all bots. Whoever does not want something

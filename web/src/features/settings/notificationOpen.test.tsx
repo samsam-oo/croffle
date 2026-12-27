@@ -49,7 +49,7 @@ beforeEach(() => {
 });
 
 describe("opening a notification", () => {
-  it.each(["ios", "android", "mac"] as const)(
+  it.each(["ios", "android", "mac", "windows"] as const)(
     "takes the %s launch click once, then follows native taps and activation",
     async (platform) => {
       navigate("settings", "notifications");
@@ -90,6 +90,7 @@ describe("opening a notification", () => {
     ["android", TARGET.binding],
     ["android", STALE],
     ["mac", TARGET.binding],
+    ["windows", TARGET.binding],
     ["web", TARGET.binding],
     ["web", STALE],
   ] as const)(
@@ -114,13 +115,13 @@ describe("opening a notification", () => {
     },
   );
 
-  it.each(["web", "mac"] as const)(
+  it.each(["web", "mac", "windows"] as const)(
     "only opens a bound Inbox on %s, even if given an inline response",
     async (platform) => {
       navigate("chat", "7");
       navigate("settings", "notifications");
       const target = { ...TARGET, session_id: "inbox" };
-      if (platform === "mac") {
+      if (platform !== "web") {
         vi.mocked(invoke).mockResolvedValueOnce({
           ...target,
           response: { type: "reply", text: "Do not send" },
@@ -136,7 +137,7 @@ describe("opening a notification", () => {
     },
   );
 
-  it.each(["android", "mac"] as const)(
+  it.each(["android", "mac", "windows"] as const)(
     "never trusts a %s click left over from another pairing",
     async (platform) => {
       navigate("chat", "11");

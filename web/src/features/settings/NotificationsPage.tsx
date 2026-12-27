@@ -23,7 +23,9 @@ function problemText({ platform, problem }: Notifications): string | null {
     case "renew":
       return "Notifications may not arrive: this device could not register again.";
     case "delivery":
-      return "This Mac could not show an alert. Check notifications in System Settings, then try again.";
+      return platform === "windows"
+        ? "Windows could not show an alert. Check that croffle is installed and allowed in Settings → System → Notifications, then try again."
+        : "This Mac could not show an alert. Check notifications in System Settings, then try again.";
     case "on":
       if (platform === "android") {
         return "Could not turn on notifications. Check your connection and Google Play services, then try again.";
@@ -36,6 +38,9 @@ function problemText({ platform, problem }: Notifications): string | null {
     case "leave":
       return "Notifications are off, but the notification gateway could not be told yet.";
     case "denied":
+      if (platform === "windows") {
+        return "Allow notifications for croffle in Windows Settings → System → Notifications, then try again.";
+      }
       if (platform === "web") {
         return "Allow notifications for this site in your browser settings, then try again.";
       }
@@ -63,6 +68,8 @@ function delivery({ platform, gateway, local }: Notifications): string {
       return "On HTTP, alerts appear here only while this tab is open. No system permission is needed.";
     case "web":
       return "Your browser’s push service delivers alerts even when this tab is closed.";
+    case "windows":
+      return "Windows shows previews and a taskbar badge while croffle is running and connected, including in the system tray. Previews can appear on the lock screen.";
     case "mac":
       return gateway === null || local
         ? "This Mac can show alerts only while croffle is running. Alerts when closed need a gateway on both the app and engine."

@@ -30,6 +30,8 @@
 - Amended in part by:
   [0140](0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
   (proposed): waiting approvals and account choices notify too.
+- Extended by [0212](0212-windows-desktop-and-screen.md) (proposed):
+  a running Windows app can also deliver live alerts without push.
 
 ## Context
 

@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-26
 - Deciders: project owner (app icon counts requested; details proposed)
+- [0212](0212-windows-desktop-and-screen.md) (proposed) extends the
+  live count in items 1 and 2 to the Windows taskbar, without push.
 
 ## Context
 

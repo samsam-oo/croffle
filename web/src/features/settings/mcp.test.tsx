@@ -3188,7 +3188,7 @@ describe("MCP servers in Settings", () => {
         integrationsRevision={0n}
         channelsRevision={0n}
         theme="light"
-        onToggleTheme={() => undefined}
+        onChooseTheme={() => undefined}
         nodesEngine={{
           status: "online",
           error: null,

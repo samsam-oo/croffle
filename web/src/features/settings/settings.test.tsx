@@ -306,7 +306,7 @@ function Harness({
 }) {
   const telemetry = useTelemetry(KEY, true, revision);
   const notifications = useNotifications(KEY, true);
-  const { theme, toggleTheme } = useTheme();
+  const { choice, chooseTheme } = useTheme();
   return (
     <>
       <TelemetryNotice telemetry={telemetry} />
@@ -325,8 +325,8 @@ function Harness({
         integrationsRevision={0n}
         channelsRevision={channelsRevision}
         botId={botId}
-        theme={theme}
-        onToggleTheme={toggleTheme}
+        theme={choice}
+        onChooseTheme={chooseTheme}
         nodesEngine={{
           status: online ? "online" : "offline",
           error: null,
@@ -1030,6 +1030,7 @@ describe("settings pages", () => {
     ).toHaveAttribute("aria-current", "page");
     let light = within(page).getByRole("button", { name: "Light" });
     let dark = within(page).getByRole("button", { name: "Dark" });
+    expect(within(page).queryByRole("button", { name: "System" })).toBeNull();
     expect(light).toHaveAttribute("aria-pressed", "true");
     expect(dark).toHaveAttribute("aria-pressed", "false");
 

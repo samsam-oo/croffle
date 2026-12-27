@@ -33,8 +33,12 @@ const MAX_NAME_CHARS: usize = 40;
 const RESTART: &str = "The node restarts, which ends its current work.";
 
 /// Ends every question about starting the node.
-const STARTS_WITH_APP: &str =
-    "The node also starts whenever you open croffle, until you choose “Stop node”.";
+const STARTS_WITH_APP: &str = if cfg!(windows) {
+    "The node starts again with croffle until you choose “Stop node”. \
+     If you enable Start at login, this includes signing in to Windows."
+} else {
+    "The node also starts whenever you open croffle, until you choose “Stop node”."
+};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct Detail {
@@ -193,10 +197,17 @@ fn warning(scopes: u32) -> Cow<'static, str> {
     // Commands and MCP servers run as the user, and so does what is clicked.
     let unlimited = scopes & (SHELL | SCREEN | MCP);
     if unlimited != 0 {
+        let screen = if cfg!(windows) && scopes & SCREEN != 0 {
+            " On Windows, sharing the primary display and allowing keyboard and mouse control \
+             requires your approval here each time. Stop node ends sharing. Screen has no \
+             built-in AI control on Windows."
+        } else {
+            ""
+        };
         format!(
             "With these permissions, bots and your paired devices can act as you on this computer. \
              {} can reach everything your account can, not only your home folder. Bots do not ask \
-             first unless their approvals are Manual.",
+             first unless their approvals are Manual.{screen}",
             names(unlimited)
         )
         .into()
