@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 
+import { selectionFeedback } from "../../haptics";
 import {
   BottomSheetContent,
   Button,
@@ -56,7 +57,10 @@ export function PickerChoice({
         aria-describedby={note ? noteId : undefined}
         title={label}
         disabled={disabled}
-        onClick={onSelect}
+        onClick={() => {
+          onSelect();
+          selectionFeedback();
+        }}
       >
         <span className="shrink-0 py-1">{avatar}</span>
         <span className="flex min-w-0 flex-1 flex-col">
@@ -101,16 +105,26 @@ interface PickerSearch {
   readonly list: RefObject<HTMLDivElement | null>;
   readonly search: RefObject<HTMLInputElement | null>;
   readonly query: string;
-  readonly searchFor: (value: string) => void;
+  readonly hasSelection: boolean;
+  readonly selectedOnly: boolean;
+  readonly searchFor: (value: string | null) => void;
   readonly continueSearch: () => void;
 }
 
-export function usePickerSearch(wide: boolean): PickerSearch {
+export function usePickerSearch(
+  wide: boolean,
+  selectionCount: number,
+): PickerSearch {
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
-  const searchFor = (value: string) => {
-    setQuery(value);
+  // null shows every pick. Typing always searches the entire roster.
+  const [filter, setFilter] = useState<string | null>("");
+  const query = filter ?? "";
+  const selectedOnly = filter === null;
+  const hasSelection = selectionCount > 0;
+  if (selectedOnly && !hasSelection) setFilter("");
+  const searchFor = (value: string | null) => {
+    setFilter(value);
     if (list.current) list.current.scrollTop = 0;
   };
   const continueSearch = () => {
@@ -118,7 +132,15 @@ export function usePickerSearch(wide: boolean): PickerSearch {
     if (wide || query !== "") search.current?.focus();
     if (query !== "") searchFor("");
   };
-  return { list, search, query, searchFor, continueSearch };
+  return {
+    list,
+    search,
+    query,
+    hasSelection,
+    selectedOnly,
+    searchFor,
+    continueSearch,
+  };
 }
 
 /** The results and the action area scroll together if the keyboard leaves
@@ -134,7 +156,15 @@ export function PickerFrame({
   reviewing = false,
   rowCount,
   searchLabel,
-  filter: { list, search, query, searchFor, continueSearch },
+  filter: {
+    list,
+    search,
+    query,
+    hasSelection,
+    selectedOnly,
+    searchFor,
+    continueSearch,
+  },
   onAddressKey,
   onBack,
   trigger,
@@ -247,56 +277,73 @@ export function PickerFrame({
         <>
           <div
             className="
-              relative mx-4 mb-2 flex shrink-0 items-center
+              mx-4 mb-2 flex shrink-0 items-center gap-2
               recipient-short:mb-1
             "
           >
-            <SearchIcon
-              aria-hidden="true"
-              className="
-                pointer-events-none absolute left-3 size-4 text-muted-foreground
-              "
-            />
-            <Input
-              ref={search}
-              type="search"
-              aria-label={searchLabel}
-              aria-controls={listId}
-              placeholder={searchLabel}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={disabled}
-              value={query}
-              onChange={(event) => {
-                searchFor(event.target.value);
-              }}
-              onCompositionStart={() => {
-                composition.current.active = true;
-                composition.current.confirmed = false;
-              }}
-              onCompositionEnd={(event) => {
-                const ime = composition.current;
-                ime.active = false;
-                // Safari may send the confirming Enter after compositionend.
-                ime.endedAt = ime.confirmed
-                  ? Number.NEGATIVE_INFINITY
-                  : event.timeStamp;
-              }}
-              onKeyDown={inSearch}
-              className="recipient-search px-10"
-            />
-            {query !== "" ? (
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Clear search"
-                className="absolute right-1"
+            <div className="relative flex min-w-0 flex-1 items-center">
+              <SearchIcon
+                aria-hidden="true"
+                className="
+                  pointer-events-none absolute left-3 size-4
+                  text-muted-foreground
+                "
+              />
+              <Input
+                ref={search}
+                type="search"
+                aria-label={searchLabel}
+                aria-controls={listId}
+                placeholder={
+                  selectedOnly ? "Search all" : wide ? searchLabel : "Search"
+                }
+                autoComplete="off"
+                spellCheck={false}
                 disabled={disabled}
-                onClick={continueSearch}
-              >
-                <XIcon aria-hidden="true" className="size-4" />
-              </Button>
-            ) : null}
+                value={query}
+                onChange={(event) => {
+                  searchFor(event.target.value);
+                }}
+                onCompositionStart={() => {
+                  composition.current.active = true;
+                  composition.current.confirmed = false;
+                }}
+                onCompositionEnd={(event) => {
+                  const ime = composition.current;
+                  ime.active = false;
+                  // Safari may send the confirming Enter after compositionend.
+                  ime.endedAt = ime.confirmed
+                    ? Number.NEGATIVE_INFINITY
+                    : event.timeStamp;
+                }}
+                onKeyDown={inSearch}
+                className="recipient-search px-10"
+              />
+              {query !== "" ? (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Clear search"
+                  className="absolute right-1"
+                  disabled={disabled}
+                  onClick={continueSearch}
+                >
+                  <XIcon aria-hidden="true" className="size-4" />
+                </Button>
+              ) : null}
+            </div>
+            <Button
+              variant="secondary"
+              className="px-3 text-base"
+              aria-controls={listId}
+              aria-pressed={selectedOnly}
+              disabled={disabled || !hasSelection}
+              onClick={() => {
+                searchFor(selectedOnly ? "" : null);
+              }}
+            >
+              Selected
+            </Button>
           </div>
           <div
             id={listId}

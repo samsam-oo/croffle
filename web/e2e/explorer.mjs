@@ -1761,6 +1761,25 @@ export async function checkChatExplorer(page, kit) {
   );
   await fits(page, "a group chat (narrow)");
   await screenshot(page, shots, "explorer-group-narrow");
+  const participants = page
+    .getByRole("region", { name: groupTitle, exact: true })
+    .getByRole("button", {
+      name: `${groupTitle} 2 bots Show participants`,
+      exact: true,
+    });
+  await participants.click();
+  const sheet = await visible(dialog(page, groupTitle));
+  const bots = sheet
+    .getByRole("list", { name: "Participants", exact: true })
+    .getByRole("listitem");
+  await visible(bots.first().getByText(LEAD, { exact: true }));
+  await visible(bots.first().getByText("Lead", { exact: true }));
+  await visible(bots.last().getByText(OTHER, { exact: true }));
+  await fits(page, "the group participants (narrow)");
+  await axe(page, "the group participants (narrow)");
+  await sheet.getByRole("button", { name: "Close", exact: true }).click();
+  await gone(sheet);
+  await until("focus back on the group title", () => focused(participants));
   const chatInset = await composerInset(page);
   // A phone shows every suggestion for a leading @ within the screen.
   await message(page).pressSequentially("@");

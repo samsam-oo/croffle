@@ -33,9 +33,16 @@ proposed).
 Below 64rem, the bottom bar switches between **Friends**, **Chats**,
 **Inbox** and **Settings**. Only the current page has `aria-current="page"`.
 Each tap, including a repeat tap, requests native selection feedback in the
-iOS app or a short vibration where supported. Physical feedback is unverified.
-On phones, **Unread only** sits beside the **Inbox** title. `/settings`
-shows the Settings list above the bar. A detail page replaces both until
+iOS app or a short vibration where supported. Checking or unchecking
+entries in **New chat** or **Share bots**, changing Inbox filters and
+changing a chat's model, effort or **Fast** setting also request this
+feedback. Physical feedback is unverified.
+On phones, **Unread only** sits beside the **Inbox** title. Back from a
+conversation opened there restores the Inbox view and filter. Tap a private
+group chat's title or bot count to see all bots and the lead
+([ADR 0204](../docs/adr/0204-mobile-conversation-details.md), proposed).
+
+`/settings` shows the Settings list above the bar. A detail page replaces both until
 **Back to settings**. With room for a rail and page, both sit above the bar.
 At 64rem and up, Settings stays a dialog
 ([ADR 0202](../docs/adr/0202-mobile-tabs-and-new-chat.md), proposed).
@@ -103,6 +110,8 @@ Escape clears a search first, then closes the dialog. Use
 `@mina` to search only friends by username or `@mina Atlas` to find a
 bot named Atlas that Mina shared with you. Choosing that bot includes
 Mina in the chat.
+In both **New chat** and **Share bots**, choose **Selected** to review
+and uncheck entries without searching for them again.
 
 A private bot chat is created only when its first message is sent;
 until then the draft lives in page memory. In a shared chat on this

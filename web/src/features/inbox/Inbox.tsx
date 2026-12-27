@@ -19,12 +19,16 @@ import {
 import {
   memo,
   useContext,
+  useEffectEvent,
   useId,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 
+import { selectionFeedback } from "../../haptics";
 import { Badge, Button, Checkbox, cn, Tooltip } from "../../ui";
 import type { AskingView } from "../chat/asking/useAsking";
 import { PlainText } from "../chat/PlainText";
@@ -200,8 +204,19 @@ function groupItems(
   return { groups, yesterday };
 }
 
+/** Only the list's place survives leaving it, never a question or draft. */
+export interface InboxPosition {
+  readonly filter: Filter;
+  readonly unreadOnly: boolean;
+  readonly scrollTop: number;
+}
+
 interface Props {
   readonly state: InboxState;
+  readonly position?: InboxPosition | null;
+  readonly remember?: ((position: InboxPosition) => void) | undefined;
+  /** Inert under a back swipe. No editors or additional requests. */
+  readonly preview?: boolean;
   /** Null on mobile, where the bottom bar replaces the back button. */
   readonly back: ReactNode;
   readonly onOpen: (item: Item) => void;
@@ -326,7 +341,8 @@ function Row({
   onOpen,
   state,
   online,
-}: Pick<Props, "asking" | "onOpen" | "state"> & {
+  preview,
+}: Pick<Props, "asking" | "onOpen" | "state" | "preview"> & {
   readonly item: Item;
   readonly day: number;
   readonly online: boolean;
@@ -354,7 +370,7 @@ function Row({
           question={quick?.body}
         />
       </Button>
-      {(quick !== null || failure) && (
+      {!preview && (quick !== null || failure) && (
         <div
           className="
             px-3 pb-3
@@ -400,14 +416,36 @@ const empty = {
   Requests: "No requests",
 };
 
-export function Inbox({ state, back, onOpen, asking, engine }: Props) {
+export function Inbox({
+  state,
+  back,
+  onOpen,
+  asking,
+  engine,
+  position,
+  remember,
+  preview = false,
+}: Props) {
   const { items, error, loading } = state;
   const online = engine.status === "online";
   const titleId = useId();
   const today = useToday();
-  const [filter, setFilter] = useState<Filter>("All");
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [filter, setFilter] = useState<Filter>(position?.filter ?? "All");
+  const [unreadOnly, setUnreadOnly] = useState(position?.unreadOnly ?? false);
   const mobile = back === null;
+  const list = useRef<HTMLElement>(null);
+  const [start] = useState(position?.scrollTop ?? 0);
+  const leaving = useEffectEvent((element: HTMLElement) => {
+    remember?.({ filter, unreadOnly, scrollTop: element.scrollTop });
+  });
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element) return;
+    if (start > 0) element.scrollTop = start;
+    return () => {
+      leaving(element);
+    };
+  }, [start]);
   const { pending, unread } = useTotals(items);
   const { groups, yesterday } = useMemo(
     () => groupItems(items, today, filter, unreadOnly),
@@ -445,6 +483,7 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
             size="sm"
             className="max-lg:text-base"
             onClick={() => {
+              if (mobile) selectionFeedback();
               setFilter("All");
               setUnreadOnly(false);
             }}
@@ -454,7 +493,7 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
         )}
       </div>
     );
-  }, [online, error, loading, none, filtered, filter, unreadOnly]);
+  }, [online, error, loading, none, filtered, filter, unreadOnly, mobile]);
 
   const unreadFilter = (
     <Checkbox
@@ -473,7 +512,10 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
       )}
       label="Unread only"
       checked={unreadOnly}
-      onCheckedChange={setUnreadOnly}
+      onCheckedChange={(next) => {
+        if (mobile) selectionFeedback();
+        setUnreadOnly(next);
+      }}
     />
   );
 
@@ -510,6 +552,7 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
               asking={asking}
               online={online}
               onOpen={onOpen}
+              preview={preview}
             />
           ))}
         </ol>
@@ -519,6 +562,7 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
 
   return (
     <section
+      ref={list}
       aria-labelledby={titleId}
       className="
         min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain
@@ -590,7 +634,7 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
             aria-label="Inbox filters"
             className="
               flex max-w-full rounded-xl bg-muted p-1
-              max-sm:w-full max-sm:flex-wrap
+              max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1
             "
           >
             {filters.map((label) => (
@@ -599,24 +643,22 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
                 size="sm"
                 variant="ghost"
                 aria-pressed={filter === label}
-                className={cn(
-                  `
-                    min-w-0 flex-auto rounded-lg px-1 whitespace-normal
-                    hover:bg-secondary
-                    max-lg:text-base
-                    max-sm:min-w-min max-sm:basis-0
-                    sm:px-3
-                    lg:text-sm
-                  `,
-                  label === "Needs attention" && "max-sm:grow-2",
-                )}
+                className="
+                  min-w-0 flex-auto rounded-lg px-2 whitespace-normal
+                  hover:bg-secondary
+                  max-lg:text-base
+                  sm:px-3
+                  lg:text-sm
+                "
                 onClick={() => {
+                  if (filter === label) return;
+                  if (mobile) selectionFeedback();
                   setFilter(label);
                 }}
               >
                 {label}
                 {label === "Needs attention" && pending > 0 && (
-                  <span className="tabular-nums">{pending}</span>
+                  <span className="wrap-anywhere tabular-nums">{pending}</span>
                 )}
               </Button>
             ))}
@@ -670,7 +712,7 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
           </p>
         ) : null}
         {activity("Needs attention")}
-        {filtered ? (
+        {filtered || preview ? (
           emptyState
         ) : (
           <InboxIdeas engine={engine} fallback={emptyState} />

@@ -39,7 +39,7 @@ import { CreateBotDialog } from "../bots/CreateBotDialog";
 import { type CreateBot, useCreateBot } from "../bots/useCreateBot";
 import type { Item } from "../inbox/api";
 import { CriticalCard } from "../inbox/CriticalCard";
-import { Inbox, InboxButton } from "../inbox/Inbox";
+import { Inbox, InboxButton, type InboxPosition } from "../inbox/Inbox";
 import { ChatNotifications } from "../inbox/preferences";
 import { useInbox } from "../inbox/useInbox";
 import type { PairingOffer } from "../pairing/usePairingOffer";
@@ -82,10 +82,10 @@ import {
   newChatPage,
   parseRouteId,
   ProfileContext,
-  useBrowserMoved,
   useInboxNavigation,
   useMessageCursor,
   useNewChatRecipients,
+  usePageRevealed,
   useProfileNavigation,
   useRouteParam,
   useViewerRoute,
@@ -98,19 +98,26 @@ import { useWide } from "./useWide";
 
 /** Which pane a narrow screen shows; wide screens show both. */
 type View = "list" | "chat";
+type Surface = View | "inbox" | "friends" | "settings";
+
+function surfaceOf(
+  page: string | null,
+  settingsTab: boolean,
+  shown: View,
+): Surface {
+  if (settingsTab) return "settings";
+  if (page === "inbox") return "inbox";
+  if (page === "people") return "friends";
+  return shown;
+}
 
 /** How the open page came in. */
 interface Arrival {
   readonly page: string | null;
-  /** The view of `page`. */
-  readonly shown: View;
+  readonly surface: Surface;
   readonly wide: boolean;
-  /**
-   * `slide`: a narrow screen traded the list for a chat or back, and the
-   * pane moves in; `fade`: only what the chat pane holds changed; `none`: the
-   * window, the browser's own animation, or a finger brought it.
-   */
-  readonly motion: "slide" | "fade" | "none";
+  /** Tabs are peers. Only the step into or out of a detail has direction. */
+  readonly motion: "tab" | "in" | "back" | "fade" | "none";
 }
 
 /**
@@ -119,9 +126,11 @@ interface Arrival {
  */
 function PaneContent({
   fades,
+  tab = false,
   children,
 }: {
   readonly fades: boolean;
+  readonly tab?: boolean;
   readonly children: ReactNode;
 }) {
   const [fading] = useState(fades);
@@ -133,12 +142,43 @@ function PaneContent({
           lg:chat-frame-inset lg:overflow-clip lg:rounded-xl lg:border
           lg:border-border/60 lg:bg-background
         `,
-        fading && "motion-safe:animate-fade-in",
+        tab
+          ? "motion-safe:animate-tab-in"
+          : fading && fades && "motion-safe:animate-fade-in",
       )}
     >
       {children}
     </div>
   );
+}
+
+/** Mount a preview only for an actual edge drag. Starting or cancelling
+ * one mustn't re-render the conversation moving under the finger. */
+function SwipeBack({
+  pane,
+  enabled,
+  onBack,
+  preview,
+}: {
+  readonly pane: React.RefObject<HTMLElement | null>;
+  readonly enabled: boolean;
+  readonly onBack: () => void;
+  readonly preview: ReactNode;
+}) {
+  const [moving, setMoving] = useState(false);
+  useEdgeBack(pane, enabled, onBack, preview === null ? undefined : setMoving);
+  return moving && preview !== null ? (
+    <div
+      inert
+      aria-hidden="true"
+      className="
+        isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col edge-top
+        edge-right edge-left bg-sidebar
+      "
+    >
+      {preview}
+    </div>
+  ) : null;
 }
 
 /** A modal hides the app from assistive technology, or makes it inert
@@ -577,12 +617,15 @@ export function Workspace({
   const chatBack = useRef<HTMLButtonElement>(null);
   const composerTarget = useRef<string | null>(null);
   // A root screen and a conversation can occupy the same pane.
-  const viewed = useRef<View | "inbox" | "friends" | "settings" | null>(null);
+  const viewed = useRef<Surface | null>(null);
   const { status, bots } = engine;
   const { tree, active } = chat;
   const route = useRouteParam("chat");
   const inInbox = route === "inbox";
   const { destination, open } = useInboxNavigation();
+  const [inboxPosition, setInboxPosition] = useState<InboxPosition | null>(
+    null,
+  );
   const profiles = useProfileNavigation(bots, status === "online");
   const profileBot = profiles.active;
   const settings = useRouteParam("settings");
@@ -595,7 +638,9 @@ export function Workspace({
   const contactDetail =
     friends && people.api !== null && people.contactPage !== "home";
   const directReview = people.local !== null && isDirectReview(people.local);
-  const reviewSource = destination?.kind === "request" ? "inbox" : "people";
+  const fromInbox = destination?.source === "inbox";
+  const reviewSource =
+    fromInbox && destination.kind === "request" ? "inbox" : "people";
   // The last decision removes the owner's review, not a chat. Leave only
   // a review that actually opened here; a late poll must not take over a
   // different page or dismiss an overlay.
@@ -663,7 +708,9 @@ export function Workspace({
   const decision =
     destination?.kind === "question" || destination?.kind === "choice";
   const linked =
-    cursor === null && viewer === null && !decision ? null : routeId;
+    cursor === null && viewer === null && !decision && !fromInbox
+      ? null
+      : routeId;
   // That chat once it showed: when it goes while open, another takes its
   // place as for any chat, and only a link opened later is unavailable.
   const [visited, setVisited] = useState<number | null>(null);
@@ -708,36 +755,39 @@ export function Workspace({
     inInbox || people.active || page === "new" || parseRouteId(page) !== null
       ? "chat"
       : "list";
-  const focusView = settingsTab
-    ? "settings"
-    : inInbox
-      ? "inbox"
-      : friends
-        ? "friends"
-        : shown;
+  const focusView = surfaceOf(route, settingsTab, shown);
   const chatPaneRoot = inInbox || (friends && !contactDetail);
   const bar =
     !wide &&
     (settingsTab
       ? !phone || settings === "list"
       : shown === "list" || chatPaneRoot);
-  const browserMoved = useBrowserMoved();
+  const revealed = usePageRevealed();
   const [arrival, setArrival] = useState<Arrival>({
     page,
-    shown,
+    surface: focusView,
     wide,
     motion: "fade",
   });
-  if (arrival.page !== page || arrival.wide !== wide) {
+  if (
+    arrival.page !== page ||
+    arrival.wide !== wide ||
+    arrival.surface !== focusView
+  ) {
     let motion: Arrival["motion"] = "fade";
-    if (arrival.wide !== wide || browserMoved) {
+    if (arrival.wide !== wide || revealed) {
       motion = "none";
-    } else if (!wide && arrival.shown !== shown) {
-      motion = "slide";
+    } else if (!wide && arrival.surface !== focusView) {
+      motion =
+        focusView === "chat"
+          ? "in"
+          : arrival.surface === "chat"
+            ? "back"
+            : "tab";
     }
-    setArrival({ page, shown, wide, motion });
+    setArrival({ page, surface: focusView, wide, motion });
   }
-  const slides = arrival.motion === "slide";
+  const tabIn = arrival.motion === "tab";
   // Behind the list of a narrow screen the chat stays mounted, only hidden.
   const chatVisible = wide || (!settingsTab && shown === "chat");
   // The chat in the pane, unless something else stands in its place.
@@ -873,18 +923,38 @@ export function Workspace({
     }
   }, [page, route, shown, focusView, wide]);
 
-  // The back button's way, with the list already in sight: its arrival is
-  // settled along with the page, so that nothing moves in after the finger.
-  useEdgeBack(chatPane, !wide && chatVisible, () => {
-    flushSync(() => {
-      if (contactDetail) {
-        people.showContact("home");
-        return;
+  // The same destination for the button and edge swipe. A chat-list
+  // shortcut can target exactly the same decision as an Inbox row.
+  const backToInbox =
+    !wide && fromInbox && focusView === "chat" && !directReview;
+  const backTo = directReview
+    ? {
+        label: reviewSource === "inbox" ? "Back to Inbox" : "Back to Friends",
+        open: () => {
+          navigate("chat", reviewSource, "replace");
+        },
       }
-      setArrival({ page: "list", shown: "list", wide, motion: "none" });
-      navigate("chat", "list");
+    : people.back;
+  const goBack = () => {
+    if (contactDetail) people.showContact("home");
+    else if (backTo !== null) backTo.open();
+    else navigate("chat", backToInbox ? "inbox" : "list");
+  };
+
+  // The finger has already revealed the destination. Don't replay its entrance.
+  const revealInbox = backToInbox || (directReview && reviewSource === "inbox");
+  const swipeBack = () => {
+    flushSync(() => {
+      goBack();
+      const next = currentRoute();
+      const surface = surfaceOf(
+        next.chat,
+        next.settings !== null,
+        next.chat === "list" ? "list" : "chat",
+      );
+      setArrival({ page: next.chat, surface, wide, motion: "none" });
     });
-  });
+  };
 
   useWorkspaceShortcut("searchChats", () => {
     if (wide || focusView === "list") {
@@ -948,10 +1018,10 @@ export function Workspace({
       window.removeEventListener("popstate", onTravel);
     };
   }, []);
-  const openInboxItem = (item: Item) => {
+  const openInboxItem = (item: Item, source: "inbox" | "chats") => {
     newBot.forget();
     if (!item.read) inbox.markRead([item.id]);
-    open(item);
+    open(item, source);
   };
   const openChat = (id: number | string, focusComposer = false) => {
     newBot.forget();
@@ -1130,24 +1200,15 @@ export function Workspace({
     models.set({ ...answering, sessionId: NEW_SESSION }, pick);
     showPage(newChatPage(kept));
   });
-  const backTo = directReview
-    ? {
-        label: reviewSource === "inbox" ? "Back to Inbox" : "Back to Friends",
-        open: () => {
-          navigate("chat", reviewSource, "replace");
-        },
-      }
-    : people.back;
   const back = (
     <Button
       ref={chatBack}
       variant="ghost"
       size="icon"
-      aria-label={backTo?.label ?? "Back to chats"}
-      onClick={() => {
-        if (backTo !== null) backTo.open();
-        else navigate("chat", "list");
-      }}
+      aria-label={
+        backTo?.label ?? (backToInbox ? "Back to Inbox" : "Back to chats")
+      }
+      onClick={goBack}
       className={cn(
         `
           max-lg:pane-back
@@ -1190,10 +1251,14 @@ export function Workspace({
       />
     </div>
   ) : null;
+  // Reserve the bar's real row even under a full-height detail. A swipe
+  // reveals the list and bar without resizing them on release.
+  const coveredBar = !wide && !bar;
+  const underChat = coveredBar && !settingsTab;
   const inboxButton = (
     <InboxButton
       state={inbox}
-      active={inInbox && !settingsTab}
+      active={(inInbox && !settingsTab) || (underChat && revealInbox)}
       onOpen={() => {
         newBot.forget();
         navigate("workspace", "inbox");
@@ -1240,7 +1305,11 @@ export function Workspace({
                 max-lg:edge-top max-lg:edge-right max-lg:edge-left
                 max-lg:bg-sidebar
               `,
-              shown === "list" && slides && "motion-safe:animate-pane-back",
+              revealInbox && "max-lg:invisible",
+              focusView === "list" && tabIn && "motion-safe:animate-tab-in",
+              focusView === "list" &&
+                arrival.motion === "back" &&
+                "motion-safe:animate-pane-back",
             )}
           >
             {/* The brand and narrow search stay put; the rest scrolls as one
@@ -1252,7 +1321,12 @@ export function Workspace({
               key={engine.key}
               engine={engine}
               critical={
-                <CriticalCard items={inbox.items} onOpen={openInboxItem} />
+                <CriticalCard
+                  items={inbox.items}
+                  onOpen={(item) => {
+                    openInboxItem(item, "chats");
+                  }}
+                />
               }
               ai={ai}
               tree={tree ?? NO_TREE}
@@ -1324,19 +1398,19 @@ export function Workspace({
           <div
             role={wide ? "group" : "navigation"}
             aria-label={wide ? "App controls" : "Main"}
-            hidden={!wide && !bar}
+            inert={coveredBar}
+            aria-hidden={coveredBar || undefined}
             className={cn(
               wide
                 ? `
                   flex rail-controls shrink-0 items-center justify-around px-2
                   pt-2 safe-bottom
                 `
-                : bar &&
-                    `
-                      visible col-start-1 row-start-2 grid grid-cols-4 border-t
-                      edge-right edge-bottom edge-left border-t-border/60
-                      bg-sidebar nav-bottom
-                    `,
+                : `
+                  col-start-1 row-start-2 grid grid-cols-4 border-t edge-right
+                  edge-bottom edge-left border-t-border/60 bg-sidebar nav-bottom
+                `,
+              (bar || settingsTab) && "visible",
             )}
           >
             <MobileNavigation value={!wide}>
@@ -1347,7 +1421,10 @@ export function Workspace({
                 <NavigationButton
                   icon={MessageCircle}
                   label="Chats"
-                  current={focusView === "list"}
+                  current={
+                    focusView === "list" ||
+                    (underChat && !revealInbox && !friends)
+                  }
                   onClick={() => {
                     newBot.forget();
                     navigate("workspace", "list");
@@ -1375,6 +1452,26 @@ export function Workspace({
             </MobileNavigation>
           </div>
         </div>
+        <SwipeBack
+          pane={chatPane}
+          enabled={!wide && chatVisible && exposed}
+          onBack={swipeBack}
+          preview={
+            underChat && revealInbox ? (
+              <Inbox
+                preview
+                state={inbox}
+                engine={engine}
+                asking={asking}
+                position={inboxPosition}
+                back={null}
+                onOpen={(item) => {
+                  openInboxItem(item, "inbox");
+                }}
+              />
+            ) : null
+          }
+        />
         <main
           ref={chatPane}
           inert={settingsTab}
@@ -1390,27 +1487,42 @@ export function Workspace({
               lg:visible lg:col-start-2 lg:row-start-2 lg:bg-sidebar
             `,
             !bar && "edge-bottom",
+            underChat && "max-lg:row-span-2 max-lg:row-start-1",
             chatPaneRoot && "max-lg:bg-sidebar",
             settingsTab && "isolate",
-            shown !== "chat"
-              ? "invisible"
-              : slides && "motion-safe:animate-pane-in",
+            shown !== "chat" && "invisible",
+            !settingsTab &&
+              arrival.motion === "in" &&
+              "motion-safe:animate-pane-in",
+            chatPaneRoot &&
+              !settingsTab &&
+              arrival.motion === "back" &&
+              "motion-safe:animate-pane-back",
           )}
         >
           {inInbox ? (
-            <PaneContent key="inbox" fades={arrival.motion === "fade"}>
+            <PaneContent
+              key="inbox"
+              fades={arrival.motion === "fade"}
+              tab={tabIn && !settingsTab}
+            >
               <Inbox
                 state={inbox}
                 engine={engine}
                 asking={asking}
                 back={wide ? back : null}
-                onOpen={openInboxItem}
+                position={wide ? null : inboxPosition}
+                remember={wide ? undefined : setInboxPosition}
+                onOpen={(item) => {
+                  openInboxItem(item, "inbox");
+                }}
               />
             </PaneContent>
           ) : peoplePane ? (
             <PaneContent
               key={people.room ?? page}
               fades={arrival.motion === "fade"}
+              tab={tabIn && focusView === "friends"}
             >
               <PeoplePane
                 people={people}
@@ -1454,7 +1566,7 @@ export function Workspace({
                   title={
                     decision
                       ? "Request unavailable"
-                      : cursor === null
+                      : viewer !== null
                         ? "Screen unavailable"
                         : "Message unavailable"
                   }
@@ -1544,8 +1656,10 @@ export function Workspace({
           ref={setSettingsPane}
           hidden={!settingsTab}
           className={cn(
+            settingsTab && "isolate col-start-1 row-start-1 min-h-0 min-w-0",
             settingsTab &&
-              "isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col",
+              (bar ? "flex flex-col" : "row-span-2 grid grid-rows-subgrid"),
+            settingsTab && tabIn && "motion-safe:animate-tab-in",
           )}
         />
       </PaneColumns>

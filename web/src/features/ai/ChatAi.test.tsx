@@ -1331,6 +1331,59 @@ describe("model for one chat", () => {
     "high",
   ].map((level) => effortLabel(level));
 
+  it("vibrates for a new account pin or reset, not browsing or repeating the choice", async () => {
+    const user = userEvent.setup();
+    const vibrate = vi.fn();
+    vi.stubGlobal("navigator", { maxTouchPoints: 1, vibrate });
+    server.accounts = [
+      account(4, "Home", "claude"),
+      account(6, "Work", "claude"),
+    ];
+    server.bots = [
+      { bot_id: 1, steps: [step("claude", 4, "fake-claude-dawn")] },
+    ];
+    render(<Harness />);
+
+    await chosen("Home · Fake Dawn");
+    await modelsOf(user, "Work · Claude Code", "Work");
+    await user.keyboard("{Escape}");
+    await reset(user);
+    expect(vibrate).not.toHaveBeenCalled();
+
+    // Pinning even the saved account and model changes how this chat answers.
+    await pick(user, "Home · Claude Code", "Fake Dawn");
+    expect(vibrate).toHaveBeenCalledOnce();
+    await pick(user, "Home · Claude Code", "Fake Dawn");
+    expect(vibrate).toHaveBeenCalledOnce();
+    await pick(user, "Work · Claude Code", "Fake Dawn");
+    expect(vibrate).toHaveBeenCalledTimes(2);
+    await reset(user);
+    expect(vibrate).toHaveBeenCalledTimes(3);
+  });
+
+  it("vibrates once per model, effort or Fast change in the chat", async () => {
+    const user = userEvent.setup();
+    const vibrate = vi.fn();
+    vi.stubGlobal("navigator", { maxTouchPoints: 1, vibrate });
+    server.accounts = [account(4, "Home", "claude")];
+    server.bots = [
+      { bot_id: 1, steps: [step("claude", 4, "fake-claude-dawn")] },
+    ];
+    render(<Harness />);
+
+    await chosen("Home · Fake Dawn");
+    await pick(user, "Home · Claude Code", "Fake Dusk");
+    expect(vibrate).toHaveBeenCalledOnce();
+    await effort(user, max);
+    expect(vibrate).toHaveBeenCalledTimes(2);
+    await effort(user, max);
+    expect(vibrate).toHaveBeenCalledTimes(2);
+    await user.click(
+      screen.getByRole("button", { name: "Fast mode for this chat" }),
+    );
+    expect(vibrate).toHaveBeenCalledTimes(3);
+  });
+
   it("takes the model a bot was allowed to choose for one chat", async () => {
     const user = userEvent.setup();
     const send = vi.fn<Engine["send"]>(() => true);

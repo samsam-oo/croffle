@@ -1534,6 +1534,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   draft sits at the bottom of the visible screen rather than in the center.
   "To" and "Add people" both show checkboxes for friends and bots in a
   bottom sheet on phones or a dialog on desktop.
+  In both New chat and Share bots, "Selected" shows just the checked
+  entries for review and removal.
   "To" preselects the draft's bots. "Add people" starts empty.
   Adding the first friend clears the preselected bots; check them again
   to include them in the shared chat. For a private chat, confirm one or
@@ -1635,7 +1637,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   pages, conversations or new chats. Each tap, including a repeat tap,
   requests native
   selection feedback in the iOS app or a short vibration where supported.
-  Tab feedback has not been verified on physical devices.
+  Checking or unchecking entries in New chat or Share bots, changing
+  Inbox filters and changing a chat's model, effort or Fast setting also
+  request this feedback. It has not been verified on physical devices.
 - Compact Mode for the chat list (approved as a feature by the user,
   2026-12-22; storage, tree field, and counting drafted in the proposed
   [0103](docs/adr/0103-compact-mode-for-the-chat-list.md)): "Chat list
@@ -1764,8 +1768,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   run as the bot that made them; `/bots` briefs go to the target bots'
   primary chats, and the report returns to the group. `/history` reads
   only the current chat, a group included.
-  The narrow chat's "Back to bots" is now "Back to chats", and the
-  screen preview starts over per chat. Older engines assume one session
+  On phones, tap a private group chat's title or bot count to see the
+  full list of bots with the lead marked. Back returns to Chats unless
+  the conversation opened from Inbox. The screen preview starts over
+  per chat. Older engines assume one session
   per bot: stop them before creating a second chat or a group chat.
 - Replies split at tool calls, compact tool steps, smooth streaming,
   and interrupted turns
@@ -2557,6 +2563,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   that account's devices. A focused conversation counts as read; Inbox
   itself does not mark the list read. Neither view needs alerts enabled.
   On phones, Unread only sits beside the Inbox title and filters any view.
+  Coming back from a conversation keeps the view and Unread only setting.
   In All with Unread only off, Ideas sit between Needs attention and
   recent activity, without alerts, badges, read marks or pending counts.
   Above Pinned, the chat list previews only a pending approval, bot
@@ -3133,6 +3140,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Item | State | Notes |
 |---|---|---|
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime. [0201](docs/adr/0201-import-a-bot.md) drafts local review and explicit creation with disabled skills. |
+| Mobile conversation details and selection review | proposed | [0204](docs/adr/0204-mobile-conversation-details.md) drafts the group participant list, return to a filtered Inbox and Selected in New chat and Share bots. |
 | Mobile tabs and New chat | proposed | Owner direction, 2026-12-27: a Settings tab, light feedback on every tab tap, better placement for Unread only and a bottom-aligned new chat. [0202](docs/adr/0202-mobile-tabs-and-new-chat.md) drafts the layouts and feedback. |
 | New chat starts fresh | proposed | Owner direction, 2026-12-27: start fresh even with the same group and offer the most recent exact match separately. [0203](docs/adr/0203-new-chat-starts-fresh.md) supersedes two-person reuse in New chat only. |
 | Mobile messenger navigation | proposed | Owner direction, 2026-12-27: separate mobile screens with a navigation bar. [0200](docs/adr/0200-mobile-messenger-navigation.md) drafts the bottom bar and message previews by default below 64rem. |

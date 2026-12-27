@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import type { Bot, ModelOverride } from "../connection";
+import { selectionFeedback } from "../../haptics";
 import {
   getModels,
   type Account,
@@ -501,6 +502,7 @@ export function ChatModelPicker({
           // with the same model. Another account starts from its defaults.
           const same = target.id === active.id;
           const kept = same && model === resolved.model;
+          if (!pinned || !kept) selectionFeedback();
           onChange({
             provider: target.provider,
             accountId: target.id,
@@ -514,6 +516,7 @@ export function ChatModelPicker({
           });
         }}
         onReset={() => {
+          if (shown !== null) selectionFeedback();
           onChange(null);
         }}
         onStart={onStart}
@@ -527,6 +530,7 @@ export function ChatModelPicker({
         saved={resolved.savedEffort}
         chat
         onChange={(effort) => {
+          if (effort !== resolved.effort) selectionFeedback();
           change({ effort });
         }}
       />
@@ -535,6 +539,7 @@ export function ChatModelPicker({
           label="Fast mode for this chat"
           pressed={resolved.fast ?? resolved.savedFast}
           onChange={(next) => {
+            selectionFeedback();
             // Back to what the model has without a choice follows it again.
             change({ fast: next === resolved.savedFast ? undefined : next });
           }}

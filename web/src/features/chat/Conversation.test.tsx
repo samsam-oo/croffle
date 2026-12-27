@@ -1741,7 +1741,7 @@ describe("Conversation", () => {
     expect(log()).not.toHaveTextContent("node");
   });
 
-  it("shows a direct chat's title under its bot", () => {
+  it("names the profile action with its visible title and status, but the chat by its bot alone", () => {
     const room: ChatRoom = {
       id: 10,
       botId: 1,
@@ -1752,10 +1752,21 @@ describe("Conversation", () => {
       archived: false,
       activity: 0,
     };
-    render(<Conversation engine={engineWith()} bot={bot} room={room} />);
+    const { rerender } = render(
+      <Conversation engine={engineWith()} bot={bot} room={room} />,
+    );
 
+    const profile = screen.getByRole("button", {
+      name: "Open profile for Scout Release notes",
+    });
+    expect(within(profile).getByText("Release notes")).toBeVisible();
+    const engine = engineWith({ events: [event("user"), event("ai_started")] });
+    rerender(<Conversation engine={engine} bot={bot} room={room} />);
+    expect(profile).toHaveAccessibleName(
+      "Open profile for Scout Release notes Replying",
+    );
+    expect(screen.getByRole("region", { name: "Scout" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Scout" })).toBeInTheDocument();
-    expect(screen.getByText("Release notes")).toBeInTheDocument();
     expect(log()).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Mention a participant" }),
@@ -3534,6 +3545,55 @@ describe("Conversation in a group", () => {
     expect(items[3]).toHaveTextContent("Ada · replyingChecking");
     // Each speaker's name shows, not only to assistive technology.
     expect(within(groupLog()).getByText("Ada")).not.toHaveClass("sr-only");
+  });
+
+  it("opens the full group on a phone and returns to the header without sending the draft or stopping the reply", async () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: false,
+      media,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const user = userEvent.setup();
+    const title = "Launch plans for the next release and the following quarter";
+    const name = "NorthwestOperationsAndForecastingTeam";
+    const engine = groupEngine({
+      bots: [bot, { ...ada, name }, { ...ann, name }],
+      events: [
+        event("user", { text: "status?", sessionId: 50n }),
+        event("ai_started", { sessionId: 50n }),
+      ],
+    });
+    render(
+      <Conversation engine={engine} bot={lead} room={{ ...room, title }} />,
+    );
+    const chat = within(screen.getByRole("region", { name: title }));
+    const field = chat.getByRole("textbox", { name: "Message" });
+    await user.type(field, "draft");
+    const trigger = chat.getByRole("button", {
+      name: `${title} 4 bots Scout is replying Show participants`,
+    });
+    expect(chat.getByRole("heading", { name: title })).toBeVisible();
+    expect(chat.queryByRole("list", { name: "Participants" })).toBeNull();
+    await user.click(within(trigger).getByText("4 bots"));
+    const sheet = screen.getByRole("dialog", { name: title });
+    expect(sheet).toHaveFocus();
+    const people = within(sheet).getByRole("list", { name: "Participants" });
+    const rows = within(people).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Scout Lead",
+      `${name} (1)`,
+      `${name} (2)`,
+      "Unknown bot",
+    ]);
+    expect(within(sheet).getByText("Lead")).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
+    expect(field).toHaveValue("draft");
+    expect(engine.cancel).not.toHaveBeenCalled();
+    expect(engine.send).not.toHaveBeenCalled();
   });
 
   it("marks a leading participant mention in messages and replies only", () => {

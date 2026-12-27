@@ -447,20 +447,23 @@ describe("an item opened from Inbox", () => {
     const { result } = renderHook(useWorkspaceHistory);
     const first = renderHook(useInboxNavigation);
     act(() => {
-      first.result.current.open({
-        id: `request:${room}:${target}`,
-        kind: "request",
-        title: "A private question",
-        body: "Review this request",
-        at: 123,
-        count: 1,
-        read: false,
-        pending: true,
-        session: null,
-        cursor: null,
-        room,
-        target,
-      });
+      first.result.current.open(
+        {
+          id: `request:${room}:${target}`,
+          kind: "request",
+          title: "A private question",
+          body: "Review this request",
+          at: 123,
+          count: 1,
+          read: false,
+          pending: true,
+          session: null,
+          cursor: null,
+          room,
+          target,
+        },
+        "inbox",
+      );
     });
     expect(page.current.chat).toBe(`shared/${room}`);
     expect(address()).toBe(`/chats/shared/${room}`);
@@ -472,6 +475,23 @@ describe("an item opened from Inbox", () => {
       navigate("chat", "21");
     });
     await travel(result.current.recent[0]?.go);
+    expect(first.result.current.destination).toMatchObject({
+      target,
+      source: "inbox",
+    });
+    act(() => {
+      window.history.replaceState(window.history.state, "", "/chats/21");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(first.result.current.destination).toBeNull();
+    act(() => {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `/chats/shared/${room}`,
+      );
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
     expect(first.result.current.destination?.target).toBe(target);
     first.unmount();
     expect(
