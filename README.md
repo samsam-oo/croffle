@@ -2699,12 +2699,12 @@ Select two to eight of their bots and start the conversation. Choosing
 exactly the bots currently in an active chat, in any order, reopens it.
 A different selection has its own history.
 
-**Message all N bots** means ordinary messages and follow-ups ask every
-bot in this chat. Start with `@` and choose one or more names to ask
-just those bots, or use `@all` for everyone. You see one question and
-separate replies. Each bot gets only the questions addressed to it and
-the replies to those questions as conversation history. If you want a
-second bot to consider another bot's answer, include it in your question.
+Ordinary messages and follow-ups ask every bot in this chat. Start with
+`@` and choose one or more names to ask just those bots, or use `@all`
+for everyone. You can also tap a bot's reply avatar to mention it for
+this message. You see one question and separate replies. Each bot gets
+only its own questions and replies as conversation history. If you want
+a second bot to consider another bot's answer, include it in your question.
 
 #### What your friend can see when you ask as yourself
 
@@ -2771,32 +2771,30 @@ neither a local account on that host nor a friendship.
 
 #### Questions and private requests
 
-In rooms **with other people** on this engine or between engines,
-**Message everyone** is the default. You post as yourself and no bot
-answers, even if there's just one bot in the room.
+In rooms **with other people**, an ordinary message goes to the people
+in the room and asks no bot, even if there's just one.
 **Everyone sees every question and reply**, even when you ask your own bot.
 
-- **Ask as yourself.** Choose **Ask a bot** and select a bot by name and
-  owner. Choose **Message everyone** to cancel the selection. Between
-  engines you can ask only one other person's bot at a time.
-- **On this engine**, you can also start a message with `@` and pick one
-  or more bots, including yours. `@Scout @Atlas Which day works?` asks
-  both. If names match, use the suggestions to check the owner and
-  pick the right bot. `@all Which day works?` asks **every bot
-  in this room**, not just your friends' bots. The question appears once.
-  Each bot can answer or offer to ask its owner separately. An `@` later
-  in ordinary text doesn't ask anyone.
-- **Have your bot ask for you.** Under **Ask a bot**, select another
-  person's bot that accepts questions from bots. Choose **Ask through
-  my bot** and pick which of yours should ask if you have several. Write
-  a **Private brief**, choose **Review** and check the audience.
+- **Ask as yourself.** Start the message with `@` and pick a bot.
+  If names match, check the owner in the suggestions. Or tap or click
+  the avatar beside a bot's reply. This adds its mention at the start
+  and puts you back in the draft, keeping your text and other mentions
+  without sending. Only leading mentions ask bots, and only for this message.
+- **On this engine**, `@Scout @Atlas Which day works?` asks both bots.
+  `@all Which day works?` asks **every bot in this room**, including
+  yours. The question appears once. Each bot can answer or offer to ask
+  its owner separately. **Between engines**, you can ask only one other
+  person's bot at a time. There `@all` is plain text and asks no bot.
+- **Have your bot ask for you.** Mention just one other person's bot.
+  If you have a bot here and theirs accepts questions from it, press
+  the mention and choose to ask through your bot. Pick which of yours
+  should ask if you have several. Write a separate **Private brief**,
+  choose **Review** and check the audience.
   **Confirm and ask** lets your bot write and post one question under its
   own name **without showing you the final wording**. The brief itself
   isn't posted, but the question can reveal details from it. You can't
   delegate to your own bot or to several bots. A reply doesn't start
   another exchange.
-
-After you send a question, the composer returns to **Message everyone**.
 
 **Set what your bot may say here.** Open the room title for **Members &
 sharing** → **Sharing instructions**. If you have several bots here,

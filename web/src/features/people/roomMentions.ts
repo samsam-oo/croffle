@@ -58,12 +58,18 @@ export function roomBotLabel(
 export function roomQuestion(
   text: string,
   participants: readonly RoomParticipant[],
+  single = false,
 ) {
   const { tokens, end, valid } = draftAddresses(text, participants);
-  if (!valid) return null;
   const targets = new Set<RoomParticipant>();
-  for (const { target } of tokens) {
+  for (const { target, start } of tokens) {
     if (target === "all") {
+      // Independent engines have no batch addressing. @all starts the
+      // literal body, even after an explicit destination.
+      if (single) {
+        if (!targets.size) return undefined;
+        return { targets: [...targets], text: text.slice(start), end: start };
+      }
       for (const participant of participants) targets.add(participant);
     } else {
       const participant = participants.find((item) => item === target);
@@ -71,5 +77,6 @@ export function roomQuestion(
       targets.add(participant);
     }
   }
-  return { targets: [...targets], text: text.slice(end).trimStart() };
+  if (!valid) return null;
+  return { targets: [...targets], text: text.slice(end).trimStart(), end };
 }
