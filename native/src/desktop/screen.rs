@@ -127,8 +127,9 @@ async fn allow(
     desktop.ask(app, caller, epoch, question).await?;
     let _held = desktop.consent.hold(epoch).await.ok_or(FORBIDDEN)?;
     caller.answer(Ok::<_, &'static str>(()))?;
-    // Also puts croffle on the list in System Settings.
-    if granted(permission, true).await? {
+    // The request can return before the grant takes effect. Check again
+    // without prompting before sending the user to System Settings.
+    if granted(permission, true).await? || granted(permission, false).await? {
         return Ok(());
     }
     if desktop.consent.epoch() != epoch {

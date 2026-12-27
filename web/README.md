@@ -496,9 +496,11 @@ below the permissions shows whether croffle has Screen Recording (live view)
 and Accessibility (taking over), and whether Cua Driver, which has access of
 its own, is ready for the bots, each with one button for what is missing. A
 node that is set up shows only a line with "Set up screen", and only while
-something needs the user. The page asks with `status`, which never prompts,
-when Screen comes into view and each time the user comes back to the window,
-never on a timer. Nothing here holds up "Allow and start". An older Mac app,
+something needs the user. The page asks with `status` when Screen comes into
+view, when the user returns and on "Check again", never on a timer. This
+never prompts, starts the driver service or takes a picture. A driver with
+both permissions but no verified direct capture (`granted`) is not `ready`
+and needs no permission button. Nothing here holds up "Allow and start". An older Mac app,
 with `data-croffle-mac` alone, gets the same steps as text and no command.
 `macScreen.ts` holds the command and `ScreenSetup.tsx` the section.
 

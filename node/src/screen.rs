@@ -9,10 +9,10 @@
 //!   `close`; there is no fallback.
 //! - Unset on macOS: the node serves the primary display itself, capturing
 //!   it with ScreenCaptureKit and replaying the viewer's pointer and keys as
-//!   CoreGraphics events. The system asks for the Screen Recording
-//!   permission on the first authorized `open` and for the Accessibility
-//!   permission on the viewer's first input; while either is missing, the
-//!   stream is closed.
+//!   CoreGraphics events. Each authorized `open` checks Screen Recording;
+//!   takeover input checks Accessibility. The node asks macOS for each
+//!   missing permission at most once per process and closes the stream
+//!   if the required permission is absent.
 //! - Unset on Windows: ask at this PC for permission to share the primary
 //!   display and allow takeover for this stream only. Ctrl+Alt+F8 stops it.
 //! - Unset elsewhere: every `open` is answered with `close`.
@@ -33,6 +33,8 @@
 mod input;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod permission;
 #[cfg(any(target_os = "macos", windows, test))]
 mod pixels;
 #[cfg(any(target_os = "macos", windows, test))]

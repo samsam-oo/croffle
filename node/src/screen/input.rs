@@ -2,9 +2,9 @@
 //! events into CoreGraphics events posted at the HID level.
 //!
 //! The mapping is portable and tested everywhere; only [`Controller`] talks
-//! to macOS. Posting events needs the Accessibility permission. It is
-//! requested the first time a viewer sends input, so a view-only preview
-//! never asks; without it, input fails with `PermissionDenied`, which ends
+//! to macOS. Posting events needs the Accessibility permission. Input
+//! checks it silently and requests it only the first time it is missing.
+//! A preview never asks. Denial returns `PermissionDenied`, which ends
 //! the stream, and nothing is posted. Releasing `VoidSymbol` releases every
 //! held key and button and needs no permission. Dropping the controller does
 //! the same. Nothing here logs: events carry keystrokes.
@@ -30,6 +30,8 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 #[cfg(target_os = "macos")]
 use core_graphics::geometry::{CGPoint, CGRect};
 
+#[cfg(target_os = "macos")]
+use super::permission::PromptOnce;
 use super::rfb::Input;
 
 /// Release of X11 `VoidSymbol`: the viewer leaving takeover, which may not
@@ -593,7 +595,6 @@ impl Pointer {
 #[cfg(target_os = "macos")]
 pub(super) struct Controller {
     state: State,
-    quartz: Quartz,
 }
 
 #[cfg(target_os = "macos")]
@@ -609,12 +610,11 @@ impl Controller {
         };
         Self {
             state: State::new(width, height, area),
-            quartz: Quartz::default(),
         }
     }
 
     pub(super) fn handle(&mut self, event: Input) -> io::Result<()> {
-        self.state.handle(event, Instant::now(), &mut self.quartz)
+        self.state.handle(event, Instant::now(), &mut Quartz)
     }
 }
 
@@ -622,34 +622,24 @@ impl Controller {
 impl Drop for Controller {
     fn drop(&mut self) {
         // Nothing is left to report an error to; every release was tried.
-        let _ = self.state.release(&mut self.quartz);
+        let _ = self.state.release(&mut Quartz);
     }
 }
 
 /// Posts to the HID event stream, once Accessibility allows it.
 #[cfg(target_os = "macos")]
-#[derive(Debug, Default)]
-struct Quartz {
-    asked: bool,
-    trusted: bool,
-}
+struct Quartz;
 
 #[cfg(target_os = "macos")]
 impl Post for Quartz {
     fn allow(&mut self) -> io::Result<()> {
         use macos_accessibility_client::accessibility;
 
-        if !self.trusted {
-            // Prompt once per stream; the system shows its dialog only once
-            // per process anyway.
-            self.trusted = if self.asked {
-                accessibility::application_is_trusted()
-            } else {
-                self.asked = true;
-                accessibility::application_is_trusted_with_prompt()
-            };
-        }
-        if self.trusted {
+        static ACCESSIBILITY: PromptOnce = PromptOnce::new();
+        if ACCESSIBILITY.allowed(
+            accessibility::application_is_trusted,
+            accessibility::application_is_trusted_with_prompt,
+        ) {
             return Ok(());
         }
         // Fixed wording for the operator; never the input itself.

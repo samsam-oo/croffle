@@ -210,6 +210,62 @@ it("checks once more when the user comes back from System Settings", async () =>
   ).not.toBeInTheDocument();
 });
 
+it.each([
+  ["recording", "Live view", "Take over"],
+  ["accessibility", "Take over", "Live view"],
+] as const)(
+  "only rechecks %s after Allow until macOS confirms it",
+  async (action, name, other) => {
+    const off = { ...READY, recording: false, accessibility: false };
+    mac.status.mockResolvedValue(off);
+    mac.open.mockResolvedValue(off);
+    const user = userEvent.setup();
+    const panel = await openSetup(user);
+    const allow = { name: `Allow: ${name}` };
+    const check = { name: `Check again: ${name}` };
+    await user.click(await panel.findByRole("button", allow));
+    const item = await row(name);
+    expect(item).toHaveTextContent("Off");
+    expect(item).toHaveTextContent("System Settings");
+    expect(item).toHaveTextContent("Quit and reopen croffle.");
+    expect(panel.queryByRole("button", allow)).not.toBeInTheDocument();
+    expect(
+      panel.getByRole("button", { name: `Allow: ${other}` }),
+    ).toBeEnabled();
+
+    const checks = mac.status.mock.calls.length;
+    await user.click(panel.getByRole("button", check));
+    expect(mac.status).toHaveBeenCalledTimes(checks + 1);
+    expect(item).toHaveTextContent("Off");
+    mac.status.mockResolvedValue({ ...off, [action]: true });
+    await user.click(panel.getByRole("button", check));
+    expect(item).toHaveTextContent("Ready");
+    expect(item).not.toHaveTextContent("System Settings");
+    expect(within(item).queryByRole("button")).not.toBeInTheDocument();
+
+    mac.status.mockResolvedValue(off);
+    comeBack();
+    expect(await panel.findByRole("button", allow)).toBeEnabled();
+    expect(item).not.toHaveTextContent("System Settings");
+    expect(mac.open.mock.calls).toEqual([[action]]);
+  },
+);
+
+it("can retry a cancelled Allow and a later revocation", async () => {
+  mac.status.mockResolvedValue({ ...READY, recording: false });
+  mac.open.mockRejectedValueOnce("cancelled").mockResolvedValue(READY);
+  const user = userEvent.setup();
+  const panel = await openSetup(user);
+  const allow = { name: "Allow: Live view" };
+  await user.click(await panel.findByRole("button", allow));
+  expect(panel.queryByRole("alert")).not.toBeInTheDocument();
+  await user.click(panel.getByRole("button", allow));
+  expect(await row("Live view")).toHaveTextContent("Ready");
+  comeBack();
+  expect(await panel.findByRole("button", allow)).toBeEnabled();
+  expect(mac.open.mock.calls).toEqual([["recording"], ["recording"]]);
+});
+
 it("shows a failure only where it belongs, and can try again", async () => {
   const off: ScreenStatus = {
     recording: false,
@@ -254,13 +310,38 @@ it("takes the user's no in the app without an error", async () => {
   expect(panel.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it("distinguishes granted Cua permissions from verified capture", async () => {
+  mac.status.mockResolvedValue({ ...READY, driver: "granted" });
+  const panel = await openSetup();
+  const driver = await row("Computer Use");
+  expect(driver).toHaveTextContent(
+    "Cua Driver permissions granted · Screen capture not verified",
+  );
+  expect(driver).not.toHaveTextContent("Ready");
+  expect(within(driver).queryByRole("button")).not.toBeInTheDocument();
+  expect(panel.queryByText("Can finish later")).not.toBeInTheDocument();
+
+  mac.status.mockResolvedValue(READY);
+  comeBack();
+  await waitFor(() => {
+    expect(driver).toHaveTextContent("Ready");
+  });
+  mac.status.mockResolvedValue({ ...READY, driver: "needs_permissions" });
+  comeBack();
+  expect(
+    await panel.findByRole("button", { name: "Allow: Computer Use" }),
+  ).toBeEnabled();
+  expect(mac.open).not.toHaveBeenCalled();
+});
+
 it.each([
-  ["missing", "Get Cua Driver"],
-  ["invalid", "Get Cua Driver"],
-  ["outdated", "Update Cua Driver"],
+  ["missing", "Get Cua Driver", "ready"],
+  ["invalid", "Get Cua Driver", "ready"],
+  ["outdated", "Update Cua Driver", "ready"],
+  ["outdated", "Update Cua Driver", "granted"],
 ] as const)(
-  "has a driver that is %s replaced, and a running node restarted",
-  async (driver, label) => {
+  "replaces a %s driver via %s and advises restart when %s",
+  async (driver, label, replacement) => {
     const before: ScreenStatus = { ...READY, driver };
     mac.status.mockResolvedValue(before);
     mac.open.mockResolvedValue(before);
@@ -280,7 +361,7 @@ it.each([
       "then restart the node.",
     );
 
-    mac.status.mockResolvedValue(READY);
+    mac.status.mockResolvedValue({ ...READY, driver: replacement });
     comeBack();
     expect(
       await panel.findByText(
@@ -344,7 +425,7 @@ it("falls back to the steps by hand while the check fails", async () => {
   expect(panel.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-it.each(["ready", "available", "custom"] as const)(
+it.each(["ready", "granted", "available", "custom"] as const)(
   "keeps a running node clean while its driver is %s",
   async (driver) => {
     mac.status.mockResolvedValue({ ...READY, recording: false, driver });

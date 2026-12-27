@@ -151,6 +151,8 @@ pub(crate) enum Driver {
     /// Checked; what macOS allows it is not known.
     Available,
     NeedsPermissions,
+    /// Both permissions are on, but no successful test capture was reported.
+    Granted,
     Ready,
     /// Could not be checked.
     Unknown,

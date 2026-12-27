@@ -10,6 +10,8 @@ func screen_recording(ask: Bool) -> Bool {
 /// Whether this app may control the computer. macOS asks the user only with
 /// `ask`.
 func accessibility(ask: Bool) -> Bool {
+  if AXIsProcessTrusted() { return true }
+  guard ask else { return false }
   // The value of kAXTrustedCheckOptionPrompt.
-  AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": ask] as CFDictionary)
+  return AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
 }

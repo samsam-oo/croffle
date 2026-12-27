@@ -1,6 +1,7 @@
 # 0051 — Built-in screen preview and takeover on macOS nodes
 
 - Status: proposed
+- Amended in part by [0231](0231-mac-screen-permission-checks.md) (proposed): item 9, when to ask macOS.
 - Date: 2026-12-20
 - Deciders: project owner
 - [0212](0212-windows-desktop-and-screen.md) (proposed) supersedes

@@ -17,6 +17,7 @@ const DRIVER_STATES = [
   "custom",
   "available",
   "needs_permissions",
+  "granted",
   "ready",
   "unknown",
 ] as const;
@@ -24,6 +25,7 @@ const DRIVER_STATES = [
 /**
  * `available` is a verified app that does not run now, as after a restart of
  * the Mac, so its own access is not known. Nothing is wrong with it.
+ * `granted` confirms both permissions but, unlike `ready`, not capture.
  */
 export type DriverState = (typeof DRIVER_STATES)[number];
 
@@ -32,6 +34,7 @@ const UNUSABLE: readonly DriverState[] = ["missing", "invalid", "outdated"];
 const USABLE: readonly DriverState[] = [
   "available",
   "needs_permissions",
+  "granted",
   "ready",
 ];
 
@@ -85,13 +88,15 @@ export function unsettled({
   accessibility,
   driver,
 }: ScreenStatus): string[] {
+  // A driver of the user's own is theirs to check.
+  const needsDriver =
+    UNUSABLE.includes(driver) ||
+    driver === "needs_permissions" ||
+    driver === "unknown";
   return [
     ...(recording ? [] : ["Live view"]),
     ...(accessibility ? [] : ["Take over"]),
-    // A driver of the user's own is theirs to check.
-    ...(driver === "ready" || driver === "available" || driver === "custom"
-      ? []
-      : ["Computer Use"]),
+    ...(needsDriver ? ["Computer Use"] : []),
   ];
 }
 
@@ -101,7 +106,7 @@ interface View {
   /** Whether the last check failed. */
   readonly failed: boolean;
   readonly pending: SetupAction | null;
-  /** What was opened for the user since visiting Nodes. */
+  /** Completed requests still awaiting confirmation from macOS or Cua. */
   readonly opened: readonly SetupAction[];
   /** The last press, if the app could not do it. */
   readonly refused: SetupAction | null;
@@ -118,12 +123,39 @@ const EMPTY: View = {
   restart: false,
 };
 
-function answered(view: View, status: ScreenStatus): View {
+function answered(
+  view: View,
+  status: ScreenStatus,
+  action?: SetupAction,
+): View {
   const before = view.status?.driver;
+  const needed = (step: SetupAction) => {
+    if (step === "install") return UNUSABLE.includes(status.driver);
+    if (step === "driver") {
+      return (
+        status.driver === "available" || status.driver === "needs_permissions"
+      );
+    }
+    return !status[step];
+  };
+  // A later revocation is a new request, not a wait for the old one.
+  let opened = view.opened;
+  if (opened.some((step) => !needed(step))) opened = opened.filter(needed);
+  if (
+    action !== undefined &&
+    action !== "install" &&
+    needed(action) &&
+    !opened.includes(action)
+  ) {
+    opened = [...opened, action];
+  }
   return {
     ...view,
     status,
     failed: false,
+    opened,
+    refused:
+      view.refused !== null && needed(view.refused) ? view.refused : null,
     restart:
       view.restart ||
       (before !== undefined &&
@@ -194,9 +226,8 @@ export function useMacScreen(
       try {
         const status = await ask(action);
         setView((before) => ({
-          ...answered(before, status),
+          ...answered(before, status, action),
           pending: null,
-          opened: [...before.opened, action],
         }));
       } catch (error) {
         setView((before) => ({

@@ -84,6 +84,10 @@ const DRIVER_ROWS: Readonly<Record<DriverState, DriverRow>> = {
     detail: "Off · Screen Recording and Accessibility for Cua Driver",
     button: { label: "Allow", action: "driver" },
   },
+  granted: {
+    tone: "open",
+    detail: "Cua Driver permissions granted · Screen capture not verified",
+  },
   ready: {
     tone: "ready",
     detail: "Ready · Screen Recording and Accessibility for Cua Driver",
@@ -173,7 +177,11 @@ function Rows({
     );
   }
 
-  const button = (name: string, label: string, action: SetupAction) => {
+  const button = (
+    name: string,
+    label: string,
+    action: SetupAction | "status",
+  ) => {
     const busy = pending === action;
     return (
       <Button
@@ -184,7 +192,8 @@ function Rows({
         aria-busy={busy}
         disabled={disabled || (pending !== null && !busy)}
         onClick={() => {
-          act(action);
+          if (action === "status") check();
+          else act(action);
         }}
       >
         {busy ? "Opening…" : label}
@@ -195,21 +204,30 @@ function Rows({
     name: string,
     allowed: boolean,
     access: string,
-    action: SetupAction,
-  ) => (
-    <Row
-      name={name}
-      tone={allowed ? "ready" : "missing"}
-      detail={`${allowed ? "Ready" : "Off"} · ${access} for croffle`}
-      hint={
-        !allowed && opened.includes(action)
-          ? "Turn on croffle in System Settings. Already on? Quit and reopen croffle."
-          : null
-      }
-      problem={!allowed && refused === action ? REFUSED[action] : null}
-      button={allowed ? null : button(name, "Allow", action)}
-    />
-  );
+    action: "recording" | "accessibility",
+  ) => {
+    const waiting = opened.includes(action);
+    let next: ReactNode = null;
+    if (!allowed) {
+      next = waiting
+        ? button(name, "Check again", "status")
+        : button(name, "Allow", action);
+    }
+    return (
+      <Row
+        name={name}
+        tone={allowed ? "ready" : "missing"}
+        detail={`${allowed ? "Ready" : "Off"} · ${access} for croffle`}
+        hint={
+          waiting
+            ? "Turn on croffle in System Settings. Already on? Quit and reopen croffle."
+            : null
+        }
+        problem={refused === action ? REFUSED[action] : null}
+        button={next}
+      />
+    );
+  };
 
   const driver = DRIVER_ROWS[status.driver];
   const step = driver.button;
@@ -226,17 +244,7 @@ function Rows({
   if (step !== undefined) {
     driverButton = button("Computer Use", step.label, step.action);
   } else if (status.driver === "unknown") {
-    driverButton = (
-      <Button
-        variant="secondary"
-        size="sm"
-        aria-label="Check again: Computer Use"
-        disabled={disabled || pending !== null}
-        onClick={check}
-      >
-        Check again
-      </Button>
-    );
+    driverButton = button("Computer Use", "Check again", "status");
   }
 
   return (
@@ -287,11 +295,11 @@ export function ScreenSetup({
   const titleId = useId();
   const { support, status, failed, check } = setup;
   if (support === null) return null;
-  const ready =
+  const complete =
     status !== null &&
     status.recording &&
     status.accessibility &&
-    status.driver === "ready" &&
+    (status.driver === "ready" || status.driver === "granted") &&
     !setup.restart;
   return (
     <section
@@ -316,7 +324,7 @@ export function ScreenSetup({
           />
           Screen on this Mac
         </h3>
-        {ready ? null : (
+        {complete ? null : (
           <span className="text-xs text-muted-foreground">
             Can finish later
           </span>
@@ -339,8 +347,7 @@ export function ScreenSetup({
 }
 
 /**
- * For a node that is set up, what of its screen is not known to work, with
- * the way to the setup. Nothing while all of it does.
+ * For a node that is set up, show only what still needs the user's help.
  */
 export function ScreenNotice({
   setup: { support, status, failed, restart },

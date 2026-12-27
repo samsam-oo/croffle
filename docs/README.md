@@ -476,6 +476,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0228](adr/0228-one-engine-image.md) | One engine image for two Compose services | proposed; the engine and credential-free installer share an image, not a container. Clarifies 0227 and supersedes only the engine base in 0014 item 8 |
 | [0229](adr/0229-per-bot-approval-defaults.md) | Per-bot approval defaults | proposed; remove the environment fallback in 0046, 0053, 0109 and 0140. Without a saved policy, eight categories are Auto and MCP setup is Manual, including on Dokploy |
 | [0230](adr/0230-direct-traefik-ingress-on-dokploy.md) | Direct Traefik ingress on Dokploy | proposed; Dokploy-only alternative to the Caddy path in 0006 and 0015 |
+| [0231](adr/0231-mac-screen-permission-checks.md) | Check Mac screen permissions before asking | proposed; limits viewer requests and distinguishes Cua Driver permissions from successful capture; amends 0051 and 0153 |
 
 ## Adding an ADR
 

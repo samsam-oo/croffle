@@ -3865,13 +3865,14 @@ does nothing for the other:
 3. Come back to croffle. The rows are checked again by themselves.
 
 You can start the node before any of this is done, and set it up later with
-"Set up screen" or "Change access". Checking takes no picture and asks macOS
-for nothing. Cua Driver takes one test picture while you set it up, which
-croffle does not get.
+"Set up screen" or "Change access". "Check again" reads the current state
+without prompting, starting Cua Driver or taking a picture. Cua Driver can
+take a test picture during setup. croffle does not get that picture.
 
 | What you see | What to do |
 |---|---|
-| croffle stays "Off" although its switch is on | Quit croffle and open it again. macOS may offer this itself. |
+| croffle still shows access as off after "Allow" opened System Settings | Check the switch for croffle, then choose "Check again". If the switch is on but access still shows as off, quit croffle and open it again. |
+| Both CuaDriver permissions are on but direct capture is unverified | No need to grant them again. Computer Use is not ready until the driver reports a successful direct capture. |
 | Cua Driver was just installed or updated | Restart the node: "Stop node", then "Start node" |
 | Computer Use is installed, but its access is not known | Normal while Cua Driver is not running. "Check access" opens it. |
 | Cua Driver could not be verified | Replace the app in `/Applications` with the official one |
@@ -4337,20 +4338,19 @@ approval stay as they are; the state file is not touched:
 
 **Permissions on first use.** The node asks macOS for nothing at start.
 
-- *Screen Recording*: the first time the app opens the screen, macOS
-  asks to allow screen recording, that attempt ends with "The node is
-  offline or does not offer its screen.", and the node prints
-  `croffle node: Screen Recording is not allowed; …`. macOS usually
-  names the app that started the node (Terminal, iTerm2, …), not
-  `croffle`. Allow it in System Settings → Privacy & Security →
-  Screen & System Audio Recording (Screen Recording on older versions),
-  quit and reopen that app if macOS asks, start the node again, and open
-  Screen again.
-- *Accessibility*: needed only for "Take over". Your first click or key
-  makes macOS ask; nothing is sent and the screen closes. Allow the same
-  app in System Settings → Privacy & Security → Accessibility, then open
-  Screen and take over again (restart the node if input still does
-  nothing).
+Each viewer checks access silently. The running node asks macOS to prompt
+only the first time each permission is missing. If access is still missing
+on another attempt, use System Settings → Privacy & Security. Look for the
+app that started the node (Terminal, iTerm2, …), usually not `croffle`.
+
+- *Screen Recording* is checked when you open Screen. Without it the
+  connection closes and the node prints a hint. Allow the terminal app
+  under Screen & System Audio Recording (Screen Recording on older versions).
+- *Accessibility* is checked on the first input in "Take over". Without it
+  nothing is sent and the screen closes. Allow the same app under Accessibility.
+
+Open Screen again. If a switch is already on but access still fails, quit
+and reopen the terminal app and start the node again.
 
 Both grants cover everything that terminal app runs. Turn them off in
 the same places when you no longer need them.

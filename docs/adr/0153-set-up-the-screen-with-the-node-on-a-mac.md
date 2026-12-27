@@ -1,6 +1,7 @@
 # 0153 — Set up the screen together with the node on a Mac
 
 - Status: proposed
+- Amended in part by [0231](0231-mac-screen-permission-checks.md) (proposed): items 2–4, silent rechecks and Cua Driver capture status.
 - Date: 2026-12-24
 - Deciders: project owner
 - User direction, 2026-12-24 (summarized from Korean), after a bot could list

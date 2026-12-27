@@ -461,6 +461,10 @@ cat >/dev/null
         assert_eq!(check(DriverStep::Status, needed), Driver::NeedsPermissions);
         let available = r#"echo '{"driver":"available"}'; cat >/dev/null"#;
         assert_eq!(check(DriverStep::Driver, available), Driver::Available);
+        let granted = r#"echo '{"driver":"granted"}'; cat >/dev/null"#;
+        let found = check(DriverStep::Status, granted);
+        assert_eq!(found, Driver::Granted);
+        assert_eq!(json!(found), "granted");
         let outdated = r#"echo '{"driver":"outdated"}'; cat >/dev/null"#;
         assert_eq!(check(DriverStep::Status, outdated), Driver::Outdated);
         for other in [

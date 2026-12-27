@@ -399,7 +399,7 @@ fn is_own(answer: &Value) -> bool {
 pub(crate) enum Step {
     /// Only looks.
     Status,
-    /// Also opens the app's guide to its permissions.
+    /// Also opens the app's guide if its permissions are missing or unknown.
     Driver,
 }
 
@@ -419,8 +419,9 @@ pub(crate) enum DriverState {
     Available,
     /// Its service says that a permission is missing.
     NeedsPermissions,
-    /// Its service says that it has both permissions, and has captured the
-    /// screen with them before.
+    /// Its service confirms both permissions, but not a successful direct capture.
+    Granted,
+    /// Its service confirms both permissions and a successful direct capture.
     Ready,
     /// It could not be checked.
     Unknown,
@@ -429,8 +430,8 @@ pub(crate) enum DriverState {
 /// Looks at the driver the desktop app's node would use, for at most
 /// [`CHECK`] and [`PEEK`] together: nothing starts and nobody is prompted.
 /// [`Step::Driver`] then runs `cua-driver permissions grant` of a fit
-/// installed app that is not ready, without waiting for it: Cua Driver leads
-/// the user through System Settings and takes a test screenshot of its own.
+/// installed app only if its permissions are missing or unknown. Cua Driver
+/// guides the user and takes a test screenshot without the node waiting.
 /// The state is always the one from before that. macOS only.
 pub(crate) async fn setup(step: Step) -> DriverState {
     let Ok(executable) = std::env::current_exe() else {
@@ -482,7 +483,13 @@ async fn examine(
         Some((Some(0), answer)) if is_own(&answer) => granted(&answer),
         _ => DriverState::Available,
     };
-    if step == Step::Driver && state != DriverState::Ready && grant(&program).is_err() {
+    if step == Step::Driver
+        && matches!(
+            state,
+            DriverState::Available | DriverState::NeedsPermissions
+        )
+        && grant(&program).is_err()
+    {
         return DriverState::Unknown;
     }
     state
@@ -494,13 +501,14 @@ fn granted(answer: &Value) -> DriverState {
     let both = [&answer["accessibility"], &answer["screen_recording"]];
     if both.iter().any(|permission| **permission == false) {
         DriverState::NeedsPermissions
-    } else if both.iter().all(|permission| **permission == true)
-        && answer["direct_capture_verification"].is_object()
+    } else if !both.iter().all(|permission| **permission == true) {
+        DriverState::Available
+    } else if answer["direct_capture_verification"].is_object()
         && answer["direct_capture_verification_error"].is_null()
     {
         DriverState::Ready
     } else {
-        DriverState::Available
+        DriverState::Granted
     }
 }
 
@@ -819,6 +827,8 @@ esac"#,
                 r#"dir="$dir/../../.."
 printf '%s\n' "$*" >> "$dir/commands"
 [ "$1" = call ] || exit 0
+# Make an unexpected guide spawn fail synchronously, rather than race its log.
+if [ -e "$dir/no-guide" ]; then chmod -x "$0" || exit 1; fi
 cat "$dir/answer"
 exit "$(cat "$dir/answer.status")""#,
             );
@@ -1052,13 +1062,13 @@ exit "$(cat "$dir/answer.status")""#,
         for (status, answer, state) in [
             ("0", own(&format!("{both}{captured}")), DriverState::Ready),
             // Granted, but macOS may still refuse the capture itself.
-            ("0", own(both), DriverState::Available),
+            ("0", own(both), DriverState::Granted),
             (
                 "0",
                 own(&format!(
                     r#"{both}{captured},"direct_capture_verification_error":{{"code":"x"}}"#
                 )),
-                DriverState::Available,
+                DriverState::Granted,
             ),
             (
                 "0",
@@ -1089,6 +1099,11 @@ exit "$(cat "$dir/answer.status")""#,
             bundle.write("answer.status", status);
             assert_eq!(bundle.setup(Step::Status, None).await, state, "{answer}");
             assert_eq!(bundle.read("commands").trim_end(), CALL, "{answer}");
+            if matches!(state, DriverState::Granted | DriverState::Ready) {
+                bundle.write("no-guide", "");
+                assert_eq!(bundle.setup(Step::Driver, None).await, state, "{answer}");
+                assert_eq!(bundle.read("commands"), format!("{CALL}\n{CALL}\n"));
+            }
         }
     }
 
@@ -1119,31 +1134,24 @@ exit "$(cat "$dir/answer.status")""#,
     }
 
     #[tokio::test]
-    async fn setup_opens_the_guide_only_of_an_app_that_is_not_ready() {
-        let bundle = Bundle::new();
-        bundle.installed_driver();
-        bundle.write("answer.status", "75");
-        assert_eq!(
-            bundle.setup(Step::Driver, None).await,
-            DriverState::NeedsPermissions
-        );
-        let expected = format!("{CALL}\npermissions grant\n");
-        timeout(STOP, async {
-            while bundle.read("commands") != expected {
-                sleep(POLL).await;
-            }
-        })
-        .await
-        .expect("the guide starts");
-
-        let ready = Bundle::new();
-        ready.installed_driver();
-        ready.write(
-            "answer",
-            r#"{"source":{"attribution":"driver-daemon"},"accessibility":true,"screen_recording":true,"direct_capture_verification":{}}"#,
-        );
-        assert_eq!(ready.setup(Step::Driver, None).await, DriverState::Ready);
-        assert_eq!(ready.read("commands").trim_end(), CALL);
+    async fn setup_opens_the_guide_for_missing_or_unconfirmed_permissions() {
+        for (status, state) in [
+            ("75", DriverState::NeedsPermissions),
+            ("1", DriverState::Available),
+        ] {
+            let bundle = Bundle::new();
+            bundle.installed_driver();
+            bundle.write("answer.status", status);
+            assert_eq!(bundle.setup(Step::Driver, None).await, state);
+            let expected = format!("{CALL}\npermissions grant\n");
+            timeout(STOP, async {
+                while bundle.read("commands") != expected {
+                    sleep(POLL).await;
+                }
+            })
+            .await
+            .expect("the guide starts");
+        }
     }
 
     /// `permissions grant` would open the app in `/Applications` instead.

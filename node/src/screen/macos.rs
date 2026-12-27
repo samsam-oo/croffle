@@ -11,8 +11,8 @@
 //! as the latest value of a watch channel; older frames are simply
 //! replaced, and their buffers are reused once nobody holds them.
 //!
-//! Screen Recording is checked, and requested from the system, on every
-//! `open`; without it the stream ends before `opened`. The stream also ends
+//! Every `open` checks Screen Recording, requesting it only the first time
+//! it is missing. Without it the stream ends before `opened`. It also ends
 //! at once, by closing the watch channel, when the capture fails, a frame
 //! cannot be read, ScreenCaptureKit stops, or the display goes blank or
 //! capture is suspended (display asleep, screen locked): a picture that no
@@ -45,6 +45,7 @@ use screencapturekit::stream::sc_stream::SCStream;
 use tokio::sync::{mpsc, watch};
 
 use super::input::Controller;
+use super::permission::PromptOnce;
 use super::{control, rfb};
 use crate::wire::Frame;
 
@@ -133,10 +134,9 @@ fn start(
     width: u16,
     height: u16,
 ) -> io::Result<Capture> {
+    static RECORDING: PromptOnce = PromptOnce::new();
     let access = ScreenCaptureAccess;
-    // `request` asks the system to prompt the user when the permission was
-    // never decided; it does not wait for the answer.
-    if !access.preflight() && !access.request() {
+    if !RECORDING.allowed(|| access.preflight(), || access.request()) {
         report(
             "Screen Recording is not allowed; allow it for the app that runs \
              croffle node in System Settings > Privacy & Security, then restart \
