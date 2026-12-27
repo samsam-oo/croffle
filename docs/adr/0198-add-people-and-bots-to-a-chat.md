@@ -1,6 +1,9 @@
 # 0198 — Add people and bots to a chat
 
 - Status: proposed
+- Item 2 superseded in part by [0208](0208-bots-for-this-chat-only.md)
+  (proposed): confirm history, not grants. Item 3 starts a separate
+  shared chat in one step.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner decision: a member can add people and bots to an ongoing shared

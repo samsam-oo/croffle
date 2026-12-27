@@ -133,14 +133,12 @@ picks the most recently created active local room. Ties go to the higher
 ID. Opening that chat sends no message, copies no draft and shares no bot.
 **Friends → Message** can still reopen a two-person conversation.
 
-Each bot must be shared with every other person.
-**Review sharing** lists the friends who would gain access to each of
-your bots. Changing the people, bots or missing access resets consent.
-Only **Share and start chat** sends [new grants](../docs/security.md#local-room-access)
-with the room request. They start without instructions and let the listed
-friends, not their bots, ask that bot until revoked in **Friends**.
-Existing grants don't change
-([ADR 0205](../docs/adr/0205-review-sharing-without-instructions.md), proposed).
+**Start new chat** sends [one `chat` request](../docs/security.md#what-other-people-learn)
+with `fresh: true`, without a sharing step. People can ask your selected
+bots in this room only. A friend's bot must already be shared with every
+other person. No new access in Friends, private Ask or other rooms; no
+change to instructions or bot-to-bot permissions
+([ADR 0208](../docs/adr/0208-bots-for-this-chat-only.md), proposed).
 
 In **Friends**, **Ask** as **Myself** opens a
 [one-to-one chat](../README.md#ask-a-friends-bot-one-to-one) with a
@@ -169,15 +167,15 @@ revoking access ends affected rooms without deleting posts.
 In an active local room, [Add people or bots](../README.md#add-people-or-bots-to-a-chat)
 reads the current [roster](../docs/security.md#adding-people-and-bots)
 on demand. Use the owner and bot IDs even for a single bot. Review the
-resulting audience, history and any new grants before `expand`. Stay on
-the same route. Any member can add others who can read the entire shared
-history, without waiting for everyone to approve.
+resulting audience and full shared history before `expand`. Stay on
+the same route. Any member can add others without a vote. Only your own
+bots can gain new recipients here without prior sharing in Friends.
 
 In [private Ask](../README.md#add-to-a-private-ask-chat), only the
 requester can add more bots already shared by the same owner in place.
-Adding a person or a different owner's bot instead requires confirmation
-of a separate shared `chat` with the original bots and owner, without
-`direct` or any private history. No additions between engines.
+For a person or a different owner's bot, **Start new chat** instead sends
+`chat` with `fresh: true`, the original bots and owner, without `direct`
+or any private history. No additions between engines.
 
 In a room with people, open the title for membership and **Sharing
 instructions** per bot. **Message everyone** posts as you without asking a bot.

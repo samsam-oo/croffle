@@ -23,7 +23,7 @@ async fn expect_roster(viewer: &Device, id: &Value, expected: &[Value]) {
 }
 
 fn expand(id: &Value, known: &[Value], members: &[Value]) -> Value {
-    json!({"op":"expand", "room":id, "known":known, "members":members, "grants":[], "history":true})
+    json!({"op":"expand", "room":id, "known":known, "members":members, "history":true})
 }
 
 #[tokio::test]
@@ -61,32 +61,22 @@ async fn a_non_starter_can_add_a_friend_and_a_lower_numbered_bot_to_the_same_his
     ];
     let mut change = expand(id, &known, &members);
     change["members"][1]["bot_ids"] = json!([guide, maps]);
-    change["grants"] = json!([{"bot_id":maps,"users":[bob.user,carol.user]},
-                              {"bot_id":guide,"users":[carol.user]}]);
     assert_eq!(alice.post(SOCIAL, &change).await, json!({"room":id}));
     let saved = alice.get(PEOPLE).await;
     let rules = &saved["rooms"][0]["bot_rules"];
     assert_eq!(rules[guide.to_string()], rule);
     assert_ne!(rules[maps.to_string()], rule);
     let social = alice.get(SOCIAL).await;
-    let new = grant(&maps, false, "");
-    assert_eq!(contact(&social, &bob)["sharing"], json!([new, access]));
-    assert_eq!(
-        contact(&social, &carol)["sharing"],
-        json!([new, grant(&guide, false, "")])
-    );
+    assert_eq!(contact(&social, &bob)["sharing"], json!([access]));
+    assert_eq!(contact(&social, &carol)["sharing"], json!([]));
+    assert_eq!(contact(&carol.get(SOCIAL).await, &alice)["bots"], json!([]));
 
     for viewer in [&bob, &carol] {
         expect_roster(viewer, id, &members).await;
         let view = viewer.get(PEOPLE).await;
         let timeline = room(&view, id);
         assert_eq!(timeline["title"], "Trail plans");
-        let owner = timeline["members"]
-            .as_array()
-            .expect("members")
-            .iter()
-            .find(|m| m["id"] == alice.user)
-            .expect("Alice");
+        let owner = member(timeline, &alice);
         assert_eq!(
             owner["bots"],
             json!([
@@ -117,6 +107,16 @@ async fn a_non_starter_can_add_a_friend_and_a_lower_numbered_bot_to_the_same_his
     let fresh = &bob.post(SOCIAL, &original).await["room"];
     assert_ne!(fresh, id);
     assert_eq!(room(&bob.get(PEOPLE).await, fresh)["messages"], json!([]));
+    // A grant made later in Friends applies to the room too. Revoking it
+    // closes the expanded room but not the new DM that doesn't include Maps.
+    let maps_access = grant(&maps, true, "Only mention public roads.");
+    alice
+        .post(SOCIAL, &share(&bob, &[&access, &maps_access]))
+        .await;
+    let updated = bob.get(PEOPLE).await;
+    let owner = member(room(&updated, id), &alice);
+    assert_eq!(owner["bots"][0]["id"], maps);
+    assert_eq!(owner["bots"][0]["allow_bots"], true);
     alice.post(SOCIAL, &share(&bob, &[&access])).await;
     carol.deny(PEOPLE, &ask).await;
     carol.deny(SOCIAL, &roster(id)).await;
@@ -150,8 +150,7 @@ async fn failed_expansion_grants_nothing_and_stale_consent_cannot_add_more() {
         seat(&bob, &[&guide]),
         seat(&carol, &[]),
     ];
-    let mut change = expand(id, &known, &members);
-    change["grants"] = json!([{"bot_id":maps,"users":[carol.user,bob.user]}]);
+    let change = expand(id, &known, &members);
     // A pending friendship with the other member is insufficient, even without bots.
     bob.post(SOCIAL, &request("carol")).await;
     let people = expand(
@@ -163,7 +162,7 @@ async fn failed_expansion_grants_nothing_and_stale_consent_cannot_add_more() {
     carol.post(SOCIAL, &action("accept", &bob)).await;
     carol.deny(SOCIAL, &roster(id)).await;
     carol.deny(SOCIAL, &people).await;
-    // Alice's identically numbered grant cannot stand in for Bob's.
+    // Alice's identically numbered bot cannot stand in for Bob's permission.
     alice.deny(SOCIAL, &change).await;
     let social = alice.get(SOCIAL).await;
     for friend in [&bob, &carol] {
@@ -174,11 +173,28 @@ async fn failed_expansion_grants_nothing_and_stale_consent_cannot_add_more() {
         json!([])
     );
     bob.post(SOCIAL, &share(&carol, &[&access])).await;
+    let mut unconfirmed = change.clone();
+    unconfirmed
+        .as_object_mut()
+        .expect("change")
+        .remove("history");
+    alice.deny(SOCIAL, &unconfirmed).await;
     for (field, value) in [
         ("history", json!(false)),
         ("grants", json!([])),
-        ("grants", json!([{"bot_id":maps,"users":[carol.user]}])),
+        (
+            "grants",
+            json!([{"bot_id":maps,"users":[carol.user,bob.user]}]),
+        ),
         ("members", json!([members[0], members[2]])),
+        (
+            "members",
+            json!([
+                seat(&alice, &[&maps, &json!(999_999)]),
+                members[1],
+                members[2]
+            ]),
+        ),
     ] {
         let mut invalid = change.clone();
         invalid[field] = value;
@@ -192,7 +208,6 @@ async fn failed_expansion_grants_nothing_and_stale_consent_cannot_add_more() {
     alice.post(SOCIAL, &change).await;
     let mut stale = change;
     stale["members"][0] = seat(&alice, &[&maps, &notes]);
-    stale["grants"] = json!([{"bot_id":notes,"users":[bob.user,carol.user]}]);
     assert_eq!(alice.write(SOCIAL, &stale).await.status, 409);
     expect_roster(&carol, id, &members).await;
     stale["known"] = json!([members[0], seat(&bob, &[]), members[2]]);
@@ -201,27 +216,18 @@ async fn failed_expansion_grants_nothing_and_stale_consent_cannot_add_more() {
     replacement["known"] = json!(members);
     replacement["members"][0] = seat(&alice, &[&notes]);
     alice.deny(SOCIAL, &replacement).await;
-    let current = alice.get(SOCIAL).await;
-    for friend in [&bob, &carol] {
-        assert_eq!(
-            contact(&current, friend)["sharing"],
-            json!([grant(&maps, false, "")])
-        );
-    }
     stale["known"] = json!(members);
     alice.post(SOCIAL, &stale).await;
+    let current = alice.get(SOCIAL).await;
+    for friend in [&bob, &carol] {
+        assert_eq!(contact(&current, friend)["sharing"], json!([]));
+    }
     // The first delivery can cover both expansions. History isn't a new mention.
     assert_eq!(carol.get("/api/inbox").await["items"], json!([]));
     let view = carol.get(PEOPLE).await;
     let timeline = room(&view, id);
     assert_eq!(timeline["messages"][0]["text"], earlier);
-    let joined = timeline["members"]
-        .as_array()
-        .expect("members")
-        .iter()
-        .find(|member| member["id"] == carol.user)
-        .expect("new member");
-    assert_eq!(joined["joined_after"], 1);
+    assert_eq!(member(timeline, &carol)["joined_after"], 1);
     bob.post(PEOPLE, &send(id, None, "@carol welcome", false))
         .await;
     let inbox = carol.get("/api/inbox").await;
@@ -232,6 +238,76 @@ async fn failed_expansion_grants_nothing_and_stale_consent_cannot_add_more() {
         room(&carol.get(PEOPLE).await, id)["messages"][1]["id"]
     );
     assert_eq!(mention["count"], 1);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn a_room_member_can_keep_but_not_copy_or_extend_another_owners_permission() {
+    let (harness, _home) = start().await;
+    let (alice, bob, carol) = trio(&harness).await;
+    let [guide] = bots(&alice, ["Guide"]).await;
+    let [maps] = bots(&bob, ["Maps"]).await;
+    assert_eq!(guide, maps);
+    let mut chat = dm(&bob);
+    chat["fresh"] = json!(true);
+    chat["bot_id"] = guide.clone();
+    let id = &alice.post(SOCIAL, &chat).await["room"];
+    let original = [seat(&alice, &[&guide]), seat(&bob, &[])];
+    let plain = &bob.post(SOCIAL, &dm(&alice)).await["room"];
+    let pair = [seat(&alice, &[]), seat(&bob, &[])];
+    bob.deny(SOCIAL, &expand(plain, &pair, &original)).await;
+    expect_roster(&alice, plain, &pair).await;
+
+    // Adding his own bot keeps Bob's access to Guide in this room.
+    let both = [seat(&alice, &[&guide]), seat(&bob, &[&maps])];
+    bob.post(SOCIAL, &expand(id, &original, &both)).await;
+    bob.post(PEOPLE, &send(id, Some(&alice), "Which way?", false))
+        .await;
+    alice
+        .post(PEOPLE, &send(id, Some(&bob), "How far?", false))
+        .await;
+
+    // Carol can ask Guide in her own room with Alice. That isn't permission
+    // for Bob to add her here, even though Bob can authorize Maps himself.
+    chat["members"][0]["user"] = json!(carol.user);
+    let other = &alice.post(SOCIAL, &chat).await["room"];
+    carol
+        .post(PEOPLE, &send(other, Some(&alice), "Where?", false))
+        .await;
+    let trio = [
+        seat(&alice, &[&guide]),
+        seat(&bob, &[&maps]),
+        seat(&carol, &[]),
+    ];
+    let invite = expand(id, &both, &trio);
+    bob.deny(SOCIAL, &invite).await;
+    alice.deny(SOCIAL, &invite).await;
+    expect_roster(&bob, id, &both).await;
+    carol.deny(SOCIAL, &roster(id)).await;
+    alice
+        .post(SOCIAL, &share(&carol, &[&grant(&guide, false, "")]))
+        .await;
+    bob.post(SOCIAL, &invite).await;
+    expect_roster(&carol, id, &trio).await;
+    carol
+        .post(PEOPLE, &send(id, Some(&bob), "Show me the route", false))
+        .await;
+    assert_eq!(contact(&carol.get(SOCIAL).await, &bob)["bots"], json!([]));
+    assert_eq!(contact(&bob.get(SOCIAL).await, &alice)["bots"], json!([]));
+
+    alice
+        .post(
+            ACCOUNTS,
+            &json!({"op":"suspend","user":bob.user,"suspended":true}),
+        )
+        .await;
+    carol
+        .deny(PEOPLE, &send(id, Some(&alice), "Still there?", false))
+        .await;
+    assert_eq!(room(&carol.get(PEOPLE).await, id)["status"], "closed");
+    carol
+        .post(PEOPLE, &send(other, Some(&alice), "Still here", false))
+        .await;
     finish(harness).await;
 }
 
@@ -263,6 +339,9 @@ async fn only_the_requester_can_extend_private_ask_and_only_with_that_owners_bot
         outsider.deny(SOCIAL, &roster(id)).await;
         outsider.deny(SOCIAL, &change).await;
     }
+    let mut obsolete = change.clone();
+    obsolete["grants"] = json!([]);
+    bob.deny(SOCIAL, &obsolete).await;
     assert_eq!(bob.post(SOCIAL, &change).await, json!({"room":id}));
     expect_roster(&bob, id, &pair).await;
     let group = [
@@ -291,11 +370,16 @@ async fn only_the_requester_can_extend_private_ask_and_only_with_that_owners_bot
     for outsider in [&owner, &carol] {
         assert_eq!(outsider.get(PEOPLE).await["rooms"], json!([]));
     }
-    let chat = json!({"op":"chat","title":"","bot_id":null,"members":[
+    let chat = json!({"op":"chat","fresh":true,"title":"","bot_id":planner,"members":[
         {"user":owner.user,"bot_id":null,"bot_ids":[maps,guide]},
         {"user":carol.user,"bot_id":null}]});
     let shared = &bob.post(SOCIAL, &chat).await["room"];
     assert_ne!(shared, id);
+    assert_eq!(contact(&carol.get(SOCIAL).await, &bob)["bots"], json!([]));
+    assert_eq!(
+        room(&bob.get(PEOPLE).await, id)["messages"],
+        private["messages"]
+    );
     for viewer in [&owner, &bob, &carol] {
         assert_eq!(
             room(&viewer.get(PEOPLE).await, shared)["messages"],

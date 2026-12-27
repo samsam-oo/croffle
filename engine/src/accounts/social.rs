@@ -60,10 +60,6 @@ enum Change {
         direct: bool,
         #[serde(default, deserialize_with = "explicit_true")]
         fresh: bool,
-        #[serde(default, deserialize_with = "api::optional_object")]
-        share: Option<ChatShare>,
-        #[serde(default, deserialize_with = "nonempty")]
-        shares: Vec<Object<RoomGrant>>,
     },
     Suggest {
         members: Vec<Object<Seat>>,
@@ -75,7 +71,6 @@ enum Change {
         room: String,
         known: Vec<Object<Seat>>,
         members: Vec<Object<Seat>>,
-        grants: Vec<Object<RoomGrant>>,
         history: bool,
     },
 }
@@ -85,19 +80,6 @@ enum Change {
 struct Seat {
     user: String,
     bot_ids: Vec<i64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RoomGrant {
-    bot_id: i64,
-    users: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChatShare {
-    users: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,7 +109,7 @@ fn explicit_true<'de, D: Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
 }
 
 // Only an omitted list can fall back to the legacy single-bot form.
-fn nonempty<'de, D: Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Vec<T>, D::Error> {
+fn nonempty<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<i64>, D::Error> {
     let items = Vec::deserialize(de)?;
     if items.is_empty() {
         return Err(serde::de::Error::custom("expected a nonempty array"));
@@ -225,35 +207,23 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             title,
             direct,
             fresh,
-            share,
-            mut shares,
         } => {
-            let mode = if direct {
-                if fresh || share.is_some() || !shares.is_empty() {
-                    return Err(Fault::Invalid);
-                }
-                people::ChatMode::Direct
-            } else if fresh {
-                people::ChatMode::Fresh
-            } else {
-                people::ChatMode::Shared
+            let mode = match (direct, fresh) {
+                (true, true) => return Err(Fault::Invalid),
+                (true, false) => people::ChatMode::Direct,
+                (false, true) => people::ChatMode::Fresh,
+                (false, false) => people::ChatMode::Shared,
             };
             let bots = selected_bots(bot_id, bot_ids)?;
             let members = audience(&me, members, bots.len())?;
-            if !shares.is_empty() && bots.len() < 2 {
-                return Err(Fault::Invalid);
-            }
-            if let Some(ChatShare { users }) = share {
-                shares.push(Object(RoomGrant {
-                    bot_id: bot_id.ok_or(Fault::Invalid)?,
-                    users,
-                }));
-            }
-            if !shares.is_empty() {
-                share_for_chat(&mut writer, &me, &members, &bots, shares).await?;
-            }
+            let owned = if fresh {
+                owned_bots(&mut writer, &me, &members, &bots).await?
+            } else {
+                Vec::new()
+            };
             let room =
-                people::chat_bots(state, writer.control(), members, bots, title, mode).await?;
+                people::chat_bots(state, writer.control(), members, bots, title, mode, owned)
+                    .await?;
             receipt = Receipt::Room { room };
         }
         Change::Suggest { members } => {
@@ -294,7 +264,6 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             room,
             known,
             members,
-            grants,
             history,
         } => {
             if !history || !valid_id(&room) {
@@ -302,19 +271,12 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             }
             let known = room_roster(known)?;
             let members = room_roster(members)?;
-            if !grants.is_empty() {
-                // Check the caller's access before touching grants. Do not lock
-                // the room ahead of users: expand rechecks under the room lock.
-                if people::roster(writer.control(), &room, &me).await? != known {
-                    return Err(Fault::Conflict);
-                }
-                let (_, bots) = members
-                    .iter()
-                    .find(|(user, _)| user == &me)
-                    .ok_or(Fault::Invalid)?;
-                share_for_chat(&mut writer, &me, &members, bots, grants).await?;
-            }
-            people::expand(state, writer.control(), &room, known, members).await?;
+            let (_, bots) = members
+                .iter()
+                .find(|(user, _)| user == &me)
+                .ok_or(Fault::Invalid)?;
+            let owned = owned_bots(&mut writer, &me, &members, bots).await?;
+            people::expand(state, writer.control(), &room, known, members, owned).await?;
             receipt = Receipt::Room { room };
         }
     }
@@ -357,8 +319,8 @@ fn validate_bots(ids: &mut [i64]) -> Result<(), Fault> {
     Ok(())
 }
 
-/// The room transaction checks every pair of friends and every bot grant,
-/// not just the initiator's. The initiator is never supplied by the device.
+/// Room admission checks every friendship and bot's audience, not just
+/// the initiator's. The initiator is never supplied by the device.
 fn audience(
     me: &str,
     members: Vec<Object<Member>>,
@@ -477,49 +439,37 @@ async fn bot_names(writer: &mut Writer, ids: &[i64]) -> Result<Vec<String>, Faul
     Ok(names)
 }
 
-/// Grant only to the confirmed subset for each bot. Room admission must
-/// still find every other grant or the entire control transaction rolls back.
-async fn share_for_chat(
+/// Validate only the caller's selection, for this admission alone. Lock the
+/// whole audience in directory order before touching the caller's workspace.
+async fn owned_bots(
     writer: &mut Writer,
     me: &str,
     members: &[(String, Vec<i64>)],
     bots: &[i64],
-    mut shares: Vec<Object<RoomGrant>>,
-) -> Result<(), Fault> {
-    if shares.len() > bots.len() {
-        return Err(Fault::Invalid);
+) -> Result<Vec<(i64, String)>, Fault> {
+    if bots.is_empty() {
+        return Ok(Vec::new());
     }
-    shares.sort_unstable_by_key(|Object(share)| share.bot_id);
-    let mut ids = Vec::with_capacity(shares.len());
-    for Object(RoomGrant { bot_id, users }) in &shares {
-        if !bots.contains(bot_id)
-            || ids.last() == Some(bot_id)
-            || users.is_empty()
-            || users.len() > members.len()
-            || users.iter().enumerate().any(|(i, user)| {
-                user == me || users[..i].contains(user) || !members.iter().any(|(id, _)| id == user)
-            })
-        {
-            return Err(Fault::Invalid);
+    // Chat lists the other members; expansion includes the caller as well.
+    let mut users = Vec::with_capacity(members.len() + 1);
+    users.push(me);
+    for (id, _) in members {
+        if id != me {
+            users.push(id.as_str());
         }
-        ids.push(*bot_id);
     }
-
-    // Take the full room's locks in admission order, not one pair at a time.
-    // Read friendships in a separate statement after any concurrent edits.
-    let audience: Vec<_> = members.iter().map(|(id, _)| id.as_str()).collect();
-    sqlx::query(
-        "SELECT FROM croffle.users WHERE id = $1 OR id = ANY($2) ORDER BY id FOR NO KEY UPDATE",
+    let locked = sqlx::query(
+        "SELECT FROM croffle.users WHERE id = ANY($1) AND provisioned AND NOT suspended \
+         ORDER BY id FOR NO KEY UPDATE",
     )
-    .bind(me)
-    .bind(&audience)
+    .bind(&users)
     .execute(&mut **writer.control())
     .await?;
-    let names = bot_names(writer, &ids).await?;
-    for (Object(share), name) in shares.into_iter().zip(names) {
-        grant(writer.control(), me, &share.users, &[share.bot_id], &[name]).await?;
+    if locked.rows_affected() != users.len() as u64 {
+        return Err(Fault::Forbidden);
     }
-    Ok(())
+    let names = bot_names(writer, bots).await?;
+    Ok(bots.iter().copied().zip(names).collect())
 }
 
 /// Once users and bots are locked, grant every listed bot to every listed

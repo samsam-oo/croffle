@@ -140,17 +140,10 @@ function setup(
   };
 }
 
-function expectReadOnlyShare(name: string) {
-  const row = screen.getByRole("group", { name });
-  expect(row).toBeVisible();
-  expect(within(row).queryByRole("button")).toBeNull();
-  expect(within(row).queryByRole("checkbox")).toBeNull();
-  expect(within(row).queryByRole("textbox")).toBeNull();
-}
-
 describe("New chat with friends", () => {
-  it("ignores late matches and never suggests a room whose bot access needs review", async () => {
+  it("suggests an exact room even when my bot isn't shared in Friends and ignores late matches", async () => {
     const { toggle, click, refresh, suggest, social } = setup();
+    refresh([{ ...kai, sharing: [] }]);
     let finish!: (room: { id: string; title: string }) => void;
     suggest
       .mockImplementationOnce(
@@ -187,12 +180,9 @@ describe("New chat with friends", () => {
     expect(screen.getByRole("button", open)).toHaveAccessibleName(
       /Both Scouts/,
     );
-    await click("Selected");
-    refresh([{ ...kai, sharing: [] }]);
-    expect(screen.queryByRole("button", open)).toBeNull();
-    await click("Review sharing");
-    expect(screen.queryByRole("button", open)).toBeNull();
-    expect(suggest).toHaveBeenCalledTimes(2);
+    expect(
+      screen.getByRole("button", { name: "Start new chat" }),
+    ).toBeEnabled();
     expect(social).not.toHaveBeenCalled();
   });
 
@@ -261,7 +251,7 @@ describe("New chat with friends", () => {
     },
   );
 
-  it("returns from sharing to the private draft without retaining consent or changing recipients", async () => {
+  it("cancels a group without changing the private draft or retaining checked recipients", async () => {
     const { toggle, click, user, choose, social } = setup();
     const composer = screen.getByRole("textbox");
     await user.type(composer, "Private notes");
@@ -282,25 +272,15 @@ describe("New chat with friends", () => {
     expect(composer).toHaveValue("Private notes");
     await toggle("Lea (@lea)");
     await toggle("Scout");
-    await click("Review sharing");
     expect(within(dialog).queryByDisplayValue("Private notes")).toBeNull();
-    await click("Close");
+    await click("Cancel");
     await waitFor(() => {
       expect(opener).toHaveFocus();
     });
     expect(screen.getByRole("textbox")).toBe(composer);
     expect(composer).toHaveValue("Private notes");
     await user.click(opener);
-    await toggle("Lea (@lea)");
-    expect(
-      screen.getByRole("button", { name: "Start new chat" }),
-    ).toBeEnabled();
-    expect(
-      screen.queryByRole("button", { name: "Share and start chat" }),
-    ).toBeNull();
-    await toggle("Scout");
-    await click("Review sharing");
-    expectReadOnlyShare("Share Scout with @lea");
+    expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
     expect(choose).not.toHaveBeenCalled();
     expect(social).not.toHaveBeenCalled();
   });
@@ -477,7 +457,7 @@ describe("New chat with friends", () => {
     expect(drafts.get(NEW_SESSION)).toBe("Private planning notes");
   });
 
-  it("shares an explicitly selected bot only on confirmation and never sends the private draft", async () => {
+  it("starts once with an explicitly selected unshared bot and never sends the private draft", async () => {
     const { toggle, user, drafts, send, social, click } = setup();
     await user.type(screen.getByRole("textbox"), "Only for Scout");
     await click("To Scout");
@@ -489,12 +469,10 @@ describe("New chat with friends", () => {
     ).toBeEnabled();
     expect(screen.queryByRole("textbox")).toBeNull();
     await toggle("Scout");
-    expect(screen.queryByRole("button", { name: "Start new chat" })).toBeNull();
-    await click("Review sharing");
     expect(social).not.toHaveBeenCalled();
-    expectReadOnlyShare("Share Scout with @lea");
+    expect(screen.queryByRole("button", { name: "Review sharing" })).toBeNull();
     expect(screen.queryByText(/Private instructions/i)).toBeNull();
-    await click("Share and start chat");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
@@ -502,7 +480,6 @@ describe("New chat with friends", () => {
         members: [{ user: "l", bot_id: null }],
         bot_id: 1,
         title: "",
-        share: { users: ["l"] },
       },
       expect.any(Function),
     );
@@ -510,7 +487,7 @@ describe("New chat with friends", () => {
     expect(drafts.get(NEW_SESSION)).toBe("Only for Scout");
   });
 
-  it("keeps friends when picking my bot and asks only for the grants still missing", async () => {
+  it("keeps friends and the group name as I change the audience for my bot", async () => {
     const { toggle, user, click, refresh, social } = setup();
     refresh([kai, lea, { ...lea, id: "m", username: "mina", name: "Mina" }]);
     await click("Add people");
@@ -529,36 +506,19 @@ describe("New chat with friends", () => {
       screen.getByRole("textbox", { name: "Group name (optional)" }),
       "Plans",
     );
-    await click("Review sharing");
-    expect(screen.queryByRole("searchbox")).toBeNull();
-    for (const name of ["Friends", "My bots", "Shared bots"]) {
-      expect(screen.queryByRole("list", { name })).toBeNull();
-    }
-    expectReadOnlyShare("Share Scout with @lea");
-    await click("Back");
-    expect(screen.getByRole("searchbox")).toBeVisible();
+    await click("Selected");
     for (const name of ["Kai (@kai)", "Lea (@lea)", "Scout"]) {
       expect(
         screen.getByRole("checkbox", { name, checked: true }),
       ).toBeVisible();
     }
-    expect(social).not.toHaveBeenCalled();
+    await click("Selected");
     await toggle("Mina (@mina)");
     expect(
       screen.getByRole("textbox", { name: "Group name (optional)" }),
     ).toHaveValue("Plans");
-    expect(
-      screen.queryByRole("button", { name: "Share and start chat" }),
-    ).toBeNull();
-    await click("Review sharing");
-    expectReadOnlyShare("Share Scout with @lea, @mina");
-    const review = screen.getByText(/private memory/);
-    expect(review).toBeVisible();
-    expect(review).toHaveTextContent(/not their bots/);
-    expect(review).toHaveTextContent(/until you stop sharing in Friends/);
-    expect(screen.queryByRole("button", { name: "Start new chat" })).toBeNull();
     expect(social).not.toHaveBeenCalled();
-    await click("Share and start chat");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
@@ -570,13 +530,12 @@ describe("New chat with friends", () => {
         ],
         bot_id: 1,
         title: "Plans",
-        share: { users: ["l", "m"] },
       },
       expect.any(Function),
     );
   });
 
-  it("updates the review when adding or removing my bots and still lets me message just the person", async () => {
+  it("starts with just the person after removing my explicitly selected bots", async () => {
     const { toggle, click, social } = setup([mine, atlas]);
     await click(/^To /);
     expect(
@@ -593,24 +552,8 @@ describe("New chat with friends", () => {
       screen.getByRole("checkbox", { name: "Atlas", checked: false }),
     ).toBeVisible();
     await toggle("Scout");
-    await click("Review sharing");
-    expectReadOnlyShare("Share Scout with @lea");
-    await click("Back");
     await toggle("Atlas");
-    expect(
-      screen.queryByRole("button", { name: "Share and start chat" }),
-    ).toBeNull();
-    await click("Review sharing");
-    expectReadOnlyShare("Share Scout with @lea");
-    expectReadOnlyShare("Share Atlas with @lea");
-    await click("Back");
     await toggle("Atlas", true);
-    await click("Review sharing");
-    expectReadOnlyShare("Share Scout with @lea");
-    expect(
-      screen.queryByRole("group", { name: /Share Atlas with/ }),
-    ).toBeNull();
-    await click("Back");
     await toggle("Scout", true);
     expect(screen.queryByRole("textbox")).toBeNull();
     await click("Start new chat");
@@ -626,7 +569,7 @@ describe("New chat with friends", () => {
     );
   });
 
-  it("keeps explicit bots before and after adding friends and reviews missing access separately on a phone", async () => {
+  it("starts with all explicit bots on a phone regardless of existing Friends access", async () => {
     const { toggle, click, user, refresh, social, drafts, send } = setup(
       [mine, atlas, { id: 3, name: "Home", sessionId: 13n }],
       false,
@@ -658,13 +601,9 @@ describe("New chat with friends", () => {
     expect(
       screen.getByRole("checkbox", { name: "Kai (@kai)", checked: true }),
     ).toBeVisible();
-    await click("Review sharing");
-    expectReadOnlyShare("Share Scout with @lea");
-    expectReadOnlyShare("Share Atlas with @kai");
-    expect(screen.queryByText(/Private instructions/i)).toBeNull();
     refresh(contacts.map((contact) => ({ ...contact })));
     expect(social).not.toHaveBeenCalled();
-    await click("Share and start chat");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
@@ -676,10 +615,6 @@ describe("New chat with friends", () => {
         bot_id: null,
         bot_ids: [1, 2],
         title: "",
-        shares: [
-          { bot_id: 1, users: ["l"] },
-          { bot_id: 2, users: ["k"] },
-        ],
       },
       expect.any(Function),
     );
@@ -687,27 +622,17 @@ describe("New chat with friends", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("rechecks bot permissions during review and sends no grant for a fully shared bot", async () => {
+  it("keeps the selected bots in order when permissions change", async () => {
     const { toggle, click, social, refresh } = setup([mine, atlas]);
     await click("Add people");
     await toggle("Scout (bot of @kai)");
     await toggle("Owl (bot of @kai)");
     await toggle("Atlas");
     await toggle("Scout");
-    await click("Review sharing");
-    expectReadOnlyShare("Share Atlas with @kai");
     refresh([
       { ...kai, bots: kai.bots.map((bot) => ({ ...bot, allow_bots: true })) },
     ]);
-    expect(
-      screen.queryByRole("button", { name: "Share and start chat" }),
-    ).toBeNull();
-    await click("Review sharing");
-    expect(
-      screen.queryByRole("group", { name: /Share Scout with/ }),
-    ).toBeNull();
-    expectReadOnlyShare("Share Atlas with @kai");
-    await click("Share and start chat");
+    await click("Start new chat");
     expect(social).toHaveBeenCalledExactlyOnceWith(
       {
         op: "chat",
@@ -716,7 +641,6 @@ describe("New chat with friends", () => {
         bot_id: null,
         bot_ids: [2, 1],
         title: "",
-        shares: [{ bot_id: 2, users: ["k"] }],
       },
       expect.any(Function),
     );
@@ -830,19 +754,8 @@ describe("New chat with friends", () => {
     expect(
       screen.getByRole("button", { name: "Start new chat" }),
     ).toBeEnabled();
-    refresh([{ ...kai, sharing: [] }]);
-    expect(screen.queryByRole("button", { name: "Start new chat" })).toBeNull();
-    await click("Review sharing");
-    expectReadOnlyShare("Share Scout with @kai");
-    expect(
-      screen.getByRole("button", { name: "Share and start chat" }),
-    ).toBeVisible();
-    expect(social).not.toHaveBeenCalled();
     refresh([{ ...kai, bots: [] }, lea]);
     expect(screen.queryByRole("button", { name: "Start new chat" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Share and start chat" }),
-    ).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent("no longer available");
     await click("Selected");
     expect(
@@ -890,27 +803,26 @@ describe("New chat with friends", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("rechecks the audience when grants change during sharing review", async () => {
+  it("clears the failed audience's error and retries only the new selection", async () => {
     const { toggle, click, refresh, social } = setup();
-    await click("To Scout");
+    vi.mocked(social).mockImplementationOnce((_, reportError) => {
+      reportError?.("Access changed");
+      return Promise.resolve();
+    });
+    await click("Add people");
     await toggle("Kai (@kai)");
-    await toggle("Lea (@lea)");
     await toggle("Scout");
-    await click("Review sharing");
-    expectReadOnlyShare("Share Scout with @lea");
+    await click("Start new chat");
+    expect(screen.getByRole("alert")).toHaveTextContent("Access changed");
+    await toggle("Lea (@lea)");
+    expect(screen.queryByRole("alert")).toBeNull();
     refresh([
       { ...kai, sharing: [] },
       { ...lea, sharing: kai.sharing },
     ]);
-    expect(screen.getByRole("searchbox")).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Share and start chat" }),
-    ).toBeNull();
-    await click("Review sharing");
-    expectReadOnlyShare("Share Scout with @kai");
-    expect(social).not.toHaveBeenCalled();
-    await click("Share and start chat");
-    expect(social).toHaveBeenCalledExactlyOnceWith(
+    expect(social).toHaveBeenCalledOnce();
+    await click("Start new chat");
+    expect(social).toHaveBeenLastCalledWith(
       {
         op: "chat",
         fresh: true,
@@ -920,7 +832,6 @@ describe("New chat with friends", () => {
         ],
         bot_id: 1,
         title: "",
-        share: { users: ["k"] },
       },
       expect.any(Function),
     );

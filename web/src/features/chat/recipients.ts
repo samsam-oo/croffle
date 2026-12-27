@@ -58,6 +58,7 @@ export type Selection =
 export interface FriendPick {
   readonly key: string;
   readonly owner: string;
+  readonly botId: number | null;
 }
 
 /** Picking a bot adds its person once. Only removing the person removes both. */
@@ -65,14 +66,14 @@ export function toggleFriend(
   selected: readonly FriendPick[],
   pick: FriendPick,
 ): readonly FriendPick[] {
-  const { key, owner } = pick;
+  const { key, owner, botId } = pick;
   if (selected.some((item) => item.key === key)) {
     return selected.filter((item) =>
-      key === owner ? item.owner !== owner : item.key !== key,
+      botId === null ? item.owner !== owner : item.key !== key,
     );
   }
-  if (key !== owner && !selected.some((item) => item.key === owner)) {
-    return [...selected, { key: owner, owner }, pick];
+  if (botId !== null && !selected.some((item) => item.key === owner)) {
+    return [...selected, { key: owner, owner, botId: null }, pick];
   }
   return [...selected, pick];
 }

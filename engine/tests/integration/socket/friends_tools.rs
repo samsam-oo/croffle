@@ -89,6 +89,17 @@ async fn until(client: &mut Client, kind: &str) -> v1::Event {
     }
 }
 
+async fn expect_no_access(client: &mut Client, session: i64, fakes: &Fakes) {
+    client.send(send_chat(session, BRIEF)).await;
+    until(client, "assistant").await;
+    let replies = answers(fakes);
+    assert_eq!(
+        serde_json::from_str::<Value>(&replies[0]).expect("list")["bots"],
+        json!([])
+    );
+    assert!(replies[1].contains("forbidden"));
+}
+
 async fn review(client: &mut Client, session: i64) -> i64 {
     client.send(send_chat(session, BRIEF)).await;
     let event = until(client, "approval_requested").await;
@@ -163,7 +174,8 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
         json!({"op":"ask", "target":target, "text":PUBLIC})
     );
     fakes.plan("codex", TOKEN_A, "tools");
-    fakes.actions(&[LIST.to_owned(), ask.clone()]);
+    let attempts = [LIST.to_owned(), ask.clone()];
+    fakes.actions(&attempts);
 
     // Neither a one-way grant nor an incoming grant for humans only works.
     share(&jisu, &mina, recipient, true, RULE).await;
@@ -172,14 +184,7 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
             share(&mina, &jisu, sender, false, "Just ask about times.").await;
             share(&jisu, &mina, recipient, false, RULE).await;
         }
-        client.send(send_chat(session, BRIEF)).await;
-        until(&mut client, "assistant").await;
-        let replies = answers(&fakes);
-        assert_eq!(
-            serde_json::from_str::<Value>(&replies[0]).expect("list")["bots"],
-            json!([])
-        );
-        assert!(replies[1].contains("forbidden"));
+        expect_no_access(&mut client, session, &fakes).await;
     }
     share(&jisu, &mina, recipient, true, RULE).await;
     let approval = review(&mut client, session).await;
@@ -265,6 +270,24 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
         .await
         .expect("check for owner requests");
     assert_eq!(jisu.get(PEOPLE).await["pending"], json!([]));
+
+    // Even with permission to ask Planner as a bot, selecting Scout for
+    // a new room cannot replace the reciprocal grant for a private turn.
+    mina.post(SOCIAL, &json!({"op":"share","user":jisu.user,"sharing":[]}))
+        .await;
+    let fresh = json!({"op":"chat","fresh":true,"title":"","bot_id":sender,
+        "members":[{"user":jisu.user,"bot_id":recipient}]});
+    let id = &mina.post(SOCIAL, &fresh).await["room"];
+    fakes.actions(&attempts);
+    expect_no_access(&mut client, session, &fakes).await;
+    let view = jisu.get(PEOPLE).await;
+    let active = view["rooms"]
+        .as_array()
+        .expect("rooms")
+        .iter()
+        .find(|r| r["room"]["id"] == *id)
+        .expect("new room");
+    assert_eq!(active["room"]["messages"], json!([]));
     client.close().await;
     drop(state);
     finish(harness).await;

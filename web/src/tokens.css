@@ -723,18 +723,9 @@
     height: calc(24rem + var(--picker-disclosure));
   }
 
-  &[data-reviewing] {
-    height: auto;
-    container-type: normal;
-  }
-
   @media (width >= 64rem) {
     max-width: 27rem;
     max-height: min(85%, calc(var(--viewport-height) - 2rem));
-
-    &[data-reviewing] {
-      max-height: min(33rem, 85%, calc(var(--viewport-height) - 2rem));
-    }
 
     &[data-slot="dialog-content"] {
       bottom: calc(var(--keyboard-inset) / 2);

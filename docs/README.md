@@ -203,7 +203,8 @@ Members, the same profile form for both, roles
 and suspension, and [shared rooms](../README.md#shared-rooms) in Chats
 (local friends and several bots per person in one conversation,
 [adding people and bots with full shared history](../README.md#add-people-or-bots-to-a-chat),
-per-bot sharing and disclosure instructions, public questions with `@` and `@all`,
+room-only bot access, lasting sharing in Friends, disclosure instructions,
+public questions with `@` and `@all`,
 [private chats with one](../README.md#ask-a-friends-bot-one-to-one)
 or [several of a friend's bots](../README.md#ask-multiple-bots),
 confirmed questions from private chats and private requests, plus
@@ -420,12 +421,12 @@ the project owner has not accepted yet; it is not a requirement.
 | [0184](adr/0184-inbox-ideas-and-chat-blockers.md) | Inbox ideas and chat blockers | proposed; quiet Ideas in All and at most one pending bot decision above Pinned; extends 0172 and supersedes 0181 for placement |
 | [0185](adr/0185-chat-search-panel.md) | Chat search panel | proposed; on wide screens, search opens over the workspace without filtering the sidebar; extends 0182 |
 | [0186](adr/0186-explicit-bot-creation.md) | Explicit bot creation | proposed; no automatic default bot (owner-directed); keeps existing bots and routes environment-linked rooms to an existing primary chat; supersedes 0016 in part and amends 0019, 0023 and 0047 |
-| [0187](adr/0187-bring-your-bot-to-new-chat.md) | Bring your bot to New chat with friends | proposed; choose friends and your bot in either order, explicitly grant missing per-friend access when opening the room; extends 0163 and 0167; instructions at creation superseded by 0205 |
+| [0187](adr/0187-bring-your-bot-to-new-chat.md) | Bring your bot to New chat with friends | proposed; choose friends and your bot in either order; instructions at creation superseded by 0205 and grants by 0208 |
 | [0188](adr/0188-choose-who-answers-in-a-room.md) | Choose who answers in a room | proposed; separate recipient selection from writing, ask a bot or delegate only by explicit choice |
 | [0189](adr/0189-one-cli-for-node-and-channel.md) | One CLI for node and channel | proposed; owner-directed `croffle node` and `croffle channel` only, with `croffle-engine` separate; changes command and executable names in 0017, 0022, 0023, 0069, 0080 and 0138, not turn permissions |
 | [0190](adr/0190-several-people-and-bots-in-one-chat.md) | Several people and bots in one chat | proposed; up to eight people and eight bots in one local chat; fixed roster superseded by 0198 |
 | [0191](adr/0191-context-compaction-in-direct-chats.md) | Context compaction in direct chats | proposed; owner direction to manage context and keep about six recent turns verbatim. Native compaction, idle preparation, a summary or excerpts for a fresh session, `/context`, `/compact` and bounded recovery |
-| [0192](adr/0192-share-bots-when-starting-a-chat.md) | Share bots when starting a chat | proposed; share in New chat, manage existing access in Friends; superseded in part by 0195 |
+| [0192](adr/0192-share-bots-when-starting-a-chat.md) | Share bots when starting a chat | proposed; manage existing access in Friends; new grants superseded by 0195 and 0208 |
 | [0193](adr/0193-ask-a-friends-bot-one-to-one.md) | Ask a friend's bot one-to-one | proposed; Ask as yourself opens a separate bot chat; only confirmed questions go to its owner |
 | [0194](adr/0194-iphone-previews-on-a-development-lan.md) | iPhone previews on a development LAN | superseded by 0197 |
 | [0195](adr/0195-share-bots-in-friends.md) | Share bots in Friends | proposed; share selected bots with one friend without starting a chat; supersedes 0192 in part; instructions in New chat superseded by 0205 |

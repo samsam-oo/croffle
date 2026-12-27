@@ -1,6 +1,8 @@
 # 0203 — New chat starts fresh
 
 - Status: proposed
+- Item 1 superseded in part by [0208](0208-bots-for-this-chat-only.md)
+  (proposed): start a shared chat without reviewing grants.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner direction: start a new conversation even with the same group.

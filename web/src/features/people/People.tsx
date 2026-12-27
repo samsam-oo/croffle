@@ -271,13 +271,9 @@ export function usePeople(
             await change(
               async () => {
                 const id = await changeContacts(key, action);
-                if (
-                  action.op === "chat" &&
-                  action.share === undefined &&
-                  action.shares === undefined
-                ) {
+                if (action.op === "chat" || action.op === "expand") {
                   const snapshot = await rooms.refresh();
-                  if (action.direct) {
+                  if (action.op === "chat" && action.direct) {
                     // A room ID alone does not confirm the requested audience.
                     const local = snapshot?.rooms.find(
                       (item) => item.room.id === id,
@@ -301,8 +297,6 @@ export function usePeople(
                       throw invalid();
                   }
                 } else if (
-                  action.op === "chat" ||
-                  action.op === "expand" ||
                   action.op === "share" ||
                   action.op === "block" ||
                   action.op === "remove"

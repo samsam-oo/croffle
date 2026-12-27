@@ -153,7 +153,6 @@ export function PickerFrame({
   navigation,
   wide,
   disabled,
-  reviewing = false,
   rowCount,
   searchLabel,
   filter: {
@@ -178,7 +177,6 @@ export function PickerFrame({
   readonly navigation?: ReactNode;
   readonly wide: boolean;
   readonly disabled: boolean;
-  readonly reviewing?: boolean;
   readonly rowCount: number;
   readonly searchLabel: string;
   readonly filter: PickerSearch;
@@ -273,97 +271,92 @@ export function PickerFrame({
           </>
         )}
       </header>
-      {reviewing ? null : (
-        <>
-          <div
+      <div
+        className="
+          mx-4 mb-2 flex shrink-0 items-center gap-2
+          recipient-short:mb-1
+        "
+      >
+        <div className="relative flex min-w-0 flex-1 items-center">
+          <SearchIcon
+            aria-hidden="true"
             className="
-              mx-4 mb-2 flex shrink-0 items-center gap-2
-              recipient-short:mb-1
+              pointer-events-none absolute left-3 size-4 text-muted-foreground
             "
-          >
-            <div className="relative flex min-w-0 flex-1 items-center">
-              <SearchIcon
-                aria-hidden="true"
-                className="
-                  pointer-events-none absolute left-3 size-4
-                  text-muted-foreground
-                "
-              />
-              <Input
-                ref={search}
-                type="search"
-                aria-label={searchLabel}
-                aria-controls={listId}
-                placeholder={
-                  selectedOnly ? "Search all" : wide ? searchLabel : "Search"
-                }
-                autoComplete="off"
-                spellCheck={false}
-                disabled={disabled}
-                value={query}
-                onChange={(event) => {
-                  searchFor(event.target.value);
-                }}
-                onCompositionStart={() => {
-                  composition.current.active = true;
-                  composition.current.confirmed = false;
-                }}
-                onCompositionEnd={(event) => {
-                  const ime = composition.current;
-                  ime.active = false;
-                  // Safari may send the confirming Enter after compositionend.
-                  ime.endedAt = ime.confirmed
-                    ? Number.NEGATIVE_INFINITY
-                    : event.timeStamp;
-                }}
-                onKeyDown={inSearch}
-                className="recipient-search px-10"
-              />
-              {query !== "" ? (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Clear search"
-                  className="absolute right-1"
-                  disabled={disabled}
-                  onClick={continueSearch}
-                >
-                  <XIcon aria-hidden="true" className="size-4" />
-                </Button>
-              ) : null}
-            </div>
-            <Button
-              variant="secondary"
-              className="px-3 text-base"
-              aria-controls={listId}
-              aria-pressed={selectedOnly}
-              disabled={disabled || !hasSelection}
-              onClick={() => {
-                searchFor(selectedOnly ? "" : null);
-              }}
-            >
-              Selected
-            </Button>
-          </div>
-          <div
-            id={listId}
-            ref={list}
-            onKeyDown={(event) => {
-              moveInList(event, list.current);
+          />
+          <Input
+            ref={search}
+            type="search"
+            aria-label={searchLabel}
+            aria-controls={listId}
+            placeholder={
+              selectedOnly ? "Search all" : wide ? searchLabel : "Search"
+            }
+            autoComplete="off"
+            spellCheck={false}
+            disabled={disabled}
+            value={query}
+            onChange={(event) => {
+              searchFor(event.target.value);
             }}
-            className={cn(
-              `
-                min-h-12 flex-1 overflow-y-auto px-2 py-1
-                lg:overscroll-contain
-                recipient-short:max-lg:py-0
-              `,
-              !description && "recipient-short:max-lg:min-h-8",
-            )}
-          >
-            {rows}
-          </div>
-        </>
-      )}
+            onCompositionStart={() => {
+              composition.current.active = true;
+              composition.current.confirmed = false;
+            }}
+            onCompositionEnd={(event) => {
+              const ime = composition.current;
+              ime.active = false;
+              // Safari may send the confirming Enter after compositionend.
+              ime.endedAt = ime.confirmed
+                ? Number.NEGATIVE_INFINITY
+                : event.timeStamp;
+            }}
+            onKeyDown={inSearch}
+            className="recipient-search px-10"
+          />
+          {query !== "" ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Clear search"
+              className="absolute right-1"
+              disabled={disabled}
+              onClick={continueSearch}
+            >
+              <XIcon aria-hidden="true" className="size-4" />
+            </Button>
+          ) : null}
+        </div>
+        <Button
+          variant="secondary"
+          className="px-3 text-base"
+          aria-controls={listId}
+          aria-pressed={selectedOnly}
+          disabled={disabled || !hasSelection}
+          onClick={() => {
+            searchFor(selectedOnly ? "" : null);
+          }}
+        >
+          Selected
+        </Button>
+      </div>
+      <div
+        id={listId}
+        ref={list}
+        onKeyDown={(event) => {
+          moveInList(event, list.current);
+        }}
+        className={cn(
+          `
+            min-h-12 flex-1 overflow-y-auto px-2 py-1
+            lg:overscroll-contain
+            recipient-short:max-lg:py-0
+          `,
+          !description && "recipient-short:max-lg:min-h-8",
+        )}
+      >
+        {rows}
+      </div>
       {description ? (
         <DialogDescription
           className="
@@ -378,13 +371,9 @@ export function PickerFrame({
     </div>
   );
   const escape = (event: globalThis.KeyboardEvent) => {
-    if (
-      disabled ||
-      (!reviewing && composition.current.active) ||
-      composes(event)
-    ) {
+    if (disabled || composition.current.active || composes(event)) {
       event.preventDefault();
-    } else if (!reviewing && query !== "") {
+    } else if (query !== "") {
       event.preventDefault();
       continueSearch();
     }
@@ -396,7 +385,6 @@ export function PickerFrame({
           recipient-panel mx-auto flex min-h-0 w-full flex-col safe-bottom
           max-lg:flex-1
         "
-        data-reviewing={reviewing || undefined}
         onKeyDown={(event) => {
           if (event.key === "Escape") escape(event.nativeEvent);
         }}
@@ -434,7 +422,6 @@ export function PickerFrame({
         lg:w-full
         xl:w-full
       "
-      data-reviewing={reviewing || undefined}
       data-compact={compact}
       data-disclosure={description ? true : undefined}
     >
@@ -447,7 +434,6 @@ export function PickerFrame({
         recipient-panel detail-sheet-height
         focus:outline-none
       "
-      data-reviewing={reviewing || undefined}
       data-compact={compact}
       data-disclosure={description ? true : undefined}
       aria-busy={disabled}

@@ -1,5 +1,5 @@
-//! A local contact can read the shared timeline, not the other account's
-//! rules or its unshared bots. A grant is specific to the entire audience.
+//! A room can include a friend's bot without granting access to that bot
+//! elsewhere or revealing its owner's instructions.
 
 use serde_json::{Value, json};
 
@@ -28,6 +28,15 @@ fn room<'a>(snapshot: &'a Value, id: &Value) -> &'a Value {
         .iter()
         .find(|local| local["room"]["id"] == *id)
         .expect("room present")["room"]
+}
+
+fn member<'a>(timeline: &'a Value, owner: &Device) -> &'a Value {
+    timeline["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .find(|m| m["id"] == owner.user)
+        .expect("participant")
 }
 
 fn request(username: &str) -> Value {
@@ -152,62 +161,54 @@ fn share(peer: &Device, grants: &[&Value]) -> Value {
 }
 
 #[tokio::test]
-async fn chat_shares_only_the_callers_bot_with_the_confirmed_recipient() {
+async fn chat_rejects_obsolete_sharing_even_when_the_caller_owns_the_bot() {
     let (harness, _home) = start().await;
     let alice = Device::owner(&harness).await;
     let bob = alice.invite("bob").await;
-    let carol = alice.invite("carol").await;
     friends(&alice, &bob, "bob").await;
-    friends(&bob, &carol, "carol").await;
-    bob.bot("Planner").await;
-    let planner = &bob.get("/api/bots").await[0]["id"];
+    let [planner] = bots(&bob, ["Planner"]).await;
     let rule = "Keep the guest list private.";
     let mut chat = dm(&alice);
-    chat["share"] = Value::Null;
-    bob.deny(SOCIAL, &chat).await;
-    chat["share"] = json!({"users":[alice.user]});
-    bob.deny(SOCIAL, &chat).await;
     chat["bot_id"] = planner.clone();
-    for users in [
-        json!([alice.user, carol.user]),
-        json!([alice.user, bob.user]),
-        json!([alice.user, alice.user]),
-        json!(["owner"]),
-    ] {
-        chat["share"]["users"] = users;
-        bob.deny(SOCIAL, &chat).await;
+    bob.deny(SOCIAL, &chat).await;
+    let mut fresh = chat.clone();
+    fresh["fresh"] = json!(true);
+    for request in [&chat, &fresh] {
+        for (field, value) in [
+            ("share", Value::Null),
+            ("share", json!({"users":[alice.user]})),
+            ("share", json!({"users":[alice.user],"rules":rule})),
+            ("shares", json!([{"bot_id":planner,"users":[alice.user]}])),
+            (
+                "shares",
+                json!([{"bot_id":planner,"users":[alice.user],"rules":""}]),
+            ),
+            ("rules", json!(rule)),
+        ] {
+            let mut obsolete = request.clone();
+            obsolete[field] = value;
+            assert_eq!(bob.write(SOCIAL, &obsolete).await.status, 400);
+        }
     }
-    chat["share"]["users"] = json!([alice.user]);
-    for rules in ["", rule] {
-        let mut invalid = chat.clone();
-        invalid["share"]["rules"] = json!(rules);
-        bob.deny(SOCIAL, &invalid).await;
-    }
-    let oversized = grant(planner, false, &"가".repeat(1366));
+    // The number exists in Bob's workspace, not in Alice's.
+    let mut forged = dm(&bob);
+    forged["fresh"] = json!(true);
+    forged["bot_id"] = planner.clone();
+    alice.deny(SOCIAL, &forged).await;
+    forged["user"] = json!(bob.user);
+    alice.deny(SOCIAL, &forged).await;
+    let oversized = grant(&planner, false, &"가".repeat(1366));
     bob.deny(SOCIAL, &share(&alice, &[&oversized])).await;
-    let before = bob.get(SOCIAL).await;
-    for friend in [&alice, &carol] {
-        assert_eq!(contact(&before, friend)["sharing"], json!([]));
-    }
+    assert_eq!(
+        contact(&bob.get(SOCIAL).await, &alice)["sharing"],
+        json!([])
+    );
     assert_eq!(bob.get(PEOPLE).await["rooms"], json!([]));
 
-    // Alice has no bot, even though this number exists in Bob's workspace.
-    let mut forged = dm(&bob);
-    forged["bot_id"] = planner.clone();
-    forged["share"] = json!({"users":[bob.user]});
-    alice.deny(SOCIAL, &forged).await;
-
-    let created = bob.post(SOCIAL, &chat).await;
-    let after = bob.get(SOCIAL).await;
-    assert_eq!(
-        contact(&after, &alice)["sharing"],
-        json!([grant(planner, false, "")])
-    );
-    assert_eq!(contact(&carol.get(SOCIAL).await, &bob)["bots"], json!([]));
-
-    // Instructions added later in Friends stay private.
-    let edited = grant(planner, false, rule);
+    // Legacy chats still need standing access; instructions remain private.
+    let edited = grant(&planner, false, rule);
     bob.post(SOCIAL, &share(&alice, &[&edited])).await;
+    let created = bob.post(SOCIAL, &chat).await;
     assert_eq!(
         contact(&bob.get(SOCIAL).await, &alice)["sharing"],
         json!([edited])
@@ -233,24 +234,20 @@ async fn chat_shares_only_the_callers_bot_with_the_confirmed_recipient() {
 }
 
 #[tokio::test]
-async fn group_chat_commits_only_missing_grants_and_only_if_every_bot_can_join() {
+async fn fresh_chat_does_not_extend_another_owners_audience_or_grant_delegation() {
     let (harness, _home) = start().await;
     let (alice, bob, carol) = trio(&harness).await;
-    alice.bot("Scout").await;
-    alice.bot("Weather").await;
-    bob.bot("Planner").await;
-    let bots = alice.get("/api/bots").await;
-    let scout = &bots[0]["id"];
-    let weather = grant(&bots[1]["id"], true, "Forecasts only.");
-    let planner = &bob.get("/api/bots").await[0]["id"];
-    let dates = grant(planner, false, "Dates only.");
-    alice.post(SOCIAL, &share(&bob, &[&weather])).await;
+    let [scout, weather] = bots(&alice, ["Scout", "Weather"]).await;
+    let [planner] = bots(&bob, ["Planner"]).await;
+    assert_eq!(scout, planner);
+    let forecast = grant(&weather, true, "Forecasts only.");
+    let dates = grant(&planner, true, "Dates only.");
+    alice.post(SOCIAL, &share(&bob, &[&forecast])).await;
     bob.post(SOCIAL, &share(&alice, &[&dates])).await;
 
-    let mut group = json!({"op":"chat", "bot_id":scout, "title":"Trip", "members":[
+    let group = json!({"op":"chat", "fresh":true, "bot_id":scout, "title":"Trip", "members":[
         {"user":bob.user, "bot_id":planner}, {"user":carol.user, "bot_id":null}
-    ], "share":{"users":[bob.user,carol.user]}});
-    // Alice's consent cannot grant Bob's bot to Carol, even when IDs coincide.
+    ]});
     let before = alice.get(SOCIAL).await;
     alice.deny(SOCIAL, &group).await;
     assert_eq!(alice.get(SOCIAL).await, before);
@@ -261,35 +258,37 @@ async fn group_chat_commits_only_missing_grants_and_only_if_every_bot_can_join()
     assert_eq!(alice.get(PEOPLE).await["rooms"], json!([]));
 
     bob.post(SOCIAL, &share(&carol, &[&dates])).await;
-    group["share"]["users"] = json!([bob.user]);
-    assert_eq!(alice.write(SOCIAL, &group).await.status, 403);
-    assert_eq!(
-        contact(&alice.get(SOCIAL).await, &bob)["sharing"],
-        json!([weather])
-    );
-    group["share"]["users"] = json!([bob.user, carol.user]);
-    alice.post(SOCIAL, &group).await;
-    let shared = grant(scout, false, "");
+    let id = &alice.post(SOCIAL, &group).await["room"];
     let after = alice.get(SOCIAL).await;
-    assert_eq!(contact(&after, &bob)["sharing"], json!([shared, weather]));
-    assert_eq!(contact(&after, &carol)["sharing"], json!([shared]));
-
-    // A stale confirmation cannot replace Carol's rules or silently regrant Bob.
-    alice.post(SOCIAL, &share(&bob, &[&weather])).await;
-    let trails = grant(scout, true, "Trails only.");
-    alice.post(SOCIAL, &share(&carol, &[&trails])).await;
-    assert_eq!(alice.write(SOCIAL, &group).await.status, 409);
-    group.as_object_mut().expect("chat").remove("share");
-    alice.deny(SOCIAL, &group).await;
-    group["share"] = json!({"users":[bob.user]});
-    alice.post(SOCIAL, &group).await;
-    let updated = alice.get(SOCIAL).await;
-    assert_eq!(contact(&updated, &bob)["sharing"], json!([shared, weather]));
-    assert_eq!(contact(&updated, &carol)["sharing"], json!([trails]));
+    assert_eq!(contact(&after, &bob)["sharing"], json!([forecast]));
+    assert_eq!(contact(&after, &carol)["sharing"], json!([]));
     assert_eq!(
         contact(&bob.get(SOCIAL).await, &carol)["sharing"],
         json!([dates])
     );
+
+    // Neither a grant on another bot nor one in the other direction applies.
+    let brief = send(id, Some(&alice), "Have Planner ask Scout", true);
+    assert_eq!(bob.write(PEOPLE, &brief).await.status, 403);
+    let question = send(id, Some(&alice), "Any good trails?", false);
+    let mut forged = question.clone();
+    forged["author"] = json!(alice.user);
+    bob.deny(PEOPLE, &forged).await;
+    let mut forged = question.clone();
+    forged["author_bot"] = planner;
+    bob.deny(PEOPLE, &forged).await;
+    bob.post(PEOPLE, &question).await;
+    let view = carol.get(PEOPLE).await;
+    let [post] = room(&view, id)["messages"]
+        .as_array()
+        .expect("messages")
+        .as_slice()
+    else {
+        panic!("only Bob's own question should be visible")
+    };
+    assert_eq!(post["author"], bob.user);
+    assert_eq!(post["via_bot"], false);
+    assert_eq!(post["text"], question["text"]);
     finish(harness).await;
 }
 
@@ -351,7 +350,7 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
     assert_ne!(direct, people_only);
     let mut two_bots = ask.clone();
     two_bots["bot_id"] = mine.clone();
-    // Choosing one's own bot is not consent to share it with a friend.
+    // Legacy DM lookup cannot authorize the caller's bot.
     alice.deny(SOCIAL, &two_bots).await;
     let delegate = grant(mine, true, "Only ask about dates.");
     alice.post(SOCIAL, &share(&bob, &[&delegate])).await;

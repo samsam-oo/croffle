@@ -42,6 +42,7 @@ pub(crate) async fn chat(
         bot_id.into_iter().collect(),
         title,
         ChatMode::Shared,
+        Vec::new(),
     )
     .await
 }
@@ -126,11 +127,16 @@ async fn lock_users(
     Ok(names)
 }
 
+/// Only the acting account's workspace can supply new bot permissions.
+/// Return the selected bots that still need room-only access after seating.
 async fn admit(
     tx: &mut Transaction<'_, Postgres>,
     audience: &Audience<'_>,
     names: Vec<(String, String)>,
-) -> Result<Vec<Member>, Fault> {
+    actor: &str,
+    mut owned: Vec<(i64, String)>,
+    current: Option<&Timeline>,
+) -> Result<(Vec<Member>, Vec<i64>), Fault> {
     let Audience {
         users,
         owners,
@@ -146,33 +152,53 @@ async fn admit(
     if count != (users.len() * (users.len() - 1) / 2) as i64 {
         return Err(Fault::Forbidden);
     }
-    // A bot number is meaningful only together with its owner. The grant
-    // primary key gives at most one row per other participant for that pair.
-    let mut labels: Vec<(String, i64, String)> = sqlx::query_as(
-        "SELECT s.owner_id, s.bot_id, min(s.bot_name) FROM croffle.bot_shares s \
-         JOIN unnest($2::text[], $3::bigint[]) chosen(owner_id, bot_id) \
-           ON chosen.owner_id = s.owner_id AND chosen.bot_id = s.bot_id \
-         WHERE s.friend_id = ANY($1::text[]) GROUP BY s.owner_id, s.bot_id \
-         HAVING count(*) = cardinality($1) - 1 ORDER BY s.bot_id",
+    // The two grant sources are disjoint. Count every other participant
+    // for each (owner, bot), including bots with no directory entry at all.
+    let mut labels: Vec<(String, i64, Option<String>, bool)> = sqlx::query_as(
+        "SELECT b.owner_id, b.bot_id, min(s.bot_name), count(s.friend_id) = cardinality($1::text[]) - 1 \
+         FROM unnest($2::text[], $3::bigint[]) b(owner_id, bot_id) \
+         LEFT JOIN croffle.local_grants($4) s ON s.owner_id = b.owner_id AND s.bot_id = b.bot_id \
+           AND s.friend_id = ANY($1) GROUP BY b.owner_id, b.bot_id ORDER BY b.bot_id",
     )
     .bind(users)
     .bind(owners)
     .bind(bots)
+    .bind(current.filter(|r| !r.direct).map(|r| &r.id))
     .fetch_all(&mut **tx)
     .await?;
-    if labels.len() != bots.len() {
-        return Err(Fault::Forbidden);
-    }
+    let mut missing = Vec::new();
     let mut roster = Vec::with_capacity(users.len());
     for (id, name) in names {
-        let mut bots: Vec<_> = labels
-            .extract_if(.., |(owner, _, _)| *owner == id)
-            .map(|(_, id, name)| RoomBot {
-                id,
-                name,
+        let mut bots = Vec::new();
+        for (_, bot, label, granted) in labels.extract_if(.., |(owner, ..)| *owner == id) {
+            let selected = owned
+                .iter()
+                .position(|(number, _)| id == actor && *number == bot)
+                .map(|index| owned.swap_remove(index).1);
+            if !granted {
+                if selected.is_none() {
+                    return Err(Fault::Forbidden);
+                }
+                missing.push(bot);
+            }
+            // A different member can expand a room containing a bot with
+            // no standing shares. Its original label stays in that room.
+            let name = label.or(selected).or_else(|| {
+                let member = current?.members.iter().find(|m| m.id == id)?;
+                member.bot.clone().or_else(|| {
+                    member
+                        .bots
+                        .iter()
+                        .find(|b| b.id == bot)
+                        .map(|b| b.name.clone())
+                })
+            });
+            bots.push(RoomBot {
+                id: bot,
+                name: name.ok_or(Fault::Conflict)?,
                 allow_bots: false,
-            })
-            .collect();
+            });
+        }
         let bot = if bots.len() == 1 {
             bots.pop().map(|bot| bot.name)
         } else {
@@ -188,7 +214,34 @@ async fn admit(
             bots,
         });
     }
-    Ok(roster)
+    Ok((roster, missing))
+}
+
+/// Admission still holds every user lock. Never copy instructions or bot
+/// delegation into a room, or add permissions for a different owner.
+async fn grant_missing(
+    tx: &mut Transaction<'_, Postgres>,
+    room: &str,
+    actor: &str,
+    missing: &[i64],
+) -> Result<(), Fault> {
+    if missing.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO croffle.local_bot_access (room, owner_id, bot_id, friend_id) \
+         SELECT p.room, $2, b.id, p.user_id FROM croffle.local_members p \
+         CROSS JOIN unnest($3::bigint[]) b(id) \
+         WHERE p.room = $1 AND p.user_id <> $2 AND NOT EXISTS ( \
+             SELECT FROM croffle.local_grants($1) s WHERE s.owner_id = $2 \
+               AND s.bot_id = b.id AND s.friend_id = p.user_id)",
+    )
+    .bind(room)
+    .bind(actor)
+    .bind(missing)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 fn default_title(roster: &[Member], direct: bool) -> Result<String, Fault> {
@@ -234,7 +287,11 @@ pub(crate) async fn chat_bots(
     bot_ids: Vec<i64>,
     title: String,
     mode: ChatMode,
+    owned: Vec<(i64, String)>,
 ) -> Result<String, Fault> {
+    if mode != ChatMode::Fresh && !owned.is_empty() {
+        return Err(Fault::Invalid);
+    }
     let direct = mode == ChatMode::Direct;
     if direct
         && (!title.is_empty()
@@ -246,11 +303,12 @@ pub(crate) async fn chat_bots(
     if !title.is_empty() {
         policy::label(&title, 120)?;
     }
-    members.push((state.accounts.id().await?, bot_ids));
+    let me = state.accounts.id().await?;
+    members.push((me.clone(), bot_ids));
     normalize_roster(&mut members)?;
     let audience = Audience::new(&members);
     let names = lock_users(tx, &audience.users).await?;
-    let roster = admit(tx, &audience, names).await?;
+    let (roster, missing) = admit(tx, &audience, names, &me, owned, None).await?;
     let Audience {
         users,
         owners,
@@ -310,6 +368,7 @@ pub(crate) async fn chat_bots(
     .bind(&bots)
     .execute(&mut **tx)
     .await?;
+    grant_missing(tx, &timeline.id, &me, &missing).await?;
     Ok(timeline.id)
 }
 
@@ -573,7 +632,7 @@ async fn append_as(
          FROM croffle.local_members m WHERE m.room = $1 \
            AND (m.user_id <> $2 OR $3::bigint IS NULL \
                 OR (m.policy = $3 AND m.bot_id IS NOT DISTINCT FROM $4)) \
-           AND (SELECT count(*) FROM croffle.bot_shares s \
+           AND (SELECT count(*) FROM croffle.local_grants($6) s \
                 JOIN croffle.local_members p ON p.room = m.room AND p.user_id = s.friend_id \
                 WHERE s.owner_id = m.user_id AND s.bot_id = ANY(m.bot_ids)) \
                = cardinality(m.bot_ids) * $5 \
@@ -584,6 +643,8 @@ async fn append_as(
     .bind(local.and_then(|l| l.local_policy))
     .bind(local.and_then(|l| l.bot_id))
     .bind(timeline.members.len() as i64 - 1)
+    // Neither private Ask nor proposals from private turns can use room access.
+    .bind((local.is_some() && !timeline.direct).then_some(room))
     .fetch_all(&mut *db)
     .await?;
     project(&mut timeline, &members)?;
@@ -642,7 +703,7 @@ pub(in crate::people) async fn disclosure(
         "SELECT s.friend_id, s.rules FROM croffle.local_members m \
          JOIN croffle.local_rooms r ON r.id = m.room \
          JOIN croffle.local_members p ON p.room = m.room AND p.user_id <> m.user_id \
-         JOIN croffle.bot_shares s ON s.owner_id = m.user_id AND s.bot_id = $3 \
+         JOIN croffle.local_grants($5) s ON s.owner_id = m.user_id AND s.bot_id = $3 \
              AND s.friend_id = p.user_id \
          WHERE m.room = $1 AND m.user_id = $2 AND $3 = ANY(m.bot_ids) AND m.policy = $4 \
            AND r.status = 'active' ORDER BY s.friend_id",
@@ -651,6 +712,7 @@ pub(in crate::people) async fn disclosure(
     .bind(&me)
     .bind(bot)
     .bind(policy)
+    .bind((!local.room.direct).then_some(&local.room.id))
     .fetch_all(state.accounts.control())
     .await?;
     if rules.len() + 1 != local.room.members.len()
