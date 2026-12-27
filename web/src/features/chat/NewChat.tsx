@@ -104,7 +104,7 @@ function BotComposer({
 
 interface Picker {
   readonly original: Recipients;
-  readonly multiple: boolean;
+  readonly initial: Recipients;
 }
 
 /**
@@ -143,7 +143,6 @@ export function NewChat({
     }
   }, [picker]);
 
-  const multiple = picker?.multiple ?? false;
   const busy = engine.status === "online" && people?.busy === true;
   const cancel = () => {
     if (!busy) setPicker(null);
@@ -155,8 +154,7 @@ export function NewChat({
         engine={engine}
         labels={labels}
         people={people}
-        initial={multiple ? [] : to}
-        multiple={multiple}
+        initial={picker?.initial ?? to}
         privateDraft={drafts.has(NEW_SESSION)}
         wide={wide}
         onBack={lead === undefined ? undefined : cancel}
@@ -236,7 +234,7 @@ export function NewChat({
               disabled={draft.sending || busy}
               onClick={(event) => {
                 opener.current = event.currentTarget;
-                setPicker({ original: to, multiple: true });
+                setPicker({ original: to, initial: [] });
               }}
             >
               <UserPlus aria-hidden="true" className="size-4" />
@@ -252,7 +250,7 @@ export function NewChat({
               disabled={draft.sending || busy}
               onClick={(event) => {
                 opener.current = event.currentTarget;
-                setPicker({ original: to, multiple: false });
+                setPicker({ original: to, initial: to });
               }}
             >
               <span className="font-normal text-muted-foreground">To</span>{" "}

@@ -69,7 +69,7 @@
  * replies (the fake's `HOLD`), "Stop all replies" stops every reply of it
  * while another message to everyone, queued behind it, is still answered
  * by each. New chat from there is to croffle and Scout at once, both chosen
- * in To → Select multiple, which lists bots individually, never a saved group;
+ * in To, which lists bots individually, never a saved group;
  * its first message makes another chat, on its own from the
  * first. Neither sees the other's messages, and renaming one ("Team
  * notes") leaves the other's name alone.
@@ -91,8 +91,8 @@
  * Organize asks within the screen, and a tap elsewhere takes the question
  * back. New chat on
  * the list, with the group chat still the open one, is to both its bots and
- * shows the draft whole on the screen, its recipients too; a press on
- * croffle there makes it the only one.
+ * shows the draft whole on the screen, its recipients too; unchecking Scout
+ * and tapping Write message leaves just croffle.
  *
  * A reload on the wide screen then opens the chat used last and shows
  * every move as the engine saved it, and the run ends there with a chat of
@@ -684,19 +684,10 @@ async function recipientDialog(page) {
   return choices;
 }
 
-/** Opens the draft's choice of bots. */
+/** Opens To with the draft's recipients checked. */
 async function openRecipients(page) {
   await recipient(page).click();
   return recipientDialog(page);
-}
-
-/** Edits an existing private group without losing its recipients. */
-async function editGroup(page) {
-  const choices = await openRecipients(page);
-  await choices
-    .getByRole("button", { name: "Select multiple", exact: true })
-    .click();
-  return choices;
 }
 
 /** Starts a fresh selection without bringing along the private bot. */
@@ -707,24 +698,28 @@ async function addPeople(page) {
   return recipientDialog(page);
 }
 
+function botChoice(choices, name, checked) {
+  return choices.getByRole("checkbox", { name, exact: true, checked });
+}
+
 async function bothChosen(choices) {
   for (const bot of [LEAD, OTHER]) {
-    await visible(
-      choices.getByRole("button", {
-        name: `Remove ${bot}`,
-        exact: true,
-        pressed: true,
-      }),
-    );
+    await visible(botChoice(choices, bot, true));
   }
 }
 
-/** Sends the draft to the bot `name` alone. */
-async function pickRecipient(page, name) {
+function writeMessage(choices) {
+  return choices.getByRole("button", { name: "Write message", exact: true });
+}
+
+/** Replaces the draft's only recipient without sending its message. */
+async function pickRecipient(page, from, to) {
   const choices = await openRecipients(page);
-  await choices.getByRole("button", { name, exact: true }).click();
+  await botChoice(choices, from, true).click();
+  await botChoice(choices, to, false).click();
+  await writeMessage(choices).click();
   await gone(choices);
-  await visible(recipient(page, name));
+  await visible(recipient(page, to));
 }
 
 /**
@@ -904,7 +899,7 @@ export async function checkChatExplorer(page, kit) {
     (await message(page).inputValue()) === otherPrivate,
     "the draft lost its text while another chat was open",
   );
-  await pickRecipient(page, OTHER);
+  await pickRecipient(page, LEAD, OTHER);
   check(
     (await message(page).inputValue()) === otherPrivate,
     "picking a bot dropped the draft's text",
@@ -923,7 +918,7 @@ export async function checkChatExplorer(page, kit) {
   log("explorer: drafts make chats with either bot on their first message");
 
   // Chats of one bot are separate; one renamed by hand keeps its name.
-  await pickRecipient(page, LEAD);
+  await pickRecipient(page, OTHER, LEAD);
   const ideasTitle = await startChat(page, LEAD, "Trip ideas", "another chat");
   await none(
     "another chat's message in a new chat",
@@ -1272,16 +1267,12 @@ export async function checkChatExplorer(page, kit) {
   const draftField = await boxOf(message(page), "the draft's message field");
   const choices = await addPeople(page);
   for (const bot of [LEAD, OTHER]) {
-    await choices
-      .getByRole("button", { name: `Add ${bot}`, exact: true, pressed: false })
-      .click();
+    await botChoice(choices, bot, false).click();
   }
   await bothChosen(choices);
   await axe(page, "the recipients of a new chat");
   await screenshot(page, shots, "explorer-recipients");
-  await page
-    .getByRole("button", { name: "Write message", exact: true })
-    .click();
+  await writeMessage(choices).click();
   await gone(choices);
   await visible(recipient(page, BOTH));
   await noChoices(page, draftField, "a draft to two bots");
@@ -1610,12 +1601,12 @@ export async function checkChatExplorer(page, kit) {
   // No group outlives its chat: My bots offers each bot individually,
   // also by search, and the draft makes another chat.
   await openDraft(page, "a draft after a chat with both bots", BOTH);
-  const again = await editGroup(page);
+  const again = await openRecipients(page);
   await bothChosen(again);
   check(
     (await again
       .getByRole("list", { name: "My bots" })
-      .getByRole("button")
+      .getByRole("checkbox")
       .count()) === 2,
     "My bots should offer each bot once",
   );
@@ -1632,12 +1623,8 @@ export async function checkChatExplorer(page, kit) {
   );
   await botSearch.fill("");
   await bothChosen(again);
-  await again
-    .getByRole("button", { name: `Remove ${OTHER}`, exact: true })
-    .click();
-  await visible(
-    again.getByRole("button", { name: `Add ${OTHER}`, exact: true }),
-  );
+  await botChoice(again, OTHER, true).click();
+  await visible(botChoice(again, OTHER, false));
   await page.keyboard.press("Escape");
   await gone(again);
   await visible(recipient(page, BOTH));
@@ -2008,7 +1995,7 @@ export async function checkChatExplorer(page, kit) {
   // A new chat on a phone: its draft takes the list's place, whole on the
   // screen, and Back to chats leaves it; its first message makes the chat.
   // The group chat is still the open one behind the list, so the draft is
-  // to both its bots until croffle alone is picked.
+  // to both its bots until Scout is unchecked and the choice confirmed.
   await openDraft(page, "a new chat (narrow)", BOTH);
   await visible(back);
   await fits(page, "the draft of a new chat (narrow)");
@@ -2019,7 +2006,7 @@ export async function checkChatExplorer(page, kit) {
   await kit.inView(page, "a group draft on a phone", draftControls);
   await axe(page, "the draft of a new chat (narrow)");
   await screenshot(page, shots, "explorer-draft-narrow");
-  const narrowChoices = await editGroup(page);
+  const narrowChoices = await openRecipients(page);
   await bothChosen(narrowChoices);
   const narrowBotSearch = narrowChoices.getByRole("searchbox", {
     name: "Search friends and bots",
@@ -2029,21 +2016,12 @@ export async function checkChatExplorer(page, kit) {
     Recipients: narrowChoices,
     Search: narrowBotSearch,
     Cancel: narrowChoices.getByRole("button", { name: "Cancel", exact: true }),
-    Write: narrowChoices.getByRole("button", {
-      name: "Write message",
-      exact: true,
-    }),
+    Write: writeMessage(narrowChoices),
   };
   await kit.inView(page, "choosing recipients on a phone", editControls);
   const searchBox = await boxOf(narrowBotSearch, "the bot search (narrow)");
   await narrowBotSearch.fill(OTHER);
-  await visible(
-    narrowChoices.getByRole("button", {
-      name: `Remove ${OTHER}`,
-      exact: true,
-      pressed: true,
-    }),
-  );
+  await visible(botChoice(narrowChoices, OTHER, true));
   await sameBox(narrowBotSearch, searchBox, "searching for a bot on a phone");
   await narrowBotSearch.fill("no such bot");
   await visible(
@@ -2056,19 +2034,10 @@ export async function checkChatExplorer(page, kit) {
   );
   await narrowBotSearch.fill("");
   await bothChosen(narrowChoices);
-  await narrowChoices
-    .getByRole("button", { name: `Remove ${OTHER}`, exact: true })
-    .click();
-  await visible(
-    narrowChoices.getByRole("button", { name: `Add ${OTHER}`, exact: true }),
-  );
+  await botChoice(narrowChoices, OTHER, true).click();
+  await visible(botChoice(narrowChoices, OTHER, false));
   await sameBox(narrowBotSearch, searchBox, "removing a bot on a phone");
-  await narrowChoices
-    .getByRole("button", { name: `Add ${OTHER}`, exact: true })
-    .click();
-  await visible(
-    narrowChoices.getByRole("button", { name: `Remove ${OTHER}`, exact: true }),
-  );
+  await botChoice(narrowChoices, OTHER, false).click();
   await bothChosen(narrowChoices);
   await sameBox(narrowBotSearch, searchBox, "adding a bot on a phone");
   await fits(page, "the recipients of a new chat (narrow)");
@@ -2088,12 +2057,11 @@ export async function checkChatExplorer(page, kit) {
     await gone(narrowChoices);
     await visible(recipient(page, BOTH));
     const reopenedChoices = await openRecipients(page);
-    await touch.down(
-      reopenedChoices.getByRole("button", {
-        name: `${LEAD} Lead`,
-        exact: true,
-      }),
-    );
+    await bothChosen(reopenedChoices);
+    await touch.down(botChoice(reopenedChoices, OTHER, true));
+    await touch.up();
+    await visible(botChoice(reopenedChoices, OTHER, false));
+    await touch.down(writeMessage(reopenedChoices));
     await touch.up();
     await gone(reopenedChoices);
     await visible(recipient(page, LEAD));
