@@ -399,6 +399,38 @@ describe("New chat with friends", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { opener: "Add people", wide: true },
+    { opener: "To croffle, 테스트", wide: false },
+  ])(
+    "keeps croffle when unchecking 테스트 from $opener",
+    async ({ opener, wide }) => {
+      const { toggle, click, choose } = setup(
+        [
+          { ...mine, name: "croffle" },
+          { ...atlas, name: "테스트" },
+        ],
+        wide,
+      );
+      await click(opener);
+      if (opener === "Add people") {
+        await toggle("croffle");
+        await toggle("테스트");
+      }
+      expect(
+        screen.getByRole("checkbox", { name: "croffle", checked: true }),
+      ).toHaveAccessibleDescription("Lead");
+      await toggle("테스트", true);
+      expect(screen.getByRole("checkbox", { name: "croffle" })).toBeChecked();
+      await toggle("테스트");
+      await click("Selected");
+      await toggle("테스트", true);
+      expect(screen.getByRole("checkbox")).toHaveAccessibleName("croffle");
+      await click("Write message");
+      expect(choose).toHaveBeenCalledExactlyOnceWith([1]);
+    },
+  );
+
   it("prechecks the single To recipient and applies a switch only on Write message", async () => {
     const { toggle, click, choose, social } = setup([mine, atlas], true, [1]);
     await click("To Scout");
@@ -874,6 +906,38 @@ describe("New chat with friends", () => {
           { user: "l", bot_id: 2 },
         ],
         bot_id: 1,
+        title: "",
+      },
+      expect.any(Function),
+    );
+  });
+
+  it("backspaces mixed picks in reverse order and keeps the owner of a removed bot", async () => {
+    const { user, click, social } = setup([mine, atlas], true, [1]);
+    await click("To Scout");
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "atlas{Enter}@kai scout{Enter}");
+    expect(screen.getByRole("checkbox", { name: "Scout" })).not.toBeChecked();
+    await user.keyboard("scout{Enter}@lea{Enter}");
+
+    await user.keyboard("{Backspace}");
+    expect(
+      screen.getByRole("checkbox", { name: "Lea (@lea)" }),
+    ).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Scout" })).toBeChecked();
+    await user.keyboard("{Backspace}");
+    expect(screen.getByRole("checkbox", { name: "Scout" })).not.toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "Scout (bot of @kai)" }),
+    ).toBeChecked();
+    await user.keyboard("{Backspace}");
+    await click("Start new chat");
+    expect(social).toHaveBeenCalledExactlyOnceWith(
+      {
+        op: "chat",
+        fresh: true,
+        members: [{ user: "k", bot_id: null }],
+        bot_id: 2,
         title: "",
       },
       expect.any(Function),

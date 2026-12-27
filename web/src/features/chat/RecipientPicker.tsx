@@ -16,9 +16,10 @@ import { searchRecipients } from "./recipientSearch";
 import {
   friendRecipients,
   MAX_FRIENDS,
-  toggleFriend,
+  toggleRecipient,
   type FriendPick,
   type FriendRecipient,
+  type RecipientPick,
   type Recipients,
   type Selection,
 } from "./recipients";
@@ -100,27 +101,50 @@ export function RecipientPicker({
 }) {
   const { bots, tree } = engine;
   const contacts = people?.contacts;
-  const friends = useMemo(() => friendRecipients(contacts ?? []), [contacts]);
-  const [inherited, setInherited] = useState(initial);
-  const [picked, setPicked] = useState<Recipients>([]);
-  const [picks, setPicks] = useState<readonly FriendPick[]>([]);
+  const { friends, canGroup } = useMemo(() => {
+    const friends = friendRecipients(contacts ?? []);
+    const first = friends[0]?.friend.id;
+    return {
+      friends,
+      canGroup: friends.some(({ friend }) => friend.id !== first),
+    };
+  }, [contacts]);
+  const [{ inherited, explicit }, setSelection] = useState<Selection>(() => ({
+    inherited: initial,
+    explicit: [],
+  }));
   const [title, setTitle] = useState("");
-  const selected = useMemo(
-    () =>
-      picks.map<Selection>(
-        ({ key }) =>
-          friends.find((choice) => choice.key === key) ?? { key, friend: null },
-      ),
-    [picks, friends],
-  );
+  const { myBots, picks, friendCount } = useMemo(() => {
+    const myBots: number[] = [];
+    const picks: FriendPick[] = [];
+    let friendCount = 0;
+    for (const pick of explicit) {
+      if (typeof pick === "number") myBots.push(pick);
+      else {
+        picks.push(pick);
+        if (pick.botId === null) friendCount++;
+      }
+    }
+    return { myBots, picks, friendCount };
+  }, [explicit]);
+  if (friendCount < 2 && title !== "") setTitle("");
+  const { selected, revoked } = useMemo(() => {
+    const selected: FriendRecipient[] = [];
+    const revoked: FriendPick[] = [];
+    for (const pick of picks) {
+      const choice = friends.find((item) => item.key === pick.key);
+      if (choice) selected.push(choice);
+      else revoked.push(pick);
+    }
+    return { selected, revoked };
+  }, [picks, friends]);
   const shared = picks.length > 0;
   const disabled = engine.status === "online" && people?.busy === true;
-  const friendCount = picks.filter(({ botId }) => botId === null).length;
   const to = useMemo(() => {
-    if (inherited.length === 0) return picked;
-    if (picked.length === 0) return inherited;
-    return [...inherited, ...picked];
-  }, [inherited, picked]);
+    if (inherited.length === 0) return myBots;
+    if (myBots.length === 0) return inherited;
+    return [...inherited, ...myBots];
+  }, [inherited, myBots]);
   const botCount = to.length + picks.length - friendCount;
   const atLimit = friendCount >= MAX_FRIENDS;
   const botLimit = shared ? MAX_ROOM_BOTS : MAX_MEMBERS;
@@ -145,28 +169,10 @@ export function RecipientPicker({
       const bot = bots.find((item) => item.id === id);
       if (bot) mine.push(bot);
     }
-    return searchRecipients(
-      "",
-      selected.filter(
-        (choice): choice is FriendRecipient => choice.friend !== null,
-      ),
-      mine,
-      labels,
-    );
+    return searchRecipients("", selected, mine, labels);
   }, [selectedOnly, query, friends, bots, labels, selected, to]);
-  const select = (pick: FriendPick) => {
-    if (inherited.length > 0) setInherited([]);
-    const next = toggleFriend(picks, pick);
-    setPicks(next);
-    if (next.filter(({ botId }) => botId === null).length < 2) setTitle("");
-    continueSearch();
-  };
-  const removeBot = (id: number) => {
-    if (inherited.includes(id)) {
-      setInherited(inherited.filter((bot) => bot !== id));
-    } else {
-      setPicked(picked.filter((bot) => bot !== id));
-    }
+  const select = (pick: RecipientPick) => {
+    setSelection((current) => toggleRecipient(current, pick));
     continueSearch();
   };
   const addressKey = (key: "Backspace" | "Enter") => {
@@ -177,10 +183,8 @@ export function RecipientPicker({
         ?.click();
       return;
     }
-    const bot = to.at(-1);
-    const pick = picks.at(-1);
-    if (bot !== undefined) removeBot(bot);
-    else if (pick) select(pick);
+    const last = explicit.at(-1) ?? inherited.at(-1);
+    if (last !== undefined) select(last);
   };
 
   const choices = (title: string, rows: readonly FriendRecipient[]) =>
@@ -211,7 +215,11 @@ export function RecipientPicker({
                   ? handle(friend.username)
                   : `bot of ${handle(friend.username)}`
               }
-              note={removesBots ? "Removes their bots too" : undefined}
+              removesBots={
+                bot === null && (friend.bots.length > 0 || removesBots)
+                  ? removesBots
+                  : undefined
+              }
               checked={checked}
               disabled={
                 disabled ||
@@ -244,6 +252,7 @@ export function RecipientPicker({
       wide={wide}
       disabled={disabled}
       rowCount={rowCount}
+      canGroup={canGroup}
       searchLabel={SEARCH}
       filter={filter}
       onAddressKey={addressKey}
@@ -252,24 +261,21 @@ export function RecipientPicker({
         <>
           {query === "" ? (
             <>
-              {selected.map((choice, index) =>
-                choice.friend === null ? (
-                  <Unavailable
-                    key={choice.key}
-                    disabled={disabled}
-                    onRemove={() => {
-                      const pick = picks[index];
-                      if (pick) select(pick);
-                    }}
-                  />
-                ) : null,
-              )}
+              {revoked.map((pick) => (
+                <Unavailable
+                  key={pick.key}
+                  disabled={disabled}
+                  onRemove={() => {
+                    select(pick);
+                  }}
+                />
+              ))}
               {unavailable.map((id) => (
                 <Unavailable
                   key={id}
                   disabled={disabled}
                   onRemove={() => {
-                    removeBot(id);
+                    select(id);
                   }}
                 />
               ))}
@@ -299,15 +305,11 @@ export function RecipientPicker({
                     key={id}
                     label={labels.get(id) ?? name}
                     avatar={<BotAvatar name={name} botId={id} />}
-                    note={lead ? "Lead" : undefined}
+                    lead={lead}
                     checked={checked}
                     disabled={disabled || (!checked && botCount >= botLimit)}
                     onSelect={() => {
-                      if (checked) removeBot(id);
-                      else {
-                        setPicked([...picked, id]);
-                        continueSearch();
-                      }
+                      select(id);
                     }}
                   />
                 );
@@ -321,12 +323,12 @@ export function RecipientPicker({
       {shared &&
       botCount <= MAX_ROOM_BOTS &&
       people !== null &&
-      selected.every((choice) => choice.friend !== null) ? (
+      revoked.length === 0 ? (
         <SharedStart
           engineKey={engine.key}
           people={people}
           picks={picks}
-          bots={picked}
+          bots={myBots}
           unavailable={unavailable.length > 0}
           online={engine.status === "online"}
           onBack={onBack}

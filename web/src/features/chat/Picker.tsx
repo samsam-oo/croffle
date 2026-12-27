@@ -10,6 +10,7 @@ import {
 
 import { selectionFeedback } from "../../haptics";
 import {
+  Badge,
   BottomSheetContent,
   Button,
   cn,
@@ -27,7 +28,8 @@ export function PickerChoice({
   label,
   avatar,
   owner,
-  note,
+  lead,
+  removesBots,
   checked,
   disabled,
   onSelect,
@@ -35,7 +37,9 @@ export function PickerChoice({
   readonly label: string;
   readonly avatar: ReactNode;
   readonly owner?: string;
-  readonly note?: ReactNode;
+  /** False reserves the same space as true; omit for rows without that role. */
+  readonly lead?: boolean;
+  readonly removesBots?: boolean | undefined;
   readonly checked: boolean;
   readonly disabled: boolean;
   readonly onSelect: () => void;
@@ -54,7 +58,7 @@ export function PickerChoice({
         "
         role="checkbox"
         aria-checked={checked}
-        aria-describedby={note ? noteId : undefined}
+        aria-describedby={lead || removesBots ? noteId : undefined}
         title={label}
         disabled={disabled}
         onClick={() => {
@@ -68,7 +72,7 @@ export function PickerChoice({
             <PlainText text={label} strict />
           </bdi>{" "}
           {owner ? <span className="sr-only">({owner})</span> : null}
-          {owner || note ? (
+          {owner ? (
             <span
               aria-hidden="true"
               className="
@@ -76,15 +80,29 @@ export function PickerChoice({
               "
             >
               {owner}
-              {owner && note ? " · " : null}
-              {note ? (
-                <span id={noteId} aria-hidden="true">
-                  {note}
-                </span>
-              ) : null}
             </span>
           ) : null}
         </span>
+        {lead !== undefined ? (
+          <span aria-hidden="true" className="w-12 shrink-0 text-right">
+            {lead ? (
+              <Badge id={noteId} variant="secondary">
+                Lead
+              </Badge>
+            ) : null}
+          </span>
+        ) : removesBots !== undefined ? (
+          <span
+            id={noteId}
+            aria-hidden="true"
+            className="
+              w-20 shrink-0 text-right text-xs whitespace-normal
+              text-muted-foreground
+            "
+          >
+            {removesBots ? "Removes their bots too" : null}
+          </span>
+        ) : null}
         <span
           aria-hidden="true"
           className={cn(
@@ -129,7 +147,7 @@ export function usePickerSearch(
   };
   const continueSearch = () => {
     // Browsing without a query shouldn't raise the phone keyboard.
-    if (wide || query !== "") search.current?.focus();
+    if (wide || query !== "") search.current?.focus({ preventScroll: true });
     if (query !== "") searchFor("");
   };
   return {
@@ -154,6 +172,7 @@ export function PickerFrame({
   wide,
   disabled,
   rowCount,
+  canGroup,
   searchLabel,
   filter: {
     list,
@@ -178,6 +197,7 @@ export function PickerFrame({
   readonly wide: boolean;
   readonly disabled: boolean;
   readonly rowCount: number;
+  readonly canGroup?: boolean;
   readonly searchLabel: string;
   readonly filter: PickerSearch;
   /** New chat supports addressing by keyboard; sharing requires explicit checks. */
@@ -367,7 +387,13 @@ export function PickerFrame({
           {description}
         </DialogDescription>
       ) : null}
-      {children}
+      {description ? (
+        children
+      ) : (
+        <div className="flex recipient-actions shrink-0 flex-col justify-end">
+          {children}
+        </div>
+      )}
     </div>
   );
   const escape = (event: globalThis.KeyboardEvent) => {
@@ -385,6 +411,7 @@ export function PickerFrame({
           recipient-panel mx-auto flex min-h-0 w-full flex-col safe-bottom
           max-lg:flex-1
         "
+        data-group={canGroup ? true : undefined}
         onKeyDown={(event) => {
           if (event.key === "Escape") escape(event.nativeEvent);
         }}
@@ -397,7 +424,7 @@ export function PickerFrame({
   const content = {
     onOpenAutoFocus(event) {
       event.preventDefault();
-      if (wide) search.current?.focus();
+      if (wide) search.current?.focus({ preventScroll: true });
       else if (event.currentTarget instanceof HTMLElement)
         event.currentTarget.focus({ preventScroll: true });
     },
@@ -412,8 +439,11 @@ export function PickerFrame({
       if (disabled) event.preventDefault();
     },
   } satisfies DialogContentProps;
-  const compact =
-    rowCount <= 2 ? "small" : rowCount <= 4 ? "medium" : undefined;
+  const sizing = {
+    "data-rows": rowCount <= 4 ? Math.max(1, rowCount) : undefined,
+    "data-disclosure": description ? true : undefined,
+    "data-group": canGroup ? true : undefined,
+  };
   return wide ? (
     <DialogContent
       {...content}
@@ -422,8 +452,7 @@ export function PickerFrame({
         lg:w-full
         xl:w-full
       "
-      data-compact={compact}
-      data-disclosure={description ? true : undefined}
+      {...sizing}
     >
       {panel}
     </DialogContent>
@@ -434,8 +463,7 @@ export function PickerFrame({
         recipient-panel detail-sheet-height safe-bottom
         focus:outline-none
       "
-      data-compact={compact}
-      data-disclosure={description ? true : undefined}
+      {...sizing}
       aria-busy={disabled}
       onDismiss={onBack}
     >

@@ -821,23 +821,70 @@
   max-width: 36rem;
 }
 
-/* Size to the roster, not the filtered results. On mobile the sheet's
- * scrim already excludes the keyboard; the inline picker fills its pane. */
+/* Size to the roster, not the filtered results or current selection. Allow
+ * for the main action, a possible match and, with two friends, a name field.
+ * The latter two use compact controls with a half-rem gap. */
 @utility recipient-panel {
-  --picker-disclosure: 0rem;
+  --picker-main: 2.5rem;
+  --picker-option: 2.5rem;
+  --picker-name: 0rem;
+  --picker-padding: 1.5rem;
+  --picker-sheet: 0rem;
+  --picker-actions: calc(
+    1px + var(--picker-padding) + var(--picker-main) + var(--picker-option) +
+      var(--picker-name)
+  );
   height: 33rem;
   container: recipients / size;
 
-  &[data-disclosure] {
-    --picker-disclosure: 6rem;
+  @media (pointer: coarse) {
+    --picker-main: 2.75rem;
+    --picker-option: 3.25rem;
   }
 
-  &[data-compact="small"] {
-    height: calc(18rem + var(--picker-disclosure));
+  @media (width < 40rem), (height < 32rem) {
+    --picker-padding: 0.5rem;
   }
 
-  &[data-compact="medium"] {
-    height: calc(24rem + var(--picker-disclosure));
+  &[data-group] {
+    --picker-name: var(--picker-option);
+  }
+
+  &[data-variant="bottom-sheet"] {
+    --picker-sheet: calc(1.25rem + var(--bottom-gap));
+  }
+
+  /* Heading, search and list padding, then up to four two-line choices. */
+  &[data-rows] {
+    height: min(
+      33rem,
+      8.25rem + var(--picker-sheet) + var(--picker-list) + var(--picker-actions)
+    );
+  }
+
+  &[data-rows="1"] {
+    --picker-list: 3.25rem;
+  }
+
+  &[data-rows="2"] {
+    --picker-list: 6.5rem;
+  }
+
+  &[data-rows="3"] {
+    --picker-list: 9.75rem;
+  }
+
+  &[data-rows="4"] {
+    --picker-list: 13rem;
+  }
+
+  /* Share bots has a fixed disclosure instead of optional actions. */
+  &[data-rows][data-disclosure] {
+    height: 30rem;
+
+    &:is([data-rows="1"], [data-rows="2"]) {
+      height: 24rem;
+    }
   }
 
   @media (width >= 64rem) {
@@ -853,6 +900,12 @@
   &[aria-busy="true"] > [aria-hidden="true"] {
     pointer-events: none;
   }
+}
+
+/* Keep the list's scroll range even when a late match appears or disappears.
+ * Over a keyboard, give up unused space before hiding the last visible row. */
+@utility recipient-actions {
+  min-height: min(var(--picker-actions), max(0px, 100% - 7rem));
 }
 
 @custom-variant recipient-short {
