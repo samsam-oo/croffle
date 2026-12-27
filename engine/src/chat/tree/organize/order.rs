@@ -25,7 +25,8 @@ const PARENTS: &str = concat!(
      SELECT 1, f.id, f.parent_id FROM croffle.chat_folders f \
      WHERE $1 OR NOT EXISTS (SELECT 1 FROM hidden WHERE id = f.id) \
      UNION ALL \
-     SELECT 2, roster_id, NULL FROM croffle.roster_rooms",
+     SELECT 2, r.roster_id, r.folder_id FROM croffle.roster_rooms r \
+     WHERE $1 OR NOT EXISTS (SELECT 1 FROM hidden WHERE id = r.folder_id)",
 );
 
 /// Chats, folders and rooms can all share an ID.

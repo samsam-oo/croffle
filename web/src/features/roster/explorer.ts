@@ -130,8 +130,7 @@ export function archiveIndex(folders: readonly ChatFolder[]): ArchiveIndex {
 
 /**
  * Where a row shows: pinned, at the root, or in the folder of this ID.
- * Rooms stay at the root. A pinned chat shows only as pinned and returns
- * to its folder once unpinned.
+ * Only bot chats may be pinned. They return to their folder once unpinned.
  */
 export type Section = "pinned" | "loose" | number;
 
@@ -185,14 +184,21 @@ export function explore(
     add({ kind: "chat", id: chat.id });
   }
   // The tree and the people poll arrive separately. Only their intersection
-  // has both a visible row and an ID we can use for reordering.
+  // has both a visible row and a private ID we can use for moving it.
   const rooms = new Map<number, SharedThread>();
+  const roomFolders = new Map<number, number>();
   if (tree.rooms !== undefined && threads !== undefined) {
     const byRoom = new Map<string, number>();
-    for (const { id, roomId } of tree.rooms) byRoom.set(roomId, id);
+    for (const { id, roomId, folderId } of tree.rooms) {
+      if (folderId !== undefined) {
+        if (hiddenFolder(folderId)) continue;
+        if (folders.has(folderId)) roomFolders.set(id, folderId);
+      }
+      byRoom.set(roomId, id);
+    }
     for (const thread of threads) {
       const id = byRoom.get(thread.id);
-      if (id === undefined) continue;
+      if (id === undefined || thread.closed) continue;
       rooms.set(id, thread);
       add({ kind: "room", id });
     }
@@ -200,7 +206,9 @@ export function explore(
   shown.sort((a, b) => a.at - b.at || b.item.id - a.item.id);
 
   const sectionOf = (item: ChatRoot): Section | null => {
-    if (item.kind === "room") return rooms.has(item.id) ? "loose" : null;
+    if (item.kind === "room") {
+      return rooms.has(item.id) ? (roomFolders.get(item.id) ?? "loose") : null;
+    }
     if (item.kind === "folder") {
       const folder = folders.get(item.id);
       return folder === undefined ? null : (folder.parentId ?? "loose");
@@ -295,7 +303,7 @@ export function landingChanges(
   const from = explorer.sectionOf(item);
   if (
     from === null ||
-    (item.kind === "folder" && section === "pinned") ||
+    (item.kind !== "chat" && section === "pinned") ||
     (typeof section === "number" && !explorer.folders.has(section)) ||
     (beside !== null &&
       (sameItem(beside, item) || explorer.sectionOf(beside) !== section))
@@ -304,10 +312,11 @@ export function landingChanges(
   }
   const changes: TreeChange[] = [];
   if (from !== section) {
-    if (item.kind === "room") return [];
     const folder = typeof section === "number" ? section : null;
-    if (item.kind === "folder") {
-      if (!explorer.canMoveFolder(item.id, folder)) return [];
+    if (item.kind !== "chat") {
+      if (item.kind === "folder" && !explorer.canMoveFolder(item.id, folder)) {
+        return [];
+      }
       changes.push({
         op: "move",
         kind: item.kind,
@@ -332,19 +341,20 @@ export function landingChanges(
     }
   }
   if (beside !== null) {
-    const items = explorer.items(section);
-    const at = items.findIndex((each) => sameItem(each, item));
-    const to = items.findIndex((each) => sameItem(each, beside));
-    if (at < 0 || to - (at < to ? 1 : 0) + (after ? 1 : 0) !== at) {
-      changes.push({
-        op: "reorder",
-        kind: item.kind,
-        id: item.id,
-        target_kind: beside.kind,
-        target_id: beside.id,
-        after,
-      });
+    if (from === section) {
+      const items = explorer.items(section);
+      const at = items.findIndex((each) => sameItem(each, item));
+      const neighbor = items[at + (after ? -1 : 1)];
+      if (neighbor !== undefined && sameItem(neighbor, beside)) return [];
     }
+    changes.push({
+      op: "reorder",
+      kind: item.kind,
+      id: item.id,
+      target_kind: beside.kind,
+      target_id: beside.id,
+      after,
+    });
   }
   return changes;
 }

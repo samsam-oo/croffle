@@ -326,6 +326,7 @@ export function RecipientPicker({
       revoked.length === 0 ? (
         <SharedStart
           engineKey={engine.key}
+          tree={tree}
           people={people}
           picks={picks}
           bots={myBots}

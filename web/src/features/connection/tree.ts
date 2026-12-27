@@ -117,6 +117,17 @@ export function place(tree: ChatTree, change: Placement): ChatTree {
     arranged.splice(to, 0, item);
     return { ...tree, order: arranged };
   }
+  if (change.op === "move" && change.kind === "room") {
+    const { id, folder_id: folderId } = change;
+    if (!tree.rooms) return tree;
+    const at = tree.rooms.findIndex((room) => room.id === id);
+    const room = tree.rooms[at];
+    if (!room || (room.folderId ?? null) === folderId) return tree;
+    const rooms = tree.rooms.slice();
+    rooms[at] =
+      folderId === null ? { id, roomId: room.roomId } : { ...room, folderId };
+    return { ...tree, rooms };
+  }
   if (change.op === "move" && change.kind === "folder") {
     const { id, folder_id: parentId } = change;
     const at = tree.folders.findIndex((folder) => folder.id === id);
@@ -238,7 +249,7 @@ export function checkChange(change: TreeChange): TreeChange | null {
             after: change.after,
           };
     case "move":
-      return !isKind(change.kind) ||
+      return !isOrderKind(change.kind) ||
         !isId(change.id) ||
         !isPlace(change.folder_id) ||
         (change.kind === "folder" && change.id === change.folder_id)

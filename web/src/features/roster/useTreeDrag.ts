@@ -45,7 +45,8 @@ export type Mark = "before" | "after" | "into";
 
 /**
  * The row button starts pointer and long-press drags and takes keyboard
- * commands. Its key also marks the whole line and the gap below a folder.
+ * commands. Its key also marks the line, an empty folder's contents and
+ * the gap below a folder.
  */
 export interface TreeDragProps {
   readonly onPointerDown?: (event: PointerEvent<HTMLElement>) => void;
@@ -129,7 +130,7 @@ function targetsIn(
   return {
     list,
     lines: list.querySelectorAll<HTMLElement>(
-      '[data-drop-line]:not([data-drop-line=""]), [data-drop-after], [data-pin-target]',
+      '[data-drop-line]:not([data-drop-line=""]), [data-drop-into], [data-drop-after], [data-pin-target]',
     ),
     above: items[at - 1],
     below: items[at + 1],
@@ -137,15 +138,10 @@ function targetsIn(
 }
 
 /** Unless filing, the center of an adjacent row means crossing it. */
-function markAt(
-  { above, below }: Targets,
-  at: number,
-  held: ChatRoot,
-  item: ChatRoot,
-): Mark {
+function markAt({ above, below }: Targets, at: number, item: ChatRoot): Mark {
   if (at < 1 / 3) return "before";
   if (at >= 2 / 3) return "after";
-  if (item.kind === "folder" && held.kind !== "room") return "into";
+  if (item.kind === "folder") return "into";
   if (above?.kind === item.kind && above.id === item.id) return "before";
   if (below?.kind === item.kind && below.id === item.id) return "after";
   return at < 0.5 ? "before" : "after";
@@ -153,12 +149,10 @@ function markAt(
 
 /**
  * Paste into a folder, or out of it on the folder it is in already;
- * otherwise paste below the row. Rooms always paste below.
+ * otherwise paste below the row.
  */
 function pasteMark(explorer: Explorer, held: ChatRoot, item: ChatRoot): Mark {
-  return item.kind === "folder" &&
-    held.kind !== "room" &&
-    explorer.sectionOf(held) !== item.id
+  return item.kind === "folder" && explorer.sectionOf(held) !== item.id
     ? "into"
     : "after";
 }
@@ -257,14 +251,20 @@ function spotAt(
       ? pinned
       : null;
   }
+  const into = under.dataset["dropInto"];
   const gap = under.dataset["dropAfter"];
-  const key = gap ?? under.dataset["dropLine"];
+  const key = into ?? gap ?? under.dataset["dropLine"];
   if (key === undefined) return null;
   const sameRow =
     typeof previous === "object" && previous?.key === key ? previous : null;
   const item = sameRow?.item ?? keyItem(key);
   if (item === null) return null;
-  const mark = gap === undefined ? markAt(targets, at, held, item) : "after";
+  const mark =
+    into !== undefined
+      ? "into"
+      : gap !== undefined
+        ? "after"
+        : markAt(targets, at, item);
   if (sameRow?.mark === mark) return sameRow;
   return changesOn(explorer, held, item, mark).length === 0
     ? null
@@ -319,7 +319,7 @@ function placeOf(items: readonly ChatRoot[], item: ChatRoot): number {
  * Moves chats, folders and rooms by dragging: a mouse or pen after a
  * small movement, a finger after a long press (a quick swipe still scrolls).
  * A drop lands above or below the row it rests on, in that row's section,
- * or in a folder on its middle third (except rooms). On an area marked by
+ * or in a folder on its middle third. On an area marked by
  * `bindPin` a chat is only pinned or unpinned. An item resting on a
  * collapsed folder opens it after a moment. The keyboard cuts the focused
  * row with Ctrl/Cmd+X and pastes it on another with Ctrl/Cmd+V (see
@@ -774,9 +774,7 @@ export function useTreeDrag({
           setSpot(null);
           const title = titleOf(explorer, item) ?? "this item";
           setAnnouncement(
-            item.kind === "room"
-              ? `Cut ${title}. Press ${PASTE} on another top-level row to move it below, or Escape to cancel.`
-              : `Cut ${title}. Press ${PASTE} on a folder to move it there, on the folder it is in to take it out, or on another row to move it below, or Escape to cancel.`,
+            `Cut ${title}. Press ${PASTE} on a folder to move it there, on the folder it is in to take it out, or on another row to move it below, or Escape to cancel.`,
           );
         } else if (letter === "v" && live?.by === "keys") {
           event.preventDefault();

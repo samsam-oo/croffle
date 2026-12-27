@@ -1067,7 +1067,19 @@ describe("Friends", () => {
         expect(suggestion).toHaveTextContent("Open existing chat");
         expect(start).toBeEnabled();
         expect(sent).toEqual([]);
-        await user.click(resume ? suggestion : start);
+        if (resume) {
+          update({
+            tree: {
+              ...TREE,
+              folders: [{ id: 7, title: "Work", archived: true }],
+              rooms: [{ id: 1, roomId: existing.id, folderId: 7 }],
+            },
+          });
+          expect(screen.queryByRole("button", open)).toBeNull();
+          expect(start).toBeEnabled();
+          update({ tree: TREE });
+        }
+        await user.click(resume ? screen.getByRole("button", open) : start);
       }
       expect(lookups).toEqual([
         {
@@ -1248,6 +1260,35 @@ describe("Friends", () => {
       ).toBeNull();
     },
   );
+
+  it("hides an open shared chat until its ancestor folder is restored", async () => {
+    stubViewport(true);
+    const tree = (archived: boolean): ChatTree => ({
+      ...TREE,
+      folders: [
+        { id: 1, title: "Work", archived },
+        { id: 2, title: "Plans", parentId: 1, archived: false },
+      ],
+      rooms: [{ id: 1, roomId: shared, folderId: 2 }],
+    });
+    fake.set(makeEngine({ tree: tree(false) }));
+    vi.stubGlobal("fetch", (path: string) =>
+      path === "/api/people"
+        ? Promise.resolve(friendChat([]))
+        : directory(path),
+    );
+    window.history.replaceState(null, "", `/chats/shared/${shared}`);
+    render(<App />);
+    const messages = { name: "Room messages" };
+    expect(await screen.findByRole("log", messages)).toBeVisible();
+    update({ tree: tree(true) });
+    expect(screen.queryByRole("log", messages)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Open archived chats" }),
+    ).toBeVisible();
+    update({ tree: tree(false) });
+    expect(await screen.findByRole("log", messages)).toBeVisible();
+  });
 
   it("searches a shared chat by handle and marks new messages read on opening it", async () => {
     stubViewport(false);

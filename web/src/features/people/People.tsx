@@ -11,12 +11,13 @@ import {
 import { flushSync } from "react-dom";
 
 import { Button, cn, Tooltip } from "../../ui";
-import type { Bot, Engine } from "../connection";
+import type { Bot, ChatTree, Engine } from "../connection";
 import { getFederation } from "../connection/federation";
 import { invalid } from "../connection/http";
 import type { Item } from "../inbox/api";
 import { ChatNotifications } from "../inbox/preferences";
 import { botLabels } from "../labels";
+import { archiveIndex } from "../roster/explorer";
 import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
 import { currentRoute, navigate, useRouteParam } from "../shell/navigation";
 import { validDomain } from "./address";
@@ -78,7 +79,17 @@ export function openThread(id: string) {
   show(`shared/${id}`);
 }
 
+/** A shared link or suggestion can arrive independently of the roster. */
+export function roomInArchive(tree: ChatTree | undefined, id: string): boolean {
+  if (tree === undefined) return false;
+  const folder = tree.rooms?.find((room) => room.roomId === id)?.folderId;
+  return (
+    folder !== undefined && archiveIndex(tree.folders).hiddenFolder(folder)
+  );
+}
+
 interface PeopleView {
+  archived: boolean;
   active: boolean;
   room: string | null;
   local: Local | null;
@@ -147,11 +158,17 @@ export function usePeople(
           null),
     [rooms.data, candidate],
   );
-  // Only live conversations keep a draft behind the list.
-  const dismiss =
-    route === "list" &&
+  // Only visible live conversations keep a draft behind the list. Closed
+  // history still opens when the tree is a poll behind the room status.
+  const history =
     current !== null &&
     (isDirectReview(current) || current.room.status === "closed");
+  const archived = useMemo(
+    () =>
+      !history && candidate !== null && roomInArchive(engine.tree, candidate),
+    [candidate, engine.tree, history],
+  );
+  const dismiss = archived || (route === "list" && history);
   const local = dismiss ? null : current;
   const room = dismiss ? null : candidate;
   const [inbox, setInbox] = useState<string | null>(
@@ -171,7 +188,11 @@ export function usePeople(
     readDomain,
   );
   const social = usePoll(key, online, directory, contacts);
-  const threads = useThreads(rooms.data, social.data, exposed ? opened : null);
+  const threads = useThreads(
+    rooms.data,
+    social.data,
+    exposed && !archived ? opened : null,
+  );
   const [pendingWrite, setPendingWrite] = useState<{
     sendingTo: string | null;
   } | null>(null);
@@ -406,6 +427,7 @@ export function usePeople(
     active,
     room,
     local,
+    archived: archived && opened !== null,
     destination,
     route,
     threads,

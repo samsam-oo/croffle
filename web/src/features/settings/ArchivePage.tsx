@@ -25,7 +25,7 @@ import { navigate } from "../shell/navigation";
 /** The DOM id Settings search jumps to. */
 export const ARCHIVE_ID = "archived-chats";
 
-/** Shared history belongs to the workspace, not the restorable chat tree. */
+/** Closed history remains readable, not restorable with a folder. */
 export const ClosedChats = createContext<
   readonly Pick<SharedThread, "id" | "title">[]
 >([]);
@@ -48,7 +48,11 @@ interface Archived {
  * its contents except for archived items, which are then listed here.
  * Unused primary chats stay out of both lists.
  */
-function archivedIn(tree: ChatTree, bots: readonly Bot[]): Archived[] {
+function archivedIn(
+  tree: ChatTree,
+  bots: readonly Bot[],
+  closed: readonly Pick<SharedThread, "id">[],
+): Archived[] {
   const folders = new Map(tree.folders.map((folder) => [folder.id, folder]));
   const { archivedBy, hiddenFolder } = archiveIndex(tree.folders);
   const location = (id: number | null | undefined) => {
@@ -59,6 +63,13 @@ function archivedIn(tree: ChatTree, bots: readonly Bot[]): Archived[] {
   const names = botLabels(bots);
   /** How many chats return with each archived folder. */
   const returning = new Map<number, number>();
+  // The people poll can report a closure before the next tree snapshot.
+  for (const room of tree.rooms ?? []) {
+    const folder = archivedBy(room.folderId ?? null);
+    if (folder !== undefined && !closed.some(({ id }) => id === room.roomId)) {
+      returning.set(folder, (returning.get(folder) ?? 0) + 1);
+    }
+  }
   const chats: Archived[] = [];
   const recent = tree.chats.toSorted(
     (a, b) => b.activity - a.activity || b.id - a.id,
@@ -133,8 +144,8 @@ export function ArchivePage({
   const closed = useContext(ClosedChats);
 
   const items = useMemo(
-    () => (tree === undefined ? [] : archivedIn(tree, bots)),
-    [tree, bots],
+    () => (tree === undefined ? [] : archivedIn(tree, bots, closed)),
+    [tree, bots, closed],
   );
   const canRestore = online && changeTree !== undefined;
 

@@ -22,8 +22,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use super::super::checked;
-use super::{CATCH_ALLS, Group, Loose, MIN_FILED};
+use super::{CATCH_ALLS, Folders, Group, Loose, MIN_FILED};
 
 /// Fewest letters of a word that is not Korean.
 const MIN_LETTERS: usize = 3;
@@ -156,9 +155,11 @@ impl Topic<'_, '_> {
 }
 
 /// Adds to `groups` folders for those of `chats` in none of them yet. The
-/// chats' titles have passed [`checked`].
+/// chats' titles have passed [`crate::chat::tree::checked`]. Resolve shared
+/// words just like a title from the helper, never guessing between branches.
 pub(super) fn supplement<'a>(
     chats: impl IntoIterator<Item = &'a Loose>,
+    folders: &'a Folders,
     groups: &mut Vec<Group<'a>>,
 ) {
     let filed: HashSet<i64> = groups
@@ -192,12 +193,8 @@ pub(super) fn supplement<'a>(
     for several in [true, false] {
         while let Some((title, chats)) = strongest(&free, several) {
             free.retain(|topic| !chats.iter().any(|(id, _)| *id == topic.chat.0));
-            if checked(&title).is_ok() {
-                groups.push(Group {
-                    title,
-                    existing: false,
-                    chats,
-                });
+            if let Ok(Some(destination)) = folders.named(&title) {
+                groups.push(Group { destination, chats });
             }
         }
     }
@@ -560,12 +557,13 @@ mod tests {
     fn folders(titles: &[&str]) -> Vec<(String, Vec<i64>)> {
         let chats = loose(titles);
         let mut groups = Vec::new();
-        supplement(&chats, &mut groups);
+        let existing = super::super::folders::sample(&[], &[]);
+        supplement(&chats, &existing, &mut groups);
         groups
             .into_iter()
             .map(|group| {
                 let ids = group.chats.iter().map(|(id, _)| *id).collect();
-                (group.title, ids)
+                (group.destination.title().to_owned(), ids)
             })
             .collect()
     }
@@ -767,20 +765,30 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_topic_cannot_choose_between_two_branches() {
+        let chats = loose(&["Garden fence", "Garden pond"]);
+        let existing =
+            super::super::folders::sample(&[&["Home", "Garden"], &["Work", "Garden"]], &[]);
+        let mut groups = Vec::new();
+        supplement(&chats, &existing, &mut groups);
+        assert!(groups.is_empty());
+    }
+
+    #[test]
     fn leaves_the_model_s_groups_alone() {
         let chats = loose(&["Garden fence", "Garden shed", "Garden pond", "Garden path"]);
         let mut groups = vec![Group {
-            title: "Building".to_owned(),
-            existing: false,
+            destination: super::super::Destination::New("Building".to_owned()),
             chats: vec![&chats[0], &chats[1]],
         }];
-        supplement(&chats, &mut groups);
+        let existing = super::super::folders::sample(&[&["Home", "GARDEN"]], &[]);
+        supplement(&chats, &existing, &mut groups);
         let ids: Vec<Vec<i64>> = groups
             .iter()
             .map(|group| group.chats.iter().map(|(id, _)| *id).collect())
             .collect();
         assert_eq!(ids, [[1, 2], [3, 4]]);
-        assert_eq!(groups[0].title, "Building");
-        assert_eq!(groups[1].title, "Garden");
+        assert_eq!(groups[0].destination.title(), "Building");
+        assert_eq!(groups[1].destination.title(), "GARDEN");
     }
 }

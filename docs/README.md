@@ -73,11 +73,15 @@ an undo, both run by one
 helper model per workspace from Settings → General and not tried with a real
 AI CLI; the first press expands the button to the left to show "Organize",
 which then runs only on a separate press (Escape, outside press,
-or blur cancels). The helper gets chat and folder titles, bot names, short
+or blur cancels). The helper gets chat titles, folder paths, bot names, short
 excerpts, chat topics and keywords from titles of chats already in folders.
-Without the helper, Organize matches shared title words. It files into
-top-level folders only and puts folders before chats at every level
-below pins. Undo also covers changes to order alone.
+Without the helper, Organize matches shared title words. It can reuse
+folders up to eight levels deep but creates only top-level folders.
+It puts folders before chats at every level
+below pins. Shared rooms can be moved into and out of any folder by
+hand. Organize keeps them in place relative to sibling chats after
+filing and never sends them to the helper. Undo also covers changes to
+order alone.
 The successful "Undo" notice has a bottom progress strip that shrinks and
 disappears after six seconds, paused on hover or focus; archive and no-match
 notice timing is unchanged.
@@ -466,6 +470,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0221](adr/0221-closed-shared-chats.md) | Closed shared chats | proposed; leave in one tap from Chat details, view history in Archived chats |
 | [0222](adr/0222-private-order-for-shared-rooms.md) | Private order for shared rooms | proposed; reorder rooms among top-level chats and folders across one account's devices |
 | [0223](adr/0223-asking-through-your-bot.md) | Asking through your bot | proposed; shared and room-only bots take questions through another person's bot without separate permission. Supersedes parts of 0159, 0163, 0167, 0190, 0192, 0195, 0208 and 0209 |
+| [0224](adr/0224-private-folders-for-shared-rooms.md) | Private folders for shared rooms | proposed; supersedes only the top-level restriction in 0222; move rooms into and out of nested folders and hide them with archived folders |
+| [0225](adr/0225-organize-into-existing-subfolders.md) | Organize into existing subfolders | proposed; supersedes only the top-level filing restriction in 0211; match loose bot chats to existing paths up to eight levels deep |
 | [0226](adr/0226-sharing-without-private-instructions.md) | Sharing without private instructions | proposed; set limits in your own bot harness. Removes private instructions, previews and standing approvals. Supersedes parts of 0159, 0163, 0190, 0192, 0193, 0195, 0198, 0205, 0208, 0220 and 0223 |
 
 ## Adding an ADR

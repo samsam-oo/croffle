@@ -381,7 +381,13 @@ function arrangement(
       throw invalid();
     }
     roomIds.add(roomId);
-    return { id: rosterId, roomId };
+    return {
+      id: rosterId,
+      roomId,
+      ...(fields["folder_id"] === undefined
+        ? {}
+        : { folderId: id(fields["folder_id"]) }),
+    };
   });
   return { order, rooms };
 }

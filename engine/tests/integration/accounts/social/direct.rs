@@ -91,13 +91,13 @@ async fn profile_grants_are_atomic_and_only_open_a_chat_when_the_friend_asks() {
 async fn room_order_is_private_and_excludes_bot_owner_and_closed_replicas() {
     const TREE: &str = "/api/chat/tree";
     let (harness, _home) = start().await;
-    let alice = Device::owner(&harness).await;
-    let bob = alice.invite("bob").await;
-    friends(&alice, &bob, "bob").await;
+    let (alice, bob, carol) = trio(&harness).await;
     let [guide] = bots(&alice, ["Guide"]).await;
     alice.post(SOCIAL, &grant(&bob, &[&guide])).await;
     let hidden = &bob.post(SOCIAL, &direct(&alice, &guide)).await["room"];
-    let shared = &alice.post(SOCIAL, &dm(&bob)).await["room"];
+    let group = json!({"op":"chat","fresh":true,"title":"Trip","bot_id":null,
+        "members":[{"user":bob.user,"bot_id":null},{"user":carol.user,"bot_id":null}]});
+    let shared = &alice.post(SOCIAL, &group).await["room"];
     bob.post(PEOPLE, &send(shared, None, "See you", false))
         .await;
     let history = alice.get(PEOPLE).await;
@@ -117,7 +117,9 @@ async fn room_order_is_private_and_excludes_bot_owner_and_closed_replicas() {
             .expect("answering replica");
     let move_room = |room: &Value| json!({"op":"reorder","kind":"room","id":room,"target_kind":"folder","target_id":folder,"after":false});
     let move_folder = |room: &Value| json!({"op":"reorder","kind":"folder","id":folder,"target_kind":"room","target_id":room,"after":true});
-    for body in [move_room(&json!(private)), move_folder(&json!(private))] {
+    let file_room = |room: &Value| json!({"op":"move","kind":"room","id":room,"folder_id":folder});
+    let worker = json!(private);
+    for body in [move_room(&worker), move_folder(&worker), file_room(&worker)] {
         assert_eq!(alice.write(TREE, &body).await.status, 400);
     }
     assert_eq!(alice.post(TREE, &move_room(id)).await, json!({"id":id}));
@@ -125,12 +127,33 @@ async fn room_order_is_private_and_excludes_bot_owner_and_closed_replicas() {
         alice.get(TREE).await["order"][0],
         json!({"kind":"room","id":id})
     );
+    assert_eq!(alice.post(TREE, &file_room(id)).await, json!({"id":id}));
+    let filed = json!([{"id":id,"room_id":shared,"folder_id":folder}]);
+    assert_eq!(alice.get(TREE).await["rooms"], filed);
+
+    // Bob has his own local copy of the same room, but no such folder.
+    let peer_room = peer_tree["rooms"]
+        .as_array()
+        .expect("Bob's rooms")
+        .iter()
+        .find(|item| item["room_id"] == *shared)
+        .expect("Bob's copy");
+    assert_eq!(
+        bob.write(TREE, &file_room(&peer_room["id"])).await.status,
+        400
+    );
     assert_eq!(bob.get(TREE).await, peer_tree);
     assert_eq!(
         room(&alice.get(PEOPLE).await, shared),
         room(&history, shared)
     );
     assert_eq!(room(&bob.get(PEOPLE).await, shared), room(&peer, shared));
+
+    // A new post updates the shared timeline, not Alice's local placement.
+    carol
+        .post(PEOPLE, &send(shared, None, "At noon", false))
+        .await;
+    assert_eq!(alice.get(TREE).await["rooms"], filed);
 
     alice
         .post(PEOPLE, &json!({"op":"close","room":shared}))
@@ -145,7 +168,7 @@ async fn room_order_is_private_and_excludes_bot_owner_and_closed_replicas() {
             .iter()
             .all(|item| item["kind"] != "room")
     );
-    for body in [move_room(id), move_folder(id)] {
+    for body in [move_room(id), move_folder(id), file_room(id)] {
         assert_eq!(alice.write(TREE, &body).await.status, 400);
     }
     assert_eq!(alice.get(TREE).await, closed);

@@ -1274,8 +1274,8 @@ async fn chats_and_folders_reorder_together_and_stay_ordered() {
     env.finish().await;
 }
 
-/// Shared rooms are peers of folders and bot groups, not chats that can
-/// be filed or edited. IDs can coincide across all three kinds.
+/// Shared rooms can be filed and ordered alongside bot groups, but not
+/// edited as bot chats. IDs can coincide across all three kinds.
 #[tokio::test(flavor = "multi_thread")]
 async fn shared_rooms_reorder_with_folders_and_bot_groups_across_devices() {
     let env = Env::start().await;
@@ -1338,7 +1338,12 @@ async fn shared_rooms_reorder_with_folders_and_bot_groups_across_devices() {
         json!({"op":"reorder", "kind":"room", "id":first, "target_kind":"room", "target_id":first, "after":true}),
         json!({"op":"reorder", "kind":"room", "id":group, "target_kind":"folder", "target_id":folder, "after":false}),
         json!({"op":"reorder", "kind":"chat", "id":group, "target_kind":"room", "target_id":group, "after":true}),
-        json!({"op":"move", "kind":"room", "id":first, "folder_id":folder}),
+        json!({"op":"move", "kind":"room", "id":group, "folder_id":folder}),
+        json!({"op":"move", "kind":"room", "id":first, "folder_id":group}),
+        json!({"op":"move", "kind":"room", "id":a, "folder_id":folder}),
+        json!({"op":"move", "kind":"room", "id":0, "folder_id":folder}),
+        json!({"op":"move", "kind":"room", "id":first, "folder_id":-1}),
+        json!({"op":"move", "kind":"room", "id":first}),
         json!({"op":"rename", "kind":"room", "id":first, "title":"Private"}),
         json!({"op":"archive", "kind":"room", "id":first, "archived":true}),
         json!({"op":"pin", "kind":"room", "id":first, "pinned":true}),
@@ -1347,6 +1352,66 @@ async fn shared_rooms_reorder_with_folders_and_bot_groups_across_devices() {
     }
     assert_eq!(env.tree().await, before);
     assert_eq!(env.tree_events().await, events + 4);
+
+    let inner = env.folder("Projects").await;
+    env.change(json!({"op":"move","kind":"folder","id":inner,"folder_id":folder}))
+        .await;
+    env.file(group, Some(inner)).await;
+    let place = |id: i64, parent: Option<i64>| json!({"op":"move","kind":"room","id":id,"folder_id":parent});
+    let events = env.tree_events().await;
+    assert_eq!(env.change(place(first, Some(folder))).await, first);
+    assert_eq!(
+        by_id(&env.tree().await["rooms"])[&first]["folder_id"],
+        folder
+    );
+    assert_eq!(env.change(place(second, Some(inner))).await, second);
+    assert_eq!(env.change(place(first, Some(inner))).await, first);
+    env.reorder(("room", first), ("chat", group), false).await;
+    env.reorder(("room", second), ("chat", group), true).await;
+    assert_eq!(env.tree_events().await, events + 5);
+
+    let nested = env.reopened_tree().await;
+    let filed = by_id(&nested["rooms"]);
+    assert_eq!(
+        filed[&first],
+        json!({"id":first,"room_id":a,"folder_id":inner})
+    );
+    assert_eq!(
+        filed[&second],
+        json!({"id":second,"room_id":b,"folder_id":inner})
+    );
+    assert_eq!(by_id(&nested["chats"])[&group]["folder_id"], inner);
+    assert_eq!(
+        order_of(&nested),
+        [
+            folder_item(inner),
+            room(first),
+            chat_item(group),
+            room(second),
+            folder_item(folder),
+            chat_item(primary),
+            chat_item(env.session),
+        ]
+    );
+
+    assert_eq!(env.change(place(first, None)).await, first);
+    assert_eq!(env.change(place(second, None)).await, second);
+    env.reorder(("room", second), ("folder", folder), true)
+        .await;
+    let loose = env.reopened_tree().await;
+    assert_eq!(loose["rooms"], tree["rooms"]);
+    assert_eq!(
+        order_of(&loose),
+        [
+            folder_item(inner),
+            room(first),
+            chat_item(group),
+            folder_item(folder),
+            room(second),
+            chat_item(primary),
+            chat_item(env.session),
+        ]
+    );
     env.finish().await;
 }
 

@@ -137,6 +137,17 @@ const nested = {
   ],
 } satisfies ChatTree;
 
+const weekend = { kind: "room", id: 5 } as const;
+const club = { kind: "room", id: 30 } as const;
+const nestedRooms = {
+  ...nested,
+  rooms: [
+    { id: 30, roomId: clubId, folderId: 6 },
+    { id: 5, roomId: weekendId },
+  ],
+  order: [...nested.order, club, weekend],
+} satisfies ChatTree;
+
 function show(
   changeTree: ChangeTree = vi.fn<ChangeTree>(() => Promise.resolve(1)),
   shown: ChatTree = tree,
@@ -333,6 +344,49 @@ describe("Roster", () => {
       "f:6",
       "c:40",
     ]);
+  });
+
+  it("hides a filed room from Chats and search until its ancestor is restored", async () => {
+    const user = userEvent.setup();
+    const archived = {
+      ...nestedRooms,
+      folders: nestedRooms.folders.map((folder) => ({
+        ...folder,
+        archived: folder.id === 5,
+      })),
+    };
+    const { update, refresh } = show(undefined, archived, bots, [], new Set(), {
+      shared: sharedRooms(),
+    });
+    expect(keysOf("Open chats")).toEqual(["c:41", roomKey(5)]);
+    expect(refresh).not.toHaveBeenCalled();
+
+    const search = screen.getByRole("searchbox", { name: "Search chats" });
+    await user.type(search, "club");
+    expect(screen.getByText("No matching chats")).toBeVisible();
+    update(nestedRooms);
+    expect(row("Club")).toBeVisible();
+    await user.clear(search);
+    expect(
+      screen.getByRole("group", { name: "Projects contents" }),
+    ).toContainElement(row("Club"));
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("counts a nested room once on each collapsed folder, not a loose room", async () => {
+    const user = userEvent.setup();
+    show(undefined, nestedRooms, bots, [], new Set(), {
+      shared: sharedRooms([
+        { ...thread(weekendId, "Weekend"), unread: 8 },
+        { ...thread(clubId, "Club"), unread: 3 },
+      ]),
+    });
+    await user.click(row("Projects"));
+    expect(row("Projects")).toHaveAccessibleDescription("3 unread");
+    expect(work()).toHaveAccessibleDescription("3 unread");
+    await user.click(work());
+    expect(work()).toHaveAttribute("aria-expanded", "false");
+    expect(within(work()).getByText("3")).toBeVisible();
   });
 
   it("navigates nested folders and reveals the whole path to an opened chat", async () => {
@@ -1023,7 +1077,8 @@ describe("Roster organize", () => {
   });
 });
 
-const dropAreas = "[data-drop-line], [data-drop-after], [data-pin-target]";
+const dropAreas =
+  "[data-drop-line], [data-drop-into], [data-drop-after], [data-pin-target]";
 
 /**
  * jsdom has no layout. Stack the targets in document order. The direct
@@ -1540,6 +1595,37 @@ describe("Roster moves", () => {
     );
   });
 
+  it("navigates and reorders a filed room and pastes another into its folder", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree, nestedRooms, bots, [], new Set(), {
+      shared: sharedRooms(),
+    });
+
+    row("Club").focus();
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+      op: "reorder",
+      ...club,
+      target_kind: "chat",
+      target_id: 40,
+      after: false,
+    });
+    expect(row("Club")).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(row("Projects")).toHaveFocus();
+
+    row("Weekend").focus();
+    await user.keyboard("{Control>}x{/Control}");
+    row("Projects").focus();
+    await user.keyboard("{Control>}v{/Control}");
+    expect(changeTree).toHaveBeenLastCalledWith({
+      op: "move",
+      ...weekend,
+      folder_id: 6,
+    });
+  });
+
   const siblings: ChatTree = {
     ...nested,
     folders: [...tree.folders, { id: 6, title: "Projects", archived: false }],
@@ -1577,8 +1663,6 @@ describe("Roster moves", () => {
     });
 
     const folder = { kind: "folder", id: 5 } as const;
-    const weekend = { kind: "room", id: 5 } as const;
-    const club = { kind: "room", id: 30 } as const;
     const group = { kind: "chat", id: 30 } as const;
     // Private order IDs can overlap bot chats and folders. Neither the
     // position in the mapping nor the public room ID identifies a row.
@@ -1609,7 +1693,7 @@ describe("Roster moves", () => {
           { shared },
         );
         expect(keysOf("Open chats")).toEqual(["f:5", roomKey(5), roomKey(30)]);
-        const drag = lift(source(), 10);
+        const drag = lift(source(), edge === "before" ? 5 : 15);
         drag.over(target());
         expect(edges()).toEqual([edge]);
         expect(work()).not.toHaveAttribute("data-drop");
@@ -1633,6 +1717,91 @@ describe("Roster moves", () => {
         expect(onSelect).not.toHaveBeenCalled();
       },
     );
+
+    it("files a room when dropped on the empty folder placeholder", () => {
+      const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+      show(changeTree, sharedTree, bots, [], new Set(), {
+        shared: sharedRooms(),
+      });
+      const drag = lift(row("Weekend"), 10);
+      drag.over(screen.getByText("Empty folder"));
+      expect(work()).toHaveAttribute("data-drop", "true");
+      expect(edges()).toEqual([]);
+      drag.drop();
+      expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+        op: "move",
+        ...weekend,
+        folder_id: 5,
+      });
+    });
+
+    it.each([
+      ["Work", 5],
+      ["Projects", 6],
+    ] as const)("files a room on the center of %s", (name, folderId) => {
+      const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+      const shared = sharedRooms();
+      show(changeTree, nestedRooms, bots, [], new Set(), { shared });
+      const drag = lift(row("Weekend"), 10);
+      drag.over(row(name));
+      expect(row(name)).toHaveAttribute("data-drop", "true");
+      expect(edges()).toEqual([]);
+      drag.drop();
+      expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+        op: "move",
+        ...weekend,
+        folder_id: folderId,
+      });
+      expect(shared.open).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["before", 5, "Weekend", "Club", weekend, club, 6],
+      ["after", 15, "Club", "Weekend", club, weekend, null],
+    ] as const)(
+      "moves a room across levels to land %s another room",
+      (edge, offset, source, target, from, to, folderId) => {
+        const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+        show(changeTree, nestedRooms, bots, [], new Set(), {
+          shared: sharedRooms(),
+        });
+        expect(keysOf("Open chats")).toEqual([
+          "f:5",
+          "f:6",
+          "c:40",
+          roomKey(30),
+          "c:30",
+          "c:41",
+          roomKey(5),
+        ]);
+        const drag = lift(row(source), offset);
+        drag.over(row(target));
+        expect(edges()).toEqual([edge]);
+        drag.drop();
+        expect(changeTree).toHaveBeenCalledExactlyOnceWith(
+          { op: "move", ...from, folder_id: folderId },
+          {
+            op: "reorder",
+            ...from,
+            target_kind: "room",
+            target_id: to.id,
+            after: edge === "after",
+          },
+        );
+      },
+    );
+
+    it("does not pull a shared room out of its folder onto a pin", () => {
+      const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+      show(changeTree, nestedRooms, bots, [], new Set(), {
+        shared: sharedRooms(),
+      });
+      const drag = lift(row("Club"));
+      drag.over(row(/^Pinned,/u));
+      expect(edges()).toEqual([]);
+      drag.drop();
+      expect(changeTree).not.toHaveBeenCalled();
+    });
 
     it.each([
       [

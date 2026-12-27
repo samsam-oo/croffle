@@ -1,5 +1,5 @@
 //! Organize through `POST /api/chat/tree`: the helper model gets the titles,
-//! bots, excerpts and topics of loose chats, plus existing folders' titles
+//! bots, excerpts and topics of loose chats, plus existing folders' paths
 //! and topics from their members' saved titles. Its answer files
 //! the chats into folders, those it left out that share a topic are filed by
 //! what the chat list shows of them, also when the helper fails, whatever a
@@ -212,6 +212,22 @@ impl Env {
             .await
     }
 
+    /// A shared room's local roster key and public timeline ID.
+    async fn room(&self, title: &str) -> (i64, Value) {
+        let create = json!({"op":"create", "title":title, "bot_id":null, "allow_bots":false});
+        let response = self.post("/api/people", &create).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        let public = serde_json::from_str::<Value>(&response.body).expect("room")["room"].take();
+        let tree = self.tree().await;
+        let local = tree["rooms"]
+            .as_array()
+            .expect("rooms")
+            .iter()
+            .find(|item| item["room_id"] == public)
+            .expect("room in tree");
+        (local["id"].as_i64().expect("room ID"), public)
+    }
+
     /// A chat without a title of its own, listed as the start of `text`.
     async fn untitled(&self, text: &str) -> i64 {
         let chat = self.chat("New chat", None).await;
@@ -237,6 +253,11 @@ impl Env {
 
     async fn place(&self, chat: i64, folder: Option<i64>) {
         self.change(json!({"op": "move", "kind": "chat", "id": chat, "folder_id": folder}))
+            .await;
+    }
+
+    async fn place_room(&self, room: i64, folder: Option<i64>) {
+        self.change(json!({"op": "move", "kind": "room", "id": room, "folder_id": folder}))
             .await;
     }
 
@@ -383,9 +404,7 @@ impl Env {
             .split_once("\nExisting folders: ")
             .expect("folder list");
         let (folders, folder_topics) = match folders.split_once("\nFolder topics: ") {
-            Some((titles, topics)) => {
-                (titles, serde_json::from_str(topics).expect("folder topics"))
-            }
+            Some((paths, topics)) => (paths, serde_json::from_str(topics).expect("folder topics")),
             None => (folders, Vec::new()),
         };
         let chats = chats
@@ -397,7 +416,7 @@ impl Env {
             })
             .collect();
         Sent {
-            folders: serde_json::from_str(folders).expect("JSON titles"),
+            folders: serde_json::from_str(folders).expect("JSON folders"),
             folder_topics,
             chats,
         }
@@ -528,14 +547,9 @@ async fn organize_keeps_rooms_between_chats_without_disclosing_them_and_undoes_o
     let env = Env::start().await;
     let folder = env.folder("Filed").await;
     let older = env.chat("Travel", None).await;
-    let create =
-        json!({"op":"create", "title":"Private meeting", "bot_id":null, "allow_bots":false});
-    let response = env.post("/api/people", &create).await;
-    assert_eq!(response.status, 200, "{response:?}");
-    let public = serde_json::from_str::<Value>(&response.body).expect("room")["room"].take();
+    let (room, public) = env.room("Private meeting").await;
     let newer = env.chat("Recipes", None).await;
     let before = env.tree().await;
-    let room = before["rooms"][0]["id"].as_i64().expect("room ID");
     env.fakes.review(r#"{"folders":[]}"#);
     let id = env.change(json!({"op":"organize"})).await;
     assert!(id > 0);
@@ -558,6 +572,47 @@ async fn organize_keeps_rooms_between_chats_without_disclosing_them_and_undoes_o
     );
     assert_eq!(env.undo(id).await.status, 200);
     assert_eq!(env.tree().await, before);
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn organize_sorts_nested_rooms_only_in_visible_branches_and_checks_parents_on_undo() {
+    let env = Env::start().await;
+    env.folder("Other").await;
+    let top = env.folder("Work").await;
+    let inner = env.subfolder("Projects", top).await;
+    let deep = env.subfolder("Notes", inner).await;
+    let older = env.chat("Plans", Some(inner)).await;
+    let (room, _) = env.room("Meeting").await;
+    env.place_room(room, Some(inner)).await;
+    let newer = env.chat("Minutes", Some(inner)).await;
+    let before = env.tree().await;
+    let peers = [("chat", newer), ("room", room), ("chat", older)];
+    assert_order(&before, &[peers[0], peers[1], peers[2], ("folder", deep)]);
+
+    // Nothing in the archived branch participates, even as a loose room.
+    env.archive("folder", top).await;
+    let hidden = env.tree().await;
+    assert_eq!(hidden["rooms"], before["rooms"]);
+    env.organize().await.assert_json(200, UNCHANGED);
+    assert_eq!(env.tree().await, hidden);
+    env.change(json!({"op":"archive","kind":"folder","id":top,"archived":false}))
+        .await;
+    assert_eq!(env.tree().await, before);
+
+    let id = env.change(json!({"op":"organize"})).await;
+    assert!(id > 0);
+    let sorted = env.tree().await;
+    assert_eq!(sorted["rooms"], before["rooms"]);
+    assert_order(&sorted, &[("folder", deep), peers[0], peers[1], peers[2]]);
+    env.organize().await.assert_json(200, UNCHANGED);
+    assert!(env.prompts().is_empty());
+    assert_eq!(env.undo(id).await.status, 200);
+    assert_eq!(env.tree().await, before);
+
+    let id = env.change(json!({"op":"organize"})).await;
+    env.place_room(room, Some(top)).await;
+    env.undo_refused(id).await;
     env.finish().await;
 }
 
@@ -596,7 +651,7 @@ async fn organize_files_loose_chats_by_title_and_undoes_it() {
 
     assert_eq!(env.prompts().len(), 1, "one helper run");
     let sent = env.sent();
-    assert_eq!(sent.folders, json!(["Mine"]));
+    assert_eq!(sent.folders, json!([{"folder": 1, "path": ["Mine"]}]));
     let bots = json!(["croffle"]);
     assert_eq!(
         sent.without_topics(),
@@ -1101,7 +1156,18 @@ async fn organize_files_a_single_chat_into_an_existing_folder() {
     env.folder("Misc").await;
     let archived = env.folder("Archived").await;
     env.chat("Quartz", Some(archived)).await;
+    let hidden = env.subfolder("Hidden", archived).await;
+    env.chat("Diamond", Some(hidden)).await;
     env.archive("folder", archived).await;
+    let guarded = env.folder("Legacy").await;
+    let child = env.subfolder("Confidential", guarded).await;
+    env.chat("Opal", Some(child)).await;
+    sqlx::query("UPDATE croffle.chat_folders SET title = $2 WHERE id = $1")
+        .bind(guarded)
+        .bind(FAKE_SECRET)
+        .execute(&env.pool)
+        .await
+        .expect("store pre-guard ancestor");
     let used = env.chat("Hotel in Busan", Some(travel)).await;
     env.message(used, "Amethyst").await;
     let pinned = env.chat("Topaz", Some(travel)).await;
@@ -1129,18 +1195,28 @@ async fn organize_files_a_single_chat_into_an_existing_folder() {
         .organized(json!([{"title": "travel", "chats": [1]}]))
         .await;
     let sent = env.sent();
-    assert_eq!(sent.folders, json!(["Travel", "Unused"]));
+    assert_eq!(
+        sent.folders,
+        json!([
+            {"folder": 1, "path": ["Travel"]},
+            {"folder": 2, "path": ["Unused"]},
+            {"folder": 3, "path": ["Travel", "Excursions"]},
+        ])
+    );
     assert_eq!(sent.chats.len(), 1);
     assert_eq!(sent.chats[0]["title"], "Trip to Jeju");
     assert_eq!(sent.folder_topics.len(), 1);
     let travel_hint = &sent.folder_topics[0];
-    assert_eq!(travel_hint["title"], "Travel");
+    assert_eq!(travel_hint["folder"], 1);
+    assert!(travel_hint.get("title").is_none());
     assert_topic(travel_hint, "Busan");
     let prompt = env.prompts().concat().to_lowercase();
     for excluded in [
         "hotel in busan",
         "amethyst",
         "quartz",
+        "diamond",
+        "opal",
         "topaz",
         "garnet",
         "emerald",
@@ -1153,7 +1229,7 @@ async fn organize_files_a_single_chat_into_an_existing_folder() {
         env.folders_of([jeju, used, pinned, old]).await,
         [Some(travel); 4]
     );
-    assert_eq!(env.titles().await.len(), 5, "no new folder");
+    assert_eq!(env.tree().await["folders"], before["folders"]);
     assert_order(
         &env.tree().await,
         &[("folder", nested), ("chat", jeju), ("chat", used)],
@@ -1162,6 +1238,131 @@ async fn organize_files_a_single_chat_into_an_existing_folder() {
 
     assert_eq!(env.undo(id).await.status, 200);
     assert_eq!(env.tree().await, before);
+    env.finish().await;
+}
+
+/// The path, not the leaf name, identifies which Travel folder to use.
+#[tokio::test]
+async fn organize_files_into_the_selected_eighth_level_folder_and_undoes_it() {
+    let env = Env::start().await;
+    let home = env.folder("Home").await;
+    let personal = env.subfolder("Travel", home).await;
+    let mut parent = env.folder("Work").await;
+    for title in ["Studio", "Clients", "North", "Design", "Events", "Spring"] {
+        parent = env.subfolder(title, parent).await;
+    }
+    let business = env.subfolder("Travel", parent).await;
+    let filed = env.chat("Kyoto conference", Some(business)).await;
+    env.message(filed, "Itinerary").await;
+    let (room, public) = env.room("Zircon summit").await;
+    env.place_room(room, Some(business)).await;
+    let moved = env.chat("Kyoto budget", None).await;
+    env.place(moved, Some(personal)).await;
+    env.place(moved, None).await;
+    let archived = env.chat("Kyoto hotels", None).await;
+    env.archive("chat", archived).await;
+    let flight = env.chat("Kyoto flight", None).await;
+    let before = env.tree().await;
+
+    let id = env.organized(json!([{"folder": 1, "chats": [1]}])).await;
+    let prompts = env.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].to_lowercase().contains("zircon"));
+    assert!(!prompts[0].contains(public.as_str().expect("timeline ID")));
+    let sent = env.sent();
+    assert_eq!(
+        sent.folders[0],
+        json!({"folder": 1, "path": [
+            "Work", "Studio", "Clients", "North", "Design", "Events", "Spring", "Travel"
+        ]})
+    );
+    assert_eq!(
+        sent.folders[8],
+        json!({"folder": 9, "path": ["Home", "Travel"]})
+    );
+    assert_eq!(sent.folder_topics.len(), 1);
+    assert_eq!(sent.folder_topics[0]["folder"], 1);
+    assert_topic(&sent.folder_topics[0], "Kyoto");
+    assert_eq!(env.sent_titles(), json!(["Kyoto flight"]));
+    assert_eq!(
+        env.folders_of([flight, filed, moved, archived]).await,
+        [Some(business), Some(business), None, None]
+    );
+    let after = env.tree().await;
+    assert_eq!(after["folders"], before["folders"]);
+    assert_eq!(after["rooms"], before["rooms"]);
+    assert_eq!(env.undo(id).await.status, 200);
+    assert_eq!(env.tree().await, before);
+
+    // A title alone cannot choose between the two. A matching root wins
+    // once one exists.
+    env.fakes.review(r#"{"folders":[]}"#);
+    assert_eq!(env.organize().await.status, 200, "sort first");
+    let reply = json!([{"title": "travel", "chats": [1]}]);
+    env.fakes.review(&json!({"folders": reply}).to_string());
+    env.organize().await.assert_json(503, UNAVAILABLE);
+    assert_eq!(env.folders_of([flight]).await, [None]);
+    let root = env.folder("Travel").await;
+    env.organized(reply).await;
+    assert_eq!(env.folders_of([flight]).await, [Some(root)]);
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn organize_reuses_a_unique_nested_topic_without_a_helper() {
+    let env = Env::start().await;
+    let work = env.folder("Work").await;
+    let travel = env.subfolder("Travel", work).await;
+    let hotel = env.chat("Travel lodging", None).await;
+    let flight = env.chat("Travel flights", None).await;
+    let before = env.tree().await;
+    env.signed_in(false).await;
+
+    let id = env.change(json!({"op": "organize"})).await;
+    assert!(env.prompts().is_empty());
+    assert_eq!(env.folders_of([hotel, flight]).await, [Some(travel); 2]);
+    assert_eq!(env.tree().await["folders"], before["folders"]);
+    assert_eq!(env.undo(id).await.status, 200);
+    assert_eq!(env.tree().await, before);
+    env.finish().await;
+}
+
+/// No longer the same path, even if the leaf is still there or another
+/// folder now has the exact path shown to the helper.
+#[tokio::test]
+async fn organize_rechecks_ancestors_while_filing() {
+    let env = Env::start().await;
+    let flights = env.chat("Airline tickets", None).await;
+    let budget = env.chat("Tax returns", None).await;
+    let meal = env.chat("Sourdough starter", None).await;
+    let work = env.folder("Work").await;
+    let moved = env.subfolder("Clients", work).await;
+    let renamed = env.subfolder("Accounts", work).await;
+    let archived = env.subfolder("Kitchen", work).await;
+    // No members: newest folder first.
+    env.subfolder("Travel", moved).await;
+    env.subfolder("Finance", renamed).await;
+    env.subfolder("Recipes", archived).await;
+    env.fakes.review(
+        &json!({"folders": [
+            {"folder": 1, "chats": [1]},
+            {"folder": 2, "chats": [2]},
+            {"folder": 3, "chats": [3]},
+        ]})
+        .to_string(),
+    );
+    let response = env
+        .organize_during(async {
+            env.archive("folder", archived).await;
+            env.rename("folder", renamed, "Invoices").await;
+            let replacement = env.subfolder("Accounts", work).await;
+            env.subfolder("Finance", replacement).await;
+            env.change(json!({"op": "move", "kind": "folder", "id": moved, "folder_id": null}))
+                .await;
+        })
+        .await;
+    assert_eq!(response.status, 200, "{response:?}");
+    assert_eq!(env.folders_of([meal, budget, flights]).await, [None; 3]);
     env.finish().await;
 }
 
@@ -1497,6 +1698,12 @@ async fn undo_refuses_once_the_result_was_changed() {
     env.undo_refused(id).await;
     env.place(added, None).await;
 
+    // A room added after Organize must also keep its new folder intact.
+    let (room, _) = env.room("Trip dates").await;
+    env.place_room(room, Some(made)).await;
+    env.undo_refused(id).await;
+    env.place_room(room, None).await;
+
     // Everything is as Organize left it again, but too old.
     sqlx::query("UPDATE croffle.chat_organized SET created_at = created_at - interval '1 hour'")
         .execute(&env.pool)
@@ -1528,6 +1735,7 @@ async fn organize_changes_nothing_without_a_usable_answer() {
     for wrong in [
         "I put both into Plans.",
         r#"{"folders":[{"title":"Plans","chats":[1,2,3]}]}"#,
+        r#"{"folders":[{"title":"Plans","chats":[1,2]},{"folder":1,"chats":[1]}]}"#,
     ] {
         env.fakes.review(wrong);
         env.organize().await.assert_json(503, UNAVAILABLE);

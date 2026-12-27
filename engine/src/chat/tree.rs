@@ -8,8 +8,8 @@
 //! kind and bots of a chat never change.
 //!
 //! Shared rooms (`room`) stand alongside private chats (`chat`) and folders
-//! at the root. Their positions are private to this account. Only the order
-//! may change here, never a room or its contents.
+//! at every level. Their order and folder are private to this account.
+//! Changing either leaves the shared conversation untouched.
 //!
 //! Folders hold any chats and nest up to eight deep. Each nested folder
 //! includes its `parent_id` in the response; roots omit it.
@@ -28,11 +28,12 @@
 //!   "title":"…","folder_id":n|null,"pinned":bool,"archived":bool,
 //!   "activity":n,"last_message":{"cursor":n,"kind":"user"|"assistant",
 //!   "bot_id":n,"actor_id":n,"created_at_ms":n,"text":"…","image_count":n}}],
-//!   "rooms":[{"id":n,"room_id":"…"}],
+//!   "rooms":[{"id":n,"room_id":"…","folder_id":n}],
 //!   "order":[{"kind":"chat"|"folder"|"room","id":n}]}`, folders
 //!   and chats oldest first. `rooms` maps local order IDs to the room IDs
 //!   of `/api/people`, excluding closed rooms and private worker copies.
-//!   It is absent when empty. `activity` is the cursor of the chat's newest
+//!   A room at the root omits `folder_id`; `rooms` is absent when empty.
+//!   `activity` is the cursor of the chat's newest
 //!   event other than its creation and channel messages, or 0, so an unused
 //!   primary chat has 0.
 //!   `last_message` is the newest message of the user or a bot, its `text`
@@ -53,9 +54,9 @@
 //!   - `{"op":"folder","title":"…"}` creates a folder;
 //!   - `{"op":"rename","kind":"chat"|"folder","id":n,"title":"…"}`; renaming
 //!     a chat, to any title, ends its [automatic title](#automatic-titles);
-//!   - `{"op":"move","kind":"chat"|"folder","id":n,"folder_id":n|null}`
-//!     moves a chat or folder into a folder or back to the root. A chat
-//!     moved by hand is never filed by `organize`;
+//!   - `{"op":"move","kind":"chat"|"folder"|"room","id":n,"folder_id":n|null}`
+//!     moves an item into a folder or back to the root. `organize` never
+//!     files rooms or private chats moved by hand;
 //!   - `{"op":"reorder","kind":"chat"|"folder"|"room","id":n,
 //!     "target_kind":"chat"|"folder"|"room","target_id":n,"after":bool}`
 //!     places an item just after or before another one in `order` and keeps
@@ -162,7 +163,7 @@ const CHATS: &str = concat!(
 const FOLDERS: &str = "SELECT id, title, archived, parent_id FROM croffle.chat_folders ORDER BY id";
 
 const ROOMS: &str = "\
-    SELECT roster_id AS id, id AS room_id FROM croffle.roster_rooms ORDER BY roster_id";
+    SELECT roster_id AS id, id AS room_id, folder_id FROM croffle.roster_rooms ORDER BY roster_id";
 
 /// Every listed item once: those missing in `chat_order`, the newest first,
 /// then the others in their order. Kinds are the discriminants of [`Item`].
@@ -199,6 +200,8 @@ struct Tree {
 struct Room {
     id: i64,
     room_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder_id: Option<i64>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -252,7 +255,7 @@ enum Change {
         title: String,
     },
     Move {
-        kind: Editable,
+        kind: Item,
         id: i64,
         #[serde(deserialize_with = "required")]
         folder_id: Option<i64>,
@@ -290,7 +293,7 @@ enum Item {
     Room = 2,
 }
 
-/// Only private chats and folders can be renamed, moved or archived.
+/// Only private chats and folders can be renamed or archived.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Editable {
@@ -319,8 +322,10 @@ impl Editable {
     }
 }
 
-const MOVE: &str = "UPDATE croffle.sessions SET folder_id = $2, placed_by_hand = true \
+const MOVE_CHAT: &str = "UPDATE croffle.sessions SET folder_id = $2, placed_by_hand = true \
      WHERE id = $1 AND NOT channel_only";
+/// Updating the view excludes closed rooms and worker copies just as on read.
+const MOVE_ROOM: &str = "UPDATE croffle.roster_rooms SET folder_id = $2 WHERE roster_id = $1";
 const PIN: &str = "UPDATE croffle.sessions SET pinned = $2 WHERE id = $1 AND NOT channel_only";
 
 /// Under the tree lock, a non-root move must reach a root from the proposed
@@ -432,18 +437,20 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
             update(&mut tx, kind.rename(), id, title).await?
         }
         Change::Move {
-            kind: Editable::Chat,
+            kind,
             id,
             folder_id,
         } => {
-            check_folder(&mut tx, folder_id).await?;
-            update(&mut tx, MOVE, id, folder_id).await?
+            let statement = match kind {
+                Item::Chat => MOVE_CHAT,
+                Item::Folder => MOVE_FOLDER,
+                Item::Room => MOVE_ROOM,
+            };
+            if kind != Item::Folder {
+                check_folder(&mut tx, folder_id).await?;
+            }
+            update(&mut tx, statement, id, folder_id).await?
         }
-        Change::Move {
-            kind: Editable::Folder,
-            id,
-            folder_id,
-        } => update(&mut tx, MOVE_FOLDER, id, folder_id).await?,
         Change::Reorder {
             kind,
             id,
