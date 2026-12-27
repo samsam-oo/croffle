@@ -2601,8 +2601,13 @@ sign-in page", sign in there, then enter the shown code on that page
 (ChatGPT) or paste the page's code back into the dialog (Claude); the
 dialog then verifies the connection (shown for at least about 600 ms)
 and says "Claude is connected" or "ChatGPT is connected". The link and
-code are shown only on that device. On a fresh engine where nothing was
-chosen yet, this first sign-in also makes that provider the default;
+code are shown only on that device. In a web browser the link opens a new
+tab. A rebuilt app opens the official page in your default browser. If you
+have an older app or nothing opens, copy "Sign-in link" into your browser
+and leave the dialog open.
+
+On a fresh engine where nothing was chosen yet, this first sign-in also
+makes that provider the default;
 otherwise nothing changes on its own. Choose the default model of a bot in
 Settings → Bots → the bot → "Model order", or for a new bot in the
 "New bot" dialog. While no account can answer a bot, one small button

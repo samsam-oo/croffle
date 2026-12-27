@@ -1,3 +1,4 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   act,
   fireEvent,
@@ -5481,6 +5482,70 @@ function openDialog(
 }
 
 describe("login dialog", () => {
+  describe("in the native app", () => {
+    afterEach(() => {
+      clearMocks();
+    });
+
+    const nativeOpener = () => {
+      const native =
+        vi.fn<(command: string, args?: unknown) => Promise<unknown>>();
+      vi.stubGlobal("isTauri", true);
+      mockIPC(native);
+      return native;
+    };
+
+    it.each([
+      ["codex", CODEX_URL],
+      ["claude", CLAUDE_URL],
+    ] as const)("opens %s once on request", async (provider, url) => {
+      const native = nativeOpener();
+      const release = hold("open_ai_sign_in");
+      const pending = Promise.resolve(server.gates.get("open_ai_sign_in"));
+      native.mockReturnValue(pending);
+      const user = userEvent.setup();
+      openDialog({ provider });
+      const button = await screen.findByRole("button", {
+        name: "Open sign-in page",
+      });
+      expect(button).toHaveFocus();
+      expect(native).not.toHaveBeenCalled();
+      await user.keyboard("{Enter}");
+      await user.click(button);
+      expect(native.mock.calls).toEqual([["open_ai_sign_in", { url }]]);
+      await act(async () => {
+        release();
+        await pending;
+      });
+      expect(button).toHaveFocus();
+    });
+
+    it("keeps the Claude code and link available after opener failure and allows retry", async () => {
+      const native = nativeOpener();
+      native.mockRejectedValueOnce(`Command not found: ${CLAUDE_URL}`);
+      native.mockResolvedValue(null);
+      const user = userEvent.setup();
+      const { onClose } = openDialog({ provider: "claude" });
+      const button = await screen.findByRole("button", {
+        name: "Open sign-in page",
+      });
+      const code = screen.getByLabelText("Code from the sign-in page");
+      await user.type(code, PAGE_CODE);
+      await user.click(button);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Copy the sign-in link below",
+      );
+      expect(document.body).not.toHaveTextContent("Command not found");
+      expect(screen.getByLabelText("Sign-in link")).toHaveValue(CLAUDE_URL);
+      expect(code).toHaveValue(PAGE_CODE);
+      await user.click(button);
+      expect(native).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+      expectNoSignInLeak();
+    });
+  });
+
   it("creates an account once and reports success once", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -5490,6 +5555,7 @@ describe("login dialog", () => {
       name: "Open sign-in page",
     });
     expect(link).toHaveFocus();
+    expect(link).toHaveAttribute("referrerpolicy", "no-referrer");
     expect(currentStage(codexDialog())).toBe("Sign in");
     expect(posts("/api/ai/accounts")).toEqual([
       { provider: "codex", label: "ChatGPT 1" },

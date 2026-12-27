@@ -7,8 +7,8 @@
 //! Android. On Apple and Windows only the bundled launcher may request
 //! camera access. The page gets no
 //! Tauri API except three commands
-//! that keep the device key in the credential store of [`keystore`], one
-//! that opens a Composio page in the system browser, two that start and
+//! that keep the device key in the credential store of [`keystore`], two
+//! that open Composio and AI sign-in pages in the system browser, two that start and
 //! cancel signing in to an MCP server there, on macOS, iOS and Windows two
 //! that ask for the launcher and report that the page has started, on macOS
 //! two that drag and zoom the window, one that presents a local alert, and
@@ -31,6 +31,7 @@
 //! a page inside the app, by its address or a pairing link. Only that page
 //! can name an engine, or on Windows paste a pairing link; see [`shell`].
 
+mod ai_sign_in;
 #[cfg(target_os = "android")]
 mod android;
 pub mod composio;
@@ -101,11 +102,12 @@ const BUILT_ORIGIN: Option<&str> = option_env!("CROFFLE_ENGINE_ORIGIN");
 
 /// Commands granted to the engine page on every platform. See
 /// [`engine_capability`] for platform-specific permissions.
-const COMMANDS: [&str; 6] = [
+const COMMANDS: [&str; 7] = [
     "load_key",
     "save_key",
     "clear_key",
     "open_composio",
+    "open_ai_sign_in",
     "mcp_sign_in",
     "cancel_mcp_sign_in",
 ];
@@ -490,6 +492,21 @@ async fn open_composio(
     url: String,
 ) -> Result<(), &'static str> {
     let page = composio::page(&url).ok_or(INVALID)?;
+    if open_page(app, page, None).await {
+        Ok(())
+    } else {
+        Err(UNAVAILABLE)
+    }
+}
+
+/// Opens only a Codex device page or a Claude manual sign-in page.
+#[tauri::command]
+async fn open_ai_sign_in(
+    _caller: EngineCaller,
+    app: AppHandle,
+    url: String,
+) -> Result<(), &'static str> {
+    let page = ai_sign_in::page(&url).ok_or(INVALID)?;
     if open_page(app, page, None).await {
         Ok(())
     } else {
@@ -1100,6 +1117,7 @@ fn start() -> Result<(), String> {
             save_key,
             clear_key,
             open_composio,
+            open_ai_sign_in,
             mcp_sign_in,
             cancel_mcp_sign_in,
             #[cfg(any(target_vendor = "apple", windows))]

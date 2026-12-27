@@ -7,6 +7,12 @@ the [README](../README.md#development-with-pnpm-dev)).
 `127.0.0.1:5173` only and without an engine, so the app cannot pair or
 chat there.
 
+For ChatGPT and Claude, "Open sign-in page" is a normal new-tab link
+in a browser. Only a click in Tauri calls `open_ai_sign_in` to open the
+official page in the system browser. Updating the web app alone does not
+add that command. In an older shell, copy "Sign-in link" into a browser
+and keep the dialog open ([ADR 0232](../docs/adr/0232-ai-sign-in-from-the-app-window.md), proposed).
+
 [Local accounts](../README.md#local-accounts) share an origin but not
 a workspace. On a fresh engine, `pnpm dev:pair` issues the first owner's
 setup link. Only the latest one works. After signup this command pairs

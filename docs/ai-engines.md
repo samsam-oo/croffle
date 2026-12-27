@@ -1059,9 +1059,12 @@ button to Settings and the model for a new bot in
    when the device asks for reduced motion). Verify stays on screen for
    at least about 600 ms even when the engine reports success at once;
    nothing is slowed down for it, and the link and code disappear as
-   soon as the account is connected. Press "Open sign-in page" (a new
-   tab) and sign in there;
-   the same link is shown as selectable text under "Sign-in link". For
+   soon as the account is connected. Press "Open sign-in page" and sign
+   in there. In a web browser this opens a new tab. A rebuilt native app
+   opens the official page in your system's default browser
+   ([ADR 0232](adr/0232-ai-sign-in-from-the-app-window.md), proposed).
+   With an older app or if nothing opens, copy "Sign-in link" into
+   your browser and keep the original dialog open. For
    ChatGPT (Codex), enter the "Code to enter" from the dialog on that
    page. For Claude, the page shows a code after you sign in: paste it
    into "Code from the sign-in page" and press "Submit code"; the dialog

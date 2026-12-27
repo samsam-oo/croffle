@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   Ban,
   Check,
@@ -221,6 +222,49 @@ function Status({
   );
 }
 
+function AppSignInButton({
+  url,
+  openRef,
+}: {
+  readonly url: string;
+  readonly openRef: RefObject<HTMLButtonElement | null>;
+}) {
+  const [state, setState] = useState<"idle" | "opening" | "failed">("idle");
+
+  const open = () => {
+    if (state === "opening") return;
+    setState("opening");
+    invoke("open_ai_sign_in", { url }).then(
+      () => {
+        setState("idle");
+      },
+      () => {
+        setState("failed");
+      },
+    );
+  };
+
+  return (
+    <>
+      <Button
+        ref={openRef}
+        aria-busy={state === "opening"}
+        onClick={open}
+        className="w-full"
+      >
+        <ExternalLink aria-hidden="true" className="size-4" />
+        Open sign-in page
+      </Button>
+      {state === "failed" ? (
+        <p role="alert" className="text-sm text-destructive">
+          Could not open your browser. Copy the sign-in link below and paste it
+          into your browser.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 /**
  * The waiting sign-in: the Codex device code in large type, the official
  * page as a button and as text to copy, and the masked field for the code
@@ -232,17 +276,18 @@ function Status({
 function Waiting({
   view,
   provider,
-  openRef,
   onSubmit,
 }: {
   readonly view: Extract<View, { step: "waiting" }>;
   readonly provider: api.AccountProvider;
-  readonly openRef: RefObject<HTMLAnchorElement | null>;
   readonly onSubmit: (code: string) => void;
 }) {
   const linkId = useId();
   const codeId = useId();
   const pageCodeId = useId();
+  const app = isTauri();
+  const openButton = useRef<HTMLButtonElement>(null);
+  const openLink = useRef<HTMLAnchorElement>(null);
   const linkField = useRef<HTMLInputElement>(null);
   const codeText = useRef<HTMLParagraphElement>(null);
   const pageCodeField = useRef<HTMLInputElement>(null);
@@ -253,8 +298,9 @@ function Waiting({
   const { url, code, problem } = view;
 
   useEffect(() => {
-    (refused ? pageCodeField : openRef).current?.focus();
-  }, [refused, openRef]);
+    const open = app ? openButton : openLink;
+    (refused ? pageCodeField : open).current?.focus();
+  }, [refused, app]);
 
   const copy = (value: string, select: () => void) => {
     navigator.clipboard.writeText(value).then(
@@ -316,17 +362,21 @@ function Waiting({
       )}
       {url === null ? null : (
         <div className="flex flex-col gap-2">
-          <a
-            ref={openRef}
-            href={url}
-            target="_blank"
-            rel="noreferrer noopener"
-            referrerPolicy="no-referrer"
-            className={cn(buttonVariants({ variant: "default" }), "w-full")}
-          >
-            <ExternalLink aria-hidden="true" className="size-4" />
-            Open sign-in page
-          </a>
+          {app ? (
+            <AppSignInButton key={url} url={url} openRef={openButton} />
+          ) : (
+            <a
+              ref={openLink}
+              href={url}
+              target="_blank"
+              rel="noreferrer noopener"
+              referrerPolicy="no-referrer"
+              className={cn(buttonVariants({ variant: "default" }), "w-full")}
+            >
+              <ExternalLink aria-hidden="true" className="size-4" />
+              Open sign-in page
+            </a>
+          )}
           <label
             htmlFor={linkId}
             className="text-xs font-medium text-muted-foreground"
@@ -476,7 +526,6 @@ export function LoginDialog({
     };
   }, [flow]);
   const view = useSyncExternalStore(flow.subscribe, flow.snapshot);
-  const open = useRef<HTMLAnchorElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
   const done = useRef<HTMLButtonElement>(null);
   const ended = view.step === "cancelled" || view.step === "failed";
@@ -529,7 +578,6 @@ export function LoginDialog({
           <Waiting
             view={waiting}
             provider={provider}
-            openRef={open}
             onSubmit={(code) => {
               flow.submit(code);
             }}

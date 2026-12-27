@@ -11,6 +11,7 @@ fn main() {
         "save_key",
         "clear_key",
         "open_composio",
+        "open_ai_sign_in",
         "mcp_sign_in",
         "cancel_mcp_sign_in",
     ];
