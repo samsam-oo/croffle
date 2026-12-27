@@ -812,6 +812,42 @@ describe("connection state", () => {
     );
   });
 
+  it("shows the engine error once in Inbox and keeps it when opening a chat", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("fetch", (path: string) =>
+      path === "/api/inbox"
+        ? Promise.resolve(Response.json({ items: [] }))
+        : Promise.reject(new TypeError("offline")),
+    );
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Open Inbox" }));
+    const inbox = screen.getByRole("region", { name: "Inbox" });
+
+    update({ error: MESSAGES.limited });
+    expect(within(inbox).getByRole("alert")).toHaveTextContent(
+      MESSAGES.limited,
+    );
+    expect(screen.getByText(MESSAGES.limited)).toBeVisible();
+
+    update({ status: "offline" });
+    expect(within(inbox).getByText(MESSAGES.limited)).toHaveAttribute(
+      "role",
+      "status",
+    );
+    expect(
+      screen.getByRole("progressbar", { name: "Reconnecting" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    update({ status: "online" });
+    await user.click(chatRow("Research", "General"));
+    expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.limited);
+
+    update({ error: null });
+    expect(screen.queryByText(MESSAGES.limited)).not.toBeInTheDocument();
+  });
+
   it("never renders the device key", async () => {
     const user = userEvent.setup();
     render(<App />);

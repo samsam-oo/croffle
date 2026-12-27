@@ -217,6 +217,8 @@ interface Props {
   readonly remember?: ((position: InboxPosition) => void) | undefined;
   /** Inert under a back swipe. No editors or additional requests. */
   readonly preview?: boolean;
+  /** Workspace error for the open Inbox, never its swipe preview. */
+  readonly banner?: ReactNode;
   /** Null on mobile, where the bottom bar replaces the back button. */
   readonly back: ReactNode;
   readonly onOpen: (item: Item) => void;
@@ -418,6 +420,7 @@ const empty = {
 
 export function Inbox({
   state,
+  banner,
   back,
   onOpen,
   asking,
@@ -564,10 +567,13 @@ export function Inbox({
     <section
       ref={list}
       aria-labelledby={titleId}
-      className="
-        min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain
-        max-lg:bg-sidebar
-      "
+      className={cn(
+        `
+          min-h-0 flex-1 overflow-y-auto overscroll-contain
+          max-lg:bg-sidebar
+        `,
+        banner ? "scroll-pt-24" : "scroll-pt-16",
+      )}
     >
       <div
         className="
@@ -576,53 +582,64 @@ export function Inbox({
         "
       >
         <header
-          className="
-            sticky top-0 z-sticky flex items-center gap-2 bg-sidebar
-            max-lg:-mx-4 max-lg:-mb-2 max-lg:tab-header
-            lg:min-h-12 lg:bg-background lg:py-1
-          "
+          className={cn(
+            `
+              sticky top-0 z-sticky bg-sidebar
+              lg:bg-background
+            `,
+            !banner && "max-lg:-mb-2",
+          )}
         >
-          {back}
-          <h2
-            id={titleId}
+          <div
             className="
-              mr-auto text-xl font-semibold
-              max-lg:text-2xl max-lg:tracking-tight
+              flex items-center gap-2
+              max-lg:-mx-4 max-lg:tab-header max-lg:bg-sidebar
+              lg:min-h-12 lg:py-1
             "
           >
-            Inbox
-          </h2>
-          {mobile && unreadFilter}
-          {mobile ? (
-            <Tooltip label="Mark all read" align="end" placement="below">
-              {(trigger) => (
-                <Button
-                  {...trigger}
-                  variant="ghost"
-                  size="sm"
-                  className="
-                    text-base
-                    max-sm:w-12 max-sm:px-0
-                  "
-                  disabled={!online || unread === 0}
-                  onClick={markAllRead}
-                >
-                  <CheckCheck aria-hidden="true" className="size-5" />
-                  <span className="max-sm:hidden">Mark all read</span>
-                </Button>
-              )}
-            </Tooltip>
-          ) : (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={!online || unread === 0}
-              onClick={markAllRead}
+            {back}
+            <h2
+              id={titleId}
+              className="
+                mr-auto text-xl font-semibold
+                max-lg:text-2xl max-lg:tracking-tight
+              "
             >
-              <CheckCheck aria-hidden="true" className="size-4" />
-              Mark all read
-            </Button>
-          )}
+              Inbox
+            </h2>
+            {mobile && unreadFilter}
+            {mobile ? (
+              <Tooltip label="Mark all read" align="end" placement="below">
+                {(trigger) => (
+                  <Button
+                    {...trigger}
+                    variant="ghost"
+                    size="sm"
+                    className="
+                      text-base
+                      max-sm:w-12 max-sm:px-0
+                    "
+                    disabled={!online || unread === 0}
+                    onClick={markAllRead}
+                  >
+                    <CheckCheck aria-hidden="true" className="size-5" />
+                    <span className="max-sm:hidden">Mark all read</span>
+                  </Button>
+                )}
+              </Tooltip>
+            ) : (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!online || unread === 0}
+                onClick={markAllRead}
+              >
+                <CheckCheck aria-hidden="true" className="size-4" />
+                Mark all read
+              </Button>
+            )}
+          </div>
+          {banner}
         </header>
         <div
           className="

@@ -466,24 +466,26 @@ function useChatPhoto(key: string, online: boolean, bot: Bot | null): string {
   return loaded?.key === key && loaded.id === bot?.id ? loaded.photo : "";
 }
 
-/** An engine error, across the whole workspace until it clears. */
+/** Only a banner above the panes has to clear the screen edges itself. */
 function Problem({
   tone,
+  atEdge,
   children,
 }: {
   readonly tone: "warning" | "destructive";
+  readonly atEdge: boolean;
   readonly children: ReactNode;
 }) {
   return (
     <p
-      data-slot="workspace-problem"
+      data-slot={atEdge ? "workspace-problem" : undefined}
       role={tone === "warning" ? "status" : "alert"}
       className={cn(
         `
-          shrink-0 edge-top edge-right edge-left px-5 py-2 text-center text-sm
-          text-foreground
+          shrink-0 px-5 py-2 text-center text-sm wrap-anywhere text-foreground
           motion-safe:animate-fade-in
         `,
+        atEdge && "edge-top edge-right edge-left",
         tone === "warning" ? "bg-warning/10" : "bg-destructive/10",
       )}
     >
@@ -851,8 +853,18 @@ export function Workspace({
       : null,
   );
   const [revisit, setRevisit] = useState(0);
-  // A lost connection is already shown by the strip; other errors still show.
-  const problem = engine.error === MESSAGES.unreachable ? null : engine.error;
+  // Reconnecting already has its own indicator. Only the mobile list and
+  // Settings need a banner outside the main pane, which they cover.
+  const abovePanes = !wide && (shown === "list" || settingsTab);
+  const banner =
+    engine.error === null || engine.error === MESSAGES.unreachable ? null : (
+      <Problem
+        tone={status === "offline" ? "warning" : "destructive"}
+        atEdge={abovePanes}
+      >
+        {engine.error}
+      </Problem>
+    );
 
   useEffect(() => {
     drafting.current = page === "new";
@@ -1279,6 +1291,7 @@ export function Workspace({
           engine={engine}
           asking={asking}
           preview={!inInbox}
+          banner={inInbox && !settingsTab ? banner : null}
           back={wide ? back : null}
           position={wide ? null : inboxPosition}
           remember={wide ? undefined : setInboxPosition}
@@ -1293,11 +1306,7 @@ export function Workspace({
       <ConnectionStatus status={status} />
       {titlebar ? navigation : null}
       {showServer ? <OfflineServer /> : null}
-      {problem === null ? null : (
-        <Problem tone={status === "offline" ? "warning" : "destructive"}>
-          {problem}
-        </Problem>
-      )}
+      {abovePanes ? banner : null}
       <PaneColumns wide={wide} rosterId={rosterId}>
         {titlebar ? null : navigation}
         {/* On phones the rail and footer are separate grid rows. The footer
@@ -1541,6 +1550,7 @@ export function Workspace({
               "motion-safe:animate-pane-back",
           )}
         >
+          {abovePanes || inInbox ? null : banner}
           {inInbox ? (
             inboxActive ? null : (
               inboxContent

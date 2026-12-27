@@ -265,7 +265,10 @@ reloaded yet, and "No bots yet" shows only once the bots are known.
 Checking a connected account's models again keeps the choices loaded
 before in the chat and under General → Helper model until the answer comes.
 Reads that get no answer while the app is online show an error until they
-succeed. During startup, pairing, connection and reconnection, mobile
+succeed. General request errors appear in a banner across the full width
+of the active pane. In Inbox, it sits below the title and above the filters.
+
+During startup, pairing, connection and reconnection, mobile
 shows three dots centered below the top safe-area inset. They stay still
 with reduced motion. Wide screens keep the thin top strip. The indicator
 disappears once connected ([proposed ADR 0207](../docs/adr/0207-mobile-activity-dots.md)).
