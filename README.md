@@ -888,9 +888,9 @@ like tabs, in an order you set and your devices share (proposed
   [ADR 0101](docs/adr/0101-new-chat-keeps-the-bots-of-the-open-group.md));
   with no chat open, it starts with the bot you used last. **To** opens
   the list of friends and bots with the draft's bots checked. **Add people**
-  opens the same list with nothing checked. On a phone, both open a sheet
-  at the bottom. Choose **Selected** to see just the friends and bots you
-  checked and uncheck any you don't want.
+  at the end of the **To** row opens the same list with nothing checked.
+  On a phone, both open a sheet at the bottom. Choose **Selected** to see
+  just the friends and bots you checked and uncheck any you don't want.
   You write the first message at the bottom of the screen,
   just as in an existing chat. If no bot is selected, you start in the
   recipient list. A message you had not sent
@@ -2592,8 +2592,7 @@ those bots and uncheck any you don't want to share. Check your friend's
 
 Your friend can ask those bots right away. Their bots can't. Replies use
 your AI account and can reveal information from private memory. You can
-stop sharing or add private instructions for each bot below. If you want
-to set instructions **before** sharing, use **New chat** instead.
+stop sharing or add private instructions for each bot in **Friends**.
 
 **To start a chat together**, choose the people and bots in **New chat**.
 
@@ -2620,17 +2619,16 @@ with everyone else. Each bot must be shared with every other person.
    their selected bots, in any order. Opening it grants no access.
 4. If you see **Review sharing** instead of **Start new chat**, check
    who would gain access to **each** of your bots. A bot can use
-   private memory and may reveal too much. Add **Private instructions**
-   separately for each bot or go **Back** to change your choices.
-   **Share and start chat** confirms access. Changing the people or
-   bots clears these unsaved instructions and requires a fresh review.
+   private memory and may reveal too much. Choose **Share and start chat**
+   to confirm, or go **Back** to change your choices. If you change the
+   people or bots, review any missing access again.
 
 **Sharing lasts beyond this chat.** The friends listed for a bot can ask
 it alone, alongside your other shared bots or in a room with people.
-Their bots get no new permission.
-Existing access and instructions stay as they are. Your friend sees which
-bots you've shared and whether they accept questions from bots, not your
-instructions.
+Their bots get no new permission. New access starts without private
+instructions. Existing access and instructions stay as they are.
+Your friend sees which bots you've shared and whether they accept
+questions from bots, not your instructions.
 
 **To change existing access**, open the friend's profile in **Friends**.
 Open the menu beside a bot you've shared, for example **Manage access to

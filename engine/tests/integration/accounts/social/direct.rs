@@ -132,7 +132,7 @@ async fn only_a_shared_bot_can_join_and_the_same_roster_stays_separate() {
     }
     let mut delegate = ask.clone();
     delegate["bot_id"] = mine.clone();
-    delegate["share"] = json!({"users":[owner.user], "rules":"Weekdays only."});
+    delegate["share"] = json!({"users":[owner.user]});
     bob.deny(SOCIAL, &delegate).await;
     assert_eq!(
         contact(&bob.get(SOCIAL).await, &owner)["sharing"],

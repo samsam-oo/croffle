@@ -207,38 +207,17 @@ export function NewChat({
             new-chat-short:gap-2 new-chat-short:pt-1
           "
         >
-          <div
+          <h2
+            id={headingId}
             className="
-              flex items-center justify-between gap-2
+              flex items-center text-xl font-semibold
               new-chat-short:absolute new-chat-short:top-1
               new-chat-short:right-3 new-chat-short:left-12 new-chat-short:ml-3
-              new-chat-short:h-12
+              new-chat-short:h-12 new-chat-short:text-lg
             "
           >
-            <h2
-              id={headingId}
-              className="
-                text-xl font-semibold
-                new-chat-short:text-lg
-              "
-            >
-              New chat
-            </h2>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="gap-2 text-sm"
-              aria-haspopup="dialog"
-              disabled={draft.sending || busy}
-              onClick={(event) => {
-                opener.current = event.currentTarget;
-                setPicker({ original: to, initial: [] });
-              }}
-            >
-              <UserPlus aria-hidden="true" className="size-4" />
-              Add people
-            </Button>
-          </div>
+            New chat
+          </h2>
           <div className="flex min-w-0 items-center gap-2">
             <Button
               variant="ghost"
@@ -276,6 +255,32 @@ export function NewChat({
                 Profile
               </Button>
             ) : null}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="
+                ml-auto gap-2 px-2 text-sm
+                pointer-coarse:min-w-12
+              "
+              aria-label="Add people"
+              title="Add people"
+              aria-haspopup="dialog"
+              disabled={draft.sending || busy}
+              onClick={(event) => {
+                opener.current = event.currentTarget;
+                setPicker({ original: to, initial: [] });
+              }}
+            >
+              <UserPlus aria-hidden="true" className="size-4" />
+              <span
+                className="
+                  hidden
+                  sm:inline
+                "
+              >
+                Add people
+              </span>
+            </Button>
           </div>
           <BotComposer {...local} lead={lead} labels={labels} />
         </div>

@@ -3124,24 +3124,26 @@ Ask, closed or remote rooms.
 No draft content or grants are needed for lookup. A suggestion is not
 authorization to post or to create a room.
 
-In **New chat**, **Review sharing** opens a review, not a grant. Changing the
-people, bots or missing grants invalidates the review and clears unsaved
-instructions. Only **Share and start chat** requests grants with the room
-([ADR 0187](adr/0187-bring-your-bot-to-new-chat.md) and
-[ADR 0190](adr/0190-several-people-and-bots-in-one-chat.md), proposed):
+In **New chat**, **Review sharing** shows a read-only list of who would
+gain access to each bot. Changing the people, bots or missing grants
+invalidates the review. Only **Share and start chat** requests grants
+with the room ([ADR 0205](adr/0205-review-sharing-without-instructions.md),
+proposed):
 
-- For one bot of the caller, include
-  `"share": {"users": ["<USER_ID>"], "rules": ""}`. For several owned
-  bots use `shares` **instead**, one object with `bot_id`, `users` and
-  `rules` per selected bot missing access. Omit both to grant nothing,
-  even if access was revoked after selection. Omit unused lists rather
-  than sending `null`.
+- For one bot of the caller, include `"share": {"users": ["<USER_ID>"]}`.
+  For several owned bots use `"shares": [{"bot_id": 7, "users": ["<USER_ID>"]}]`
+  **instead**, one entry per selected bot missing access. Reject unknown
+  fields in either form, including `rules` even when empty. This applies
+  to `op: "chat"` with or without `fresh`. Omit both forms to grant
+  nothing, even if access was revoked after selection. Omit unused lists
+  rather than sending `null`.
 - For each bot, `users` must be the exact nonempty set of selected
   friends still lacking access. Reject duplicate grants, unselected bots,
   grants on another person's behalf, mixed forms and stale sets. An
-  existing grant is never replaced. All new grants for **that bot** get
-  its private `rules` (up to 4096 UTF-8 bytes) and `allow_bots: false`.
-  Access lasts beyond the room until revoked in Friends.
+  existing grant is never replaced. Each new grant starts with empty
+  instructions and `allow_bots: false`. Access lasts beyond the room
+  until revoked in Friends. A friend can ask immediately, before the
+  owner adds any instructions.
 - The engine checks the roster and permissions, adds the confirmed grants
   and opens the room in one transaction. A missing grant or other failure
   leaves no partial grants. No private history, draft, attachments or

@@ -63,7 +63,7 @@ enum Change {
         #[serde(default, deserialize_with = "api::optional_object")]
         share: Option<ChatShare>,
         #[serde(default, deserialize_with = "nonempty")]
-        shares: Vec<Object<BotShare>>,
+        shares: Vec<Object<RoomGrant>>,
     },
     Suggest {
         members: Vec<Object<Seat>>,
@@ -98,15 +98,6 @@ struct RoomGrant {
 #[serde(deny_unknown_fields)]
 struct ChatShare {
     users: Vec<String>,
-    rules: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BotShare {
-    bot_id: i64,
-    users: Vec<String>,
-    rules: String,
 }
 
 #[derive(Deserialize)]
@@ -224,7 +215,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             validate_bots(&mut bot_ids)?;
             lock_pair(writer.control(), &me, Some(&user), None).await?;
             let names = bot_names(&mut writer, &bot_ids).await?;
-            grant(writer.control(), &me, &[user], &bot_ids, &names, "").await?;
+            grant(writer.control(), &me, &[user], &bot_ids, &names).await?;
         }
         Change::Share { user, sharing } => share(&mut writer, &me, &user, sharing).await?,
         Change::Chat {
@@ -252,11 +243,10 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             if !shares.is_empty() && bots.len() < 2 {
                 return Err(Fault::Invalid);
             }
-            if let Some(ChatShare { users, rules }) = share {
-                shares.push(Object(BotShare {
+            if let Some(ChatShare { users }) = share {
+                shares.push(Object(RoomGrant {
                     bot_id: bot_id.ok_or(Fault::Invalid)?,
                     users,
-                    rules,
                 }));
             }
             if !shares.is_empty() {
@@ -322,17 +312,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
                     .iter()
                     .find(|(user, _)| user == &me)
                     .ok_or(Fault::Invalid)?;
-                let shares = grants
-                    .into_iter()
-                    .map(|Object(RoomGrant { bot_id, users })| {
-                        Object(BotShare {
-                            bot_id,
-                            users,
-                            rules: String::new(),
-                        })
-                    })
-                    .collect();
-                share_for_chat(&mut writer, &me, &members, bots, shares).await?;
+                share_for_chat(&mut writer, &me, &members, bots, grants).await?;
             }
             people::expand(state, writer.control(), &room, known, members).await?;
             receipt = Receipt::Room { room };
@@ -480,13 +460,6 @@ async fn edit(db: &mut PgConnection, me: &str, user: &str, sql: &'static str) ->
     Ok(())
 }
 
-fn check_rules(rules: &str) -> Result<(), Fault> {
-    if !rules.is_empty() {
-        people::check_text(rules, 4096)?;
-    }
-    Ok(())
-}
-
 /// Lock the caller's bots in ID order after the users.
 async fn bot_names(writer: &mut Writer, ids: &[i64]) -> Result<Vec<String>, Fault> {
     let names: Vec<String> = sqlx::query_scalar(
@@ -511,19 +484,14 @@ async fn share_for_chat(
     me: &str,
     members: &[(String, Vec<i64>)],
     bots: &[i64],
-    mut shares: Vec<Object<BotShare>>,
+    mut shares: Vec<Object<RoomGrant>>,
 ) -> Result<(), Fault> {
     if shares.len() > bots.len() {
         return Err(Fault::Invalid);
     }
     shares.sort_unstable_by_key(|Object(share)| share.bot_id);
     let mut ids = Vec::with_capacity(shares.len());
-    for Object(BotShare {
-        bot_id,
-        users,
-        rules,
-    }) in &shares
-    {
+    for Object(RoomGrant { bot_id, users }) in &shares {
         if !bots.contains(bot_id)
             || ids.last() == Some(bot_id)
             || users.is_empty()
@@ -534,7 +502,6 @@ async fn share_for_chat(
         {
             return Err(Fault::Invalid);
         }
-        check_rules(rules)?;
         ids.push(*bot_id);
     }
 
@@ -550,15 +517,7 @@ async fn share_for_chat(
     .await?;
     let names = bot_names(writer, &ids).await?;
     for (Object(share), name) in shares.into_iter().zip(names) {
-        grant(
-            writer.control(),
-            me,
-            &share.users,
-            &[share.bot_id],
-            &[name],
-            &share.rules,
-        )
-        .await?;
+        grant(writer.control(), me, &share.users, &[share.bot_id], &[name]).await?;
     }
     Ok(())
 }
@@ -571,14 +530,13 @@ async fn grant(
     users: &[String],
     ids: &[i64],
     names: &[String],
-    rules: &str,
 ) -> Result<(), Fault> {
     let (friends, added): (i64, i64) = sqlx::query_as(
         "WITH recipients AS (SELECT id FROM croffle.social_contacts \
              WHERE me = $1 AND relation = 'friend' AND id = ANY($2)), \
          added AS (INSERT INTO croffle.bot_shares \
              (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
-             SELECT $1, id, bot_id, bot_name, false, $5 FROM recipients \
+             SELECT $1, id, bot_id, bot_name, false, '' FROM recipients \
              CROSS JOIN unnest($3::bigint[], $4::text[]) AS bots(bot_id, bot_name) \
              ON CONFLICT DO NOTHING RETURNING 1) \
          SELECT (SELECT count(*) FROM recipients), (SELECT count(*) FROM added)",
@@ -587,7 +545,6 @@ async fn grant(
     .bind(users)
     .bind(ids)
     .bind(names)
-    .bind(rules)
     .fetch_one(db)
     .await?;
     if friends != users.len() as i64 {
@@ -628,7 +585,9 @@ async fn share(
         if grant.bot_id <= 0 || ids.last() == Some(&grant.bot_id) {
             return Err(Fault::Invalid);
         }
-        check_rules(&grant.rules)?;
+        if !grant.rules.is_empty() {
+            people::check_text(&grant.rules, 4096)?;
+        }
         ids.push(grant.bot_id);
         permissions.push(grant.allow_bots);
         rules.push(grant.rules);
