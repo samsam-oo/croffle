@@ -1186,9 +1186,11 @@ export function Roster({
           stay in place, and `below` moves up where the list is short. */}
       <div
         ref={scroller}
+        data-dragging={drag.dragging ? "" : undefined}
         className={cn(
           `
-            roster-scroll flex min-h-20 grow basis-0 flex-col overflow-y-auto
+            group/roster roster-scroll flex min-h-20 grow basis-0 flex-col
+            overflow-y-auto
             lg:min-h-0
           `,
           outcome === null ? "scroll-pb-1" : "scroll-pb-16 pb-16",

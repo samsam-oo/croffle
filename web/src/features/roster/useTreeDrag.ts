@@ -44,10 +44,9 @@ const keepCancelable = () => undefined;
 export type Mark = "before" | "after" | "into";
 
 /**
- * Props `bind` gives a row button: native drag and drop for mice, a long
- * press for touch, and cut, paste, and reorder keys. The key is there for touch drags to
- * find the row under the finger, anywhere on the line marked `data-drop-line`
- * around it. While a finger is on the row it has `data-held`, for which its
+ * The row button starts native and long-press drags and takes keyboard
+ * commands. The whole line and the gap below a folder take drops, marked
+ * with the same key for touch. A button under a finger has `data-held`, so its
  * styles must turn the browser's own drag off (`native-drag-none`).
  */
 export interface TreeDragProps {
@@ -87,6 +86,8 @@ type Spot = Over | boolean;
 export interface TreeDrag {
   /** The valid row a drag rests on. */
   readonly over: Over | null;
+  /** Enables the wider drop targets only for a mouse or touch drag. */
+  readonly dragging: boolean;
   /** Whether a mouse or a finger drags a chat now; a cut one is not dragged. */
   readonly draggingChat: boolean;
   /**
@@ -121,8 +122,16 @@ function titleOf(explorer: Explorer, item: ChatRoot): string | null {
   return shown.get(item.id)?.title ?? null;
 }
 
+/** The line or folder gap beneath a finger or entered by a mouse drag. */
+function dropTarget(node: EventTarget | null): HTMLElement | null {
+  return node instanceof Element
+    ? node.closest<HTMLElement>("[data-drop-line], [data-drop-after]")
+    : null;
+}
+
 /** Where a drop lands with the pointer at `y` over the row of `item`. */
 function markAt(row: Element, y: number, item: ChatRoot): Mark {
+  if (row.hasAttribute("data-drop-after")) return "after";
   const rect = row.getBoundingClientRect();
   const at = (y - rect.top) / rect.height;
   if (item.kind === "chat") return at < 0.5 ? "before" : "after";
@@ -431,11 +440,10 @@ export function useTreeDrag({
       const now = latest.current;
       const point = document.elementFromPoint(x, y);
       const pinned = pinSideAt(point);
-      const under =
-        point
-          ?.closest("[data-drop-line]")
-          ?.querySelector<HTMLElement>("[data-drop-key]") ?? null;
-      const item = keyItem(under?.dataset["dropKey"]);
+      const under = dropTarget(point);
+      const item = keyItem(
+        under?.dataset["dropAfter"] ?? under?.dataset["dropLine"],
+      );
       at = null;
       if (pinned !== null) {
         if (
@@ -641,10 +649,11 @@ export function useTreeDrag({
       onDragEnter: onDragOver,
       onDragOver,
       onDragLeave: (event: DragEvent<HTMLElement>) => {
-        // Entering the row's own icon or title is no leave.
+        // Entering the row's own icon, title or gap is no leave.
+        const next = dropTarget(event.relatedTarget);
         if (
-          event.relatedTarget instanceof Node &&
-          event.currentTarget.contains(event.relatedTarget)
+          next?.dataset["dropLine"] === key ||
+          next?.dataset["dropAfter"] === key
         ) {
           return;
         }
@@ -717,13 +726,11 @@ export function useTreeDrag({
     };
   };
 
+  const dragging = canChange && live !== null && live.by !== "keys";
   return {
     over: live === null || typeof spot === "boolean" ? null : spot,
-    draggingChat:
-      canChange &&
-      live !== null &&
-      live.by !== "keys" &&
-      live.held.kind === "chat",
+    dragging,
+    draggingChat: dragging && live.held.kind === "chat",
     pinTarget: typeof spot === "boolean" && takesPin(spot) ? spot : null,
     source: live === null ? null : itemKey(live.held),
     lifted: live?.by === "touch" ? live.held : null,

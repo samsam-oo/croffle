@@ -4395,7 +4395,9 @@ describe("dropping chats before the engine answers", () => {
     // Out of its folder, to just above chat 4.
     const dataTransfer = { setData: vi.fn(), effectAllowed: "" };
     const target = chat(4);
-    vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
+    const line = target.closest("[data-drop-line]");
+    if (line === null) throw new Error("No drop line for Chat 4");
+    vi.spyOn(line, "getBoundingClientRect").mockReturnValue({
       top: 0,
       height: 20,
     } as DOMRect);

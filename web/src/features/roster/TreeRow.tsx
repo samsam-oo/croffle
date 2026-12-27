@@ -278,12 +278,19 @@ export function TreeRow({
             mb-2
             last:mb-0
           `,
+        // The last child shares its bottom edge with its parent. Only the
+        // outermost folder at that edge owns the gap, even at the list end.
+        folder && parentKey !== undefined && "last:*:data-drop-after:hidden",
       )}
     >
       {/* The row's fill sits on this line, so the tools laid over its end
           take the same fill and cover the title instead of pushing it. */}
       <div
-        data-drop-line=""
+        data-drop-line={drag?.["data-drop-key"] ?? ""}
+        onDragEnter={drag?.onDragEnter}
+        onDragOver={drag?.onDragOver}
+        onDragLeave={drag?.onDragLeave}
+        onDrop={drag?.onDrop}
         className={cn(
           `
             group relative flex min-w-0 items-center rounded-md
@@ -292,6 +299,14 @@ export function TreeRow({
             hover:bg-muted
             max-lg:rounded-xl
           `,
+          // During a drag the full line, including tools and side gutters,
+          // takes drops. Its children and nested rows keep their own layout.
+          drag !== undefined &&
+            `
+              group-data-dragging/roster:after:absolute
+              group-data-dragging/roster:after:-inset-x-2
+              group-data-dragging/roster:after:inset-y-0
+            `,
           !current &&
             !dropping &&
             folder &&
@@ -322,7 +337,11 @@ export function TreeRow({
           aria-current={current ? "true" : undefined}
           aria-describedby={described === "" ? undefined : descriptionId}
           aria-haspopup="menu"
-          {...drag}
+          data-drop-key={drag?.["data-drop-key"]}
+          draggable={drag?.draggable}
+          onDragStart={drag?.onDragStart}
+          onDragEnd={drag?.onDragEnd}
+          onTouchStart={drag?.onTouchStart}
           onPointerDown={(event) => {
             mousePress.current =
               event.pointerType === "mouse" && event.button === 0;
@@ -549,6 +568,20 @@ export function TreeRow({
           <ul className="flex flex-col">{children}</ul>
         </div>
       ) : null}
+      {folder && drag !== undefined ? (
+        <span
+          aria-hidden="true"
+          data-drop-after={rowKey}
+          className="
+            pointer-events-none absolute -inset-x-2 -bottom-2 h-2
+            group-data-dragging/roster:pointer-events-auto
+          "
+          onDragEnter={drag.onDragEnter}
+          onDragOver={drag.onDragOver}
+          onDragLeave={drag.onDragLeave}
+          onDrop={drag.onDrop}
+        />
+      ) : null}
       {/* Where a dragged item lands: above the row, or below it and
           everything under it. Last, so it paints over the rows. */}
       {mark === undefined || mark === "into" ? null : (
@@ -556,7 +589,7 @@ export function TreeRow({
           aria-hidden="true"
           data-edge={mark}
           className={cn(
-            `pointer-events-none absolute inset-x-2 h-0.5 rounded-full bg-ring`,
+            `pointer-events-none absolute inset-x-0 h-0.5 rounded-full bg-ring`,
             mark === "before" ? "top-0" : "bottom-0",
           )}
         />
