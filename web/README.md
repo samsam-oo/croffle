@@ -195,16 +195,21 @@ revoking access ends affected rooms without deleting posts.
 
 In a chat with friends, [Add people or bots](../README.md#add-people-or-bots-to-a-chat)
 reads the current [roster](../docs/security.md#adding-people-and-bots)
-on demand. Use the owner and bot IDs even for a single bot. Review the
-resulting audience and full shared history before `expand`. Stay on
-the same route. Any member can add others without a vote. Only your own
+on demand. Use the owner and bot IDs even for a single bot. Show “New
+members can see the full chat history.” only with a selection. **Add**
+sends `expand` with `history: true` without a second confirmation. Stay
+on the same route. Any member can add others without a vote. Only your own
 bots can gain new recipients here without prior sharing in Friends.
 
 In [private Ask](../README.md#add-to-a-private-ask-chat), only the
-requester can add more bots already shared by the same owner in place.
+requester can choose **Add bots** to add more bots already shared by
+the same owner in one step. New bots don't get other bots' exchanges.
 For a person or a different owner's bot, **Start new chat** instead sends
 `chat` with `fresh: true`, the original bots and owner, without `direct`
 or any private history. No additions to legacy invitation rooms.
+
+While a message is sending, allow selection but disable the final
+action. Never submit automatically when the send finishes.
 
 **Leave chat** in a group of at least three active people removes you
 and your bots. A member's `left_after` is a history cutoff, not a new

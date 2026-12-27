@@ -1,6 +1,8 @@
 # 0198 — Add people and bots to a chat
 
 - Status: proposed
+- Confirmation in item 1 superseded by [0217](0217-add-in-one-step.md)
+  (proposed).
 - Item 2 superseded in part by [0208](0208-bots-for-this-chat-only.md)
   (proposed): confirm history, not grants. Item 3 starts a separate
   shared chat in one step.

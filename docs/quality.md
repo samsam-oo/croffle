@@ -1078,8 +1078,9 @@ For [ADR 0159](adr/0159-independent-accounts.md),
 [ADR 0195](adr/0195-share-bots-in-friends.md),
 [ADR 0196](adr/0196-ask-several-of-a-friends-bots.md),
 [ADR 0198](adr/0198-add-people-and-bots-to-a-chat.md),
-[ADR 0208](adr/0208-bots-for-this-chat-only.md) and
-[ADR 0210](adr/0210-friends-across-engines.md) (proposed), distinguish
+[ADR 0208](adr/0208-bots-for-this-chat-only.md),
+[ADR 0210](adr/0210-friends-across-engines.md) and
+[ADR 0217](adr/0217-add-in-one-step.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
@@ -1176,11 +1177,14 @@ output. Report which scenarios were actually exercised:
   grants without `fresh` and `share` or `shares` with and without
   `fresh` (even empty, `null` or with `rules`). Reject without opening
   a room or changing permissions.
-- As a member other than the starter, [add people and bots](security.md#adding-people-and-bots)
-  together after a post. Check the audience and full-history warning
-  on a narrow screen and by keyboard. Cancel, then confirm. Keep existing
-  room-only access. Check only the member's own bots can gain new
-  recipients here without standing grants, and never outside this room.
+- As a member other than the starter, open [Add people and bots](security.md#adding-people-and-bots)
+  while a post sends. Check selection and cancellation on a
+  narrow screen and by keyboard. The full-history notice appears only
+  with a selection. **Add** stays disabled until the send finishes.
+  Nothing submits automatically. Press **Add** once, with no review step.
+  Add people and bots together. Keep existing room-only access. Check
+  only the member's own bots can gain new recipients here without
+  standing grants, and never outside this room.
   No vote. Check the same room ID, all earlier posts on a new member's
   device, no private drafts or rules there, and the original owners'
   instructions intact. Earlier posts, including a batch, must not count
@@ -1192,7 +1196,8 @@ output. Report which scenarios were actually exercised:
   missing mutual friendship, another owner's missing grant and `grants`
   (even `[]` or `null`). Check no partial access or roster change. Try
   both operations as an outsider and against closed and legacy rooms.
-- From private Ask, add a second bot of the same friend. Verify the same
+- From private Ask, choose a second bot of the same friend and press
+  **Add bots** once. No review or shared-history notice. Verify the same
   history for the requester but no earlier question in the new bot's input.
   Deny the owner both roster access and additions. Try an existing target
   set, another person and a caller bot: no merging or widening by `expand`.

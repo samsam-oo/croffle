@@ -1,5 +1,5 @@
 import { UserRoundPlus } from "lucide-react";
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
 import {
   Button,
@@ -108,86 +108,6 @@ function options(
   return people;
 }
 
-function Review({
-  people,
-  members,
-  me,
-  direct,
-  busy,
-  blocked,
-  back,
-  send,
-}: {
-  readonly people: ReadonlyMap<string, Person>;
-  readonly members: readonly Seat[];
-  readonly me: string;
-  readonly direct: boolean;
-  readonly busy: boolean;
-  readonly blocked: boolean;
-  readonly back: () => void;
-  readonly send: () => void;
-}) {
-  const description = useId();
-  const warning = useRef<HTMLParagraphElement>(null);
-  useLayoutEffect(() => {
-    warning.current?.focus();
-  }, []);
-  return (
-    <>
-      <div
-        id={description}
-        className="flex flex-col gap-3 text-sm wrap-anywhere"
-      >
-        <DialogDescription
-          ref={warning}
-          tabIndex={-1}
-          className="font-medium text-foreground"
-        >
-          {direct
-            ? "New bots see only their own exchanges. Their owner can’t read this chat."
-            : "New people and bots get the full chat history without further approval."}
-        </DialogDescription>
-        <ul aria-label="After adding" className="flex flex-col gap-1">
-          {members.map(({ user, bot_ids }) => {
-            const person = people.get(user);
-            return (
-              <li key={user}>
-                <span className="font-medium">
-                  {direct && user !== me ? "Bots shared by " : null}
-                  {person?.handle}
-                </span>
-                {bot_ids.length ? ": " : null}
-                {bot_ids.map((id, i) => (
-                  <span key={id}>
-                    {i ? ", " : null}
-                    <bdi>{person?.labels.get(id)}</bdi>
-                  </span>
-                ))}
-              </li>
-            );
-          })}
-        </ul>
-        {members.some(
-          ({ user, bot_ids }) => user === me && bot_ids.length > 0,
-        ) ? (
-          <p>
-            Everyone here can ask your bots in this chat. Replies use your AI
-            quota and may reveal private memory.
-          </p>
-        ) : null}
-      </div>
-      <DialogFooter>
-        <Button variant="secondary" disabled={blocked} onClick={back}>
-          Back
-        </Button>
-        <Button disabled={busy} aria-describedby={description} onClick={send}>
-          {direct ? "Add bots" : "Add and share history"}
-        </Button>
-      </DialogFooter>
-    </>
-  );
-}
-
 function Picker({
   api,
   local,
@@ -210,20 +130,11 @@ function Picker({
   const [people] = useState(current);
   const [members, setMembers] = useState(known);
   const [inviteOwner, setInviteOwner] = useState(false);
-  const [review, setReview] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   // A post leaves the roster browsable, but both kinds of writes must wait.
   const blocked = locked || saving;
   const busy = blocked || api.busy;
-  const reviewButton = useRef<HTMLButtonElement>(null);
-  const returning = useRef(false);
-  useLayoutEffect(() => {
-    if (!review && returning.current) {
-      returning.current = false;
-      reviewButton.current?.focus();
-    }
-  }, [review]);
   const directOwner = room.direct
     ? known.find(({ user }) => user !== me)?.user
     : undefined;
@@ -296,29 +207,8 @@ function Picker({
       );
       close();
     } catch {
-      returning.current = review;
       setSaving(false);
-      setReview(false);
     }
-  }
-  if (review) {
-    return (
-      <Review
-        people={people}
-        members={members}
-        me={me}
-        direct={room.direct === true}
-        busy={busy}
-        blocked={blocked}
-        back={() => {
-          returning.current = true;
-          setReview(false);
-        }}
-        send={() => {
-          void send();
-        }}
-      />
-    );
   }
   const choices = [];
   for (const person of people.values()) {
@@ -406,6 +296,10 @@ function Picker({
             Separate group with the bot owner. No private messages will be
             copied.
           </span>
+        ) : !room.direct && changed ? (
+          <span className="block">
+            New members can see the full chat history.
+          </span>
         ) : null}
       </DialogDescription>
       {error ? (
@@ -423,17 +317,12 @@ function Picker({
           </Button>
         ) : null}
         <Button
-          ref={reviewButton}
-          disabled={!changed || (separate ? busy : blocked)}
+          disabled={!changed || busy}
           onClick={() => {
-            if (separate) void send();
-            else {
-              setReview(true);
-              setError("");
-            }
+            void send();
           }}
         >
-          {separate ? "Start new chat" : "Review additions"}
+          {separate ? "Start new chat" : room.direct ? "Add bots" : "Add"}
         </Button>
       </DialogFooter>
     </>

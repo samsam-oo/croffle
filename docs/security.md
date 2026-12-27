@@ -3541,8 +3541,9 @@ closed rooms, legacy invitation rooms or personal bot sessions.
   exposing grants or private rules.
 - `op: "expand"` requires `room`, `known` (the complete roster just read),
   `members` (the complete resulting roster in the same format) and
-  `history: true`. Reject `grants`, even `[]` or `null`. Review the
-  audience and history before confirming.
+  `history: true`. Reject `grants`, even `[]` or `null`. In a shared
+  chat, show the full-history notice with the selection. **Add** sends
+  the request directly.
   Compare users and each owner's bot IDs as sets. No duplicates, removals,
   replacements or empty change. A stale roster conflicts (`409`); review
   again rather than silently combining choices. Success returns the same
@@ -3561,8 +3562,9 @@ closed rooms, legacy invitation rooms or personal bot sessions.
 roster. Its two entries identify the requester (no bots) and the friend
 whose bots are included. The friend's ID identifies ownership, **not**
 permission to read the chat. Only more of that friend's already shared
-bots can be added. `history: true` keeps the requester's history without
-disclosing earlier exchanges to other bots. Keep
+bots can be added. **Add bots** sends `history: true` to keep the
+requester's history without disclosing earlier exchanges to other bots.
+Keep
 [per-bot context](#private-ask-with-one-or-several-bots).
 If the resulting set already has another active private Ask chat, return
 `409` rather than merging histories.
