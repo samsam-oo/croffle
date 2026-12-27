@@ -872,25 +872,38 @@ describe("Friends", () => {
     });
   }
 
-  it.each(["without bots", "on desktop", "on a phone"])(
+  it.each(["without bots", "on desktop", "on a phone", "via suggestion"])(
     "opens the shared room from New chat %s without sending a private draft",
     async (scenario) => {
       stubViewport(scenario !== "on a phone");
       const user = userEvent.setup();
       const noBots = scenario === "without bots";
+      const resume = scenario === "via suggestion";
+      const existing = { id: "d".repeat(32), title: "Jo and Bo" };
       if (noBots)
         fake.set(makeEngine({ bots: [], tree: { chats: [], folders: [] } }));
+      const lookups: unknown[] = [];
       const sent: unknown[] = [];
       vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
         if (path === "/api/social" && typeof init.body === "string") {
-          sent.push(JSON.parse(init.body));
+          const body: unknown = JSON.parse(init.body);
+          if (
+            typeof body === "object" &&
+            body !== null &&
+            "op" in body &&
+            body.op === "suggest"
+          ) {
+            lookups.push(body);
+            return Promise.resolve(
+              Response.json({ room: noBots ? null : existing }),
+            );
+          }
+          sent.push(body);
           return Promise.resolve(Response.json({ room: shared }));
         }
-        if (path === "/api/people")
+        if (path === "/api/people" && (sent.length > 0 || !noBots))
           return Promise.resolve(
-            sent.length === 0
-              ? Response.json({ profile, rooms: [], pending: [] })
-              : friendChat([]),
+            friendChat([], undefined, sent.length > 0 ? shared : existing.id),
           );
         return directory(path);
       });
@@ -919,22 +932,43 @@ describe("Friends", () => {
           "/chats/new?bots=1",
         );
       }
-      await user.click(screen.getByRole("button", { name: "Message" }));
+      const start = screen.getByRole("button", { name: "Start new chat" });
+      const open = { name: /Open existing chat/u };
+      if (noBots) {
+        expect(screen.queryByRole("button", open)).toBeNull();
+        await user.click(start);
+      } else {
+        const suggestion = await screen.findByRole("button", open);
+        expect(suggestion).toHaveAccessibleName(/Jo and Bo/u);
+        expect(suggestion).toHaveTextContent("Open existing chat");
+        expect(start).toBeEnabled();
+        expect(sent).toEqual([]);
+        await user.click(resume ? suggestion : start);
+      }
+      expect(lookups).toEqual([
+        {
+          op: "suggest",
+          members: [
+            { user: profile.id, bot_ids: [] },
+            { user: guest.id, bot_ids: [] },
+          ],
+        },
+      ]);
       expect(
         await screen.findByRole("textbox", { name: "Message everyone" }),
       ).toHaveValue("");
       expect(window.location.pathname + window.location.search).toBe(
-        `/chats/shared/${shared}`,
+        `/chats/shared/${resume ? existing.id : shared}`,
       );
       expect(newChat()).toBeNull();
-      expect(sent).toEqual([
-        {
-          op: "chat",
-          members: [{ user: guest.id, bot_id: null }],
-          bot_id: null,
-          title: "",
-        },
-      ]);
+      const create = {
+        op: "chat",
+        fresh: true,
+        members: [{ user: guest.id, bot_id: null }],
+        bot_id: null,
+        title: "",
+      };
+      expect(sent).toEqual(resume ? [] : [create]);
       expect(fake.get().changeTree).not.toHaveBeenCalled();
       expect(fake.get().send).not.toHaveBeenCalled();
     },
@@ -3077,6 +3111,50 @@ describe("new chat", () => {
     expect(messageField()).toHaveValue("for later");
     expect(messageField()).toHaveFocus();
     expect(engine.changeTree).not.toHaveBeenCalled();
+  });
+
+  it("offers only the latest visible private match and opens it without moving the draft", async () => {
+    const user = userEvent.setup();
+    const engine = trioEngine({
+      tree: {
+        folders: [{ id: 7, title: "Old", archived: true }],
+        chats: [
+          ...UNUSED_TREE.chats,
+          room(21, 2, "Mail", { activity: 2 }),
+          teamRoom(31, "Planning", { members: [1, 2], activity: 5 }),
+          teamRoom(32, "Earlier", { activity: 3 }),
+          teamRoom(33, "Archived", { archived: true, activity: 7 }),
+          teamRoom(34, "Filed away", { folderId: 7, activity: 8 }),
+          room(35, 1, "Different lead", { members: [1, 2], activity: 9 }),
+          teamRoom(36, "Larger", { members: [2, 3, 1], activity: 10 }),
+        ],
+      },
+    });
+    fake.set(engine);
+    render(<App />);
+    await startNew(user);
+    await user.type(messageField(), "Unsent draft");
+    await user.click(screen.getByRole("button", { name: "Add people" }));
+    const picker = within(screen.getByRole("dialog", { name: "New chat" }));
+    const open = { name: /Open existing chat/u };
+    const research = picker.getByRole("checkbox", { name: "Research" });
+    await user.click(research);
+    expect(picker.queryByRole("button", open)).toBeNull();
+    await user.click(research);
+    await user.click(picker.getByRole("checkbox", { name: "Inbox" }));
+    expect(picker.getByRole("button", open)).toHaveAccessibleName(/Mail/u);
+    await user.click(research);
+    expect(picker.getByRole("button", open)).toHaveAccessibleName(/Planning/u);
+    await user.click(picker.getByRole("button", { name: "Write message" }));
+    expect(messageField()).toHaveValue("Unsent draft");
+    const again = await openRecipients(user, "Inbox, Research");
+    await user.click(again.getByRole("button", open));
+    expect(window.location.pathname).toBe("/chats/31");
+    expect(messageField()).toHaveValue("");
+    expect(engine.changeTree).not.toHaveBeenCalled();
+    expect(engine.send).not.toHaveBeenCalled();
+    await startNew(user);
+    expect(messageField()).toHaveValue("Unsent draft");
   });
 
   it("starts a chat of its own with the bots chosen, the first leading", async () => {

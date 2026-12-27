@@ -18,8 +18,10 @@ use crate::{Fault, auth};
 pub(crate) use exchange::exchange;
 pub(super) use guest::{join, sync};
 pub(crate) use local::refresh;
+pub(crate) use local::{
+    ChatMode, chat, chat_bots, expand, normalize_roster, post_question, roster,
+};
 pub(super) use local::{Disclosure, disclosure};
-pub(crate) use local::{chat, chat_bots, expand, normalize_roster, post_question, roster};
 
 const MAX_ROOMS: i64 = 32;
 const INVITE: &str = "Croffle-Invite";

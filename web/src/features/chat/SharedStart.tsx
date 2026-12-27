@@ -1,8 +1,11 @@
 import { ChevronDown } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { Button, cn, Input, Textarea } from "../../ui";
+import { openThread } from "../people/People";
+import { suggestChat, type ChatSuggestion } from "../people/api";
 import type { Grant, PeopleApi, SocialAction } from "../people/types";
+import { ExistingChat } from "./ExistingChat";
 import { PlainText } from "./PlainText";
 import type { FriendRecipient, Recipients } from "./recipients";
 import { byteLength } from "./text";
@@ -28,8 +31,65 @@ function botSelection(ids: Recipients) {
     : { bot_id: ids[0] ?? null };
 }
 
+function friendBots(selected: readonly FriendRecipient[], user: string) {
+  return selected.flatMap(({ bot, friend }) =>
+    bot !== null && friend.id === user ? [bot.id] : [],
+  );
+}
+
+/** Remount on a roster or permission change, not on unrelated directory polls. */
+function SharedSuggestion({
+  engineKey,
+  me,
+  selected,
+  access,
+  disabled,
+}: {
+  readonly engineKey: string;
+  readonly me: string;
+  readonly selected: readonly FriendRecipient[];
+  readonly access: readonly Access[];
+  readonly disabled: boolean;
+}) {
+  const [room, setRoom] = useState<ChatSuggestion | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const members = [
+      { user: me, bot_ids: access.map(({ id }) => id) },
+      ...selected
+        .filter(({ bot }) => bot === null)
+        .map(({ friend }) => ({
+          user: friend.id,
+          bot_ids: friendBots(selected, friend.id),
+        })),
+    ];
+    void suggestChat(engineKey, members, controller.signal)
+      .then((match) => {
+        if (!controller.signal.aborted) setRoom(match);
+      })
+      .catch(() => {
+        // An unavailable suggestion never blocks starting a new chat.
+        if (!controller.signal.aborted) setRoom(null);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [engineKey, me, selected, access]);
+
+  return room === null ? null : (
+    <ExistingChat
+      title={room.title}
+      disabled={disabled}
+      onOpen={() => {
+        openThread(room.id);
+      }}
+    />
+  );
+}
+
 /** Only opens a conversation. There is no access to the private composer. */
 export function SharedStart({
+  engineKey,
   people,
   selected,
   bots,
@@ -41,6 +101,7 @@ export function SharedStart({
   name,
   onName,
 }: {
+  readonly engineKey: string;
   readonly people: PeopleApi;
   readonly selected: readonly FriendRecipient[];
   readonly bots: Recipients;
@@ -86,13 +147,18 @@ export function SharedStart({
 
   // Replace even a focused action on a permission change. Unrelated polls
   // must not interrupt the review or discard private instructions.
+  const me = people.accounts.me.id;
   const [review, setReview] = useState({
+    engineKey,
+    me,
     selected,
     access,
     title: null as string | null,
     revision: 0,
   });
   if (
+    review.engineKey !== engineKey ||
+    review.me !== me ||
     (review.title !== null && (review.title !== title || !online)) ||
     review.selected.length !== selected.length ||
     selected.some(({ key, friend, label, bot }, index) => {
@@ -118,7 +184,14 @@ export function SharedStart({
       );
     })
   ) {
-    setReview({ selected, access, title: null, revision: review.revision + 1 });
+    setReview({
+      engineKey,
+      me,
+      selected,
+      access,
+      title: null,
+      revision: review.revision + 1,
+    });
     setError("");
   }
 
@@ -135,13 +208,10 @@ export function SharedStart({
       .social(
         {
           op: "chat",
+          fresh: true,
           members: friends.map(({ friend }) => ({
             user: friend.id,
-            ...botSelection(
-              selected.flatMap(({ bot, friend: owner }) =>
-                bot !== null && owner.id === friend.id ? [bot.id] : [],
-              ),
-            ),
+            ...botSelection(friendBots(selected, friend.id)),
           })),
           ...botSelection(bots),
           title,
@@ -185,6 +255,7 @@ export function SharedStart({
         flex min-w-0 shrink-0 flex-col gap-2 border-t border-border px-4 py-3
         text-sm
         phone-stage:py-1
+        recipient-short:gap-1 recipient-short:py-1
       "
     >
       {group ? (
@@ -222,6 +293,16 @@ export function SharedStart({
           Your draft stays private.
         </p>
       ) : null}
+      {online && !unavailable && !share ? (
+        <SharedSuggestion
+          key={review.revision}
+          engineKey={engineKey}
+          me={me}
+          selected={review.selected}
+          access={review.access}
+          disabled={people.busy}
+        />
+      ) : null}
       <div className={cn("grid gap-2", onBack && "grid-cols-2")}>
         {onBack ? (
           <Button
@@ -243,7 +324,7 @@ export function SharedStart({
             else start();
           }}
         >
-          {share ? "Continue" : group ? "Start group chat" : "Message"}
+          {share ? "Review sharing" : "Start new chat"}
         </Button>
       </div>
     </div>

@@ -123,6 +123,126 @@ async fn every_bot_needs_the_whole_audience_before_any_new_grant_survives() {
 }
 
 #[tokio::test]
+async fn fresh_chats_keep_separate_histories_and_leave_message_and_ask_reuse_alone() {
+    let (harness, _home) = start().await;
+    let alice = Device::owner(&harness).await;
+    let bob = alice.invite("bob").await;
+    friends(&alice, &bob, "bob").await;
+    let [guide, maps] = bots(&alice, ["Guide", "Maps"]).await;
+    let [scout, routes] = bots(&bob, ["Scout", "Routes"]).await;
+    assert_eq!((&guide, &maps), (&scout, &routes));
+    let mut chat = dm(&bob);
+    chat["bot_ids"] = json!([guide, maps]);
+    chat["fresh"] = json!(true);
+    alice.deny(SOCIAL, &chat).await;
+    let grants = [grant(&guide, false, ""), grant(&maps, false, "")];
+    alice.post(SOCIAL, &share(&bob, &grants.each_ref())).await;
+    bob.post(SOCIAL, &share(&alice, &grants.each_ref())).await;
+
+    let mut reverse = dm(&alice);
+    reverse["members"][0]["bot_ids"] = json!([maps, guide]);
+    let canonical = bob.post(SOCIAL, &reverse).await;
+    chat["title"] = json!("First trip");
+    let first = &alice.post(SOCIAL, &chat).await["room"];
+    alice
+        .post(PEOPLE, &send(first, None, "Hiking", false))
+        .await;
+    chat["title"] = json!("Second trip");
+    let second = &alice.post(SOCIAL, &chat).await["room"];
+    assert_ne!(first, second);
+    assert_ne!(*first, canonical["room"]);
+    assert_ne!(*second, canonical["room"]);
+    assert_eq!(bob.post(SOCIAL, &reverse).await, canonical);
+
+    // A newer private Ask with exactly those bots must not become the suggestion.
+    reverse["direct"] = json!(true);
+    let ask = bob.post(SOCIAL, &reverse).await;
+    assert_ne!(ask["room"], *second);
+    assert_eq!(bob.post(SOCIAL, &reverse).await, ask);
+    reverse["fresh"] = json!(true);
+    bob.deny(SOCIAL, &reverse).await;
+
+    // Activity in the first room doesn't make it the most recently created one.
+    bob.post(PEOPLE, &send(first, None, "On Sunday", false))
+        .await;
+    let before = bob.get(PEOPLE).await;
+    assert_eq!(room(&before, first)["messages"][0]["text"], "Hiking");
+    assert_eq!(room(&before, second)["messages"], json!([]));
+    let suggest = |mine: &[&Value], his: &[&Value]| {
+        json!({"op":"suggest","members":[
+            {"user":bob.user,"bot_ids":his},{"user":alice.user,"bot_ids":mine}
+        ]})
+    };
+    let exact = suggest(&[&maps, &guide], &[]);
+    assert_eq!(
+        bob.post(SOCIAL, &exact).await,
+        json!({"room":{"id":second,"title":"Second trip"}})
+    );
+    for other in [
+        suggest(&[], &[&scout, &routes]),
+        suggest(&[&guide], &[]),
+        suggest(&[&guide, &maps], &[&scout]),
+    ] {
+        assert_eq!(bob.post(SOCIAL, &other).await, json!({"room":null}));
+    }
+    assert_eq!(bob.get(PEOPLE).await, before);
+    alice
+        .post(PEOPLE, &json!({"op":"close","room":second}))
+        .await;
+    assert_eq!(
+        alice.post(SOCIAL, &exact).await,
+        json!({"room":{"id":first,"title":"First trip"}})
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn fresh_human_rooms_require_an_exact_roster_including_the_caller() {
+    let (harness, _home) = start().await;
+    let (alice, bob, carol) = trio(&harness).await;
+    let mut chat = dm(&bob);
+    for invalid in [json!(false), Value::Null] {
+        chat["fresh"] = invalid;
+        alice.deny(SOCIAL, &chat).await;
+    }
+    let canonical = alice.post(SOCIAL, &dm(&bob)).await;
+    chat["fresh"] = json!(true);
+    chat["title"] = json!("Weekend");
+    let pair = &alice.post(SOCIAL, &chat).await["room"];
+    assert_ne!(*pair, canonical["room"]);
+    assert_eq!(bob.post(SOCIAL, &dm(&alice)).await, canonical);
+
+    let seat = |person: &Device| json!({"user":person.user,"bot_ids":[]});
+    let two = json!({"op":"suggest","members":[seat(&bob),seat(&alice)]});
+    carol.deny(SOCIAL, &two).await;
+    let three = json!({"op":"suggest","members":[seat(&carol),seat(&alice),seat(&bob)]});
+    assert_eq!(carol.post(SOCIAL, &three).await, json!({"room":null}));
+    chat["members"] = json!([{"user":bob.user,"bot_id":null},{"user":carol.user,"bot_id":null}]);
+    let older = alice.post(SOCIAL, &chat).await;
+    let newest = alice.post(SOCIAL, &chat).await;
+    assert_ne!(older, newest);
+    assert_eq!(
+        carol.post(SOCIAL, &three).await,
+        json!({"room":{"id":newest["room"],"title":"Weekend"}})
+    );
+    assert_eq!(
+        alice.post(SOCIAL, &two).await,
+        json!({"room":{"id":pair,"title":"Weekend"}})
+    );
+    for members in [
+        json!([seat(&alice)]),
+        json!([seat(&alice), seat(&bob), seat(&bob)]),
+        json!([seat(&alice),{"user":bob.user,"bot_ids":[1,1]}]),
+        json!([seat(&alice),{"user":bob.user,"bot_ids":[0]}]),
+    ] {
+        alice
+            .deny(SOCIAL, &json!({"op":"suggest","members":members}))
+            .await;
+    }
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn direct_chats_and_all_targets_distinguish_every_owner_and_bot() {
     let (harness, _home) = start().await;
     let alice = Device::owner(&harness).await;

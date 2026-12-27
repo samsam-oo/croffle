@@ -10,10 +10,12 @@ import {
 
 import { moveInList } from "../ai/floatingList";
 import { BotAvatar } from "../bots/BotAvatar";
-import type { Engine } from "../connection";
+import type { Bot, ChatRoom, ChatTree, Engine } from "../connection";
 import { MAX_MEMBERS } from "../connection/tree";
 import { ProfileAvatar } from "../people/ProfileAvatar";
 import { MAX_ROOM_BOTS, type PeopleApi } from "../people/types";
+import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
+import { navigate } from "../shell/navigation";
 import {
   Button,
   cn,
@@ -23,6 +25,7 @@ import {
   DialogTitle,
   Input,
 } from "../../ui";
+import { ExistingChat } from "./ExistingChat";
 import { PlainText } from "./PlainText";
 import { searchRecipients } from "./recipientSearch";
 import {
@@ -37,6 +40,36 @@ import {
 import { SharedStart } from "./SharedStart";
 
 const SEARCH = "Search friends and bots";
+
+/** The lead answers by default. The order of the other bots doesn't matter. */
+function latestPrivateChat(
+  tree: ChatTree,
+  bots: readonly Bot[],
+  to: Recipients,
+): ChatRoom | undefined {
+  const { hiddenChat } = archiveIndex(tree.folders);
+  const group = to.length > 1 ? new Set(to) : null;
+  let latest: ChatRoom | undefined;
+  for (const chat of tree.chats) {
+    if (
+      chat.botId !== to[0] ||
+      chat.members.length !== (group?.size ?? 0) ||
+      hiddenChat(chat) ||
+      isUnusedPrimary(chat, bots) ||
+      (group !== null && !chat.members.every((id) => group.has(id)))
+    ) {
+      continue;
+    }
+    if (
+      latest === undefined ||
+      chat.activity > latest.activity ||
+      (chat.activity === latest.activity && chat.id > latest.id)
+    ) {
+      latest = chat;
+    }
+  }
+  return latest;
+}
 
 function Choice({
   label,
@@ -155,7 +188,7 @@ export function RecipientPicker({
   readonly onBack: (() => void) | undefined;
   readonly onChoose: (to: Recipients) => void;
 }) {
-  const { bots } = engine;
+  const { bots, tree } = engine;
   const contacts = people?.contacts;
   const friends = useMemo(() => friendRecipients(contacts ?? []), [contacts]);
   const [inherited, setInherited] = useState(initial);
@@ -170,11 +203,22 @@ export function RecipientPicker({
   const shared = picks.length > 0;
   const disabled = engine.status === "online" && people?.busy === true;
   const friendCount = picks.filter(({ key, owner }) => key === owner).length;
-  const to = inherited.length === 0 ? picked : [...inherited, ...picked];
+  const to = useMemo(() => {
+    if (inherited.length === 0) return picked;
+    if (picked.length === 0) return inherited;
+    return [...inherited, ...picked];
+  }, [inherited, picked]);
   const botCount = to.length + picks.length - friendCount;
   const atLimit = friendCount >= MAX_FRIENDS;
   const botLimit = shared ? MAX_ROOM_BOTS : MAX_MEMBERS;
   const unavailable = to.filter((id) => !labels.has(id));
+  const existing = useMemo(
+    () =>
+      !shared && tree && to.length > 0 && unavailable.length === 0
+        ? latestPrivateChat(tree, bots, to)
+        : undefined,
+    [shared, tree, bots, to, unavailable.length],
+  );
   const listId = useId();
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -320,6 +364,7 @@ export function RecipientPicker({
               recipient-short:flex recipient-short:min-h-10
               recipient-short:flex-wrap recipient-short:items-center
               recipient-short:gap-x-2
+              recipient-short:max-lg:min-h-6
             "
           >
             <DialogTitle
@@ -346,7 +391,12 @@ export function RecipientPicker({
       </header>
       {reviewing ? null : (
         <>
-          <div className="relative mx-4 mb-2 flex shrink-0 items-center">
+          <div
+            className="
+              relative mx-4 mb-2 flex shrink-0 items-center
+              recipient-short:mb-1
+            "
+          >
             <SearchIcon
               aria-hidden="true"
               className="
@@ -402,6 +452,7 @@ export function RecipientPicker({
             }}
             className="
               min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1
+              recipient-short:max-lg:min-h-8 recipient-short:max-lg:py-0
             "
           >
             {query === "" ? (
@@ -490,6 +541,7 @@ export function RecipientPicker({
         (choice): choice is FriendRecipient => choice.friend !== null,
       ) ? (
         <SharedStart
+          engineKey={engine.key}
           people={people}
           selected={selected}
           bots={picked}
@@ -504,8 +556,9 @@ export function RecipientPicker({
       ) : (
         <div
           className="
-            shrink-0 border-t border-border px-4 py-3
+            flex shrink-0 flex-col gap-1 border-t border-border px-4 py-3
             phone-stage:py-1
+            recipient-short:max-lg:py-0
           "
         >
           {shared || unavailable.length > 0 ? (
@@ -514,6 +567,15 @@ export function RecipientPicker({
                 ? `Choose up to ${String(MAX_ROOM_BOTS)} bots for a chat with friends.`
                 : "A recipient is no longer available. Remove them to continue."}
             </p>
+          ) : null}
+          {existing ? (
+            <ExistingChat
+              title={existing.title}
+              disabled={disabled}
+              onOpen={() => {
+                navigate("chat", String(existing.id));
+              }}
+            />
           ) : null}
           <div className={cn("grid gap-2", onBack && !shared && "grid-cols-2")}>
             {onBack ? (

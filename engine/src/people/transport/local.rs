@@ -16,6 +16,13 @@ use super::{AppState, Fault, MAX_ROOMS, Member, Message, Publication, Timeline, 
 
 pub(crate) use expand::{expand, roster};
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum ChatMode {
+    Shared,
+    Fresh,
+    Direct,
+}
+
 /// Private app turns approve exactly one sending bot and one receiving bot.
 pub(crate) async fn chat(
     state: &AppState,
@@ -34,7 +41,7 @@ pub(crate) async fn chat(
         members,
         bot_id.into_iter().collect(),
         title,
-        false,
+        ChatMode::Shared,
     )
     .await
 }
@@ -226,8 +233,9 @@ pub(crate) async fn chat_bots(
     mut members: Vec<(String, Vec<i64>)>,
     bot_ids: Vec<i64>,
     title: String,
-    direct: bool,
+    mode: ChatMode,
 ) -> Result<String, Fault> {
+    let direct = mode == ChatMode::Direct;
     if direct
         && (!title.is_empty()
             || !bot_ids.is_empty()
@@ -256,10 +264,13 @@ pub(crate) async fn chat_bots(
         .bind(&key)
         .fetch_optional(&mut **tx)
         .await?;
-        if let Some(room) = existing {
-            return Ok(room);
+        // Keep the first active room as the canonical DM for legacy callers.
+        // Additional fresh rooms have independent histories and no DM key.
+        match existing {
+            Some(_) if mode == ChatMode::Fresh => None,
+            Some(room) => return Ok(room),
+            None => Some(key),
         }
-        Some(key)
     } else {
         None
     };
