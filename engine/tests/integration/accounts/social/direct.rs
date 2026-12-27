@@ -51,7 +51,7 @@ async fn profile_grants_are_atomic_and_only_open_a_chat_when_the_friend_asks() {
         json!([])
     );
 
-    let existing = grant(planner, true, "Dates only.");
+    let existing = grant(planner, "Dates only.");
     owner.post(SOCIAL, &share(&bob, &[&existing])).await;
     let mixed = give(&[guide, planner]);
     assert_eq!(owner.write(SOCIAL, &mixed).await.status, 409);
@@ -62,14 +62,14 @@ async fn profile_grants_are_atomic_and_only_open_a_chat_when_the_friend_asks() {
     let ask = direct(&owner, guide);
     bob.deny(SOCIAL, &ask).await;
     assert_eq!(owner.post(SOCIAL, &selected).await, json!({}));
-    let scout_access = grant(scout, false, "");
+    let scout_access = grant(scout, "");
     let overview = owner.get(SOCIAL).await;
     let sharing = contact(&overview, &bob)["sharing"]
         .as_array()
         .expect("grants");
     assert_eq!(sharing.len(), 3);
     assert!(sharing.contains(&existing));
-    assert!(sharing.contains(&grant(guide, false, "")));
+    assert!(sharing.contains(&grant(guide, "")));
     assert!(sharing.contains(&scout_access));
     for device in [&owner, &bob] {
         assert_eq!(device.get(PEOPLE).await["rooms"], json!([]));
@@ -102,7 +102,7 @@ async fn room_order_is_private_and_excludes_bot_owner_and_closed_replicas() {
     friends(&alice, &bob, "bob").await;
     let [guide] = bots(&alice, ["Guide"]).await;
     alice
-        .post(SOCIAL, &share(&bob, &[&grant(&guide, false, "")]))
+        .post(SOCIAL, &share(&bob, &[&grant(&guide, "")]))
         .await;
     let hidden = &bob.post(SOCIAL, &direct(&alice, &guide)).await["room"];
     let shared = &alice.post(SOCIAL, &dm(&bob)).await["room"];
@@ -167,11 +167,11 @@ async fn only_a_shared_bot_can_join_and_the_same_roster_stays_separate() {
     let [guide, scout] = bots(&owner, ["Guide", "Scout"]).await;
     let [mine] = bots(&bob, ["Planner"]).await;
     let ask = direct(&owner, &guide);
-    let access = grant(&guide, true, "");
+    let access = grant(&guide, "");
     owner.post(SOCIAL, &share(&carol, &[&access])).await;
     bob.deny(SOCIAL, &ask).await;
     owner
-        .post(SOCIAL, &share(&bob, &[&access, &grant(&scout, false, "")]))
+        .post(SOCIAL, &share(&bob, &[&access, &grant(&scout, "")]))
         .await;
 
     // Each of these could otherwise create a valid shared chat or widen access.
@@ -204,8 +204,7 @@ async fn only_a_shared_bot_can_join_and_the_same_roster_stays_separate() {
         contact(&bob.get(SOCIAL).await, &owner)["sharing"],
         json!([])
     );
-    bob.post(SOCIAL, &share(&owner, &[&grant(&mine, false, "")]))
-        .await;
+    bob.post(SOCIAL, &share(&owner, &[&grant(&mine, "")])).await;
     bob.deny(SOCIAL, &delegate).await;
     delegate["bot_id"] = Value::Null;
     delegate["bot_ids"] = json!([mine]);
@@ -272,7 +271,7 @@ async fn private_rooms_reuse_only_the_same_granted_set_and_requester() {
     )
     .await;
     let [scout, guide, maps, ..] = &ids;
-    let grants = ids.each_ref().map(|id| grant(id, false, ""));
+    let grants = ids.each_ref().map(|id| grant(id, ""));
     let pair = direct_set(&owner, &[scout, guide]);
     owner
         .post(SOCIAL, &share(&carol, &grants.each_ref()[..2]))
@@ -378,9 +377,9 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
             &share(
                 &bob,
                 &[
-                    &grant(&scout, true, scout_rule),
-                    &grant(&guide, false, guide_rule),
-                    &grant(&maps, false, ""),
+                    &grant(&scout, scout_rule),
+                    &grant(&guide, guide_rule),
+                    &grant(&maps, ""),
                 ],
             ),
         )
@@ -553,7 +552,7 @@ async fn only_the_confirmed_question_reaches_the_owner_until_resolved() {
     configure(&owner, &[&guide], &harness.pool, &fakes, "", TOKEN_A).await;
     let rule = "Give dates, not venues.";
     owner
-        .post(SOCIAL, &share(&bob, &[&grant(&guide, false, rule)]))
+        .post(SOCIAL, &share(&bob, &[&grant(&guide, rule)]))
         .await;
     let baseline = hidden(&owner).await;
     let ai = owner.get("/api/ai").await;

@@ -195,6 +195,19 @@ struct Local {
 }
 
 impl Local {
+    /// Older workspace copies projected per-viewer flags until the next
+    /// delivery. Only an invitation roster carries a binding choice.
+    fn clear_viewer_flags(&mut self) {
+        if self.local_policy.is_some() {
+            for member in &mut self.room.members {
+                member.allow_bots = false;
+                for bot in &mut member.bots {
+                    bot.allow_bots = false;
+                }
+            }
+        }
+    }
+
     /// For a multi-bot owner, bot_id is a worker marker, never a default
     /// speaker. Only a local roster may supply another private bot ID.
     fn acting(&self, bot: Option<i64>) -> Result<(i64, &str), Fault> {
@@ -291,19 +304,23 @@ async fn device(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), F
 }
 
 async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
-    sqlx::query_as("SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1")
+    let mut local: Local = sqlx::query_as("SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1")
         .bind(room)
         .fetch_optional(&state.pool)
         .await?
-        .ok_or(Fault::Invalid)
+        .ok_or(Fault::Invalid)?;
+    local.clear_viewer_flags();
+    Ok(local)
 }
 
 async fn locked(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Local, Fault> {
-    sqlx::query_as("SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
+    let mut local: Local = sqlx::query_as("SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
         .bind(room)
         .fetch_optional(&mut **tx)
         .await?
-        .ok_or(Fault::Invalid)
+        .ok_or(Fault::Invalid)?;
+    local.clear_viewer_flags();
+    Ok(local)
 }
 
 /// Both the settings editor and a permanent grant compare-and-set the same
@@ -439,7 +456,10 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
         // Validate the exact consent chain against the full log first. A
         // concurrent decision or closure may already have ended the review.
         let pending = workflow::pending(state, &rooms).await?;
-        rooms.retain_mut(|local| review_stub(local, &pending));
+        rooms.retain_mut(|local| {
+            local.clear_viewer_flags();
+            review_stub(local, &pending)
+        });
         api::respond(
             StatusCode::OK,
             &Overview {

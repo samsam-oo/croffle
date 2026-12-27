@@ -23,7 +23,6 @@ export function RoomForm({
 }) {
   const [input, setInput] = useState("");
   const [bot, setBot] = useState<number | null>(null);
-  const [allowBots, setAllowBots] = useState(false);
   const [trusted, setTrusted] = useState(false);
   const value = input.trim();
   const origin = inviteOrigin(value);
@@ -37,7 +36,12 @@ export function RoomForm({
       onSubmit={(event) => {
         event.preventDefault();
         if (disabled) return;
-        submit({ op: "join", code: value, bot_id: bot, allow_bots: allowBots });
+        submit({
+          op: "join",
+          code: value,
+          bot_id: bot,
+          allow_bots: bot !== null,
+        });
       }}
     >
       <label className="flex w-full flex-col gap-2 font-medium">
@@ -54,7 +58,6 @@ export function RoomForm({
           onChange={(event) => {
             setInput(event.target.value);
             setBot(null);
-            setAllowBots(false);
             setTrusted(false);
           }}
         />
@@ -102,7 +105,6 @@ export function RoomForm({
           disabled={busy}
           onValueChange={(value) => {
             setBot(value === "" ? null : Number(value));
-            setAllowBots(false);
             setTrusted(false);
           }}
         />
@@ -114,15 +116,6 @@ export function RoomForm({
             Replies use your AI quota and may reveal private memory, even with
             instructions.
           </p>
-          <Checkbox
-            checked={allowBots}
-            disabled={busy}
-            onCheckedChange={(allowed) => {
-              setAllowBots(allowed);
-              setTrusted(false);
-            }}
-            label="Also let other bots ask my bot"
-          />
         </div>
       ) : null}
       {origin !== null ? (

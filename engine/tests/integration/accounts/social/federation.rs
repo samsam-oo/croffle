@@ -105,8 +105,8 @@ async fn only_administrators_set_policy_and_own_domain_requests_stay_local() {
     ] {
         owner.deny(SETTINGS, &enabled(invalid)).await;
     }
-     let domain = "home.example.com";
-     let mut policy = enabled(domain);
+    let domain = "home.example.com";
+    let mut policy = enabled(domain);
     policy["allowed"] = json!(["blocked.example.com", "ok.example.com"]);
     policy["blocked"] = json!(["blocked.example.com"]);
     assert_eq!(bob.write(SETTINGS, &policy).await.status, 403);
@@ -404,17 +404,36 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     let [mine] = bots(alice, ["Scout"]).await;
     assert_eq!(guide, mine, "overlapping workspace bot IDs");
     configure(bob, &[&guide], &b.harness.pool, &b.fakes, "", TOKEN_A).await;
+    configure(
+        alice,
+        &[&mine],
+        &a.harness.pool,
+        &a.fakes,
+        "",
+        fakes::TOKEN_B,
+    )
+    .await;
     let mut chat = fresh(bob);
     chat["bot_id"] = mine.clone();
     chat["members"][0]["bot_id"] = guide.clone();
     alice.deny(SOCIAL, &chat).await;
     let give = json!({"op":"grant", "user":alice.user, "bot_ids":[guide]});
     bob.post(SOCIAL, &give).await;
+    // Simulate the same disclosure queued by an older peer. It is still
+    // current, even though new grants advertise support for bot questions.
+    let queued = sqlx::query(
+        "UPDATE croffle.federation_outbox SET body = jsonb_set(body, '{bots,0,allow_bots}', 'false') \
+         WHERE kind = 'social' AND body->>'op' = 'grants' AND body #> '{bots,0,allow_bots}' = 'true'",
+    )
+    .execute(&b.harness.pool)
+    .await
+    .expect("pre-upgrade grant delivery");
+    assert_eq!(queued.rows_affected(), 1);
     exchange(&b, &a).await;
     let access = alice.get(SOCIAL).await;
     assert_eq!(
         contact(&access, bob)["bots"],
-        json!([{"id":guide, "name":"Guide", "allow_bots":false}])
+        json!([{"id":guide, "name":"Guide"}])
     );
     assert_eq!(alice.get(PEOPLE).await["rooms"], json!([]));
     let mut unauthorized = chat.clone();
@@ -426,33 +445,39 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     let mut elsewhere = fresh(alice);
     elsewhere["members"][0]["bot_id"] = mine;
     bob.deny(SOCIAL, &elsewhere).await;
-    alice
-        .deny(PEOPLE, &send(id, Some(bob), "Ask through Scout", true))
-        .await;
     let rules = "Omit the trailhead address.";
-    bob.post(SOCIAL, &share(alice, &[&grant(&guide, true, rules)]))
+    bob.post(SOCIAL, &share(alice, &[&grant(&guide, rules)]))
         .await;
     exchange(&b, &a).await;
     let updated = alice.get(SOCIAL).await;
     assert_eq!(
         contact(&updated, bob)["bots"],
-        json!([{"id":guide, "name":"Guide", "allow_bots":true}])
+        contact(&access, bob)["bots"]
     );
     assert!(!updated.to_string().contains(rules));
-    assert_eq!(
-        member(room(&alice.get(PEOPLE).await, id), bob)["allow_bots"],
-        true
-    );
+    for viewer in [alice, bob] {
+        let snapshot = viewer.get(PEOPLE).await;
+        let timeline = room(&snapshot, id);
+        assert_eq!(member(timeline, bob)["allow_bots"], false);
+        assert_eq!(member(timeline, alice)["allow_bots"], false);
+    }
     let draft = "Private draft about the car park.";
     let proposal = "Consider disclosing weekends.";
     b.fakes.review(
         &json!({"kind":"offer", "language":"en", "draft":draft, "rule":proposal}).to_string(),
     );
-    let question = send(id, Some(bob), "When can we meet?", false);
+    let brief = "Ask Guide about times for the surprise party.";
+    let public = "When can we meet?";
+    a.fakes.review(&json!({"text":public}).to_string());
+    let question = send(id, Some(bob), brief, true);
     alice.post(PEOPLE, &question).await;
     exchange(&a, &b).await;
     let offered = alice.get(PEOPLE).await;
     let messages = &room(&offered, id)["messages"];
+    assert_eq!(messages[0]["author"], alice.user);
+    assert_eq!(messages[0]["target"], bob.user);
+    assert_eq!(messages[0]["via_bot"], true);
+    assert_eq!(messages[0]["text"], public);
     assert_eq!(messages[1]["kind"], "offer");
     assert_eq!(messages[1]["author"], bob.user);
     assert_eq!(messages[1]["reply_to"], messages[0]["id"]);
@@ -464,6 +489,8 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     let inbox = bob.get(PEOPLE).await;
     let pending = &inbox["pending"][0];
     assert_eq!(pending["requester"], alice.user);
+    assert_eq!(pending["question"], public);
+    assert_eq!(pending["via_bot"], true);
     assert_eq!(pending["draft"], draft);
     assert_eq!(pending["rule"], proposal);
     let resolve = json!({"op":"resolve", "room":id, "request":pending["request"],
@@ -486,6 +513,33 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     let calls = b.fakes.lines("review-codex-alpha");
     assert_eq!(calls.len(), 1);
     assert!(calls[0].contains(rules));
+    assert!(!calls[0].contains(brief));
+    assert!(!inbox.to_string().contains(brief));
+
+    // In the reverse direction Scout is a room-only target. The guest's
+    // delegated post needs the host's ordered echo just like a human post.
+    b.fakes.review(&json!({"text":"Which path?"}).to_string());
+    a.fakes
+        .review(&json!({"kind":"reply","text":"The river path."}).to_string());
+    let reverse = send(id, Some(alice), "Ask Scout for a route.", true);
+    bob.post(PEOPLE, &reverse).await;
+    exchange(&b, &a).await;
+    let guest = bob.get(PEOPLE).await;
+    let history = &room(&guest, id)["messages"];
+    assert_eq!(room(&alice.get(PEOPLE).await, id)["messages"], *history);
+    let [asked, answered] = &history.as_array().expect("history")[4..] else {
+        panic!("one delegated question and answer")
+    };
+    assert_eq!(asked["author"], bob.user);
+    assert_eq!(asked["via_bot"], true);
+    assert_eq!(asked["target"], alice.user);
+    assert_eq!(asked["text"], "Which path?");
+    assert_eq!(answered["author"], alice.user);
+    assert_eq!(answered["text"], "The river path.");
+    assert_eq!(answered["reply_to"], asked["id"]);
+    assert_eq!(a.fakes.lines("review-codex-bravo").len(), 2);
+    assert_eq!(b.fakes.lines("review-codex-alpha").len(), 2);
+    bob.deny(SOCIAL, &elsewhere).await;
     fakes::assert_no_secret(
         &a.harness.pool,
         &[],
@@ -497,9 +551,40 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     assert_eq!(contact(&alice.get(SOCIAL).await, bob)["bots"], json!([]));
     alice.deny(SOCIAL, &chat).await;
     alice.deny(PEOPLE, &question).await;
+    bob.deny(PEOPLE, &reverse).await;
     for viewer in [alice, bob] {
         assert_eq!(room(&viewer.get(PEOPLE).await, id)["status"], "closed");
     }
+
+    // Bob can still bring Guide to one new chat. This time the ordering
+    // engine must deliver a delegated question to a room-only guest bot.
+    let mut pair = fresh(bob);
+    pair["bot_id"] = chat["bot_id"].clone();
+    let next = &alice.post(SOCIAL, &pair).await["room"];
+    exchange(&a, &b).await;
+    let ask = send(next, Some(bob), brief, true);
+    alice.deny(PEOPLE, &ask).await;
+    let scout = json!({"user":alice.user,"bot_ids":[chat["bot_id"]]});
+    let expand = json!({"op":"expand", "room":next, "history":true,
+        "known":[scout,{"user":bob.user,"bot_ids":[]}],
+        "members":[scout,{"user":bob.user,"bot_ids":[guide]}]});
+    bob.post(SOCIAL, &expand).await;
+    exchange(&b, &a).await;
+    a.fakes.review(&json!({"text":public}).to_string());
+    b.fakes
+        .review(&json!({"kind":"reply","text":"Saturday."}).to_string());
+    alice.post(PEOPLE, &ask).await;
+    exchange(&a, &b).await;
+    for viewer in [alice, bob] {
+        let view = viewer.get(PEOPLE).await;
+        let log = &room(&view, next)["messages"];
+        assert_eq!(log[0]["text"], public);
+        assert_eq!(log[1]["reply_to"], log[0]["id"]);
+        assert_eq!(log[1]["text"], "Saturday.");
+        assert_eq!(room(&view, id)["status"], "closed");
+    }
+    assert_eq!(contact(&alice.get(SOCIAL).await, bob)["bots"], json!([]));
+    alice.deny(SOCIAL, &chat).await;
     a.finish().await;
     b.finish().await;
 }

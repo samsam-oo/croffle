@@ -46,12 +46,6 @@ async fn choose(
     device.post("/api/ai/settings", &settings).await;
 }
 
-async fn share(owner: &Device, peer: &Device, bot: i64, allow: bool, rules: &str) {
-    let grant = json!({"bot_id":bot, "allow_bots":allow, "rules":rules});
-    let change = json!({"op":"share", "user":peer.user, "sharing":[grant]});
-    owner.post(SOCIAL, &change).await;
-}
-
 fn answers(fakes: &Fakes) -> Vec<String> {
     let name = "tool-codex-alpha";
     let replies = fakes.lines(name);
@@ -177,16 +171,24 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
     let attempts = [LIST.to_owned(), ask.clone()];
     fakes.actions(&attempts);
 
-    // Neither a one-way grant nor an incoming grant for humans only works.
-    share(&jisu, &mina, recipient, true, RULE).await;
-    for reciprocal in [false, true] {
-        if reciprocal {
-            share(&mina, &jisu, sender, false, "Just ask about times.").await;
-            share(&jisu, &mina, recipient, false, RULE).await;
-        }
-        expect_no_access(&mut client, session, &fakes).await;
-    }
-    share(&jisu, &mina, recipient, true, RULE).await;
+    // A pre-upgrade grant is enough for the recipient, but the sender must
+    // also be shared. Adding it in Friends needs no further settings.
+    sqlx::query(
+        "INSERT INTO croffle.bot_shares (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
+         VALUES ($1, $2, $3, 'Planner', false, '')",
+    )
+    .bind(&jisu.user)
+    .bind(&mina.user)
+    .bind(recipient)
+    .execute(&harness.pool)
+    .await
+    .expect("pre-upgrade grant");
+    expect_no_access(&mut client, session, &fakes).await;
+    mina.post(
+        SOCIAL,
+        &json!({"op":"grant", "user":jisu.user, "bot_ids":[sender]}),
+    )
+    .await;
     let approval = review(&mut client, session).await;
     assert_eq!(jisu.get(PEOPLE).await["rooms"], json!([]));
     client.send(decide(approval, false)).await;
@@ -200,16 +202,20 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
     assert!(replies[1].contains("forbidden"));
     assert_eq!(jisu.get(PEOPLE).await["rooms"], json!([]));
 
-    // Restoring a withdrawn grant with identical labels cannot resurrect
-    // the approval. Nor can a handle change redirect a pending question.
+    // A rule edit, a grant restored with identical labels and instructions,
+    // and a handle change must each invalidate an outstanding approval.
     fakes.actions(std::slice::from_ref(&ask));
-    for rename in [false, true] {
+    let edit = json!({"op":"share","user":mina.user,"sharing":[{"bot_id":recipient,"rules":RULE}]});
+    let revoke = json!({"op":"share","user":mina.user,"sharing":[]});
+    let rename = profile("renamed");
+    for (path, changes) in [
+        (SOCIAL, &[&edit][..]),
+        (SOCIAL, &[&revoke, &edit][..]),
+        (ACCOUNTS, &[&rename][..]),
+    ] {
         let approval = review(&mut client, session).await;
-        if rename {
-            jisu.post(ACCOUNTS, &profile("renamed")).await;
-        } else {
-            share(&jisu, &mina, recipient, false, RULE).await;
-            share(&jisu, &mina, recipient, true, RULE).await;
+        for &change in changes {
+            jisu.post(path, change).await;
         }
         client.send(decide(approval, true)).await;
         until(&mut client, "assistant").await;
@@ -271,8 +277,8 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
         .expect("check for owner requests");
     assert_eq!(jisu.get(PEOPLE).await["pending"], json!([]));
 
-    // Even with permission to ask Planner as a bot, selecting Scout for
-    // a new room cannot replace the reciprocal grant for a private turn.
+    // Selecting Scout for a new room cannot replace the reciprocal grant
+    // for a private turn.
     mina.post(SOCIAL, &json!({"op":"share","user":jisu.user,"sharing":[]}))
         .await;
     let fresh = json!({"op":"chat","fresh":true,"title":"","bot_id":sender,

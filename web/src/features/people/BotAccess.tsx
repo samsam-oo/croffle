@@ -1,4 +1,4 @@
-import { Ban, Bot, Ellipsis, NotebookPen, UserRound } from "lucide-react";
+import { Ban, Ellipsis, NotebookPen } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
 import {
@@ -28,7 +28,7 @@ export interface Shared {
   readonly grant: Grant;
 }
 
-type Action = "rules" | "allow" | "limit" | "stop";
+type Action = "rules" | "stop";
 interface Draft {
   readonly action: Action;
   readonly bot: Shared;
@@ -42,21 +42,10 @@ function same(a: Grant[], b: Grant[]) {
     (a.length === b.length &&
       a.every((grant, i) => {
         const other = b[i];
-        return (
-          grant.bot_id === other?.bot_id &&
-          grant.rules === other.rules &&
-          grant.allow_bots === other.allow_bots
-        );
+        return grant.bot_id === other?.bot_id && grant.rules === other.rules;
       }))
   );
 }
-
-const confirm = {
-  rules: "Save instructions",
-  allow: "Allow questions",
-  limit: "Limit access",
-  stop: "Stop sharing",
-};
 
 export function BotAccess({
   api,
@@ -85,21 +74,6 @@ export function BotAccess({
           edit("rules");
         },
       },
-      bot.grant.allow_bots
-        ? {
-            label: `Limit to ${username}`,
-            icon: UserRound,
-            onSelect: () => {
-              edit("limit");
-            },
-          }
-        : {
-            label: "Allow questions from their bots",
-            icon: Bot,
-            onSelect: () => {
-              edit("allow");
-            },
-          },
       {
         label: "Stop sharing",
         icon: Ban,
@@ -116,9 +90,7 @@ export function BotAccess({
         ? sharing.filter((grant) => grant.bot_id !== bot.id)
         : sharing.map((grant) => {
             if (grant.bot_id !== bot.id) return grant;
-            return action === "rules"
-              ? { ...grant, rules: rules.trim() ? rules : "" }
-              : { ...grant, allow_bots: action === "allow" };
+            return { ...grant, rules: rules.trim() ? rules : "" };
           });
     try {
       await api.social({ op: "share", user: contact.id, sharing: next });
@@ -133,15 +105,10 @@ export function BotAccess({
     // The API replaces all grants. Even another bot's edit invalidates this draft.
     const stale = !current || !same(original, sharing);
     const long = action === "rules" && bytes(rules) > 4096;
-    const revoking = action === "limit" || action === "stop";
-    const title =
-      action === "rules"
-        ? `Private instructions for ${bot.label}`
-        : action === "allow"
-          ? `Let ${username}’s bots ask ${bot.label}?`
-          : action === "limit"
-            ? `Limit ${bot.label} to ${username}?`
-            : `Stop sharing ${bot.label} with ${username}?`;
+    const revoking = action === "stop";
+    const title = revoking
+      ? `Stop sharing ${bot.label} with ${username}?`
+      : `Private instructions for ${bot.label}`;
     return (
       <DialogContent
         className="wrap-anywhere"
@@ -157,9 +124,7 @@ export function BotAccess({
           <DialogDescription>
             {revoking
               ? "Affected chats will close. Past messages stay visible."
-              : action === "allow"
-                ? "Everyone in the chat sees questions and replies. Replies use your AI quota and may reveal private memory."
-                : `Your AI provider sees these instructions, not ${username}. Replies may still reveal private memory.`}
+              : `Your AI provider sees these instructions, not ${username}. Replies may still reveal private memory.`}
           </DialogDescription>
         </DialogHeader>
         {action === "rules" ? (
@@ -220,7 +185,7 @@ export function BotAccess({
                 void save(edit);
               }}
             >
-              {confirm[action]}
+              {revoking ? "Stop sharing" : "Save instructions"}
             </Button>
           )}
         </DialogFooter>
@@ -235,14 +200,9 @@ export function BotAccess({
             {available.map((bot) => (
               <div key={bot.id} className="flex items-center gap-3 px-1 py-2">
                 <BotAvatar name={bot.name} />
-                <span className="flex min-w-0 flex-1 flex-col wrap-anywhere">
-                  <bdi className="font-medium">{bot.label}</bdi>
-                  <span className="text-sm text-muted-foreground">
-                    {bot.grant.allow_bots
-                      ? `${username} and their bots`
-                      : `${username} only`}
-                  </span>
-                </span>
+                <bdi className="min-w-0 flex-1 font-medium wrap-anywhere">
+                  {bot.label}
+                </bdi>
                 <Tooltip label={`Manage access to ${bot.label}`}>
                   {(props) => (
                     <Button

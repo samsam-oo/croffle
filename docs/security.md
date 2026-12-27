@@ -3252,20 +3252,21 @@ does not revoke a legacy room invitation, connected app or channel.
 of one accepted friend and one to eight distinct bot numbers from the
 caller's current roster. The engine adds all grants together or none,
 returning `{}` on success. If any bot is already shared with that friend,
-the request conflicts. Each new grant starts with empty instructions and
-`allow_bots: false`. No existing grant changes and no room opens
+the request conflicts. Each new grant starts with empty instructions.
+No existing grant changes and no room opens
 ([ADR 0195](adr/0195-share-bots-in-friends.md), proposed).
 
-`op: "share"` replaces the caller's selection for one friend. The friend sees
-the identities of shared bots and whether each accepts bot questions,
-never the private rules. Each grant is for a bot from the grantor's own
-roster, with up to 4096 bytes of instructions. A bot number by itself
-is meaningless outside that workspace.
+`op: "share"` replaces the caller's selection for one `user`. Each
+`sharing` entry, both here and in `GET /api/social`, is `{bot_id, rules}`:
+a bot from the caller's roster and up to 4096 bytes of private instructions.
+The friend sees `bots` entries of `{id, name}`, never the rules. A bot
+number by itself is meaningless outside that workspace.
 
-In **Friends**, the owner can change one existing grant at a time.
-Allowing questions from that friend's bots requires separate confirmation.
-A message asking for access grants nothing. The app's narrower controls do not restrict
-what an authenticated owner can send with `op: "share"`.
+New and existing shares include questions through the friend's own bot
+([ADR 0223](adr/0223-asking-through-your-bot.md), proposed). There is no
+`allow_bots` field in this API. In **Friends** the owner can edit
+instructions or stop sharing one bot at a time. A message asking for
+access grants nothing.
 
 For `POST /api/social` with `op: "chat"`, **omit `direct` or set it to
 the literal `true`**. `false`, `null` and other values are invalid. `true`
@@ -3427,8 +3428,10 @@ minute overall and 900 per IPv4 address or IPv6 `/64`.
   Unresolved requests count for seven days. Blocking removes the contact
   on the other side without sharing the block list. Unblocking doesn't
   restore access.
-- For shared bots send identity (owner, bot number and name) and whether
-  bot questions are allowed, not private instructions or model credentials.
+- For shared bots send identity (owner, bot number and name), not private
+  instructions or model credentials. Keep `allow_bots` in peer grant
+  events for compatibility. Send `true` for new events and accept either
+  value without treating it as a separate permission.
   The bot runs at home. A follow-up still needs the requester's yes and
   the bot owner's separate decision. The result can reveal private facts.
 - The creating engine orders posts and roster changes. Guest engines
@@ -3488,10 +3491,9 @@ for its participant. On one engine no public exchange is needed.
 Across engines [federation](#federation) carries the same chat, not an
 invitation secret. A room ID alone is never authorization.
 Delivery of an update can lag behind a change
-of authorization. Removing a friendship, blocking, suspending a user,
-unsharing an included bot or withdrawing its permission for bot questions
-closes affected chats permanently. Copies and earlier posts
-remain. Changing the words of sharing instructions instead invalidates
+of authorization. Removing a friendship, blocking, suspending a user
+or unsharing an included bot closes affected chats permanently. Copies
+and earlier posts remain. Changing sharing instructions instead invalidates
 pending generated answers under the previous policy.
 
 **Voluntary departure.** With three or more active people, `close`
@@ -3511,11 +3513,12 @@ A person admitted this way can spend the bot owner's AI quota and see
 replies based on private memory. See [asking a bot](#asking-a-bot).
 
 This access is specific to the room, bot owner, bot and recipient.
-It neither lists the bot in Friends nor authorizes private Ask, another
-room or delegation. Closing the room ends it. Starting or expanding a
-room never writes a standing grant. Keep existing grants (including
-those made at creation by older clients), `allow_bots`, per-friend
-instructions and room rules. A room membership cannot override revocation.
+It includes asking through one's own participating bot, but does not
+list the bot in Friends or authorize private Ask, another room or
+[`/friends`](documents.md#agent-tool-friends). Closing the room ends it.
+Starting or expanding a room never writes a standing grant. Keep existing
+grants, per-friend instructions and room rules. Room membership cannot
+override revocation.
 
 The instructions for a friend apply to that friend, not automatically to
 a group. Give the acting bot only its own per-friend and room instructions,
@@ -3677,8 +3680,10 @@ from a display name, array position or another workspace's ID.
 - **Roster.** In `GET /api/people`, a member with no bot or one bot keeps
   `bot` (name or `null`) and `allow_bots`. Only a member with several
   has `bot: null`, `allow_bots: false` and `bots` listing **all** of them
-  by ascending ID as `{id, name, allow_bots}`. The permission on each
-  bot is for the viewer, not the whole group.
+  by ascending ID as `{id, name, allow_bots}`. In chats with friends,
+  including across engines, `allow_bots` is `false` for every viewer.
+  Ignore earlier viewer-specific values. Only legacy invitation rooms
+  use this field for authorization.
 - **Earlier posts.** For a person added to a local shared room after
   messages were posted, the member's `joined_after` is the number of
   messages already on the timeline at that point. Omit it for zero and
@@ -3699,8 +3704,9 @@ from a display name, array position or another workspace's ID.
   including your own if desired. Include `target_bot` exactly when that
   owner has several bots **in this room**. For delegation, `via_bot: true`
   makes `text` a private brief. Include `author_bot` exactly when the
-  sender has several bots. Only one of the sender's bots can ask one
-  **other** person's bot that accepts bot questions from this sender.
+  sender has several bots. Only one of the sender's participating bots
+  can ask one **other** person's participating bot. Check both identities
+  and access for the whole audience.
 - **Several targets.** Send `target: null`, `via_bot: false` and `targets`
   containing two to eight distinct bot addresses, e.g.
   `[{"user":"<OWNER_A>","bot_id":7},{"user":"<OWNER_B>"}]`.
@@ -3750,6 +3756,9 @@ multi-bot rosters or batches through `/api/people/exchange`.
   logs and clipboard history. The host stores a hash. At most seven
   outstanding invites per room, one use each, ten minutes; starting or
   closing invalidates outstanding invitations.
+  The app joins with `allow_bots: true` when bringing a bot. Existing
+  membership choices remain fixed: a bot with `allow_bots: false` cannot
+  receive delegated questions.
 - **Exchange.** Only the guest dials the host. The guest sends
   `Authorization: Croffle-Invite <INVITE_SECRET>` to join, registering a
   hash of its own guest credential; then `Authorization: Croffle-Room
@@ -3784,9 +3793,9 @@ multi-bot rosters or batches through `/api/people/exchange`.
   is for a person's direct app turn with one bot, not a group, handoff,
   scheduled turn, channel, connected app or shared-room generation.
   Listing targets can disclose eligible contacts and bot identities
-  to the sending model. Both bots must be shared with the other person
-  and the target must accept bot questions. Check both identities and
-  the exact question before approving: it may include private details.
+  to the sending model. Each bot must be shared with the other person
+  in Friends. Check both identities and the exact question before
+  approving: it may include private details.
   Auto and an answer to `/ask` cannot authorize it. Recheck grants before
   posting as the sending bot in the shared direct chat. The public reply
   or offer, not the other owner's private draft, can return to the
@@ -3806,9 +3815,9 @@ multi-bot rosters or batches through `/api/people/exchange`.
   bot owner's signed-in AI accounts, with the bot's own model order and
   fallback. This can cost both owners and send data to more than one
   vendor. A member can spend another owner's quota by asking that owner's
-  bot, even with the app closed. Allowing other bots to ask is separate;
-  no bot reply starts another automatic question. Text posted without a
-  bot may still go to a provider as context later.
+  bot, even with the app closed. No bot reply starts another automatic
+  question. Text posted without a bot may still go to a provider as
+  context later.
 - **Private reasoning.** A fresh generation uses the local bot's SOUL,
   the bot owner's USER document, the bot's MEMORY and up to five relevant
   document excerpts, plus room rules, roster, recent messages (up to 12)

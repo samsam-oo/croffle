@@ -7,12 +7,20 @@ use sqlx::PgConnection;
 use super::{Event, link, settings};
 use crate::{Fault, people};
 
-#[derive(Deserialize, Serialize, PartialEq, sqlx::FromRow)]
+#[derive(Deserialize, Serialize, sqlx::FromRow)]
 #[serde(deny_unknown_fields)]
 pub(in crate::accounts::social) struct Bot {
     id: i64,
     name: String,
     allow_bots: bool,
+}
+
+// Older queued grants can carry either value. Revalidate the actual public
+// grant (including its frozen name), not the obsolete wire flag.
+impl PartialEq for Bot {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.name == other.name
+    }
 }
 
 pub(super) async fn snapshot(
@@ -21,7 +29,7 @@ pub(super) async fn snapshot(
     peer: &str,
 ) -> Result<Vec<Bot>, Fault> {
     Ok(sqlx::query_as(
-        "SELECT bot_id AS id, bot_name AS name, allow_bots FROM croffle.bot_shares \
+        "SELECT bot_id AS id, bot_name AS name, true AS allow_bots FROM croffle.bot_shares \
          WHERE owner_id = $1 AND friend_id = $2 ORDER BY bot_id",
     )
     .bind(owner)
@@ -56,12 +64,7 @@ pub(in crate::accounts::social) async fn publish(
     if before.as_ref() == Some(&bots) {
         return Ok(());
     }
-    if before.is_none_or(|old| {
-        bots.iter().any(|bot| {
-            !old.iter()
-                .any(|prior| prior.id == bot.id && (!bot.allow_bots || prior.allow_bots))
-        })
-    }) {
+    if before.is_none_or(|old| bots.iter().any(|bot| !old.contains(bot))) {
         settings::check(db, &link.domain).await?;
     }
     Event::Grants {
@@ -85,7 +88,6 @@ pub(super) async fn receive(
     }
     let mut ids = Vec::with_capacity(bots.len());
     let mut names = Vec::with_capacity(bots.len());
-    let mut permissions = Vec::with_capacity(bots.len());
     for bot in bots {
         if bot.id <= 0
             || ids.last().is_some_and(|id| *id >= bot.id)
@@ -96,7 +98,6 @@ pub(super) async fn receive(
         people::label(&bot.name, 64 * 4)?;
         ids.push(bot.id);
         names.push(bot.name);
-        permissions.push(bot.allow_bots);
     }
     // A different frozen label denotes a new grant after revocation. Run
     // the same room closures as a local revocation before inserting it.
@@ -113,12 +114,16 @@ pub(super) async fn receive(
     .await?;
     if !ids.is_empty() {
         sqlx::query(
-            "INSERT INTO croffle.bot_shares AS s (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
-             SELECT $1, $2, id, name, permission, '' FROM unnest($3::bigint[], $4::text[], $5::boolean[]) \
-             AS grants(id, name, permission) ON CONFLICT (owner_id, friend_id, bot_id) DO UPDATE \
-             SET allow_bots = EXCLUDED.allow_bots, revision = EXCLUDED.revision \
-             WHERE s.allow_bots <> EXCLUDED.allow_bots",
-        ).bind(owner).bind(peer).bind(ids).bind(names).bind(permissions).execute(db).await?;
+            "INSERT INTO croffle.bot_shares (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
+             SELECT $1, $2, id, name, true, '' FROM unnest($3::bigint[], $4::text[]) AS grants(id, name) \
+             ON CONFLICT (owner_id, friend_id, bot_id) DO NOTHING",
+        )
+        .bind(owner)
+        .bind(peer)
+        .bind(ids)
+        .bind(names)
+        .execute(db)
+        .await?;
     }
     Ok(())
 }

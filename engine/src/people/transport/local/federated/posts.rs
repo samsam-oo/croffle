@@ -190,13 +190,13 @@ pub(super) async fn append(
     for group in timeline.messages[at..].chunk_by(|a, b| a.batch.is_some() && a.batch == b.batch) {
         let first = &group[0];
         verify(db, room, token, &first.author, &first.id, group).await?;
-        // History validation cannot establish the live delegation permission
-        // of this particular sender. Only the bot's owner can establish it.
+        // Check access at the target's home, even when neither the author
+        // nor the ordering host is local. Room-only access stops here.
         if first.via_bot && first.kind == "message" {
             let denied: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT FROM croffle.local_members m JOIN croffle.users u ON u.id = m.user_id \
-                 WHERE m.room = $1 AND m.user_id = $2 AND NOT EXISTS (SELECT FROM croffle.bot_shares s \
-                 WHERE s.owner_id = m.user_id AND s.friend_id = $3 AND s.bot_id = coalesce($4, m.bot_id) AND s.allow_bots))",
+                 WHERE m.room = $1 AND m.user_id = $2 AND NOT EXISTS (SELECT FROM croffle.local_grants($1) s \
+                 WHERE s.owner_id = m.user_id AND s.friend_id = $3 AND s.bot_id = coalesce($4, m.bot_id)))",
             ).bind(room).bind(&first.target).bind(&first.author).bind(first.target_bot).fetch_one(&mut *db).await?;
             if denied {
                 return Err(Fault::Forbidden);

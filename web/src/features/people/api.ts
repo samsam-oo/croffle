@@ -55,11 +55,7 @@ function profile(value: Json): Profile {
 
 function sharedBot(value: Json): SharedBot {
   const fields = record(value);
-  return {
-    id: id(fields["id"]),
-    name: text(fields["name"]),
-    allow_bots: flag(fields["allow_bots"]),
-  };
+  return { id: id(fields["id"]), name: text(fields["name"]) };
 }
 
 function member(value: Json): Member {
@@ -75,7 +71,14 @@ function member(value: Json): Member {
     result.left_after =
       fields["left_after"] === 0n ? 0 : id(fields["left_after"]);
   if (fields["bots"] !== undefined) {
-    const bots = list(fields["bots"], MAX_ROOM_BOTS).map(sharedBot);
+    const bots = list(fields["bots"], MAX_ROOM_BOTS).map((value) => {
+      const bot = record(value);
+      return {
+        id: id(bot["id"]),
+        name: text(bot["name"]),
+        allow_bots: flag(bot["allow_bots"]),
+      };
+    });
     if (result.bot !== null || result.allow_bots || bots.length === 0)
       throw invalid();
     let previous = 0;
@@ -409,7 +412,6 @@ function contact(value: Json): Contact {
       const grant = record(value);
       return {
         bot_id: id(grant["bot_id"]),
-        allow_bots: flag(grant["allow_bots"]),
         rules: text(grant["rules"]),
       };
     }),

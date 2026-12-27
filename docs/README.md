@@ -210,10 +210,11 @@ friends on other engines, several bots per person in one conversation,
 [adding people and bots with full shared history](../README.md#add-people-or-bots-to-a-chat)
 from Chat details, read-only history of closed rooms in Archived chats,
 room-only bot access, lasting sharing in Friends, disclosure instructions,
-public questions with `@` and `@all`,
+public questions with `@` and `@all` or [through your own bot](../README.md#questions-and-private-requests),
 [private chats with one](../README.md#ask-a-friends-bot-one-to-one)
 or [several of a friend's bots](../README.md#ask-multiple-bots),
-confirmed questions from private chats and private requests, plus
+[confirmed questions from private chats](documents.md#agent-tool-friends)
+and private requests, plus
 [legacy invitation rooms](../README.md#legacy-invitation-rooms);
 public hosting and real AI behavior unverified)
 are the current code. Everything else described here is planned, not
@@ -464,6 +465,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0220](adr/0220-chat-details.md) | Chat details | proposed; open a separate page from the title and remove the room instruction editor. Supersedes 0188 and 0204 in part |
 | [0221](adr/0221-closed-shared-chats.md) | Closed shared chats | proposed; leave in one tap from Chat details, view history in Archived chats |
 | [0222](adr/0222-private-order-for-shared-rooms.md) | Private order for shared rooms | proposed; reorder rooms among top-level chats and folders across one account's devices |
+| [0223](adr/0223-asking-through-your-bot.md) | Asking through your bot | proposed; shared and room-only bots take questions through another person's bot without separate permission. Supersedes parts of 0159, 0163, 0167, 0190, 0192, 0195, 0208 and 0209 |
 
 ## Adding an ADR
 

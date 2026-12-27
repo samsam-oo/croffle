@@ -8,12 +8,12 @@ async fn fresh_chat_combines_standing_and_room_only_access_per_bot_and_listener(
     let [maps, planner, journal] = bots(&bob, ["Maps", "Planner", "Journal"]).await;
     assert_eq!(scout, maps);
     assert_eq!(guide, planner);
-    let old_scout = grant(&scout, true, "Never give exact addresses.");
-    let old_guide = grant(&guide, true, "Do not name past clients.");
+    let old_scout = grant(&scout, "Never give exact addresses.");
+    let old_guide = grant(&guide, "Do not name past clients.");
     alice.post(SOCIAL, &share(&bob, &[&old_scout])).await;
     alice.post(SOCIAL, &share(&carol, &[&old_guide])).await;
-    let routes = grant(&maps, false, "Public trails only.");
-    let dates = grant(&planner, true, "Only next week.");
+    let routes = grant(&maps, "Public trails only.");
+    let dates = grant(&planner, "Only next week.");
     bob.post(SOCIAL, &share(&alice, &[&routes, &dates])).await;
     bob.post(SOCIAL, &share(&carol, &[&routes])).await;
 
@@ -28,7 +28,7 @@ async fn fresh_chat_combines_standing_and_room_only_access_per_bot_and_listener(
         contact(&bob.get(SOCIAL).await, &carol)["sharing"],
         json!([routes])
     );
-    let restricted = grant(&planner, false, "No weekends.");
+    let restricted = grant(&planner, "No weekends.");
     bob.post(SOCIAL, &share(&carol, &[&routes, &restricted]))
         .await;
 
@@ -55,11 +55,11 @@ async fn fresh_chat_combines_standing_and_room_only_access_per_bot_and_listener(
     assert_eq!(contact(&after, &carol)["sharing"], json!([old_guide]));
     assert_eq!(
         contact(&bob.get(SOCIAL).await, &alice)["bots"],
-        json!([{"id":scout,"name":"Scout","allow_bots":true}])
+        json!([{"id":scout,"name":"Scout"}])
     );
     assert_eq!(
         contact(&carol.get(SOCIAL).await, &alice)["bots"],
-        json!([{"id":guide,"name":"Guide","allow_bots":true}])
+        json!([{"id":guide,"name":"Guide"}])
     );
     carol
         .post(PEOPLE, &send(id, None, "Meet here", false))
@@ -74,15 +74,15 @@ async fn fresh_chat_combines_standing_and_room_only_access_per_bot_and_listener(
         assert_eq!(
             mine["bots"],
             json!([
-                {"id":scout,"name":"Scout","allow_bots":viewer.user == bob.user},
-                {"id":guide,"name":"Guide","allow_bots":viewer.user == carol.user}
+                {"id":scout,"name":"Scout","allow_bots":false},
+                {"id":guide,"name":"Guide","allow_bots":false}
             ])
         );
         assert_eq!(
             member(timeline, &bob)["bots"],
             json!([
                 {"id":maps,"name":"Maps","allow_bots":false},
-                {"id":planner,"name":"Planner","allow_bots":viewer.user == alice.user}
+                {"id":planner,"name":"Planner","allow_bots":false}
             ])
         );
         assert!(member(timeline, &carol).get("bots").is_none());
@@ -122,7 +122,7 @@ async fn fresh_chats_keep_separate_histories_and_leave_message_and_ask_reuse_alo
     chat["bot_ids"] = json!([guide, maps]);
     alice.deny(SOCIAL, &chat).await;
     chat["fresh"] = json!(true);
-    let grants = [grant(&guide, false, ""), grant(&maps, false, "")];
+    let grants = [grant(&guide, ""), grant(&maps, "")];
     alice.post(SOCIAL, &share(&bob, &grants.each_ref())).await;
     bob.post(SOCIAL, &share(&alice, &grants.each_ref())).await;
 
@@ -237,8 +237,8 @@ async fn direct_chats_and_all_targets_distinguish_every_owner_and_bot() {
     friends(&alice, &bob, "bob").await;
     let mine = bots(&alice, ["Scout", "Guide", "Maps", "Planner", "Artist"]).await;
     let his = bots(&bob, ["Scout", "Guide", "Maps", "Planner"]).await;
-    let outgoing = mine.each_ref().map(|id| grant(id, false, ""));
-    let incoming = his.each_ref().map(|id| grant(id, false, ""));
+    let outgoing = mine.each_ref().map(|id| grant(id, ""));
+    let incoming = his.each_ref().map(|id| grant(id, ""));
     alice.post(SOCIAL, &share(&bob, &outgoing.each_ref())).await;
     bob.post(SOCIAL, &share(&alice, &incoming.each_ref())).await;
     let chat = |peer: &Device, own: &[Value], other: &[Value]| {

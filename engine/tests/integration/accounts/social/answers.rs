@@ -113,7 +113,7 @@ async fn a_fresh_bot_answers_only_in_its_room_and_applies_later_friend_rules() {
 
     let rule = "Do not name any trailheads.";
     alice
-        .post(SOCIAL, &share(&bob, &[&grant(&guide, false, rule)]))
+        .post(SOCIAL, &share(&bob, &[&grant(&guide, rule)]))
         .await;
     bob.post(PEOPLE, &ask).await;
     people::tick(&state).await.expect("updated disclosure");
@@ -158,15 +158,15 @@ async fn asking_a_second_bot_and_asking_all_use_only_each_bots_private_context()
     let guide_rule = "Do not disclose ticket prices.";
     let bob_rule = "Omit the venue for Bob.";
     let carol_rule = "Omit the dates for Carol.";
-    let scout_grant = grant(&scout, false, "No street names.");
+    let scout_grant = grant(&scout, "No street names.");
     alice
         .post(
             SOCIAL,
-            &share(&bob, &[&scout_grant, &grant(&guide, false, bob_rule)]),
+            &share(&bob, &[&scout_grant, &grant(&guide, bob_rule)]),
         )
         .await;
     alice
-        .post(SOCIAL, &share(&carol, &[&grant(&guide, false, carol_rule)]))
+        .post(SOCIAL, &share(&carol, &[&grant(&guide, carol_rule)]))
         .await;
     // Carol can hear Scout's answer here without gaining access in Friends.
     let chat = json!({"op":"chat", "fresh":true, "title":"Tickets", "bot_id":null,
@@ -313,12 +313,18 @@ async fn asking_a_second_bot_and_asking_all_use_only_each_bots_private_context()
 #[tokio::test]
 async fn delegation_consent_and_a_standing_rule_follow_the_exact_bots() {
     let (harness, fakes, state) = with_worker().await;
-    let alice = Device::owner(&harness).await;
-    let bob = alice.invite("bob").await;
-    friends(&alice, &bob, "bob").await;
+    let (alice, bob, carol) = trio(&harness).await;
     let [scout, planner] = bots(&alice, ["Scout", "Planner"]).await;
     let [maps, omitted, guide] = bots(&bob, ["Maps", "Notes", "Guide"]).await;
-    configure(&alice, &[&planner], &harness.pool, &fakes, "", TOKEN_A).await;
+    configure(
+        &alice,
+        &[&scout, &planner],
+        &harness.pool,
+        &fakes,
+        "",
+        TOKEN_A,
+    )
+    .await;
     let member = db::connect(
         harness
             .db
@@ -339,29 +345,34 @@ async fn delegation_consent_and_a_standing_rule_follow_the_exact_bots() {
     member.close().await;
     let sender_rule = "Ask for weekdays only.";
     let reply_rule = "Keep the meeting location secret.";
+    let listener_rule = "Do not disclose the names of other guests.";
+    // A grant made before the change must work without re-sharing it.
+    sqlx::query(
+        "INSERT INTO croffle.bot_shares (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
+         VALUES ($1, $2, $3, 'Planner', false, $4)",
+    )
+    .bind(&alice.user)
+    .bind(&bob.user)
+    .bind(planner.as_i64().expect("Planner ID"))
+    .bind(reply_rule)
+    .execute(&harness.pool)
+    .await
+    .expect("existing share");
     alice
-        .post(
+        .post(SOCIAL, &share(&carol, &[&grant(&planner, listener_rule)]))
+        .await;
+    for friend in [&alice, &carol] {
+        bob.post(
             SOCIAL,
-            &share(
-                &bob,
-                &[
-                    &grant(&scout, false, ""),
-                    &grant(&planner, true, reply_rule),
-                ],
-            ),
+            &share(friend, &[&grant(&maps, ""), &grant(&guide, sender_rule)]),
         )
         .await;
-    bob.post(
-        SOCIAL,
-        &share(
-            &alice,
-            &[&grant(&maps, true, ""), &grant(&guide, true, sender_rule)],
-        ),
-    )
-    .await;
-    let chat = json!({"op":"chat", "title":"", "bot_id":null,"bot_ids":[guide,maps],
-        "members":[{"user":alice.user,"bot_id":null,"bot_ids":[planner,scout]}]});
-    let id = &bob.post(SOCIAL, &chat).await["room"];
+    }
+    let chat = json!({"op":"chat", "fresh":true, "title":"Reunion", "bot_id":null,
+        "bot_ids":[planner,scout], "members":[
+            {"user":bob.user,"bot_id":null,"bot_ids":[guide,maps]},
+            {"user":carol.user,"bot_id":null}]});
+    let id = &alice.post(SOCIAL, &chat).await["room"];
     let scout_rule = "Do not reveal names on the route.";
     alice
         .post(
@@ -372,21 +383,23 @@ async fn delegation_consent_and_a_standing_rule_follow_the_exact_bots() {
     let brief = "Privately arranging a surprise reunion.";
     let public = "Is Friday free?";
     let mut ask = send(id, Some(&alice), brief, true);
-    ask["target_bot"] = planner.clone();
+    ask["author_bot"] = guide.clone();
     fakes.review(&json!({"text":public}).to_string());
     bob.deny(PEOPLE, &ask).await;
-    ask["author_bot"] = omitted;
-    bob.deny(PEOPLE, &ask).await;
-    ask["author_bot"] = guide.clone();
+    ask["target_bot"] = planner.clone();
+    carol.deny(PEOPLE, &ask).await;
     for (field, value) in [
         ("via_bot", json!(false)),
-        ("target_bot", scout.clone()),
+        ("author_bot", omitted),
         ("target_bot", guide.clone()),
     ] {
         let mut invalid = ask.clone();
         invalid[field] = value;
         bob.deny(PEOPLE, &invalid).await;
     }
+    let mut ambiguous = send(id, Some(&alice), brief, true);
+    ambiguous["target_bot"] = planner.clone();
+    bob.deny(PEOPLE, &ambiguous).await;
     let mut own = ask.clone();
     own["target"] = json!(bob.user);
     own["target_bot"] = maps;
@@ -396,7 +409,7 @@ async fn delegation_consent_and_a_standing_rule_follow_the_exact_bots() {
     bob.post(PEOPLE, &ask).await;
     let prompt = fakes.record(sender);
     assert!(prompt.contains(brief) && prompt.contains(sender_rule));
-    assert!(!prompt.contains(reply_rule));
+    assert!(!prompt.contains(reply_rule) && !prompt.contains(listener_rule));
 
     let draft = "Draft about Friday evening.";
     let suggestion = "Consider allowing Fridays.";
@@ -406,6 +419,7 @@ async fn delegation_consent_and_a_standing_rule_follow_the_exact_bots() {
     people::tick(&state).await.expect("offer");
     let answering = fakes.record(RECORD);
     assert!(answering.contains(public) && answering.contains(reply_rule));
+    assert!(answering.contains(listener_rule) && !answering.contains(scout_rule));
     assert!(!answering.contains(brief) && !answering.contains(sender_rule));
     let view = bob.get(PEOPLE).await;
     let [question, offer] = messages(&view) else {
@@ -461,10 +475,47 @@ async fn delegation_consent_and_a_standing_rule_follow_the_exact_bots() {
         suggestion,
         permission,
         reply_rule,
+        listener_rule,
         sender_rule,
     ] {
         assert!(!visible.contains(private));
     }
+
+    // Scout is present only in this chat. Neither a new room nor private
+    // Ask can borrow that seat, even though Guide can address it here.
+    let mut other = dm(&alice);
+    other["members"][0]["bot_id"] = scout.clone();
+    bob.deny(SOCIAL, &other).await;
+    other["direct"] = json!(true);
+    bob.deny(SOCIAL, &other).await;
+    ask["target_bot"] = scout.clone();
+    fakes.review(&json!({"text":"Which trail?"}).to_string());
+    bob.post(PEOPLE, &ask).await;
+    fakes.review(&json!({"kind":"reply","text":"The river path."}).to_string());
+    people::tick(&state).await.expect("room-only answer");
+    let listener = carol.get(PEOPLE).await;
+    let [question, reply] = &messages(&listener)[4..] else {
+        panic!("one room-only exchange")
+    };
+    assert_eq!(question["author_bot"], guide);
+    assert_eq!(question["target_bot"], scout);
+    assert_eq!(question["text"], "Which trail?");
+    assert_eq!(reply["reply_to"], question["id"]);
+    assert_eq!(reply["author_bot"], scout);
+    assert_eq!(reply["text"], "The river path.");
+    let calls = fakes.lines(RECORD);
+    let [_, second] = calls.as_slice() else {
+        panic!("one answer from each bot")
+    };
+    assert!(second.contains(scout_rule));
+    assert!(!second.contains(reply_rule) && !second.contains(permission));
+    assert!(!listener.to_string().contains(brief));
+
+    // Revoking even a silent listener's access to Planner ends the room.
+    alice.post(SOCIAL, &share(&carol, &[])).await;
+    bob.deny(PEOPLE, &ask).await;
+    assert_eq!(fakes.record(sender).lines().count(), 2);
+    assert_eq!(room(&bob.get(PEOPLE).await, id)["status"], "closed");
     drop(state);
     finish(harness).await;
 }

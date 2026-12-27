@@ -1,6 +1,8 @@
 # 0159 — Independent accounts and shared rooms
 
 - Status: proposed
+- Item 4 superseded in part by [0223](0223-asking-through-your-bot.md)
+  (proposed): new guests bringing a bot accept bot questions.
 - Items 2–4 superseded in part by [0210](0210-friends-across-engines.md)
   (proposed): invitations and their limits remain for legacy rooms only.
 - Date: 2026-12-26

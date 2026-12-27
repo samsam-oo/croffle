@@ -190,6 +190,7 @@ export function RecipientPicker({
           const checked = picks.some((pick) => pick.key === key);
           const needsOwner = !picks.some((pick) => pick.key === friend.id);
           const removesBots =
+            bot === null &&
             checked &&
             picks.some(
               (pick) => pick.owner === friend.id && pick.botId !== null,
@@ -210,15 +211,7 @@ export function RecipientPicker({
                   ? handle(friend.username)
                   : `bot of ${handle(friend.username)}`
               }
-              note={
-                bot === null
-                  ? removesBots
-                    ? "Removes their bots too"
-                    : undefined
-                  : bot.allow_bots
-                    ? "Bots can ask"
-                    : "Only people can ask"
-              }
+              note={removesBots ? "Removes their bots too" : undefined}
               checked={checked}
               disabled={
                 disabled ||

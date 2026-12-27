@@ -1,6 +1,8 @@
 # 0190 — Several people and bots in one chat
 
 - Status: proposed
+- Item 4 superseded in part by [0223](0223-asking-through-your-bot.md)
+  (proposed): no separate permission to receive bot questions.
 - Item 2 superseded in part by [0208](0208-bots-for-this-chat-only.md)
   (proposed): room-only access instead of new per-friend grants.
 - Superseded in part by [0203](0203-new-chat-starts-fresh.md) (proposed):

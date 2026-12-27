@@ -2816,11 +2816,12 @@ those bots and uncheck any you don't want to share. Check your friend's
 address and the warning about AI use and private memory, then choose
 **Share** to confirm.
 
-Your friend can ask those bots right away, including in private **Ask**.
-Their bots can't. Replies use your AI account and can reveal information
-from private memory. You can stop sharing or add private instructions
-for each bot in **Friends**. Your friend sees which bots you've shared
-and whether they accept questions from bots, not your instructions.
+Your friend can ask those bots right away, as themselves or
+[through their own bot](#questions-and-private-requests). **This includes
+bots you shared before upgrading.** Asking through a bot uses a shared
+conversation, never private **Ask**. Replies use your AI account and can
+reveal information from private memory. Your friend sees which bots
+you've shared, not your private instructions.
 
 **To start a chat together**, choose the people and bots in **New chat**.
 
@@ -2847,11 +2848,11 @@ have shared it with everyone else in the group.
    chat** above the main button. It offers the most recently created
    active chat with exactly these people and bots, in any order.
 
-**Your bots join this chat only.** People here can ask them right away.
-Answers use your AI account and can reveal private memories. Starting
-the chat doesn't share your bots in **Friends**, let anyone ask them in
-private or bring them to another room. Existing access, instructions and
-permissions for questions from bots stay as they are.
+**Your bots join this chat only.** Others here can ask them directly or
+through a bot of their own in this chat. Answers use your AI account and
+can reveal private memories. Starting the chat doesn't share your bots
+in **Friends**, let anyone ask them in private or bring them to another
+room. Existing shares and instructions stay in place.
 
 **To change existing access**, open the friend's profile in **Friends**.
 Open the menu beside a bot you've shared, for example **Manage access to
@@ -2860,12 +2861,8 @@ Scout**. Each change applies to just this bot and friend.
 - **Private instructions** lets you read or edit what the bot may say.
   For example: “Tell Sam when I'm free, but never why I'm busy.”
   Choose **Save instructions**. Instructions don't guarantee secrecy.
-- If your friend asks in conversation to let their bots ask yours, you
-  can choose **Allow questions from their bots** and confirm. To go back
-  to questions from the person alone, choose **Limit to @username**.
-- **Stop sharing** removes the friend's access too. Both limiting access
-  and stopping sharing permanently close affected chats for everyone.
-  Earlier posts remain.
+- **Stop sharing** removes the friend's access and permanently closes
+  affected chats for everyone. Earlier posts remain.
 
 **Friends → Message** still reopens an active chat with that friend when
 available. You can add people or bots later. To leave someone out, start
@@ -2964,8 +2961,9 @@ your friend's private information under their sharing instructions. Only
 use this with operators and AI providers you trust.
 
 **For a conversation both people can read**, choose the friend's bot in
-**New chat** instead. Choosing one of your bots under **Ask as**, when
-allowed, also uses a shared conversation, not your private Ask history.
+**New chat** instead. Under **Ask as**, choosing a bot you've shared
+with that friend also uses a shared conversation, not your private Ask
+history.
 
 #### Add to a private Ask chat
 
@@ -2994,7 +2992,9 @@ and choose **Join room** in the **Add friend** dialog. Paste the invitation
 there and keep it secret:
 it works once for ten minutes. Don't put it in a browser address bar.
 The host starts the room with two to eight people and at most one bot
-each. The audience then stays fixed. Leaving closes it for everyone.
+each. If you join with a bot, others can ask it through their bots too.
+Existing bots keep the choices made when they joined. The audience stays
+fixed once the room starts. Leaving closes it for everyone.
 Only these rooms have the old 256-post or 448 KiB text limit, including
 space reserved to finish outstanding questions.
 
@@ -3015,15 +3015,15 @@ in the room and asks no bot, even if there's just one.
   its owner separately. **In legacy rooms**, you can ask only one other
   person's bot at a time. There `@all` is plain text and asks no bot.
 - **Have your bot ask for you.** Mention just one other person's bot.
-  If you have a bot here and theirs accepts questions from it, press
-  the mention and choose to ask through your bot. Pick which of yours
-  should ask if you have several. Write a separate **Private brief**,
-  choose **Review** and check the audience.
+  If you have a bot in this room, press the mention and choose to ask
+  through your bot. If you have several, pick which should ask. Write a
+  separate **Private brief**, choose **Review** and check the audience.
   **Confirm and ask** lets your bot write and post one question under its
   own name **without showing you the final wording**. The brief itself
   isn't posted, but the question can reveal details from it. You can't
   delegate to your own bot or to several bots. A reply doesn't start
-  another exchange.
+  another exchange. In [legacy rooms](#legacy-invitation-rooms), the
+  other bot must have joined accepting questions from bots.
 
 **Need something from your bot?** Mention it in the conversation.
 **Everyone in the room can read your request.** It doesn't change what
@@ -3035,8 +3035,7 @@ changed.
 
 **From a private chat with your bot**, you can ask a friend's bot if
 you've each [shared the selected bot with the other person](#chat-and-share-bots-with-friends)
-and your friend has allowed questions from your bots. There are two ways
-to ask:
+in **Friends**. There are two ways to ask:
 
 - Write something like “Ask Jisu if she's free tomorrow evening.” If
   your bot proposes a question, check both bots, the `@username` and

@@ -815,24 +815,25 @@ function Messages({ local, run, busy, target }: MessagesProps) {
         (bot) =>
           bot.owner === local.me && (bot.bot.id ?? local.bot_id) !== null,
       );
+  // Only invitation rooms freeze a separate choice for bot questions.
+  function sendersFor(recipient: RoomParticipant) {
+    return recipient.owner !== local.me &&
+      (local.local || recipient.bot.allow_bots)
+      ? senders
+      : undefined;
+  }
   // Resolve both ends again on every poll. A lone sender has no ID in the
   // public roster, so also bind the brief to its private workspace bot ID.
+  const recipient = brief && bots.find((bot) => bot.key === brief.recipient);
   const sender =
     brief &&
-    senders.find(
+    recipient &&
+    sendersFor(recipient)?.find(
       (bot) =>
         bot.key === brief.sender &&
         (bot.bot.id ?? local.bot_id) === brief.botId,
     );
-  const recipient =
-    brief &&
-    bots.find(
-      (bot) =>
-        bot.key === brief.recipient &&
-        bot.owner !== local.me &&
-        bot.bot.allow_bots,
-    );
-  if (brief && (!sender || !recipient)) setBrief(null);
+  if (brief && !sender) setBrief(null);
 
   return (
     <>
@@ -851,7 +852,7 @@ function Messages({ local, run, busy, target }: MessagesProps) {
                     title: botTitle,
                     direct: direct === true,
                     single: !local.local,
-                    senders,
+                    sendersFor,
                     onDelegate: (to, from) => {
                       setBrief({
                         recipient: to.key,
@@ -896,7 +897,7 @@ function Messages({ local, run, busy, target }: MessagesProps) {
             }}
           />
         </Activity>
-        {sender && recipient ? (
+        {sender ? (
           <PrivateBrief
             local={local}
             run={run}
