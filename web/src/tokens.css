@@ -1029,19 +1029,17 @@
 }
 
 /*
- * Turns off the browser's own drag of a `draggable` element: on iOS it
- * starts with a long press too, and competes for the touch with a row
- * dragged by finger.
+ * Keep WebKit's drag of a row or its contents from taking the gesture
+ * away from the page's pointer or long-press drag.
  */
 @utility native-drag-none {
   -webkit-user-drag: none;
 }
 
 /*
- * The copy of a list row a finger holds up. It rests just above the finger
- * at `--finger-x` and `--finger-y`, which its owner keeps up to date, and
- * inside the visible screen. Its face alone animates, so the copy never
- * lags behind the finger.
+ * The lifted row rests just above the pointer or finger at `--finger-x`
+ * and `--finger-y`, inside the visible screen. Its face alone animates,
+ * so the copy never lags behind.
  */
 @utility drag-card {
   position: fixed;
@@ -1064,7 +1062,7 @@
   will-change: translate;
 }
 
-/* It rises from where the finger, and so the row, is. */
+/* It rises from the point of pickup. */
 @utility drag-card-face {
   scale: 1.04;
   box-shadow:

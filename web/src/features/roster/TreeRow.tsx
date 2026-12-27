@@ -102,9 +102,9 @@ function UnreadBadge({ count }: { readonly count: number }) {
 }
 
 /**
- * The copy of a row that a finger holds up: its icon, title, and `detail`
- * line on a small card that follows the finger from just above it. Only a
- * picture: touches pass through it, and readers skip it for the row itself.
+ * The copy of a lifted row: its icon, title, and `detail` line on a small
+ * card just above the pointer or finger. Hits pass through it and readers
+ * skip it for the row itself.
  */
 export function LiftedRow({
   ref,
@@ -227,7 +227,7 @@ export function TreeRow({
   readonly mark?: Mark | undefined;
   /** Whether the row is being dragged or cut. */
   readonly source?: boolean | undefined;
-  /** Whether a finger holds the row up, which leaves a faint one here. */
+  /** Whether a lifted copy leaves a faint row here. */
   readonly lifted?: boolean | undefined;
   readonly drag?: TreeDragProps | undefined;
   readonly actions: () => readonly QuickAction[];
@@ -287,10 +287,6 @@ export function TreeRow({
           take the same fill and cover the title instead of pushing it. */}
       <div
         data-drop-line={drag?.["data-drop-key"] ?? ""}
-        onDragEnter={drag?.onDragEnter}
-        onDragOver={drag?.onDragOver}
-        onDragLeave={drag?.onDragLeave}
-        onDrop={drag?.onDrop}
         className={cn(
           `
             group relative flex min-w-0 items-center rounded-md
@@ -338,13 +334,15 @@ export function TreeRow({
           aria-describedby={described === "" ? undefined : descriptionId}
           aria-haspopup="menu"
           data-drop-key={drag?.["data-drop-key"]}
-          draggable={drag?.draggable}
-          onDragStart={drag?.onDragStart}
-          onDragEnd={drag?.onDragEnd}
+          draggable={false}
+          onDragStart={(event) => {
+            event.preventDefault();
+          }}
           onTouchStart={drag?.onTouchStart}
           onPointerDown={(event) => {
             mousePress.current =
               event.pointerType === "mouse" && event.button === 0;
+            drag?.onPointerDown?.(event);
           }}
           onPointerCancel={() => {
             mousePress.current = false;
@@ -373,10 +371,10 @@ export function TreeRow({
           className={cn(
             `
               min-w-0 flex-1 justify-start gap-2 px-2 text-left text-sm
-              font-normal text-foreground transition-none
+              font-normal text-foreground transition-none native-drag-none
+              **:native-drag-none
               hover:bg-transparent
               active:bg-transparent
-              data-held:native-drag-none
               max-lg:text-lg
             `,
             folder
@@ -576,10 +574,6 @@ export function TreeRow({
             pointer-events-none absolute -inset-x-2 -bottom-2 h-2
             group-data-dragging/roster:pointer-events-auto
           "
-          onDragEnter={drag.onDragEnter}
-          onDragOver={drag.onDragOver}
-          onDragLeave={drag.onDragLeave}
-          onDrop={drag.onDrop}
         />
       ) : null}
       {/* Where a dragged item lands: above the row, or below it and

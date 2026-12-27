@@ -1,7 +1,6 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   act,
-  createEvent,
   fireEvent,
   render,
   renderHook,
@@ -4393,18 +4392,33 @@ describe("dropping chats before the engine answers", () => {
     const posts = hold("POST");
 
     // Out of its folder, to just above chat 4.
-    const dataTransfer = { setData: vi.fn(), effectAllowed: "" };
     const target = chat(4);
     const line = target.closest("[data-drop-line]");
     if (line === null) throw new Error("No drop line for Chat 4");
-    vi.spyOn(line, "getBoundingClientRect").mockReturnValue({
+    const bounds = vi.spyOn(line, "getBoundingClientRect").mockReturnValue({
       top: 0,
       height: 20,
     } as DOMRect);
-    fireEvent.dragStart(chat(9), { dataTransfer });
-    const drop = createEvent.drop(target, { dataTransfer });
-    Object.defineProperty(drop, "clientY", { value: 5 });
-    fireEvent(target, drop);
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => target,
+    });
+    onTestFinished(() => {
+      bounds.mockRestore();
+      Reflect.deleteProperty(document, "elementFromPoint");
+    });
+    const pointer = {
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: 10,
+      clientY: 5,
+    };
+    fireEvent.pointerDown(chat(9), { ...pointer, clientY: 100 });
+    fireEvent.pointerMove(document, pointer);
+    fireEvent.pointerUp(document, { ...pointer, buttons: 0 });
     expect(rows()).toEqual(["c:9", "c:4", "f:5"]);
     expect(inFolder()).toBeNull();
 
