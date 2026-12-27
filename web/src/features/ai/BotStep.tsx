@@ -5,7 +5,7 @@ import { Button, Input, SettingsSelect, cn } from "../../ui";
 import { MODEL } from "../connection/protocol";
 import type * as api from "./api";
 import { MODEL_PROBLEM, allAccounts } from "./botAutosave";
-import { useFloatingList } from "./floatingList";
+import { focusPickerButton, useFloatingList } from "./floatingList";
 import {
   AUTO_LABEL,
   type ModelOption,
@@ -181,6 +181,7 @@ export function AccountPicker({
       data-settings-escape={shown ? "" : undefined}
       onKeyDown={onKeyDown}
       onBlur={onBlur}
+      onMouseDown={focusPickerButton}
     >
       <Button
         ref={trigger}

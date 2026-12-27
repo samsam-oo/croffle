@@ -2,7 +2,7 @@ import { CheckIcon, ChevronDownIcon, GaugeIcon } from "lucide-react";
 import { useId, useState } from "react";
 
 import { Button, cn } from "../../ui";
-import { useFloatingList } from "./floatingList";
+import { focusPickerButton, useFloatingList } from "./floatingList";
 import { type ModelOption, effortLabel, effortOptions } from "./models";
 
 /** The chat's choice that follows the bot's saved effort. */
@@ -137,6 +137,7 @@ export function EffortPicker({
       data-settings-escape={shown ? "" : undefined}
       onKeyDown={onKeyDown}
       onBlur={onBlur}
+      onMouseDown={focusPickerButton}
     >
       <Button
         ref={trigger}
