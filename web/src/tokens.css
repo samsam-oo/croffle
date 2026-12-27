@@ -133,16 +133,16 @@
 
   /*
    * Arrivals: a floating menu (from its `origin-*`), new content or a toast,
-   * and a narrow screen's pane going deeper or back. They only fade and move
-   * a little, and keep no transform once done (no fill), so what is fixed
-   * inside stays put. While one runs, getBoundingClientRect() includes its
-   * transform; offsetWidth and offsetHeight do not.
+   * and a narrow screen's pane going deeper or back. Stacked panes must
+   * stay opaque: fading one shows two screens of text at once. Keep no
+   * transform once done (no fill), so what is fixed inside stays put.
+   * While one runs, getBoundingClientRect() includes its transform;
+   * offsetWidth and offsetHeight do not.
    */
   --animate-pop-in: pop-in 150ms cubic-bezier(0, 0, 0.2, 1);
   --animate-rise-in: rise-in 200ms cubic-bezier(0, 0, 0.2, 1);
   --animate-pane-in: pane-in 200ms cubic-bezier(0.2, 0.7, 0.3, 1);
   --animate-pane-back: pane-back 200ms cubic-bezier(0.2, 0.7, 0.3, 1);
-  --animate-tab-in: tab-in 150ms cubic-bezier(0.2, 0.7, 0.3, 1);
   --animate-sheet-in: sheet-in 200ms cubic-bezier(0.2, 0.7, 0.3, 1);
 
   @keyframes fade-in {
@@ -187,21 +187,13 @@
 
   @keyframes pane-in {
     from {
-      opacity: 0.72;
       transform: translateX(1rem);
     }
   }
 
   @keyframes pane-back {
     from {
-      opacity: 0.8;
       transform: translateX(-0.75rem);
-    }
-  }
-
-  @keyframes tab-in {
-    from {
-      opacity: 0.8;
     }
   }
 
@@ -272,6 +264,19 @@
   &:has(~ [data-edge-back]) {
     visibility: visible;
     isolation: isolate;
+  }
+
+  /* A revealed row or tab isn't a target until the drag lands. Settings
+   * moves inside its grid slot; only its own rail should become visible. */
+  &:has(~ [data-edge-back], ~ * [data-edge-back]) {
+    pointer-events: none;
+  }
+
+  /* A shortcut may have put Settings above a full-height chat. Its tabs
+   * belong to the Settings list, not the conversation being uncovered. */
+  &[data-full-height]:has(~ * [data-slot="settings-body"][data-edge-back])
+    .workspace-tabs {
+    visibility: hidden;
   }
 }
 
@@ -390,8 +395,8 @@
 }
 
 /*
- * The place of the connection strip: along the top, below a status bar and
- * between landscape notches, but over the macOS title bar.
+ * Below a status bar and between landscape notches, over the macOS title
+ * bar. Below lg, boot.css draws the same dots here as it does at startup.
  */
 @utility connection-edge {
   top: calc(var(--safe-top) - var(--titlebar-height));
@@ -524,6 +529,55 @@
  * Reserve just the part of the home indicator not covered by the keyboard. */
 @utility nav-bottom {
   padding-bottom: max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset));
+}
+
+/* Hide just the mobile tabs. Their row keeps the keyboard inset on its
+ * outer edge, even when the tabs no longer contribute any height. */
+@utility workspace-tabs {
+  display: grid;
+
+  html[data-keyboard-open] & {
+    display: none;
+  }
+}
+
+/* One focus cue around the composer, not its transparent textarea. A file
+ * drag uses its own outline instead, regardless of input modality. */
+@utility composer-focus {
+  &:focus-within {
+    outline: 2px solid var(--field-ring);
+    outline-offset: 2px;
+  }
+}
+
+/* Text fields match :focus-visible even after a tap. On a phone, deepen
+ * the fill behind the native caret instead. Leave validation rings, list
+ * selection and the transparent field over mention highlights alone. */
+@layer utilities {
+  @media (width < 64rem) and (forced-colors: none) {
+    html[data-touch-focus] {
+      [data-slot="input"]:focus,
+      [data-slot="textarea"]:not([data-chat-composer]):focus,
+      .composer-focus:focus-within {
+        outline: none;
+        background-color: var(--secondary);
+      }
+
+      /* Buttons already respond to a press. Only the bottom tabs use an
+       * inset shadow for focus instead of the usual outline. */
+      [data-slot="button"] {
+        -webkit-tap-highlight-color: transparent;
+
+        &:focus-visible {
+          outline: none;
+        }
+      }
+
+      .workspace-tabs [data-slot="button"]:focus-visible {
+        box-shadow: none;
+      }
+    }
+  }
 }
 
 /*
@@ -1714,8 +1768,8 @@
 }
 
 /*
- * The connection strip: an indeterminate progress bar over the top edge of
- * the workspace, in the current text color. A segment sweeps across a faint
+ * An indeterminate progress bar for wide-screen connections, chat history
+ * and sign-in, in the current text color. A segment sweeps across a faint
  * track; with reduced motion the track holds still at full strength, and
  * forced colors draw it in Highlight.
  */

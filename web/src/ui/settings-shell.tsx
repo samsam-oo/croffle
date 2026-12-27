@@ -865,6 +865,7 @@ function SettingsBody({
   const detailOpen = view.place !== null;
   /** Below md: the list and a page have traded places in this opening. */
   const traded = useChanged(detailOpen);
+  const listArrives = !detailOpen && traded && view.swiped !== true;
   const { entryKey, target } = view;
   const shown =
     sections.find(({ id }) => id === view.page.section) ?? sections[0];
@@ -1139,9 +1140,8 @@ function SettingsBody({
 
   // The page pane stays mounted across sections and their pages, so pages
   // that share state (such as the two AI pages) keep it; a change of page
-  // starts at the top and fades the new page in instead of remounting, unless
-  // the whole pane is arriving from the list below md, which fades it already.
-  // There even the page shown before starts at the top again.
+  // starts at the top. Only fade between pages in the split layout. On
+  // phones the pane itself slides in and may be grabbed mid-entrance.
   const shownId =
     shownSubpage === undefined
       ? shown?.id
@@ -1153,9 +1153,9 @@ function SettingsBody({
     }
     scroller.scrollTop = 0;
     if (
+      mediaMatches(WIDE, true) &&
       typeof scroller.animate === "function" &&
-      !mediaMatches(REDUCED_MOTION, false) &&
-      scroller.parentElement?.getAnimations().length === 0
+      !mediaMatches(REDUCED_MOTION, false)
     ) {
       // The values of --animate-fade-in in tokens.css.
       scroller.animate(
@@ -1347,6 +1347,8 @@ function SettingsBody({
         `,
         inline && "min-w-0 overflow-hidden",
         inline && (pageShown ? "bg-background" : "bg-sidebar"),
+        // The returning list and the next edge swipe move the same surface.
+        inline && listArrives && "max-md:animate-pane-back",
         // On phones a detail covers both workspace rows. Only the list
         // stops above the bar; uncover both together under an edge drag.
         inline &&
@@ -1361,6 +1363,7 @@ function SettingsBody({
           laid out: the list keeps its scroll and shows under a swipe back. */}
       <div
         data-slot="settings-rail"
+        inert={!wide && detailOpen}
         className={cn(
           `
             edge-back-under flex min-h-0 w-full flex-1 flex-col bg-sidebar
@@ -1374,9 +1377,8 @@ function SettingsBody({
               max-md:row-start-1 max-md:row-end-2 max-md:edge-right
             `
             : "max-md:safe-inset",
-          detailOpen
-            ? "max-md:invisible"
-            : traded && view.swiped !== true && "max-md:animate-pane-back",
+          detailOpen && "max-md:invisible",
+          !inline && listArrives && "max-md:animate-pane-back",
         )}
       >
         {inline ? (
@@ -1453,6 +1455,7 @@ function SettingsBody({
                   bg-sidebar-raised pl-10
                   hover:bg-sidebar-raised
                   focus-visible:bg-sidebar-raised
+                  max-lg:text-lg
                 `,
                 query === "" &&
                   `

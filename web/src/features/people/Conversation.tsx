@@ -520,9 +520,7 @@ function Composer({ children }: { readonly children: ReactNode }) {
         <div
           className="
             mx-auto flex w-full thread-width flex-wrap items-center gap-x-2
-            rounded-2xl bg-input py-2 pr-2 pl-3
-            focus-within:outline-2 focus-within:outline-offset-2
-            focus-within:outline-field-ring
+            rounded-2xl bg-input py-2 pr-2 pl-3 composer-focus
             has-aria-invalid:inset-ring-2
             has-aria-invalid:inset-ring-destructive
             pointer-coarse:py-1 pointer-coarse:pr-1

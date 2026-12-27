@@ -9,15 +9,20 @@ import { CroffleMark } from "../shell/CroffleMark";
 /** How long to wait for the removal of an earlier key before going on. */
 const PATIENCE_MS = 10_000;
 
-/** The strip over the top edge of the window, as `ConnectionStatus` shows it. */
+/** The same activity signal as `ConnectionStatus`. */
 function Progress({ label }: { readonly label: string }) {
   return (
     <div className="pointer-events-none absolute connection-edge z-overlay">
       <div
         role="progressbar"
         aria-label={label}
-        className="progress-strip text-primary"
-      />
+        className="
+          text-primary
+          lg:progress-strip
+        "
+      >
+        <span />
+      </div>
     </div>
   );
 }

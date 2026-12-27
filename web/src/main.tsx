@@ -9,6 +9,7 @@ import {
 } from "./features/connection";
 import { prepareTheme } from "./features/theme/theme";
 import { closeKeyboardByTouch } from "./ios";
+import { trackTouchFocus } from "./touchFocus";
 import { showVisibleArea } from "./viewport";
 
 // Taken once, before anything waits or renders: the token leaves the address
@@ -25,6 +26,9 @@ if (container === null) throw new Error("Missing #root element in index.html");
 // (the iOS keyboard, browser bars) from the first frame, for the page's
 // lifetime.
 showVisibleArea();
+
+// Observe the first tap or keystroke, including in dialogs outside #root.
+trackTouchFocus();
 
 // The iOS app's keyboard has no Done button; does nothing anywhere else.
 closeKeyboardByTouch();

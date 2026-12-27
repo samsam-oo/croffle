@@ -44,7 +44,7 @@ import { newChatPage } from "../shell/navigation";
 import {
   Button,
   cn,
-  Input,
+  LiveSearchInput,
   shortcutAria,
   shortcutLabel,
   Tooltip,
@@ -1085,23 +1085,18 @@ export function Roster({
                   text-muted-foreground
                 "
               />
-              <Input
+              <LiveSearchInput
                 ref={searchRef}
-                type="search"
                 aria-label="Search chats"
                 aria-keyshortcuts={shortcutAria("searchChats")}
                 data-workspace-shortcuts=""
                 placeholder="Search chats"
-                autoComplete="off"
                 value={query}
                 onChange={(event) => {
                   searchFor(event.target.value);
                 }}
                 className={cn(
-                  `
-                    rounded-xl pl-10
-                    max-lg:text-lg
-                  `,
+                  "rounded-xl pl-10",
                   query === "" &&
                     `
                       pr-12

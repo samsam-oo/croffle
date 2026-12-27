@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-23
 - Deciders: project owner
+- Superseded in part by [0207](0207-mobile-activity-dots.md) (proposed):
+  the mobile strip in item 3 only.
 - For server choice and pairing on Windows see the proposed
   [0179](0179-windows-app.md).
 - The user asked to open the app without a loading screen on every launch.

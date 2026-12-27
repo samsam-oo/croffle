@@ -876,14 +876,14 @@ export function Composer({
         className={cn(
           `
             rounded-2xl bg-input py-2 pr-2 pl-3
-            focus-within:outline-2 focus-within:outline-offset-2
-            focus-within:outline-field-ring
             has-aria-invalid:inset-ring-2
             has-aria-invalid:inset-ring-destructive
             pointer-coarse:py-1 pointer-coarse:pr-1
             chat-flat:min-w-0 chat-flat:flex-1
           `,
-          drop.over && "outline-2 outline-offset-2 outline-field-ring",
+          drop.over
+            ? "outline-2 outline-offset-2 outline-field-ring"
+            : "composer-focus",
         )}
       >
         {/* On a phone, a group's buttons would leave the field narrow, as a

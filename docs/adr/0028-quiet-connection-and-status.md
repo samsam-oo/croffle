@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Superseded in part by [0207](0207-mobile-activity-dots.md) (proposed):
+  the mobile strip in item 2 only.
 - Supersedes, in part: [0027](0027-conversation-first-workspace.md)
   item 2, where the rail holds the connection state at its top and a
   connection problem shows as a strip across the workspace. The rest of

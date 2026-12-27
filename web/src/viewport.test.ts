@@ -1,5 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { render } from "@testing-library/react";
+import { createElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { LiveSearchInput } from "./ui";
 import { showVisibleArea, trackVisibleArea } from "./viewport";
 
 /** A visual viewport whose readings the test moves, as a browser would. */
@@ -105,5 +108,102 @@ describe("visible viewport lengths", () => {
     vi.stubGlobal("visualViewport", undefined);
     expect(showVisibleArea()).toBeNull();
     expect(declared()).toEqual({ height: "", top: "" });
+  });
+});
+
+describe("software keyboard", () => {
+  let viewport: FakeViewport;
+  let search: HTMLElement;
+  const root = document.documentElement;
+
+  beforeEach(() => {
+    viewport = new FakeViewport();
+    vi.stubGlobal("visualViewport", viewport);
+    vi.stubGlobal("innerWidth", 390);
+    vi.stubGlobal("innerHeight", viewport.height);
+    search = render(createElement(LiveSearchInput)).getByRole("searchbox");
+  });
+
+  afterEach(() => {
+    root.removeAttribute("data-croffle-ios");
+  });
+
+  function resizeLayout(height: number) {
+    vi.stubGlobal("innerHeight", height);
+    viewport.move({ height });
+  }
+
+  it("hides the iOS app tabs from the first keyboard frame through the last", () => {
+    root.dataset["croffleIos"] = "true";
+    stop = showVisibleArea();
+    search.focus();
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    viewport.move({ height: 798 });
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+
+    for (const loss of [20, 58, 116, 240, 116, 58, 20]) {
+      viewport.move({ height: 800 - loss, offsetTop: loss });
+      expect(root).toHaveAttribute("data-keyboard-open");
+    }
+
+    viewport.move({ height: 799.5, offsetTop: 0 });
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    expect(search).toHaveFocus();
+  });
+
+  it("stays open through a full Safari pan and blur until the viewport returns", () => {
+    stop = showVisibleArea();
+    search.focus();
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    viewport.move({ height: 460, offsetTop: 340 });
+    expect(root).toHaveAttribute("data-keyboard-open");
+    expect(declared()).toEqual({ height: "460px", top: "340px" });
+
+    search.blur();
+    viewport.move({ height: 550, offsetTop: 120 });
+    expect(root).toHaveAttribute("data-keyboard-open");
+    viewport.move({ height: 800, offsetTop: 0 });
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+  });
+
+  it("follows Android's resizing layout and dismissal without blur", () => {
+    stop = showVisibleArea();
+    search.focus();
+    resizeLayout(740);
+    resizeLayout(680);
+    expect(root).toHaveAttribute("data-keyboard-open");
+    resizeLayout(480);
+    resizeLayout(800);
+    expect(search).toHaveFocus();
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+
+    resizeLayout(480);
+    expect(root).toHaveAttribute("data-keyboard-open");
+    stop?.();
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    resizeLayout(800);
+    resizeLayout(480);
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+  });
+
+  it("ignores ordinary resizing, browser bars, pinch zoom and rotation", () => {
+    stop = showVisibleArea();
+    resizeLayout(600);
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    search.focus();
+    viewport.move({ height: 540 });
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    viewport.move({ height: 270, scale: 2 });
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    viewport.move({ height: 600, scale: 1 });
+
+    vi.stubGlobal("innerWidth", 800);
+    resizeLayout(390);
+    expect(root).not.toHaveAttribute("data-keyboard-open");
+    resizeLayout(180);
+    expect(root).toHaveAttribute("data-keyboard-open");
+    vi.stubGlobal("innerWidth", 390);
+    resizeLayout(800);
+    expect(root).not.toHaveAttribute("data-keyboard-open");
   });
 });

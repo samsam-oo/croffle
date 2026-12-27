@@ -1,6 +1,7 @@
-import type { ComponentProps } from "react";
+import { useRef, type ComponentProps } from "react";
 
 import { cn } from "./cn";
+import { composes } from "./shortcuts";
 
 export type InputProps = ComponentProps<"input"> & {
   readonly compact?: boolean;
@@ -39,6 +40,74 @@ export function Input({
         className,
       )}
       {...props}
+    />
+  );
+}
+
+/** An in-place filter. Search dismisses the phone keyboard, not the results. */
+export function LiveSearchInput({
+  className,
+  ...props
+}: Pick<
+  InputProps,
+  | "aria-label"
+  | "aria-keyshortcuts"
+  | "className"
+  | "onChange"
+  | "placeholder"
+  | "ref"
+  | "value"
+>) {
+  const composition = useRef({
+    active: false,
+    confirmed: false,
+    endedAt: Number.NEGATIVE_INFINITY,
+  });
+  return (
+    <Input
+      {...props}
+      type="search"
+      autoComplete="off"
+      autoCapitalize="none"
+      autoCorrect="off"
+      spellCheck={false}
+      enterKeyHint="search"
+      className={cn("max-lg:text-lg", className)}
+      onCompositionStart={() => {
+        composition.current.active = true;
+        composition.current.confirmed = false;
+      }}
+      onCompositionEnd={(event) => {
+        const ime = composition.current;
+        ime.active = false;
+        ime.endedAt = ime.confirmed
+          ? Number.NEGATIVE_INFINITY
+          : event.timeStamp;
+      }}
+      onKeyDown={(event) => {
+        const ime = composition.current;
+        // WebKit can send the confirming Enter just after compositionend.
+        const confirming = event.timeStamp - ime.endedAt < 100;
+        ime.endedAt = Number.NEGATIVE_INFINITY;
+        if (ime.active || composes(event.nativeEvent)) {
+          ime.confirmed = event.key === "Enter";
+          return;
+        }
+        if (
+          event.key === "Enter" &&
+          !confirming &&
+          !event.repeat &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.shiftKey &&
+          document.documentElement.hasAttribute("data-keyboard-open") &&
+          !window.matchMedia("(min-width: 64rem)").matches
+        ) {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+      }}
     />
   );
 }

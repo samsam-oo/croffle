@@ -59,6 +59,18 @@ Switching tabs no longer requires dismissing Settings. Devices without
 haptic support still show the current tab. Tab feedback has not been
 verified on physical devices.
 
+**Implementation note (2026-12-27):** On mobile the bottom bar used to
+rise above the on-screen keyboard during search. It now hides when the
+keyboard reduces the [visible area](0059-phone-chat-in-the-visible-screen.md)
+and returns when the keyboard closes. Focus alone doesn't hide the tabs,
+so they remain available with a hardware keyboard.
+
+On phones, **Search** in **Chats** and **Friends** dismisses the keyboard
+without clearing the query. Enter that confirms an IME composition does
+not dismiss it. Tapping a field or the composer leaves the caret visible
+with less emphasis on the outline. Keyboard navigation and forced colors
+keep the [focus rings](0050-white-light-theme.md).
+
 ## Open questions
 
 None yet.

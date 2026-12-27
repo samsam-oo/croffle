@@ -1,4 +1,10 @@
-import { type RefObject, useEffect, useEffectEvent } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
 import { inIosApp } from "../ios";
 
@@ -33,7 +39,7 @@ const KEEPS_TOUCH =
 const POPUP = "[role=menu],[role=listbox],[aria-modal=true]";
 
 function px(value: number): string {
-  return `translateX(${String(value)}px)`;
+  return `translate3d(${String(value)}px, 0px, 0px)`;
 }
 
 /** Continue the finger's motion toward the destination, landing at rest. */
@@ -61,7 +67,11 @@ function keepCancelable() {
 }
 
 /** Whether the touch that begins with `event` may become a swipe back. */
-function mayBegin(event: TouchEvent, surface: HTMLElement): boolean {
+function mayBegin(
+  event: TouchEvent,
+  surface: HTMLElement,
+  host: HTMLElement,
+): boolean {
   const touch = event.touches[0];
   const { target } = event;
   if (
@@ -76,10 +86,26 @@ function mayBegin(event: TouchEvent, surface: HTMLElement): boolean {
   ) {
     return false;
   }
+  // A pane still arriving or sliding home can leave the edge uncovered.
+  // Accept that strip too, but not a sibling beside or below the pane.
+  const inside = surface.contains(target);
+  if (!inside) {
+    const { left, top, bottom } = surface.getBoundingClientRect();
+    // Hit testing can pick the host through the gap, then the compositor
+    // can carry the pane past that point before touchstart is delivered.
+    if (
+      (target !== host && touch.clientX >= left) ||
+      touch.clientY < top ||
+      touch.clientY >= bottom
+    ) {
+      return false;
+    }
+  }
+  const boundary = inside ? surface : host;
   for (
     let element: Element | null = target;
     element !== null;
-    element = element === surface ? null : element.parentElement
+    element = element === boundary ? null : element.parentElement
   ) {
     const { overflowX, touchAction } = getComputedStyle(element);
     if (
@@ -106,29 +132,42 @@ function selecting(): boolean {
   );
 }
 
+interface EdgeSwipes {
+  cancel(): void;
+  stop(): void;
+}
+
 /**
  * Follows swipes from the left edge on `surface` and calls `back` once one
- * has moved it away. Returns the function that stops, in the middle of a
- * swipe too: the surface is then in its place at once and `back` not called.
+ * has moved it away. Cancelling also stops a slide already in progress.
  */
-function trackEdgeSwipes(
-  surface: HTMLElement,
-  back: () => void,
-  onMoving?: (moving: boolean) => void,
-): () => void {
-  /** Lets go of the finger followed; the surface it moved returns. */
+function trackEdgeSwipes(surface: HTMLElement, back: () => void): EdgeSwipes {
+  // The exposed strip hits the nearest box, not a display:contents portal
+  // wrapper (the Settings panel can have more than one).
+  let host = surface.parentElement ?? surface;
+  while (
+    host.parentElement !== null &&
+    getComputedStyle(host).display === "contents"
+  ) {
+    host = host.parentElement;
+  }
   let letGo: (() => void) | null = null;
-  /** Holds the surface where the finger or the slide after it has it. */
-  let motion: Animation | null = null;
+  let base: { transform: string; transitionProperty: string } | null = null;
+  let settling: { slide: Animation; leaves: boolean } | null = null;
+
+  const stopSlide = () => {
+    const current = settling;
+    settling = null;
+    current?.slide.cancel();
+  };
 
   const clear = () => {
-    const held = motion;
-    motion = null;
-    if (held !== null) {
-      held.cancel();
-      surface.removeAttribute(MOVING);
-      onMoving?.(false);
-    }
+    if (base === null) return;
+    stopSlide();
+    surface.style.transform = base.transform;
+    surface.style.transitionProperty = base.transitionProperty;
+    base = null;
+    surface.removeAttribute(MOVING);
   };
 
   const cancel = () => {
@@ -151,12 +190,15 @@ function trackEdgeSwipes(
     let x = startX;
     let at = began.timeStamp;
     let speed = 0;
-    let frame: number | null = null;
+    let tracking = false;
 
     const sample = (touch: Touch, time: number) => {
       offset = Math.min(
         width,
-        Math.max(0, origin + touch.clientX - startX - SLOP_PX),
+        Math.max(
+          Math.min(0, origin),
+          origin + touch.clientX - startX - SLOP_PX,
+        ),
       );
       const elapsed = time - at;
       if (elapsed > 0) {
@@ -167,22 +209,17 @@ function trackEdgeSwipes(
       at = time;
     };
 
-    const draw = () => {
-      frame = null;
-      // The tracking animation spans one millisecond per pixel.
-      if (motion !== null) motion.currentTime = offset;
-    };
-
     const lift = (leaves: boolean, pace: number) => {
       listening.abort();
       letGo = null;
-      if (frame !== null) cancelAnimationFrame(frame);
-      const held = motion;
-      if (held === null) return;
+      const held = base;
+      if (!tracking || held === null) return;
+      if (window.location.href !== page) {
+        clear();
+        return;
+      }
 
-      let slide = held;
       const land = () => {
-        if (motion !== slide) return;
         if (leaves && window.location.href === page) {
           // Commit a field and close the keyboard only once the surface is
           // held offscreen. Resizing it mid-slide can stall the animation.
@@ -191,33 +228,42 @@ function trackEdgeSwipes(
             focused.blur();
           }
           // Committing the field may itself have changed the page.
-          if (motion !== slide) return;
+          if (base !== held) return;
           if (window.location.href === page) back();
         }
-        clear();
+        if (base === held) clear();
       };
       const to = leaves ? width : 0;
-      const still = to === offset || window.matchMedia(REDUCED_MOTION).matches;
-      if (!still) {
-        const toward = Math.max(0, leaves ? pace : -pace);
-        slide = surface.animate(
-          { transform: [px(offset), px(to)] },
-          settle(Math.abs(to - offset), width, toward),
-        );
-        // Start now rather than holding the release position until the
-        // browser starts the new animation at the next frame.
-        slide.startTime = performance.now();
-        slide.onfinish = land;
-        motion = slide;
-        held.cancel();
+      if (to === offset || window.matchMedia(REDUCED_MOTION).matches) {
+        if (leaves) surface.style.transform = px(to);
+        land();
+        return;
       }
-      if (still) land();
+
+      const toward = Math.max(0, to > offset ? pace : -pace);
+      const slide = surface.animate(
+        { transform: [px(offset), px(to)] },
+        settle(Math.abs(to - offset), width, toward),
+      );
+      // Don't spend a frame waiting at the finger's release position.
+      slide.startTime = performance.now();
+      settling = { slide, leaves };
+      slide.onfinish = () => {
+        if (settling?.slide === slide) land();
+      };
+      slide.oncancel = () => {
+        if (settling?.slide === slide) clear();
+      };
     };
     const giveUp = () => {
       lift(false, 0);
     };
 
     const onMove = (event: TouchEvent) => {
+      if (window.location.href !== page) {
+        cancel();
+        return;
+      }
       const touch = event.touches[0];
       if (
         touch === undefined ||
@@ -229,7 +275,7 @@ function trackEdgeSwipes(
         giveUp();
         return;
       }
-      if (motion === null) {
+      if (!tracking) {
         const across = touch.clientX - startX;
         const along = Math.abs(touch.clientY - startY);
         if (Math.hypot(across, along) <= SLOP_PX) return;
@@ -241,35 +287,38 @@ function trackEdgeSwipes(
           giveUp();
           return;
         }
+        // Read geometry only on takeover, before changing any styles. A
+        // returning slide runs until this finger actually claims the drag.
         width = surface.offsetWidth;
-        // A fast swipe can catch the pane still arriving. Take it where it
-        // is, without letting the entrance resume when this gesture ends.
-        if (typeof surface.getAnimations === "function") {
-          const arrival = surface
-            .getAnimations()
-            .find(
-              (animation) =>
-                "animationName" in animation &&
-                (animation.animationName === "pane-in" ||
-                  animation.animationName === "pane-back"),
-            );
-          if (arrival !== undefined) {
-            origin = surface.getBoundingClientRect().left;
-            arrival.finish();
-          }
+        const arrival =
+          typeof surface.getAnimations === "function"
+            ? surface
+                .getAnimations()
+                .find(
+                  (animation) =>
+                    "animationName" in animation &&
+                    (animation.animationName === "pane-in" ||
+                      animation.animationName === "pane-back"),
+                )
+            : undefined;
+        if (settling !== null || arrival !== undefined) {
+          origin = surface.getBoundingClientRect().left;
+          stopSlide();
+          arrival?.finish();
         }
-        motion = surface.animate(
-          { transform: [px(0), px(width)] },
-          { duration: width, fill: "both" },
-        );
-        motion.pause();
-        surface.setAttribute(MOVING, "");
-        onMoving?.(true);
+        tracking = true;
+        if (base === null) {
+          const { transform, transitionProperty } = surface.style;
+          base = { transform, transitionProperty };
+          surface.style.transitionProperty = "none";
+          surface.setAttribute(MOVING, "");
+        }
       }
       event.preventDefault();
-      // Keep every sample for velocity, but seek only once per display frame.
+      // Touch moves may already be frame-coalesced. Give this sample to
+      // the compositor immediately rather than queueing one more frame.
       sample(touch, event.timeStamp);
-      frame ??= requestAnimationFrame(draw);
+      surface.style.transform = px(offset);
     };
     const onEnd = (event: TouchEvent) => {
       const rested = event.timeStamp - at > REST_MS;
@@ -287,10 +336,7 @@ function trackEdgeSwipes(
         Math.abs(pace) > FLICK_SPEED
           ? pace > 0 && travel > FLICK_PX
           : travel > width / 2;
-      lift(
-        event.type === "touchend" && far && window.location.href === page,
-        pace,
-      );
+      lift(event.type === "touchend" && far, pace);
     };
 
     letGo = giveUp;
@@ -306,21 +352,30 @@ function trackEdgeSwipes(
       return;
     }
     const finger = event.touches[0];
-    if (motion === null && finger !== undefined && mayBegin(event, surface)) {
+    if (
+      !settling?.leaves &&
+      finger !== undefined &&
+      mayBegin(event, surface, host)
+    ) {
       follow(event, finger);
     }
   };
 
-  surface.addEventListener("touchstart", onStart, { passive: true });
+  host.addEventListener("touchstart", onStart, { passive: true });
   window.addEventListener("blur", cancel);
+  window.addEventListener("popstate", cancel);
   // iOS decides as a finger lands whether the page may cancel the rest of its
   // touch, from the listeners there by then (WebKit bug 184250).
-  surface.addEventListener("touchmove", keepCancelable, { passive: false });
-  return () => {
-    surface.removeEventListener("touchstart", onStart);
-    surface.removeEventListener("touchmove", keepCancelable);
-    window.removeEventListener("blur", cancel);
-    cancel();
+  host.addEventListener("touchmove", keepCancelable, { passive: false });
+  return {
+    cancel,
+    stop() {
+      host.removeEventListener("touchstart", onStart);
+      host.removeEventListener("touchmove", keepCancelable);
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("popstate", cancel);
+      cancel();
+    },
   };
 }
 
@@ -337,34 +392,48 @@ function trackEdgeSwipes(
  * address changes on the way.
  *
  * While it is away from its place the surface has `data-edge-back`, for the
- * styles that show what lies behind it. A stable `onMoving` can mount that
- * content for just the swipe, including its slide home on cancellation.
- * Its movement is a Web Animation of
- * `transform`, so no inline style is written. With reduced motion it follows
- * the finger, but nothing slides once the finger lifts.
+ * styles that show what lies behind it, including on the slide home.
+ * It follows the finger directly; only the slide after release uses a Web
+ * Animation, and with reduced motion there is no slide.
  */
 export function useEdgeBack(
   surface: RefObject<HTMLElement | null>,
   enabled: boolean,
   onBack: () => void,
-  onMoving?: (moving: boolean) => void,
 ): void {
   const back = useEffectEvent(() => {
     // The effect below ends a little after the render that disables it.
     if (enabled) onBack();
   });
 
-  // Not a layout effect: the surface may be an ancestor's element, whose ref
-  // is still empty then.
+  // The next page can reuse the surface, even after the component tracking
+  // it unmounts. Restore the element before the next page paints.
+  const swipes = useRef<EdgeSwipes | null>(null);
+  const page = window.location.href;
+  useLayoutEffect(() => {
+    swipes.current?.cancel();
+  }, [page]);
+
+  const listen = useEffectEvent((element: HTMLElement) => {
+    if (swipes.current !== null || !inIosApp()) return;
+    swipes.current = trackEdgeSwipes(element, () => {
+      back();
+    });
+  });
+
+  // The very first frame of an entrance must already accept a swipe.
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    if (surface.current !== null) listen(surface.current);
+    return () => {
+      swipes.current?.stop();
+      swipes.current = null;
+    };
+  }, [surface, enabled]);
+
+  // A portaled sheet may supply an ancestor's ref, not attached until
+  // after this child's layout effects. Only then is there work left.
   useEffect(() => {
-    const element = surface.current;
-    if (!enabled || element === null || !inIosApp()) return;
-    return trackEdgeSwipes(
-      element,
-      () => {
-        back();
-      },
-      onMoving,
-    );
-  }, [surface, enabled, onMoving]);
+    if (enabled && surface.current !== null) listen(surface.current);
+  }, [surface, enabled]);
 }

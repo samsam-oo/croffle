@@ -34,9 +34,7 @@ export function swipeFromEdge(
       configurable: true,
       value: () => {
         const slide = {
-          currentTime: 0,
           onfinish: null,
-          pause: () => undefined,
           cancel: () => undefined,
         };
         slides.push(slide);

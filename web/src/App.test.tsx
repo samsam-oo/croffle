@@ -1420,6 +1420,61 @@ describe("Friends", () => {
     },
   );
 
+  it("dismisses the phone keyboard without opening or clearing a friend match", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    vi.stubGlobal("fetch", (path: string) => directory(path));
+    render(<App />);
+    await user.click(phoneButton("Friends"));
+    const search = await screen.findByRole("searchbox", {
+      name: "Search friends",
+    });
+    await user.type(search, "@bo");
+    document.documentElement.toggleAttribute("data-keyboard-open", true);
+    onTestFinished(() => {
+      document.documentElement.removeAttribute("data-keyboard-open");
+    });
+    await user.keyboard("{Enter}");
+    expect(search).not.toHaveFocus();
+    expect(search).toHaveValue("@bo");
+    expect(screen.queryByText("My profile")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /@bo_here/u }));
+    await user.click(screen.getByRole("button", { name: "Back to Friends" }));
+    const restored = screen.getByRole("searchbox", { name: "Search friends" });
+    expect(restored).toHaveValue("@bo");
+    await user.clear(restored);
+    expect(screen.getByText("My profile")).toBeVisible();
+  });
+
+  it("backs out of a contact before leaving the filtered Friends list", async () => {
+    stubViewport(false);
+    document.documentElement.dataset["croffleIos"] = "true";
+    onTestFinished(() => {
+      delete document.documentElement.dataset["croffleIos"];
+    });
+    const user = userEvent.setup();
+    vi.stubGlobal("fetch", (path: string) => directory(path));
+    render(<App />);
+    await user.click(phoneButton("Friends"));
+    const search = await screen.findByRole("searchbox", {
+      name: "Search friends",
+    });
+    await user.type(search, "@bo");
+    await user.click(screen.getByRole("button", { name: /@bo_here/u }));
+    const pane = screen.getByRole("main");
+    swipeFromEdge(pane, RETURNED);
+    expect(
+      screen.getByRole("button", { name: "Back to Friends" }),
+    ).toBeVisible();
+    swipeFromEdge(pane, ACROSS);
+    expectCurrentTab("Friends");
+    expect(
+      screen.getByRole("searchbox", { name: "Search friends" }),
+    ).toHaveValue("@bo");
+    swipeFromEdge(pane, ACROSS);
+    expectCurrentTab("Chats");
+  });
+
   it("keeps a friend search on return without listing private bots or server controls", async () => {
     const user = userEvent.setup();
     vi.stubGlobal("fetch", (path: string) => directory(path));
@@ -3830,9 +3885,25 @@ describe("workspace shortcuts", () => {
     await user.type(messageField(), "for later");
     await user.keyboard("{Control>}k{/Control}");
     expect(window.location.pathname).toBe("/chats");
-    expect(
-      within(explorer()).getByRole("searchbox", { name: "Search chats" }),
-    ).toHaveFocus();
+    const search = within(explorer()).getByRole("searchbox", {
+      name: "Search chats",
+    });
+    expect(search).toHaveFocus();
+    await user.keyboard("Plans{Enter}");
+    expect(search).toHaveFocus();
+    document.documentElement.toggleAttribute("data-keyboard-open", true);
+    onTestFinished(() => {
+      document.documentElement.removeAttribute("data-keyboard-open");
+    });
+    fireEvent.compositionStart(search);
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    fireEvent.compositionEnd(search);
+    expect(search).toHaveFocus();
+    fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+    expect(search).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(search).not.toHaveFocus();
+    expect(search).toHaveValue("Plans");
     await user.click(chatRow("Research", "Plans"));
     expect(messageField()).toHaveValue("for later");
   });
@@ -4471,6 +4542,8 @@ describe("a swipe back in the iOS app", () => {
     expectCurrentTab("Chats");
     await user.click(phoneButton("Open Inbox"));
     await user.click(screen.getByRole("button", { name: /^Needs attention/u }));
+    const inbox = screen.getByRole("region", { name: "Inbox" });
+    inbox.scrollTop = 120;
     await user.click(
       screen.getByRole("button", { name: /Answer needed.*Pick a time/u }),
     );
@@ -4478,19 +4551,16 @@ describe("a swipe back in the iOS app", () => {
     const back = screen.getByRole("button", { name: "Back to Inbox" });
     swipeFromEdge(chat, RETURNED, () => {
       expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
-      expect(
-        screen
-          .getByRole("heading", { name: "Inbox", hidden: true })
-          .closest("[inert]"),
-      ).toHaveAttribute("aria-hidden", "true");
+      expect(inbox.closest("[inert]")).toHaveAttribute("aria-hidden", "true");
+      expect(inbox.scrollTop).toBe(120);
     });
-    expect(
-      screen.queryByRole("heading", { name: "Inbox", hidden: true }),
-    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
     expect(back).toBeVisible();
     swipeFromEdge(chat, ACROSS);
     expectCurrentTab("Open Inbox");
-    expect(chat).not.toHaveClass(ARRIVES);
+    expect(screen.getByRole("region", { name: "Inbox" })).toBe(inbox);
+    expect(inbox.scrollTop).toBe(120);
+    expect(screen.getByRole("main")).not.toHaveClass(ARRIVES);
     expect(
       screen.getByRole("button", { name: /^Needs attention/u }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -4520,6 +4590,8 @@ describe("a swipe back in the iOS app", () => {
     swipeFromEdge(settings, ACROSS);
     expect(window.location.pathname).toBe("/chats/inbox");
     expectCurrentTab("Open Inbox");
+    swipeFromEdge(screen.getByRole("main"), ACROSS);
+    expectCurrentTab("Chats");
   });
 
   it("does nothing where the list shows beside the chat", async () => {

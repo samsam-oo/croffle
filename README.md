@@ -859,6 +859,11 @@ in Settings" under the message field
 
 On a phone, the bottom icons are **Friends**, **Chats**, **Inbox** and
 **Settings**, from left to right. The solid icon marks the current screen.
+The bar hides while the on-screen keyboard is open, leaving more room
+for search results. Dismiss the keyboard to bring the tabs back without
+clearing your search. In **Chats** and **Friends**, tap the keyboard's
+**Search** key to do this. Confirming a character while typing leaves
+the keyboard open.
 On supported devices each tab tap requests light feedback, even if you
 tap the current tab again. The app requests the same feedback when you check
 or uncheck entries in **New chat** or **Share bots**, change an **Inbox**
