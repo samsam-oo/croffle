@@ -1,6 +1,8 @@
 # 0208 — Bring bots for this chat only
 
 - Status: proposed
+- Confirmation in item 3 superseded by [0217](0217-add-in-one-step.md)
+  (proposed).
 - Date: 2026-12-27
 - Deciders: project owner (implementation details proposed)
 - Owner direction: pick friends and your bots, then start the chat in

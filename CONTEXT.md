@@ -129,7 +129,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   of your bots in that room. Any member of an active
   shared room can [add people and bots](README.md#add-people-or-bots-to-a-chat)
   without unanimous approval. New members see all earlier posts. The same
-  friendship checks apply. Confirm the audience and full history.
+  friendship checks apply. Select people and bots, then choose **Add**
+  once. The history notice appears with the selection.
   You can include your own bots for this room only. New recipients for
   other people's bots need prior sharing in Friends. Existing access and
   room rules stay in force for the larger audience
@@ -3229,6 +3230,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Share bots in Friends | proposed | [0195](docs/adr/0195-share-bots-in-friends.md): share one or more bots with one friend without starting a chat. Supersedes the New chat restriction in 0192. |
 | Ask several of a friend's bots | proposed | [0196](docs/adr/0196-ask-several-of-a-friends-bots.md): ask multiple shared bots together as yourself without adding their owner. Extends 0193. |
 | Add people and bots to a chat | proposed | Owner chose additions with full shared history and no unanimous approval on 2026-12-27. [0198](docs/adr/0198-add-people-and-bots-to-a-chat.md) drafts access checks and the separate invitation flow for private Ask. Supersedes fixed local membership in 0163, 0187 and 0190. |
+| Add in one step | proposed | [0217](docs/adr/0217-add-in-one-step.md): no second confirmation in shared chats or private Ask. Supersedes the confirmation step in 0198 and 0208. |
 | Share bots when starting a chat | proposed | [0192](docs/adr/0192-share-bots-when-starting-a-chat.md): manage shared bots individually in Friends. Where to grant access superseded by 0195 and 0208. |
 | Several people and bots in one chat | proposed | Owner-directed 2026-12-27 ([0190](docs/adr/0190-several-people-and-bots-in-one-chat.md)): several people and bots in one group conversation. Draft: up to eight people and independently eight bots on one engine, public questions to one's own bots too, leading mentions and `@all`. Supersedes the local one-bot-per-person limit in 0163 and 0187. |
 | Mention bots in shared chats | proposed | Owner-directed 2026-12-27: [0209](docs/adr/0209-mention-bots-in-shared-chats.md) replaces the room's bot selector with leading mentions for one message. Reply avatars insert mentions. Only pressing an eligible mention offers delegation. |

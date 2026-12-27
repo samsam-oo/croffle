@@ -2868,15 +2868,18 @@ If you don't want to share that history, use
 1. Choose **Add people or bots** in the chat header. Pick one or more
    friends or bots. Choosing a friend's bot includes that friend too.
    The same limits apply: eight people including you and eight bots total.
-2. Choose **Review additions**. Check who will see the history.
    Everyone must already be friends with everyone else. You can include
    your bots for this chat only. For someone else's bot, anyone who
    can't already ask it here needs access from its owner in
    [Friends](#chat-and-share-bots-with-friends).
-3. Confirm the additions. You stay in the same chat. Existing bots,
-   permissions and instructions stay in place.
-   **Room instructions now apply to the larger group.** If someone else
-   changed the group first, review the updated list before confirming.
+2. Check your selections, then choose **Add**. There's no second
+   confirmation. You stay in the same chat. Existing bots, permissions
+   and instructions stay in place. **Room instructions now apply to the
+   larger group.** If someone else changed the group first, check the
+   updated list before trying again.
+
+You can make selections while a message is sending. Wait for it to
+finish, then choose **Add**.
 
 [Private Ask works differently](#add-to-a-private-ask-chat).
 [Legacy invitation rooms](#legacy-invitation-rooms) keep their fixed audience.
@@ -2933,8 +2936,8 @@ allowed, also uses a shared conversation, not your private Ask history.
 #### Add to a private Ask chat
 
 Choose **Add people or bots**. To keep the conversation private, select
-only more bots the same friend already shares with you. Review and
-confirm. You keep the same chat and history. The new bots don't get
+only more bots the same friend already shares with you and choose
+**Add bots**. You keep the same chat and history. The new bots don't get
 earlier exchanges with other bots, and their owner still can't read the
 chat. With several bots, [plain messages ask all of them](#ask-multiple-bots).
 If you already have a private chat with exactly that set, open it from

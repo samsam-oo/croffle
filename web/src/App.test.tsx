@@ -1783,13 +1783,9 @@ describe("Friends", () => {
       title,
       sent,
       select: async (name: RegExp) => {
-        await user.click(await screen.findByRole("checkbox", { name }));
-      },
-      review: async () => {
-        await user.click(
-          screen.getByRole("button", { name: "Review additions" }),
-        );
-        expect(sent).toEqual([{ op: "roster", room: shared }]);
+        const choice = await screen.findByRole("checkbox", { name });
+        await user.click(choice);
+        expect(choice).toBeChecked();
       },
       resolve: (outcome: "expand" | "chat" | "forbidden") => {
         if (outcome === "forbidden") {
@@ -1802,34 +1798,26 @@ describe("Friends", () => {
     };
   }
 
-  it("reviews additions during a post but waits for a fresh click to share history", async () => {
+  it("allows selection during a post but waits for a fresh click to add members", async () => {
     const { pending: sending, finish } = pendingResponse();
-    const { user, select, review, sent, resolve } = await openAdditions(
+    const { user, select, sent, resolve } = await openAdditions(
       false,
       false,
       sending,
     );
     await select(/@eli_here/u);
-    await review();
     const dialog = within(
       screen.getByRole("dialog", { name: "Add people or bots" }),
     );
-    await user.click(dialog.getByRole("button", { name: "Back" }));
-    expect(dialog.getByRole("checkbox", { name: /@eli_here/u })).toBeChecked();
-    await review();
-    const confirm = dialog.getByRole("button", {
-      name: "Add and share history",
-    });
-    expect(confirm).toBeDisabled();
+    const add = dialog.getByRole("button", { name: "Add" });
+    expect(add).toBeDisabled();
     finish(Response.json({}));
     await waitFor(() => {
-      expect(confirm).toBeEnabled();
+      expect(add).toBeEnabled();
     });
-    expect(
-      dialog.getByRole("list", { name: "After adding" }),
-    ).toHaveTextContent("@eli_here");
+    expect(dialog.getByRole("checkbox", { name: /@eli_here/u })).toBeChecked();
     expect(sent).toEqual([{ op: "roster", room: shared }]);
-    await user.dblClick(confirm);
+    await user.dblClick(add);
     expect(sent.slice(1)).toEqual([
       {
         op: "expand",
@@ -1865,22 +1853,21 @@ describe("Friends", () => {
   });
 
   it.each(["expand", "forbidden"] as const)(
-    "confirms full history and keeps a room-only bot when adding a friend and two bots (%s)",
+    "adds a friend and two bots in one click with full history and room-only access (%s)",
     async (outcome) => {
-      const { user, title, sent, select, review, resolve } =
-        await openAdditions(false);
+      const { user, title, sent, select, resolve } = await openAdditions(false);
+      const dialog = screen.getByRole("dialog", { name: "Add people or bots" });
+      const add = await within(dialog).findByRole("button", { name: "Add" });
+      expect(add).toBeDisabled();
+      expect(dialog).not.toHaveTextContent(/full chat history/u);
       await select(/@eli_here/u);
       await select(/Research.*You/u);
       await select(/Inbox.*You/u);
-      await review();
-      const dialog = screen.getByRole("dialog", { name: "Add people or bots" });
-      expect(dialog).toHaveAccessibleDescription(/full chat history/u);
-      expect(
-        within(dialog).getByRole("list", { name: "After adding" }),
-      ).toHaveTextContent("@bo_here: Scout");
-      await user.click(
-        screen.getByRole("button", { name: "Add and share history" }),
+      expect(dialog).toHaveAccessibleDescription(
+        /New members can see the full chat history\./u,
       );
+      expect(sent).toEqual([{ op: "roster", room: shared }]);
+      await user.click(add);
       expect(sent.slice(1)).toEqual([
         {
           op: "expand",
@@ -1911,13 +1898,16 @@ describe("Friends", () => {
   );
 
   it("adds a second bot from the same owner without inviting the owner to private Ask", async () => {
-    const { user, sent, select, review, resolve } = await openAdditions(true);
+    const { user, sent, select, resolve } = await openAdditions(true);
     await select(/Guide.*@bo_here/u);
-    await review();
     const dialog = screen.getByRole("dialog", { name: "Add people or bots" });
-    expect(dialog).toHaveAccessibleDescription(/only their own exchanges/u);
-    expect(dialog).toHaveAccessibleDescription(/owner can.t read this chat/u);
-    await user.click(screen.getByRole("button", { name: "Add bots" }));
+    expect(dialog).toHaveAccessibleDescription(/Private chat/u);
+    expect(dialog).not.toHaveTextContent(/full chat history/u);
+    expect(
+      within(dialog).getByRole("checkbox", { name: /Bo.*@bo_here/u }),
+    ).not.toBeChecked();
+    expect(sent).toEqual([{ op: "roster", room: shared }]);
+    await user.click(within(dialog).getByRole("button", { name: "Add bots" }));
     expect(sent.slice(1)).toEqual([
       {
         op: "expand",
