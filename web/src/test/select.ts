@@ -1,5 +1,19 @@
-import { waitFor, within } from "@testing-library/react";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
+
+/** WebKit's default mouse action blurs the old control without focusing a button. */
+export function clickInWebKit(target: Element) {
+  fireEvent.pointerDown(target);
+  if (fireEvent.mouseDown(target)) {
+    act(() => {
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement) focused.blur();
+    });
+  }
+  fireEvent.pointerUp(target);
+  fireEvent.mouseUp(target);
+  fireEvent.click(target, { detail: 1 });
+}
 
 /** Opens the list of the `SettingsSelect` button `trigger`, unless it is open. */
 async function open(user: Pick<UserEvent, "click">, trigger: HTMLElement) {

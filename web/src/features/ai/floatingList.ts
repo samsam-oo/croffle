@@ -1,6 +1,7 @@
 import {
   type FocusEvent,
   type KeyboardEvent,
+  type MouseEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -25,6 +26,20 @@ const ROOMS = [16, 14, 12, 10, 8, 6, 4];
 
 /** `overflow` values that clip what floats past an element's box. */
 const CLIPPING = ["auto", "scroll", "hidden", "clip"];
+
+/**
+ * WebKit blurs a pressed button without focusing the next one. Move focus
+ * directly instead: a blur to nowhere closes the picker before the click
+ * can pick a choice or toggle the list shut.
+ */
+export function focusPickerButton(event: MouseEvent) {
+  const button =
+    event.target instanceof Element ? event.target.closest("button") : null;
+  if (button !== null && event.button === 0) {
+    event.preventDefault();
+    button.focus({ preventScroll: true });
+  }
+}
 
 /** Move focus through a list in response to its navigation keys. */
 export function moveInList(event: KeyboardEvent, list: HTMLElement | null) {

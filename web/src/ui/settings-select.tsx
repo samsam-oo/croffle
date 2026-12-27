@@ -166,12 +166,27 @@ export function SettingsSelect({
       }
       refit();
     };
+    // A label forwards its click to the button, even from outside the wrapper.
+    const trigger = root.current?.querySelector("button") ?? null;
+    const inside = (target: Node) => {
+      if (popup.contains(target)) return true;
+      return (
+        trigger !== null &&
+        (trigger.contains(target) ||
+          (target instanceof Element &&
+            target.closest("label")?.control === trigger))
+      );
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      // Keep focus until click. WebKit blurs even on the already focused
+      // button; closing on that blur would make the click open it again.
+      if (event.target instanceof Node && inside(event.target)) {
+        event.preventDefault();
+      }
+    };
     const onPointerDown = (event: PointerEvent) => {
       const { target } = event;
-      if (
-        !(target instanceof Node) ||
-        popup.parentElement?.contains(target) === true
-      ) {
+      if (!(target instanceof Node) || inside(target)) {
         return;
       }
       if (
@@ -195,6 +210,7 @@ export function SettingsSelect({
     const capture = { capture: true, signal };
     window.addEventListener("keydown", onEscape, capture);
     document.addEventListener("pointerdown", onPointerDown, capture);
+    document.addEventListener("mousedown", onMouseDown, capture);
     // Capture: scrolling panes do not bubble their scroll events.
     window.addEventListener("scroll", onScroll, capture);
     window.addEventListener("resize", refit, { signal });
@@ -413,8 +429,8 @@ export function SettingsSelect({
           aria-labelledby={props["aria-labelledby"] ?? triggerId}
           // Not a tab stop of its own, as a scroller else is.
           tabIndex={-1}
-          // A press in the list leaves the focus on the button.
-          onMouseDown={(event) => {
+          // Don't let a wrapping label also click the trigger after a pick.
+          onClick={(event) => {
             event.preventDefault();
           }}
           className="

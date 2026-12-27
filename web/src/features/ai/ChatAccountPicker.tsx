@@ -19,6 +19,7 @@ import {
 
 import { Button, type ButtonProps, cn } from "../../ui";
 import type { Account, AccountProvider } from "./api";
+import { focusPickerButton } from "./floatingList";
 import { AUTO_LABEL, type ModelOption, modelLabel, useModels } from "./models";
 import { PROVIDER_NAMES } from "./names";
 
@@ -599,6 +600,7 @@ export function ChatAccountPicker({
       "
       onKeyDown={onKeyDown}
       onBlur={onBlur}
+      onMouseDown={focusPickerButton}
     >
       <Button
         ref={trigger}

@@ -14,6 +14,7 @@ import type { Telemetry } from "../settings/useTelemetry";
 import { Controls } from "../shell/Controls";
 import { Workspace, useOpenChat } from "../shell/Workspace";
 import { NO_NOTIFICATIONS } from "../../test/notifications";
+import { clickInWebKit } from "../../test/select";
 import { stubScreenshots } from "../../test/socket";
 import { Button } from "../../ui";
 import {
@@ -1898,6 +1899,33 @@ describe("model for one chat", () => {
       { provider: "claude", model: "fake-six-only", accountId: 6 },
     ]);
     expect(server.saves).toEqual([]);
+  });
+
+  it("closes or picks in one click when WebKit would blur the picker", async () => {
+    server.accounts = [account(4, "Home", "claude")];
+    server.bots = [
+      { bot_id: 1, steps: [step("claude", 4, "fake-claude-dawn")] },
+    ];
+    render(<Harness />);
+
+    const button = await chosen("Home · Fake Dawn");
+    clickInWebKit(button);
+    const panel = screen.getByRole("group", { name: "Accounts for this chat" });
+    clickInWebKit(within(panel).getByText("Home"));
+    const models = screen.getByRole("group", { name: "Models for Home" });
+    clickInWebKit(button);
+    expect(models).not.toBeInTheDocument();
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).toHaveFocus();
+
+    clickInWebKit(effortButton());
+    const choices = screen.getByRole("group", { name: "Effort for this chat" });
+    clickInWebKit(within(choices).getByText(medium));
+    expect(choices).not.toBeInTheDocument();
+    expect(effortButton()).toHaveAccessibleName(
+      `Effort for this chat ${medium} effort`,
+    );
+    expect(effortButton()).toHaveFocus();
   });
 
   it("changes nothing while looking: Back, Escape, and a click elsewhere", async () => {

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-import { openOptions, pickOption } from "../test/select";
+import { clickInWebKit, openOptions, pickOption } from "../test/select";
 import {
   Button,
   Dialog,
@@ -86,6 +86,49 @@ describe("SettingsSelect", () => {
         (option) => option.getAttribute("aria-selected") === "true",
       ),
     ).toEqual([screen.getByRole("option", { name: "Scout" })]);
+  });
+
+  it("toggles shut from the value or its label without picking", async () => {
+    const { user } = show();
+    const label = screen.getByText("Bot");
+    await user.click(label);
+    expect(list()).toBeInTheDocument();
+    await user.click(label);
+    expect(list()).not.toBeInTheDocument();
+
+    await openOptions(user, field());
+    await user.keyboard("{ArrowDown}");
+    clickInWebKit(within(field()).getByText("Auto"));
+    expect(list()).not.toBeInTheDocument();
+    expect(field()).toHaveFocus();
+    expect(onValueChange).not.toHaveBeenCalled();
+
+    clickInWebKit(field());
+    expect(list()).toBeInTheDocument();
+    clickInWebKit(within(screen.getByRole("listbox")).getByText("Scout"));
+    expect(list()).not.toBeInTheDocument();
+    expect(onValueChange).toHaveBeenCalledExactlyOnceWith("3");
+  });
+
+  it("does not activate a wrapping label from inside the list", async () => {
+    const user = userEvent.setup();
+    const pick = vi.fn();
+    render(
+      <label>
+        Bot
+        <SettingsSelect value="" options={OPTIONS} onValueChange={pick} />
+      </label>,
+    );
+    const trigger = screen.getByRole("combobox");
+    await user.click(trigger);
+    await user.click(screen.getByText("Research"));
+    expect(list()).toBeInTheDocument();
+    await user.click(screen.getByRole("listbox"));
+    expect(list()).toBeInTheDocument();
+    await user.click(screen.getByText("Scout"));
+    expect(list()).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(pick).toHaveBeenCalledExactlyOnceWith("3");
   });
 
   it.each([
