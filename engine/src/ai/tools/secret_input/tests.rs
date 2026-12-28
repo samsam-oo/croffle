@@ -156,20 +156,37 @@ fn model_cannot_supply_values_or_ambiguous_targets() {
 }
 
 #[test]
-fn passkey_choice_cannot_switch_between_manual_save_and_saved_revisions() {
-    let pending = Pending::default();
-    let (send, _rx) = oneshot::channel();
-    let registration = pending
-        .open(Arc::new(form("password", true)), "binding", send)
-        .expect("pending");
-    let card = &registration.card;
-    let manual = card.target(None, false, false).expect("manual");
-    let saved = card.target(Some("first"), false, true).expect("saved");
-    assert_ne!(manual, card.target(None, true, false).expect("opt-in"));
-    assert_ne!(manual, saved);
-    assert_ne!(
-        saved,
-        card.target(Some("new"), false, true).expect("revision")
+fn saved_item_needs_one_use_consent_and_manual_entry_cannot_reuse_it() {
+    let form = form("password", true);
+    assert!(matches!(
+        form.decision(None, Some("saved".into()), false, false),
+        Err(Fault::Invalid)
+    ));
+    assert!(matches!(
+        form.decision(Some(values()), None, false, true),
+        Err(Fault::Invalid)
+    ));
+    assert!(matches!(
+        form.decision(None, Some("saved".into()), false, true),
+        Ok(Decision::Use(id)) if id == "saved"
+    ));
+}
+
+#[test]
+fn search_rejects_non_string_queries_and_provider_selectors() {
+    for query in [Value::Null, json!(1), json!(["login"])] {
+        assert!(
+            serde_json::from_value::<Action>(json!({
+                "op":"search", "origin":ORIGIN, "query":query
+            }))
+            .is_err()
+        );
+    }
+    assert!(
+        serde_json::from_value::<Action>(json!({
+            "op":"search", "origin":ORIGIN, "query":"login", "provider":"op"
+        }))
+        .is_err()
     );
 }
 
@@ -190,9 +207,7 @@ fn claim_is_single_use_workspace_local_and_bound_to_the_waiting_call() {
     let pending = Pending::default();
     let form = Arc::new(form("text", false));
     let (send, mut rx) = oneshot::channel();
-    let registration = pending
-        .open(form.clone(), "binding", send)
-        .expect("pending");
+    let registration = pending.open(form.clone(), send).expect("pending");
     let card = &registration.card;
     assert!(matches!(
         Pending::default().claim(card),
@@ -203,7 +218,7 @@ fn claim_is_single_use_workspace_local_and_bound_to_the_waiting_call() {
     assert!(sender.send(Reply::Cancel).is_ok());
     assert!(matches!(rx.try_recv(), Ok(Reply::Cancel)));
     let (send, mut rx) = oneshot::channel();
-    let next = pending.open(form, "next", send).expect("next");
+    let next = pending.open(form, send).expect("next");
     let stale = next.card.clone();
     drop(next);
     assert!(matches!(pending.claim(&stale), Err(Fault::Conflict)));
@@ -221,12 +236,7 @@ fn emergency_lock_closes_all_waiters_but_not_another_workspace() {
         let mut form = form("password", false);
         form.caller.turn = turn;
         let (send, rx) = oneshot::channel();
-        (
-            registry
-                .open(Arc::new(form), "binding", send)
-                .expect("form"),
-            rx,
-        )
+        (registry.open(Arc::new(form), send).expect("form"), rx)
     }
     let (first, mut a) = open(&pending, 1);
     let (second, mut b) = open(&pending, 2);
@@ -250,7 +260,6 @@ fn expired_card_cannot_be_claimed_before_waiter_wakes() {
     let card = Arc::new(Card {
         id: "old".into(),
         form: Arc::new(form("text", false)),
-        request: [0; 32],
         deadline: Instant::now(),
     });
     let pending = Pending::default();

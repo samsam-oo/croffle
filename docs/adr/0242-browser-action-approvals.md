@@ -4,7 +4,8 @@
 - Date: 2026-12-28
 - Deciders: project owner (pending review)
 - Amends only the extra approval requirement in item 3 of
-  [0238](0238-vault-lock-and-browser-approvals.md), also proposed.
+  [0238](0238-vault-lock-and-browser-approvals.md), retained in item 4 of
+  [0240](0240-vault-provider-browsing-and-device-approval.md). Both are proposed.
 
 ## Context
 
@@ -24,7 +25,8 @@ even when the bot needs no new credentials.
    checks still apply. Viewer control and node browsers are unchanged.
 3. Keep [secure form submission](0237-vault-and-secure-forms.md) separate.
    Neither Auto nor approving a browser action replaces consent for that
-   submission or an eligible automatic grant. Keep required passkey checks.
+   submission or an eligible automatic grant. As in 0240, approval uses
+   a paired device without a Vault passkey.
 
 ## Alternatives considered
 

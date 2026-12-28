@@ -25,6 +25,8 @@ fn main() -> ExitCode {
             unix::host(&std::path::PathBuf::from(args.next().expect("socket")))
         }
         #[cfg(unix)]
+        Some("--fixture-op") => unix::op_host(args.next().is_some()),
+        #[cfg(unix)]
         Some("--fixture-hold") => {
             unix::hold(&std::path::PathBuf::from(args.next().expect("socket")))
         }
@@ -54,7 +56,8 @@ mod unix {
     use std::process::{Command, ExitCode};
     use std::time::Duration;
 
-    use croffle_provider::{Config, Registry};
+    use croffle_provider::{Browse, Config, Registry};
+    use serde_json::json;
     use tokio::io::AsyncReadExt;
     use tokio::net::UnixListener;
     use tokio::time::timeout;
@@ -62,6 +65,7 @@ mod unix {
     pub fn exercise() {
         let exe = std::env::current_exe().expect("host");
         let dir = tempfile::tempdir().expect("private directory");
+        exercise_op(&exe, dir.path());
         let path = dir.path().join("test-reader");
         symlink(&exe, path.with_extension("runner")).expect("descendant fixture");
         fs::write(
@@ -123,6 +127,97 @@ esac
                 let n = timeout(Duration::from_secs(2), pipe.read(&mut [0])).await
                     .expect("orphaned descendant").expect("pipe");
                 assert_eq!(n, 0);
+            });
+        ExitCode::SUCCESS
+    }
+
+    const VAULT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ITEM: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn exercise_op(exe: &Path, dir: &Path) {
+        let path = dir.join("op");
+        fs::write(&path, r#"#!/bin/sh
+set -eu
+[ -z "${HOST_ONLY+x}${CROFFLE_VAULT_READER_PROFILE+x}${OP_SESSION+x}" ] || exit 1
+[ "$HOME" -ef . ] && [ "$OP_CONFIG_DIR" -ef . ] || exit 1
+[ "$OP_CACHE" = false ] && [ "$OP_BIOMETRIC_UNLOCK_ENABLED" = false ] || exit 1
+printf '%s' "$OP_SERVICE_ACCOUNT_TOKEN" >&2
+case "$OP_SERVICE_ACCOUNT_TOKEN" in
+    fixture-token) ;;
+    echoed) printf '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"echoed credential"}]'; exit 0 ;;
+    failed) printf '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"discard"}]'; exit 1 ;;
+    oversized) awk 'BEGIN {printf "["; for(i=0;i<1100;i++) printf "%s{\"id\":\"%026d\",\"name\":\"Example project\"}",(i?",":""),i; print "]"}'; exit 0 ;;
+    *) exit 1 ;;
+esac
+case "$*" in
+    'vault list --format=json')
+        [ -z "$(cat)" ] || exit 1
+        printf '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"보관함 / Work","description":"private"}]' ;;
+    'item list --vault aaaaaaaaaaaaaaaaaaaaaaaaaa --format=json')
+        [ -z "$(cat)" ] || exit 1
+        printf '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"title":"Équipe","additional_information":"private","urls":[{"href":"private"}]}]' ;;
+    'item get bbbbbbbbbbbbbbbbbbbbbbbbbb --vault aaaaaaaaaaaaaaaaaaaaaaaaaa --format=json')
+        [ -z "$(cat)" ] || exit 1
+        printf '{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"fields":[{"id":"password","type":"CONCEALED","purpose":"PASSWORD","label":"Password","value":"private","reference":"op://wrong/item/field"},{"id":"code","label":"인증 / OTP","type":"OTP","section":{"id":"add more"},"value":"private seed","totp":"private code"}]}' ;;
+    inject)
+        [ "$(cat)" = '[{{ op://v/i/f }}]' ] || exit 1
+        printf '[manual]' ;;
+    *) exit 1 ;;
+esac
+"#).expect("op fixture");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("executable");
+        for restricted in [false, true] {
+            let mut profile = json!({"kind":"op", "program":path});
+            let mut host = Command::new(exe);
+            host.arg("--fixture-op");
+            if restricted {
+                profile["allow"] = json!(["op://v/i/f"]);
+                host.arg("restricted");
+            }
+            let output = host
+                .env_clear()
+                .env("HOST_ONLY", "test-env")
+                .env("OP_SESSION", "ambient")
+                .env("CROFFLE_VAULT_PROVIDERS", json!([profile]).to_string())
+                .output()
+                .expect("op host");
+            assert!(output.status.success(), "op discovery or isolation failed");
+            assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        }
+    }
+
+    pub fn op_host(restricted: bool) -> ExitCode {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime")
+            .block_on(async {
+                let registry = Registry::load(true);
+                let config = Config::from([("token".into(), "fixture-token".into())]);
+                let test = registry.browse(&config, &Browse::Test).await.expect("connection");
+                assert!(test.entries.is_empty());
+                let items = Browse::Items { vault: VAULT.into() };
+                let fields = Browse::Fields { vault: VAULT.into(), item: ITEM.into() };
+                let frame = json!({"kind":"op","config":config,"browse":fields}).to_string();
+                if restricted {
+                    for request in [Browse::Vaults, items, fields] {
+                        assert!(registry.browse(&config, &request).await.is_none());
+                    }
+                    assert!(registry.resolve_frame(frame.into_bytes()).await.is_none());
+                    assert!(registry.resolve("op", &config, "op://v/i/f").await.as_deref() == Some("manual"));
+                    return;
+                }
+                for token in ["failed", "echoed", "oversized"] {
+                    let invalid = Config::from([("token".into(), token.into())]);
+                    assert!(registry.browse(&invalid, &Browse::Vaults).await.is_none());
+                }
+                for (request, id, label) in [(Browse::Vaults, VAULT, "보관함 / Work"), (items, ITEM, "Équipe")] {
+                    let listing = registry.browse(&config, &request).await.expect("names");
+                    assert!(json!(listing) == json!({"entries":[{"id":id,"label":label}]}));
+                }
+                let reply = registry.resolve_frame(frame.into_bytes()).await.expect("private response");
+                let expected = json!({"entries":[
+                    {"id":"password","label":"Password","kind":"password","reference":format!("op://{VAULT}/{ITEM}/password")},
+                    {"id":"add more/code","label":"인증 / OTP","kind":"otp","reference":format!("op://{VAULT}/{ITEM}/add more/code?attribute=otp")}
+                ]});
+                assert!(serde_json::from_str::<serde_json::Value>(&reply).ok() == Some(expected));
             });
         ExitCode::SUCCESS
     }

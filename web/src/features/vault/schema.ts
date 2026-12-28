@@ -1,4 +1,4 @@
-import type { Field, Item, Template } from "./api";
+import type { Field, Item } from "./api";
 
 export const kinds: Record<Field["kind"], string> = {
   text: "Text",
@@ -13,9 +13,8 @@ export const kinds: Record<Field["kind"], string> = {
   custom: "Custom",
 };
 
-export const starters: Template[] = [
+export const starters: { name: string; fields: Field[] }[] = [
   {
-    id: "login",
     name: "Login",
     fields: [
       { id: "username", label: "Username", kind: "text" },
@@ -23,32 +22,26 @@ export const starters: Template[] = [
     ],
   },
   {
-    id: "api",
     name: "API key",
     fields: [{ id: "api_key", label: "API key", kind: "api_key" }],
   },
   {
-    id: "ssh",
     name: "SSH key",
     fields: [{ id: "private_key", label: "Private key", kind: "ssh_key" }],
   },
   {
-    id: "file",
     name: "File",
     fields: [{ id: "file", label: "File", kind: "file" }],
   },
   {
-    id: "note",
     name: "Secure note",
     fields: [{ id: "note", label: "Note", kind: "concealed" }],
   },
   {
-    id: "otp",
     name: "One-time password",
     fields: [{ id: "otp", label: "Authenticator secret", kind: "otp" }],
   },
   {
-    id: "custom",
     name: "Custom",
     fields: [{ id: "field1", label: "", kind: "custom" }],
   },

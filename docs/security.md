@@ -275,7 +275,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Agent screen observations | [ADR 0058](adr/0058-ai-screen-observation-through-cua-driver.md) (proposed). Only the agent's `croffle` tool can observe: `/computer[@<node>]` with `{"type":"screenshot"}` (also `{"type":"get_desktop_state"}` or exactly `{"action":"screenshot"}`, both normalized), `{"type":"list_windows"}`, `{"type":"get_window_state",…}`, or `{"type":"zoom",…}` goes to the node's `computer_observe` with `{"action":<normalized object>}`; every other `type` stays a `computer` input. The same text typed in chat is refused `invalid` inside the node hub before any node is contacted. Observations count as the `computer` approval category, including the approval card with the exact action text in Manual; device, grant, scope, and whether the bot may use the node are checked before dispatch, and before the result is released the device, the node's `screen` grant for that bot, and the answering link are checked again. The engine re-checks the image (PNG or JPEG by its bytes, 1 byte to 4 MiB); a missing image on a successful capture that asked for one, an image on any other answer, or a changed link fails `unavailable`. Events hold the action (`ai_tool` or its approval) and then only `result` `Screen observed` (also for `list_windows`) or `Screen observation failed` (the node tool's error); engine faults stay bare fault codes. Neither the image, the tree, nor window text is written to events or logs; the image also goes live to the open chat (see AI screenshots in chat). The tool text passes the secret guard before the model sees it; the image is not inspected. Claude Code gets the text plus an MCP `image` block through the engine's in-process `croffle` tool; Codex gets an `inputImage` data URL in the dynamic tool result (in code mode the model passes it to `image(…)` to look). The `croffle` command-line helper stays text-only. Each CLI keeps the image in its own session transcript in the account's profile directory. |
 | Node browser | [ADR 0079](adr/0079-browser-for-bots-on-a-node.md) (proposed). On Linux and macOS, off unless `CROFFLE_AGENT_BROWSER` and `CROFFLE_BROWSER_PROFILES` are absolute paths. One profile directory and one agent-browser session per bot ID, actions of a bot one at a time, 25 s each; the browser closes after 10 minutes without one. Actions are parsed onto fixed agent-browser commands passed on stdin; its environment is cleared except for the browser's path, locale, time zone, and temporary directory, stderr is discarded, and errors are fixed texts. URLs: `http` or `https` without credentials, at most 4096 bytes; loopback, link-local, and unspecified addresses are refused, in Chromium too, so redirects and links are covered. Action contents are never logged. |
 | Default browser | [ADR 0079](adr/0079-browser-for-bots-on-a-node.md) (proposed). The Compose service `browser` runs `croffle-browser`, which has the browser part of the node and nothing else: no node link, key, scope, shell, files, or screen; it is not a node or device. It listens only on the Unix socket `/cache/croffle-browser/control.sock`, without authentication: access to its volume or directory decides. One request per connection. Ordinary JSON-RPC `tools/call` of `browser` with the engine's bot ID and its answer are each at most 131072 bytes, plus at most one image under the node link's limit. Only a [secure form](#vault-and-secure-forms) request can use up to 800 KiB for JSON escaping. The engine finds out whether the service is there by connecting and closing, which starts no browser. Profiles, commands, URLs, and time limits are those of the Node browser row. |
-| Vault | [ADR 0237](adr/0237-vault-and-secure-forms.md) (proposed). Paired-device `GET` and `POST` on `/api/vault` and `/api/vault/requests` (256 KiB POST limit), `POST /api/vault/passkey` (64 KiB). HTTPS or loopback. See [Vault and secure forms](#vault-and-secure-forms). |
+| Vault | Paired-device `GET` and `POST` on `/api/vault` and `/api/vault/requests` (256 KiB POST limit). HTTPS or loopback. See [Vault and secure forms](#vault-and-secure-forms). |
 | Browser actions of the agent | `/browser` (the default browser) and `/browser@<node>` (that node's) only through the `croffle` tool; typed in chat it is plain text. Neither falls back to the other. The engine sets the bot ID, checks the browser or node before asking, and refuses unknown fields, the viewer's `frame`, `pointer`, and `type`, and `resume`, which only the engine sends: the AI's `open` becomes `resume`, which shows a tab of that bot already at exactly that URL without loading it and else loads the URL ([ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md), proposed). All actions are in the `computer` approval category. `ai_tool` holds only the type, the node if given, and for `open` and `new_tab` the host name of some public addresses ([Tool details in the shared log](#tool-details-in-the-shared-log)); an approval leaves out typed text, URL queries and fragments, and path parts that look secret; the `result` is `Browser action done` or `Browser action failed`. Page text passes the secret guard line by line, images do not; a screenshot also goes live to the open chat (see AI screenshots in chat). Device, grant, and link are checked again before the answer is released. An action written to the browser service or the node's link also writes `ai_screen` with the turn, the node if there is one, and `:browser`, nothing of the action ([ADR 0082](adr/0082-one-screen-for-computer-and-browser.md), proposed). |
 | AI screenshots in chat | [ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md) item 10 (proposed). `GET /api/sessions/{id}/screenshots` follows the screen relay's rules (`croffle.v1`, no query, same origin, binary `Authenticate` with an active device key and cursor `0` within 10 s, binary `ready`), for an existing chat that is not `channel_only` (else `invalid`, close 1007). It only sends: one binary message per image the AI got, the 8-byte big-endian cursor of the call's `ai_tool` or `approval_requested` event, one byte (`0` computer, `1` browser), and the unchanged PNG or JPEG of at most 4 MiB. Any text or binary message from the client after `ready` closes with 1007. Before each image the engine checks that the event is of that kind and chat, that the chat is not `channel_only`, and that the device is active (else close 1008, not sent). There is no database check while idle, so a revoked device's idle socket can stay open but receives nothing; a ping goes out every 10 s, and 20 s of silence drop the socket. At most 8 images wait in the engine's memory for all sockets together, none while no socket is open; a client that lags skips the oldest. No replay, event, history, database row, file, or log line holds an image, except a database row for one the AI then sends with `/images` (see Images in chat). The app connects only while the page is visible, tries at most 3 times in a row, closes on a message with another shape, source, or image signature or over 4 MiB, and shows the images as `data:` URLs, each only once its tool step or its line in the approval card is opened ([ADR 0154](adr/0154-ai-screenshots-inside-their-tool-call.md), proposed). |
 | Images in chat | [ADR 0113](adr/0113-images-in-chat-in-both-directions.md) (proposed; risks in [Images in chat](#images-in-chat)). `POST /api/chat/images` (active device key, the usual `Origin` rules) takes one raw PNG or JPEG of at most 4 MiB (else `413`; another or no `Content-Type` `415`) and answers `{"id"}`, 32 lowercase hex characters, valid for that device, one message, and 10 minutes. The engine decodes the whole image: bytes of another type, an image that does not decode (a JPEG with damaged scan data may pass, as in browsers), a side over 8000 pixels, or more than 40 000 000 pixels are `400`, a 25th waiting upload of a device `429`. An upload may take 60 s. Expired uploads are refused at once and deleted at the next upload of any device, a revoked device's waiting ones with it. `SendChat.image_ids` takes over 1 to 6 of them, together at most 8 MiB, in order, in the transaction that stores the `user` event, or none: an unknown, expired, used, or other device's ID, or a node action with images, is `invalid` with the connection kept open, and nothing is stored. `GET /api/chat/images/{cursor}/{index}` (active device key, no query) answers one stored image unchanged with its checked type, `nosniff`, and `no-store`; an unknown one, or one of a `channel_only` chat, is `400`. Images are rows of `croffle.chat_images` (migration `0064`). The agent's `/images` ([documents.md](documents.md#agent-tool-images)) stores 1 to 6 images as an `assistant_images` event: small `data:` URLs, public `https` addresses, which the engine fetches with the address checked and pinned as for outgoing webhooks, without redirects, proxy, or credentials, and with a bounded read, or the last picture the AI got in the same reply as `{"screenshot":<number>}`, from the engine's memory and unchanged; another number is `conflict` and shows nothing ([ADR 0157](adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md), proposed). |
@@ -617,35 +617,45 @@ rules are in the [implementation table](#implementation-boundaries).
 [Setup](../README.md#vault-and-secure-forms) ·
 [Bot contract](documents.md#agent-tool-secrets) ·
 [ADR 0237](adr/0237-vault-and-secure-forms.md),
-[ADR 0238](adr/0238-vault-lock-and-browser-approvals.md) and
+[ADR 0238](adr/0238-vault-lock-and-browser-approvals.md),
+[ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md) and
 [ADR 0242](adr/0242-browser-action-approvals.md) (all proposed)
 
 - **Device access.** Use an active paired device in the right workspace
   over HTTPS or loopback. The engine uses its [ingress](#implementation-boundaries)
   checks, not a URL supplied by the bot. No queries; responses use
-  `no-store`. `GET` and `POST /api/vault` list or change items, templates
-  and providers, never reading values, credentials or references back to
-  the client. `GET` and `POST /api/vault/requests` list pending forms
-  and accept a decision by ID. Both POST limits are 256 KiB.
-  `POST /api/vault/passkey` handles WebAuthn (64 KiB). None is a bot tool.
+  `no-store`. `GET` and `POST /api/vault` list or change items and
+  providers, never returning stored values, credentials or saved
+  references. [Browsing](#browsing-1password) can return newly constructed
+  references. `GET` and `POST /api/vault/requests` list pending forms
+  and accept a decision by ID. Both POST limits are 256 KiB. None of
+  these routes is a bot tool.
+- **Upgrade.** Migration `0120` drops the Vault passkey registrations
+  and advances the Vault epoch for previously enrolled workspaces.
+  There's no extra verification step, even for unlocking, rotating the
+  key or granting automatic access. Review paired devices before upgrading.
+  Existing grants and the lock state persist. Adding a bot to a provider
+  can reactivate an automatic item.
+  The upgrade also drops reusable template definitions once, without
+  changing saved fields, local values or external references.
 - **Lock.** `POST /api/vault` with `op` set to `lock` suspends secure
-  searches, requests, submissions, saves and access to protected default
-  browsers for this workspace. It persists across restarts. It doesn't
-  hide metadata, prevent deletion, erase keys from memory or recall
+  searches, provider tests and browsing, requests, submissions, saves
+  and access to protected default browsers for this workspace. It
+  persists across restarts. It doesn't hide saved metadata, prevent
+  deletion, erase keys from memory or recall
   dispatched work. Lock, `unlock`, `rotate_key` and restart invalidate
-  pending forms and passkey challenges. A new request needs a new decision.
+  pending forms. A new request needs a new decision.
   Use the current overview's `epoch` for `save_item`, `save_provider`,
-  `save_template`, `approve_grant`, `approve_control`, `unlock` and
-  `rotate_key`. After a stale request, reload and review before acting.
+  `browse_provider`, `unlock` and `rotate_key`. After a stale request,
+  reload and review before acting.
 - **Consent.** A request to a person is held in memory for a live private
   direct app turn, not in the chat log. One decision wins across paired
   devices. Stop, restart or five minutes without a decision ends the
   wait. An explicit item request permits only that item or cancellation.
   Otherwise submit either matching item fields or typed values. Using a
-  saved item interactively requires `once:true` on submission and, if
-  enrolled, on the passkey approval request. It grants no future use. Unless
-  the bot sets `allow_save` to `true`, the app omits the checkbox and
-  the engine rejects saving.
+  saved item interactively requires `once:true` on submission. It
+  grants no future use. Unless the bot sets `allow_save` to `true`,
+  the app omits the checkbox and the engine rejects saving.
   Even when offered, saving requires a separate opt-in for manual values.
   Only after the browser reports submission does the engine save a new
   item for this bot and origin, with approval each time and no expiry.
@@ -657,31 +667,11 @@ rules are in the [implementation table](#implementation-boundaries).
   is the only submission path for scheduled prompts. A page can steer
   a bot into exercising a grant. Restrict bots, sites and lifetimes.
   Revocation can't recall a submission already sent or end a site session.
-- **Passkey approval.** One optional WebAuthn credential per workspace.
-  The relying party is the croffle host, not the destination. Use the
-  same HTTPS domain or localhost, scheme and port as at enrollment;
-  IP literals don't work. Each challenge expires after three minutes
-  and is single-use, bound to the device, origin and operation. For a
-  submission it covers the request, browser snapshot, choice of item
-  or manual input, and save choice. For a grant it covers the public
-  grant details. Neither includes the secret bytes themselves.
-  Once enrolled, user verification is required for an interactive
-  submission (including one-time input), saving any item as automatic,
-  adding bots to an existing provider, unlocking Vault, rotating its
-  key and removing the passkey. Adding a bot could
-  reactivate an automatic item. The passkey doesn't encrypt anything
-  or gate every edit. Cancellations, changing an item to Ask, removing
-  grants and deleting entries don't need it. Existing automatic grants
-  still run without prompting. Trust every paired device: it can change
-  other settings and, before enrollment, register the first passkey.
-  Losing access to the passkey or original address blocks protected
-  actions; pairing a new device isn't a reset.
 - **Storage.** The [engine key](#engine-secret-key) protects saved local
   values (including OTP seeds), provider configuration and item references
   in the workspace's `vault/` directory. The authenticated data binds
   the file to the entry, its metadata and generation. PostgreSQL stores
-  metadata including names, fields, origins, grants, expiry and the
-  passkey's public registration, not its private key. Vault activity
+  metadata including names, fields, origins, grants and expiry. Vault activity
   keeps the latest 100 request outcomes (time, bot, origin, outcome),
   not a complete audit of every read or edit. Eligible item names and
   field definitions can reach the model. Never put secrets in metadata.
@@ -696,7 +686,7 @@ rules are in the [implementation table](#implementation-boundaries).
   proves a successful login. See Vault activity for the bot and origin.
   `dispatched` can remain if no final `submitted` or `failed` outcome
   was recorded. Check the account before trying again.
-- **Limits.** Up to 256 items, 64 custom templates and 32 providers per
+- **Limits.** Up to 256 items and 32 providers per
   workspace, 128 bots per grant list and 16 fields per item. Values
   together are limited to 128 KiB including Base64 (files up to 96 KiB
   before encoding). An item without an origin can't grant bot access.
@@ -727,7 +717,7 @@ retained history can't be ruled out. New bots start unprotected.
   signed-in sites. Manual asks for each action, including reads. Switching
   to Auto doesn't approve pending requests. Neither Auto nor a browser
   approval replaces the separate [secure form](#vault-and-secure-forms)
-  decision or automatic grant, or any required passkey check.
+  decision or automatic grant.
 - A protected `click` or `fill` needs a fresh snapshot in the same turn.
   Another turn's snapshot, an intervening browser action, takeover,
   secure submission, lock or rotation can invalidate references or
@@ -833,9 +823,9 @@ configuration, **not a secret store**. Put only nonsecret references in
   documented `--env-file` or Dokploy Environment and recreate the engine.
   Use trusted executables at absolute paths **inside** the container.
   Keep credentials out of the image, Compose settings and installer.
-- **Process privileges:** each read runs in a short-lived child of the
-  engine or standalone node, using the same executable, a cleared
-  environment and private pipes. No separate daemon to install. This is
+- **Process privileges:** each read, test or browse operation runs in a
+  short-lived child of the engine or standalone node, using the same
+  executable, a cleared environment and private pipes. This is
   **not a sandbox**: the child runs as the same OS user. Trust the host,
   its administrators, executable and CLI. Don't allow untrusted users or
   bots shell or file access to that account.
@@ -845,13 +835,14 @@ configuration, **not a secret store**. Put only nonsecret references in
   announces reader kinds and setup fields, not executable paths,
   allowlists or account inventories. The private node messages are
   `vault_catalog`, `vault` and `vault_result`, not MCP tool calls. The
-  selected node receives the provider configuration and reference and
-  returns a single value. A node reader does **not** turn a node
+  selected node receives the provider configuration and either a reference
+  for a single value or a [browse request](#browsing-1password) for
+  metadata only. A node reader does **not** turn a node
   browser into a submission target.
 - **In Settings → Vault**, refresh the list, check the provider and
   location, enter the credentials and grant access to the intended bots.
-  Only an explicit reference on an item can be resolved. No inventory
-  query, sync, import, cached copy or automatic fallback by croffle.
+  Only an explicit reference on an item can be resolved. No background
+  inventory query, sync, import, cached copy or automatic fallback.
   The app can't pick a program or change a provider's kind, host or
   setup fields. Choose least privilege at the source; protect the host's
   configuration and installation paths from other users and bots.
@@ -867,8 +858,8 @@ configuration, **not a secret store**. Put only nonsecret references in
 **Provider states** in the paired Vault overview are not login tests.
 `offline` means no node link; `unavailable` means the reader, setup
 fields or access don't match. Otherwise `untested` means no recent
-outcome, `ready` means the last lookup succeeded and `failed` means it
-failed. Outcomes are in memory, not a value cache; restart, reconnection
+outcome, `ready` means the last operation succeeded and `failed` means
+it failed. Outcomes are in memory, not a value cache; restart, reconnection
 or editing a provider can clear them. Check the host, executable,
 allowlist and grants before renewing credentials outside croffle.
 
@@ -889,6 +880,52 @@ code, never a seed. The 1Password reader gives `op inject` one reference
 on stdin with the CLI cache disabled. On standalone nodes, install the
 required CLI yourself and restart the node after changing configuration.
 
+#### Browsing 1Password
+
+With Vault unlocked, a paired device can explicitly test or browse one
+saved `op` provider. For example, `POST /api/vault` with
+`{"op":"browse_provider","epoch":7,"id":"<PROVIDER_ID>","browse":{"action":"test"}}`.
+Use the current overview's epoch and public provider ID. The client can't
+supply credentials, an endpoint, a program or CLI arguments in this
+operation. The engine checks the device, workspace, lock, epoch, provider
+revision and reader access before dispatch and before releasing results.
+A node reader needs an online, MCP-authorized node with access for a bot
+granted on this provider. No fallback to a different host.
+
+| `browse.action` | Other `browse` fields | Successful `entries` |
+|---|---|---|
+| `test` | None | Empty; doesn't test a specific reference |
+| `vaults` | None | Vault IDs and labels |
+| `items` | `vault` ID | Item IDs and titles in that vault |
+| `fields` | `vault` and `item` IDs | Supported fields of that item |
+
+The response is `{"entries":[...]}`. Each entry has `id` and `label`;
+fields also have a Vault `kind` and an `op://` `reference` built from
+IDs, not names. Use the 26-character ASCII alphanumeric vault and item
+IDs from the preceding list, not search text. Field references include
+the section ID where needed and `?attribute=otp` for a code.
+`test` runs `op vault list --format=json` but discards the names in
+the worker. An exact `allow` list permits `test` but blocks **all**
+browsing, including field discovery by ID. Enter allowed references
+manually. Without that limit, any paired device in the workspace can
+see metadata within the service account's reach, even for entries
+never granted to a bot. Scope
+the account accordingly. Treat titles and labels as sensitive, untrusted
+data. Keep secrets out of them.
+
+The app filters titles in memory. Selecting fields fills the item editor;
+only saving stores the chosen references, encrypted like manual ones.
+The reader disables CLI caching and filters output in its worker. Allow
+up to 15 seconds and 512 KiB of CLI output per call, with a 64 KiB limit
+on the resulting listing. Oversized lists fail rather than returning a
+partial page. **`op item get` can emit the entire selected
+item, including values**, inside that process boundary. Discovery doesn't
+request a code or reveal concealed fields. Raw CLI output and diagnostics
+stay out of responses, logs and bot tools. The [bot's search](documents.md#agent-tool-secrets)
+only filters authorized saved names at one exact origin, never this list.
+
+#### Other reader considerations
+
 **`bw` is installed but never selected automatically.** Provide a dedicated
 authenticated CLI profile outside the CLI volume. For Compose, mount it
 privately into `engine` only, accessible to the engine user. Include
@@ -898,7 +935,8 @@ path and exact references. Include `op` and `bws` explicitly if still
 needed. Supply a live session key in Vault. The profile can be stale; croffle
 doesn't sign in, refresh it or renew credentials. Built-in
 CLIs receive tokens or session keys in their process environment.
-Bitwarden UUIDs can appear in process arguments. A reader may see more
+Bitwarden UUIDs and 1Password vault and item IDs can appear in process
+arguments. A reader may see more
 than one field, for example a whole KV record before selecting the
 requested string. Provider-side caches and audit logs are outside
 croffle's control.

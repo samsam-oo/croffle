@@ -37,50 +37,93 @@ async fn uses(setup: &Setup) -> Vec<(bool, String)> {
 
 #[tokio::test]
 async fn one_use_selects_only_matching_granted_items_without_changing_grants() {
-    isolated("flow::one_use_selects_only_matching_granted_items_without_changing_grants", async |setup| {
-        let service = setup.browser.serve();
-        let key = &setup.device.key;
-        let unassigned = save(setup, "Unassigned", &[], "ask", false).await;
-        let wider = save(setup, "Extra field", &[setup.bot], "ask", true).await;
-        let exact = save(setup, "Exact match", &[setup.bot], "ask", false).await;
-        let before = device(setup, VAULT, None).await;
-        let search = format!("/secrets {}", json!({"op":"search", "origin":SITE}));
-        let found = setup.execute(&search).await.expect("search");
-        assert!(!found.contains("Unassigned") && !found.contains(unassigned.as_str().expect("id")));
-        let form = Form::open(setup, &service, false, None).await;
-        let listing = device(setup, REQUESTS, None).await;
-        let items = listing["requests"][0]["items"].as_array().expect("recommendations");
-        assert_eq!(items.iter().map(|item| &item["id"]).collect::<Vec<_>>(), [&exact, &wider]);
-        let mut body = json!({"action":"submit", "id":form.id, "item_id":exact});
-        denied(setup, key, REQUESTS, &body).await;
-        body["once"] = json!(true);
-        let mut forged = body.clone();
-        forged["item_id"] = unassigned;
-        denied(setup, key, REQUESTS, &forged).await;
-        let mut manual = form.manual(ONCE);
-        manual["once"] = json!(true);
-        denied(setup, key, REQUESTS, &manual).await;
-        assert!(uses(setup).await.is_empty());
-        form.submit(setup, &service, &body, SAVED).await;
-        denied(setup, key, REQUESTS, &body).await;
-        let after = device(setup, VAULT, None).await;
-        assert_eq!(before["items"], after["items"]);
-        assert_eq!(after["protected_bots"], json!([setup.bot]));
-        assert_eq!(uses(setup).await, [(false, "submitted".to_owned())]);
+    isolated(
+        "flow::one_use_selects_only_matching_granted_items_without_changing_grants",
+        async |setup| {
+            let service = setup.browser.serve();
+            let key = &setup.device.key;
+            let unassigned = save(setup, "Unassigned", &[], "ask", false).await;
+            let wider = save(setup, "Extra field", &[setup.bot], "ask", true).await;
+            let exact = save(setup, "Exact match", &[setup.bot], "ask", false).await;
+            let before = device(setup, VAULT, None).await;
+            let search = format!("/secrets {}", json!({"op":"search", "origin":SITE}));
+            let found = setup.execute(&search).await.expect("search");
+            assert!(
+                !found.contains("Unassigned") && !found.contains(unassigned.as_str().expect("id"))
+            );
+            let form = Form::open(setup, &service, false, None).await;
+            let listing = device(setup, REQUESTS, None).await;
+            let items = listing["requests"][0]["items"]
+                .as_array()
+                .expect("recommendations");
+            assert_eq!(
+                items.iter().map(|item| &item["id"]).collect::<Vec<_>>(),
+                [&exact, &wider]
+            );
+            let mut body = json!({"action":"submit", "id":form.id, "item_id":exact});
+            denied(setup, key, REQUESTS, &body).await;
+            body["once"] = json!(true);
+            let mut forged = body.clone();
+            forged["item_id"] = unassigned;
+            denied(setup, key, REQUESTS, &forged).await;
+            let mut manual = form.manual(ONCE);
+            manual["once"] = json!(true);
+            denied(setup, key, REQUESTS, &manual).await;
+            assert!(uses(setup).await.is_empty());
+            form.submit(setup, &service, &body, SAVED).await;
+            denied(setup, key, REQUESTS, &body).await;
+            let after = device(setup, VAULT, None).await;
+            assert_eq!(before["items"], after["items"]);
+            assert_eq!(after["protected_bots"], json!([setup.bot]));
+            assert_eq!(uses(setup).await, [(false, "submitted".to_owned())]);
 
-        // A valid signature for one recommendation cannot approve another.
-        let mut client = passkey::enroll(setup).await;
-        let next = Form::open(setup, &service, false, None).await;
-        let operation = json!({"op":"approve", "id":next.id, "origin":SITE, "item_id":exact, "once":true});
-        let proof = passkey::sign(setup, &mut client, &operation).await;
-        let changed = json!({"action":"submit", "id":next.id, "item_id":wider, "once":true, "passkey":proof});
-        passkey::post(setup, key, REQUESTS, &changed, 403).await;
-        device(setup, REQUESTS, Some(&json!({"action":"cancel", "id":next.id}))).await;
-        let text = finished(next.call).await.expect("cancelled");
-        assert_eq!(serde_json::from_str::<Value>(&text).expect("outcome"), json!({"status":"cancelled"}));
-        assert_eq!(uses(setup).await, [(false, "submitted".to_owned())]);
-        service.idle().await;
-    }).await;
+            // An explicit request cannot be retargeted to another eligible item.
+            let next = Form::open(setup, &service, false, Some(&exact)).await;
+            let changed = json!({"action":"submit", "id":next.id, "item_id":wider, "once":true});
+            denied(setup, key, REQUESTS, &changed).await;
+            denied(setup, key, REQUESTS, &next.manual(ONCE)).await;
+            device(
+                setup,
+                REQUESTS,
+                Some(&json!({"action":"cancel", "id":next.id})),
+            )
+            .await;
+            let text = finished(next.call).await.expect("cancelled");
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).expect("outcome"),
+                json!({"status":"cancelled"})
+            );
+            assert_eq!(uses(setup).await, [(false, "submitted".to_owned())]);
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn replacing_the_live_turn_invalidates_manual_submission() {
+    isolated(
+        "flow::replacing_the_live_turn_invalidates_manual_submission",
+        async |setup| {
+            let service = setup.browser.serve();
+            let form = Form::open(setup, &service, false, None).await;
+            let mut old = form.manual(ONCE);
+            old["passkey"] = Value::Null;
+            denied(setup, &setup.device.key, REQUESTS, &old).await;
+            setup.update(setup.start, false, HOUR).await;
+            denied(setup, &setup.device.key, REQUESTS, &form.manual(ONCE)).await;
+            assert!(matches!(finished(form.call).await, Err(Fault::Conflict)));
+            // A bare ai_started, with no preceding input, is not a user.
+            let search = json!({"op":"search", "origin":SITE});
+            assert!(matches!(
+                finished(setup.spawn(setup.start, &format!("/secrets {search}"))).await,
+                Err(Fault::Forbidden)
+            ));
+            sealed(setup, 0).await;
+            service.idle().await;
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -96,14 +139,16 @@ async fn old_snapshot_cannot_authorize_auto_after_unlock() {
         device(setup, VAULT, Some(&json!({"op":"unlock", "epoch":locked["epoch"]}))).await;
         assert_eq!(setup.execute(&action).await, Err(Fault::Conflict));
         assert!(uses(setup).await.is_empty());
-        snapshot(setup, &service, BINDING).await;
-        let call = setup.spawn(setup.turn, &action);
         let args = json!({"bot_id":setup.bot, "origin":SITE, "binding":BINDING, "inputs":[["password",SAVED]]});
-        service.submission(&args, Some(ONCE)).await;
-        let text = finished(call).await.expect("failure status only");
-        private_free(&text);
-        assert_eq!(serde_json::from_str::<Value>(&text).expect("outcome"), json!({"status":"failed"}));
-        assert_eq!(uses(setup).await, [(true, "failed".to_owned())]);
+        for (error, expected) in [(Some(ONCE), "failed"), (None, "submitted")] {
+            snapshot(setup, &service, BINDING).await;
+            let call = setup.spawn(setup.turn, &action);
+            service.submission(&args, error).await;
+            let text = finished(call).await.expect("fixed status only");
+            private_free(&text);
+            assert_eq!(serde_json::from_str::<Value>(&text).expect("outcome"), json!({"status":expected}));
+        }
+        assert_eq!(uses(setup).await, [(true, "failed".to_owned()), (true, "submitted".to_owned())]);
         assert_eq!(device(setup, VAULT, None).await["protected_bots"], json!([setup.bot]));
         service.idle().await;
     }).await;
@@ -172,11 +217,11 @@ async fn abort_after_write_keeps_the_browser_protected_and_use_visible() {
 }
 
 #[tokio::test]
-async fn lock_or_new_enrollment_before_browser_reply_prevents_saving() {
-    isolated("flow::lock_or_new_enrollment_before_browser_reply_prevents_saving", async |setup| {
+async fn lock_or_rotation_before_browser_reply_prevents_saving() {
+    isolated("flow::lock_or_rotation_before_browser_reply_prevents_saving", async |setup| {
         let service = setup.browser.serve();
         let args = json!({"bot_id":setup.bot, "origin":SITE, "binding":BINDING, "inputs":[["password",ONCE]]});
-        for enroll in [false, true] {
+        for rotate in [false, true] {
             let form = Form::open(setup, &service, true, None).await;
             let mut body = form.manual(ONCE);
             body["save"] = json!(true);
@@ -184,9 +229,10 @@ async fn lock_or_new_enrollment_before_browser_reply_prevents_saving() {
             // Leave the socket unanswered until the authorization transaction
             // is committed. The service may have the values; storage must not.
             wait_for_dispatch(setup, &form).await;
-            assert_eq!(device(setup, VAULT, None).await["protected_bots"], json!([setup.bot]));
-            if enroll {
-                passkey::enroll(setup).await;
+            let state = device(setup, VAULT, None).await;
+            assert_eq!(state["protected_bots"], json!([setup.bot]));
+            if rotate {
+                device(setup, VAULT, Some(&json!({"op":"rotate_key", "epoch":state["epoch"]}))).await;
             } else {
                 let locked = device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
                 device(setup, VAULT, Some(&json!({"op":"unlock", "epoch":locked["epoch"]}))).await;

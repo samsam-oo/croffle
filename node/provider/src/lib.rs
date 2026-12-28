@@ -1,10 +1,12 @@
-//! Operator-owned, single-field secret readers. Only schemas leave the host.
+//! Operator-owned secret readers and on-demand 1Password metadata.
 //! The caller selects a configured kind, never a path, command, or endpoint.
 
+mod browse;
 mod command;
 mod vault;
 mod worker;
 
+pub use browse::{Browse, Choice, Listing};
 pub use worker::{WORKER, run_worker, smoke};
 
 use std::collections::{BTreeMap, HashSet};
@@ -357,11 +359,38 @@ impl Registry {
             .ok()?
     }
 
-    /// The node's private frame already contains exactly one reader request.
+    // Apply this policy on both sides of the worker boundary. An exact
+    // reference allowlist never authorizes enumerating even one title.
+    fn discoverable(&self, config: &Config, browse: &Browse) -> Option<&Entry> {
+        let entry = self.0.iter().find(|e| e.schema.kind == "op")?;
+        (entry.schema.accepts(config)
+            && browse.valid()
+            && (entry.allow.is_none() || matches!(browse, Browse::Test)))
+        .then_some(entry)
+    }
+
+    pub async fn browse(&self, config: &Config, browse: &Browse) -> Option<Listing> {
+        let entry = self.discoverable(config, browse)?;
+        let _slot = SLOTS.try_acquire().ok()?;
+        tokio::time::timeout(LIMIT, worker::browse(entry, config, browse))
+            .await
+            .ok()?
+    }
+
+    /// A private node frame selects exactly one operation. A failed metadata
+    /// request must never fall back to resolving a secret.
     pub async fn resolve_frame(&self, data: Vec<u8>) -> Option<String> {
         let request = worker::parse(&Zeroizing::new(data))?;
-        self.resolve(&request.kind, &request.config, &request.reference)
-            .await
+        if let Some(browse) = &request.browse {
+            let listing = self.browse(&request.config, browse).await?;
+            return serde_json::to_string(&listing).ok();
+        }
+        self.resolve(
+            &request.kind,
+            &request.config,
+            request.reference.as_deref()?,
+        )
+        .await
     }
 
     // Private to this crate: called by the child, never as a failure fallback.

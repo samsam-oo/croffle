@@ -43,23 +43,9 @@ const item = {
   fields: [{ ...field, label: "Work password" }],
 };
 
-function serve(
-  pending: unknown,
-  status = 200,
-  passkeyOrigin: string | null = null,
-) {
-  const checks: unknown[] = [];
-  const verify = vi.fn(() =>
-    Promise.resolve(Response.json({ required: false })),
-  );
+function serve(pending: unknown, status = 200) {
   const posts: unknown[] = [];
   const fetch = vi.fn((path: string, init: RequestInit) => {
-    if (path === "/api/vault/passkey" && typeof init.body === "string") {
-      if (init.body === '{"op":"status"}')
-        return Promise.resolve(Response.json({ origin: passkeyOrigin }));
-      checks.push(JSON.parse(init.body));
-      return verify();
-    }
     if (path !== "/api/vault/requests")
       return Promise.resolve(new Response(null, { status: 404 }));
     if (typeof init.body === "string") {
@@ -77,7 +63,7 @@ function serve(
     );
   });
   vi.stubGlobal("fetch", fetch);
-  return { posts, fetch, checks, verify };
+  return { posts, fetch };
 }
 
 afterEach(() => {
@@ -176,7 +162,7 @@ describe("private secure forms", () => {
     expect(engine.send).not.toHaveBeenCalled();
   });
   it("never offers saving in one-shot mode and posts only to the authenticated route, outside chat", async () => {
-    const { fetch, posts, checks } = serve(request);
+    const { fetch, posts } = serve(request);
     const engine = liveEngine();
     const bot = { id: chat.bot, name: chat.name, sessionId: chat.session };
     const drafts = new Map([[chat.session, "unfinished note"]]);
@@ -193,7 +179,6 @@ describe("private secure forms", () => {
     expect(input).not.toHaveAttribute("value");
     await user.keyboard("{Enter}");
     expect(posts).toEqual([]);
-    expect(checks).toEqual([]);
     expect(submit).toHaveAccessibleDescription(`To: ${request.origin}`);
     await user.click(submit);
     await waitFor(() => {
@@ -207,11 +192,8 @@ describe("private secure forms", () => {
       },
     ]);
     expect(input).toHaveValue("");
-    expect(checks).toEqual([
-      { op: "approve", id: request.id, origin: request.origin },
-    ]);
     for (const [path, init] of fetch.mock.calls) {
-      expect(["/api/vault/passkey", "/api/vault/requests"]).toContain(path);
+      expect(path).toBe("/api/vault/requests");
       expect(new Headers(init.headers).get("Authorization")).toBe(
         `Bearer ${chat.engineKey}`,
       );
@@ -235,7 +217,7 @@ describe("private secure forms", () => {
   it.each([true, false])(
     "sends a save flag only on explicit opt-in (%s)",
     async (optIn) => {
-      const { posts, checks } = serve({ ...request, allow_save: true });
+      const { posts } = serve({ ...request, allow_save: true });
       render(<SecretRequest {...chat} />);
       const { user, panel, submit } = await review();
       const save = panel.getByRole("checkbox", { name: "Save to Vault" });
@@ -249,14 +231,6 @@ describe("private secure forms", () => {
       expect(password).toMatch(/^[a-zA-Z0-9!+]{24}$/);
       await user.click(submit);
       expect(input).toHaveValue("");
-      expect(checks).toEqual([
-        {
-          op: "approve",
-          id: request.id,
-          origin: request.origin,
-          ...(optIn ? { save: true } : {}),
-        },
-      ]);
       expect(posts).toEqual([
         {
           id: request.id,
@@ -269,7 +243,7 @@ describe("private secure forms", () => {
   );
 
   it("drops manual values and consent when switching to a matching Vault item", async () => {
-    const { posts, checks } = serve({
+    const { posts } = serve({
       ...request,
       allow_save: true,
       items: [
@@ -312,24 +286,14 @@ describe("private secure forms", () => {
       /Work account for this request only/,
     );
     expect(posts).toEqual([]);
-    expect(checks).toEqual([]);
     await user.click(submit);
     expect(posts).toEqual([
       { id: request.id, action: "submit", item_id: item.id, once: true },
     ]);
-    expect(checks).toEqual([
-      {
-        op: "approve",
-        id: request.id,
-        origin: request.origin,
-        item_id: item.id,
-        once: true,
-      },
-    ]);
   });
 
   it("does not substitute manual entry or a different item for a named item", async () => {
-    const { posts, verify } = serve({
+    const { posts } = serve({
       ...request,
       item_id: item.id,
       items: [item, { ...item, id: "other", name: "Unrelated" }],
@@ -342,7 +306,6 @@ describe("private secure forms", () => {
     expect(panel.queryByText("Unrelated")).toBeNull();
     await user.click(panel.getByRole("button", { name: "Cancel request" }));
     expect(posts).toEqual([{ id: request.id, action: "cancel" }]);
-    expect(verify).not.toHaveBeenCalled();
   });
 
   it("never offers to store a one-time code and clears it when dismissed or expired", async () => {
@@ -372,7 +335,7 @@ describe("private secure forms", () => {
 
   it("invalidates an open review when the destination changes or access is revoked", async () => {
     const pending = { ...request, allow_save: true };
-    const { posts, checks, fetch } = serve(pending);
+    const { posts, fetch } = serve(pending);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       render(<SecretRequest {...chat} />);
@@ -395,111 +358,34 @@ describe("private secure forms", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.queryByRole("button", { name: "Review form" })).toBeNull();
       expect(next).toHaveValue("");
-      expect(checks).toEqual([]);
       expect(posts).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("requires the enrolled address before approval without blocking cancellation", async () => {
-    const { checks, posts } = serve(request, 200, "https://paired.example.com");
-    render(<SecretRequest {...chat} />);
-    const { user, panel, submit } = await review();
-    expect(await panel.findByText("Passkey required.")).toBeVisible();
-    expect(panel.getByText("https://paired.example.com")).toBeVisible();
-    await user.type(panel.getByLabelText(field.label), "discard");
-    expect(submit).toBeDisabled();
-    await user.click(panel.getByRole("button", { name: "Cancel request" }));
-    expect(checks).toEqual([]);
-    expect(posts).toEqual([{ id: request.id, action: "cancel" }]);
-  });
-
-  it.each([true, false])(
-    "asks for device verification only on consent and rechecks an open form after verification (locked: %s)",
-    async (locked) => {
-      const { fetch, verify, posts } = serve(
-        request,
-        200,
-        window.location.origin,
-      );
-      // Simulate an authenticator without the newer JSON WebAuthn helpers.
-      class Assertion {
-        authenticatorData = new ArrayBuffer(1);
-        clientDataJSON = new ArrayBuffer(1);
-        signature = new ArrayBuffer(1);
-        userHandle = null;
-      }
-      class Credential {
-        id = "AQ";
-        rawId = new Uint8Array([1]).buffer;
-        type = "public-key";
-        response = new Assertion();
-      }
-      const get = vi.fn<
-        (options: CredentialRequestOptions) => Promise<Credential>
-      >(() => {
-        if (locked)
-          fetch.mockResolvedValueOnce(Response.json({ requests: [] }));
-        return Promise.resolve(new Credential());
-      });
-      vi.stubGlobal("isSecureContext", true);
-      vi.stubGlobal("PublicKeyCredential", Credential);
-      vi.stubGlobal("AuthenticatorAssertionResponse", Assertion);
-      vi.stubGlobal("navigator", {
-        userAgent: navigator.userAgent,
-        credentials: { get },
-      });
-      verify.mockResolvedValueOnce(
-        Response.json({
-          token: "approval",
-          options: {
-            publicKey: {
-              challenge: "Ag",
-              timeout: 60000,
-              rpId: window.location.hostname,
-              allowCredentials: [{ id: "AQ" }],
-            },
-          },
-        }),
-      );
+  it.each(["id", "origin"] as const)(
+    "discards private input if the reviewed form’s %s changes before submission",
+    async (key) => {
+      const current = { ...request };
+      const { posts } = serve(current);
       render(<SecretRequest {...chat} />);
       const { user, panel, submit } = await review();
-      expect(await panel.findByText("Passkey required.")).toBeVisible();
-      await user.type(panel.getByLabelText(field.label), "manual");
-      expect(get).not.toHaveBeenCalled();
-      expect(posts).toEqual([]);
+      const input = panel.getByLabelText(field.label);
+      await user.type(input, "discard");
+      current[key] = key === "id" ? "next" : "https://other.example.com";
       await user.click(submit);
       await waitFor(() => {
         expect(screen.queryByRole("dialog")).toBeNull();
       });
-      expect(get.mock.calls[0]?.[0].publicKey).toMatchObject({
-        rpId: window.location.hostname,
-        userVerification: "required",
-        challenge: new Uint8Array([2]),
-        allowCredentials: [{ type: "public-key", id: new Uint8Array([1]) }],
-      });
-      if (locked) {
-        expect(posts).toEqual([]);
-      } else {
-        expect(posts).toMatchObject([
-          {
-            id: request.id,
-            action: "submit",
-            values: { password: "manual" },
-            passkey: { token: "approval" },
-          },
-        ]);
-      }
+      expect(input).toHaveValue("");
+      expect(posts).toEqual([]);
     },
   );
 
-  it("never echoes verification errors or submits after leaving the chat mid-verification", async () => {
-    const { posts, verify } = serve({ ...request, allow_save: true });
-    const pending = Promise.resolve(Response.json({ required: false }));
-    verify
-      .mockRejectedValueOnce(new Error("sensitive error"))
-      .mockReturnValueOnce(pending);
+  it("never echoes errors or submits after leaving the chat during a recheck", async () => {
+    const current = { ...request, allow_save: true };
+    const { posts, fetch } = serve(current);
     const view = render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
     const input = panel.getByLabelText(field.label);
@@ -508,6 +394,7 @@ describe("private secure forms", () => {
       panel.getByRole("button", { name: `Show ${field.label}` }),
     );
     await user.click(panel.getByRole("checkbox"));
+    fetch.mockRejectedValueOnce(new Error("sensitive error"));
     await user.click(submit);
     expect(await panel.findByRole("alert")).not.toHaveTextContent(
       "sensitive error",
@@ -521,10 +408,16 @@ describe("private secure forms", () => {
     expect(panel.getByRole("checkbox")).not.toBeChecked();
     expect(submit).toBeDisabled();
     await user.type(panel.getByLabelText(field.label), "second attempt");
+    const pending = Promise.resolve(Response.json({ requests: [current] }));
+    fetch.mockReturnValueOnce(pending);
     fireEvent.click(submit);
-    expect(verify).toHaveBeenCalledTimes(2);
+    const signal = fetch.mock.lastCall?.[1].signal;
+    expect(signal?.aborted).toBe(false);
     view.unmount();
-    await pending;
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      await pending;
+    });
     expect(posts).toEqual([]);
   });
 });

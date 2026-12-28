@@ -53,7 +53,7 @@ export function FieldEditor({
 }: {
   rows: Row[];
   onChange: Dispatch<SetStateAction<Row[]>>;
-  source?: {
+  source: {
     original: Item | undefined;
     origin: string;
     provider: Provider | undefined;
@@ -61,33 +61,30 @@ export function FieldEditor({
 }) {
   const nextKey = useRef(rows.length);
   const [customize, setCustomize] = useState(
-    source === undefined || rows.some((row) => !row.field.label),
+    rows.some((row) => !row.field.label),
   );
-  const provider = source?.provider;
+  const { provider } = source;
   return (
     <>
       <FieldBar>
         <span className="text-sm font-medium">
           {provider ? "Field references" : "Fields"}
         </span>
-        {source && (
-          <Button
-            size="sm"
-            variant="outline"
-            aria-expanded={customize}
-            onClick={() => {
-              setCustomize(!customize);
-            }}
-          >
-            {customize ? "Hide field settings" : "Customize fields"}
-          </Button>
-        )}
+        <Button
+          size="sm"
+          variant="outline"
+          aria-expanded={customize}
+          onClick={() => {
+            setCustomize(!customize);
+          }}
+        >
+          {customize ? "Hide field settings" : "Customize fields"}
+        </Button>
       </FieldBar>
       {provider && (
         <p className="text-sm text-muted-foreground">
-          Enter references only, never the values.{" "}
-          {referenceHelp(provider.kind)} The provider is contacted only at use.
-          Nothing is imported, synced or cached.
+          Vault encrypts references, not copies of provider values.{" "}
+          {referenceHelp(provider.kind)}
         </p>
       )}
       {customize && (
@@ -107,17 +104,16 @@ export function FieldEditor({
           );
         };
         const required =
-          source !== undefined &&
-          (row.reenter === true ||
-            !canRetain(
-              source.original,
-              source.origin,
-              provider?.id ?? null,
-              field,
-            ));
+          row.reenter === true ||
+          !canRetain(
+            source.original,
+            source.origin,
+            provider?.id ?? null,
+            field,
+          );
         const label = field.label || `Field ${String(index + 1)}`;
         const passwordEdit =
-          source?.original?.provider === null &&
+          source.original?.provider === null &&
           !provider &&
           field.kind === "password";
         const placeholder = required ? "" : "Leave blank to keep saved entry";
@@ -183,27 +179,25 @@ export function FieldEditor({
                 </FieldBar>
               </div>
             )}
-            {source && (
-              <SecretValueInput
-                key={`${field.kind}:${field.id}:${field.label}`}
-                field={
-                  provider
-                    ? {
-                        ...field,
-                        label: `${label} reference`,
-                        kind: "concealed",
-                      }
-                    : { ...field, label }
-                }
-                required={required}
-                maxLength={provider ? 2048 : 128 * 1024}
-                value={value}
-                placeholder={placeholder}
-                onChange={(next) => {
-                  replace({ value: next, confirmed: false });
-                }}
-              />
-            )}
+            <SecretValueInput
+              key={`${field.kind}:${field.id}:${field.label}`}
+              field={
+                provider
+                  ? {
+                      ...field,
+                      label: `${label} reference`,
+                      kind: "concealed",
+                    }
+                  : { ...field, label }
+              }
+              required={required}
+              maxLength={provider ? 2048 : 128 * 1024}
+              value={value}
+              placeholder={placeholder}
+              onChange={(next) => {
+                replace({ value: next, confirmed: false });
+              }}
+            />
             {passwordEdit && (
               <>
                 <p className="text-xs text-muted-foreground">
@@ -222,7 +216,7 @@ export function FieldEditor({
                 )}
               </>
             )}
-            {source && !provider && field.kind === "otp" && (
+            {!provider && field.kind === "otp" && (
               <p className="text-xs text-muted-foreground">
                 Enter the Base32 setup secret, not a code. Uses SHA-1, six
                 digits and a 30-second period.

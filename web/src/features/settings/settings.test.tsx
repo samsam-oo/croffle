@@ -127,8 +127,6 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     }
     case "POST /api/telemetry/report":
       return json(200, { sent: telemetry.enabled });
-    case "POST /api/vault/passkey":
-      return json(200, { origin: null, epoch: 0, locked: false });
     case "GET /api/vault":
       return json(200, {
         locked: false,
@@ -137,7 +135,6 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
         provider_states: {},
         protected_bots: [],
         items: [],
-        templates: [],
         providers: [],
         activity: [],
         available: [],
@@ -244,11 +241,7 @@ function writes(): Call[] {
   return server.calls.filter(
     (call) =>
       call.method === "POST" &&
-      !(call.path === "/api/connect" && isConnectRead(call.body)) &&
-      !(
-        call.path === "/api/vault/passkey" &&
-        JSON.stringify(call.body) === '{"op":"status"}'
-      ),
+      !(call.path === "/api/connect" && isConnectRead(call.body)),
   );
 }
 
@@ -2632,7 +2625,6 @@ describe("settings links", () => {
     ["integrations", "app-provider"],
     ["vault", "vault-items"],
     ["vault", "vault-security"],
-    ["vault", "vault-templates"],
     ["vault", "vault-providers"],
     ["appearance", "theme"],
     ["notifications", "reply-finished"],

@@ -30,12 +30,15 @@ tied to a single bot: one node holds separate sessions for several bots.
 ## Current status
 
 - **[Vault and secure forms](README.md#vault-and-secure-forms)** (proposed
-  [0237](docs/adr/0237-vault-and-secure-forms.md) and
-  [0238](docs/adr/0238-vault-lock-and-browser-approvals.md)): Settings →
-  Vault manages items, templates, provider references, grants, a persistent
-  lock, Vault key rotation and optional passkey approval per workspace.
-  The passkey approves actions in croffle, not
-  sign-in at a site. Secure forms need the original workspace's default
+  [0237](docs/adr/0237-vault-and-secure-forms.md),
+  [0238](docs/adr/0238-vault-lock-and-browser-approvals.md) and
+  [0240](docs/adr/0240-vault-provider-browsing-and-device-approval.md)):
+  Settings → Vault manages items, provider references, grants, a persistent
+  lock and Vault key rotation per workspace. Add item starts with Login;
+  Item type selects the initial fields. Upgrading removes reusable templates
+  but preserves each item's fields. Paired devices approve actions without
+  a second factor. Upgrading removes Vault passkey registrations.
+  Secure forms need the original workspace's default
   browser. In a private direct chat, `/secrets` can submit a same-origin
   HTTPS form without saving anything to Vault. Scheduled prompts need
   an explicit automatic grant. The tool returns a status, not the values.
@@ -50,8 +53,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   Non-isolated Compose offers installed `op` and `bws` readers by default
   ([0239](docs/adr/0239-one-cli-installer.md), proposed). `bw` requires
   explicit configuration and an authenticated profile. Readers resolve
-  references on demand, not by sync. See [limits](docs/security.md#vault-and-secure-forms);
-  live providers, passkeys and site sign-ins are unverified.
+  references on demand, not by sync. Users can test a saved 1Password
+  connection and, unless restricted by an exact allowlist, browse live
+  metadata to select field references. Bots search authorized saved
+  names for one origin, not provider inventories. See
+  [limits](docs/security.md#vault-and-secure-forms); live providers and
+  site sign-ins are unverified.
 
 - **Dokploy** (proposed [0230](docs/adr/0230-direct-traefik-ingress-on-dokploy.md)):
   the [Raw Compose file](deploy/dokploy/compose.yaml) routes through
@@ -3328,7 +3335,7 @@ These items are not decided. Do not treat any of them as a requirement.
 |---|---|---|
 | Vault and secure forms | proposed | Owner direction, 2026-12-28 ([0237](docs/adr/0237-vault-and-secure-forms.md)): work without a running PC, never sync external stores, and allow a secure request with no save control or optional saving by consent. Routes, limits and approval details are draft choices. |
 | Vault lock and browser approvals | proposed | [0238](docs/adr/0238-vault-lock-and-browser-approvals.md): protect a bot's default browser even after a one-time submission, lock per workspace and rotate the Vault key separately from the engine key. See 0242 for the proposed change to item 3. |
-| Browser action approvals | proposed | [0242](docs/adr/0242-browser-action-approvals.md): use the bot's Computer use setting for ordinary actions even on protected profiles. Keep secure submissions separate. |
+| Vault provider browsing and device approval | proposed | [0240](docs/adr/0240-vault-provider-browsing-and-device-approval.md): let paired users find 1Password fields on demand without importing entries. Replace reusable templates with per-item fields. Remove Vault passkey approval, not the lock, grants or per-use consent. Amends 0237 and 0238. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |
@@ -3392,6 +3399,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Approval settings per bot | proposed | Owner correction on 2026-12-20 ([0053](docs/adr/0053-approval-settings-per-bot.md)): the approval mode is configurable per bot; "Bot AI" becomes "Bot settings", a list of bots whose pages manage AI model order and detailed approvals; automatic approval stays the default. Drafted, not owner-approved: the original seven `auto`/`manual` categories, `bot.<id>.approvals`, the classifier first in both modes and the policy read at each gated action, pending requests never released, `GET`/`POST /api/ai/approvals`, the page layout, and the demo turning a bot to Manual in the app. Open: whether new bots should get a stored policy, and finer categories (per node or channel). Where its bots sit in Settings is amended by 0056. |
 | Per-bot approval defaults | proposed | Owner direction on 2026-12-28 ([0229](docs/adr/0229-per-bot-approval-defaults.md)): remove the environment fallback. Without saved approvals, eight categories are Auto and MCP setup is Manual, including on Dokploy. |
 | Approval mode for all nine categories | proposed | [0241](docs/adr/0241-approval-mode-for-all-nine-categories.md): show Custom for every mix. Choosing Auto includes MCP setup. Warn that with Manage croffle and app tools on, people the bot answers in Discord or Slack can add remote servers for it without review. |
+| Browser action approvals | proposed | [0242](docs/adr/0242-browser-action-approvals.md): use the bot's Computer use setting for ordinary actions even on protected profiles. Keep secure submissions separate. Amends 0238 item 3 and 0240 item 4. |
 | Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. |
 | M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |

@@ -485,11 +485,12 @@ the project owner has not accepted yet; it is not a requirement.
 | [0234](adr/0234-refresh-models-and-choose-a-custom-id.md) | Refresh models and choose a custom ID | proposed; update CLI pins, retain Claude's resolved default, and let New bot refresh the account's models or take a custom ID, including on import. Amends 0029 item 3, 0036 item 4 and 0092 item 4 |
 | [0235](adr/0235-use-assigned-app-accounts-by-id.md) | Use assigned app accounts by ID | proposed; supersedes the account picker in 0070 and related alerts and Inbox items. Extends MCP setup Auto to integration settings lookup and account renaming in the user's own app chats. Amends 0091, 0104, 0111, 0118, 0127, 0140, 0172 and 0184 |
 | [0236](adr/0236-dokploy-browser-sandbox.md) | Browser sandbox on Dokploy without a host profile | proposed; Dokploy Raw only. Load the image's seccomp filter before starting the browser service. Extends 0079 item 10 |
-| [0237](adr/0237-vault-and-secure-forms.md) | Vault and secure forms | proposed; one-time entry without saving, optional Vault items, on-demand provider references without sync and passkey approval in croffle. Amends 0079 for same-origin HTTPS forms in the default browser |
+| [0237](adr/0237-vault-and-secure-forms.md) | Vault and secure forms | proposed; one-time entry without saving, optional Vault items and on-demand provider references without sync. Amends 0079 for same-origin HTTPS forms in the default browser; template, approval and listing rules amended by 0240 |
 | [0238](adr/0238-vault-lock-and-browser-approvals.md) | Vault lock and browser approvals | proposed; workspace lock and key rotation, one-use consent, protected default browser profiles and on-demand reader processes. Extends 0237; amends 0079 and 0053 |
 | [0239](adr/0239-one-cli-installer.md) | One CLI installer | proposed; default AI and Vault CLI downloads, automatic engine readers and explicit overrides. Extends 0227 and 0228; amends 0237 item 4 |
+| [0240](adr/0240-vault-provider-browsing-and-device-approval.md) | Vault provider browsing and device approval | proposed; paired users can test 1Password and select field references on demand. Removes Vault passkeys and reusable item templates. Amends 0237 and 0238 |
 | [0241](adr/0241-approval-mode-for-all-nine-categories.md) | Approval mode for all nine categories | proposed; Auto and Manual set all nine, including MCP setup. Custom for any mix. Amends only the Auto exception in 0140 item 2; keeps the defaults in 0229 |
-| [0242](adr/0242-browser-action-approvals.md) | Browser action approvals | proposed; Computer use governs ordinary actions on protected profiles too. Amends only the browser approval exception in 0238 item 3 |
+| [0242](adr/0242-browser-action-approvals.md) | Browser action approvals | proposed; Computer use governs ordinary actions on protected profiles too. Amends only the browser approval exception in 0238 item 3 retained by 0240 item 4 |
 
 ## Adding an ADR
 

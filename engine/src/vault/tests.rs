@@ -330,7 +330,7 @@ struct Sealed {
 async fn sealed(pool: &PgPool) -> Vec<Sealed> {
     sqlx::query_as(
         "SELECT id, kind, metadata, generation, public_id FROM croffle.vault_index \
-         WHERE generation IS NOT NULL ORDER BY id",
+         ORDER BY id",
     )
     .fetch_all(pool)
     .await
@@ -386,7 +386,7 @@ async fn rotate_once(pool: &PgPool, device: i64, version: i64) {
                     kind,
                     metadata["id"].as_str().expect("id"),
                     metadata,
-                    Some(&values.0),
+                    &values.0,
                     None,
                 )
                 .await

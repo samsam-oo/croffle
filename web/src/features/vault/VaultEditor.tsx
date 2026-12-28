@@ -6,21 +6,20 @@ import { Field as TextField } from "../settings/McpServerForm";
 import { Problem } from "../settings/Problem";
 import {
   VaultError,
+  type BrowseProvider,
   type Change,
   type Item,
   type Provider,
-  type Template,
   type VaultOverview,
 } from "./api";
 import { changedValues, FieldEditor, rowsFor } from "./FieldEditor";
-import { PasskeyError } from "./Passkey";
+import { OnePasswordPicker } from "./OnePassword";
 import { localTime, providerName, starters, validOrigin } from "./schema";
 import { SecretValueInput } from "./SecretRequestInput";
 
 export type Subject =
-  | { type: "item"; entry?: Item }
-  | { type: "template"; entry?: Template }
-  | { type: "provider"; entry?: Provider };
+  | { type: "item"; entry?: Item; browseProvider?: string }
+  | { type: "provider"; entry?: Provider; adapter?: number };
 
 type Names = ReadonlyMap<number, string>;
 
@@ -89,8 +88,6 @@ function BotAccess({
 }
 
 function message(error: unknown) {
-  if (error instanceof PasskeyError)
-    return "Could not verify your passkey. Try a paired browser at the original croffle address.";
   if (error instanceof VaultError) {
     if (error.status === 409 || error.status === 404)
       return "This entry changed or is still in use. Close the editor and refresh Vault.";
@@ -104,6 +101,7 @@ function message(error: unknown) {
 
 export function VaultEditor({
   subject,
+  browse,
   data,
   bots,
   nodes,
@@ -113,6 +111,7 @@ export function VaultEditor({
   onSave,
 }: {
   subject: Subject;
+  browse: BrowseProvider;
   data: VaultOverview;
   bots: Names;
   nodes: Names;
@@ -133,7 +132,10 @@ export function VaultEditor({
     item?.expires_at ?? null,
   );
   const [auto, setAuto] = useState(item?.approval === "auto");
-  const [source, setSource] = useState(item?.provider ?? "");
+  const initialProvider =
+    subject.type === "item" ? subject.browseProvider : undefined;
+  const [source, setSource] = useState(item?.provider ?? initialProvider ?? "");
+  const [browsing, setBrowsing] = useState(initialProvider !== undefined);
   const provider = data.providers.find((other) => other.id === source);
   const [selected, setSelected] = useState(
     () => connection?.bots ?? item?.bots ?? [],
@@ -141,8 +143,10 @@ export function VaultEditor({
   const access = selected.filter(
     (id) => bots.has(id) && (!provider || provider.bots.includes(id)),
   );
-  const [template, setTemplate] = useState(0);
-  const [adapter, setAdapter] = useState(0);
+  const [itemType, setItemType] = useState<number | null>(0);
+  const [adapter, setAdapter] = useState(
+    subject.type === "provider" ? (subject.adapter ?? 0) : 0,
+  );
   const schema = connection ?? data.available[adapter];
   const [replace, setReplace] = useState(entry === undefined);
   const [rows, setRows] = useState(() =>
@@ -150,9 +154,7 @@ export function VaultEditor({
       entry?.fields ??
         (type === "provider"
           ? (schema?.fields ?? [])
-          : type === "template"
-            ? [{ id: "field1", label: "", kind: "custom" }]
-            : (starters[0]?.fields ?? [])),
+          : (starters[0]?.fields ?? [])),
     ),
   );
   const active = useRef<AbortController | null>(null);
@@ -167,7 +169,7 @@ export function VaultEditor({
   const [deleting, setDeleting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const title = `${entry ? "Edit" : "Add"} ${type}`;
-  const layouts = [...starters, ...data.templates];
+  const reader = provider && data.provider_states[provider.id];
   const change = async (payload: Change) => {
     if (active.current) return;
     const controller = new AbortController();
@@ -175,8 +177,8 @@ export function VaultEditor({
     setBusy(true);
     setProblem(null);
     if ("values" in payload) {
-      // Drop the inputs even while verification is open. On retry an edited
-      // value must be re-entered, not silently replaced with the old one.
+      // On retry an edited value must be re-entered, not silently replaced
+      // with the old one.
       setAttempt((current) => current + 1);
       setRows(
         rows.map(({ field, value, reenter }, key) => ({
@@ -213,10 +215,6 @@ export function VaultEditor({
       return;
     }
     const base = { id: entry?.id ?? "", name: name.trim(), fields };
-    if (type === "template") {
-      void change({ op: "save_template", epoch: data.epoch, template: base });
-      return;
-    }
     const values = changedValues(rows);
     if (type === "provider") {
       if (!schema) return;
@@ -290,9 +288,21 @@ export function VaultEditor({
       values,
     });
   };
+  const cancelBrowse = () => {
+    setBrowsing(false);
+  };
+  // Replace only the untouched default login when picking fields.
+  const emptyLogin =
+    !item &&
+    itemType === 0 &&
+    rows.length === starters[0]?.fields.length &&
+    rows.every(
+      (row, index) =>
+        row.field === starters[0]?.fields[index] && !row.value && !row.reenter,
+    );
   return (
     <ConnectionDialog
-      title={title}
+      title={browsing ? "Browse 1Password" : title}
       description="Changes apply only when submitted."
       action={
         <Button size="sm" variant="ghost" onClick={onLock}>
@@ -301,342 +311,382 @@ export function VaultEditor({
       }
       onClose={onClose}
       onEscape={
-        deleting
-          ? () => {
-              setDeleting(false);
-            }
-          : undefined
+        browsing
+          ? cancelBrowse
+          : deleting
+            ? () => {
+                setDeleting(false);
+              }
+            : undefined
       }
       returnFocus={returnFocus}
     >
-      <form
-        autoComplete="off"
-        aria-busy={busy}
-        className="flex flex-col gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!busy && !deleting) submit();
-        }}
-      >
-        <fieldset
-          disabled={busy || deleting}
+      {browsing && provider ? (
+        <OnePasswordPicker
+          provider={provider}
+          browse={browse}
+          rows={emptyLogin ? [] : rows}
+          origin={origin}
+          onCancel={cancelBrowse}
+          onUse={(linked, website) => {
+            setItemType(null);
+            setRows(linked);
+            setOrigin(website);
+            setSelected([]);
+            setAuto(false);
+            setProblem(null);
+            setBrowsing(false);
+          }}
+        />
+      ) : (
+        <form
+          autoComplete="off"
+          aria-busy={busy}
           className="flex min-w-0 flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!busy && !deleting) submit();
+          }}
         >
-          <TextField
-            label="Name"
-            help="Use a descriptive name, never a secret."
-            problem={null}
-            required
-            maxLength={120}
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value);
-            }}
-          />
-          {type === "item" && (
-            <>
-              {!item && (
-                <Choice
-                  label="Template"
-                  value={template}
-                  options={layouts.map((layout, index) => ({
-                    value: index,
-                    label:
-                      index < starters.length
-                        ? layout.name
-                        : `My templates · ${layout.name}`,
-                  }))}
-                  onChange={(value) => {
-                    const next = layouts[Number(value)];
-                    if (next) {
-                      setTemplate(Number(value));
-                      setRows(rowsFor(next.fields));
+          <fieldset
+            disabled={busy || deleting}
+            className="flex min-w-0 flex-col gap-3"
+          >
+            <TextField
+              label="Name"
+              help="Use a descriptive name, never a secret."
+              problem={null}
+              required
+              maxLength={120}
+              value={name}
+              onChange={(event) => {
+                setName(event.target.value);
+              }}
+            />
+            {type === "item" && (
+              <>
+                {!item && itemType !== null && (
+                  <Choice
+                    label="Item type"
+                    value={itemType}
+                    options={starters.map(({ name }, index) => ({
+                      value: index,
+                      label: name,
+                    }))}
+                    onChange={(value) => {
+                      const next = starters[Number(value)];
+                      if (next) {
+                        setItemType(Number(value));
+                        setRows(rowsFor(next.fields));
+                        setAuto(false);
+                      }
+                    }}
+                  />
+                )}
+                {data.providers.length > 0 && (
+                  <Choice
+                    label="Source"
+                    value={source}
+                    options={[
+                      { value: "", label: "Built-in Vault" },
+                      ...data.providers.map((other) => ({
+                        value: other.id,
+                        label: `${other.name} · ${providerLabel(other, nodes)}`,
+                      })),
+                    ]}
+                    onChange={(value) => {
+                      setSource(value);
+                      setRows(rowsFor(rows.map((row) => row.field)));
+                      setSelected([]);
                       setAuto(false);
-                    }
-                  }}
-                />
-              )}
-              {data.providers.length > 0 && (
-                <Choice
-                  label="Source"
-                  value={source}
-                  options={[
-                    { value: "", label: "Built-in Vault" },
-                    ...data.providers.map((other) => ({
-                      value: other.id,
-                      label: `${other.name} · ${providerLabel(other, nodes)}`,
-                    })),
-                  ]}
-                  onChange={(value) => {
-                    setSource(value);
+                    }}
+                  />
+                )}
+                <TextField
+                  label="Website origin"
+                  help="Exact HTTPS origin only. Leave blank for storage without bot access."
+                  problem={null}
+                  placeholder="https://example.com"
+                  type="url"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  maxLength={512}
+                  value={origin}
+                  onChange={(event) => {
+                    setOrigin(event.target.value);
+                    setAttempt((current) => current + 1);
                     setRows(rowsFor(rows.map((row) => row.field)));
                     setSelected([]);
                     setAuto(false);
                   }}
                 />
-              )}
-              <TextField
-                label="Website origin"
-                help="Exact HTTPS origin only. Leave blank for storage without bot access."
-                problem={null}
-                placeholder="https://example.com"
-                type="url"
-                autoCapitalize="none"
-                spellCheck={false}
-                maxLength={512}
-                value={origin}
-                onChange={(event) => {
-                  setOrigin(event.target.value);
-                  setAttempt((current) => current + 1);
-                  setRows(rowsFor(rows.map((row) => row.field)));
-                  setSelected([]);
+                {provider?.kind === "op" &&
+                  (!reader ||
+                  reader === "offline" ||
+                  reader === "unavailable" ? (
+                    <p className="text-sm text-muted-foreground">
+                      {reader === "offline"
+                        ? "Node offline."
+                        : "Reader unavailable."}{" "}
+                      Refresh Vault or enter references manually.
+                    </p>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setBrowsing(true);
+                      }}
+                    >
+                      Browse 1Password
+                    </Button>
+                  ))}
+                {item && (
+                  <p className="text-xs text-muted-foreground">
+                    Re-enter changed fields, or all fields if you change the
+                    website or source.
+                  </p>
+                )}
+              </>
+            )}
+            {type === "provider" ? (
+              <>
+                {connection ? (
+                  <p className="text-sm font-medium">
+                    {providerLabel(connection, nodes)}
+                  </p>
+                ) : (
+                  <Choice
+                    label="Provider and location"
+                    value={adapter}
+                    options={data.available.map((other, index) => ({
+                      value: index,
+                      label: providerLabel(other, nodes),
+                    }))}
+                    onChange={(value) => {
+                      const next = data.available[Number(value)];
+                      if (next) {
+                        setAdapter(Number(value));
+                        setRows(rowsFor(next.fields));
+                        setSelected([]);
+                      }
+                    }}
+                  />
+                )}
+                <p className="text-sm text-muted-foreground">
+                  Use a dedicated account with minimal access. The selected
+                  engine or node receives its credentials.
+                  {schema?.kind === "op" &&
+                    " Save the connection before testing or browsing 1Password."}
+                </p>
+                {inUse ? (
+                  <p className="text-sm text-muted-foreground">
+                    Linked credentials cannot be replaced here. Add a new
+                    provider, move linked items and re-enter their references
+                    and bot permissions before deleting this connection.
+                  </p>
+                ) : (
+                  connection &&
+                  rows.length > 0 && (
+                    <Checkbox
+                      label="Replace all credentials"
+                      checked={replace}
+                      onCheckedChange={(next) => {
+                        setReplace(next);
+                        setRows(rowsFor(connection.fields));
+                      }}
+                    />
+                  )
+                )}
+                {replace &&
+                  rows.map(({ field, key, value }) => (
+                    <SecretValueInput
+                      key={`${String(attempt)}-${String(adapter)}-${String(key)}`}
+                      field={field}
+                      required
+                      value={value}
+                      onChange={(next) => {
+                        setRows((current) =>
+                          current.map((row) =>
+                            row.key === key ? { ...row, value: next } : row,
+                          ),
+                        );
+                      }}
+                    />
+                  ))}
+              </>
+            ) : (
+              <FieldEditor
+                key={`${String(attempt)}-${String(itemType)}-${source}`}
+                rows={rows}
+                onChange={setRows}
+                source={{ original: item, origin, provider }}
+              />
+            )}
+            {(type === "provider" || origin !== "") && (
+              <BotAccess
+                bots={bots}
+                selected={access}
+                allowed={provider?.bots}
+                onChange={(next) => {
+                  setSelected(next);
                   setAuto(false);
                 }}
               />
-              {item && (
-                <p className="text-xs text-muted-foreground">
-                  Leave unchanged entries blank. Changing the website or source
-                  requires all entries again. Renaming or changing a field
-                  requires its entry again.
+            )}
+            {connection &&
+              access.some((id) => !connection.bots.includes(id)) && (
+                <p className="text-sm text-warning">
+                  Adding bots may reactivate automatic access to linked items.
                 </p>
               )}
-            </>
-          )}
-          {type === "provider" ? (
-            <>
-              {connection ? (
-                <p className="text-sm font-medium">
-                  {providerLabel(connection, nodes)}
-                </p>
-              ) : (
-                <Choice
-                  label="Provider and location"
-                  value={adapter}
-                  options={data.available.map((other, index) => ({
-                    value: index,
-                    label: providerLabel(other, nodes),
-                  }))}
-                  onChange={(value) => {
-                    const next = data.available[Number(value)];
-                    if (next) {
-                      setAdapter(Number(value));
-                      setRows(rowsFor(next.fields));
-                      setSelected([]);
-                    }
+            {type === "item" && origin !== "" && (
+              <>
+                {access.length > 0 && (
+                  <>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        aria-pressed={!auto}
+                        onClick={() => {
+                          setAuto(false);
+                        }}
+                      >
+                        Ask each time
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setAuto(false);
+                          setExpiry(Math.floor(Date.now() / 1000) + 3600);
+                        }}
+                      >
+                        One hour
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setAuto(false);
+                          setExpiry(new Date().setHours(24, 0, 0, 0) / 1000);
+                        }}
+                      >
+                        Until midnight
+                      </Button>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Each approval allows one submission. The time limit
+                      applies to all selected bots. Expiry does not sign out an
+                      existing browser session.
+                    </p>
+                    <Checkbox
+                      label="Allow automatic submission without asking"
+                      checked={auto}
+                      onCheckedChange={setAuto}
+                    />
+                  </>
+                )}
+                {auto && access.length > 0 && (
+                  <p className="text-sm text-warning">
+                    Selected bots with Computer use on Auto can submit these
+                    fields to{" "}
+                    <bdi dir="ltr" className="font-mono wrap-anywhere">
+                      {origin}
+                    </bdi>{" "}
+                    without asking.
+                  </p>
+                )}
+                <TextField
+                  label="Access expires"
+                  type="datetime-local"
+                  step="1"
+                  min="1970-01-02T00:00"
+                  max="9999-12-30T23:59:59"
+                  help="Local time. Leave blank for no expiry."
+                  problem={null}
+                  value={
+                    typeof expiry === "string" ? expiry : localTime(expiry)
+                  }
+                  onChange={(event) => {
+                    setAuto(false);
+                    setExpiry(event.target.value || null);
                   }}
                 />
-              )}
-              <p className="text-sm text-muted-foreground">
-                Use a dedicated account with the least access needed. The
-                selected engine or node receives credentials at use. A node must
-                stay online.
-              </p>
-              {inUse ? (
-                <p className="text-sm text-muted-foreground">
-                  Renew access at the provider first. Linked credentials cannot
-                  be replaced in place. Add a new connection, switch each linked
-                  item to it and re-enter its references and bot permissions.
-                  Then delete this connection.
+              </>
+            )}
+          </fieldset>
+          <div
+            className="
+              sticky bottom-0 z-sticky flex flex-col gap-2 bg-surface-raised
+              py-2
+            "
+          >
+            <Problem>{problem}</Problem>
+            {deleting && entry ? (
+              <>
+                <p role="alert" className="text-sm wrap-anywhere">
+                  Delete “{entry.name}”? This cannot be undone.
+                  {(type === "provider" || item?.provider) &&
+                    " Nothing will be deleted at the provider."}
                 </p>
-              ) : (
-                connection &&
-                rows.length > 0 && (
-                  <Checkbox
-                    label="Replace all credentials"
-                    checked={replace}
-                    onCheckedChange={(next) => {
-                      setReplace(next);
-                      setRows(rowsFor(connection.fields));
+                <div className="flex justify-end gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      setDeleting(false);
+                      setProblem(null);
                     }}
-                  />
-                )
-              )}
-              {replace &&
-                rows.map(({ field, key, value }) => (
-                  <SecretValueInput
-                    key={`${String(attempt)}-${String(adapter)}-${String(key)}`}
-                    field={field}
-                    required
-                    value={value}
-                    onChange={(next) => {
-                      setRows((current) =>
-                        current.map((row) =>
-                          row.key === key ? { ...row, value: next } : row,
-                        ),
-                      );
+                  >
+                    Keep
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      void change({ op: `delete_${type}`, id: entry.id });
                     }}
-                  />
-                ))}
-            </>
-          ) : (
-            <FieldEditor
-              key={`${String(attempt)}-${String(template)}-${source}`}
-              rows={rows}
-              onChange={setRows}
-              {...(type === "item"
-                ? { source: { original: item, origin, provider } }
-                : {})}
-            />
-          )}
-          {(type === "provider" || (type === "item" && origin !== "")) && (
-            <BotAccess
-              bots={bots}
-              selected={access}
-              allowed={provider?.bots}
-              onChange={(next) => {
-                setSelected(next);
-                setAuto(false);
-              }}
-            />
-          )}
-          {connection && access.some((id) => !connection.bots.includes(id)) && (
-            <p className="text-sm text-warning">
-              Adding bots may reactivate automatic access to linked items.
-            </p>
-          )}
-          {type === "item" && origin !== "" && (
-            <>
-              {access.length > 0 && (
-                <>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      aria-pressed={!auto}
-                      onClick={() => {
-                        setAuto(false);
-                      }}
-                    >
-                      Ask each time
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        setAuto(false);
-                        setExpiry(Math.floor(Date.now() / 1000) + 3600);
-                      }}
-                    >
-                      One hour
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        setAuto(false);
-                        setExpiry(new Date().setHours(24, 0, 0, 0) / 1000);
-                      }}
-                    >
-                      Until midnight
-                    </Button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Each approval allows one submission. The time limit applies
-                    to all selected bots. Expiry does not sign out an existing
-                    browser session.
-                  </p>
-                  <Checkbox
-                    label="Allow automatic submission without asking"
-                    checked={auto}
-                    onCheckedChange={setAuto}
-                  />
-                </>
-              )}
-              {auto && access.length > 0 && (
-                <p className="text-sm text-warning">
-                  Selected bots with Computer use on Auto can submit these
-                  fields to{" "}
-                  <bdi dir="ltr" className="font-mono wrap-anywhere">
-                    {origin}
-                  </bdi>{" "}
-                  without asking.
-                </p>
-              )}
-              <TextField
-                label="Access expires"
-                type="datetime-local"
-                step="1"
-                min="1970-01-02T00:00"
-                max="9999-12-30T23:59:59"
-                help="Local time. Leave blank for no expiry."
-                problem={null}
-                value={typeof expiry === "string" ? expiry : localTime(expiry)}
-                onChange={(event) => {
-                  setAuto(false);
-                  setExpiry(event.target.value || null);
-                }}
-              />
-            </>
-          )}
-        </fieldset>
-        <div
-          className="
-            sticky bottom-0 z-sticky flex flex-col gap-2 bg-surface-raised py-2
-          "
-        >
-          <Problem>{problem}</Problem>
-          {deleting && entry ? (
-            <>
-              <p role="alert" className="text-sm wrap-anywhere">
-                Delete “{entry.name}”? This cannot be undone.
-                {(type === "provider" || item?.provider) &&
-                  " Nothing will be deleted at the provider."}
-              </p>
-              <div className="flex justify-end gap-2">
+                  >
+                    Delete {type}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {entry && !inUse && (
+                  <Button
+                    size="sm"
+                    className="mr-auto text-destructive"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      setDeleting(true);
+                      setProblem(null);
+                    }}
+                  >
+                    Delete
+                  </Button>
+                )}
                 <Button
+                  size="sm"
                   variant="secondary"
-                  size="sm"
                   disabled={busy}
-                  onClick={() => {
-                    setDeleting(false);
-                    setProblem(null);
-                  }}
+                  onClick={onClose}
                 >
-                  Keep
+                  Cancel
                 </Button>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    void change({ op: `delete_${type}`, id: entry.id });
-                  }}
-                >
-                  Delete {type}
+                <Button size="sm" type="submit" disabled={busy}>
+                  {entry ? "Save changes" : title}
                 </Button>
               </div>
-            </>
-          ) : (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {entry && !inUse && (
-                <Button
-                  size="sm"
-                  className="mr-auto text-destructive"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => {
-                    setDeleting(true);
-                    setProblem(null);
-                  }}
-                >
-                  Delete
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={onClose}
-              >
-                Cancel
-              </Button>
-              <Button size="sm" type="submit" disabled={busy}>
-                {entry ? "Save changes" : title}
-              </Button>
-            </div>
-          )}
-        </div>
-      </form>
+            )}
+          </div>
+        </form>
+      )}
     </ConnectionDialog>
   );
 }
