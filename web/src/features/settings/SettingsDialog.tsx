@@ -10,6 +10,7 @@ import {
   MonitorSmartphone,
   Settings,
   Users,
+  Vault,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -67,6 +68,7 @@ import {
 } from "../shell/navigation";
 import { NODE_STATES } from "../shell/nodeStates";
 import type { ThemeChoice } from "../theme/theme";
+import { VaultPage } from "../vault/VaultPage";
 import { AppearancePage } from "./AppearancePage";
 import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
 import { BotChannelPermissions } from "./BotChannelPermissions";
@@ -197,6 +199,45 @@ const PAGES: readonly {
         id: "app-provider",
         title: "App provider",
         keywords: "composio api key project provider profile setup",
+      },
+    ],
+  },
+  {
+    id: "vault",
+    title: "Vault",
+    group: "",
+    icon: Vault,
+    items: [
+      {
+        id: "vault-items",
+        title: "Vault items",
+        keywords:
+          "secret password login file otp ssh api key autofill temporary access",
+      },
+      {
+        id: "vault-security",
+        title: "Vault security",
+        keywords: "emergency lock unlock rotate key protected browser sessions",
+      },
+      {
+        id: "vault-templates",
+        title: "Item templates",
+        keywords: "custom fields",
+      },
+      {
+        id: "vault-providers",
+        title: "Vault providers",
+        keywords: "1password bitwarden keychain hashicorp references",
+      },
+      {
+        id: "vault-passkeys",
+        title: "Passkeys",
+        keywords: "vault webauthn biometric",
+      },
+      {
+        id: "vault-activity",
+        title: "Vault activity",
+        keywords: "usage log history",
       },
     ],
   },
@@ -877,6 +918,15 @@ export function SettingsDialog({
           <MembersPage api={people} notice={peopleNotice} />
         ) : (
           <FederationPage key={engineKey} engineKey={engineKey} />
+        );
+      case "vault":
+        return (
+          <VaultPage
+            key={engineKey}
+            engineKey={engineKey}
+            bots={bots}
+            nodes={nodesEngine.nodes}
+          />
         );
       case "integrations":
         return (

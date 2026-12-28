@@ -127,6 +127,21 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     }
     case "POST /api/telemetry/report":
       return json(200, { sent: telemetry.enabled });
+    case "POST /api/vault/passkey":
+      return json(200, { origin: null, epoch: 0, locked: false });
+    case "GET /api/vault":
+      return json(200, {
+        locked: false,
+        epoch: 0,
+        key_version: 1,
+        provider_states: {},
+        protected_bots: [],
+        items: [],
+        templates: [],
+        providers: [],
+        activity: [],
+        available: [],
+      });
     case "GET /api/ai":
       return json(200, server.ai);
     case "GET /api/ai/approvals":
@@ -224,12 +239,16 @@ function isConnectRead(
   );
 }
 
-/** Every POST but the one that only reads. */
+/** Every POST except exact read-only requests. */
 function writes(): Call[] {
   return server.calls.filter(
     (call) =>
       call.method === "POST" &&
-      !(call.path === "/api/connect" && isConnectRead(call.body)),
+      !(call.path === "/api/connect" && isConnectRead(call.body)) &&
+      !(
+        call.path === "/api/vault/passkey" &&
+        JSON.stringify(call.body) === '{"op":"status"}'
+      ),
   );
 }
 
@@ -1054,6 +1073,7 @@ describe("settings pages", () => {
         "General",
         "AI Accounts",
         "Integrations",
+        "Vault",
         "Helper",
         "Second",
         "Nodes",
@@ -1611,6 +1631,8 @@ describe("settings pages", () => {
     const list = within(botsList(dialog));
     const nav = within(sections(dialog));
     await user.click(nav.getByRole("button", { name: "Integrations" }));
+    await user.keyboard("{ArrowDown}");
+    expect(nav.getByRole("button", { name: "Vault" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
     expect(list.getByRole("button", { name: "Helper" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
@@ -2609,6 +2631,10 @@ describe("settings links", () => {
     ["general", "helper-model"],
     ["integrations", "mcp"],
     ["integrations", "app-provider"],
+    ["vault", "vault-items"],
+    ["vault", "vault-security"],
+    ["vault", "vault-templates"],
+    ["vault", "vault-providers"],
     ["appearance", "theme"],
     ["notifications", "reply-finished"],
     ["privacy", "reports"],
@@ -2798,6 +2824,7 @@ describe("settings links", () => {
     ["mcp servers", "integrations", "mcp"],
     ["gmail", "integrations", "integrations"],
     ["app provider", "integrations", "app-provider"],
+    ["1password", "vault", "vault-providers"],
   ])(
     "opens “%s” from search at its shared page address",
     async (words, page, id) => {
