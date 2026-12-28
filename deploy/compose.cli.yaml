@@ -16,6 +16,7 @@ services:
       INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-1}
       INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-1}
       INSTALL_OP_CLI: ${INSTALL_OP_CLI:-1}
+      INSTALL_DCLI_CLI: ${INSTALL_DCLI_CLI:-1}
       INSTALL_BWS_CLI: ${INSTALL_BWS_CLI:-1}
       INSTALL_BW_CLI: ${INSTALL_BW_CLI:-1}
     # No credentials, profiles, application data or backend network. The

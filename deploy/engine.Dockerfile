@@ -95,11 +95,16 @@ ENV CODEX_CLI_SHA256_ARM64=bb96fb69894e0047233cb116a231cb14048c48245dd3a78cc4133
 # (documented under "Binary integrity" at code.claude.com/docs/en/setup).
 ENV CLAUDE_CLI_VERSION=2.1.358
 
-# Vault readers: pin the Linux ZIPs, not their unpacked executables.
+# Vault readers: pin the Linux release assets (ZIPs except for dcli).
 # 1Password CLI: https://releases.1password.com/developers/cli/
 ENV OP_CLI_VERSION=2.44.0
 ENV OP_CLI_SHA256_AMD64=1a4ee124f17d306bb280916be7cb51b0ff897944f776f2110d2d19b05b54824c
 ENV OP_CLI_SHA256_ARM64=8f16080e2a947bdc41b50c1169eb02c1b8a2aacda5a326ffbc67cc3833182c4a
+
+# Dashlane: https://github.com/Dashlane/dashlane-cli/releases (raw dcli-linux-{x64,arm64})
+ENV DCLI_CLI_VERSION=6.2652.0
+ENV DCLI_CLI_SHA256_AMD64=e75dca1ecb421ea6e90353423ef027d35610e6d14f25eeafddf65dad2547c36e
+ENV DCLI_CLI_SHA256_ARM64=d93f8c727fdb47564522382a4030f14903f7ada1ca2a811a479e508fd01df6a1
 
 # Bitwarden Secrets Manager: https://github.com/bitwarden/sdk-sm/releases (GNU)
 ENV BWS_CLI_VERSION=2.1.0

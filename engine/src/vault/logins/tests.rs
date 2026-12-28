@@ -80,10 +80,13 @@ fn only_top_level_standard_fields_and_one_generated_code() {
         source("password", "password", "Sign in"),
         source("section/totp", "otp", "Code"),
     ]);
-    assert!(listing.valid(&Browse::Fields {
-        vault: VAULT.into(),
-        item: ITEM.into()
-    }));
+    assert!(listing.valid_for(
+        "op",
+        &Browse::Fields {
+            vault: VAULT.into(),
+            item: ITEM.into()
+        }
+    ));
     assert_eq!(
         Role::Username
             .reference(&listing)
@@ -102,6 +105,41 @@ fn only_top_level_standard_fields_and_one_generated_code() {
     );
     listing.entries.push(source("another", "otp", "Backup"));
     assert!(Role::Otp.reference(&listing).is_none());
+}
+
+#[test]
+fn dashlane_maps_either_username_source_and_only_a_generated_code() {
+    const ITEM_ID: &str = "ABCD1234-5678-4000-8000-123456789ABC";
+    let browse = Browse::Fields {
+        vault: "dashlane".into(),
+        item: ITEM_ID.into(),
+    };
+    let source = |id: &str, label: &str, kind: &str, suffix: &str| Choice {
+        id: id.into(),
+        label: label.into(),
+        kind: Some(kind.into()),
+        reference: Some(format!("dl://{ITEM_ID}/{suffix}")),
+    };
+    for (label, kind, suffix) in [("Username", "text", "login"), ("Email", "email", "email")] {
+        let listing = Listing {
+            entries: vec![
+                source("username", label, kind, suffix),
+                source("password", "Password", "password", "password"),
+                source("otp", "One-time password", "otp", "otp"),
+            ],
+        };
+        assert!(listing.valid_for("dcli", &browse));
+        for (role, expected) in [
+            (Role::Username, suffix),
+            (Role::Password, "password"),
+            (Role::Otp, "otp"),
+        ] {
+            assert_eq!(
+                role.reference(&listing).expect("supported role"),
+                format!("dl://{ITEM_ID}/{expected}")
+            );
+        }
+    }
 }
 
 #[test]
@@ -135,8 +173,11 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
     let fields = [field("pass", "password")];
     let login = Login::new(
         choice(ITEM, 3, "Example"),
-        "revision",
-        "Work",
+        &catalog::Connection {
+            id: "revision".into(),
+            name: "Work".into(),
+            kind: "op".into(),
+        },
         "https://example.com",
         7,
         &fields,

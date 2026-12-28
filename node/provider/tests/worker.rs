@@ -11,6 +11,7 @@ fn main() -> ExitCode {
                 "CROFFLE_VAULT_PROVIDERS",
                 "CROFFLE_MANAGED_VAULT_CLI",
                 "OP_SERVICE_ACCOUNT_TOKEN",
+                "DASHLANE_SERVICE_DEVICE_KEYS",
                 "BWS_ACCESS_TOKEN",
                 "BW_SESSION",
                 "HOST_ONLY",
@@ -26,6 +27,8 @@ fn main() -> ExitCode {
         }
         #[cfg(unix)]
         Some("--fixture-op") => unix::op_host(args.next().is_some()),
+        #[cfg(unix)]
+        Some("--fixture-dcli") => unix::dcli_host(args.next().is_some()),
         #[cfg(unix)]
         Some("--fixture-hold") => {
             unix::hold(&std::path::PathBuf::from(args.next().expect("socket")))
@@ -66,6 +69,12 @@ mod unix {
         let exe = std::env::current_exe().expect("host");
         let dir = tempfile::tempdir().expect("private directory");
         exercise_op(&exe, dir.path());
+        if cfg!(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )) {
+            exercise_dcli(&exe, dir.path());
+        }
         let path = dir.path().join("test-reader");
         symlink(&exe, path.with_extension("runner")).expect("descendant fixture");
         fs::write(
@@ -94,6 +103,7 @@ esac
             .env("CROFFLE_VAULT_PROVIDERS", settings.to_string())
             .env("CROFFLE_MANAGED_VAULT_CLI", "1")
             .env("OP_SERVICE_ACCOUNT_TOKEN", "ambient-op")
+            .env("DASHLANE_SERVICE_DEVICE_KEYS", "ambient-dcli")
             .env("BWS_ACCESS_TOKEN", "ambient-bws")
             .env("BW_SESSION", "ambient-bw")
             .env("HOST_ONLY", "test-env")
@@ -196,7 +206,7 @@ esac
             .block_on(async {
                 let registry = Registry::load(true);
                 let config = Config::from([("token".into(), "fixture-token".into())]);
-                let test = registry.browse(&config, &Browse::Test).await.expect("connection");
+                let test = registry.browse("op", &config, &Browse::Test).await.expect("connection");
                 assert!(test.entries.is_empty());
                 let items = Browse::Items { vault: VAULT.into() };
                 let fields = Browse::Fields { vault: VAULT.into(), item: ITEM.into() };
@@ -205,7 +215,7 @@ esac
                 let frame = json!({"kind":"op","config":config,"browse":fields}).to_string();
                 if restricted {
                     for request in [Browse::Vaults, items, fields, logins] {
-                        assert!(registry.browse(&config, &request).await.is_none());
+                        assert!(registry.browse("op", &config, &request).await.is_none());
                     }
                     assert!(registry.resolve_frame(frame.into_bytes()).await.is_none());
                     assert!(registry.resolve_frame(login_frame.into_bytes()).await.is_none());
@@ -214,14 +224,14 @@ esac
                 }
                 for token in ["failed", "echoed", "oversized"] {
                     let invalid = Config::from([("token".into(), token.into())]);
-                    assert!(registry.browse(&invalid, &Browse::Vaults).await.is_none());
+                    assert!(registry.browse("op", &invalid, &Browse::Vaults).await.is_none());
                 }
                 for (request, id, label) in [(Browse::Vaults, VAULT, "보관함 / Work"), (items, ITEM, "Équipe")] {
-                    let listing = registry.browse(&config, &request).await.expect("names");
+                    let listing = registry.browse("op", &config, &request).await.expect("names");
                     assert!(json!(listing) == json!({"entries":[{"id":id,"label":label}]}));
                 }
                 let echoed = Config::from([("token".into(), "echoed-login".into())]);
-                assert!(registry.browse(&echoed, &logins).await.is_none());
+                assert!(registry.browse("op", &echoed, &logins).await.is_none());
                 let reply = registry.resolve_frame(login_frame.into_bytes()).await.expect("login names");
                 let expected = json!({"entries":[{"id":format!("{VAULT}/{ITEM}/17"),"label":"Équipe"}]});
                 assert!(serde_json::from_str::<serde_json::Value>(&reply).ok() == Some(expected));
@@ -231,6 +241,106 @@ esac
                     {"id":"add more/code","label":"인증 / OTP","kind":"otp","reference":format!("op://{VAULT}/{ITEM}/add more/code?attribute=otp")}
                 ]});
                 assert!(serde_json::from_str::<serde_json::Value>(&reply).ok() == Some(expected));
+            });
+        ExitCode::SUCCESS
+    }
+
+    const UUID: &str = "00000000-ABCD-4000-8000-000000000001";
+
+    fn exercise_dcli(exe: &Path, dir: &Path) {
+        let path = dir.join("dcli");
+        fs::write(&path, r#"#!/bin/sh
+set -eu
+[ -z "${HOST_ONLY+x}${CROFFLE_VAULT_READER_PROFILE+x}${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 1
+[ "$DBUS_SESSION_BUS_ADDRESS" = unix:path=/dev/null ] && [ "$PKG_NATIVE_CACHE_PATH" -ef . ] || exit 1
+[ "$HOME" -ef . ] && [ "$TMPDIR" -ef . ] && [ -z "$(cat)" ] || exit 1
+printf '%s' "$DASHLANE_SERVICE_DEVICE_KEYS" >&2
+id=00000000-ABCD-4000-8000-000000000001
+case "$DASHLANE_SERVICE_DEVICE_KEYS" in
+    dls_fixture_example) title="Équipe" ;;
+    dls_fixture_echoed) title="unsafe $DASHLANE_SERVICE_DEVICE_KEYS" ;;
+    dls_fixture_failed) printf '[]'; exit 1 ;;
+    *) exit 1 ;;
+esac
+case "$*" in
+    'password -o json'|"password id=$id -o json")
+        printf '[{"id":"{%s}","modificationDatetime":"17","title":"%s","url":"https://example.com:8443/login?token=private","login":"private username","email":"private email","password":"private password","otpSecret":"private seed","note":"private note"}]' "$id" "$title" ;;
+    "password id=$id -f otp -o console")
+        printf '012345\n' ;;
+    *) exit 1 ;;
+esac
+"#).expect("dcli fixture");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("executable");
+        for restricted in [false, true] {
+            let mut profile = json!({"kind":"dcli","program":path});
+            let mut host = Command::new(exe);
+            host.arg("--fixture-dcli");
+            if restricted {
+                profile["allow"] = json!([format!("dl://{UUID}/password")]);
+                host.arg("restricted");
+            }
+            let settings = json!([{"kind":"op","program":dir.join("op")},profile]);
+            let output = host
+                .env_clear()
+                .env("HOST_ONLY", "test-env")
+                .env("OP_SERVICE_ACCOUNT_TOKEN", "ambient-op")
+                .env("DASHLANE_SERVICE_DEVICE_KEYS", "ambient-dcli")
+                .env("DBUS_SESSION_BUS_ADDRESS", "ambient-bus")
+                .env("CROFFLE_VAULT_PROVIDERS", settings.to_string())
+                .output()
+                .expect("dcli host");
+            assert!(
+                output.status.success(),
+                "dcli discovery or isolation failed"
+            );
+            assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        }
+    }
+
+    pub fn dcli_host(restricted: bool) -> ExitCode {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime")
+            .block_on(async {
+                let registry = Registry::load(true);
+                let config = Config::from([("token".into(), "dls_fixture_example".into())]);
+                let frame = |browse: &Browse| {
+                    json!({"kind":"dcli","config":config,"browse":browse}).to_string().into_bytes()
+                };
+                let test = registry.resolve_frame(frame(&Browse::Test)).await.expect("connection");
+                assert_eq!(test, r#"{"entries":[]}"#);
+                let items = Browse::Items { vault: "dashlane".into() };
+                let fields = Browse::Fields { vault: "dashlane".into(), item: UUID.into() };
+                let logins = Browse::Logins { origin: "https://example.com:8443".into() };
+                let password = format!("dl://{UUID}/password");
+                let otp = format!("dl://{UUID}/otp");
+                assert!(registry.resolve("dcli", &config, &password).await.as_deref() == Some("private password"));
+                assert!(registry.resolve("dcli", &config, "op://v/i/f").await.is_none());
+                assert!(registry.browse("op", &config, &items).await.is_none());
+                if restricted {
+                    for request in [Browse::Vaults, items, fields, logins] {
+                        assert!(registry.resolve_frame(frame(&request)).await.is_none());
+                    }
+                    assert!(registry.resolve("dcli", &config, &otp).await.is_none());
+                    return;
+                }
+                for token in ["dls_fixture_failed", "dls_fixture_echoed"] {
+                    let invalid = Config::from([("token".into(), token.into())]);
+                    assert!(registry.browse("dcli", &invalid, &items).await.is_none());
+                }
+                for (request, expected) in [
+                    (Browse::Vaults, json!([{"id":"dashlane","label":"Dashlane"}])),
+                    (items, json!([{"id":UUID,"label":"Équipe"}])),
+                    (logins, json!([{"id":format!("dashlane/{UUID}/17"),"label":"Équipe"}])),
+                    (fields, json!([
+                        {"id":"username","label":"Username","kind":"text","reference":format!("dl://{UUID}/login")},
+                        {"id":"password","label":"Password","kind":"password","reference":password},
+                        {"id":"otp","label":"One-time password","kind":"otp","reference":otp}
+                    ])),
+                ] {
+                    let reply = registry.resolve_frame(frame(&request)).await.expect("metadata");
+                    assert!(serde_json::from_str::<serde_json::Value>(&reply).ok() == Some(json!({"entries":expected})));
+                }
+                let request = json!({"kind":"dcli","config":config,"reference":otp}).to_string();
+                assert!(registry.resolve_frame(request.into_bytes()).await.as_deref() == Some("012345"));
             });
         ExitCode::SUCCESS
     }

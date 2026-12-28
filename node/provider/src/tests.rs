@@ -23,6 +23,58 @@ fn only_one_literal_op_reference_can_enter_the_template() {
 }
 
 #[test]
+fn dashlane_requires_service_device_keys_even_on_a_remote_reader() {
+    let [schema] = &parse_catalog(
+        br#"[{"kind":"dcli","fields":[{"id":"token","label":"Service device keys","kind":"api_key"}]}]"#,
+    )
+    .expect("remote schema")[..] else {
+        panic!("one reader");
+    };
+    assert!(parse_catalog(br#"[{"kind":"dcli","fields":[]}]"#).is_none());
+    assert!(parse_catalog(br#"[{"kind":"dcli","fields":[{"id":"token","label":"Master password","kind":"api_key"}]}]"#).is_none());
+    let accepts = |token: &str| schema.accepts(&Config::from([("token".into(), token.into())]));
+    assert!(accepts("dls_fixture_example+/="));
+    for token in [
+        "master-password",
+        "DLS_device_payload",
+        "dls_device",
+        "dls__payload",
+        "dls_device_",
+        "dls_device_payload_extra",
+        "dls_dévice_payload",
+        "dls_device_pay load",
+        "dls_device_payload\n",
+        "dls_device_\0",
+    ] {
+        assert!(!accepts(token));
+    }
+}
+
+#[test]
+fn dashlane_references_select_one_field_by_canonical_id_only() {
+    let id = "12345678-ABCD-4000-8000-000000000001";
+    for suffix in ["login", "email", "password", "otp"] {
+        let reference = format!("dl://{id}/{suffix}");
+        assert!(valid_reference("dcli", &reference));
+        assert!(!valid_reference("op", &reference));
+    }
+    for bad in [
+        "op://v/i/f".into(),
+        "dl://--help/password".into(),
+        format!("dl://{{{id}}}/password"),
+        format!("dl://{}/password", id.to_lowercase()),
+        format!("dl://{}/password", id.replace('-', "")),
+        format!("dl://{id}/username"),
+        format!("dl://{id}/otpSecret"),
+        format!("dl://{id}/otpUrl"),
+        format!("dl://{id}/password?attribute=otp"),
+        format!("dl://{id}/login/password"),
+    ] {
+        assert!(!valid_reference("dcli", &bad));
+    }
+}
+
+#[test]
 fn no_search_flags_or_path_traversal() {
     let id = "00000000-0000-4000-8000-000000000001";
     assert!(valid_reference("bw", &format!("{id}/totp")));
@@ -99,7 +151,7 @@ fn managed_readers_are_engine_only_and_never_supplement_operator_settings() {
     let root = dir.path().canonicalize().expect("root");
     let bin = root.join("vault/bin");
     std::fs::create_dir_all(&bin).expect("bin");
-    for kind in ["op", "bws", "bw"] {
+    for kind in ["op", "dcli", "bws", "bw"] {
         let path = bin.join(kind);
         std::fs::write(&path, b"#!/bin/sh\nexit 1\n").expect("program");
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
@@ -107,7 +159,19 @@ fn managed_readers_are_engine_only_and_never_supplement_operator_settings() {
     let enabled = Some(OsStr::new("1"));
     let readers = |node, providers, flag| Registry::configured(node, providers, flag, &root);
     let automatic = readers(false, None, enabled);
-    assert!(automatic.schemas().map(|s| &*s.kind).eq(["op", "bws"]));
+    let expected = if DCLI_SUPPORTED {
+        &["op", "dcli", "bws"][..]
+    } else {
+        &["op", "bws"][..]
+    };
+    assert!(
+        automatic
+            .schemas()
+            .map(|s| &*s.kind)
+            .eq(expected.iter().copied())
+    );
+    let raw = serde_json::json!([{"kind":"dcli","program":bin.join("dcli")}]).to_string();
+    assert_eq!(Registry::parse(&raw, true).is_some(), DCLI_SUPPORTED);
     assert_eq!(readers(true, None, enabled).schemas().len(), 0);
     for flag in [None, Some(OsStr::new("0")), Some(OsStr::new("true"))] {
         assert_eq!(readers(false, None, flag).schemas().len(), 0);
@@ -157,6 +221,7 @@ printf '[result]'
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
     assert!(discover().schemas().map(|s| &*s.kind).eq(["op"]));
     symlink(&path, bin.join("bws")).expect("misdirected link");
+    symlink(&path, bin.join("dcli")).expect("misdirected link");
     let registry = discover();
     assert!(registry.schemas().map(|s| &*s.kind).eq(["op"]));
     let mut config = Config::from([("token".into(), "test".into())]);

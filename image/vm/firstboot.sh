@@ -159,6 +159,7 @@ CROFFLE_AI=
 INSTALL_CODEX_CLI=0
 INSTALL_CLAUDE_CLI=0
 INSTALL_OP_CLI=0
+INSTALL_DCLI_CLI=0
 INSTALL_BWS_CLI=0
 INSTALL_BW_CLI=0
 EOF
@@ -233,7 +234,7 @@ EOF
 	# Shell variables override --env-file. Use only the verified images and
 	# the VM's download policy at first boot.
 	unset CROFFLE_ENGINE_IMAGE INSTALL_CODEX_CLI INSTALL_CLAUDE_CLI
-	unset INSTALL_OP_CLI INSTALL_BWS_CLI INSTALL_BW_CLI
+	unset INSTALL_OP_CLI INSTALL_DCLI_CLI INSTALL_BWS_CLI INSTALL_BW_CLI
 	/usr/local/sbin/croffle-compose up --detach --no-build --pull never
 }
 

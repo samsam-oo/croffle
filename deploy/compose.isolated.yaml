@@ -30,6 +30,7 @@ services:
       INSTALL_CODEX_CLI: "0"
       INSTALL_CLAUDE_CLI: "0"
       INSTALL_OP_CLI: "0"
+      INSTALL_DCLI_CLI: "0"
       INSTALL_BWS_CLI: "0"
       INSTALL_BW_CLI: "0"
 

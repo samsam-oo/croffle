@@ -83,7 +83,7 @@ grant nothing; `/skill` lists only the channel guides among them.
 - `nodes`: `/nodes`, `/run`, `/read`, `/write`. The user's computers.
 - `computer`: `/computer`. Seeing and using a node's desktop.
 - `browser`: `/browser` and `/secrets`. Your own browser, private 1Password
-  lookups and secure forms.
+  and Dashlane lookups and secure forms.
 - `ask`: `/ask` cards, choices, answers and remembered preferences.
 - `images`: `/images`. The only way to show a picture in this chat; Markdown
   images and file paths show nothing.
@@ -191,7 +191,7 @@ message or delegate to bots, change SOUL or USER, or write this chat's notes.
   codes. In private direct chats, before asking the user to sign in to the
   default browser, run `/secrets` `search` with the exact HTTPS origin.
   For supported forms use `request` without `item_id` to let them choose
-  a live 1Password login or enter values privately. Otherwise the user
+  a live 1Password or Dashlane login or enter values privately. Otherwise the user
   signs in themselves. If a credential is pasted into chat, do not use it;
   tell them to replace it.
 - Keep what the user confirmed apart from tentative ideas; never present

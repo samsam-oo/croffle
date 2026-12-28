@@ -27,7 +27,7 @@ async fn offer(
     assert!(!text.contains(TEAM) && !text.contains(LOGIN));
     let card = &pending["requests"][0];
     assert_eq!(card["id"], form.id);
-    assert!(card.get("one_password_unavailable").is_none());
+    assert!(card.get("live_logins_unavailable").is_none());
     let [account] = card["items"].as_array().expect("choices").as_slice() else {
         panic!("expected just the connected login");
     };
@@ -60,16 +60,12 @@ async fn resolve(link: &mut Node, final_version: u32) {
         async {},
     )
     .await;
-    let frame = link.next().await;
-    assert_eq!(frame.kind, "vault");
-    let request: Value = serde_json::from_slice(&frame.data).expect("private request");
-    assert!(request == json!({"kind":"op","config":{"token":TOKEN},"reference":reference}));
-    link.send(Frame {
-        kind: "vault_result".into(),
-        id: frame.id,
-        data: ONCE.as_bytes().to_vec(),
-        ..Frame::default()
-    })
+    answer(
+        link,
+        json!({"kind":"op","config":{"token":TOKEN},"reference":reference}),
+        ONCE.as_bytes().to_vec(),
+        async {},
+    )
     .await;
     reply(link, &action, &listing(final_version), async {}).await;
 }
@@ -179,7 +175,7 @@ async fn unavailable_reader_keeps_manual_entry_available() {
             let form = Form::open(setup, &service, false, None).await;
             let pending = device(setup, REQUESTS, None).await;
             assert_eq!(pending["requests"][0]["items"], json!([]));
-            assert_eq!(pending["requests"][0]["one_password_unavailable"], true);
+            assert_eq!(pending["requests"][0]["live_logins_unavailable"], true);
             let body = form.manual(ONCE);
             form.submit(setup, &service, &body, ONCE).await;
         },

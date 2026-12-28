@@ -1,13 +1,13 @@
 #!/bin/sh
 # Offline check after integrity verification, as the installer's non-root user:
-#   sh vendor-cli-check.sh codex|claude|op|bws|bw <absolute executable> <version>
+#   sh vendor-cli-check.sh codex|claude|op|dcli|bws|bw <absolute executable> <version>
 # With an empty environment and a private throwaway home, check the version,
 # flags, commands and app-server protocol the engine relies on. Only --version,
-# --help and the offline schema generator run: no account or credentials.
+# --help, offline status and schema generation run: no account or credentials.
 set -eu
 
 if [ "$#" -ne 3 ]; then
-    echo "usage: vendor-cli-check.sh codex|claude|op|bws|bw <executable> <version>" >&2
+    echo "usage: vendor-cli-check.sh codex|claude|op|dcli|bws|bw <executable> <version>" >&2
     exit 2
 fi
 cli=$1
@@ -19,6 +19,13 @@ trap 'rm -rf "$home"' EXIT
 install -d -m 0700 "$home/profile" "$home/tmp"
 cd "$home"
 
+# The engine's temporary home is noexec. Extract dcli's native modules
+# beside the verified executable, never under the throwaway home.
+native_cache=
+if [ "$cli" = dcli ]; then
+    native_cache=${exe%/*}
+fi
+
 # TMPDIR is a child of the home, since Codex warns when CODEX_HOME is at or
 # under TMPDIR. The dead proxy keeps any unexpected request off the network.
 run() {
@@ -26,6 +33,7 @@ run() {
         CODEX_HOME="$home/profile" CLAUDE_CONFIG_DIR="$home/profile" \
         OP_CONFIG_DIR="$home/profile" OP_CACHE=false OP_BIOMETRIC_UNLOCK_ENABLED=false \
         BITWARDENCLI_APPDATA_DIR="$home/profile" \
+        ${native_cache:+"PKG_NATIVE_CACHE_PATH=$native_cache"} \
         DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
         HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
         "$exe" "$@" </dev/null
@@ -54,7 +62,7 @@ offers() { # space-separated args, then patterns
 # bw may announce profile creation on stderr before printing its version.
 reported=$(run --version 2>/dev/null) || fail "--version failed"
 case "$cli:$reported" in
-    "op:$version" | "bw:$version" | "bws:bws $version") ;;
+    "op:$version" | "dcli:$version" | "bw:$version" | "bws:bws $version") ;;
     codex:* | claude:*)
         case " $reported " in
             *" $version "*) ;;
@@ -67,6 +75,16 @@ esac
 case "$cli" in
     op)
         offers "inject" "op inject"
+        ;;
+    dcli)
+        offers "password" "--output" "json" "--field" "otp" "filters"
+        offers "configure save-master-password" "save-master-password" "<boolean>"
+        # status skips SQLite if the database doesn't exist. Open an empty
+        # one so its lazy native binding is available on the read-only mount.
+        mkdir -p "$home/.local/share/dashlane-cli"
+        : >"$home/.local/share/dashlane-cli/userdata.db"
+        status=$(run status) || fail "status failed"
+        [ "$status" = "Logged in: No" ] || fail "could not open empty database"
         ;;
     bws)
         offers "secret get" "bws secret get" "--output" "json"

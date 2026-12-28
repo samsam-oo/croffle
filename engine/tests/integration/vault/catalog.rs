@@ -9,13 +9,17 @@ use croffle_engine::ingress::PROXY_KEY;
 use croffle_engine::node_wire::{MCP, VAULT_HEADER};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+#[path = "dashlane.rs"]
+mod dashlane;
 #[path = "logins.rs"]
 mod logins;
 
 const PROXY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const TEAM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LOGIN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
-pub(super) const LIVE_METADATA: [&str; 6] = [
+pub(super) const LIVE_METADATA: [&str; 8] = [
+    dashlane::UUID,
+    "Fixture Personal",
     TEAM,
     LOGIN,
     "Fixture Team",
@@ -66,15 +70,25 @@ impl Catalog {
         let op = dir.path().join("op");
         fs::write(&op, OP).expect("fake op");
         fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).expect("executable");
-        let providers = json!([{"kind":"op","program":op},{"kind":"bws","program":op}]);
+        let mut providers = vec![
+            json!({"kind":"op","program":op}),
+            json!({"kind":"bws","program":op}),
+        ];
+        if cfg!(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )) {
+            let dcli = dir.path().join("dcli");
+            fs::write(&dcli, dashlane::DCLI).expect("fake dcli");
+            fs::set_permissions(&dcli, fs::Permissions::from_mode(0o700)).expect("executable");
+            providers.push(json!({"kind":"dcli","program":dcli}));
+        }
+        let providers = Value::Array(providers).to_string();
         let db = TestDb::create().await;
         let (url, _) = db.url_with_password();
         let engine = EngineProcess::start(
             &url,
-            &[
-                (PROXY_KEY, PROXY),
-                ("CROFFLE_VAULT_PROVIDERS", &providers.to_string()),
-            ],
+            &[(PROXY_KEY, PROXY), ("CROFFLE_VAULT_PROVIDERS", &providers)],
         )
         .await;
         let pool = db.pool().await;
@@ -133,16 +147,17 @@ impl Catalog {
     }
 
     async fn save(&self, kind: &str, node: Option<i64>) -> Value {
-        let label = if kind == "op" {
-            "Service account token"
-        } else {
-            "Access token"
+        let (label, token) = match kind {
+            "op" => ("Service account token", TOKEN),
+            "dcli" => ("Service device keys", DEVICE_KEYS),
+            "bws" => ("Access token", TOKEN),
+            _ => panic!("unknown test reader"),
         };
         let overview = self
             .post(&json!({"op":"save_provider","epoch":0,"provider":{
             "id":"","name":kind,"kind":kind,"node":node,"bots":[self.bot],
             "fields":[{"id":"token","label":label,"kind":"api_key"}]
-        },"values":{"token":TOKEN}}))
+        },"values":{"token":token}}))
             .await;
         overview["providers"]
             .as_array()
@@ -271,7 +286,10 @@ async fn connect(pool: &PgPool, addr: SocketAddr) -> (i64, Node) {
     })
     .await;
     assert_eq!(link.next().await.kind, "ready");
-    let schemas = json!([{"kind":"op","fields":[{"id":"token","label":"Service account token","kind":"api_key"}]}]);
+    let schemas = json!([
+        {"kind":"op","fields":[{"id":"token","label":"Service account token","kind":"api_key"}]},
+        {"kind":"dcli","fields":[{"id":"token","label":"Service device keys","kind":"api_key"}]}
+    ]);
     link.send(Frame {
         kind: "vault_catalog".into(),
         data: schemas.to_string().into_bytes(),
@@ -287,15 +305,30 @@ async fn reply(
     listing: &Value,
     before_reply: impl Future<Output = ()>,
 ) {
+    answer(
+        link,
+        json!({"kind":"op","config":{"token":TOKEN},"browse":action}),
+        listing.to_string().into_bytes(),
+        before_reply,
+    )
+    .await;
+}
+
+async fn answer(
+    link: &mut Node,
+    expected: Value,
+    data: Vec<u8>,
+    before_reply: impl Future<Output = ()>,
+) {
     let frame = link.next().await;
     assert_eq!(frame.kind, "vault");
     let request: Value = serde_json::from_slice(&frame.data).expect("private request");
-    assert!(request == json!({"kind":"op","config":{"token":TOKEN},"browse":action}));
+    assert!(request == expected);
     before_reply.await;
     link.send(Frame {
         kind: "vault_result".into(),
         id: frame.id,
-        data: listing.to_string().into_bytes(),
+        data,
         ..Frame::default()
     })
     .await;
@@ -457,7 +490,7 @@ async fn a_new_connection_serves_live_metadata_without_saved_items() {
             private_free(&found);
             assert_eq!(
                 serde_json::from_str::<Value>(&found).expect("account names"),
-                json!({"items":[], "one_password":[{"name":"Fixture Login · Work"}]})
+                json!({"items":[], "live_logins":[{"name":"Fixture Login · Work"}]})
             );
             // A distinct HTTPS port is a different site.
             let origin = format!("{SITE}:8443");
@@ -597,7 +630,7 @@ async fn catalog_cannot_borrow_another_bots_connection_or_node_grant() {
             assert_eq!(lookup(setup, args).await, Err(Fault::Unavailable));
             assert_eq!(
                 matches().await,
-                json!({"items":[], "one_password_unavailable":true})
+                json!({"items":[], "live_logins_unavailable":true})
             );
             device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
             assert_eq!(lookup(setup, json!({})).await, Err(Fault::Forbidden));

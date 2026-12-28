@@ -493,6 +493,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0242](adr/0242-browser-action-approvals.md) | Browser action approvals | proposed; Computer use governs ordinary actions on protected profiles too. Amends only the browser approval exception in 0238 item 3 retained by 0240 item 4 |
 | [0243](adr/0243-onepassword-connection-grants.md) | 1Password connection grants | proposed; live lookup in Vault and by authorized bots replaces linking items. Existing links with an origin inherit automatic connection grants. Amends 0237 and 0240 |
 | [0244](adr/0244-live-onepassword-logins-in-secure-forms.md) | Live 1Password Logins in secure forms | proposed; search by exact HTTPS origin and let the user submit a matching Login once. Amends 0243 |
+| [0245](adr/0245-live-dashlane-logins.md) | Live Dashlane logins | proposed; dedicated non-interactive account, live catalog and one-use secure forms only. Extends 0239, 0243 and 0244 |
 
 ## Adding an ADR
 

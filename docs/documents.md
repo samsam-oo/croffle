@@ -29,8 +29,9 @@
   for `/secrets` in [ADR 0237](adr/0237-vault-and-secure-forms.md),
   [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md),
   [ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md),
-  [ADR 0243](adr/0243-onepassword-connection-grants.md) and
-  [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md),
+  [ADR 0243](adr/0243-onepassword-connection-grants.md),
+  [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md) and
+  [ADR 0245](adr/0245-live-dashlane-logins.md),
   and for `/manage` in
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
   permission per bot in
@@ -1711,7 +1712,7 @@ references or example values. For example:
 /secrets {"op":"request","origin":"https://login.example.com","title":"Sign in","fields":[{"id":"password","label":"Password","kind":"password","target":"password"}],"allow_save":false}
 ```
 
-- For live 1Password lookup in a private direct chat, start with
+- For live 1Password or Dashlane lookup in a private direct chat, start with
   `/secrets {"op":"catalog"}`. It lists authorized connections as
   `{id,name}`. Add `provider_id` to list vaults, then `vault` to list
   items, keeping the earlier IDs. Both lists return `{id,label}`.
@@ -1732,13 +1733,13 @@ references or example values. For example:
   grants. An edit to an item or its provider changes the item ID.
   Scheduled searches require Computer use on Auto and return only
   saved items with automatic approval, never live Logins.
-- Interactive search also checks authorized 1Password connections for
-  Logins at that origin. Matches appear separately as `one_password`,
-  an array of `{name}` only. Never use these names or `catalog` IDs as
-  `item_id`. Live lookup is limited to 256 choices per request. Search
-  may trim live names further to fit the tool response. A reader failure
-  or omitted results set `one_password_unavailable:true`: the list may
-  be incomplete even if it contains no matches.
+- Interactive search also checks authorized 1Password and Dashlane
+  connections for logins at that origin. Matches appear separately as
+  `live_logins`, an array of `{name}` only. Never use these names or
+  `catalog` IDs as `item_id`. Live lookup is limited to 256 choices per
+  request. Search may trim live names further to fit the tool response.
+  A reader failure or omitted results set `live_logins_unavailable:true`:
+  the list may be incomplete even if it contains no matches.
 - For `request`, take a fresh default-browser snapshot in this turn.
   Copy the `target` strings in **Secure form targets** from one `form`
   only. Each must be a unique HTML input **name**, not a DOM ID alias,
@@ -1753,7 +1754,10 @@ references or example values. For example:
 - In an interactive turn the user can enter values once or approve one
   use of an eligible item with matching field IDs and kinds. A suggested
   match isn't consent. Omit `item_id` to let the user choose a live
-  1Password Login. The form checks for matches independently of search.
+  1Password or Dashlane login. The form checks independently of search.
+  For Dashlane, `username` is the login (`text`) or, if absent, the email
+  (`email`). Use `password` for the password and `otp` for a current code.
+  Never ask for service device keys or a master password.
   Manual entry needs no saved item.
   If `allow_save` is absent or false, there is **no save option** and
   the engine rejects saving. `true` permits opt-in for manual entries

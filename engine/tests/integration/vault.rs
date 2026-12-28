@@ -31,7 +31,17 @@ const SAVED: &str = "test-only-retained-value";
 const TOKEN: &str = "test-only-provider-token";
 const REFERENCE: &str = "op://example-vault/example-login/example-password";
 const BWS_REFERENCE: &str = "00000000-0000-4000-8000-000000000001";
-const PRIVATE: [&str; 6] = [ONCE, SAVED, TOKEN, REFERENCE, BWS_REFERENCE, "op://"];
+const DEVICE_KEYS: &str = "dls_test-only_fixture";
+const PRIVATE: [&str; 8] = [
+    ONCE,
+    SAVED,
+    TOKEN,
+    REFERENCE,
+    BWS_REFERENCE,
+    "op://",
+    DEVICE_KEYS,
+    "dl://",
+];
 
 fn private_free(text: &str) {
     assert!(

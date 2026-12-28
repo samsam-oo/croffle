@@ -9,7 +9,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::store::{self, Entry};
 use super::values::{self, Values};
-use super::{Field, Item, Provider, providers, validate_fields, validate_origin};
+use super::{Field, Item, Provider, StoredProvider, providers, validate_fields, validate_origin};
 use crate::{Fault, nodes::Hub};
 
 fn now() -> Result<i64, Fault> {
@@ -56,7 +56,9 @@ pub(super) fn granted(
     }
     match (&item.provider, provider) {
         (None, None) => {}
-        (Some(id), Some(provider)) if *id == provider.id && provider.bots.contains(&bot) => {
+        (Some(id), Some(provider))
+            if *id == provider.id && provider.allows_links() && provider.bots.contains(&bot) =>
+        {
             item.inherit_grant(provider);
         }
         _ => return None,
@@ -90,7 +92,12 @@ pub(crate) async fn eligible(
     let mut items = Vec::new();
     for row in rows {
         let item: Item = store::parse(&row.metadata)?;
-        let provider = row.provider.as_deref().map(store::parse).transpose()?;
+        let provider = row
+            .provider
+            .as_deref()
+            .map(store::parse::<StoredProvider>)
+            .transpose()?
+            .map(|stored| stored.provider);
         if let Some(item) = granted(item, provider.as_ref(), bot, origin, at) {
             items.push(item.public(row.public_id, row.provider_id)?);
         }
@@ -178,7 +185,11 @@ impl Access<'_> {
             Some(id) => Some(Entry::linked(&mut tx, id).await?),
             None => None,
         };
-        let provider: Option<Provider> = linked.as_ref().map(|(row, _)| row.parse()).transpose()?;
+        let provider = linked
+            .as_ref()
+            .map(|(row, _)| row.parse::<StoredProvider>())
+            .transpose()?
+            .map(|stored| stored.provider);
         let at = now()?;
         let item =
             granted(item, provider.as_ref(), self.bot, self.origin, at).ok_or(Fault::Forbidden)?;

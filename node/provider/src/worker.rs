@@ -118,7 +118,7 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Request> {
     let request: Request = serde_json::from_slice(bytes).ok()?;
     match (&request.reference, &request.browse) {
         (Some(_), None) => Some(request),
-        (None, Some(_)) if request.kind == "op" => Some(request),
+        (None, Some(browse)) if browse.valid_for(&request.kind) => Some(request),
         _ => None,
     }
 }
@@ -174,7 +174,8 @@ pub(super) async fn browse(entry: &Entry, config: &Config, browse: &Browse) -> O
         return None;
     }
     let listing: Listing = serde_json::from_slice(&response).ok()?;
-    (listing.valid(browse) && !listing.contains(config.get("token")?)).then_some(listing)
+    (listing.valid_for(&entry.schema.kind, browse) && !listing.contains(config.get("token")?))
+        .then_some(listing)
 }
 
 #[derive(Serialize)]
@@ -195,11 +196,18 @@ fn serve(node: bool) -> Option<()> {
         .build()
         .ok()?;
     let reply = if let Some(browse) = &request.browse {
-        let entry = registry.discoverable(&request.config, browse)?;
+        let entry = registry.discoverable(&request.kind, &request.config, browse)?;
         let Reader::Program { path, .. } = &entry.reader else {
             return None;
         };
-        let listing = runtime.block_on(browse::discover(path, &request.config, browse))?;
+        let listing = match request.kind.as_str() {
+            "op" => runtime.block_on(browse::discover_op(path, &request.config, browse)),
+            "dcli" => runtime.block_on(browse::dashlane::discover(path, &request.config, browse)),
+            _ => None,
+        }?;
+        if listing.contains(request.config.get("token")?) {
+            return None;
+        }
         let bytes = Zeroizing::new(serde_json::to_vec(&listing).ok()?);
         if bytes.len() > MAX_VALUE {
             return None;
@@ -228,13 +236,13 @@ pub fn run_worker(node: bool) -> ExitCode {
 }
 
 /// Operator-only example: no enumeration, no terminal input, no value or
-/// diagnostic output. Require an exact operator allowlist even for op/bws.
+/// diagnostic output. Require an exact operator allowlist for every CLI.
 pub async fn smoke() -> ExitCode {
     let Some(request) = read() else {
         return ExitCode::FAILURE;
     };
     let registry = Registry::load(false);
-    if matches!(request.kind.as_str(), "op" | "bw" | "bws")
+    if matches!(request.kind.as_str(), "op" | "dcli" | "bw" | "bws")
         && let Some(reference) = request.reference.as_deref()
         && let [entry] = registry.0.as_slice()
         && entry
@@ -268,6 +276,8 @@ mod tests {
             r#"{"kind":"op","config":{},"reference":"one","browse":null}"#,
             r#"{"kind":"op","config":{},"reference":null,"browse":{"action":"test"}}"#,
             r#"{"kind":"bws","config":{},"browse":{"action":"test"}}"#,
+            r#"{"kind":"op","config":{},"browse":{"action":"items","vault":"dashlane"}}"#,
+            r#"{"kind":"dcli","config":{},"browse":{"action":"items","vault":"aaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
             r#"{"kind":"op","config":{},"browse":{"action":"test","config":{}}}"#,
             r#"{"kind":"op","config":{},"browse":{"action":"vaults","vault":null}}"#,
             r#"{"kind":"op","config":{},"browse":{"action":"vaults","action":"test"}}"#,

@@ -831,7 +831,7 @@ downloads at runtime; this alone does not isolate its network.
 - **No egress.** For an engine without outbound access (then no AI
   account works, only node actions typed in chat, and no channel, push,
   or report endpoint), use the isolation
-  override `deploy/compose.isolated.yaml`. It disables all five downloads,
+  override `deploy/compose.isolated.yaml`. It disables all CLI downloads,
   cached commands and automatic Vault readers and changes the egress network,
   so stop the stack first when switching either way (volumes are kept), and
   pass the file on every later command:

@@ -259,7 +259,7 @@ image setting. Keep your project name, secrets and data volumes. The new
 `cli` volume starts fresh; it doesn't need the old download cache.
 
 The image contains no vendor CLIs. By default the first `up` downloads
-Codex, Claude Code, 1Password, Bitwarden Secrets Manager and Bitwarden
+Codex, Claude Code, 1Password, Dashlane, Bitwarden Secrets Manager and Bitwarden
 Password Manager CLIs from their publishers on supported platforms.
 [Disable downloads or retry a failure](#ai-engines-codex-and-claude-code).
 
@@ -686,7 +686,7 @@ production image. The first run takes several minutes to compile Rust
 dependencies into `cache/`. Development uses the same
 [first-run downloads](#ai-engines-codex-and-claude-code) in its own
 Compose project with a separate CLI cache. To skip all downloads, run
-`INSTALL_CODEX_CLI=0 INSTALL_CLAUDE_CLI=0 INSTALL_OP_CLI=0 INSTALL_BWS_CLI=0 INSTALL_BW_CLI=0 pnpm dev`. Pairing alone does
+`INSTALL_CODEX_CLI=0 INSTALL_CLAUDE_CLI=0 INSTALL_OP_CLI=0 INSTALL_DCLI_CLI=0 INSTALL_BWS_CLI=0 INSTALL_BW_CLI=0 pnpm dev`. Pairing alone does
 not require the installer.
 
 Pair a browser with `pnpm dev:pair`; it starts the database if needed,
@@ -1533,8 +1533,8 @@ default browser needed to submit forms. A node's browser can't replace it.
    entries but leaves the request pending. Choose **Open form** to reopen
    it before the request expires after five minutes.
 2. Choose a matching account and **Use once** to approve one submission.
-   The form checks [connected 1Password accounts](#external-providers)
-   for matching Logins, even if the bot didn't search first. Choosing
+   The form checks [connected 1Password and Dashlane accounts](#external-providers)
+   for matching logins, even if the bot didn't search first. Choosing
    one doesn't save it or grant future use. If the bot named a saved
    item, you can only use that item or cancel.
 3. Otherwise enter your values and choose **Submit to site**. A request
@@ -1574,7 +1574,7 @@ already sent or sign you out. Use the site's own controls to revoke
 sessions. Choose **Unlock** to resume; request a new form if needed.
 
 **To save a credential**, open Settings → Vault → **Add item**.
-For 1Password, [connect once instead](#external-providers).
+For 1Password or Dashlane, [connect once instead](#external-providers).
 Leave **Item type** on **Login** for a username and password. For other
 credentials, choose API key, SSH key, File, Secure note, One-time password
 or **Custom**. The type sets the starting fields for this item. Use
@@ -1628,7 +1628,8 @@ any you don't trust before upgrading. The lock state doesn't change.
 ##### External providers
 
 By default, non-isolated Compose and Dokploy
-offer 1Password (`op`) and Bitwarden Secrets Manager (`bws`) when installed.
+offer 1Password (`op`), Dashlane (`dcli`) and Bitwarden Secrets Manager
+(`bws`) when installed.
 Bitwarden Password Manager (`bw`) is downloaded too where supported, but
 needs an operator-provisioned, authenticated profile and exact allowlist.
 [Reader configuration](docs/security.md#external-vault-providers) on the
@@ -1638,21 +1639,47 @@ choose **Add provider**, check its location, enter the required credentials
 and grant access to the intended bots. Save the provider. Engine readers
 are available only to the original workspace.
 
-**1Password.** Use a service account limited to the vaults you want to
-share. Once connected, Settings → Vault lists items live across those
-vaults. Filter by title and open an item to see field labels and kinds.
-There's nothing to add, link or approve per item. Your authorized bots
-can also look up this metadata in private chats. Keep secrets out of
-names and labels: the AI can see them even for items you never linked.
+**Dashlane.** The [reader](docs/security.md#browsing-dashlane) needs
+Linux (`amd64` or `arm64`) with seccomp. You can use the app on any
+supported device. Use a dedicated account with only the logins you're
+willing to share with that host. **Service device keys contain
+the account's master password.** Even testing the connection can expose
+all its logins to that host. Dashlane doesn't support SSO or an OTP at
+every account login for non-interactive devices. Don't weaken your
+personal account to make this work.
 
-Before asking you to sign in, the bot can search for Logins whose website
+1. On a trusted computer, use the [official Dashlane CLI](https://cli.dashlane.com/install)
+   to run `dcli devices register "croffle"` and complete the
+   [registration challenge](https://cli.dashlane.com/personal/devices).
+   The CLI prints the keys once. Don't run the printed export command.
+2. In **Add provider**, choose **Dashlane**. Paste only the value
+   beginning with `dls_` into **Service device keys**, not the command,
+   quotes or a master password. Keep it out of chat, logs and `.env`.
+3. After saving, choose **Test connection**. Browse logins in Vault.
+   For a site match, save the full HTTPS website in
+   Dashlane, not just a domain. There's no saved Dashlane item or
+   unattended submission in croffle, even with **Computer use → Auto**.
+
+**1Password.** Use a service account limited to the vaults you want to
+share. The [reader host](docs/security.md#browsing-1password) can see
+an entire selected item while finding its fields.
+
+**Live lookup for both providers.** Settings → Vault lists items live
+across accessible vaults. Filter by title and open an item to see field
+labels and kinds. There's nothing to link. Authorized bots can look up
+this metadata in private chats, even for items you've never used.
+Keep secrets out of names and labels. **Test connection** doesn't prove
+access to a particular field. An exact reader allowlist permits testing
+but blocks browsing and live choices.
+
+Before asking you to sign in, the bot can search for logins whose website
 matches the exact HTTPS origin. It sees names, not passwords or field
 references. If a reader is unavailable, some accounts may be missing.
-Only you can select and submit a live Login in the secure form.
-The [reader host](docs/security.md#browsing-1password)
-may see the entire selected item while finding its fields. **Test
-connection** checks connectivity, not access to a particular field.
-An exact reader allowlist permits testing but blocks browsing.
+Only you can select and submit a live login in the secure form.
+
+**Upgrading with a custom reader named `dcli`?** That name now belongs
+to Dashlane. Move to a different custom kind and reconnect before
+upgrading. [Check the upgrade steps](docs/security.md#browsing-dashlane).
 
 **Before upgrading, review the bots on every 1Password connection.**
 In addition to live lookup, each gets automatic permission for **every
@@ -1677,6 +1704,9 @@ not a background check or a guarantee that a credential is still valid.
 and grant access to the intended bots. Before deleting the old connection,
 move its saved items or delete them. You can't recreate old 1Password
 links in the web app. Revoke the old credentials at the source.
+For Dashlane, register a new device and remove the old one in Dashlane.
+If the keys leaked, also change the master password and rotate exposed
+secrets. Removing a connection doesn't revoke a device or end sessions.
 
 See [security limits](docs/security.md#vault-and-secure-forms) and
 [the bot's instructions](docs/documents.md#agent-tool-secrets). Live
@@ -2817,7 +2847,7 @@ mounts the volume read-only. Only Codex and Claude Code go on the AI
 separate paths. Installation does not sign you in.
 
 `INSTALL_CODEX_CLI`, `INSTALL_CLAUDE_CLI`, `INSTALL_OP_CLI`,
-`INSTALL_BWS_CLI` and `INSTALL_BW_CLI` each default to `1`. Set any to
+`INSTALL_DCLI_CLI`, `INSTALL_BWS_CLI` and `INSTALL_BW_CLI` each default to `1`. Set any to
 `0` in `.env` or Dokploy Environment to disable that command even if
 cached. Apply changes with `up -d` or redeploy, not `restart`.
 
@@ -4781,7 +4811,7 @@ as the unprivileged node user. The engine listens on loopback only;
 reach it through an SSH tunnel or a trusted LAN address. The bundle ships
 the corresponding source of the AGPL engine and one local engine image
 shared by both services, without vendor CLIs. First boot sets
-all five CLI install flags to `0` in
+all CLI install flags to `0` in
 `/etc/croffle/engine.env`, so there are no CLI downloads or AI replies.
 This does not disable outbound networking. Building and booting the
 image have not been tested.

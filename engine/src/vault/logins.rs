@@ -1,4 +1,4 @@
-//! Live 1Password choices for one request. List only at discovery; inspect
+//! Live Login choices for one request. List only at discovery; inspect
 //! fields and resolve values only for the Login the paired user chose.
 
 use std::collections::BTreeMap;
@@ -49,10 +49,9 @@ impl Role {
         }
     }
 
-    // Only standard top-level Login fields, never a custom field with the
-    // same label. OTPs can be in sections, but must be unambiguous. Fields
-    // validation binds the reference to the requested vault/item/field and
-    // requires ?attribute=otp for a code.
+    // Only standard Login fields, never a custom field with the same label.
+    // Reader-specific validation binds each reference to the requested item
+    // and field, and requires a generated code for OTPs.
     fn reference(self, listing: &Listing) -> Option<&str> {
         let mut matches = listing.entries.iter().filter(|row| match self {
             Self::Username => {
@@ -121,7 +120,7 @@ pub(crate) async fn logins(
     let mut found = BTreeMap::new();
     let discover = async {
         let mut calls = stream::iter(connections)
-            .map(|(id, _)| async move {
+            .map(|catalog::Connection { id, .. }| async move {
                 let listing =
                     providers::browse(pool, nodes, device, epoch, Some(bot), &id, query).await;
                 (id, listing)
@@ -145,8 +144,8 @@ pub(crate) async fn logins(
 
     // Earlier successes may have been revoked while another reader ran.
     // Recheck the device, epoch and all grants together in connection order.
-    for (revision, name) in catalog::connections(pool, nodes, device, epoch, bot).await? {
-        let Some(entries) = found.remove(&revision) else {
+    for connection in catalog::connections(pool, nodes, device, epoch, bot).await? {
+        let Some(entries) = found.remove(&connection.id) else {
             continue;
         };
         for choice in entries {
@@ -156,7 +155,7 @@ pub(crate) async fn logins(
             }
             result
                 .entries
-                .push(Login::new(choice, &revision, &name, origin, bot, &fields)?);
+                .push(Login::new(choice, &connection, origin, bot, &fields)?);
         }
     }
     Ok(result)
@@ -165,22 +164,21 @@ pub(crate) async fn logins(
 impl Login {
     fn new(
         choice: Choice,
-        revision: &str,
-        connection: &str,
+        connection: &catalog::Connection,
         origin: &str,
         bot: i64,
         fields: &[Field],
     ) -> Result<Self, Fault> {
         Ok(Self {
             item: Item {
-                id: format!("op:{}", store::random::<16>()?),
-                name: format!("{} · {connection}", choice.label),
+                id: format!("{}:{}", connection.kind, store::random::<16>()?),
+                name: format!("{} · {}", choice.label, connection.name),
                 origin: origin.into(),
                 fields: fields.to_vec(),
                 bots: vec![bot],
                 approval: "ask".into(),
                 expires_at: None,
-                provider: Some(revision.into()),
+                provider: Some(connection.id.clone()),
             },
             locator: choice.id,
             title: choice.label,

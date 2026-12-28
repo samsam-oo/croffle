@@ -40,6 +40,13 @@ impl Catalog<'_> {
     }
 }
 
+#[derive(sqlx::FromRow)]
+pub(super) struct Connection {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
 // Discover grants, not availability. Neither the sealed configuration nor a
 // live node connection is needed to list the bot's authorized connections.
 pub(super) async fn connections(
@@ -48,18 +55,18 @@ pub(super) async fn connections(
     device: i64,
     epoch: i64,
     bot: i64,
-) -> Result<Vec<(String, String)>, Fault> {
+) -> Result<Vec<Connection>, Fault> {
     Auth::new(pool.clone()).check(device, Kind::Device).await?;
     let mut tx = store::authorized(pool, device).await?;
     require_unlocked(&mut tx, epoch).await?;
     let local = nodes.engine_providers()
         && crate::accounts::for_pool(pool).is_some_and(|account| account.is_primary());
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT i.public_id, p.name FROM croffle.vault_index i \
+    let rows: Vec<Connection> = sqlx::query_as(
+        "SELECT i.public_id AS id, p.name, p.kind FROM croffle.vault_index i \
          CROSS JOIN LATERAL jsonb_to_record(i.metadata::jsonb) \
-             AS p(kind text, name text, node bigint, bots bigint[]) \
+             AS p(kind text, name text, node bigint, bots bigint[], dashlane boolean) \
          JOIN croffle.bots b ON b.id = $1 AND b.id = ANY(p.bots) \
-         WHERE i.kind = 'provider' AND p.kind = 'op' AND ( \
+         WHERE i.kind = 'provider' AND (p.kind = 'op' OR (p.kind = 'dcli' AND p.dashlane)) AND ( \
              (p.node IS NULL AND $2) OR EXISTS ( \
                  SELECT 1 FROM croffle.devices d \
                  JOIN croffle.node_grants g ON g.node_id = d.id \
@@ -74,8 +81,8 @@ pub(super) async fn connections(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    for (_, name) in &rows {
-        guard::check(name).map_err(|_| Fault::Unavailable)?;
+    for row in &rows {
+        guard::check(&row.name).map_err(|_| Fault::Unavailable)?;
     }
     Ok(rows)
 }
@@ -100,8 +107,8 @@ pub(crate) async fn catalog(
             let rows = connections(pool, nodes, device, epoch, bot).await?;
             return Ok(options.page(
                 rows,
-                |(_, name)| name,
-                |(id, name)| json!({"id":id,"name":name}),
+                |row| &row.name,
+                |row| json!({"id":row.id,"name":row.name}),
             ));
         }
         (Some(id), None, None) => (id, Browse::Vaults),

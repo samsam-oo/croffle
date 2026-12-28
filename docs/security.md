@@ -284,7 +284,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Node screen link | `open` is answered with `close` unless the effective scopes include `screen` and either `CROFFLE_VNC_PORT` names a port or, on macOS or Windows, the variable is unset (Node built-in screen rows below). A set but invalid `CROFFLE_VNC_PORT` (empty, not UTF-8, not a port) answers every `open` with `close`, with no fallback. With a port the node connects only to that port on `127.0.0.1` (5 s limit) and answers `opened`. One stream at a time; a second `open` gets `close`. RFB bytes are relayed both ways in chunks of at most 65536 bytes and never logged; ending the session or dropping the stream closes the local connection. |
 | macOS installer | `node/install-macos.sh` ([ADR 0069](adr/0069-cua-driver-bundled-with-the-macos-node.md), proposed; not run on a Mac): no arguments, macOS 14 or later, never as root and never `sudo`. It runs from a checkout only and downloads the pinned release URL with `/usr/bin/curl` (`https` only, also for redirects) into a private temporary directory, and only when it has to install the app. The archive must match the pinned SHA-256 and a listing check (only regular files and directories below its top directory, no `.`, `..`, absolute, duplicate, or unusual names) before only `CuaDriver.app`, `LICENSE`, and `THIRD_PARTY_NOTICES.md` are extracted, into a staging directory inside `/Applications`; system tools run by absolute path. The staged app must pass the same signing requirement as `--computer-use` with identifier, executable, and version 0.78.0, and is moved to `/Applications/CuaDriver.app` by one `rename(2)` into an exclusively created empty directory, then checked again. An existing app there is kept only if it passes that requirement at 0.78.0 or later; anything else is never replaced, moved, or deleted. Notices go to `~/Library/Application Support/croffle/cua-driver-rs-0.78.0/`. It runs `lsregister -f` on the app, then `cargo install --locked --force` with a fresh temporary target directory. It runs no Cua Driver code, pairs nothing, asks for or changes no macOS permission, Gatekeeper, or quarantine setting, and edits no shell profile or `PATH`. Trust rests on the pinned hash (download) and Cua AI's Developer ID (any app it keeps). |
 | Node installer | `image/install.sh --source <file\|https-url> --sha256 <64-hex> [--bin-dir <dir>]` (Linux and macOS): both arguments are mandatory and there is no default download location. The file is copied or downloaded (`https` only, TLS verified, `https`-only redirects; plain `http`, `file`, other schemes, and URLs with credentials are refused) into a private temporary directory, checked for size (at most 256 MiB), SHA-256, and executable format (ELF on Linux, Mach-O on macOS), and renamed atomically to `<bin-dir>/croffle` with mode 0755 (default `$HOME/.local/bin`, or `/usr/local/bin` for root). It never pairs, starts, installs a service, or edits `PATH` or profiles. The hash protects the binary, not the script: piping a downloaded script into `sh` runs whatever the server sent, so download it, read it, then run it. |
-| VM image | `image/build.sh` builds a NoCloud seed for a Debian 13 cloud image from a clean commit: `artifacts` (Docker, network, operator machine) builds the node and one local engine image for both services (`images/engine.tar`, no vendor CLIs), pulls PostgreSQL and Caddy by digests from an operator-reviewed pins file, and adds the commit's source archive and licenses; `seed` (offline, deterministic) writes `SHA256SUMS` and a `user-data` that pins its hash, the first-boot script, and one SSH public key (password login and root login off); `iso` packs it. First boot (root, once) verifies the manifest hash and every file (no unlisted, missing, symbolic-link, special, or out-of-tree files). It requires exactly three image archives: the shared engine, PostgreSQL and Caddy. Even a manifest-listed extra image is rejected. It generates fresh engine secrets on the VM into `/etc/croffle/engine.env` (0600), loads the bundled images, and starts the stack on `127.0.0.1` with `--no-build --pull never`, empty `CROFFLE_AI` and all five CLI install flags set to `0` (no CLI downloads or AI replies; default egress remains). It installs `/usr/local/bin/croffle` for a system user `croffle-node` (not in the `docker` group) with `/var/lib/croffle-node/{work,state}` (0700) and the wrapper `croffle-node-session`, which runs `croffle node` as that user with a fixed environment (`CROFFLE_NODE_SCOPES=shell,files`); it never pairs or starts the node and installs no VNC server or Cua Driver. Only Compose startup is offline: cloud-init installs `docker.io` and `docker-compose` from apt's signed repositories. |
+| VM image | `image/build.sh` builds a NoCloud seed for a Debian 13 cloud image from a clean commit: `artifacts` (Docker, network, operator machine) builds the node and one local engine image for both services (`images/engine.tar`, no vendor CLIs), pulls PostgreSQL and Caddy by digests from an operator-reviewed pins file, and adds the commit's source archive and licenses; `seed` (offline, deterministic) writes `SHA256SUMS` and a `user-data` that pins its hash, the first-boot script, and one SSH public key (password login and root login off); `iso` packs it. First boot (root, once) verifies the manifest hash and every file (no unlisted, missing, symbolic-link, special, or out-of-tree files). It requires exactly three image archives: the shared engine, PostgreSQL and Caddy. Even a manifest-listed extra image is rejected. It generates fresh engine secrets on the VM into `/etc/croffle/engine.env` (0600), loads the bundled images, and starts the stack on `127.0.0.1` with `--no-build --pull never`, empty `CROFFLE_AI` and all CLI install flags set to `0` (no CLI downloads or AI replies; default egress remains). It installs `/usr/local/bin/croffle` for a system user `croffle-node` (not in the `docker` group) with `/var/lib/croffle-node/{work,state}` (0700) and the wrapper `croffle-node-session`, which runs `croffle node` as that user with a fixed environment (`CROFFLE_NODE_SCOPES=shell,files`); it never pairs or starts the node and installs no VNC server or Cua Driver. Only Compose startup is offline: cloud-init installs `docker.io` and `docker-compose` from apt's signed repositories. |
 | Web client | Served by the engine (Engine web UI) and talking only to its own origin with path-only URLs: `POST /api/pair`, then the device key only in `Authorization: Bearer` for `/api/bots`, `/api/nodes`, `/api/devices`, `/api/ai`, and the other device routes, and only in the first binary `Authenticate` frame of `/ws`, the screen relay, the browser viewer, and AI screenshots in chat. Page addresses can name Friends (including a public friend address in a `#friend=` fragment), Join room, a shared room by ID, a Settings page name, alone, with the engine's own ID of the entry open there and a fixed tab, panel, or part name, or with a fixed item ID; the bot numbers of a new chat; or a chat number, alone or with a message's event cursor or the node and bot numbers of the screen or browser shown. They never hold a title, label, text, search, form value, key, web page a browser shows, or an outside service's ID, and give no access without a device key. They have no query, except the bot numbers of a new chat (`/chats/new?bots=7,3`), never its draft text. A pending confirmation is not in the address, and opening an address never confirms, submits, sends, takes control, or starts a sign-in. A `#pair=` fragment is taken from the address bar and history once, before the first render, and submitted automatically at most once (also under React StrictMode); further [profile submissions and retries](#pairing-with-a-profile) require user action; the pairing field takes a bare 64-hex token or a link on the same origin, and links to other origins are refused. With a stored key, a link is redeemed only after the user agrees to replace it. Every `POST /api/pair` sends `"kind":"device"`, and the answer must be kind `device`; a node link is refused by the engine like an invalid, used, or expired token, shown with one generic message for all of these, and stays unused. Before any `POST /api/pair`, including one from a `#pair=` link, the client reads its key store (retrying once); a store that still fails (a locked credential store, corrupt stored data) blocks pairing with a fixed message and the token is not sent, and a key found on the retry is kept instead. If saving the new key fails after redemption, or the user disconnects while it is in flight, the client revokes the new device with its own key (`POST /api/devices/{id}/revoke`) and keeps any earlier pairing; if that revoke fails, for example without network, the message says that the new device may still have access and to revoke it from a paired device. `/ws` frames are bounded to 64 KiB both ways and decoded with the schema rules; IDs and cursors are exact `bigint`s, and JSON numbers a double cannot hold exactly are refused. It reconnects with backoff from 1 s doubling to 30 s, resumes from its last cursor, pings after 25 s of silence, and treats 60 s of silence as a dead socket; it polls nodes and devices every 15 s while online and reloads bots on a bot event. Events live in memory only (at most 5000); earlier events of the open conversation come from `POST /api/chat/history` as the reader nears the top, in a bounded window whose pages far from the reader are dropped and loaded again with `after` on the way back down, and are never written to storage; each AI reply is built per session from the replayed and live `ai_started`, `ai_delta`, `assistant_part`, and `assistant` events, so every device sees it grow, and a finished reply replaces its deltas, which are then dropped from memory (stopped or failed turns keep theirs, with a fixed "stopped" or "failed" note; `ai_fallback` shows as a line naming what the reply switched to, without the account's ID). Send stays available during a reply; while a turn is open, Stop sits beside Send and posts `POST /api/ai/cancel` with the running turn's `ai_started` cursor (a `409` means the turn already ended), never a queued one. When the 5000-event cap is reached, the oldest events go first, except an open turn's `ai_started` and its pieces, so the live reply stays whole and Stop keeps working; an ended turn is evicted together with its pieces and final event, and only when open turns alone exceed the cap are their oldest pieces, then starts, dropped. `ai_tool` events show as one line naming the action in fixed words, without the internal command, the bot, or the node; it opens only when there is more to read, such as a shell command (hidden characters revealed) and its output, a file's path and the contents written, or the reason of a failure ([ADR 0081](adr/0081-tool-steps-in-plain-words.md), proposed), and approvals the agent requested still show the action and name it as the requester. Ordinary user and bot messages, live, streaming, and replayed, show a limited Markdown subset (bold, italic, strikethrough, inline and fenced code, quotes, lists, headings, ordinary line breaks kept); HTML in a message is never interpreted, images written in Markdown are never loaded, only absolute `http` and `https` URLs become links, and hidden characters are still spelled out (for example U+200B). Commands, approvals, tool calls and their output, and channel messages stay literal text. Copy message and Quote reply keep the source Markdown with hidden characters spelled out; Copy message link copies only the message's address on this origin (see Message links under [M4 app and device keys](#m4-app-and-device-keys)); and the composer's formatting tools only edit the draft, which is sent exactly as typed. `settings_changed` events are never shown in chat; they refresh open settings. Chat text is never sent to a channel: `/say` and `/react` typed by the user are ordinary chat for the AI. Actions appear when the engine confirms them. `unauthorized` or `forbidden` on the socket, or `unauthorized` from the API, clears the stored key and every event and returns to pairing; "Disconnect" (after confirmation) clears this device's stored key without revoking it. Revoking a device in Settings → Devices, or a node there or in Settings → Nodes, asks for confirmation. The device list shows active devices and nodes only, renders the engine's address, label, and times as plain text, and claims no online state; a revoked entry leaves the list ([ADR 0042](adr/0042-device-list-details.md), proposed). Errors shown are fixed messages. The key is held in memory while the app runs and is never rendered or logged. Except in the Mac and Windows apps (Desktop preferences), the light/dark choice is kept only in `localStorage` entry `croffle.theme`, a resized chat list's width only in `croffle.pane-widths`, clamped so the conversation keeps at least 23rem, and Compact Mode turned off only in `croffle.compact-chats` (Device key storage). Unread counts of the chat list live in the page's memory only and are never sent to the engine ([ADR 0103](adr/0103-compact-mode-for-the-chat-list.md), proposed). A "Model for this chat", "Effort for this chat", or "Fast mode for this chat" choice is kept only in the page's memory, per pairing and session, while the provider of the bot's first step still matches; it is sent only in that chat's `SendChat` frames, never written to a setting, browser storage, or the URL, and is lost on reload. |
 | Device key storage | The device key is stored by platform: in the native shell only the OS credential store, on macOS a private file (see Native shell below); in a browser that is a secure context with Web Crypto and IndexedDB (`https`, `localhost`, loopback addresses) the key is sealed with AES-GCM (256-bit key, 96-bit random IV, fixed associated data) under a non-extractable wrapping key generated anew on each save, both kept in IndexedDB database `croffle`, store `credentials`; elsewhere, for example plain `http` on a LAN address, the bare key in `localStorage` entry `croffle.device-key`. A key left in `localStorage` from an insecure visit moves into IndexedDB when the origin later offers Web Crypto. A store that fails, or holds a missing wrapping key, ciphertext that does not decrypt, or a value that is not a 64-hex key, is an error ("pair this device again"), never a reason to use another store. Clearing removes the key from IndexedDB and `localStorage`. `sessionStorage` is not used. Apart from the [notification choices](#notifications), the only other stored entries are Compact Mode of the chat list, `localStorage` `croffle.compact-chats` (`false` while it is off, removed when it is turned on; [ADR 0103](adr/0103-compact-mode-for-the-chat-list.md), proposed), the theme choice, `localStorage` `croffle.theme` (`light` or `dark`), written only when the user switches the theme, and the chat list's desktop width, `localStorage` `croffle.pane-widths`, a JSON object with only the field `roster` (positive integer CSS pixels), written only when the divider is moved or reset and removed on a reset ([ADR 0043](adr/0043-resizable-workspace-panes.md), proposed; a `screen` field from before [ADR 0071](adr/0071-nodes-in-settings-and-a-floating-screen.md) is ignored). None is sent to the engine, all are kept when the key is cleared, and a missing or invalid value, or refused storage, falls back to the defaults. In the Mac and Windows apps these three choices are not in web storage but in the app's own file (see Desktop preferences below). |
 | App services | `channel` events are never shown; the app skips one an older engine still sends (see Channel messages). The agent's channel tool calls show as one line naming the platform's room ("Sending to Slack room…", "Sent to Slack room", "Reacted in Discord room", "Read Slack room"), without the internal command; it opens only when there is more to read, such as the text sent, the reason of a failure, or `/recent` output, which is marked "External, untrusted". Channel outcomes and fault codes, including those logged before M6, are shown as fixed messages (for example "Not sent. The linked room changed since the approval." for `conflict`). The app offers no user `/say` or `/react` command. The telemetry question appears once per workspace while `asked` is false, with the switch on; its answer is posted with `first:true`. Only after an answered, enabled preference on an engine with a report endpoint does a page send one `app_open` per load and, on the first `error` or `unhandledrejection` event, re-read the preference and send one `app_crash` without any detail of the error. An opt-out stops reporting at once in that page and, through a `BroadcastChannel`, in its other tabs; other devices read the preference again when they become visible, and the engine checks it on every report anyway. Settings offer the telemetry switch and, separately, [notifications on this device](#notifications). Since M6 Settings also list the AI accounts (metadata only: label, provider, status, reported account label), add an account (which starts its CLI sign-in), sign in again, check, cancel a sign-in, remove an account after an inline confirmation, and set each bot's ordered account and model steps ([ADR 0034](adr/0034-ordered-account-and-model-steps.md)). The sign-in link (shown only when `https` without user information, port, or fragment, opened in a new tab with `noreferrer noopener`) and the Codex device code are held only in the dialog's memory on the starting device while the sign-in waits, and dropped when it ends or the dialog closes; a pasted Claude Code code goes through a masked field without autocomplete that is cleared at once; none of them reaches a URL, storage, a log, or chat. A `settings_changed` event reloads the telemetry or AI section without overwriting unsaved edits (the dialog says another device changed it). The "Add node" dialog asks `POST /api/nodes/pair` for a one-time link and shows install-and-pair lines per OS that never contain the link, token, or origin: the node reads the link from the clipboard on stdin or at its own prompt, so it stays out of shell history and the process list. The link lives only in the dialog's memory and is dropped when the dialog closes, the link expires, or a node pairs; a loopback origin is flagged as reaching only an engine on the same computer. Clipboard history or sync can still keep the link, and a substituted clipboard could pair the node with another engine (the node prints the origin it paired with). |
@@ -619,15 +619,17 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0237](adr/0237-vault-and-secure-forms.md),
 [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md),
 [ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md),
-[ADR 0242](adr/0242-browser-action-approvals.md) and
-[ADR 0243](adr/0243-onepassword-connection-grants.md) (all proposed)
+[ADR 0242](adr/0242-browser-action-approvals.md),
+[ADR 0243](adr/0243-onepassword-connection-grants.md),
+[ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md) and
+[ADR 0245](adr/0245-live-dashlane-logins.md) (all proposed)
 
 - **Device access.** Use an active paired device in the right workspace
   over HTTPS or loopback. The engine uses its [ingress](#implementation-boundaries)
   checks, not a URL supplied by the bot. No queries; responses use
   `no-store`. `GET` and `POST /api/vault` list or change items and
   providers, never returning values, credentials or references, including
-  when [browsing](#browsing-1password).
+  when browsing [1Password](#browsing-1password) or [Dashlane](#browsing-dashlane).
   `GET` and `POST /api/vault/requests` list pending forms
   and accept a decision by ID. Both POST limits are 256 KiB. None of
   these routes is a bot tool.
@@ -639,6 +641,8 @@ rules are in the [implementation table](#implementation-boundaries).
   upgrading.** Its bots can look up metadata even for unlinked items
   and can now use existing links with an origin even
   if the item previously required approval or excluded those bots.
+  If you named a custom reader `dcli`, [move it to a new kind](#browsing-dashlane)
+  before upgrading. Update the engine, web client and reader nodes together.
   The upgrade also drops reusable template definitions once, without
   changing saved fields, local values or external references.
 - **Lock.** `POST /api/vault` with `op` set to `lock` suspends secure
@@ -805,7 +809,7 @@ The requesting bot supplies the title and labels.
 
 **Compose defaults.** Production, development and Dokploy set
 `CROFFLE_MANAGED_VAULT_CLI=1` on the engine. With `CROFFLE_VAULT_PROVIDERS`
-**unset**, the engine offers `op` and `bws` independently when installed
+**unset**, the engine offers `op`, `dcli` and `bws` independently when installed
 under `/opt/croffle/cli/vault/bin`. These defaults have no operator
 reference allowlist. Limit the source account's access or set an explicit
 list below. No account is connected or bot granted access by installation.
@@ -823,6 +827,7 @@ configuration, **not a secret store**. Put only nonsecret references in
 ```json
 [
   {"kind":"op","program":"/opt/croffle/cli/vault/bin/op","allow":["op://Work/Example/password"]},
+  {"kind":"dcli","program":"/opt/croffle/cli/vault/bin/dcli"},
   {"kind":"vault","address":"https://vault.example.com","allow":["apps/example#password"]},
   {"kind":"acme","program":"/opt/bin/reader","fields":[{"id":"key","label":"Access key","kind":"api_key"}],"allow":["example/login"]}
 ]
@@ -851,8 +856,9 @@ configuration, **not a secret store**. Put only nonsecret references in
   browser into a submission target.
 - **In Settings → Vault**, refresh the list, check the provider and
   location, enter the credentials and grant access to the intended bots.
-  Only an explicit reference on an item can be resolved. No background
-  inventory query, sync, import, cached copy or automatic fallback.
+  Resolve only explicit saved references or fields from a live login
+  chosen for one submission. No background inventory query, sync or
+  import into croffle, cached copy or automatic fallback.
   The app can't pick a program or change a provider's kind, host or
   setup fields. Choose least privilege at the source; protect the host's
   configuration and installation paths from other users and bots.
@@ -860,7 +866,7 @@ configuration, **not a secret store**. Put only nonsecret references in
   kind. Treat changing it as a credential change: disconnect first,
   then reconnect with credentials scoped to the new destination.
 - **`allow`** is required for `bw`, `keychain` and every custom reader;
-  optional for `op`, `bws` and `vault`. When present it must list one
+  optional for `op`, `dcli`, `bws` and `vault`. When present it must list one
   or more distinct, exact, case-sensitive references, no wildcards.
   Use at most 2,048 UTF-8 bytes per reference and no control characters.
   A saved reference doesn't prove the host will permit or resolve it.
@@ -876,6 +882,7 @@ allowlist and grants before renewing credentials outside croffle.
 | Kind | Operator setting besides `kind` and `allow` | Credential in Vault | Reference per field |
 |---|---|---|---|
 | `op` (1Password) | `program` | Service account token | `op://vault/item/field` or `op://vault/item/section/field`; `?attribute=otp` for a code or `?ssh-format=openssh` for an SSH key |
+| `dcli` (Dashlane) | `program`, Linux reader only | Service device keys | Live only; no saved references |
 | `bw` (Bitwarden) | `program`, absolute `data_dir` for an authenticated CLI profile | CLI session key | `UUID/username`, `UUID/password` or `UUID/totp` |
 | `bws` (Bitwarden Secrets Manager) | `program`, US cloud only, local state disabled | Access token | Secret UUID |
 | `vault` (HashiCorp Vault) | `address`: exact HTTPS origin, no trailing slash, publicly trusted certificate, no redirects | Token | KV v2 `mount/path#field` |
@@ -893,7 +900,8 @@ required CLI yourself and restart the node after changing configuration.
 #### Browsing 1Password
 
 With Vault unlocked, Settings → Vault lists live items across accessible
-vaults. Each test or browse request targets one saved `op` provider.
+vaults. Each test or browse request targets one saved `op` or
+[`dcli`](#browsing-dashlane) provider.
 For example, `POST /api/vault` with
 `{"op":"browse_provider","epoch":7,"id":"<PROVIDER_ID>","browse":{"action":"test"}}`.
 Use the current overview's epoch and public provider ID. The client can't
@@ -912,8 +920,8 @@ granted on this provider. No fallback to a different host.
 
 The response is `{"entries":[...]}`. Each entry has `id` and `label`;
 fields also have a Vault `kind`. The app shows field labels and kinds,
-not values or references. Use the 26-character ASCII alphanumeric vault
-and item IDs from the preceding list, not search text.
+not values or references. Use IDs from the preceding list, not search
+text. For 1Password these are 26-character ASCII alphanumeric IDs.
 `test` runs `op vault list --format=json` but discards the names in
 the worker. An exact `allow` list permits `test` but blocks **all**
 browsing, including field discovery by ID.
@@ -937,13 +945,85 @@ linked, imported or granted for future use. A reader failure can leave
 the list incomplete. See proposed
 [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md).
 
-The reader disables CLI caching and filters output in its worker. Allow
+The 1Password reader disables CLI caching and filters output in its worker. Allow
 up to 15 seconds and 512 KiB of CLI output per call, with a 64 KiB limit
 on the resulting listing. Oversized lists fail rather than returning a
 partial page. **`op item get` can emit the entire selected
 item, including values**, inside that process boundary. Discovery doesn't
 request a code or reveal concealed fields. Raw CLI output and diagnostics
 stay out of responses, logs and bot tools.
+
+#### Browsing Dashlane
+
+**Upgrade:** `dcli` is now reserved. If you used it for a custom reader,
+rename that kind in the operator configuration, reconnect under the new
+name and move the items by re-entering their references. Do this before
+upgrading: a custom `fields` definition for `dcli` can invalidate the
+whole reader list. Only new Dashlane connections are marked as such in
+authenticated metadata. Old custom connections and links don't become
+Dashlane accounts or inherit any new rights.
+
+**Use a dedicated account and a trusted Linux reader.** Follow
+[registration](../README.md#external-providers) on a private terminal.
+Dashlane's [service device keys](https://github.com/Dashlane/dashlane-cli/blob/v6.2652.0/src/command-handlers/devices.ts)
+encode the login, device secret and **master password** in Base64, not
+encryption. This isn't a read-only token scoped to particular logins.
+Limit what the account can access at the source. Non-interactive devices
+don't support SSO or OTP on every Dashlane sign-in. This is separate
+from generating a one-time code for a destination site.
+
+Enter the single printable ASCII value `dls_<access-key>_<payload>`
+without whitespace in **Service device keys** (`token`, `api_key`).
+Only the isolated CLI invocation receives `DASHLANE_SERVICE_DEVICE_KEYS`
+in its environment. Don't export it to the engine, installer, node or
+AI process. Protect terminal history, clipboard, process environments,
+temporary storage and backups. If exposed, revoke the device in Dashlane,
+change the master password, review account activity and rotate affected
+secrets. Disconnecting in croffle or rotating its Vault key isn't enough.
+
+The client can run on any supported OS. Run the engine or standalone
+node reader on Linux (`x86_64` or `aarch64`) under a dedicated OS account.
+The vendor [CLI](https://github.com/Dashlane/dashlane-cli/blob/v6.2652.0/src/modules/crypto/keychainManager.ts)
+tries to save a local key even with service credentials. The reader
+disables D-Bus access to the session keyring and uses seccomp to deny
+kernel keyring operations. The host must let the worker install this
+filter. Changing `HOME` alone wouldn't isolate the system keychain on
+macOS or Windows. Each invocation uses a fresh private directory.
+The CLI can download the vault into its own temporary
+[database](https://github.com/Dashlane/dashlane-cli/blob/v6.2652.0/src/modules/database/connectAndPrepare.ts).
+Cleanup isn't secure erasure. Don't share a desktop profile or rely on
+an offline copy. Allow working space and network access on each read.
+
+**Even Test connection can expose every login to the reader.** The
+[vendor's JSON output](https://github.com/Dashlane/dashlane-cli/blob/v6.2652.0/src/command-handlers/passwords.ts)
+from `dcli password -o json` can include passwords, notes and OTP seeds.
+With an exact `allow` list, `test` is the only permitted browse action.
+You can't list or choose logins. The operator can still check a single
+allowed field as described below. The list doesn't limit what the CLI
+can see. The worker filters results
+before returning them. More than 512 KiB of CLI output fails the call
+before paging or title filtering, rather than returning a partial list.
+Never capture raw output for diagnosis.
+
+The [browse operations](#browsing-1password), lock, access and consent
+rules apply to both providers. Dashlane presents a single vault named
+**Dashlane** (ID `dashlane`). Missing or unusable titles appear as
+**Untitled login**. Give each login a distinct nonsecret title before
+choosing between accounts. Item IDs are uppercase hyphenated UUIDs
+without braces. Private field references use `dl://<UUID>/` followed by
+`login` or, if absent, `email` (both map to `username`), `password` or
+`otp`. The reader requests a fresh code with a separate CLI call
+only when resolving `otp`. It never submits a seed.
+Neither the app nor the bot gets those references.
+
+For a live choice the website must specify HTTPS and match the exact
+origin. A bare domain isn't enough. The reader uses the item's positive
+`modificationDatetime` as its version, not a hash of the values. The
+paired form uses a request-local choice ID, not the catalog UUID.
+Neither a name nor an ID lets a bot submit a live login. An incomplete
+lookup (`live_logins_unavailable`) isn't proof that no account matches.
+There's no Dashlane equivalent of a previously linked 1Password item:
+no saved links, automatic grant or scheduled submission.
 
 #### Other reader considerations
 
@@ -952,17 +1032,17 @@ authenticated CLI profile outside the CLI volume. For Compose, mount it
 privately into `engine` only, accessible to the engine user. Include
 `{"kind":"bw","program":"/opt/croffle/cli/vault/bin/bw","data_dir":"/var/lib/bitwarden","allow":["11111111-1111-4111-8111-111111111111/password"]}`
 in the explicit array, substituting the absolute in-container profile
-path and exact references. Include `op` and `bws` explicitly if still
+path and exact references. Include `op`, `dcli` and `bws` explicitly if still
 needed. Supply a live session key in Vault. The profile can be stale; croffle
 doesn't sign in, refresh it or renew credentials. Built-in
 CLIs receive tokens or session keys in their process environment.
-Bitwarden UUIDs and 1Password vault and item IDs can appear in process
+Bitwarden and Dashlane UUIDs and 1Password vault and item IDs can appear in process
 arguments. A reader may see more
 than one field, for example a whole KV record before selecting the
 requested string. Provider-side caches and audit logs are outside
 croffle's control.
 
-**Optional live check (`op`, `bw`, `bws` only).** Use a disposable
+**Optional live check (`op`, `dcli`, `bw`, `bws` only).** Use a disposable
 operator-owned test account, never production secrets. In a trusted
 checkout, set `CROFFLE_VAULT_PROVIDERS` for the check alone to a JSON
 array with exactly one CLI reader. Its `allow` array must contain only
@@ -970,8 +1050,11 @@ the exact test reference. Terminal input is refused. Pipe one JSON object
 privately to `cargo run --quiet --locked -p croffle-provider --example smoke`
 on stdin:
 `{"kind":"op","reference":"op://Test/Example/password","config":{"token":"<TEST_TOKEN>"}}`.
-For `bws` use the test secret UUID; for `bw` use a supported UUID/field
-and `session` instead of `token`. Keep real inputs out of command lines,
+For `dcli` use `dl://<UUID>/password` (or `login`, `email` or `otp`)
+with the uppercase, unbraced test UUID and service device keys in `token`.
+The [Dashlane reader limits and risks](#browsing-dashlane) apply even
+to this check. For `bws` use the test secret UUID; for `bw` use a supported
+UUID/field and `session` instead of `token`. Keep real inputs out of command lines,
 shell history, files and logs. This makes a real read; success is exit
 status 0 for a nonempty, well-formed field. It doesn't display or compare
 the value or exercise a browser or site login.
@@ -2544,11 +2627,12 @@ login, AI settings, Settings, AI runs, Actions and approvals).
 - **First-run installation.** `engine` and `cli` run in separate
   containers from the same image, which contains no vendor CLIs
   ([0227](adr/0227-first-run-ai-clis.md),
-  [0228](adr/0228-one-engine-image.md) and
-  [0239](adr/0239-one-cli-installer.md), proposed).
+  [0228](adr/0228-one-engine-image.md),
+  [0239](adr/0239-one-cli-installer.md) and
+  [0245](adr/0245-live-dashlane-logins.md), proposed).
   Compose waits for the one-shot `cli` installer to finish successfully.
   `INSTALL_CODEX_CLI`, `INSTALL_CLAUDE_CLI`, `INSTALL_OP_CLI`,
-  `INSTALL_BWS_CLI` and `INSTALL_BW_CLI` are
+  `INSTALL_DCLI_CLI`, `INSTALL_BWS_CLI` and `INSTALL_BW_CLI` are
   runtime flags, each defaulting to `1`; `0` disables the corresponding
   command even if cached. A failed download or verification leaves that
   CLI unavailable without blocking the engine or the other provider.
@@ -2595,10 +2679,14 @@ login, AI settings, Settings, AI runs, Actions and approvals).
   [Bitwarden Secrets Manager](https://github.com/bitwarden/sdk-sm/releases)
   and [Bitwarden Password Manager CLI](https://github.com/bitwarden/clients/releases)
   against architecture-specific SHA-256 pins in `deploy/engine.Dockerfile`
-  (`amd64` and `arm64`). A verified binary doesn't establish access to
+  (`amd64` and `arm64`). It checks the standalone Linux executables for
+  [Dashlane CLI v6.2652.0](https://github.com/Dashlane/dashlane-cli/releases/tag/v6.2652.0)
+  against separate SHA-256 pins. Keep its bundled native libraries on
+  the same trusted, read-only installation volume as the executable.
+  A verified binary doesn't establish access to
   [a provider](#external-vault-providers).
 - **No redistribution.** Do not share a populated CLI volume or include
-  it in an image. The VM disables all five downloads at runtime.
+  it in an image. The VM disables all CLI downloads at runtime.
 - **Credentials live in profile directories.** Each AI account's CLI
   writes its own login (for example Codex `auth.json`, Claude Code's
   credential files) into the account's profile directory on the
@@ -5363,7 +5451,7 @@ item 2).
   break DNS when the resolver is on the LAN. croffle ships no in-stack
   filter, because it would need a privileged container.
 - **Isolation.** `deploy/compose.isolated.yaml`, passed on every `up`,
-  disables all five CLI installs and automatic Vault readers and makes
+  disables all CLI installs and automatic Vault readers and makes
   `egress` internal: no outbound
   access, no AI
   answers (only node actions typed in chat work), CLI logins and runs

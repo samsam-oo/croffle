@@ -174,23 +174,24 @@ fn saved_item_needs_one_use_consent_and_manual_entry_cannot_reuse_it() {
 
 #[test]
 fn live_choices_cannot_be_named_by_the_bot_or_replayed_on_another_card() {
-    let id = "op:other-card";
-    assert!(matches!(
-        Form::new(
-            CALLER,
-            ORIGIN.into(),
-            "Sign in".into(),
-            vec![input("password")],
-            false,
-            Some(id.into())
-        ),
-        Err(Fault::Invalid)
-    ));
     let form = form("password", true);
-    assert!(matches!(
-        form.decision(&[], None, Some(id.into()), false, true),
-        Err(Fault::Invalid)
-    ));
+    for id in ["op:other-card", "dcli:other-card"] {
+        assert!(matches!(
+            Form::new(
+                CALLER,
+                ORIGIN.into(),
+                "Sign in".into(),
+                vec![input("password")],
+                false,
+                Some(id.into())
+            ),
+            Err(Fault::Invalid)
+        ));
+        assert!(matches!(
+            form.decision(&[], None, Some(id.into()), false, true),
+            Err(Fault::Invalid)
+        ));
+    }
 }
 
 #[test]
@@ -207,15 +208,15 @@ fn search_filters_live_names_without_disclosing_selectors_or_field_metadata() {
     };
     assert_eq!(
         search_result(Source::User, vec![], vec![&login], true, " wORK "),
-        json!({"items":[], "one_password":[{"name":"Work · Team"}], "one_password_unavailable":true})
+        json!({"items":[], "live_logins":[{"name":"Work · Team"}], "live_logins_unavailable":true})
     );
     assert_eq!(
         search_result(Source::User, vec![], vec![&login], false, "private"),
         json!({"items":[]})
     );
     let partial = search_result(Source::User, vec![], vec![&login; 2048], false, "");
-    assert_eq!(partial["one_password_unavailable"], true);
-    assert_eq!(partial["one_password"][0], json!({"name":"Work · Team"}));
+    assert_eq!(partial["live_logins_unavailable"], true);
+    assert_eq!(partial["live_logins"][0], json!({"name":"Work · Team"}));
     assert!(super::super::answer(partial).is_ok());
 }
 

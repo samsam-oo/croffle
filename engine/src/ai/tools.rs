@@ -83,8 +83,9 @@
 //!   [`ApprovalMode::Manual`], one that needs a download instead shows the
 //!   host of each picture and the caption for approval. No event holds a URL
 //!   or image data.
-//! - `/secrets` for live 1Password metadata and same-origin default browser
-//!   submissions. No secret values, provider references or chat events.
+//! - `/secrets` for live 1Password and Dashlane metadata and same-origin
+//!   default browser submissions. No secret values, provider references or
+//!   chat events.
 //! - `/ask` with a JSON prompt, a question card whose answer is the result
 //!   of the call (see [`asking`]). The card's only events are `ask_requested`
 //!   and `ask_resolved`. Its `remember` op saves selected answers without

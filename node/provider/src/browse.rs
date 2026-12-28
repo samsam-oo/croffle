@@ -1,5 +1,7 @@
-//! Live 1Password metadata. Only the one-shot worker parses CLI output. In
-//! particular, never deserialize item values, OTPs or CLI-provided references.
+//! Live password manager metadata. Only the one-shot worker parses CLI output.
+//! Never copy item values, OTPs or CLI-provided references into listings.
+
+pub(super) mod dashlane;
 
 use std::collections::HashSet;
 use std::marker::PhantomData;
@@ -85,12 +87,42 @@ fn object_id(id: &str) -> bool {
     id.len() == 26 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+const DASHLANE: &str = "dashlane";
+
+fn dashlane_id(id: &str) -> bool {
+    super::uuid(id) && !id.bytes().any(|b| b.is_ascii_lowercase())
+}
+
+fn vault_id(kind: &str, id: &str) -> bool {
+    match kind {
+        "op" => object_id(id),
+        "dcli" => id == DASHLANE,
+        _ => false,
+    }
+}
+
+fn item_id(kind: &str, id: &str) -> bool {
+    match kind {
+        "op" => object_id(id),
+        "dcli" => dashlane_id(id),
+        _ => false,
+    }
+}
+
 impl Browse {
+    /// Deserialization precedes selection of a provider. Never accept mixed IDs.
     pub fn valid(&self) -> bool {
+        self.valid_for("op") || self.valid_for("dcli")
+    }
+
+    pub fn valid_for(&self, kind: &str) -> bool {
+        if !super::is_live(kind) {
+            return false;
+        }
         match self {
             Self::Test | Self::Vaults => true,
-            Self::Items { vault } => object_id(vault),
-            Self::Fields { vault, item } => object_id(vault) && object_id(item),
+            Self::Items { vault } => vault_id(kind, vault),
+            Self::Fields { vault, item } => vault_id(kind, vault) && item_id(kind, item),
             Self::Logins { origin } => {
                 origin.len() <= 512
                     && origin.starts_with("https://")
@@ -149,6 +181,33 @@ fn label(text: &str) -> bool {
         })
 }
 
+// This fixed projection is also the allowlist for private Dashlane references.
+// A login and its fallback email share an ID, so a listing cannot offer both.
+fn dashlane_field(suffix: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match suffix {
+        "login" => Some(("username", "Username", "text")),
+        "email" => Some(("username", "Email", "email")),
+        "password" => Some(("password", "Password", "password")),
+        "otp" => Some(("otp", "One-time password", "otp")),
+        _ => None,
+    }
+}
+
+pub(super) fn dashlane_reference(reference: &str) -> Option<(&str, &str)> {
+    let (item, suffix) = reference.strip_prefix("dl://")?.split_once('/')?;
+    (dashlane_id(item) && dashlane_field(suffix).is_some()).then_some((item, suffix))
+}
+
+fn dashlane_choice(item: &str, suffix: &str) -> Option<Choice> {
+    let (id, label, kind) = dashlane_field(suffix)?;
+    Some(Choice {
+        id: id.into(),
+        label: label.into(),
+        reference: Some(format!("dl://{item}/{suffix}")),
+        kind: Some(kind.into()),
+    })
+}
+
 const OTP: &str = "?attribute=otp";
 
 impl Choice {
@@ -162,23 +221,34 @@ impl Choice {
     }
 
     // One result per object, even if a reader sends conflicting versions.
-    fn key(&self, browse: &Browse) -> Option<&str> {
-        if !label(&self.label) {
+    fn key(&self, provider: &str, browse: &Browse) -> Option<&str> {
+        if !label(&self.label)
+            || (provider == "dcli"
+                && (self.label.contains("dl://") || self.label.contains("op://")))
+        {
             return None;
         }
         let valid = match (browse, self.reference.as_deref(), self.kind.as_deref()) {
-            (Browse::Vaults | Browse::Items { .. }, None, None) => object_id(&self.id),
+            (Browse::Vaults, None, None) => {
+                vault_id(provider, &self.id) && (provider != "dcli" || self.label == "Dashlane")
+            }
+            (Browse::Items { .. }, None, None) => item_id(provider, &self.id),
             (Browse::Logins { .. }, None, None) => {
                 let (path, version) = self.id.rsplit_once('/')?;
                 let (vault, item) = path.split_once('/')?;
-                return (object_id(vault)
-                    && object_id(item)
+                return (vault_id(provider, vault)
+                    && item_id(provider, item)
                     && !version.starts_with(['+', '0'])
                     && version.parse::<NonZeroU64>().is_ok()
                     && !self.label.contains("://"))
                 .then_some(path);
             }
-            (Browse::Fields { vault, item }, Some(reference), Some(kind)) => {
+            (Browse::Fields { item, .. }, Some(reference), Some(kind)) if provider == "dcli" => {
+                let (target, suffix) = dashlane_reference(reference)?;
+                let (id, name, expected) = dashlane_field(suffix)?;
+                target == item && self.id == id && self.label == name && kind == expected
+            }
+            (Browse::Fields { vault, item }, Some(reference), Some(kind)) if provider == "op" => {
                 let id = self.id.as_str();
                 let suffix = match kind {
                     "otp" => OTP,
@@ -206,13 +276,14 @@ impl Choice {
 impl Listing {
     /// Revalidate the entire result against the request, including results
     /// received from a node rather than the local worker.
-    pub fn valid(&self, browse: &Browse) -> bool {
+    pub fn valid_for(&self, kind: &str, browse: &Browse) -> bool {
         let mut seen = HashSet::new();
-        browse.valid()
+        browse.valid_for(kind)
+            && (kind != "dcli" || !matches!(browse, Browse::Vaults) || self.entries.len() == 1)
             && self
                 .entries
                 .iter()
-                .all(|row| row.key(browse).is_some_and(|key| seen.insert(key)))
+                .all(|row| row.key(kind, browse).is_some_and(|key| seen.insert(key)))
     }
 
     pub fn contains(&self, needle: &str) -> bool {
@@ -393,13 +464,12 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<Listing> {
         }
     };
     let listing = Listing { entries };
-    listing.valid(browse).then_some(listing)
+    listing.valid_for("op", browse).then_some(listing)
 }
 
-pub(super) async fn discover(path: &Path, config: &Config, browse: &Browse) -> Option<Listing> {
+pub(super) async fn discover_op(path: &Path, config: &Config, browse: &Browse) -> Option<Listing> {
     let (mut cli, scratch) = command::isolated(path)?;
-    let token = config.get("token")?;
-    command::op(&mut cli, scratch.path(), token);
+    command::op(&mut cli, scratch.path(), config.get("token")?);
     match browse {
         Browse::Test | Browse::Vaults => cli.args(["vault", "list"]),
         Browse::Items { vault } => cli.args(["item", "list", "--vault", vault]),
@@ -408,8 +478,7 @@ pub(super) async fn discover(path: &Path, config: &Config, browse: &Browse) -> O
     }
     .arg("--format=json");
     let bytes = command::invoke(cli, &[], false).await?;
-    let listing = project(browse, &bytes)?;
-    (!listing.contains(token)).then_some(listing)
+    project(browse, &bytes)
 }
 
 #[cfg(test)]
@@ -541,7 +610,7 @@ mod tests {
         let row = json!({"id":id,"label":"Example"});
         let accepted = |entries: serde_json::Value| {
             serde_json::from_value::<Listing>(json!({"entries":entries}))
-                .is_ok_and(|list| list.valid(&request))
+                .is_ok_and(|list| list.valid_for("op", &request))
         };
         assert!(accepted(json!([row])));
         for version in [
@@ -619,6 +688,102 @@ mod tests {
     }
 
     #[test]
+    fn browse_and_listing_ids_belong_to_one_provider() {
+        let id = "00000000-ABCD-4000-8000-000000000001";
+        let lowercase = id.to_lowercase();
+        for (vault, item) in [
+            (DASHLANE, ITEM),
+            (VAULT, id),
+            (DASHLANE, lowercase.as_str()),
+        ] {
+            let query = json!({"action":"fields","vault":vault,"item":item});
+            assert!(serde_json::from_value::<Browse>(query).is_err());
+        }
+        let accepted = |kind, browse: &Browse, entries| {
+            let listing: Listing =
+                serde_json::from_value(json!({"entries":entries})).expect("rows");
+            listing.valid_for(kind, browse)
+        };
+        let vault = json!({"id":"dashlane","label":"Dashlane"});
+        assert!(accepted("dcli", &Browse::Vaults, json!([vault])));
+        assert!(!accepted("op", &Browse::Vaults, json!([vault])));
+        assert!(!accepted("dcli", &Browse::Vaults, json!([])));
+        assert!(!accepted("dcli", &Browse::Test, json!([vault])));
+        assert!(!accepted("bws", &Browse::Test, json!([])));
+        for row in [
+            json!({"id":VAULT,"label":"Other"}),
+            json!({"id":"dashlane","label":"Other"}),
+        ] {
+            assert!(!accepted("dcli", &Browse::Vaults, json!([row])));
+        }
+        let items = Browse::Items {
+            vault: DASHLANE.into(),
+        };
+        assert!(!accepted("op", &items, json!([])));
+        for row in [
+            json!({"id":ITEM,"label":"Other"}),
+            json!({"id":id,"label":format!("private dl://{id}/login")}),
+            json!({"id":id,"label":"op://v/i/f"}),
+        ] {
+            assert!(!accepted("dcli", &items, json!([row])));
+        }
+        let logins = Browse::Logins {
+            origin: ORIGIN.into(),
+        };
+        let row = json!({"id":format!("dashlane/{id}/7"),"label":"Example"});
+        assert!(accepted("dcli", &logins, json!([row])));
+        assert!(!accepted("op", &logins, json!([row])));
+        for other in [
+            format!("{VAULT}/{ITEM}/7"),
+            format!("{VAULT}/{id}/7"),
+            format!("dashlane/{ITEM}/7"),
+            format!("dashlane/{id}/8"),
+            format!("dashlane/{id}/0"),
+            format!("dashlane/{id}/01"),
+        ] {
+            assert!(!accepted(
+                "dcli",
+                &logins,
+                json!([row,{"id":other,"label":"Other"}])
+            ));
+        }
+    }
+
+    #[test]
+    fn dashlane_node_fields_are_bound_to_the_selected_item_and_projection() {
+        let id = "00000000-ABCD-4000-8000-000000000001";
+        let fields = Browse::Fields {
+            vault: DASHLANE.into(),
+            item: id.into(),
+        };
+        let accepted = |entries| {
+            serde_json::from_value::<Listing>(json!({"entries":entries}))
+                .is_ok_and(|list| list.valid_for("dcli", &fields))
+        };
+        let login = json!({"id":"username","label":"Username","kind":"text","reference":format!("dl://{id}/login")});
+        let email = json!({"id":"username","label":"Email","kind":"email","reference":format!("dl://{id}/email")});
+        assert!(accepted(json!([login])));
+        assert!(accepted(json!([email])));
+        assert!(!accepted(json!([login, email])));
+        for (key, value) in [
+            ("id", "password".into()),
+            ("label", "private".into()),
+            ("kind", "email".into()),
+            ("reference", format!("dl://{id}/email")),
+            ("reference", format!("dl://{id}/password")),
+            ("reference", format!("op://{VAULT}/{ITEM}/username")),
+            (
+                "reference",
+                "dl://00000000-ABCD-4000-8000-000000000002/login".into(),
+            ),
+        ] {
+            let mut row = login.clone();
+            row[key] = json!(value);
+            assert!(!accepted(json!([row])));
+        }
+    }
+
+    #[test]
     fn reject_malformed_or_misdirected_node_listings() {
         let fields = Browse::Fields {
             vault: VAULT.into(),
@@ -627,7 +792,8 @@ mod tests {
         let reference = format!("op://{VAULT}/{ITEM}/code?attribute=otp");
         let code = json!({"id":"code","label":"Code","kind":"otp","reference":reference});
         let accepted = |request: &Browse, response: serde_json::Value| {
-            serde_json::from_value::<Listing>(response).is_ok_and(|list| list.valid(request))
+            serde_json::from_value::<Listing>(response)
+                .is_ok_and(|list| list.valid_for("op", request))
         };
         assert!(accepted(&fields, json!({"entries":[code]})));
         assert!(!accepted(

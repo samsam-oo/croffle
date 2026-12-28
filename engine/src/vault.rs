@@ -76,6 +76,30 @@ pub(crate) struct Provider {
     pub fields: Vec<Field>,
 }
 
+// `dcli` used to be available to custom, reference-only readers. Even an
+// identical schema must not turn their credentials or grants into a live
+// account. This marker is sealed with the metadata, never supplied by clients.
+#[derive(Deserialize, Serialize)]
+struct StoredProvider {
+    #[serde(flatten)]
+    provider: Provider,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dashlane: bool,
+}
+
+impl StoredProvider {
+    fn bind(provider: Provider, previous: Option<Self>) -> Self {
+        Self {
+            dashlane: provider.kind == "dcli" && previous.is_none_or(|old| old.dashlane),
+            provider,
+        }
+    }
+
+    fn registered(&self) -> bool {
+        self.provider.kind != "dcli" || self.dashlane
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize, sqlx::FromRow)]
 pub(crate) struct Activity {
     pub at: i64,
@@ -180,6 +204,10 @@ impl Provider {
     fn grants_items(&self) -> bool {
         self.kind == "op"
     }
+
+    fn allows_links(&self) -> bool {
+        self.kind != "dcli"
+    }
 }
 
 impl Item {
@@ -210,6 +238,7 @@ impl Item {
 async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
     let mut items = Vec::new();
     let mut providers = Vec::new();
+    let mut provider_states = BTreeMap::new();
     let (mut tx, files) = store::reader(&state.pool, device).await?;
     let rows: Vec<OverviewRow> = sqlx::query_as(
         "SELECT kind, public_id, provider_id, metadata, generation FROM croffle.vault_index ORDER BY created_at, id",
@@ -221,9 +250,11 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
             "item" => items
                 .push(store::parse::<Item>(&row.metadata)?.public(row.public_id, row.provider_id)?),
             "provider" => {
-                let mut provider: Provider = store::parse(&row.metadata)?;
-                provider.id = row.public_id;
-                providers.push(provider);
+                let mut stored: StoredProvider = store::parse(&row.metadata)?;
+                stored.provider.id = row.public_id;
+                let status = providers::state(&state.pool, &state.nodes, &stored);
+                provider_states.insert(stored.provider.id.clone(), status);
+                providers.push(stored.provider);
             }
             _ => return Err(Fault::Unavailable),
         }
@@ -256,7 +287,7 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
         epoch,
         key_version: files.version(),
         protected_bots,
-        provider_states: providers::states(&state.pool, &state.nodes, &providers),
+        provider_states,
         items,
         providers,
         available: providers::available(&state.nodes),
@@ -302,9 +333,9 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
             let (id, old) = writer
                 .prepare("provider", &provider.id, MAX_PROVIDERS)
                 .await?;
-            let previous: Option<Provider> = old.as_ref().map(Entry::parse).transpose()?;
+            let previous: Option<StoredProvider> = old.as_ref().map(Entry::parse).transpose()?;
             let expands = match &previous {
-                Some(previous) => provider_expands(previous, &provider)?,
+                Some(previous) => provider_expands(&previous.provider, &provider)?,
                 None => false,
             };
             writer.bots(&mut provider.bots).await?;
@@ -323,11 +354,15 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
                 }
             }
             config.check(&provider.fields, 16 * 1024)?;
+            let stored = StoredProvider::bind(provider, previous);
             if require_online {
-                providers::validate(&state.nodes, &provider, &config.0)?;
+                if !stored.registered() {
+                    return Err(Fault::Conflict);
+                }
+                providers::validate(&state.nodes, &stored.provider, &config.0)?;
             }
             writer
-                .save("provider", &provider.id, &provider, &config.0, old)
+                .save("provider", &stored.provider.id, &stored, &config.0, old)
                 .await
         }
         Op::SaveItem {
@@ -340,8 +375,12 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
             let (id, old) = writer.prepare("item", &item.id, MAX_ITEMS).await?;
             item.id = id;
             let provider = if let Some(id) = &item.provider {
-                let provider: Provider =
+                let stored: StoredProvider =
                     Entry::get(&mut writer.tx, "provider", id).await?.parse()?;
+                let provider = stored.provider;
+                if !provider.allows_links() {
+                    return Err(Fault::Invalid);
+                }
                 item.provider = Some(provider.id.clone());
                 Some(provider)
             } else {

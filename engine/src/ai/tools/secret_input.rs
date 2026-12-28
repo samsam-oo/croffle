@@ -207,6 +207,11 @@ struct Form {
     item_id: Option<String>,
 }
 
+fn live_id(id: &str) -> bool {
+    id.split_once(':')
+        .is_some_and(|(kind, _)| croffle_provider::is_live(kind))
+}
+
 impl Form {
     fn new(
         caller: Caller,
@@ -220,9 +225,7 @@ impl Form {
             || title.is_empty()
             || title.chars().count() > 120
             || title.chars().any(char::is_control)
-            || item_id
-                .as_ref()
-                .is_some_and(|id| allow_save || id.starts_with("op:"))
+            || item_id.as_ref().is_some_and(|id| allow_save || live_id(id))
         {
             return Err(Fault::Invalid);
         }
@@ -358,7 +361,7 @@ impl Form {
                 values.check(&self.fields, vault::MAX_TOTAL)?;
                 Ok(Decision::Enter { values, save })
             }
-            (None, Some(id)) if id.starts_with("op:") => {
+            (None, Some(id)) if live_id(&id) => {
                 let login = logins
                     .iter()
                     .find(|login| login.item.id == id)
@@ -524,7 +527,7 @@ struct View<'a> {
     item_id: Option<&'a str>,
     items: Items<'a>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    one_password_unavailable: bool,
+    live_logins_unavailable: bool,
 }
 
 #[derive(Serialize)]
@@ -573,7 +576,7 @@ async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
             allow_save: form.allow_save,
             item_id: form.item_id.as_deref(),
             items: Items { saved, live },
-            one_password_unavailable: card.logins.unavailable,
+            live_logins_unavailable: card.logins.unavailable,
         });
     }
     Ok(api::respond(StatusCode::OK, &Listing { requests }))
@@ -746,10 +749,10 @@ fn search_result(
         names.push(name);
     }
     if !names.is_empty() {
-        answer["one_password"] = Value::Array(names);
+        answer["live_logins"] = Value::Array(names);
     }
     if unavailable {
-        answer["one_password_unavailable"] = Value::Bool(true);
+        answer["live_logins_unavailable"] = Value::Bool(true);
     }
     answer
 }

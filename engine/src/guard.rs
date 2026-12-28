@@ -8,7 +8,8 @@
 //!   `ghs_`, `ghr_`, and `github_pat_` tokens, GitLab `glpat-`, Slack
 //!   `xox?-` and `xapp-`, Google `AIza` keys and `ya29.` tokens, npm, PyPI,
 //!   and Hugging Face tokens, AWS `AKIA`/`ASIA` key IDs, Telegram bot tokens,
-//!   Discord bot tokens, Composio project, organization, and user keys
+//!   Discord bot tokens, Dashlane `dls_` service device keys,
+//!   Composio project, organization, and user keys
 //!   (`ak_`, `oak_`, `uak_`, at their exact lengths, also joined to other
 //!   text by `_`, `-`, or `.`), JWTs (two `eyJ` segments), and the per-run
 //!   helper credential (`croffle_run_` and 64 hex digits);
@@ -359,14 +360,14 @@ fn open_token(word: &str) -> bool {
             .map(|(prefix, _)| *prefix)
             .chain(["AKIA", "ASIA", "eyJ"])
             .any(grows)
-            || open_composio(run)
+            || open_joined(run)
             || discord))
         || (!bot.is_empty() && bot.len() <= 12 && bot.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Whether a Composio key starts, or may still start, in `run` or after a
-/// joiner in it.
-fn open_composio(run: &str) -> bool {
+/// Whether a Composio or Dashlane key starts, or may still start, in `run`
+/// or after a joiner in it.
+fn open_joined(run: &str) -> bool {
     std::iter::once(run)
         .chain(
             run.match_indices(['_', '-', '.'])
@@ -376,7 +377,9 @@ fn open_composio(run: &str) -> bool {
         .any(|rest| {
             COMPOSIO
                 .iter()
-                .any(|(prefix, _)| rest.starts_with(prefix) || prefix.starts_with(rest))
+                .map(|(prefix, _)| *prefix)
+                .chain(["dls_"])
+                .any(|prefix| rest.starts_with(prefix) || prefix.starts_with(rest))
         })
 }
 
@@ -420,6 +423,7 @@ fn credential(text: &str) -> bool {
     private_key(text)
         || tokens(text)
         || composio(text)
+        || dashlane(text)
         || links(text)
         || assignments(text, &lower)
         || bearer(text, &lower)
@@ -480,6 +484,18 @@ fn composio(text: &str) -> bool {
                     .get(start..end)
                     .is_some_and(|body| base64url(body) && literal(body))
         })
+    })
+}
+
+/// `dcli devices register` appends base64 JSON (including the master
+/// password) to the device access key. Match its opening `{"` even inside
+/// a label, without requiring digits or splitting base64 on `+` or `/`.
+fn dashlane(text: &str) -> bool {
+    text.match_indices("dls_").any(|(at, prefix)| {
+        let rest = &text[at + prefix.len()..];
+        let payload = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+        // The first ten encoded characters cover only the JSON login key.
+        payload.len() < rest.len() && payload.starts_with('_') && jwt_segment(payload.get(1..11))
     })
 }
 
@@ -870,6 +886,11 @@ mod tests {
             format!("error: invalid x-api-key sk-{}-{mixed}", "ant-api03"),
             format!("{}_{mixed}", "ghp"),
             format!("{}{}", "github_pat_", mixed),
+            format!(
+                "Team_dls_{}_eyJsb2dpbiI6Ii+/{}==",
+                "abcdefab",
+                "Ab".repeat(30)
+            ),
             format!("{}-1234567890-{mixed}", "xoxb"),
             format!("{}{}", "AKIA", "ABCDEFGH23456789"),
             format!("{}{mixed}", "AIza"),
@@ -937,6 +958,9 @@ mod tests {
         let passing = [
             "hello, how are you?".to_owned(),
             "the token expired, please sign in again".to_owned(),
+            "export DASHLANE_SERVICE_DEVICE_KEYS=dls_[deviceAccessKey]_[payload]".to_owned(),
+            "dls_device_configuration_settings".to_owned(),
+            "dls_test_eyJ".to_owned(),
             "password: required".to_owned(),
             "Authorization: Basic abc".to_owned(),
             "/say slack the password is hunter".to_owned(),
@@ -1237,6 +1261,7 @@ mod tests {
             format!("{}_{}", "oak", "Ab1_-".repeat(4)),
             format!("{}_{}", "uak", &"Ab1_-".repeat(9)[..43]),
             format!("{}_{}", "croffle_run", "0123456789abcdef".repeat(4)),
+            format!("dls_{}_eyJsb2dpbiI6Ii+/{}==", "abcdefab", "Ab".repeat(30)),
             format!("{}{}", "AKIA", "ABCDEFGH23456789"),
             format!(
                 "{}.{}.{}",

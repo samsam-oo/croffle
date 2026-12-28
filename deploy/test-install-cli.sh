@@ -39,6 +39,7 @@ case $url in
     "$releases/manifest.json"|"$releases/manifest.json.sig") file=${url##*/} ;;
     "$releases/$PLATFORM/claude") file=claude ;;
     "https://cache.agilebits.com/dist/1P/op2/pkg/v$OP_CLI_VERSION/op_linux_${TARGETARCH}_v$OP_CLI_VERSION.zip") file=op.zip ;;
+    "https://github.com/Dashlane/dashlane-cli/releases/download/v$DCLI_CLI_VERSION/dcli-$PLATFORM") file=dcli ;;
     "https://github.com/bitwarden/sdk-sm/releases/download/bws-v$BWS_CLI_VERSION/bws-${TARGET%%-*}-unknown-linux-gnu-$BWS_CLI_VERSION.zip") file=bws.zip ;;
     "https://github.com/bitwarden/clients/releases/download/cli-v$BW_CLI_VERSION/bw-oss-$bw_platform-$BW_CLI_VERSION.zip") file=bw.zip ;;
     *) exit 22 ;;
@@ -151,7 +152,15 @@ vault_release() { # command, reported version, optional incompatible help
     printf '#!/bin/sh\ncli=%s\nversion=%s\n' "$1" "$2" >"$work/$1"
     cat >>"$work/$1" <<'VAULT'
 case "$cli $*" in
-    'op --version'|'bw --version') echo "$version" ;;
+    'op --version'|'dcli --version'|'bw --version') echo "$version" ;;
+    'dcli password --help') echo 'password [filters...] --output json --field otp' ;;
+    'dcli configure save-master-password --help') echo 'save-master-password <boolean>' ;;
+    'dcli status')
+        [ -f "$HOME/.local/share/dashlane-cli/userdata.db" ] || exit 1
+        [ -n "$PKG_NATIVE_CACHE_PATH" ] || exit 1
+        mkdir -p "$PKG_NATIVE_CACHE_PATH/pkg/sqlite"
+        cp "$0" "$PKG_NATIVE_CACHE_PATH/pkg/sqlite/better_sqlite3.node"
+        echo 'Logged in: No' ;;
     'bws --version') echo "bws $version" ;;
     'op inject --help') echo 'op inject' ;;
     'bws secret get --help') echo 'bws secret get --output json' ;;
@@ -164,7 +173,9 @@ VAULT
         sed -i '/--help/s/echo .*/echo unsupported ;;/' "$work/$1"
     fi
     chmod +x "$work/$1"
-    if [ "$1" = op ]; then
+    if [ "$1" = dcli ]; then
+        return
+    elif [ "$1" = op ]; then
         echo signature >"$work/op.sig"
         python3 -m zipfile -c "$work/op.zip" "$work/op" "$work/op.sig"
     else
@@ -196,10 +207,12 @@ run() { # scenario, expected codex version or -, expected claude version or -, o
         FIXTURES="$work" TARGET="$target" PLATFORM="$platform" TARGETARCH="$arch" \
         CODEX_CLI_VERSION="$codex" "CODEX_CLI_SHA256_$suffix=$digest" CLAUDE_CLI_VERSION="$claude" \
         OP_CLI_VERSION="$op" "OP_CLI_SHA256_$suffix=$op_digest" \
+        DCLI_CLI_VERSION="$dcli" "DCLI_CLI_SHA256_$suffix=$dcli_digest" \
         BWS_CLI_VERSION="$bws" "BWS_CLI_SHA256_$suffix=$bws_digest" \
         BW_CLI_VERSION="$bw" "BW_CLI_SHA256_$suffix=$bw_digest" \
         "$@" sh "$deploy/install-cli.sh" "$cache" >"$work/log" 2>&1 || fail 'nonzero installer exit'
     check_vault op "${want_op:-$op}"
+    check_vault dcli "${want_dcli:-$dcli}"
     check_vault bws "${want_bws:-$bws}"
     check_vault bw "${want_bw:-$bw}"
     [ ! -e "$cache/vault/bin/op.sig" ] || fail 'exposed extra archive member'
@@ -224,8 +237,10 @@ signer=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
 echo "$signer" >"$work/signer"
 codex_release 0.179.0
 claude_release 2.1.352
-op=2.44.0 bws=2.1.0 bw=2026.11.2
+op=2.44.0 dcli=6.2652.0 bws=2.1.0 bw=2026.11.2
 vault_release op "$op"
+vault_release dcli "$dcli"
+dcli_digest=$(sha "$work/dcli")
 vault_release bws "$bws"
 vault_release bw "$bw"
 op_digest=$(sha "$work/op.zip")
@@ -241,10 +256,11 @@ no_downloads
 run 'disable only Claude' "$codex" - INSTALL_CLAUDE_CLI=0
 run 're-enable both' "$codex" "$claude"
 
-want_op=- want_bws=- want_bw=- run 'disable cached vault CLIs' "$codex" "$claude" \
-    INSTALL_OP_CLI=0 INSTALL_BWS_CLI=0 INSTALL_BW_CLI=0
+want_op=- want_dcli=- want_bws=- want_bw=- run 'disable cached vault CLIs' "$codex" "$claude" \
+    INSTALL_OP_CLI=0 INSTALL_DCLI_CLI=0 INSTALL_BWS_CLI=0 INSTALL_BW_CLI=0
 no_downloads
-want_bw=- run 're-enable only op and bws' "$codex" "$claude" INSTALL_BW_CLI=0
+want_bw=- run 're-enable op, dcli and bws' "$codex" "$claude" INSTALL_BW_CLI=0
+want_dcli=- run 'disable only dcli' "$codex" "$claude" INSTALL_DCLI_CLI=0
 want_op=- run 'disable only op' "$codex" "$claude" INSTALL_OP_CLI=0
 want_bws=- run 'disable only bws' "$codex" "$claude" INSTALL_BWS_CLI=0
 run 're-enable all vault CLIs' "$codex" "$claude"
@@ -261,6 +277,21 @@ mv "$work/op.offline" "$work/op.zip"
 rm "$work/bws.zip.partial"
 run 'repair vault cache' "$codex" "$claude"
 cmp "$work/bws" "$cache/vault/bin/bws" || fail 'corrupt bws retained'
+
+# dcli must also work when its package is read-only and /tmp is noexec.
+addon=$cache/dcli/package/pkg/sqlite/better_sqlite3.node
+[ -f "$addon" ] || fail 'missing dcli native cache'
+printf '\n# corrupt\n' >>"$addon"
+touch "$work/dcli.partial"
+want_dcli=- run 'damaged dcli addon and interrupted download' "$codex" "$claude"
+rm "$work/dcli.partial"
+run 'repair dcli native cache' "$codex" "$claude"
+cmp "$work/dcli" "$addon" || fail 'corrupt dcli addon retained'
+want_dcli=- run 'wrong dcli checksum' "$codex" "$claude" "DCLI_CLI_SHA256_AMD64=$op_digest"
+want_dcli=- run 'unexpected dcli version' "$codex" "$claude" DCLI_CLI_VERSION=6.2652.1
+vault_release dcli "$dcli" incompatible
+want_dcli=- run 'incompatible dcli' "$codex" "$claude" "DCLI_CLI_SHA256_AMD64=$(sha "$work/dcli")"
+vault_release dcli "$dcli"
 
 # Even a valid executable at an old version must disappear on failed upgrade.
 bw=2026.11.3
@@ -327,6 +358,6 @@ codex_release "$codex"
 claude_release "$claude"
 run 'same versions on arm64' "$codex" "$claude"
 grep -q "$target" "$work/requests" && grep -q "$platform" "$work/requests" || fail 'wrong architecture reused'
-for asset in op_linux_arm64 bws-aarch64 bw-oss-linux-arm64; do
+for asset in op_linux_arm64 dcli-linux-arm64 bws-aarch64 bw-oss-linux-arm64; do
     grep -q "$asset" "$work/requests" || fail "$asset not requested"
 done

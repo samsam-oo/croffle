@@ -464,6 +464,7 @@ async function installClis(state, { id, pins }) {
       "--env=INSTALL_CODEX_CLI=1",
       "--env=INSTALL_CLAUDE_CLI=1",
       "--env=INSTALL_OP_CLI=0",
+      "--env=INSTALL_DCLI_CLI=0",
       "--env=INSTALL_BWS_CLI=0",
       "--env=INSTALL_BW_CLI=0",
       id,

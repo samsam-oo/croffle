@@ -81,7 +81,7 @@ static TOPICS: [Topic; 14] = [
     ),
     topic!(
         "browser",
-        "Use /browser and look up 1Password metadata or submit secure forms with /secrets.",
+        "Use /browser and look up 1Password or Dashlane metadata or submit secure forms with /secrets.",
         [browser::HELP]
     ),
     topic!(

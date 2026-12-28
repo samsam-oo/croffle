@@ -1,7 +1,6 @@
 //! Resolve saved references or browse a saved reader's metadata. The device
 //! cannot choose a program or URL, and credentials never fall back to another host.
 
-use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use croffle_provider::{Browse, Choice, Config, Listing, MAX_VALUE, Registry, Schema};
@@ -9,8 +8,8 @@ use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use zeroize::Zeroizing;
 
-use super::Provider;
 use super::store::{self, Entry};
+use super::{Provider, StoredProvider};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::node_wire::MCP;
@@ -67,29 +66,22 @@ fn matches_schema(provider: &Provider, schema: &Schema) -> bool {
 
 // Never open credentials, inspect external records or ping an endpoint for
 // the overview. A matching advertisement alone doesn't prove authentication.
-pub(super) fn states(
-    pool: &PgPool,
-    nodes: &Hub,
-    providers: &[Provider],
-) -> BTreeMap<String, &'static str> {
-    providers
-        .iter()
-        .map(|provider| {
-            let matches = |schema: &Schema| matches_schema(provider, schema);
-            let state = match provider.node {
-                Some(node) => nodes.provider_state(pool, node, &provider.id, matches),
-                None if nodes.engine_providers()
-                    && crate::accounts::for_pool(pool)
-                        .is_some_and(|account| account.is_primary())
-                    && ENGINE.schemas().any(matches) =>
-                {
-                    nodes.provider_outcome(&provider.id, None)
-                }
-                None => "unavailable",
-            };
-            (provider.id.clone(), state)
-        })
-        .collect()
+pub(super) fn state(pool: &PgPool, nodes: &Hub, stored: &StoredProvider) -> &'static str {
+    if !stored.registered() {
+        return "unavailable";
+    }
+    let provider = &stored.provider;
+    let matches = |schema: &Schema| matches_schema(provider, schema);
+    match provider.node {
+        Some(node) => nodes.provider_state(pool, node, &provider.id, matches),
+        None if nodes.engine_providers()
+            && crate::accounts::for_pool(pool).is_some_and(|account| account.is_primary())
+            && ENGINE.schemas().any(matches) =>
+        {
+            nodes.provider_outcome(&provider.id, None)
+        }
+        None => "unavailable",
+    }
 }
 
 fn target(nodes: &Hub, provider: &Provider, config: &Config) -> Option<Target> {
@@ -161,7 +153,12 @@ fn guarded(entry: &Choice) -> bool {
     safe(&entry.id) && safe(&entry.label) && entry.reference.as_deref().is_none_or(safe)
 }
 
-fn node_listing(raw: String, config: &Config, browse: &Browse) -> Result<Listing, Fault> {
+fn node_listing(
+    raw: String,
+    kind: &str,
+    config: &Config,
+    browse: &Browse,
+) -> Result<Listing, Fault> {
     let raw = Zeroizing::new(raw);
     if raw.len() > MAX_VALUE {
         return Err(Fault::Unavailable);
@@ -169,7 +166,7 @@ fn node_listing(raw: String, config: &Config, browse: &Browse) -> Result<Listing
     let listing: Listing = serde_json::from_str(&raw).map_err(|_| Fault::Unavailable)?;
     // Validate against the requested vault and item, not just the wire shape.
     // Check decoded strings too: a node could JSON-escape the credential.
-    if !listing.valid(browse)
+    if !listing.valid_for(kind, browse)
         || config.values().any(|secret| listing.contains(secret))
         || !listing.entries.iter().all(guarded)
     {
@@ -178,7 +175,7 @@ fn node_listing(raw: String, config: &Config, browse: &Browse) -> Result<Listing
     Ok(listing)
 }
 
-/// Pin a 1Password revision under the caller's shared Vault lock. A bot may
+/// Pin a live connection under the caller's shared Vault lock. A bot may
 /// not borrow another bot's node grant, even on a shared connection.
 pub(super) async fn connection(
     tx: &mut Transaction<'_, Postgres>,
@@ -186,10 +183,11 @@ pub(super) async fn connection(
     requesting_bot: Option<i64>,
 ) -> Result<(Entry, Provider), Fault> {
     let row = Entry::get(tx, "provider", id).await?;
-    let provider: Provider = row.parse()?;
-    if provider.kind != "op" {
+    let stored: StoredProvider = row.parse()?;
+    if !stored.registered() || !croffle_provider::is_live(&stored.provider.kind) {
         return Err(Fault::Invalid);
     }
+    let provider = stored.provider;
     if let Some(bot) = requesting_bot {
         if !provider.bots.contains(&bot) {
             return Err(Fault::Forbidden);
@@ -210,14 +208,14 @@ pub(super) async fn browse(
     id: &str,
     browse: &Browse,
 ) -> Result<Listing, Fault> {
-    if !browse.valid() {
-        return Err(Fault::Invalid);
-    }
     let auth = Auth::new(pool.clone());
     auth.check(device, Kind::Device).await?;
     let (mut tx, files) = store::reader(pool, device).await?;
     super::require_unlocked(&mut tx, epoch).await?;
     let (row, provider) = connection(&mut tx, id, requesting_bot).await?;
+    if !browse.valid_for(&provider.kind) {
+        return Err(Fault::Invalid);
+    }
     let config = row.open(&files)?;
     drop(files);
     let link = match target(nodes, &provider, &config.0).ok_or(Fault::Unavailable)? {
@@ -246,10 +244,10 @@ pub(super) async fn browse(
         nodes
             .provider_value(pool, (device, epoch), bot, node, conn, request)
             .await
-            .and_then(|raw| node_listing(raw, &config.0, browse))
+            .and_then(|raw| node_listing(raw, &provider.kind, &config.0, browse))
     } else {
         ENGINE
-            .browse(&config.0, browse)
+            .browse(&provider.kind, &config.0, browse)
             .await
             .filter(|listing| listing.entries.iter().all(guarded))
             .ok_or(Fault::Unavailable)

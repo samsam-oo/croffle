@@ -1,4 +1,4 @@
-//! Operator-owned secret readers and on-demand 1Password metadata.
+//! Operator-owned secret readers and on-demand password manager metadata.
 //! The caller selects a configured kind, never a path, command, or endpoint.
 
 mod browse;
@@ -23,6 +23,13 @@ pub const MAX_VALUE: usize = 64 * 1024;
 const LIMIT: Duration = Duration::from_secs(15);
 const MAX_CATALOG: usize = 32 * 1024;
 const MAX_OUTPUT: usize = 512 * 1024;
+const MANAGED_CLI_ROOT: &str = "/opt/croffle/cli";
+// Only these reader hosts can isolate dcli from the system keyring. Clients
+// on other platforms can still select a supported node's advertised schema.
+const DCLI_SUPPORTED: bool = cfg!(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
 static SLOTS: Semaphore = Semaphore::const_new(4);
 #[cfg(target_os = "macos")]
 static PROMPT: Semaphore = Semaphore::const_new(1);
@@ -50,9 +57,15 @@ fn identifier(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
+/// Providers that expose a live catalog and origin-matched logins.
+pub fn is_live(kind: &str) -> bool {
+    matches!(kind, "op" | "dcli")
+}
+
 fn builtin(kind: &str) -> Option<Vec<Field>> {
     let (id, label) = match kind {
         "op" => ("token", "Service account token"),
+        "dcli" => ("token", "Service device keys"),
         "bw" => ("session", "CLI session key"),
         "bws" => ("token", "Access token"),
         "vault" => ("token", "Vault token"),
@@ -102,10 +115,24 @@ impl Schema {
             && config.values().map(String::len).sum::<usize>() <= 16 * 1024
             && self.fields.iter().all(|field| {
                 config.get(&field.id).is_some_and(|value| {
-                    !value.is_empty()
-                        && !value.contains('\0')
-                        && (!matches!(self.kind.as_str(), "op" | "bw" | "bws" | "vault")
-                            || value.bytes().all(|b| b.is_ascii_graphic()))
+                    if value.is_empty() {
+                        return false;
+                    }
+                    match self.kind.as_str() {
+                        "dcli" => value
+                            .strip_prefix("dls_")
+                            .and_then(|keys| keys.split_once('_'))
+                            .is_some_and(|(access, payload)| {
+                                !access.is_empty()
+                                    && !payload.is_empty()
+                                    && !payload.contains('_')
+                                    && value.bytes().all(|b| b.is_ascii_graphic())
+                            }),
+                        "op" | "bw" | "bws" | "vault" => {
+                            value.bytes().all(|b| b.is_ascii_graphic())
+                        }
+                        _ => !value.contains('\0'),
+                    }
                 })
             })
     }
@@ -189,7 +216,8 @@ impl Setting {
         // beyond the supplied credential. Never grant blanket access to it.
         let kind = schema.kind.as_str();
         if !schema.valid()
-            || (allow.is_none() && !matches!(kind, "op" | "bws" | "vault"))
+            || (kind == "dcli" && !DCLI_SUPPORTED)
+            || (allow.is_none() && !is_live(kind) && !matches!(kind, "bws" | "vault"))
             || allow
                 .as_ref()
                 .is_some_and(|refs| refs.iter().any(|r| !valid_reference(kind, r)))
@@ -258,7 +286,7 @@ impl Registry {
             node,
             std::env::var_os("CROFFLE_VAULT_PROVIDERS").as_deref(),
             std::env::var_os("CROFFLE_MANAGED_VAULT_CLI").as_deref(),
-            Path::new("/opt/croffle/cli"),
+            Path::new(MANAGED_CLI_ROOT),
         )
     }
 
@@ -278,7 +306,7 @@ impl Registry {
         // In particular, bw requires an operator-owned profile and allowlist.
         let bin = root.join("vault/bin");
         Self(
-            ["op", "bws"]
+            ["op", "dcli", "bws"]
                 .into_iter()
                 .filter_map(|kind| {
                     let entry = Setting {
@@ -361,16 +389,16 @@ impl Registry {
 
     // Apply this policy on both sides of the worker boundary. An exact
     // reference allowlist never authorizes enumerating even one title.
-    fn discoverable(&self, config: &Config, browse: &Browse) -> Option<&Entry> {
-        let entry = self.0.iter().find(|e| e.schema.kind == "op")?;
-        (entry.schema.accepts(config)
-            && browse.valid()
+    fn discoverable(&self, kind: &str, config: &Config, browse: &Browse) -> Option<&Entry> {
+        let entry = self.0.iter().find(|e| e.schema.kind == kind)?;
+        (browse.valid_for(kind)
+            && entry.schema.accepts(config)
             && (entry.allow.is_none() || matches!(browse, Browse::Test)))
         .then_some(entry)
     }
 
-    pub async fn browse(&self, config: &Config, browse: &Browse) -> Option<Listing> {
-        let entry = self.discoverable(config, browse)?;
+    pub async fn browse(&self, kind: &str, config: &Config, browse: &Browse) -> Option<Listing> {
+        let entry = self.discoverable(kind, config, browse)?;
         let _slot = SLOTS.try_acquire().ok()?;
         tokio::time::timeout(LIMIT, worker::browse(entry, config, browse))
             .await
@@ -382,7 +410,7 @@ impl Registry {
     pub async fn resolve_frame(&self, data: Vec<u8>) -> Option<String> {
         let request = worker::parse(&Zeroizing::new(data))?;
         if let Some(browse) = &request.browse {
-            let listing = self.browse(&request.config, browse).await?;
+            let listing = self.browse(&request.kind, &request.config, browse).await?;
             return serde_json::to_string(&listing).ok();
         }
         self.resolve(
@@ -397,6 +425,9 @@ impl Registry {
     async fn execute(&self, kind: &str, config: &Config, reference: &str) -> Option<String> {
         let entry = self.authorized(kind, config, reference)?;
         let value = match &entry.reader {
+            Reader::Program { path, .. } if kind == "dcli" => {
+                browse::dashlane::resolve(path, config, reference).await
+            }
             Reader::Program { path, data_dir } => {
                 command::run(path, data_dir.as_deref(), kind, config, reference).await
             }
@@ -463,6 +494,7 @@ pub fn valid_reference(kind: &str, reference: &str) -> bool {
     }
     match kind {
         "op" => op_reference(reference),
+        "dcli" => browse::dashlane_reference(reference).is_some(),
         "bw" => {
             matches!(reference.split_once('/'), Some((id,"password" | "username" | "totp")) if uuid(id))
         }

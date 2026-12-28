@@ -771,6 +771,16 @@ understand a screen stays unverified until people are tested with it.
   links against changed connection grants, expiry, missing origins,
   stale revisions, Manual versus Auto and mismatched targets. Other
   sources keep per-item grants.
+- Exercise [Dashlane](adr/0245-live-dashlane-logins.md) alongside 1Password
+  with a fake CLI and disposable data. Check the installer offline,
+  including opt-out and failed verification. Check that service device
+  keys reach only the intended CLI environment. Even a test can read the
+  full inventory: keep values, OTP seeds and diagnostics out of responses,
+  events and logs. Cover login versus email, fresh codes, malformed or
+  ambiguous IDs, changed versions, mixed-provider results, exact allowlists
+  and a failed reader alongside a working one. Check that neither catalog
+  IDs nor one-use choices can create saved links or authorize unattended
+  use. Old custom `dcli` grants must not grant access to Dashlane.
 - Security behavior is tested explicitly: missing, expired, or revoked
   credentials, insufficient scopes, tampered input, and secrets leaking into
   logs or telemetry (see [security.md](security.md)). For M2 this means

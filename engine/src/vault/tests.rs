@@ -114,6 +114,35 @@ fn one_password_inherits_only_the_current_connection_grant() {
 }
 
 #[test]
+fn custom_dcli_grants_never_become_live_or_resolve_as_dashlane() {
+    let (mut item, mut provider) = linked_item("dcli");
+    item.approval = "auto".into();
+    provider.bots.push(3);
+    provider.fields.push(Field {
+        id: "token".into(),
+        label: "Service device keys".into(),
+        kind: "api_key".into(),
+    });
+    let metadata = serde_json::to_string(&provider).expect("legacy custom reader");
+    let legacy: StoredProvider = store::parse(&metadata).expect("old metadata");
+    assert!(!legacy.registered());
+    assert!(access::granted(item, Some(&legacy.provider), 3, ORIGIN, 99).is_none());
+
+    provider.name = "Renamed".into();
+    provider.bots.remove(0);
+    let edited = StoredProvider::bind(provider.clone(), Some(legacy));
+    assert!(!edited.registered());
+
+    let fresh = StoredProvider::bind(provider, None);
+    let metadata = serde_json::to_string(&fresh).expect("new connection");
+    let saved: StoredProvider = store::parse(&metadata).expect("new metadata");
+    assert!(saved.registered());
+    assert!(!saved.provider.allows_links());
+    assert!(!saved.provider.grants_items());
+    assert!(serde_json::from_str::<Provider>(&metadata).is_err());
+}
+
+#[test]
 fn auto_and_requested_field_semantics_are_rechecked() {
     let mut entry = item();
     assert!(permitted(&entry, &entry.fields[1..], false));

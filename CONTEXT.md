@@ -33,8 +33,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0237](docs/adr/0237-vault-and-secure-forms.md),
   [0238](docs/adr/0238-vault-lock-and-browser-approvals.md),
   [0240](docs/adr/0240-vault-provider-browsing-and-device-approval.md),
-  [0243](docs/adr/0243-onepassword-connection-grants.md) and
-  [0244](docs/adr/0244-live-onepassword-logins-in-secure-forms.md)):
+  [0243](docs/adr/0243-onepassword-connection-grants.md),
+  [0244](docs/adr/0244-live-onepassword-logins-in-secure-forms.md) and
+  [0245](docs/adr/0245-live-dashlane-logins.md)):
   Settings → Vault manages items, provider references, grants, a persistent
   lock and Vault key rotation per workspace. Add item starts with Login;
   Item type selects the initial fields. Upgrading removes reusable templates
@@ -52,17 +53,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   browser action ([0242](docs/adr/0242-browser-action-approvals.md), proposed).
   Lock stops new secure requests and access to protected
   profiles, not sessions at the site.
-  Non-isolated Compose offers installed `op` and `bws` readers by default
+  Non-isolated Compose offers installed `op`, `dcli` and `bws` readers by default
   ([0239](docs/adr/0239-one-cli-installer.md), proposed). `bw` requires
   explicit configuration and an authenticated profile. Readers resolve
   references on demand, not by sync. Vault lists live 1Password items
-  across accessible vaults without registration. Authorized bots can
+  and Dashlane logins without registration. Authorized bots can
   look up names, field labels and kinds with `/secrets` `catalog` in
   private chats. An exact allowlist permits testing but not browsing.
-  In private direct chats, `search` also returns live 1Password Login
-  names for the exact HTTPS origin. A secure form without a specified
-  item checks independently and lets the user choose a matching login
-  and submit once without linking or saving it.
+  In private direct chats, `search` also returns live login names from
+  both providers for the exact HTTPS origin. A secure form without a
+  specified item checks independently and lets the user choose a matching
+  login and submit once without linking or saving it.
+  Dashlane has no unattended grants. Use a dedicated, limited account:
+  [service device keys](docs/security.md#browsing-dashlane) contain its
+  master password. `dcli` is no longer available as a custom reader kind.
   Review existing 1Password links: those with
   an exact HTTPS origin inherit automatic grants for the connection's
   current bots, even if previously set to Ask or fewer bots. See
@@ -450,7 +454,7 @@ tied to a single bot: one node holds separate sessions for several bots.
     Only `cli` writes the CLI volume; it gets no engine credentials
     or account profiles. Production uses `CROFFLE_ENGINE_IMAGE` (default
     `croffle-engine:local`) for both. The VM bundles that local image
-    once and disables all five downloads for offline Compose startup.
+    once and disables all CLI downloads for offline Compose startup.
     Development shares its own
     `croffle-engine:dev` image between the two services;
   - the engine has outbound network access in the default Compose stack,
@@ -3347,6 +3351,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Vault provider browsing and device approval | proposed | [0240](docs/adr/0240-vault-provider-browsing-and-device-approval.md): let paired users find 1Password fields on demand without importing entries. Replace reusable templates with per-item fields. Remove Vault passkey approval, not the lock, grants or per-use consent. Amends 0237 and 0238. |
 | 1Password connection grants | proposed | [0243](docs/adr/0243-onepassword-connection-grants.md): live lookup in Vault and by authorized bots instead of linking items. Existing links with an origin inherit automatic connection grants. Amends 0237 and 0240. |
 | Live 1Password Logins in secure forms | proposed | [0244](docs/adr/0244-live-onepassword-logins-in-secure-forms.md): search by exact HTTPS origin and let the user choose a matching Login for one submission. Amends 0243. |
+| Live Dashlane logins | proposed | [0245](docs/adr/0245-live-dashlane-logins.md): connect a dedicated account for live lookup and one-use secure forms, never saved links or unattended submission. Extends 0239, 0243 and 0244. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |

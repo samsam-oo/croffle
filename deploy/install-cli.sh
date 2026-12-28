@@ -109,6 +109,13 @@ install_claude() {
     chmod 0755 "$package/claude"
 }
 
+install_dcli() {
+    fetch "https://github.com/Dashlane/dashlane-cli/releases/download/v$version/dcli-$target" \
+        "$package/dcli" 180 100663296
+    verify_sha256 "$package/dcli" "$pin"
+    chmod 0755 "$package/dcli"
+}
+
 install_vault() {
     case "$cli" in
         op) url="https://cache.agilebits.com/dist/1P/op2/pkg/v$version/op_linux_${target}_v$version.zip" ;;
@@ -164,6 +171,8 @@ install_one() {
         claude:arm64) target=linux-arm64 ;;
         op:amd64) target=amd64; pin=${OP_CLI_SHA256_AMD64:-} ;;
         op:arm64) target=arm64; pin=${OP_CLI_SHA256_ARM64:-} ;;
+        dcli:amd64) target=linux-x64; pin=${DCLI_CLI_SHA256_AMD64:-} ;;
+        dcli:arm64) target=linux-arm64; pin=${DCLI_CLI_SHA256_ARM64:-} ;;
         bws:amd64) target=x86_64-unknown-linux-gnu; pin=${BWS_CLI_SHA256_AMD64:-} ;;
         bws:arm64) target=aarch64-unknown-linux-gnu; pin=${BWS_CLI_SHA256_ARM64:-} ;;
         bw:amd64) target=linux; pin=${BW_CLI_SHA256_AMD64:-} ;;
@@ -195,9 +204,9 @@ install_one() {
         case "$cli" in
             codex) install_codex ;;
             claude) install_claude ;;
+            dcli) install_dcli ;;
             *) install_vault ;;
         esac
-        receipt "$release" >"$release/verified"
     fi
     exe="$release/package/$entry"
     [ -f "$exe" ]
@@ -205,10 +214,23 @@ install_one() {
     [ -x "$exe" ]
     check_libraries "$exe"
     timeout -k 5 30 sh "$checker" "$cli" "$exe" "$version"
+    if [ "$cli" = dcli ]; then
+        # The probe materializes Node addons from the pinned binary. The
+        # engine can only read them; include them in the same receipt.
+        find "$release/package/pkg" -type f -name '*.node' >"$work/addons"
+        [ -s "$work/addons" ]
+        while IFS= read -r addon; do
+            check_libraries "$addon"
+        done <"$work/addons"
+    fi
 
     # One release per provider. Both renames stay on the same filesystem;
     # nothing in staging can appear on PATH, even after an interrupted run.
     if [ "$release" = "$work/release" ]; then
+        if [ "$cli" = dcli ]; then
+            chmod -R u=rwX,go=rX "$package/pkg"
+        fi
+        receipt "$release" >"$release/verified"
         rm -rf "$cli"
         mv -T "$release" "$cli"
     fi
@@ -228,6 +250,7 @@ jobs=
 launch codex "${INSTALL_CODEX_CLI-1}" "${CODEX_CLI_VERSION:-}"
 launch claude "${INSTALL_CLAUDE_CLI-1}" "${CLAUDE_CLI_VERSION:-}"
 launch op "${INSTALL_OP_CLI-1}" "${OP_CLI_VERSION:-}"
+launch dcli "${INSTALL_DCLI_CLI-1}" "${DCLI_CLI_VERSION:-}"
 launch bws "${INSTALL_BWS_CLI-1}" "${BWS_CLI_VERSION:-}"
 launch bw "${INSTALL_BW_CLI-1}" "${BW_CLI_VERSION:-}"
 for job in $jobs; do
