@@ -37,6 +37,7 @@ import {
   useRouteParam,
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
+import { SecretRequest } from "../vault/SecretRequest";
 import { Button, cn, useQuickActions } from "../../ui";
 import { actorName } from "./actors";
 import { captureAnchors, restoreAnchors, type Anchor } from "./anchor";
@@ -2365,6 +2366,15 @@ export function Conversation({
           sm:px-6
         "
       >
+        {visible && online && engine.key !== "" && !group && reply !== null ? (
+          <SecretRequest
+            key={`${String(bot.sessionId)}:${String(reply.turn)}`}
+            engineKey={engine.key}
+            session={bot.sessionId}
+            bot={bot.id}
+            name={bot.name}
+          />
+        ) : null}
         <Composer
           key={prefills}
           ref={composer}

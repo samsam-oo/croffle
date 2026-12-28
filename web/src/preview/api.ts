@@ -13,6 +13,7 @@ import {
   type Organization,
   type Profile,
 } from "../features/settings/integrations";
+import type { VaultOverview } from "../features/vault/api";
 import { aiState, saveBotAi } from "./ai";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
 
@@ -958,6 +959,104 @@ function ai(
  * with one that never answers; call before any app UI.
  */
 export function installFixtureApi(): void {
+  // Read-only. The preview never accepts or stores a credential.
+  const login = [
+    { id: "email", label: "Email", kind: "email" },
+    { id: "password", label: "Password", kind: "password" },
+  ] as const;
+  const vault: VaultOverview = {
+    locked: new URLSearchParams(window.location.search).has("locked"),
+    epoch: 3,
+    key_version: 2,
+    protected_bots: [2],
+    provider_states: { "work-provider": "untested" },
+    items: [
+      {
+        id: "work",
+        name: "Work email",
+        origin: "https://example.com",
+        fields: [...login],
+        bots: [2],
+        approval: "ask",
+        expires_at: null,
+        provider: "work-provider",
+      },
+      {
+        id: "personal",
+        name: "Personal email",
+        origin: "https://example.com",
+        fields: [...login],
+        bots: [2],
+        approval: "ask",
+        expires_at: null,
+        provider: null,
+      },
+      {
+        id: "ssh",
+        name: "Deployment key",
+        origin: "",
+        fields: [{ id: "key", label: "Private key", kind: "ssh_key" }],
+        bots: [],
+        approval: "ask",
+        expires_at: null,
+        provider: null,
+      },
+    ],
+    templates: [{ id: "custom", name: "Company login", fields: [...login] }],
+    providers: [
+      {
+        id: "work-provider",
+        name: "Work",
+        kind: "op",
+        node: null,
+        bots: [2],
+        fields: [
+          { id: "token", label: "Service account token", kind: "concealed" },
+        ],
+      },
+    ],
+    available: [
+      {
+        kind: "op",
+        node: null,
+        fields: [
+          { id: "token", label: "Service account token", kind: "concealed" },
+        ],
+      },
+    ],
+    activity: [
+      {
+        at: Math.floor(Date.now() / 1000),
+        bot: 2,
+        origin: "https://example.com",
+        outcome: "submitted",
+      },
+    ],
+  };
+  const mode = new URLSearchParams(window.location.search).get("secret");
+  const requests =
+    mode !== null
+      ? [
+          {
+            id: "preview",
+            session: 2,
+            bot: 2,
+            title: "Sign in",
+            origin: "https://example.com",
+            fields: login.map((field) => ({
+              ...field,
+              target: field.id === "email" ? "username" : "password",
+            })),
+            allow_save: mode !== "once",
+            items:
+              mode === "match"
+                ? vault.items.filter(
+                    (item) => item.origin === "https://example.com",
+                  )
+                : [],
+          },
+        ]
+      : [];
   window.WebSocket = new Proxy(window.WebSocket, {
     construct(
       target,
@@ -978,17 +1077,25 @@ export function installFixtureApi(): void {
     const found =
       url.origin !== window.location.origin
         ? undefined
-        : url.pathname.startsWith("/api/ai")
-          ? ai(method, url.pathname, init?.body)
-          : url.pathname.startsWith("/api/mcp")
-            ? mcp(method, url.pathname, init?.body)
-            : url.pathname === "/api/channels"
-              ? channels(method, init?.body)
-              : url.pathname === INTEGRATIONS_PATH
-                ? integrations(method, init?.body)
-                : method === "POST" && url.pathname === "/api/manage"
-                  ? manage(init?.body)
-                  : undefined;
+        : method === "POST" &&
+            url.pathname === "/api/vault/passkey" &&
+            init?.body === '{"op":"status"}'
+          ? { origin: null, epoch: vault.epoch, locked: vault.locked }
+          : method === "GET" && url.pathname === "/api/vault"
+            ? vault
+            : method === "GET" && url.pathname === "/api/vault/requests"
+              ? { requests }
+              : url.pathname.startsWith("/api/ai")
+                ? ai(method, url.pathname, init?.body)
+                : url.pathname.startsWith("/api/mcp")
+                  ? mcp(method, url.pathname, init?.body)
+                  : url.pathname === "/api/channels"
+                    ? channels(method, init?.body)
+                    : url.pathname === INTEGRATIONS_PATH
+                      ? integrations(method, init?.body)
+                      : method === "POST" && url.pathname === "/api/manage"
+                        ? manage(init?.body)
+                        : undefined;
     return Promise.resolve(
       found === undefined
         ? refusal(503, "unavailable")
