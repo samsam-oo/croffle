@@ -32,8 +32,9 @@
   [ADR 0243](adr/0243-onepassword-connection-grants.md),
   [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md),
   [ADR 0245](adr/0245-live-dashlane-logins.md),
-  [ADR 0248](adr/0248-automatic-secure-login.md) and
-  [ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md),
+  [ADR 0248](adr/0248-automatic-secure-login.md),
+  [ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md) and
+  [ADR 0258](adr/0258-direct-secure-fill.md),
   and for `/manage` in
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
   permission per bot in
@@ -1895,13 +1896,13 @@ Only the bot uses `/secrets`; typing it in chat sends a message. Use it
 for a user-requested task in a private direct app chat, or for an
 authorized scheduled prompt there. Not for groups, channels, shared rooms,
 connected apps, check-backs or handoffs. The original workspace's default
-browser is required for submission. Never supply credentials, provider
+browser is required for a fill or POST. Never supply credentials, provider
 references or example values. For example:
 
 ```text
 /secrets {"op":"search","origin":"https://login.example.com","query":"work"}
 /browser {"type":"snapshot"}
-/secrets {"op":"request","origin":"https://login.example.com","title":"Sign in","fields":[{"id":"password","label":"Password","kind":"password","target":"password"}],"allow_save":false}
+/secrets {"op":"request","origin":"https://login.example.com","title":"Password step","fields":[{"id":"password","label":"Password","kind":"password","target":"@fill:1"}],"allow_save":false}
 ```
 
 - For live 1Password or Dashlane lookup in a private direct chat, start with
@@ -1942,12 +1943,21 @@ references or example values. For example:
   request. Search may trim live names further to fit the tool response.
   A reader failure or omitted results set `live_logins_unavailable:true`:
   the list may be incomplete even if it contains no matches.
-- For `request`, take a fresh default-browser snapshot in this turn.
-  Copy the `target` strings in **Secure form targets** from one `form`
-  only. Each must be a unique HTML input **name**, not a DOM ID alias,
-  selector or `@e` ref (1–128 bytes, no whitespace, control characters,
-  double quotes or backslashes). The snapshot is single-use. No supported
-  targets means no secure submission.
+- For each `request`, take a fresh default-browser snapshot in this
+  turn. Check the site and current step. Copy `target` strings from
+  **one list only**; never use an element ID, selector or `@e` ref.
+  The snapshot is single-use. Don't guess targets or supply a mode flag.
+  - **Secure fill targets**: copy the token (e.g. `@fill:1`), not the
+    optional HTML `name`. Request the fields on this step together,
+    including on JavaScript-only pages. Page scripts can read and send
+    the values immediately.
+  - **Secure form targets**: for a separate same-origin HTTPS POST, copy
+    unique input names from one `form` (e.g. `password`). Names are
+    1–128 bytes with no whitespace, control characters, double quotes
+    or backslashes. `@fill:` is reserved.
+  - If neither list matches, check the tab and step again without
+    reloading. If still unsupported, ask the user to take control.
+    Search again on a change of HTTPS origin.
 - Request 1–16 fields with distinct IDs and targets. Each `id` starts
   with an ASCII letter followed by up to 47 ASCII letters, digits, `_`
   or `-`. Title and labels are 1–120 characters, no outer whitespace or
@@ -1957,13 +1967,13 @@ references or example values. For example:
   ask for permission or an account choice in chat or `/ask`. Omit
   `item_id` for live or unspecified accounts, even with one match.
   Without `item_id` the form checks independently of search. In a private
-  direct user turn, Computer use Auto can submit a sole eligible match
+  direct user turn, Computer use Auto can use a sole eligible match
   across saved items and live 1Password and Dashlane logins after complete
   discovery. Saved items need the same automatic grant and target checks
   as below. Live logins need connection access and compatible snapshot
   targets: `username` can go to a text input named `login`, but `password`
   only to a password input and `otp` only to a compatible code input.
-  Otherwise the user can enter values or choose a match for one submission.
+  Otherwise the user can enter values or choose a match for one request.
   For Dashlane, `username` is the login (`text`) or, if absent, the email
   (`email`). Use `password` for the password and `otp` for a current code.
   Never ask for service device keys or a master password.
@@ -1971,12 +1981,15 @@ references or example values. For example:
   If `allow_save` is absent or false, there is **no save option** and
   the engine rejects saving. `true` permits opt-in for manual entries
   only. Mark codes as `otp`: those fields are excluded. Saving after
-  submission creates an Ask item for this bot and origin.
+  a fill or submission creates an Ask item for this bot and origin.
 - An explicit `item_id` locks the request to that revision; no manual
-  entry or `allow_save:true`. Automatic submission additionally needs
-  Auto on both the item and the bot's Computer use approval and every
-  target equal to its field ID. Scheduled prompts can only use this path.
-- After a secure submission attempt or the user taking control, the
+  entry or `allow_save:true`. Automatic saved use requires Auto on the
+  item and the bot's Computer use approval. Each field ID must equal
+  the site's unambiguous HTML name, never a fill token or element ID.
+  A password to a non-password field needs user approval even with
+  an explicit item. Schedules require an explicit eligible automatic
+  item and can't ask.
+- After a secure fill or POST attempt or the user taking control, the
   bot's entire default browser stays [protected](security.md#protected-browser-profiles).
   In a private direct chat or eligible scheduled prompt, Computer use
   on Auto allows ordinary `/browser` actions without asking, including
@@ -1990,13 +2003,19 @@ references or example values. For example:
   blocked. Lock, unlock, key rotation or restart invalidates pending
   forms. Don't ask for values in chat, `/ask` or an ordinary browser fill.
 - An interactive request waits up to five minutes. The result is a
-  `status` of `submitted`, `cancelled`, `failed` or `expired`, or a tool
-  error. There is no `/ask` answer to remember. **Submitted does not
-  mean signed in.** The browser neither follows redirects nor shows the
-  response. Check the session separately without exposing credentials.
-  A failed request may still have reached the site. Don't retry
-  automatically. See [setup](../README.md#vault-and-secure-forms)
-  and [supported forms and trust boundaries](security.md#vault-and-secure-forms).
+  `status` of `filled`, `submitted`, `cancelled`, `failed` or `expired`,
+  or a tool error. **Neither fill nor submission means signed in.**
+  - `filled` doesn't submit. Check a fresh snapshot first: site scripts
+    may already have advanced. The filled document has limited snapshots,
+    no `read` or AI screenshot. If needed, separately click a verified
+    same-site Next or Sign in control. The last field gets focus. Never
+    press Enter blindly or risk sending credentials in a GET URL or to
+    another site. If unsure, stop for takeover. Check each new step.
+  - `submitted` means the browser sent a POST. It neither follows
+    redirects nor shows the response. Check the session separately.
+  - On any other result stop. A failed request may still have reached
+    the site. Don't retry automatically. See [setup](../README.md#vault-and-secure-forms)
+    and [supported forms and trust boundaries](security.md#vault-and-secure-forms).
 
 ### Agent tool `/ask`
 

@@ -9,6 +9,8 @@
   approval rules and limits below are draft choices.
 - Proposed amendment: [0246](0246-vault-over-local-http.md) supersedes
   only the device transport restriction in item 1.
+- Proposed amendment: [0258](0258-direct-secure-fill.md) adds direct
+  fill alongside the form-bound POST in items 5–6.
 
 ## Context
 

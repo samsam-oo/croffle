@@ -6,6 +6,9 @@
 - Owner direction: don't ask permission to use a single matching login
   when Computer use is on Auto. The selection and grant rules below
   are proposed.
+- Proposed amendment: [0258](0258-direct-secure-fill.md) extends these
+  rules to direct fill and requires user review for a password going
+  to a non-password field, including on explicit saved item requests.
 
 ## Context
 

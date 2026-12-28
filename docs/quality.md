@@ -801,6 +801,15 @@ understand a screen stays unverified until people are tested with it.
   stdin replacements preserve untouched fields and other sites. Keep
   replacements out of arguments, files, responses, logs and tool results,
   including on failure. Fake data can't establish passkey preservation.
+- For [direct secure fill](adr/0258-direct-secure-fill.md), use synthetic
+  values on a disposable HTTPS page. Cover JavaScript-only steps, unnamed
+  and duplicate fields, a textarea and an unrelated frame. Check that
+  scripts see the input but a fill itself doesn't submit. Reject mixed
+  targets, stale bindings, the wrong origin and missing fill consent.
+  Exercise saved and live Auto, password-to-text review and schedule
+  refusal. Check restricted observations after fill attempts and keep
+  values out of tool results, activity and command arguments. Exercise
+  the separate same-origin POST too.
 - For [automatic secure login](adr/0248-automatic-secure-login.md), cover
   each provider alone, a sole saved Auto item, mixed choices with one
   approval, incomplete discovery, Ask, Manual and incompatible targets.

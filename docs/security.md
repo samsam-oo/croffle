@@ -511,7 +511,7 @@ handoffs" nor "Channel messages" controls it.
   classifier decides what is risky the same way in
   both modes; the policy decides only whether a gated action waits.
 - **Secure forms.** Auto for "Computer use" alone doesn't authorize
-  [a submission](#vault-and-secure-forms). It also takes an automatic
+  [a secure fill or POST](#vault-and-secure-forms). It also takes an automatic
   item grant, an eligible live login under a connection grant or a
   decision on that particular secure form.
   Auto does let the bot use existing sign-ins without asking, even in
@@ -628,8 +628,9 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0245](adr/0245-live-dashlane-logins.md),
 [ADR 0246](adr/0246-vault-over-local-http.md),
 [ADR 0247](adr/0247-vault-readers-per-workspace.md),
-[ADR 0248](adr/0248-automatic-secure-login.md) and
-[ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md) (all proposed)
+[ADR 0248](adr/0248-automatic-secure-login.md),
+[ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md) and
+[ADR 0258](adr/0258-direct-secure-fill.md) (all proposed)
 
 - **Device transport.** Prefer HTTPS. HTTP is allowed only for a local
   client address under [ingress](#implementation-boundaries): loopback,
@@ -667,14 +668,17 @@ rules are in the [implementation table](#implementation-boundaries).
   if the item previously required approval or excluded those bots.
   **Review existing Dashlane and 1Password bot access too.** Even
   without saved links, these grants now let bots on Computer use Auto
-  sign in without asking in private direct chats.
+  sign in without asking in private direct chats. Review saved Auto
+  grants too. Both can now [fill the page directly](#which-forms-work),
+  making the values available to scripts before any submission.
   If you named a custom reader `dcli`, [move it to a new kind](#browsing-dashlane)
-  before upgrading. Update the engine and web client together, then
-  the standalone reader nodes. Older engines can reject new listing fields.
+  before upgrading. Update the engine, browser service and web client
+  together, then the standalone reader nodes. Older engines can reject
+  new listing fields. Older clients can't approve direct fills.
   The upgrade also drops reusable template definitions once, without
   changing saved fields, local values or external references.
 - **Lock.** `POST /api/vault` with `op` set to `lock` suspends secure
-  searches, provider tests and browsing, requests, submissions, saves
+  searches, provider tests and browsing, requests, fills, submissions, saves
   and access to protected default browsers for this workspace. It
   persists across restarts. It doesn't hide saved metadata, prevent
   deletion, erase keys from memory or recall
@@ -687,12 +691,17 @@ rules are in the [implementation table](#implementation-boundaries).
   direct app turn, not in the chat log. One decision wins across paired
   devices. Stop, restart or five minutes without a decision ends the
   wait. An explicit item request permits only that item or cancellation.
-  Otherwise submit either matching item fields or typed values. Using a
-  saved item interactively requires `once:true` on submission. It
-  grants no future use. Unless the bot sets `allow_save` to `true`,
+  Otherwise choose matching item fields or type values. Using a
+  saved item interactively requires `once:true` on approval. It
+  grants no future use. On `/api/vault/requests` a direct fill card
+  includes `direct:true` and each field's actual `input_type` and
+  optional `input_name`. Only approval of a direct fill must include
+  `direct:true`; omit it on cancellation and for POST cards. A missing
+  or mismatched fill decision can't release values.
+  Unless the bot sets `allow_save` to `true`,
   the app omits the checkbox and the engine rejects saving.
   Even when offered, saving requires a separate opt-in for manual values.
-  Only after the browser reports submission does the engine save a new
+  Only after the browser reports a fill or POST does the engine save a new
   item for this bot and origin, with approval each time and no expiry.
   `otp` fields are excluded. The engine can't recognize every secret or
   one-time code under another label.
@@ -702,12 +711,16 @@ rules are in the [implementation table](#implementation-boundaries).
   without rewriting saved links. The Vault overview reports these
   bots and `auto`, or an empty list and `ask` if the connection grants
   no bots or the item has no origin. Expiry, lock and reader restrictions
-  still apply. Connecting alone never initiates a submission.
-- **Automatic submission.** Requires Computer use on Auto through
+  still apply. Connecting alone never initiates a fill or submission.
+- **Automatic fill or submission.** Requires Computer use on Auto through
   dispatch. A saved item needs a current automatic grant for this bot
   and exact HTTPS origin, matching field IDs and kinds, and each ID
-  equal to the site's input name. Scheduled prompts must name that
-  saved item explicitly. Ask grants aren't upgraded.
+  equal to the site's unambiguous HTML input name. Neither an element
+  ID nor a fill token counts. A `password` field going to anything but
+  a password input requires an interactive decision, even for an
+  explicit saved item and even for POST. Scheduled prompts must name
+  an eligible saved item explicitly and can't ask. Ask grants aren't
+  upgraded.
 - **Automatic selection.** Only in the user's private direct turn,
   without `item_id`, after complete discovery finds exactly one eligible
   match across saved items and live logins. Saved items still need the
@@ -717,7 +730,7 @@ rules are in the [implementation table](#implementation-boundaries).
   input, not merely a plausible label. No automatic saving. Otherwise
   ask the user; choosing once needs no second approval. A page can
   steer a bot into exercising a grant. Restrict bots, sites and lifetimes.
-  Revocation can't recall a submission already sent or end a site session.
+  Revocation can't recall values already sent or end a site session.
 - **Storage.** The [engine key](#engine-secret-key) protects saved local
   values (including OTP seeds), provider configuration and item references
   in the workspace's `vault/` directory. The authenticated data binds
@@ -735,8 +748,10 @@ rules are in the [implementation table](#implementation-boundaries).
   and open Inbox only. Delivery is best effort to opted-in devices;
   focusing Inbox suppresses the alert. Neither delivery nor dispatch
   proves a successful login. See Vault activity for the bot and origin.
-  `dispatched` can remain if no final `submitted` or `failed` outcome
-  was recorded. Check the account before trying again.
+  Activity records both a completed fill and a POST as `submitted`;
+  this doesn't mean a form was submitted by the page. `dispatched`
+  can remain if no final `submitted` or `failed` outcome was recorded.
+  Check the account before trying again.
 - **Limits.** Up to 256 items and 32 providers per
   workspace, 128 bots per grant list and 16 fields per item. Values
   together are limited to 128 KiB including Base64 (files up to 96 KiB
@@ -751,7 +766,7 @@ rules are in the [implementation table](#implementation-boundaries).
 ### Protected browser profiles
 
 The engine marks a bot's **entire default browser** as protected before
-sending a secure submission, including manual input with no save. A
+sending a secure fill or POST, including manual input with no save. A
 timeout or rejected login doesn't undo this. Granting a viewer control
 also protects it, even without signing in. Protection persists across
 sign-out, deletion of an item, unlock and restart. There is no reset in
@@ -771,7 +786,7 @@ retained history can't be ruled out. New bots start unprotected.
   decision or automatic grant.
 - A protected `click` or `fill` needs a fresh snapshot in the same turn.
   Another turn's snapshot, an intervening browser action, takeover,
-  secure submission, lock or rotation can invalidate references or
+  secure fill or POST, lock or rotation can invalidate references or
   pending approval. This doesn't freeze the page or prevent changes by
   scripts or redirects.
 - This rule doesn't cover node browsers, desktop control or other tools.
@@ -807,40 +822,64 @@ original key. Revoke exposed credentials and sessions at their sources.
 ### Which forms work
 
 Only the [original workspace's default browser](#browsers-for-bots)
-can submit. A fresh snapshot in the same turn identifies targets from
-one form in the active top-level document. Submission is bound to that
-snapshot, including the tab, document, URL, form action and targets.
-A new snapshot or changed destination invalidates the old selection.
-**Consent covers the entire origin.** The user reviews the HTTPS origin
-and field names, not the action path, query or every existing form field.
-The requesting bot supplies the title and labels.
+supports secure input. A request uses one fresh snapshot in the same
+turn, bound to the active tab, top HTTPS document, URL and selected
+targets. A new snapshot invalidates the old selection. The browser
+rechecks the binding before use. A fixed operation in an isolated
+Chromium world takes values as data, not script text, CLI arguments or
+agent-browser commands. The bot can select targets, not send values,
+selectors or scripts. **Trust the whole origin.** The bot supplies
+the title and labels, and the site controls the page.
 
-- HTTPS POST to the same origin only. No frames, `base` elements, image
-  submit buttons, file inputs, form overrides or controlling service
-  worker. No JavaScript-only flows. Use URL-encoded or multipart forms
-  with at most 256 controls. The snapshot lists at most 32 targets.
-  Each target must be the unique name of a visible, editable, enabled
-  `text`, `password`, `email`, `tel`,
-  `number`, `url` or `search` input. No ID aliases or selectors.
-  Unrequested nonempty text can block submission. Hidden fields,
-  checked options and selections can be sent with the request. Their
-  values aren't frozen by the snapshot.
-- A fixed operation in an isolated Chromium world builds a separate body
-  without typing into the page. It passes values as data, not script text,
-  CLI arguments or agent-browser commands. It sends the site's cookies
-  and doesn't follow redirects, replay the body at another URL, navigate
-  to the result or give response text to the model. A redirect may still
-  set cookies and count as submitted. That doesn't prove authentication.
-  Failure, including a timeout or a failed save, doesn't prove that the
-  site didn't receive the POST. Check the session before retrying.
-- **No save means no Vault copy**, not secrecy from the destination or
-  protection against a compromised device. Trust the engine, TLS proxy,
-  browser service and its debugging connection, the entire site, and
-  any reader host with plaintext in use. Keep bodies, credentials and
-  browser traffic out of logs, traces and crash reports. The site can
-  retain inputs, and later pages, ordinary snapshots or unfiltered
-  screenshots can disclose data to the model, AI vendor or paired
-  viewers. A signed-in profile can outlive the request, item and grant.
+Targets must be visible, enabled, editable `text`, `password`, `email`,
+`tel`, `number`, `url` or `search` inputs, or for direct fill only,
+`textarea`. A snapshot can list up to 32 targets of each kind. A
+[request](documents.md#agent-tool-secrets) can use 1–16 from one list.
+
+- **Secure fill targets** (`filled`). A form isn't required. Fields
+  inside frames are excluded, but unrelated frames don't block the
+  top page. `@fill:1` means the first eligible field in document order,
+  not a saved ID. The list gives the type and, when usable and unique,
+  the actual HTML name. Missing or duplicate names don't prevent filling.
+  The browser fills the selected fields and focuses the last. It doesn't
+  click, press Enter or submit. **Page scripts, including third-party
+  scripts, can immediately read, display or forward the values.** The
+  site may advance on its own. Subsequent clicks or Enter are separate
+  actions and can send data off-origin or in a GET URL. The origin
+  check covers where the values are filled, not where they end up.
+- **Secure form targets** (`submitted`). A separate HTTPS POST to the
+  same origin, without putting the values into the page. One bound form
+  action, URL-encoded or multipart, up to 256 controls, unique input
+  names (`@fill:` reserved). No frames, `base` elements, image submit
+  buttons, file inputs, form overrides or controlling service worker.
+  The user doesn't review the action path, query or every existing
+  control. Unrequested nonempty text can block submission. Hidden
+  fields, checked options and selections can be sent; their values
+  aren't frozen. The browser sends cookies but doesn't follow redirects,
+  navigate to the result or give response text to the model. A redirect
+  may set cookies and count as submitted.
+
+**What the bot sees after a direct fill attempt.** On that document,
+`read` and AI screenshots are blocked. Snapshots give secure targets
+and control roles and refs with only common action labels. This covers
+same-document steps and returning to the same live document. A verified
+new document or another unfilled tab restores ordinary page observation.
+The service still omits URL queries and fragments from browser metadata
+for that bot across navigations, and withholds titles and dialog text
+for tabs used for direct fill. These in-memory restrictions don't mask
+the live view for paired devices or protect against restored form data
+or a site echoing values elsewhere.
+Ordinary snapshots and unfiltered screenshots can then disclose data to
+the model or AI vendor.
+
+**No save means no Vault copy**, not secrecy from the destination or
+protection against a compromised device. Trust the engine, TLS proxy,
+browser service and its debugging connection, the entire site and any
+reader host with plaintext in use. Keep bodies, credentials and browser
+traffic out of logs, traces and crash reports. Neither result proves
+authentication. A failed fill may have exposed some values; a timeout
+or failed save doesn't mean the site received nothing. Check the session
+before retrying. It can outlive the request, item and grant.
 
 ### External Vault providers
 
@@ -1001,7 +1040,7 @@ the exact HTTPS origin, not just a related domain. Search gives the
 bot matching titles with usernames when available, as in the paired
 user's picker, not identifiers. The paired user or the
 [automatic selection rules](#vault-and-secure-forms) can select a
-live Login for one submission. The engine, not the bot,
+live Login for one fill or POST. The engine, not the bot,
 chooses the field references. It checks the selected item version,
 Vault epoch, provider revision and bot and reader access. Nothing is
 linked, imported or granted for future use. A reader failure can leave
@@ -1881,8 +1920,9 @@ risks:
   Manual, or sign its browser in only to accounts you would hand over.
 - **Hostile pages.** Everything on a page is untrusted text the model
   reads, and can try to steer it, also into its other tools.
-- **What reaches the AI vendor.** Page text goes there with
-  credential-shaped lines withheld, a heuristic. Screenshots go unfiltered
+- **What reaches the AI vendor.** Except for the [limits after direct
+  fill](#which-forms-work), page text goes there with credential-shaped
+  lines withheld, a heuristic. Screenshots go unfiltered
   and stay in the CLI's session files, like screen observations.
 - **Signing in.** Prefer a [secure form](#vault-and-secure-forms) when
   supported. When you take control instead, what you type goes through

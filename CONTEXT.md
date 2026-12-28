@@ -38,8 +38,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0245](docs/adr/0245-live-dashlane-logins.md),
   [0246](docs/adr/0246-vault-over-local-http.md),
   [0247](docs/adr/0247-vault-readers-per-workspace.md),
-  [0248](docs/adr/0248-automatic-secure-login.md) and
-  [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md)):
+  [0248](docs/adr/0248-automatic-secure-login.md),
+  [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md) and
+  [0258](docs/adr/0258-direct-secure-fill.md)):
   Settings → Vault manages items, provider references, grants, a persistent
   lock and Vault key rotation per workspace. Add item starts with Login;
   Item type selects the initial fields. Upgrading removes reusable templates
@@ -49,12 +50,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   Use it only on trusted networks: the app warns at credential entry
   but sends secrets in clear. Public clients still need HTTPS. This
   doesn't change the exact HTTPS origin required for website logins.
-  Secure forms need the original workspace's default
-  browser. In a private direct chat, `/secrets` can submit a same-origin
-  HTTPS form without saving anything to Vault. Scheduled prompts need
-  an explicit saved item with automatic approval. The tool returns a
-  status, not the values.
-  Secure submission attempts and taking control protect that bot's
+  Secure forms need the original workspace's default browser. In private
+  direct chat, `/secrets` can fill visible editable fields on the top
+  HTTPS page, including JavaScript sign-in steps, or send a separate
+  same-origin POST. Neither requires saving. `filled` doesn't mean
+  `submitted`: page scripts can read values immediately, but the bot
+  must act separately to continue. Neither status returns the entries
+  or proves sign-in. Passwords to non-password fields require review
+  even on Auto. Schedules need an explicit saved item eligible for Auto.
+  Secure fill or POST attempts and taking control protect that bot's
   entire default browser. Upgrade protects all existing bots' default
   browsers. Only private direct chats and eligible scheduled prompts
   can use protected profiles through the bot. Computer use on Auto lets
@@ -82,10 +86,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   both providers for the exact HTTPS origin. A secure form without a
   specified item checks independently. With Computer use on Auto and a
   complete lookup, a single eligible match across saved and live items
-  can submit without asking. Existing connection grants now permit this
-  for compatible live logins. Saved items still need automatic approval
-  and matching input names. Otherwise the form asks; choosing once
-  doesn't save a login. Use a dedicated, limited Dashlane account:
+  can fill or submit without asking. Existing connection grants permit
+  this for compatible live logins. Saved items still need automatic
+  approval and unambiguous input names matching the field IDs.
+  Otherwise the form asks; choosing once doesn't save a login.
+  Use a dedicated, limited Dashlane account:
   [service device keys](docs/security.md#browsing-dashlane) contain its
   master password. `dcli` is no longer available as a custom reader kind.
   Review existing 1Password links: those with
@@ -3410,6 +3415,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Vault readers per workspace | proposed | Owner direction, 2026-12-28: each local account connects installed 1Password and Dashlane with its own credentials, items and bot grants. No sharing operator-configured programs. [0247](docs/adr/0247-vault-readers-per-workspace.md) amends 0239 item 3. |
 | Automatic secure login | proposed | Owner direction, 2026-12-28: skip the permission prompt on Computer use Auto for a single matching login. [0248](docs/adr/0248-automatic-secure-login.md) proposes the private chat, grant and matching rules; schedules still require an explicit saved item. |
 | 1Password usernames and item edits | proposed | [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md): show Login usernames to paired users and authorized bots. Only paired users can edit originals, with a fresh no-passkey confirmation. Amends 0240, 0243 and 0244. |
+| Direct secure fill | proposed | [0258](docs/adr/0258-direct-secure-fill.md): allow visible editable fields on the top HTTPS page alongside private POST. Page scripts can read direct fills. Passwords to non-password fields require user review. Amends 0237 and 0248. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Large Hermes history | proposed | [0249](docs/adr/0249-large-hermes-history.md) amends 0206, 0215 and 0233: prepare a compact preview on the source computer without raising transfer or creation limits. |
 | Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |
@@ -3906,8 +3912,9 @@ These items are not decided. Do not treat any of them as a requirement.
   fallback mode, set to manual, except for actions that always ask.
 - **Vault**: A workspace's saved values or explicit references to external
   fields, with rules for which bots may use them and where.
-- **secure form**: A `/secrets` request to submit fields to a site without
-  answering the bot with their contents. Independent of saving in Vault.
+- **secure form**: A `/secrets` request to fill fields in a page or send a
+  separate POST without returning the values to the bot. Independent of
+  saving in Vault.
 - **asking**: A bot putting questions to the user on a card in the chat with
   `/ask` and waiting for the answer within its turn
   ([0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md), proposed). Not an

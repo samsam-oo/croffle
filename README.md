@@ -37,11 +37,14 @@ resuming. Do this for new bots too.
 1Password and Dashlane **Bot access** before upgrading. In a private
 direct chat, bots with **Computer use → Auto** (the default) can now
 sign in without asking using a single matching login, even one you've
-never used in croffle. Remove access or switch Computer use to Manual
-if you need to review these submissions.
+never used in croffle. **Existing grants can now fill fields directly
+on a page. Its scripts can read the values immediately.** Review saved
+items too. Remove access or switch Computer use to Manual if you need
+to review each use.
 Existing 1Password grants also let the bot's AI see Login usernames.
 With write access, paired devices can [edit the original items](#external-providers).
-Update the engine and web client together **before** standalone reader nodes.
+Update the engine, browser service and web client together **before**
+standalone reader nodes.
 
 **Upgrading with [app accounts](#integrations-composio)?** Review which
 bots have access first. They can now use every assigned account without
@@ -1592,56 +1595,73 @@ chat, ask the bot to open the
 site in its [default browser](#browser-for-bots) and request a secure form
 without saving. Never put secrets in chat or an ordinary question card.
 Every workspace has a Vault, but only the **original workspace** has the
-default browser needed to submit forms. A node's browser can't replace it.
+default browser needed for secure forms. A node's browser can't replace it.
+
+**Where do the values go?** The bot can request either:
+
+- **Fill on the page** (`filled`). This works with visible, editable text
+  fields in the main page, including JavaScript sign-ins that ask for
+  one field at a time. **Scripts on the page can read and send the values
+  immediately**, even masked passwords. Filling doesn't click or submit.
+  The site may advance on its own, or the bot can choose Next or Sign in
+  separately. Each new step needs a new request.
+- **Submit to the site** (`submitted`). For a supported form the browser
+  can instead send one HTTPS POST to the same origin without putting
+  the values in the page. It doesn't follow redirects or show the reply.
 
 **When does it ask?** If the bot doesn't name a saved item, the form
 checks saved items and connected 1Password and Dashlane accounts for
 the exact HTTPS origin, even without a prior search. With Computer use
-on Auto, one eligible match across all sources can submit without a
-prompt. A live login needs bot access and compatible site fields. A saved
-item needs automatic approval and matching input names. Nothing is saved
-automatically. Trust the entire origin, not just its login page.
+on Auto, one eligible match across all sources can fill or submit without
+a prompt. A live login needs bot access and compatible site fields. A saved
+item needs automatic approval and matching input names. Sending a password
+to anything but a password field **always needs your decision**, even
+for a named saved item. Nothing is saved automatically. Trust the entire
+origin, not just its login page.
 
 With Manual, an incomplete lookup, no match, multiple matches or no
-permission to submit automatically, the form asks you:
+permission for automatic use, the form asks you:
 
 1. A new form opens automatically once while you're viewing that chat.
-   Opening it doesn't submit anything. Check the bot and exact HTTPS
-   origin. Expand **Field details** to check which site fields receive
-   each value. The bot supplies the title and labels and can be misled by
-   a page.
+   Opening it doesn't send anything. Check the bot, exact HTTPS origin
+   and which fields receive each value. For a direct fill, review the
+   field type, position and name if shown. A text field can show a
+   password in plain sight. The bot supplies the title and labels and
+   can be misled by a page.
    Choose **Cancel request** if unsure. Closing the form clears your
    entries but leaves the request pending. Choose **Open form** to reopen
    it before the request expires after five minutes.
-2. Choose a matching account and **Submit once** to approve one submission.
-   This doesn't save it or grant future use. If the bot named a saved
-   item, you can only use that item or cancel.
-3. Otherwise enter your values and choose **Submit to site**. A request
-   without saving has **no save control**. If offered, **Save to Vault**
-   is off unless you select it. After submission this creates a built-in
-   item for that bot and origin, set to ask each time. Fields marked as
-   one-time codes aren't saved. Don't save a code under another label.
+2. Choose a matching account and approve one fill or submission. This
+   doesn't save it or grant future use. If the bot named a saved item,
+   you can only use that item or cancel.
+3. Otherwise enter your values and check whether you're filling the
+   page or submitting to the site. A request without saving has **no
+   save control**. If offered, **Save to Vault** is off unless selected.
+   After a fill or submission this creates a built-in item for that bot
+   and origin, set to ask each time. Fields marked as one-time codes
+   aren't saved. Don't save a code under another label.
 
-The tool returns an outcome, not your entries. It sends one HTTPS POST
-to the same origin without following redirects or displaying the response.
-Submission doesn't prove sign-in, and even a failed request may have
-reached the site. Don't repeat the submission to check.
+The tool returns an outcome, not your entries. Neither outcome proves
+sign-in. Even a failed request may have reached the site. Don't repeat
+the request to check.
 
 **No matching secure form fields?** This is about the current page, not
 whether you have a saved login. A snapshot can wait briefly for fields
 to appear or become usable. The bot can check the sign-in tab or popup
-and take a fresh snapshot without reloading. Embedded forms, steps that
-rely on JavaScript alone (including some multi-step sign-ins) and site
-passkey prompts aren't supported.
+and take a fresh snapshot without reloading. A field inside an embedded
+frame or a site passkey prompt isn't supported. An unrelated frame
+doesn't prevent filling fields on the main page.
 
 If the step still has no matching fields, open **Screen** in the chat,
 choose **Browser** and **Default browser**, then **Preview** if needed.
 Expand the live picture and choose **Take control**. Check the site,
 sign in there, never in chat, then choose **Return control**.
 
-The site receives the values. It can retain them or show them later to
-the bot, including in screenshots. The bot can stay signed in **even if
-you saved nothing**. Only sign in to accounts you trust the bot to use.
+After a direct fill attempt the bot gets a limited snapshot of that
+document, not page text or screenshots. **Paired viewers can still see
+the page.** The site can retain the values or show them to the bot
+elsewhere. The bot can stay signed in **even if you saved nothing**.
+Only sign in to accounts you trust the bot to use.
 
 **What happens to the browser?** Sending a secure form (even if it
 fails) or taking control protects that bot's **whole default browser**,
@@ -1650,7 +1670,7 @@ scheduled prompts can use it through the bot. **Computer use → Auto**
 lets the bot use existing sign-ins without asking. It can read private
 pages, send messages or make purchases, even after a Vault grant expires.
 Choose **Manual** for a card per action, including reads. Neither setting
-alone authorizes a secure form submission.
+alone authorizes a secure fill or submission.
 Protection stays after sign-out, restart or unlock. On [upgrade](#upgrade-and-operation)
 it applies to **all existing bots' default browsers**. It doesn't cover
 node browsers.
@@ -1679,13 +1699,14 @@ You can't read back or export saved values. Keep a separate recovery copy.
    **One hour** or **Until midnight**
    (local time) limits access for **all** authorized bots. Expiry doesn't
    delete the item. Where available, keep **Ask each time** to review
-   each submission. Automatic submission needs field IDs equal
-   to the site's input **names** and Settings → Bots → the bot → Access →
-   Computer use on Auto. Scheduled prompts also have to name that
+   each use. Automatic use requires field IDs equal to the site's
+   unambiguous input **names** (not element IDs) and Settings → Bots →
+   the bot → Access → Computer use on Auto. Scheduled prompts must name that
    saved item explicitly. The engine and browser service can run with your
    PC off. A reader on your PC cannot.
-3. Review **Vault activity** for recent outcomes. A private Inbox notice
-   means a submission was dispatched, not that it succeeded. Turn on
+3. Review **Vault activity** for recent outcomes. A completed fill also
+   counts as submitted here. A private Inbox notice means a request
+   was sent to the browser, not that sign-in worked. Turn on
    [Important activity](#notifications-optional) for alerts.
 4. To edit, leave unchanged values blank. Re-enter all values when
    changing the origin or source,
