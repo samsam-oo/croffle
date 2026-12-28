@@ -19,12 +19,18 @@ pub const MIGRATIONS_TABLE: &str = "public._sqlx_migrations";
 
 const MAX_CONNECTIONS: u32 = 10;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Each backend keeps about 5 MB of its own. sqlx hands out idle connections
+/// first in, first out and workers poll every few seconds, so after a burst
+/// all of them keep rotating and `idle_timeout` never fires. Only their
+/// lifetime gives them back.
+pub(crate) const MAX_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
 fn pool_options() -> PgPoolOptions {
     PgPoolOptions::new()
         .max_connections(MAX_CONNECTIONS)
         .min_connections(0)
         .acquire_timeout(ACQUIRE_TIMEOUT)
+        .max_lifetime(MAX_LIFETIME)
 }
 
 /// Opens the pool and verifies that one connection can be established.

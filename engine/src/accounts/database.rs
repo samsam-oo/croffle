@@ -92,6 +92,7 @@ pub(super) async fn open(control: &PgPool, id: &str, provisioned: bool) -> Resul
     let pool = PgPoolOptions::new()
         .max_connections(MAX_CONNECTIONS)
         .acquire_timeout(Duration::from_secs(5))
+        .max_lifetime(db::MAX_LIFETIME)
         .after_connect(move |connection, _| {
             let expected = Arc::clone(&expected);
             Box::pin(async move {
