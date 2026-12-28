@@ -1,4 +1,3 @@
-import { isLoopback } from "../screen/invite";
 import { kinds } from "./schema";
 
 export interface Field {
@@ -97,10 +96,7 @@ export async function vaultRequest<T>(
     !/^\/api\/vault(?:\/[a-z0-9_-]+)*$/.test(path) ||
     !engineKey ||
     (window.location.protocol !== "https:" &&
-      !(
-        window.location.protocol === "http:" &&
-        isLoopback(window.location.hostname)
-      ))
+      window.location.protocol !== "http:")
   ) {
     throw new VaultError(403);
   }

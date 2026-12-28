@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { openOverHttp, openSecurely, SECURE_ORIGINS } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
 import { Conversation } from "../chat/Conversation";
 import type { Engine } from "../connection";
@@ -212,6 +213,7 @@ describe("private secure forms", () => {
   });
 
   it("never offers saving in one-shot mode and posts only to the authenticated route, outside chat", async () => {
+    openOverHttp();
     const { fetch, posts } = serve(request);
     const engine = liveEngine();
     const bot = { id: chat.bot, name: chat.name, sessionId: chat.session };
@@ -221,6 +223,7 @@ describe("private secure forms", () => {
     expect(submit).toHaveAccessibleDescription(
       `${request.origin} The bot can act as you while signed in.`,
     );
+    expect(panel.getByRole("note")).toHaveTextContent(/\bHTTP\b/u);
     expect(panel.getByText(field.target)).not.toBeVisible();
     await user.click(panel.getByText("Field details"));
     expect(panel.getByText(field.target)).toBeVisible();
@@ -255,6 +258,8 @@ describe("private secure forms", () => {
         `Bearer ${chat.engineKey}`,
       );
       expect(init).toMatchObject({
+        mode: "same-origin",
+        credentials: "same-origin",
         cache: "no-store",
         redirect: "error",
         referrerPolicy: "strict-origin",
@@ -274,6 +279,7 @@ describe("private secure forms", () => {
   it.each([true, false])(
     "sends a save flag only on explicit opt-in (%s)",
     async (optIn) => {
+      openSecurely(SECURE_ORIGINS[0]);
       const emailField = {
         id: "email",
         label: "Email",
@@ -290,6 +296,7 @@ describe("private secure forms", () => {
       expect(
         panel.queryByRole("button", { name: "Generate password" }),
       ).toBeNull();
+      expect(panel.queryByRole("note")).toBeNull();
       const save = panel.getByRole("checkbox", { name: "Save to Vault" });
       expect(save).not.toBeChecked();
       if (optIn) await user.click(save);
@@ -314,6 +321,7 @@ describe("private secure forms", () => {
   );
 
   it("drops manual values and consent when switching to a matching Vault item", async () => {
+    openOverHttp();
     const { posts } = serve({
       ...request,
       allow_save: true,
@@ -338,6 +346,7 @@ describe("private secure forms", () => {
     const { user, panel, submit } = await review();
     const source = panel.getByRole("combobox", { name: "Fill from" });
     expect(source).toHaveTextContent("Enter manually");
+    expect(panel.getByRole("note")).toHaveTextContent(/\bHTTP\b/u);
     await user.type(panel.getByLabelText(field.label), "unused");
     await user.click(panel.getByRole("checkbox"));
     const suggested = `${item.name} (Recommended)`;
@@ -348,6 +357,7 @@ describe("private secure forms", () => {
     ).toBeVisible();
     await pickOption(user, source, suggested);
     expect(panel.queryByLabelText(field.label)).toBeNull();
+    expect(panel.queryByRole("note")).toBeNull();
     expect(panel.queryByRole("checkbox")).toBeNull();
     expect(panel.getByText("Work password")).not.toBeVisible();
     expect(panel.getByText(field.target)).not.toBeVisible();
@@ -592,6 +602,21 @@ describe("private secure forms", () => {
     expect(posts).toEqual([
       { id: request.id, action: "submit", values: { code: "654321" } },
     ]);
+  });
+
+  it("never offers an HTTP login destination on an HTTP engine", async () => {
+    openOverHttp();
+    const pending = { ...request, origin: "http://accounts.example.com" };
+    const { posts } = serve(pending);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    render(<SecretRequest {...chat} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open form" })).toBeNull();
+    pending.origin = request.origin;
+    await nextPoll();
+    expect(screen.getByLabelText(field.label)).toBeVisible();
+    expect(posts).toEqual([]);
   });
 
   it("invalidates an open review when the destination changes or access is revoked", async () => {

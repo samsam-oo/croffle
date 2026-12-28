@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import { Button, Checkbox, SettingsSelect } from "../../ui";
+import { HttpNote } from "../settings/HttpNote";
 import { Field as TextField } from "../settings/McpServerForm";
 import type { Field, Item, Provider } from "./api";
 import { canRetain, kinds, referenceHelp } from "./schema";
@@ -92,6 +93,7 @@ export function FieldEditor({
           then letters, digits, _ or -.
         </p>
       )}
+      {rows.length > 0 && <HttpNote />}
       {rows.map((row, index) => {
         const { field, value, key } = row;
         const replace = (patch: Partial<Row>) => {

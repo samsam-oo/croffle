@@ -20,6 +20,7 @@ import {
   DialogTrigger,
   SettingsSelect,
 } from "../../ui";
+import { HttpNote } from "../settings/HttpNote";
 import { useWide } from "../shell/useWide";
 import { VaultError, vaultRequest, type Field, type Item } from "./api";
 import { SecretValueInput } from "./SecretRequestInput";
@@ -421,6 +422,7 @@ function RequestForm({
               {selected.name}
             </bdi>
           )}
+          {!busy && manual && <HttpNote />}
           {busy ? (
             <p role="status" className="text-sm text-muted-foreground">
               Processing…

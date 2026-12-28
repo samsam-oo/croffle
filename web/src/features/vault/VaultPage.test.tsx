@@ -111,7 +111,6 @@ interface BrowseRequest {
 
 function openVault(initial = data) {
   let current = initial;
-  openSecurely(SECURE_ORIGINS[0]);
   const changes: Change[] = [];
   const browse = vi.fn<
     (body: BrowseRequest, signal?: AbortSignal | null) => Promise<Response>
@@ -165,14 +164,25 @@ afterEach(() => {
 });
 
 describe("Vault", () => {
-  it("does not send a key or values over insecure HTTP", async () => {
-    openOverHttp();
+  it.each([
+    ["http://engine.example.com", "", "/api/vault"],
+    ["http://engine.example.com", "test-device", "/api/vault/../other"],
+    ["ftp://engine.example.com", "test-device", "/api/vault"],
+  ])("blocks invalid requests at %s (%s, %s)", async (origin, key, path) => {
+    openOverHttp(origin);
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
-    await expect(
-      vaultRequest("test-device", "/api/vault", { op: "save_item" }),
-    ).rejects.toMatchObject({ status: 403 });
+    const request = vaultRequest(key, path);
+    await expect(request).rejects.toMatchObject({ status: 403 });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(SECURE_ORIGINS)("omits the HTTP note on %s", async (origin) => {
+    openSecurely(origin);
+    const { user } = openVault();
+    await user.click(await screen.findByRole("button", { name: "Add item" }));
+    expect(screen.getByLabelText("Password")).toBeRequired();
+    expect(screen.queryByRole("note")).toBeNull();
   });
 
   it("does not expose a server response or parser error in a thrown error", async () => {
@@ -268,6 +278,7 @@ describe("Vault", () => {
   });
 
   it("connects a dedicated Dashlane account without accepting a raw password or granting implicit access", async () => {
+    openOverHttp();
     const { user, changes } = openVault({
       ...data,
       providers: [],
@@ -289,6 +300,7 @@ describe("Vault", () => {
       /encoded master password/,
     );
     expect(editor.getByText(/dcli devices register/)).toBeVisible();
+    expect(editor.getByRole("note")).toHaveTextContent(/\bHTTP\b/u);
     const keys = editor.getByLabelText("Service device keys");
     expect(keys).toHaveAttribute("type", "password");
     await user.type(editor.getByLabelText("Name"), team.name);
@@ -677,6 +689,7 @@ describe("Vault", () => {
   });
 
   it("explains offline readers and prevents in-place credential replacement for linked items", async () => {
+    openOverHttp();
     const { user, browse } = openVault({
       ...data,
       providers: data.providers.map((provider) => ({
@@ -698,6 +711,7 @@ describe("Vault", () => {
       screen.queryByRole("checkbox", { name: "Replace all credentials" }),
     ).toBeNull();
     expect(screen.queryByLabelText("Token")).toBeNull();
+    expect(screen.queryByRole("note")).toBeNull();
   });
 
   it.each(["One hour", "Until midnight"])(
@@ -731,11 +745,13 @@ describe("Vault", () => {
     },
   );
 
-  it("requires fresh confirmation after generating or changing a replacement password", async () => {
+  it("generates and saves a confirmed replacement over HTTP with one warning", async () => {
+    openOverHttp();
     const { user, changes } = openVault();
-    await user.click(
-      await screen.findByRole("button", { name: "Edit Account" }),
-    );
+    const edit = await screen.findByRole("button", { name: "Edit Account" });
+    expect(screen.queryByRole("note")).toBeNull();
+    await user.click(edit);
+    expect(screen.getByRole("note")).toHaveTextContent(/\bHTTP\b/u);
     const password = screen.getByLabelText<HTMLInputElement>("Password");
     expect(password).toHaveValue("");
     await user.click(screen.getByRole("button", { name: "Generate password" }));
@@ -810,6 +826,23 @@ describe("Vault", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "exact HTTPS origin",
     );
+    expect(changes).toEqual([]);
+  });
+
+  it("rejects an HTTP login site even when Vault itself is on HTTP", async () => {
+    openOverHttp();
+    const { user, changes } = openVault();
+    await user.click(await screen.findByRole("button", { name: "Add item" }));
+    await user.type(screen.getByLabelText("Name"), "Example");
+    await user.type(
+      screen.getByLabelText("Website origin"),
+      "http://example.com",
+    );
+    await user.type(screen.getByLabelText("Username"), "example");
+    await user.type(screen.getByLabelText("Password"), "sample");
+    const editor = within(screen.getByRole("dialog"));
+    await user.click(editor.getByRole("button", { name: "Add item" }));
+    expect(editor.getByRole("alert")).toHaveTextContent("exact HTTPS origin");
     expect(changes).toEqual([]);
   });
 

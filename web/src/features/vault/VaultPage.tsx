@@ -155,7 +155,7 @@ export function VaultPage({
         if (!signal.aborted)
           setFailure(
             error instanceof VaultError && error.status === 403
-              ? "Vault requires a paired device over HTTPS or loopback."
+              ? "Vault requires a paired device. Outside the local network, use HTTPS."
               : "Could not load Vault. Check your connection.",
           );
       },

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { Button, Checkbox, SettingsSelect } from "../../ui";
 import { ConnectionDialog } from "../settings/ConnectionDialog";
+import { HttpNote } from "../settings/HttpNote";
 import { Field as TextField } from "../settings/McpServerForm";
 import { Problem } from "../settings/Problem";
 import {
@@ -464,6 +465,7 @@ export function VaultEditor({
                   />
                 )
               )}
+              {replace && rows.length > 0 && <HttpNote />}
               {replace &&
                 rows.map(({ field, key, value }) => (
                   <SecretValueInput
