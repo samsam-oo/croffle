@@ -75,6 +75,7 @@ export function SecretRequest({ engineKey, session, bot, name }: Chat) {
     key: string;
     request: Pending;
     review: string;
+    initiallyOpen: boolean;
     choices: readonly Item[];
   }>();
   const pending =
@@ -87,6 +88,8 @@ export function SecretRequest({ engineKey, session, bot, name }: Chat) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    // Remember presentation, not private input, across revisions and poll errors.
+    const seen = new Set<string>();
     let timer: number;
     async function poll() {
       try {
@@ -104,6 +107,8 @@ export function SecretRequest({ engineKey, session, bot, name }: Chat) {
           setLoaded(undefined);
         } else {
           const review = reviewKey(current);
+          const initiallyOpen = !seen.has(current.id);
+          seen.add(current.id);
           setLoaded((before) =>
             before?.key === engineKey && before.review === review
               ? before
@@ -111,6 +116,7 @@ export function SecretRequest({ engineKey, session, bot, name }: Chat) {
                   key: engineKey,
                   request: current,
                   review,
+                  initiallyOpen,
                   choices: matchingItems(current),
                 },
           );
@@ -138,6 +144,7 @@ export function SecretRequest({ engineKey, session, bot, name }: Chat) {
   return (
     <RequestNotice
       key={pending.review}
+      initiallyOpen={pending.initiallyOpen}
       request={pending.request}
       choices={pending.choices}
       revision={pending.review}
@@ -160,9 +167,11 @@ interface PromptProps {
   readonly onDone: () => void;
 }
 
-function RequestNotice(props: PromptProps) {
-  const [review, setReview] = useState(false);
-  const { origin } = props.request;
+function RequestNotice({
+  initiallyOpen,
+  ...props
+}: PromptProps & { readonly initiallyOpen: boolean }) {
+  const [review, setReview] = useState(initiallyOpen);
   return (
     <div
       className="
@@ -171,17 +180,12 @@ function RequestNotice(props: PromptProps) {
       "
     >
       <LockKeyhole className="size-4 shrink-0" aria-hidden="true" />
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium" role="status">
-          Secure form requested
-        </p>
-        <p dir="ltr" className="truncate text-xs text-muted-foreground">
-          {origin}
-        </p>
-      </div>
+      <p className="min-w-0 flex-1 text-sm font-medium" role="status">
+        Secure form requested
+      </p>
       <Dialog open={review} onOpenChange={setReview}>
         <DialogTrigger asChild>
-          <Button size="sm">Review form</Button>
+          <Button size="sm">Open form</Button>
         </DialogTrigger>
         {review && (
           <RequestForm
@@ -208,6 +212,7 @@ function RequestForm({
 }: PromptProps & { readonly onDismiss: () => void }) {
   const wide = useWide();
   const destination = useId();
+  const permission = useId();
   const [itemId, setItemId] = useState("");
   const [values, setValues] = useState<ReadonlyMap<string, string>>(
     () => new Map<string, string>(),
@@ -293,55 +298,61 @@ function RequestForm({
   }
 
   return (
-    <CreationDialogContent wide={wide} onDismiss={onDismiss}>
-      <DialogHeader>
-        <DialogTitle>Review secure form</DialogTitle>
-        <DialogDescription>
-          Check every field before sending to{" "}
-          <bdi dir="ltr" className="font-mono wrap-anywhere">
+    <CreationDialogContent
+      wide={wide}
+      onDismiss={onDismiss}
+      onOpenAutoFocus={(event) => {
+        // Don't redirect typing from chat into a secret field or an action.
+        if (event.currentTarget instanceof HTMLElement) {
+          event.preventDefault();
+          event.currentTarget.focus({ preventScroll: true });
+        }
+      }}
+    >
+      <DialogHeader className="wrap-anywhere">
+        <DialogTitle>
+          <bdi>{request.title}</bdi>
+        </DialogTitle>
+        <p className="text-sm text-muted-foreground">
+          From <bdi className="font-medium text-foreground">{name}</bdi>
+        </p>
+        <p id={destination} dir="ltr" className="text-sm font-semibold">
+          <LockKeyhole className="inline size-4" aria-hidden="true" /> To:{" "}
+          <bdi dir="ltr" className="font-mono">
             {request.origin}
           </bdi>
-          . The site receives your values, not the chat.
-          {!canSave && manual ? " This allows one submission." : ""} If the
-          browser stays signed in, the bot can act as you without asking when
-          Computer use is on Auto.
+        </p>
+        <DialogDescription>
+          The bot can act as you while signed in.
         </DialogDescription>
       </DialogHeader>
       <form
         aria-busy={busy}
         autoComplete="off"
-        className="flex min-w-0 flex-col gap-4"
+        className="flex min-w-0 flex-col gap-3"
         onSubmit={(event) => {
           // Enter in a field (including a mobile keyboard's Done) is not consent.
           event.preventDefault();
         }}
       >
-        <div className="text-sm wrap-anywhere">
-          <p>
-            From <bdi className="font-medium">{name}</bdi>: “
-            <bdi>{request.title}</bdi>”
-          </p>
-          <p className="text-muted-foreground">
-            The bot supplied this title, labels and field targets.
-          </p>
-        </div>
         {!busy && choices.length > 0 && (
           <div
             className="flex flex-col gap-2"
             role="radiogroup"
             aria-label="Fill from"
           >
-            <p className="text-sm font-medium">Accounts for this site</p>
             {choices.map((item, index) => (
               <Choice
                 key={item.id}
                 type="radio"
                 name="source"
                 label={<bdi>{item.name}</bdi>}
-                detail={
-                  index === 0
-                    ? "Recommended · Exact site match"
-                    : "Exact site match"
+                badge={
+                  index === 0 ? (
+                    <span className="text-xs text-muted-foreground">
+                      Recommended
+                    </span>
+                  ) : undefined
                 }
                 checked={item.id === itemId}
                 onCheckedChange={() => {
@@ -371,7 +382,7 @@ function RequestForm({
             <SecretValueInput
               key={`${String(attempt)}:${field.id}`}
               field={field}
-              target={field.target}
+              requested
               value={values.get(field.id) ?? ""}
               required
               disabled={busy}
@@ -381,41 +392,15 @@ function RequestForm({
             />
           ))
         ) : selected ? (
-          <ul className="flex flex-col gap-2 text-sm wrap-anywhere">
-            {request.fields.map(({ id, label, target }) => (
-              <li key={id}>
-                <p>
-                  Vault:{" "}
-                  <bdi className="font-medium">
-                    {selected.fields.find((field) => field.id === id)?.label}
-                  </bdi>{" "}
-                  (
-                  <bdi dir="ltr" className="font-mono">
-                    {id}
-                  </bdi>
-                  )
-                </p>
-                <p>
-                  Requested as: <bdi>{label}</bdi>
-                </p>
-                <p>
-                  Site field:{" "}
-                  <bdi dir="ltr" className="font-mono">
-                    {target}
-                  </bdi>
-                </p>
-              </li>
-            ))}
-          </ul>
-        ) : choices.length > 0 ? (
-          <p className="text-sm">
-            Select the requested account to review its fields.
+          <p id={permission} className="text-sm wrap-anywhere">
+            Use <bdi className="font-medium">{selected.name}</bdi> for this
+            request only.
           </p>
-        ) : (
+        ) : choices.length === 0 ? (
           <p role="alert" className="text-sm text-destructive">
             This Vault item is no longer available.
           </p>
-        )}
+        ) : null}
         {!busy && canSave && (
           <Checkbox
             checked={save}
@@ -428,29 +413,54 @@ function RequestForm({
             }
           />
         )}
+        {!busy && (manual || selected) && (
+          <details className="text-sm wrap-anywhere">
+            <summary
+              className="
+                cursor-pointer rounded-md py-1 text-muted-foreground
+                focus-visible:outline-2 focus-visible:outline-ring
+                pointer-coarse:py-3
+              "
+            >
+              Field details
+            </summary>
+            <ul className="flex flex-col gap-2 py-1">
+              {request.fields.map(({ id, label, target }) => (
+                <li key={id}>
+                  <bdi className="font-medium">{label}</bdi>
+                  {selected && (
+                    <p>
+                      Vault:{" "}
+                      <bdi>
+                        {
+                          selected.fields.find((field) => field.id === id)
+                            ?.label
+                        }
+                      </bdi>{" "}
+                      (
+                      <bdi dir="ltr" className="font-mono">
+                        {id}
+                      </bdi>
+                      )
+                    </p>
+                  )}
+                  <p>
+                    Site field:{" "}
+                    <bdi dir="ltr" className="font-mono">
+                      {target}
+                    </bdi>
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
         {problem && (
           <p role="alert" className="text-sm text-destructive">
             {problem}
           </p>
         )}
-        <div
-          id={destination}
-          className="flex flex-col gap-1 rounded-lg bg-muted p-3"
-        >
-          <p
-            dir="ltr"
-            className="font-mono text-base font-semibold wrap-anywhere"
-          >
-            To: {request.origin}
-          </p>
-          {!busy && selected && (
-            <p className="text-sm wrap-anywhere">
-              Use <bdi className="font-medium">{selected.name}</bdi> for this
-              request only. Existing permissions stay the same.
-            </p>
-          )}
-        </div>
-        <DialogFooter>
+        <DialogFooter className="flex-row flex-wrap justify-end">
           <Button
             disabled={busy}
             variant="ghost"
@@ -461,7 +471,9 @@ function RequestForm({
             Cancel request
           </Button>
           <Button
-            aria-describedby={destination}
+            aria-describedby={
+              selected ? `${destination} ${permission}` : destination
+            }
             disabled={!complete || busy}
             onClick={() => {
               void respond("submit");

@@ -67,18 +67,23 @@ function serve(pending: unknown, status = 200) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
+function nextPoll() {
+  return act(() => vi.advanceTimersByTimeAsync(2000));
+}
+
 async function review() {
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Review form" }));
-  const panel = within(
-    await screen.findByRole("dialog", { name: "Review secure form" }),
-  );
-  expect(panel.getByText(request.origin)).toBeVisible();
+  const dialog = await screen.findByRole("dialog", { name: request.title });
+  const panel = within(dialog);
+  expect(
+    panel.getByText((text) => text.includes(request.origin)),
+  ).toBeVisible();
   return {
-    user,
+    user: userEvent.setup(),
+    dialog,
     panel,
     submit: panel.getByRole("button", { name: /^(Submit to site|Use once)$/ }),
   };
@@ -161,13 +166,53 @@ describe("private secure forms", () => {
     expect(fetch.mock.calls[0]?.[1].signal?.aborted).toBe(true);
     expect(engine.send).not.toHaveBeenCalled();
   });
+
+  it("opens a new request once, not on polls, changed choices or recovery after dismissal", async () => {
+    const pending = { ...request, items: [item], allow_save: true };
+    const { fetch, posts } = serve(pending);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    render(<SecretRequest {...chat} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const input = screen.getByLabelText(field.label);
+    fireEvent.change(input, { target: { value: "discard" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    await nextPoll();
+    expect(input).toHaveValue("discard");
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input).toHaveValue("");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await nextPoll();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    pending.items = [];
+    await nextPoll();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fetch.mockRejectedValueOnce(new Error("offline"));
+    await nextPoll();
+    await nextPoll();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open form" }));
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByLabelText(field.label)).toHaveValue("");
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    pending.id = "next";
+    await nextPoll();
+    expect(screen.getByRole("dialog", { name: request.title })).toBeVisible();
+    expect(posts).toEqual([]);
+  });
+
   it("never offers saving in one-shot mode and posts only to the authenticated route, outside chat", async () => {
     const { fetch, posts } = serve(request);
     const engine = liveEngine();
     const bot = { id: chat.bot, name: chat.name, sessionId: chat.session };
     const drafts = new Map([[chat.session, "unfinished note"]]);
     render(<Conversation engine={engine} bot={bot} drafts={drafts} />);
-    const { user, panel, submit } = await review();
+    const { user, dialog, panel, submit } = await review();
+    expect(dialog).toHaveTextContent(`From ${chat.name}`);
+    expect(dialog).toHaveTextContent(/bot can act as you while signed in/i);
+    expect(panel.getByText(field.target)).not.toBeVisible();
+    await user.click(panel.getByText("Field details"));
     expect(panel.getByText(field.target)).toBeVisible();
     expect(panel.queryByText(/save|vault/i)).toBeNull();
     expect(panel.queryByRole("checkbox")).toBeNull();
@@ -217,25 +262,39 @@ describe("private secure forms", () => {
   it.each([true, false])(
     "sends a save flag only on explicit opt-in (%s)",
     async (optIn) => {
-      const { posts } = serve({ ...request, allow_save: true });
+      const login = {
+        id: "email",
+        label: "Email",
+        kind: "email",
+        target: "login",
+      };
+      const { posts } = serve({
+        ...request,
+        allow_save: true,
+        fields: [login, field],
+      });
       render(<SecretRequest {...chat} />);
       const { user, panel, submit } = await review();
+      expect(
+        panel.queryByRole("button", { name: "Generate password" }),
+      ).toBeNull();
       const save = panel.getByRole("checkbox", { name: "Save to Vault" });
       expect(save).not.toBeChecked();
       if (optIn) await user.click(save);
-      await user.click(
-        panel.getByRole("button", { name: "Generate password" }),
-      );
-      const input = panel.getByLabelText<HTMLInputElement>(field.label);
-      const password = input.value;
-      expect(password).toMatch(/^[a-zA-Z0-9!+]{24}$/);
+      const email = panel.getByLabelText(login.label);
+      expect(email).toHaveAttribute("type", "password");
+      await user.type(email, "test@example.com");
+      expect(submit).toBeDisabled();
+      const input = panel.getByLabelText(field.label);
+      await user.type(input, "manual password");
+      expect(posts).toEqual([]);
       await user.click(submit);
       expect(input).toHaveValue("");
       expect(posts).toEqual([
         {
           id: request.id,
           action: "submit",
-          values: { password },
+          values: { email: "test@example.com", password: "manual password" },
           ...(optIn ? { save: true } : {}),
         },
       ]);
@@ -275,6 +334,9 @@ describe("private secure forms", () => {
     expect(panel.queryByText("Other site")).toBeNull();
     await user.click(panel.getByRole("radio", { name: item.name }));
     expect(panel.queryByRole("checkbox")).toBeNull();
+    expect(panel.getByText("Work password")).not.toBeVisible();
+    expect(panel.getByText(field.target)).not.toBeVisible();
+    await user.click(panel.getByText("Field details"));
     expect(panel.getByText("Work password")).toBeVisible();
     expect(panel.getByText(field.target)).toBeVisible();
     await user.click(panel.getByRole("radio", { name: "Enter manually" }));
@@ -320,9 +382,13 @@ describe("private secure forms", () => {
     render(<SecretRequest {...chat} />);
     const { user, panel } = await review();
     expect(panel.queryByRole("checkbox")).toBeNull();
-    await user.type(panel.getByLabelText("Code"), "123456");
+    const code = panel.getByLabelText("Code");
+    expect(code).toHaveAttribute("inputmode", "numeric");
+    await user.type(code, "123456");
     await user.keyboard("{Escape}");
+    expect(code).toHaveValue("");
     expect(posts).toEqual([]);
+    await user.click(await screen.findByRole("button", { name: "Open form" }));
     const next = await review();
     expect(next.panel.getByLabelText("Code")).toHaveValue("");
     await next.user.type(next.panel.getByLabelText("Code"), "654321");
@@ -330,38 +396,39 @@ describe("private secure forms", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(screen.queryByRole("button", { name: "Review form" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open form" })).toBeNull();
+    expect(posts).toEqual([
+      { id: request.id, action: "submit", values: { code: "654321" } },
+    ]);
   });
 
   it("invalidates an open review when the destination changes or access is revoked", async () => {
     const pending = { ...request, allow_save: true };
     const { posts, fetch } = serve(pending);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      render(<SecretRequest {...chat} />);
-      await act(() => vi.advanceTimersByTimeAsync(0));
-      fireEvent.click(screen.getByRole("button", { name: "Review form" }));
-      const input = screen.getByLabelText(field.label);
-      fireEvent.change(input, { target: { value: "discard" } });
-      fireEvent.click(screen.getByRole("checkbox"));
-      pending.origin = "https://accounts.example.com";
-      await act(() => vi.advanceTimersByTimeAsync(2000));
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(input).toHaveValue("");
-      fireEvent.click(screen.getByRole("button", { name: "Review form" }));
-      const next = screen.getByLabelText(field.label);
-      expect(next).toHaveValue("");
-      expect(screen.getByRole("checkbox")).not.toBeChecked();
-      fireEvent.change(next, { target: { value: "discard" } });
-      fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
-      await act(() => vi.advanceTimersByTimeAsync(2000));
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Review form" })).toBeNull();
-      expect(next).toHaveValue("");
-      expect(posts).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
+    render(<SecretRequest {...chat} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const input = screen.getByLabelText(field.label);
+    fireEvent.change(input, { target: { value: "discard" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    pending.origin = "https://accounts.example.com";
+    await nextPoll();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(input).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "Open form" }));
+    const next = screen.getByLabelText(field.label);
+    expect(next).toHaveValue("");
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    expect(
+      screen.getByRole("button", { name: "Submit to site" }),
+    ).toHaveAccessibleDescription(`To: ${pending.origin}`);
+    fireEvent.change(next, { target: { value: "discard" } });
+    fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    await nextPoll();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open form" })).toBeNull();
+    expect(next).toHaveValue("");
+    expect(posts).toEqual([]);
   });
 
   it.each(["id", "origin"] as const)(

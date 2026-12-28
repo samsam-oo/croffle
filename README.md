@@ -1524,15 +1524,18 @@ without saving. Never put secrets in chat or an ordinary question card.
 Every workspace has a Vault, but only the **original workspace** has the
 default browser needed to submit forms. A node's browser can't replace it.
 
-1. Choose **Review form** in that chat. Check the bot, exact HTTPS origin
-   and each site field. The bot supplies the labels and can be misled by a
-   page. Trust the entire site at that origin, not just its login page.
+1. A new form opens automatically once while you're viewing that chat.
+   Opening it doesn't submit anything. Check the bot and exact HTTPS
+   origin. Expand **Field details** to check which site fields receive
+   each value. The bot supplies the title and labels and can be misled by
+   a page. Trust the entire site at that origin, not just its login page.
    Choose **Cancel request** if unsure. Closing the form clears your
-   entries but doesn't cancel the request. It expires after five minutes.
+   entries but leaves the request pending. Choose **Open form** to reopen
+   it before the request expires after five minutes.
 2. Choose a matching account and **Use once** to approve one submission.
    A recommendation doesn't grant access. If the bot named an item,
    you can only use that item or cancel.
-3. Otherwise choose **Enter manually** and **Submit to site**. A request
+3. Otherwise enter your values and choose **Submit to site**. A request
    without saving has **no save control**. If offered, **Save to Vault**
    is off unless you select it. After submission this creates a built-in
    item for that bot and origin, set to ask each time. Fields marked as

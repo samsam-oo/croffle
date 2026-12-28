@@ -28,7 +28,7 @@ interface ValueProps {
   readonly required?: boolean;
   readonly placeholder?: string | undefined;
   readonly disabled?: boolean;
-  readonly target?: string;
+  readonly requested?: boolean;
   readonly maxLength?: number;
 }
 
@@ -69,7 +69,7 @@ export function SecretValueInput({
   required = false,
   disabled = false,
   placeholder,
-  target,
+  requested = false,
   maxLength = 128 * 1024,
 }: ValueProps) {
   const id = useId();
@@ -78,8 +78,7 @@ export function SecretValueInput({
   const multiline = kind === "ssh_key";
   // A requesting bot can choose a text field even for a sensitive value.
   const masked =
-    kind !== "file" &&
-    (target !== undefined || !["text", "url", "email"].includes(kind));
+    kind !== "file" && (requested || !["text", "url", "email"].includes(kind));
   const control = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const reader = useRef<FileReader | undefined>(undefined);
   const attach = useCallback(
@@ -122,14 +121,6 @@ export function SecretValueInput({
       <label htmlFor={id} className="text-sm font-medium wrap-anywhere">
         <bdi>{label}</bdi>
       </label>
-      {target !== undefined && (
-        <p className="text-xs wrap-anywhere text-muted-foreground">
-          Site field:{" "}
-          <bdi dir="ltr" className="font-mono">
-            {target}
-          </bdi>
-        </p>
-      )}
       <div className="flex min-w-0 items-center gap-1">
         {kind === "file" ? (
           <Input
@@ -164,7 +155,7 @@ export function SecretValueInput({
                 ? "url"
                 : kind === "email"
                   ? "email"
-                  : kind === "otp" && target !== undefined
+                  : kind === "otp" && requested
                     ? "numeric"
                     : "text"
             }
@@ -192,7 +183,7 @@ export function SecretValueInput({
           </Button>
         )}
       </div>
-      {kind === "password" && (
+      {kind === "password" && !requested && (
         <Button
           size="sm"
           className="self-start"
