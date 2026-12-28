@@ -38,6 +38,7 @@ const SOURCE_DIRS = [
   'engine/src',
   'engine/migrations',
   'node/channel/src',
+  'node/provider/src',
   'proto/croffle',
   'proto/src',
 ];
@@ -49,6 +50,7 @@ const MANIFESTS = {
   native: ['Cargo.toml'],
   node: ['Cargo.toml'],
   'node/channel': ['Cargo.toml'],
+  'node/provider': ['Cargo.toml'],
 };
 
 const buildEnv = { ...process.env };

@@ -432,7 +432,8 @@ good_node() {
 }
 good_tree() {
 	printf '%s\n' "croffle-node v0.0.0 ($repo/node)|Apache-2.0" \
-		"croffle-channel v0.0.0 ($repo/node/channel)|Apache-2.0" 'dep-a v1.2.3|MIT OR Apache-2.0' \
+		"croffle-channel v0.0.0 ($repo/node/channel)|Apache-2.0" \
+		"croffle-provider v0.0.0 ($repo/node/provider)|Apache-2.0" 'dep-a v1.2.3|MIT OR Apache-2.0' \
 		'dep-b v0.1.0|Apache-2.0' 'dep-a v1.2.3|MIT OR Apache-2.0 (*)' >"$mac/tree"
 }
 # make_driver <signer> <version> <CPUs>: a release directory in $release

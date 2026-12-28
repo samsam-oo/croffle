@@ -7,7 +7,7 @@
 #   - croffle, the compiled program for this Mac's CPU, macOS 14 or later;
 #   - CuaDriver.app, the official Cua Driver app, byte for byte, with Cua AI's
 #     own signature;
-#   - LICENSE (croffle-node and croffle-channel) and licenses/ (third-party
+#   - LICENSE (croffle-node, croffle-channel, croffle-provider) and licenses/ (third-party
 #     Rust crates, the Rust standard library, and Cua Driver's notices).
 #
 #   bash image/package-macos.sh <out.tar.gz> [<cua-driver-rs-V-darwin-universal.tar.gz>]
@@ -16,7 +16,7 @@
 # app come from node/install-macos.sh. Pass the official archive if you have
 # it; without it the pinned release is downloaded over HTTPS. Cargo builds the
 # locked dependencies into a private temporary target directory, fetching
-# missing ones. Build from a checkout that includes node/channel.
+# missing ones. Build from a checkout that includes the whole node/ tree.
 #
 # The notices of the Rust standard library come from the active toolchain. If
 # its copy is missing or incomplete, as with Homebrew's Rust, the official one
@@ -98,12 +98,12 @@ write_crate_licenses() {
 		-f '{p}|{l}' >"$WORK/tree" || die 'cargo tree failed'
 	# Cargo marks repeated crates with " (*)".
 	sed 's/ (\*)$//' "$WORK/tree" | sort -u >"$WORK/crates"
-	printf 'croffle-node and croffle-channel are covered by ../LICENSE.\n' >"$out"
+	printf 'croffle-node, croffle-channel and croffle-provider are covered by ../LICENSE.\n' >"$out"
 	printf 'croffle contains the following third-party Rust crates.\n' >>"$out"
 	while IFS='|' read -r package license; do
 		read -r name version _ <<<"$package"
 		case $name in
-		croffle-node | croffle-channel) continue ;;
+		croffle-node | croffle-channel | croffle-provider) continue ;;
 		esac
 		version=${version#v}
 		dir=
