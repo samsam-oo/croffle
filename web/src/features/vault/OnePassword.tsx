@@ -325,6 +325,7 @@ export function OnePasswordItems({
       }
     >
       <LiveSearchInput
+        className="vault-fields"
         aria-label="Search 1Password items"
         placeholder="Item, vault or connection"
         value={query}

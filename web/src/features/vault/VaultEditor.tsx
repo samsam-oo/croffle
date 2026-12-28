@@ -302,7 +302,7 @@ export function VaultEditor({
       <form
         autoComplete="off"
         aria-busy={busy}
-        className="flex min-w-0 flex-col gap-3"
+        className="flex min-w-0 flex-col gap-3 vault-fields"
         onSubmit={(event) => {
           event.preventDefault();
           if (!busy && !deleting) submit();

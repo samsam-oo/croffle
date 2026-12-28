@@ -462,7 +462,7 @@ export function VaultPage({
           <SettingsGroup layout="list">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <LiveSearchInput
-                className="flex-1 basis-1/2"
+                className="flex-1 basis-1/2 vault-fields"
                 aria-label="Search Vault"
                 placeholder="Name or website"
                 value={query}

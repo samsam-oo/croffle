@@ -616,6 +616,18 @@
   }
 }
 
+/* Vault searches stand alone; editors group their fields under a form. */
+@utility vault-fields {
+  &:is([data-slot="input"], [data-slot="textarea"]),
+  & :is([data-slot="input"], [data-slot="textarea"]) {
+    background-color: color-mix(
+      in srgb,
+      var(--foreground) 9%,
+      var(--surface-raised)
+    );
+  }
+}
+
 /* One focus cue around the composer, not its transparent textarea. A file
  * drag uses its own outline instead, regardless of input modality. */
 @utility composer-focus {

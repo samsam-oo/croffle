@@ -356,7 +356,7 @@ function RequestForm({
       <form
         aria-busy={busy}
         autoComplete="off"
-        className="flex min-w-0 flex-col gap-2"
+        className="flex min-w-0 flex-col gap-2 vault-fields"
         onSubmit={(event) => {
           // Enter in a field (including a mobile keyboard's Done) is not consent.
           event.preventDefault();
