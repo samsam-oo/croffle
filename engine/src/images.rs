@@ -35,7 +35,8 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::Semaphore;
-use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::{JpegDecoder, SampleRatios};
 
 use crate::http::{self, AppState};
 use crate::{Fault, api};
@@ -172,6 +173,25 @@ fn jpeg(data: &[u8], max_side: usize) -> Option<()> {
     let (width, height) = decoder.dimensions()?;
     if !fits(width, height, max_side) {
         return None;
+    }
+    // Brightness alone still reads every scan and takes a third of the pixels.
+    // The decoder has no such output for other colors. Where colors are halved
+    // only vertically it can panic on valid files, and for larger ratios it
+    // accepts some broken ones. The few files it refuses only this way are
+    // decoded in full.
+    if matches!(
+        decoder.input_colorspace()?,
+        ColorSpace::YCbCr | ColorSpace::Luma
+    ) && matches!(
+        decoder.info()?.sample_ratio,
+        SampleRatios::None | SampleRatios::H | SampleRatios::HV
+    ) {
+        let options = decoder.options().jpeg_set_out_colorspace(ColorSpace::Luma);
+        decoder.set_options(options);
+        if decoder.decode().is_ok() {
+            return Some(());
+        }
+        decoder = JpegDecoder::new(Cursor::new(data));
     }
     decoder.decode().ok().map(drop)
 }
