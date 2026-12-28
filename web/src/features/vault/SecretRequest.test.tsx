@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { openOptions, pickOption } from "../../test/select";
 import { Conversation } from "../chat/Conversation";
 import type { Engine } from "../connection";
 import { SecretRequest } from "./SecretRequest";
@@ -189,7 +190,7 @@ describe("private secure forms", () => {
     await nextPoll();
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open form" }));
-    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.getByLabelText(field.label)).toHaveValue("");
     expect(screen.getByRole("checkbox")).not.toBeChecked();
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
@@ -325,25 +326,29 @@ describe("private secure forms", () => {
     });
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
-    const suggested = panel.getByRole("radio", { name: item.name });
-    expect(suggested).toHaveAccessibleDescription(/Recommended/);
-    expect(suggested).not.toBeChecked();
-    expect(panel.queryByText("Not assigned")).toBeNull();
-    expect(panel.queryByText("Different fields")).toBeNull();
+    const source = panel.getByRole("combobox", { name: "Fill from" });
+    expect(source).toHaveTextContent("Enter manually");
     await user.type(panel.getByLabelText(field.label), "unused");
     await user.click(panel.getByRole("checkbox"));
-    expect(panel.queryByText("Other site")).toBeNull();
-    await user.click(panel.getByRole("radio", { name: item.name }));
+    const suggested = `${item.name} (Recommended)`;
+    const options = await openOptions(user, source);
+    expect(options).toHaveLength(2);
+    expect(
+      screen.getByRole("option", { name: "Enter manually", selected: true }),
+    ).toBeVisible();
+    await pickOption(user, source, suggested);
+    expect(panel.queryByLabelText(field.label)).toBeNull();
     expect(panel.queryByRole("checkbox")).toBeNull();
     expect(panel.getByText("Work password")).not.toBeVisible();
     expect(panel.getByText(field.target)).not.toBeVisible();
     await user.click(panel.getByText("Field details"));
     expect(panel.getByText("Work password")).toBeVisible();
     expect(panel.getByText(field.target)).toBeVisible();
-    await user.click(panel.getByRole("radio", { name: "Enter manually" }));
+    await pickOption(user, source, "Enter manually");
     expect(panel.getByLabelText(field.label)).toHaveValue("");
     expect(panel.getByRole("checkbox")).not.toBeChecked();
-    await user.click(suggested);
+    expect(submit).toBeDisabled();
+    await pickOption(user, source, suggested);
     expect(submit).toHaveAccessibleName("Use once");
     expect(submit).toHaveAccessibleDescription(
       `${request.origin} ${item.name} The bot can act as you while signed in.`,
@@ -362,13 +367,38 @@ describe("private secure forms", () => {
       items: [item, { ...item, id: "other", name: "Unrelated" }],
     });
     render(<SecretRequest {...chat} />);
-    const { user, panel } = await review();
-    expect(panel.queryByText("Enter manually")).toBeNull();
-    expect(panel.getByRole("radio", { name: item.name })).not.toBeChecked();
-    expect(panel.getByRole("button", { name: "Use once" })).toBeDisabled();
-    expect(panel.queryByText("Unrelated")).toBeNull();
+    const { user, panel, submit } = await review();
+    expect(panel.queryByLabelText(field.label)).toBeNull();
+    expect(submit).toHaveAccessibleName("Use once");
+    expect(submit).toBeDisabled();
+    const source = panel.getByRole("combobox", { name: "Fill from" });
+    await openOptions(user, source);
+    expect(screen.queryByRole("option", { name: "Enter manually" })).toBeNull();
+    expect(screen.queryByRole("option", { name: /Unrelated/ })).toBeNull();
+    await pickOption(user, source, `${item.name} (Recommended)`);
+    expect(submit).toBeEnabled();
+    expect(posts).toEqual([]);
     await user.click(panel.getByRole("button", { name: "Cancel request" }));
     expect(posts).toEqual([{ id: request.id, action: "cancel" }]);
+  });
+
+  it("does not use a replacement revision of the selected account", async () => {
+    const personal = { ...item, id: "personal", name: "Personal account" };
+    const pending = { ...request, items: [item, personal] };
+    const { posts } = serve(pending);
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review();
+    const source = panel.getByRole("combobox", { name: "Fill from" });
+    await pickOption(user, source, personal.name);
+    expect(submit).toHaveAccessibleDescription(
+      `${request.origin} ${personal.name} The bot can act as you while signed in.`,
+    );
+    pending.items = [item, { ...personal, id: "updated" }];
+    await user.click(submit);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(posts).toEqual([]);
   });
 
   it("never offers to store a one-time code and clears it when dismissed or expired", async () => {

@@ -1,10 +1,16 @@
 import { LockKeyhole } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import {
   Button,
   Checkbox,
-  Choice,
   CreationDialogContent,
   Dialog,
   DialogDescription,
@@ -12,6 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
+  SettingsSelect,
 } from "../../ui";
 import { useWide } from "../shell/useWide";
 import { VaultError, vaultRequest, type Field, type Item } from "./api";
@@ -226,6 +233,18 @@ function RequestForm({
     },
     [],
   );
+  const sources = useMemo(
+    () => [
+      request.item_id
+        ? { value: "", label: "Fill from", disabled: true }
+        : { value: "", label: "Enter manually" },
+      ...choices.map((item, index) => ({
+        value: item.id,
+        label: index === 0 ? `${item.name} (Recommended)` : item.name,
+      })),
+    ],
+    [choices, request.item_id],
+  );
   const manual = !request.item_id && itemId === "";
   const selected = choices.find((item) => item.id === itemId);
   const canSave =
@@ -337,137 +356,130 @@ function RequestForm({
       <form
         aria-busy={busy}
         autoComplete="off"
-        className="flex min-w-0 flex-col gap-3"
+        className="flex min-w-0 flex-col gap-2"
         onSubmit={(event) => {
           // Enter in a field (including a mobile keyboard's Done) is not consent.
           event.preventDefault();
         }}
       >
-        {!busy && choices.length > 0 && (
-          <div
-            className="flex flex-col gap-2"
-            role="radiogroup"
-            aria-label="Fill from"
-          >
-            {choices.map((item, index) => (
-              <Choice
-                key={item.id}
-                type="radio"
-                name="source"
-                label={
-                  <bdi id={item === selected ? account : undefined}>
-                    {item.name}
-                  </bdi>
-                }
-                badge={
-                  index === 0 ? (
-                    <span className="text-xs text-muted-foreground">
-                      Recommended
-                    </span>
-                  ) : undefined
-                }
-                checked={item.id === itemId}
-                onCheckedChange={() => {
-                  choose(item.id);
-                }}
-              />
-            ))}
-            {!request.item_id && (
-              <Choice
-                type="radio"
-                name="source"
-                label="Enter manually"
-                checked={manual}
-                onCheckedChange={() => {
-                  choose("");
-                }}
-              />
-            )}
-          </div>
-        )}
-        {busy ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            Processing…
-          </p>
-        ) : manual ? (
-          request.fields.map((field) => (
-            <SecretValueInput
-              key={`${String(attempt)}:${field.id}`}
-              field={field}
-              requested
-              value={values.get(field.id) ?? ""}
-              required
-              disabled={busy}
-              onChange={(value) => {
-                setValues((before) => new Map(before).set(field.id, value));
-              }}
+        <div
+          className="
+            flex min-w-0 flex-col gap-2
+            phone-stage:**:scroll-mb-16
+          "
+        >
+          {!busy && choices.length > 0 && (
+            <SettingsSelect
+              aria-label="Fill from"
+              mobileField
+              options={sources}
+              value={itemId}
+              onValueChange={choose}
             />
-          ))
-        ) : choices.length === 0 ? (
-          <p role="alert" className="text-sm text-destructive">
-            Vault item unavailable.
-          </p>
-        ) : null}
-        {!busy && canSave && (
-          <Checkbox
-            checked={save}
-            onCheckedChange={setSave}
-            disabled={busy}
-            label={
-              request.fields.some(({ kind }) => kind === "otp")
-                ? "Save to Vault except one-time codes"
-                : "Save to Vault"
-            }
-          />
-        )}
-        {!busy && (manual || selected) && (
-          <details className="text-sm wrap-anywhere">
-            <summary
-              className="
-                cursor-pointer rounded-md py-1 text-muted-foreground
-                focus-visible:outline-2 focus-visible:outline-ring
-                pointer-coarse:py-3
-              "
-            >
-              Field details
-            </summary>
-            <p id={consequence}>The bot can act as you while signed in.</p>
-            <ul className="flex flex-col gap-1 py-1">
-              {request.fields.map(({ id, label, target }) => (
-                <li key={id}>
-                  <bdi className="font-medium">{label}</bdi>{" "}
-                  <span aria-hidden="true">→</span>
-                  <span className="sr-only">to site field</span>{" "}
-                  <bdi dir="ltr" className="font-mono">
-                    {target}
-                  </bdi>
-                  {selected && (
-                    <p>
-                      Vault:{" "}
-                      <bdi>
-                        {
-                          selected.fields.find((field) => field.id === id)
-                            ?.label
-                        }
-                      </bdi>{" "}
-                      (
+          )}
+          {!busy && selected && (
+            <bdi id={account} hidden>
+              {selected.name}
+            </bdi>
+          )}
+          {busy ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              Processing…
+            </p>
+          ) : manual ? (
+            request.fields.map((field) => (
+              <SecretValueInput
+                key={`${String(attempt)}:${field.id}`}
+                field={field}
+                requested
+                value={values.get(field.id) ?? ""}
+                required
+                disabled={busy}
+                onChange={(value) => {
+                  setValues((before) => new Map(before).set(field.id, value));
+                }}
+              />
+            ))
+          ) : choices.length === 0 ? (
+            <p role="alert" className="text-sm text-destructive">
+              Vault item unavailable.
+            </p>
+          ) : null}
+          {!busy && (manual || selected) && (
+            <div className="flex flex-wrap items-center justify-between gap-x-3">
+              {canSave && (
+                <Checkbox
+                  checked={save}
+                  onCheckedChange={setSave}
+                  disabled={busy}
+                  label={
+                    request.fields.some(({ kind }) => kind === "otp")
+                      ? "Save to Vault except one-time codes"
+                      : "Save to Vault"
+                  }
+                />
+              )}
+              <details
+                className="
+                  min-w-0 text-sm wrap-anywhere
+                  open:w-full
+                "
+              >
+                <summary
+                  className="
+                    cursor-pointer rounded-md py-1 text-muted-foreground
+                    focus-visible:outline-2 focus-visible:outline-ring
+                    pointer-coarse:py-3
+                  "
+                >
+                  Field details
+                </summary>
+                <p id={consequence}>The bot can act as you while signed in.</p>
+                <ul className="flex flex-col gap-1 py-1">
+                  {request.fields.map(({ id, label, target }) => (
+                    <li key={id}>
+                      <bdi className="font-medium">{label}</bdi>{" "}
+                      <span aria-hidden="true">→</span>
+                      <span className="sr-only">to site field</span>{" "}
                       <bdi dir="ltr" className="font-mono">
-                        {id}
+                        {target}
                       </bdi>
-                      )
-                    </p>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-        {problem && (
-          <p role="alert" className="text-sm text-destructive">
-            {problem}
-          </p>
-        )}
-        <DialogFooter className="flex-row flex-wrap justify-end">
+                      {selected && (
+                        <p>
+                          Vault:{" "}
+                          <bdi>
+                            {
+                              selected.fields.find((field) => field.id === id)
+                                ?.label
+                            }
+                          </bdi>{" "}
+                          (
+                          <bdi dir="ltr" className="font-mono">
+                            {id}
+                          </bdi>
+                          )
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </div>
+          )}
+          {problem && (
+            <p role="alert" className="text-sm text-destructive">
+              {problem}
+            </p>
+          )}
+        </div>
+        <DialogFooter
+          className="
+            flex-row flex-wrap justify-end
+            phone-stage:sheet-footer-inset phone-stage:sticky
+            phone-stage:bottom-0 phone-stage:z-sticky
+            phone-stage:bg-surface-raised phone-stage:pt-1
+          "
+        >
           <Button
             disabled={busy}
             variant="ghost"

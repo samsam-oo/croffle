@@ -588,6 +588,18 @@
   scroll-padding-bottom: var(--bottom-gap);
 }
 
+@utility sheet-footer-inset {
+  &::after {
+    position: absolute;
+    top: 100%;
+    inset-inline: 0;
+    height: var(--bottom-gap);
+    background-color: inherit;
+    pointer-events: none;
+    content: "";
+  }
+}
+
 /* The bottom bar's targets already have equal padding above and below.
  * Reserve just the part of the home indicator not covered by the keyboard. */
 @utility nav-bottom {
