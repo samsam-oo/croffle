@@ -1,6 +1,12 @@
-//! An account's Inbox is projected from its conversations. Reading an
+//! An account's Inbox is projected from its activity. Reading an
 //! occurrence on any device is permanent for that occurrence only. It is
 //! never a decision on a question, approval, or request.
+
+macro_rules! cutoff {
+    () => {
+        "floor(extract(epoch FROM now() - interval '168 hours') * 1000)::bigint"
+    };
+}
 
 mod chats;
 mod social;
@@ -10,6 +16,7 @@ use std::collections::HashSet;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::TryStreamExt as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -53,17 +60,8 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 // source stamps include time-based transitions without new events.
 async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fault> {
     api::device(state, headers).await?;
-    let (revision, head, cutoff): (i64, i64, i64) = sqlx::query_as(
-        "SELECT revision, COALESCE((SELECT max(cursor) FROM croffle.events), 0), \
-             floor(extract(epoch FROM now() - interval '168 hours') * 1000)::bigint \
-         FROM croffle.inbox_version",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let digest = stamp(state, revision, head)
-        .await?
-        .chain_update(chats::stamp(state).await?)
-        .finalize();
+    let (stamp, cutoff) = stamp(state, false).await?;
+    let digest = stamp.chain_update(chats::stamp(state).await?).finalize();
     let tag = HeaderValue::from_str(&format!("W/\"{}\"", hex::encode(digest)))
         .map_err(|_| Fault::Unavailable)?;
     let mut response = if headers.get(header::IF_NONE_MATCH) == Some(&tag) {
@@ -79,30 +77,43 @@ async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     Ok(response)
 }
 
-async fn stamp(state: &AppState, revision: i64, head: i64) -> Result<Sha256, Fault> {
-    Ok(Sha256::new()
+// A dispatch is visible before the browser answers. Its position is
+// immutable; a later outcome change must not produce another alert. Include
+// the whole bounded set so both pruning and expiry invalidate the snapshot.
+async fn stamp(state: &AppState, extra: bool) -> Result<(Sha256, i64), Fault> {
+    let (revision, head, cutoff, dispatches): (i64, i64, i64, Vec<u8>) = sqlx::query_as(concat!(
+        "SELECT revision, coalesce(CASE WHEN $1 THEN \
+             (SELECT max(cursor) FROM croffle.events WHERE kind IN ('assistant', 'ai_failed')) \
+             ELSE (SELECT max(cursor) FROM croffle.events) END, 0), ",
+        cutoff!(),
+        ", (SELECT coalesce(sha256(string_agg(int8send(position), ''::bytea ORDER BY position)), ''::bytea) \
+            FROM croffle.vault_activity WHERE dispatched_at_ms >= ",
+        cutoff!(),
+        ") FROM croffle.inbox_version"
+    ))
+    .bind(extra)
+    .fetch_one(&state.pool)
+    .await?;
+    let digest = Sha256::new()
         .chain_update(state.accounts.id().await?)
         .chain_update(revision.to_be_bytes())
         .chain_update(head.to_be_bytes())
-        .chain_update(social::stamp(state).await?))
+        .chain_update(dispatches)
+        .chain_update(social::stamp(state).await?);
+    Ok((digest, cutoff))
 }
 
 /// The notification worker watches the sources without regular event-based
 /// delivery. Only a failure or a successful retry can change that chat set;
 /// streaming and tool events must not keep rebuilding it.
 pub(crate) async fn extra_stamp(state: &AppState) -> Result<[u8; 32], Fault> {
-    let (revision, head) = sqlx::query_as(
-        "SELECT revision, COALESCE((SELECT max(cursor) FROM croffle.events \
-             WHERE kind IN ('assistant', 'ai_failed')), 0) FROM croffle.inbox_version",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    Ok(stamp(state, revision, head).await?.finalize().into())
+    let (stamp, _) = stamp(state, true).await?;
+    Ok(stamp.finalize().into())
 }
 
 pub(crate) async fn extra(state: &AppState) -> Result<Vec<Item>, Fault> {
     let mut items = chats::failures(state).await?;
-    items.extend(social::items(state).await?);
+    other_activity(state, &mut items).await?;
     apply_reads(state, &mut items).await?;
     items.retain(|item| item.kind != "failure" || item.pending);
     Ok(items)
@@ -110,8 +121,42 @@ pub(crate) async fn extra(state: &AppState) -> Result<Vec<Item>, Fault> {
 
 async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
     let mut items = chats::items(state).await?;
-    items.extend(social::items(state).await?);
+    other_activity(state, &mut items).await?;
     Ok(items)
+}
+
+async fn other_activity(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
+    items.extend(social::items(state).await?);
+    // No conversation, bot, site, account or credential identifiers. Only
+    // the secure Vault endpoint can supply the details behind these rows.
+    let mut rows = sqlx::query_as::<_, (i64, i64, bool)>(concat!(
+        "SELECT position, dispatched_at_ms, automatic FROM croffle.vault_activity \
+         WHERE dispatched_at_ms >= ",
+        cutoff!()
+    ))
+    .fetch(&state.pool);
+    while let Some((position, at, automatic)) = rows.try_next().await? {
+        items.push(Item {
+            id: format!("vault:{position}"),
+            kind: "vault",
+            title: if automatic {
+                "A bot used a secure form automatically"
+            } else {
+                "A bot used a secure form"
+            }
+            .into(),
+            body: "Sent to the browser. Review Vault activity for details.".into(),
+            at,
+            count: 1,
+            read: false,
+            pending: false,
+            session: None,
+            cursor: None,
+            room: None,
+            target: None,
+        });
+    }
+    Ok(())
 }
 
 async fn apply_reads(state: &AppState, items: &mut [Item]) -> Result<(), Fault> {

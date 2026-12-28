@@ -1,4 +1,4 @@
-//! Social activity and unresolved failures have no corresponding delivery
+//! Social activity, unresolved failures and Vault dispatches have no delivery
 //! cursor. Watch their occurrence IDs, not display text, unread flags, or
 //! position in the list. The initial snapshot is never delivered.
 
@@ -173,13 +173,18 @@ pub(super) async fn current(state: &AppState, device: i64, id: &str) -> Result<b
 /// inline reply or answer, even when the activity was a direct message.
 pub(super) const KIND: &str = "answer_needed";
 
-pub(super) fn alert(binding: String) -> Alert {
+pub(super) fn alert(binding: String, id: &str) -> Alert {
     Alert {
         kind: KIND,
         session_id: "inbox".into(),
         binding,
         title: "Croffle".into(),
-        body: "Open your Inbox to see what’s new.".into(),
+        body: if id.starts_with("vault:") {
+            "A bot sent a secure form to the browser. Review Vault activity."
+        } else {
+            "Open your Inbox to see what’s new."
+        }
+        .into(),
         scheduled: false,
         approval: false,
         question: None,

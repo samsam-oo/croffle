@@ -104,6 +104,45 @@ describe("Inbox", () => {
     expect((await load(key, null))?.items).toEqual([approval]);
   });
 
+  it("announces a new secure form without a chat or quick action, never a replay", async () => {
+    const dispatch: Item = {
+      ...reply,
+      kind: "vault",
+      id: "vault:2",
+      title: "A bot used a secure form automatically",
+      body: "Sent to the browser.",
+      session: null,
+      cursor: null,
+      count: 1,
+    };
+    const earlier = { ...dispatch, id: "vault:1" };
+    const fetch = server()
+      .mockResolvedValueOnce(response([earlier]))
+      .mockResolvedValueOnce(response([dispatch, earlier]));
+    const alert = vi.fn();
+    const unsubscribe = subscribeInboxNotifications(alert);
+    try {
+      const { result } = renderHook(() => useInbox(engine, "chat:12"));
+      await tick(15_000);
+      expect(result.current.items).toEqual([dispatch, earlier]);
+      expect(alert).toHaveBeenCalledExactlyOnceWith(key, dispatch.id, null);
+      for (const change of [
+        { session: "12" },
+        { target },
+        { room },
+        { pending: true },
+        { id: reply.id },
+      ]) {
+        fetch.mockResolvedValueOnce(response([{ ...dispatch, ...change }]));
+        await expect(load(key, null)).rejects.toMatchObject({
+          code: "invalid",
+        });
+      }
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("only reads what is visible and never resolves a failure by looking at it", async () => {
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const visibility = vi

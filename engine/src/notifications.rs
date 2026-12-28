@@ -69,8 +69,8 @@
 //! runs. The log is read from its end at startup, so nothing is ever sent
 //! for anything earlier.
 //!
-//! Other Inbox activity (social items and actionable failures) uses the same
-//! transports but only a fixed text and an open-only `inbox` target. No
+//! Other Inbox activity (social items, actionable failures and secure form
+//! dispatches) uses fixed text and an open-only `inbox` target. No
 //! WebSocket receipt covers those occurrences. Foreground views and the
 //! pairing's delivery policy apply to every transport, not to the feed.
 //!
@@ -102,6 +102,7 @@ use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
+use futures_util::future::Either;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
@@ -654,26 +655,22 @@ impl Service {
         // Recheck eligibility even for keyless Apple registrations, which
         // need the kind but cannot receive any chat content.
         let with_text = !matches!(credential, Credential::Apple(_));
-        let source = match cause {
+        let (kind, alert) = match cause {
             Cause::Event(cursor) => {
                 let Some(source) = content::source(pool, *cursor, with_text, due.device_id).await?
                 else {
                     return Ok(None);
                 };
-                Some(source)
+                (source.kind(), Either::Left(source.alert(pool, binding)))
             }
             Cause::Inbox(item) => {
                 if !item.eligible(state, due.device_id).await? {
                     return Ok(None);
                 }
-                None
-            }
-        };
-        let kind = source.as_ref().map_or(extras::KIND, content::Source::kind);
-        let alert = async {
-            match source {
-                Some(source) => source.alert(pool, binding).await,
-                None => Ok(extras::alert(binding)),
+                (
+                    extras::KIND,
+                    Either::Right(async move { Ok(extras::alert(binding, &item.id)) }),
+                )
             }
         };
         let (token, message) = match &credential {

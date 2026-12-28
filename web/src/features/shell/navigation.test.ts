@@ -441,6 +441,33 @@ describe("workspace history", () => {
 });
 
 describe("an item opened from Inbox", () => {
+  it("opens Vault activity without putting an occurrence ID in the address or history", () => {
+    const page = openAt("/chats/inbox");
+    const { result } = renderHook(useInboxNavigation);
+    act(() => {
+      result.current.open(
+        {
+          id: "vault:42",
+          kind: "vault",
+          title: "A bot used a secure form",
+          body: "Sent to the browser.",
+          at: 123,
+          count: 1,
+          read: false,
+          pending: false,
+          session: null,
+          cursor: null,
+          room: null,
+          target: null,
+        },
+        "inbox",
+      );
+    });
+    expect(address()).toBe("/settings/vault/items/vault-activity");
+    expect(page.current.chat).toBe("inbox");
+    expect(JSON.stringify(window.history.state)).not.toContain("vault:42");
+  });
+
   it("keeps the particular private request only for this pairing and out of links", async () => {
     const room = "a".repeat(32);
     const target = "b".repeat(32);

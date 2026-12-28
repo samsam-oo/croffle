@@ -85,7 +85,7 @@ const categories = [
     id: "important",
     label: "Important activity",
     description:
-      "Questions, approvals, mentions, friend requests, shared requests, offers and failures that need your attention.",
+      "Questions, approvals, mentions, friend requests, shared requests, offers, failures and secure form use, including automatic use.",
   },
   {
     id: "replies",

@@ -128,6 +128,79 @@ async fn a_conditional_read_and_an_update_both_require_an_active_device() {
 }
 
 #[tokio::test]
+async fn vault_dispatches_are_private_to_the_workspace_and_age_out_without_chat_events() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let member = owner.invite("member").await;
+    let (_, bot) = create_chat(&owner, "Private bot").await;
+    let initial = owner.read(INBOX).await;
+    let tag = initial.header("etag").expect("etag");
+    let site = "https://private.example.com";
+    sqlx::query(
+        "INSERT INTO croffle.vault_activity (bot, origin, outcome) \
+         VALUES ($1, $2, 'failed'), ($1, $2, 'denied'), ($1, $2, 'cancelled')",
+    )
+    .bind(bot)
+    .bind(site)
+    .execute(&harness.pool)
+    .await
+    .expect("attempts that never reached a browser");
+    assert_eq!(poll(&owner, tag).await.status, 304);
+
+    let (position, at): (i64, i64) = sqlx::query_as(
+        "INSERT INTO croffle.vault_activity (bot, origin, outcome, automatic, dispatched_at_ms) \
+         VALUES ($1, $2, 'dispatched', true, floor(extract(epoch FROM now()) * 1000)::bigint) \
+         RETURNING position, dispatched_at_ms",
+    )
+    .bind(bot)
+    .bind(site)
+    .fetch_one(&harness.pool)
+    .await
+    .expect("automatic dispatch");
+    let response = poll(&owner, tag).await;
+    let dispatch = only(&response);
+    assert_eq!(
+        dispatch,
+        json!({
+            "id":format!("vault:{position}"), "kind":"vault", "at":at, "count":1,
+            "title":"A bot used a secure form automatically",
+            "body":"Sent to the browser. Review Vault activity for details.",
+            "pending":false, "read":false, "cursor":null, "session":null, "room":null, "target":null
+        })
+    );
+    member.read(INBOX).await.assert_json(200, r#"{"items":[]}"#);
+    let preview = json!({"item":dispatch["id"]});
+    let path = "/api/notifications/preview";
+    assert_eq!(owner.post(path, &preview).await["session_id"], "inbox");
+    let denied = support::request_with_body(
+        member.addr,
+        "POST",
+        path,
+        &[
+            "Content-Type: application/json",
+            &format!("Authorization: Bearer {}", member.key),
+        ],
+        &preview.to_string(),
+    )
+    .await;
+    assert_eq!(denied.status, 400);
+    owner.post(INBOX, &json!({"read":[dispatch["id"]]})).await;
+    let read = owner.read(INBOX).await;
+    assert_eq!(only(&read)["read"], true);
+    let tag = read.header("etag").expect("etag");
+    sqlx::query(
+        "UPDATE croffle.vault_activity SET dispatched_at_ms = dispatched_at_ms - 604800001 \
+         WHERE position = $1",
+    )
+    .bind(position)
+    .execute(&harness.pool)
+    .await
+    .expect("dispatch outside the seven-day window");
+    poll(&owner, tag).await.assert_json(200, r#"{"items":[]}"#);
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;

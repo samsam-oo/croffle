@@ -143,6 +143,7 @@ const sources = {
     filter: null,
   },
   failure: { Icon: CircleAlert, label: "Failed task", filter: null },
+  vault: { Icon: LockKeyhole, label: "Vault activity", filter: null },
   approval: { Icon: ShieldAlert, label: "Approval", filter: "Requests" },
   friend: { Icon: UserPlus, label: "Friend request", filter: "Requests" },
   request: { Icon: LockKeyhole, label: "Private request", filter: "Requests" },

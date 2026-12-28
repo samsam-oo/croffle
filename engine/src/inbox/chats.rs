@@ -10,12 +10,6 @@ use crate::chat::tree;
 use crate::http::AppState;
 use crate::{Fault, guard, notifications};
 
-macro_rules! cutoff {
-    () => {
-        "floor(extract(epoch FROM now() - interval '168 hours') * 1000)::bigint"
-    };
-}
-
 macro_rules! running {
     ($turn:literal) => {
         concat!(

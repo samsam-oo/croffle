@@ -1114,6 +1114,67 @@ async fn inbox_alerts_are_open_only_and_do_not_replay_or_retry_resolved_items() 
 }
 
 #[tokio::test]
+async fn vault_dispatches_alert_opted_in_devices_once_without_site_or_bot_details() {
+    isolated(
+        "vault_dispatches_alert_opted_in_devices_once_without_site_or_bot_details",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = pair(&fx.pool, Kind::Device).await;
+            let tab = pair(&fx.pool, Kind::Device).await;
+            let muted = fx.register(&token('b')).await;
+            fx.alerts(&muted, json!({"important":false})).await;
+            fx.post(&phone, &json!({"send_token":token('a'),"preview_key":hex::encode(PREVIEW_KEY)}))
+                .await
+                .assert_json(200, &fx.status(true));
+            fx.watch().await;
+            let expected = json!({
+                "kind":"answer_needed", "binding":fx.binding(&phone).await,
+                "session_id":"inbox", "title":"Croffle",
+                "body":"A bot sent a secure form to the browser. Review Vault activity."
+            });
+            let mut live = expected.clone();
+            live["binding"] = json!(fx.binding(&tab).await);
+            let mut previous = None;
+            for automatic in [true, false] {
+                let position: i64 = sqlx::query_scalar(
+                    "INSERT INTO croffle.vault_activity (bot, origin, outcome, automatic, dispatched_at_ms) \
+                     VALUES ($1, $2, 'dispatched', $3, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) \
+                     RETURNING position",
+                )
+                .bind(fx.bot)
+                .bind("https://private.example.com")
+                .bind(automatic)
+                .fetch_one(&fx.pool)
+                .await
+                .expect("secure form reached the browser queue");
+                let call = fx.call().await;
+                assert_eq!(call.token, token('a'));
+                assert_eq!(call.decrypt(&PREVIEW_KEY), expected);
+                assert_ne!(previous.as_ref(), Some(&call.id));
+                previous = Some(call.id);
+                let item = json!({"item":format!("vault:{position}")});
+                assert_eq!(live_alert(fx.post_to(&tab, PREVIEW, &item).await), live);
+                fx.alerts(&tab, json!({"tab":"here","view":"inbox"})).await;
+                assert_eq!(fx.post_to(&tab, PREVIEW, &item).await.status, 400);
+                fx.alerts(&tab, json!({"tab":"here","view":null})).await;
+                // A timeout is still a dispatch; a later acknowledgment
+                // must not send a second alert for the same occurrence.
+                sqlx::query("UPDATE croffle.vault_activity SET outcome = $2 WHERE position = $1")
+                    .bind(position)
+                    .bind(if automatic { "failed" } else { "submitted" })
+                    .execute(&fx.pool)
+                    .await
+                    .expect("browser outcome");
+                assert_eq!(live_alert(fx.post_to(&tab, PREVIEW, &item).await), live);
+            }
+            fx.no_call(QUIET).await;
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn room_mentions_are_important_but_direct_messages_follow_reply_settings() {
     isolated(
         "room_mentions_are_important_but_direct_messages_follow_reply_settings",
@@ -2007,10 +2068,10 @@ async fn isolated(test: &str, body: impl Future<Output = ()>) {
         output.status.success() && stdout.contains("test result: ok. 1 passed"),
         "child test failed:\n{stdout}\n{stderr}"
     );
-    for secret in [WEB_ENDPOINT, WEB_AUTH] {
+    for secret in [WEB_ENDPOINT, WEB_AUTH, "https://private.example.com"] {
         assert!(
             !stdout.contains(secret) && !stderr.contains(secret),
-            "a subscription was logged"
+            "a subscription or secure form site was logged"
         );
     }
     for secret in [hex::encode(PREVIEW_KEY), PRIVATE_REPLY.to_owned()] {

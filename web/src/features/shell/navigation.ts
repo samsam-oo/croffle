@@ -618,6 +618,10 @@ export function useInboxNavigation() {
     { kind, room, session, cursor, target }: Item,
     source: InboxDestination["source"],
   ) {
+    if (kind === "vault") {
+      navigate("settings", "vault/items/vault-activity");
+      return;
+    }
     let page: string;
     if (kind === "friend") page = "people";
     else if (room !== null) page = `shared/${room}`;

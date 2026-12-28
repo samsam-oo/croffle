@@ -26,6 +26,7 @@ export interface Item {
     | "question"
     | "approval"
     | "failure"
+    | "vault"
     | "friend"
     | "request"
     | "offer";
@@ -49,6 +50,7 @@ function kind(value: Json | undefined): Item["kind"] {
     case "question":
     case "approval":
     case "failure":
+    case "vault":
     case "friend":
     case "request":
     case "offer":
@@ -87,9 +89,18 @@ function item(value: Json): Item {
     (target !== null && !ID.test(target))
   )
     throw invalid();
-  // A destination is a chat, a shared room or an incoming friend request.
-  // Never interpret an ID from one of those namespaces in another.
-  if (type === "friend") {
+  // Vault activity opens a fixed Settings section, never a supplied target.
+  // Never interpret an ID from one of the other namespaces in another.
+  if (type === "vault") {
+    if (
+      !/^vault:[1-9]\d{0,18}$/.test(key) ||
+      session !== null ||
+      room !== null ||
+      target !== null ||
+      fields["pending"] !== false
+    )
+      throw invalid();
+  } else if (type === "friend") {
     if (session !== null || room !== null || target === null) throw invalid();
   } else if (room !== null) {
     if (
