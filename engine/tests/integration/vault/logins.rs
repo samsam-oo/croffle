@@ -85,6 +85,36 @@ async fn resolve(
 }
 
 #[tokio::test]
+async fn direct_auto_login_fills_a_nameless_password_step() {
+    isolated(
+        "catalog::logins::direct_auto_login_fills_a_nameless_password_step",
+        async |setup| {
+            let service = setup.browser.serve();
+            let (_, mut link, _) = reader(setup, &[setup.bot]).await;
+            let input = json!({"target":"@fill:1","type":"password"});
+            direct_snapshot(setup, &service, input).await;
+            let mut prompt = password_request();
+            prompt["fields"][0]["target"] = json!("@fill:1");
+            let call = setup.spawn(setup.turn, &format!("/secrets {prompt}"));
+            let action = json!({"action":"logins","origin":SITE});
+            reply(&mut link, &action, &listing(1), async {}).await;
+            resolve(&mut link, 1, &[("password", SAVED)], async {
+                assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
+            })
+            .await;
+            let args = json!({"bot_id":setup.bot,"origin":SITE,"binding":BINDING,
+                "inputs":[["@fill:1",SAVED]]});
+            service.submission(&args, None).await;
+            assert_outcome(setup, call, "filled").await;
+            assert_eq!(flow::uses(setup).await, [(true, "submitted".to_owned())]);
+            assert_eq!(device(setup, VAULT, None).await["items"], json!([]));
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn auto_login_maps_username_to_login_and_rechecks_mode_before_dispatch() {
     isolated(
         "catalog::logins::auto_login_maps_username_to_login_and_rechecks_mode_before_dispatch",

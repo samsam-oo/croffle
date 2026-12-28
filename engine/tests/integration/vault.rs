@@ -223,11 +223,22 @@ async fn snapshot(setup: &Setup, service: &BrowserService, binding: &str) {
 }
 
 async fn snapshot_targets(setup: &Setup, service: &BrowserService, binding: &str, targets: Value) {
+    let header = json!({"binding":binding, "origin":SITE, "targets":targets});
+    let shown = snapshot_header(setup, service, header).await;
+    assert!(shown.contains("Secure form targets: "));
+}
+
+async fn direct_snapshot(setup: &Setup, service: &BrowserService, input: Value) {
+    let header = json!({"binding":BINDING, "origin":SITE, "targets":[], "direct":[input]});
+    let shown = snapshot_header(setup, service, header).await;
+    assert!(shown.contains("Secure fill targets:") && shown.contains("@fill:1"));
+}
+
+async fn snapshot_header(setup: &Setup, service: &BrowserService, header: Value) -> String {
     let call = setup.spawn(setup.turn, r#"/browser {"type":"snapshot"}"#);
     let browser = service.next().await;
     assert_eq!(browser.bot, setup.bot);
     assert_eq!(browser.action, json!({"type":"snapshot"}));
-    let header = json!({"binding":binding, "origin":SITE, "targets":targets});
     browser
         .answer(
             &format!("Croffle-private-form/1 {header}\nurl: {SITE}/"),
@@ -236,7 +247,9 @@ async fn snapshot_targets(setup: &Setup, service: &BrowserService, binding: &str
         )
         .await;
     let shown = finished(call).await.expect("browser snapshot");
-    assert!(shown.contains("Secure form targets: ") && !shown.contains(binding));
+    private_free(&shown);
+    assert!(!shown.contains(header["binding"].as_str().expect("binding")));
+    shown
 }
 
 async fn auto_password(setup: &Setup, service: &BrowserService, expected: &str) {
@@ -280,6 +293,17 @@ impl Form {
         if let Some(id) = item {
             prompt["item_id"] = id.clone();
         }
+        let (request, form) = Self::pending(setup, &prompt).await;
+        assert!(form.get("direct").is_none());
+        assert_eq!(form["fields"], prompt["fields"]);
+        assert_eq!(form["allow_save"], allow_save);
+        if let Some(id) = item {
+            assert_eq!(&form["items"][0]["id"], id);
+        }
+        request
+    }
+
+    async fn pending(setup: &Setup, prompt: &Value) -> (Self, Value) {
         let call = setup.spawn(setup.turn, &format!("/secrets {prompt}"));
         let form = tokio::time::timeout(WAIT, async {
             loop {
@@ -296,17 +320,13 @@ impl Form {
         assert_eq!(form["session"], setup.session);
         assert_eq!(form["bot"], setup.bot);
         assert_eq!(form["origin"], SITE);
-        assert_eq!(form["fields"], prompt["fields"]);
-        assert_eq!(form["allow_save"], allow_save);
         assert_eq!(form["item_id"], prompt["item_id"]);
-        if let Some(id) = item {
-            assert_eq!(&form["items"][0]["id"], id);
-        }
         assert!(form["id"].as_str().is_some_and(|id| !id.is_empty()));
-        Self {
+        let request = Self {
             call,
             id: form["id"].clone(),
-        }
+        };
+        (request, form)
     }
 
     fn manual(&self, value: &str) -> Value {

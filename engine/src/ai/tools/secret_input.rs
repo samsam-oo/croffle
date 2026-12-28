@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 use tokio::time::{self, Instant};
 use zeroize::Zeroize;
 
+use super::focus::{DirectTarget, FormBinding};
 use super::{Context, DECISION_POLL, Focus, MAX_JSON_ACTION, schedule, turn_runs};
 use crate::ai::compact::private_chat;
 use crate::auth::Auth;
@@ -268,7 +269,7 @@ impl Form {
             && vault::permitted(item, &self.fields, false)
     }
 
-    fn bind(&self, focus: &Focus) -> Result<(String, bool), Fault> {
+    fn bind(&self, focus: &Focus) -> Result<FormBinding, Fault> {
         let targets = self
             .targets
             .iter()
@@ -277,14 +278,28 @@ impl Form {
         focus.take_form(&self.origin, targets, self.caller.epoch)
     }
 
-    fn automatic_saved(&self, item: &Item) -> bool {
-        self.item_id.as_ref().is_none_or(|id| *id == item.id)
-            && vault::permitted(item, &self.fields, true)
-            && self
-                .fields
+    fn automatic_saved(&self, item: &Item, bound: &FormBinding) -> bool {
+        if !bound.password_safe
+            || self.item_id.as_ref().is_some_and(|id| *id != item.id)
+            || !vault::permitted(item, &self.fields, true)
+        {
+            return false;
+        }
+        // A POST target is the unique HTML name. A direct target is only
+        // an ordinal: never take its name or type from the bot's request.
+        if bound.direct.is_empty() {
+            self.fields
                 .iter()
                 .zip(&self.targets)
                 .all(|(field, target)| field.id == *target)
+        } else {
+            bound.compatible
+                && self
+                    .fields
+                    .iter()
+                    .zip(&bound.direct)
+                    .all(|(field, input)| input.name.as_deref() == Some(field.id.as_str()))
+        }
     }
 
     /// Count all choices, including Ask items, before testing automatic
@@ -293,15 +308,20 @@ impl Form {
         &self,
         context: &Context<'_>,
         logins: &mut vault::Logins,
+        bound: &FormBinding,
     ) -> Result<Option<Selection>, Fault> {
-        if logins.unavailable || logins.entries.len() > 1 || !can_auto(context).await? {
+        if !bound.compatible
+            || logins.unavailable
+            || logins.entries.len() > 1
+            || !can_auto(context).await?
+        {
             return Ok(None);
         }
         let mut saved = self.items(context.pool).await?;
         Ok(match (saved.len(), logins.entries.len()) {
             (1, 0) => saved
                 .pop()
-                .filter(|item| self.automatic_saved(item))
+                .filter(|item| self.automatic_saved(item, bound))
                 .map(|item| Selection::Saved(item.id)),
             (0, 1) => logins
                 .entries
@@ -371,6 +391,8 @@ enum Answer {
         save: bool,
         #[serde(default)]
         once: bool,
+        #[serde(default, deserialize_with = "present")]
+        direct: Option<bool>,
     },
 }
 
@@ -410,6 +432,7 @@ impl Form {
 struct Card {
     id: String,
     form: Arc<Form>,
+    direct: Vec<DirectTarget>,
     logins: vault::Logins,
     deadline: Instant,
 }
@@ -449,6 +472,7 @@ impl Pending {
     fn open(
         &self,
         form: Arc<Form>,
+        direct: Vec<DirectTarget>,
         logins: vault::Logins,
         send: oneshot::Sender<Reply>,
     ) -> Result<Registration<'_>, Fault> {
@@ -458,6 +482,7 @@ impl Pending {
         let card = Arc::new(Card {
             id,
             form,
+            direct,
             logins,
             deadline: Instant::now() + WAIT,
         });
@@ -501,6 +526,7 @@ impl Pending {
         &self,
         pool: &PgPool,
         form: Arc<Form>,
+        direct: Vec<DirectTarget>,
         logins: vault::Logins,
     ) -> Result<Option<Reply>, Fault> {
         let (sender, mut receiver) = oneshot::channel();
@@ -513,7 +539,7 @@ impl Pending {
         if caller.lock_turn(&mut tx).await? != Source::User {
             return Err(Fault::Forbidden);
         }
-        let registration = self.open(form, logins, sender)?;
+        let registration = self.open(form, direct, logins, sender)?;
         tx.commit().await?;
         loop {
             tokio::select! {
@@ -535,6 +561,10 @@ struct Targeted<'a> {
     #[serde(flatten)]
     field: &'a Field,
     target: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_type: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_name: Option<&'a str>,
 }
 
 struct Items<'a> {
@@ -556,6 +586,8 @@ struct View<'a> {
     title: &'a str,
     origin: &'a str,
     fields: Vec<Targeted<'a>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    direct: bool,
     allow_save: bool,
     item_id: Option<&'a str>,
     items: Items<'a>,
@@ -597,7 +629,16 @@ async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
             .fields
             .iter()
             .zip(&form.targets)
-            .map(|(field, target)| Targeted { field, target })
+            .enumerate()
+            .map(|(index, (field, target))| {
+                let input = card.direct.get(index);
+                Targeted {
+                    field,
+                    target,
+                    input_type: input.map(|input| input.r#type.as_str()),
+                    input_name: input.and_then(|input| input.name.as_deref()),
+                }
+            })
             .collect();
         requests.push(View {
             id: &card.id,
@@ -606,6 +647,7 @@ async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
             title: &form.title,
             origin: &form.origin,
             fields,
+            direct: !card.direct.is_empty(),
             allow_save: form.allow_save,
             item_id: form.item_id.as_deref(),
             items: Items { saved, live },
@@ -642,8 +684,12 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                 item_id,
                 save,
                 once,
+                direct,
             } => {
                 let card = pending.find(&id)?;
+                if direct != (!card.direct.is_empty()).then_some(true) {
+                    return Err(Fault::Invalid);
+                }
                 let form = &card.form;
                 let decision = form.decision(&card.logins.entries, values, item_id, save, once)?;
                 if let Decision::Use(Selection::Saved(id)) = &decision
@@ -981,18 +1027,28 @@ async fn request(
     form: Arc<Form>,
     dispatched: &mut Option<i64>,
 ) -> Result<&'static str, Fault> {
-    let mut auto = if form.item_id.is_some() {
+    let pinned = if form.item_id.is_some() {
         let items = form.items(context.pool).await?;
-        let item = items.into_iter().next().ok_or(Fault::Forbidden)?;
-        (form.automatic_saved(&item) && can_auto(context).await?)
-            .then_some(Selection::Saved(item.id))
+        Some(items.into_iter().next().ok_or(Fault::Forbidden)?)
+    } else {
+        None
+    };
+    let bound = match form.bind(focus) {
+        Err(Fault::Conflict) if source == Source::Schedule => return Err(Fault::Forbidden),
+        result => result?,
+    };
+    let direct = !bound.direct.is_empty();
+    let mut auto = if let Some(item) = pinned
+        && form.automatic_saved(&item, &bound)
+        && can_auto(context).await?
+    {
+        Some(Selection::Saved(item.id))
     } else {
         None
     };
     if auto.is_none() && source == Source::Schedule {
         return Err(Fault::Forbidden);
     }
-    let (binding, compatible) = form.bind(focus)?;
     if auto.is_none() && !context.nodes.default_browser().await {
         return Err(Fault::Unavailable);
     }
@@ -1010,9 +1066,7 @@ async fn request(
             &form.fields,
         )
         .await?;
-        if compatible {
-            auto = form.automatic_login(context, &mut logins).await?;
-        }
+        auto = form.automatic_login(context, &mut logins, &bound).await?;
     }
     let submission = match auto {
         Some(selection) => Submission {
@@ -1022,7 +1076,10 @@ async fn request(
         },
         None => {
             let pending = context.events.secret_input();
-            match pending.wait(context.pool, form.clone(), logins).await? {
+            match pending
+                .wait(context.pool, form.clone(), bound.direct, logins)
+                .await?
+            {
                 Some(Reply::Cancel) => return Ok("cancelled"),
                 None => return Ok("expired"),
                 Some(Reply::Submit(submission)) => submission,
@@ -1030,16 +1087,20 @@ async fn request(
         }
     };
     // Neither provider failures nor browser output ever cross the tool boundary.
-    Ok(
-        if submit(context, focus, &form, &binding, submission, dispatched)
-            .await
-            .is_ok()
-        {
-            "submitted"
-        } else {
-            "failed"
-        },
+    if submit(
+        context,
+        focus,
+        &form,
+        &bound.binding,
+        submission,
+        dispatched,
     )
+    .await
+    .is_err()
+    {
+        return Ok("failed");
+    }
+    Ok(if direct { "filled" } else { "submitted" })
 }
 
 pub(super) async fn execute(
@@ -1110,7 +1171,13 @@ pub(super) async fn execute(
     let outcome = request(context, focus, source, form.clone(), &mut dispatched).await;
     let status = outcome.unwrap_or("denied");
     if let Some(position) = dispatched {
-        vault::finish_dispatch(context.pool, position, status).await?;
+        // Activity tracks delivery to the browser, not a site's next step.
+        let delivered = if status == "filled" {
+            "submitted"
+        } else {
+            status
+        };
+        vault::finish_dispatch(context.pool, position, delivered).await?;
     } else {
         vault::audit(context.pool, caller.bot, &form.origin, status).await?;
     }

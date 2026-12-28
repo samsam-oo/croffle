@@ -77,9 +77,44 @@ fn save_requires_both_consents_and_never_copies_a_saved_item() {
     ));
 }
 
+fn bind(form: &Form, targets: Value, direct: Value) -> FormBinding {
+    use crate::nodes::ToolOutput;
+    use crate::nodes::browser::Target;
+
+    let focus = Focus::default();
+    let header = json!({
+        "origin":form.origin, "binding":"private", "targets":targets, "direct":direct
+    });
+    let mut snapshot = Ok(ToolOutput {
+        text: format!(
+            "Croffle-private-form/1 {header}\nurl: {}/login",
+            form.origin
+        ),
+        image: None,
+        observation: true,
+    });
+    focus.settle_browser(
+        Target::Default,
+        "snapshot",
+        1,
+        CALLER.epoch,
+        None,
+        &mut snapshot,
+    );
+    form.bind(&focus).expect("bound login")
+}
+
 #[test]
 fn automatic_saved_use_requires_the_grant_and_exact_targets_even_without_an_item_id() {
     let mut form = form("password", false);
+    let post = |form: &Form, input_type: &str| {
+        bind(
+            form,
+            json!([{"form":0, "target":form.targets[0], "type":input_type}]),
+            json!([]),
+        )
+    };
+    let bound = post(&form, "password");
     let mut item = Item {
         id: "saved".into(),
         name: "Account".into(),
@@ -92,12 +127,25 @@ fn automatic_saved_use_requires_the_grant_and_exact_targets_even_without_an_item
     };
     for id in [None, Some(item.id.clone())] {
         form.item_id = id;
-        assert!(form.automatic_saved(&item));
+        assert!(form.automatic_saved(&item, &bound));
         item.approval = "ask".into();
-        assert!(!form.automatic_saved(&item));
+        assert!(!form.automatic_saved(&item, &bound));
         item.approval = "auto".into();
+        assert!(!form.automatic_saved(&item, &post(&form, "text")));
         form.targets[0] = "displayName".into();
-        assert!(!form.automatic_saved(&item));
+        assert!(!form.automatic_saved(&item, &post(&form, "password")));
+        form.targets[0] = "@fill:1".into();
+        for (mut direct, automatic) in [
+            (json!({"type":"password","name":"login"}), true),
+            (json!({"type":"password","name":"other"}), false),
+            (json!({"type":"password"}), false),
+            (json!({"type":"text","name":"login"}), false),
+            (json!({"type":"textarea","name":"login"}), false),
+        ] {
+            direct["target"] = json!("@fill:1");
+            let bound = bind(&form, json!([]), json!([direct]));
+            assert_eq!(form.automatic_saved(&item, &bound), automatic);
+        }
         form.targets[0] = "login".into();
     }
     assert!(matches!(
@@ -110,43 +158,30 @@ fn automatic_saved_use_requires_the_grant_and_exact_targets_even_without_an_item
     ));
     item.fields[0].kind = "text".into();
     assert!(!form.matches(&item));
-    assert!(!form.automatic_saved(&item));
+    assert!(!form.automatic_saved(&item, &bound));
     item.fields[0].kind = "password".into();
     item.id = "other".into();
-    assert!(!form.automatic_saved(&item));
+    assert!(!form.automatic_saved(&item, &bound));
+
+    form.item_id = None;
+    form.fields[0].kind = "otp".into();
+    item.fields[0].kind = "otp".into();
+    form.targets[0] = "@fill:1".into();
+    for (input_type, automatic) in [("tel", true), ("email", false)] {
+        let direct = json!([{"target":"@fill:1","type":input_type,"name":"login"}]);
+        let bound = bind(&form, json!([]), direct);
+        assert_eq!(form.automatic_saved(&item, &bound), automatic);
+    }
 }
 
 #[test]
 fn github_login_can_map_a_username_to_login_but_not_a_password_to_text() {
-    use crate::nodes::ToolOutput;
-    use crate::nodes::browser::Target;
-
     let site = "https://github.com";
     for (kind, password_type, compatible) in [
         ("text", "password", true),
         ("email", "password", true),
         ("text", "text", false),
     ] {
-        let focus = Focus::default();
-        let header = json!({
-            "origin":site, "binding":"private", "targets":[
-                {"form":0, "target":"password", "type":password_type},
-                {"form":0, "target":"login", "type":"text"}
-            ]
-        });
-        let mut snapshot = Ok(ToolOutput {
-            text: format!("Croffle-private-form/1 {header}\nurl: {site}/login"),
-            image: None,
-            observation: true,
-        });
-        focus.settle_browser(
-            Target::Default,
-            "snapshot",
-            1,
-            CALLER.epoch,
-            None,
-            &mut snapshot,
-        );
         let form = Form::new(
             CALLER,
             site.into(),
@@ -166,7 +201,17 @@ fn github_login_can_map_a_username_to_login_but_not_a_password_to_text() {
             None,
         )
         .expect("login");
-        assert_eq!(form.bind(&focus), Ok(("private".into(), compatible)));
+        let bound = bind(
+            &form,
+            json!([
+                {"form":0, "target":"password", "type":password_type},
+                {"form":0, "target":"login", "type":"text"}
+            ]),
+            json!([]),
+        );
+        assert_eq!(bound.binding, "private");
+        assert_eq!(bound.compatible, compatible);
+        assert_eq!(bound.password_safe, compatible);
     }
 }
 
@@ -207,6 +252,18 @@ fn model_cannot_supply_values_or_ambiguous_targets() {
         "op":"request", "origin":ORIGIN, "title":"Login",
         "fields":[{"id":"login", "label":"Name", "kind":"text", "target":"login", "value":"example"}]
     })).is_err());
+    for field in ["direct", "input_name", "input_type"] {
+        let mut request = json!({
+            "op":"request", "origin":ORIGIN, "title":"Login",
+            "fields":[{"id":"login", "label":"Name", "kind":"text", "target":"@fill:1"}]
+        });
+        if field == "direct" {
+            request[field] = json!(true);
+        } else {
+            request["fields"][0][field] = json!("login");
+        }
+        assert!(serde_json::from_value::<Action>(request).is_err());
+    }
     let mut extra = values();
     extra.0.insert("extra".into(), "example".into());
     assert!(matches!(
@@ -343,6 +400,9 @@ fn duplicate_value_keys_and_cancel_with_payload_are_not_decisions() {
         r#"{"action":"submit","id":"request","values":{"login":"first"},"save":false,"save":true}"#,
         r#"{"action":"cancel","id":"request","values":{"login":"first"}}"#,
         r#"{"action":"cancel","id":"request","save":true}"#,
+        r#"{"action":"cancel","id":"request","direct":true}"#,
+        r#"{"action":"submit","id":"request","direct":null}"#,
+        r#"{"action":"submit","id":"request","direct":false,"direct":true}"#,
     ] {
         assert!(serde_json::from_str::<Answer>(body).is_err());
     }
@@ -354,7 +414,7 @@ fn claim_is_single_use_workspace_local_and_bound_to_the_waiting_call() {
     let form = Arc::new(form("text", false));
     let (send, mut rx) = oneshot::channel();
     let registration = pending
-        .open(form.clone(), vault::Logins::default(), send)
+        .open(form.clone(), vec![], vault::Logins::default(), send)
         .expect("pending");
     let card = &registration.card;
     assert!(matches!(
@@ -367,7 +427,7 @@ fn claim_is_single_use_workspace_local_and_bound_to_the_waiting_call() {
     assert!(matches!(rx.try_recv(), Ok(Reply::Cancel)));
     let (send, mut rx) = oneshot::channel();
     let next = pending
-        .open(form, vault::Logins::default(), send)
+        .open(form, vec![], vault::Logins::default(), send)
         .expect("next");
     let stale = next.card.clone();
     drop(next);
@@ -388,7 +448,7 @@ fn emergency_lock_closes_all_waiters_but_not_another_workspace() {
         let (send, rx) = oneshot::channel();
         (
             registry
-                .open(Arc::new(form), vault::Logins::default(), send)
+                .open(Arc::new(form), vec![], vault::Logins::default(), send)
                 .expect("form"),
             rx,
         )
@@ -415,6 +475,7 @@ fn expired_card_cannot_be_claimed_before_waiter_wakes() {
     let card = Arc::new(Card {
         id: "old".into(),
         logins: vault::Logins::default(),
+        direct: vec![],
         form: Arc::new(form("text", false)),
         deadline: Instant::now(),
     });

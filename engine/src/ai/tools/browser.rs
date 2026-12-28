@@ -90,12 +90,14 @@ Your calls wait meanwhile; conflict then means nothing was done and the page may
 so take a new snapshot first, also before open or new_tab; another current tab does not mean \
 your work is lost. Never type credentials or ask for them in chat or /ask. Before asking the user \
 to sign in to the default browser in private direct chat, run /secrets with op search and the exact \
-HTTPS origin. For a supported form, use op request with exact input names from one fresh snapshot \
-(one request per snapshot). In user turns call request directly, without asking permission or \
+HTTPS origin. For op request copy targets from one fresh snapshot, once: either Secure form targets \
+from one form (same-origin POST) or Secure fill targets like @fill:1 (direct input visible to site \
+scripts, no submit). Never mix them. After filled, press Enter if appropriate or take a fresh \
+snapshot before clicking or filling the next step. In user turns call request directly, without asking permission or \
 which account to use in chat or /ask. Omit item_id for live or unspecified accounts, even for one \
-match. Auto can submit a sole compatible login from an authorized 1Password or Dashlane connection. \
-The form handles account choice or consent when needed. Otherwise the user can take control and sign in. \
-A secure submission or takeover protects your \
+match. Auto can use a sole compatible login from an authorized 1Password or Dashlane connection. \
+The request handles account choice or consent when needed. Otherwise the user can take control and sign in. \
+A secure fill, submission or takeover protects your \
 default profile: only private user turns and eligible scheduled prompts may use it, and a \
 Vault lock blocks it. Computer use on Manual asks for every browser action. Auto lets you \
 act in signed-in sessions without asking, but does not by itself authorize /secrets. \

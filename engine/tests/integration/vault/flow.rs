@@ -36,6 +36,56 @@ pub(super) async fn uses(setup: &Setup) -> Vec<(bool, String)> {
 }
 
 #[tokio::test]
+async fn direct_password_to_text_requires_consent_even_for_an_explicit_auto_item() {
+    isolated(
+        "flow::direct_password_to_text_requires_consent_even_for_an_explicit_auto_item",
+        async |setup| {
+            let service = setup.browser.serve();
+            let id = save(setup, "Personal", &[setup.bot], "auto", false).await;
+            // Even an exact name match must not release a password into plain text.
+            let input = json!({"target":"@fill:1","type":"text","name":"password"});
+            let mut prompt = item_request(&id);
+            prompt["fields"][0]["target"] = json!("@fill:1");
+            direct_snapshot(setup, &service, input.clone()).await;
+            let mut wrong_origin = prompt.clone();
+            wrong_origin["origin"] = json!(format!("{SITE}:8443"));
+            assert_eq!(
+                setup.execute(&format!("/secrets {wrong_origin}")).await,
+                Err(Fault::Forbidden)
+            );
+
+            direct_snapshot(setup, &service, input).await;
+            let (form, card) = Form::pending(setup, &prompt).await;
+            assert_eq!(card["direct"], true);
+            assert_eq!(card["fields"][0]["target"], "@fill:1");
+            assert_eq!(card["fields"][0]["input_type"], "text");
+            assert_eq!(card["fields"][0]["input_name"], "password");
+            let mut body = json!({"action":"submit","id":form.id,"item_id":id,"once":true});
+            let key = &setup.device.key;
+            denied(setup, key, REQUESTS, &body).await;
+            body["direct"] = json!(false);
+            denied(setup, key, REQUESTS, &body).await;
+            body["direct"] = json!(true);
+            body["once"] = json!(false);
+            denied(setup, key, REQUESTS, &body).await;
+            assert!(uses(setup).await.is_empty());
+            body["once"] = json!(true);
+            let args = json!({"bot_id":setup.bot,"origin":SITE,"binding":BINDING,
+                "inputs":[["@fill:1",SAVED]]});
+            tokio::join!(
+                device(setup, REQUESTS, Some(&body)),
+                service.submission(&args, None)
+            );
+            assert_outcome(setup, form.call, "filled").await;
+            denied(setup, key, REQUESTS, &body).await;
+            assert_eq!(uses(setup).await, [(false, "submitted".to_owned())]);
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn implicit_saved_login_requires_an_auto_grant() {
     isolated(
         "flow::implicit_saved_login_requires_an_auto_grant",
@@ -96,6 +146,9 @@ async fn one_use_selects_only_matching_granted_items_without_changing_grants() {
             let mut body = json!({"action":"submit", "id":form.id, "item_id":exact});
             denied(setup, key, REQUESTS, &body).await;
             body["once"] = json!(true);
+            let mut direct = body.clone();
+            direct["direct"] = json!(true);
+            denied(setup, key, REQUESTS, &direct).await;
             let mut forged = body.clone();
             forged["item_id"] = unassigned;
             denied(setup, key, REQUESTS, &forged).await;

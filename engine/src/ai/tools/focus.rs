@@ -89,6 +89,8 @@ struct FormReview {
     binding: String,
     origin: String,
     targets: Vec<FormTarget>,
+    #[serde(default)]
+    direct: Vec<DirectTarget>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -99,6 +101,42 @@ struct FormTarget {
     r#type: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DirectTarget {
+    target: String,
+    pub r#type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Only the selected direct inputs, in request order, go to a paired
+/// device. The private binding stays with the waiting call.
+pub(super) struct FormBinding {
+    pub binding: String,
+    pub compatible: bool,
+    pub password_safe: bool,
+    pub direct: Vec<DirectTarget>,
+}
+
+impl DirectTarget {
+    fn valid(&self) -> bool {
+        self.target.strip_prefix("@fill:").is_some_and(|n| {
+            !n.starts_with('0')
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && n.parse::<u8>().is_ok_and(|n| (1..=32).contains(&n))
+        }) && matches!(
+            self.r#type.as_str(),
+            "text" | "email" | "search" | "password" | "tel" | "number" | "url" | "textarea"
+        ) && self.name.as_ref().is_none_or(|name| {
+            (1..=128).contains(&name.len())
+                && !name
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\\'))
+        })
+    }
+}
+
 impl FormReview {
     fn extract(text: &mut String) -> Result<Option<Self>, Fault> {
         let Some(header) = text.strip_prefix("Croffle-private-form/1 ") else {
@@ -106,35 +144,90 @@ impl FormReview {
         };
         let (json, page) = header.split_once('\n').ok_or(Fault::Unavailable)?;
         let review: Self = serde_json::from_str(json).map_err(|_| Fault::Unavailable)?;
-        let targets = serde_json::to_string(&review.targets).map_err(|_| Fault::Unavailable)?;
-        *text = format!("Secure form targets: {targets}\n{page}");
+        // A target must have exactly one meaning on the private wire.
+        if review.targets.len() > 32 || review.direct.len() > 32 {
+            return Err(Fault::Unavailable);
+        }
+        for (index, input) in review.targets.iter().enumerate() {
+            if input.target.starts_with("@fill:")
+                || review.targets[..index]
+                    .iter()
+                    .any(|other| other.target == input.target)
+            {
+                return Err(Fault::Unavailable);
+            }
+        }
+        for (index, input) in review.direct.iter().enumerate() {
+            if !input.valid()
+                || review.direct[..index].iter().any(|other| {
+                    other.target == input.target
+                        || (input.name.is_some() && other.name == input.name)
+                })
+            {
+                return Err(Fault::Unavailable);
+            }
+        }
+        let header_end = text.len() - page.len();
+        let mut shown = Vec::with_capacity(json.len());
+        if !review.targets.is_empty() {
+            shown.extend_from_slice(b"Secure form targets: ");
+            serde_json::to_writer(&mut shown, &review.targets).map_err(|_| Fault::Unavailable)?;
+            shown.push(b'\n');
+        }
+        if !review.direct.is_empty() {
+            shown.extend_from_slice(b"Secure fill targets: ");
+            serde_json::to_writer(&mut shown, &review.direct).map_err(|_| Fault::Unavailable)?;
+            shown.push(b'\n');
+        }
+        let shown = std::str::from_utf8(&shown).map_err(|_| Fault::Unavailable)?;
+        text.replace_range(..header_end, shown);
         Ok(Some(review))
     }
 
     fn bind<'a>(
-        self,
+        mut self,
         targets: impl IntoIterator<Item = (&'a str, &'a str)>,
-    ) -> Result<(String, bool), Fault> {
+    ) -> Result<FormBinding, Fault> {
         let mut form = None;
-        let mut login = true;
+        let mut direct = Vec::new();
+        let mut compatible = true;
+        let mut password_safe = true;
         for (target, kind) in targets {
-            let input = self
-                .targets
-                .iter()
-                .find(|entry| entry.target == target)
-                .ok_or(Fault::Conflict)?;
-            if *form.get_or_insert(input.form) != input.form {
-                return Err(Fault::Conflict);
-            }
-            login &= matches!(
-                (kind, input.r#type.as_str()),
+            let input_type =
+                if let Some(index) = self.direct.iter().position(|entry| entry.target == target) {
+                    if form.is_some() {
+                        return Err(Fault::Conflict);
+                    }
+                    direct.push(self.direct.swap_remove(index));
+                    direct.last().expect("selected input").r#type.as_str()
+                } else {
+                    let input = self
+                        .targets
+                        .iter()
+                        .find(|entry| entry.target == target)
+                        .ok_or(Fault::Conflict)?;
+                    if !direct.is_empty() || *form.get_or_insert(input.form) != input.form {
+                        return Err(Fault::Conflict);
+                    }
+                    input.r#type.as_str()
+                };
+            password_safe &= kind != "password" || input_type == "password";
+            compatible &= matches!(
+                (kind, input_type),
                 ("text" | "email", "text" | "email")
                     | ("password", "password")
                     | ("otp", "text" | "tel" | "number")
             );
         }
-        form.ok_or(Fault::Conflict)?;
-        Ok((self.binding, login))
+        if form.is_none() && direct.is_empty() {
+            return Err(Fault::Conflict);
+        }
+        Ok(FormBinding {
+            binding: self.binding,
+            compatible,
+            password_safe,
+            direct,
+        })
     }
 }
 
@@ -228,14 +321,14 @@ impl Focus {
 
     /// Pin the request (including an unattended one) to the snapshot
     /// *before* asking for approval, not to whatever is active afterwards.
-    /// Return the binding and whether every (target, kind) pair fits a
-    /// login. Other input types still allow a paired user to review the form.
+    /// Only the default browser's selected targets determine the mode,
+    /// destination types and eligibility for automatic use.
     pub(super) fn take_form<'a>(
         &self,
         origin: &str,
         targets: impl IntoIterator<Item = (&'a str, &'a str)>,
         epoch: i64,
-    ) -> Result<(String, bool), Fault> {
+    ) -> Result<FormBinding, Fault> {
         let (_, review) = self
             .state()
             .form
@@ -1002,25 +1095,25 @@ mod tests {
         let take = || focus.take_form(site, [("pw", "password")], 3);
         let text = format!("{header}\nurl: {site}");
         snapshot(Target::Node(1), &text);
-        assert_eq!(take(), Err(Fault::Conflict));
+        assert!(matches!(take(), Err(Fault::Conflict)));
         snapshot(Target::Default, &format!("url: {site}\n{header}"));
-        assert_eq!(take(), Err(Fault::Conflict));
+        assert!(matches!(take(), Err(Fault::Conflict)));
         let shown = snapshot(Target::Default, &text);
         assert!(shown.starts_with("Secure form targets: ") && !shown.contains(&binding));
-        assert_eq!(
+        assert!(matches!(
             focus.take_form(site, [("account", "text"), ("pw", "password")], 3),
             Err(Fault::Conflict)
-        );
+        ));
         snapshot(Target::Default, &text);
-        assert_eq!(
+        assert!(matches!(
             focus.take_form("https://other.example", [("pw", "password")], 3),
             Err(Fault::Conflict)
-        );
+        ));
         snapshot(Target::Default, &text);
-        assert_eq!(
+        assert!(matches!(
             focus.take_form(site, [("pw", "password")], 4),
             Err(Fault::Conflict)
-        );
+        ));
         snapshot(Target::Default, &text);
         focus.settle_browser(
             Target::Default,
@@ -1030,10 +1123,90 @@ mod tests {
             None,
             &mut Ok(output("done", None)),
         );
-        assert_eq!(take(), Err(Fault::Conflict));
+        assert!(matches!(take(), Err(Fault::Conflict)));
         snapshot(Target::Default, &text);
-        assert_eq!(take(), Ok((binding, true)));
-        assert_eq!(take(), Err(Fault::Conflict));
+        let bound = take().expect("bound password");
+        assert_eq!(bound.binding, binding);
+        assert!(bound.compatible && bound.direct.is_empty());
+        assert!(matches!(take(), Err(Fault::Conflict)));
+    }
+
+    #[test]
+    fn secure_fill_uses_only_reviewed_targets_in_request_order() {
+        let site = "https://example.com";
+        let header = json!({
+            "origin":site, "binding":"private", "targets":[
+                {"form":0,"target":"user","type":"text"}
+            ], "direct":[
+                {"target":"@fill:1","type":"email","name":"user"},
+                {"target":"@fill:2","type":"textarea"},
+                {"target":"@fill:3","type":"password"}
+            ]
+        });
+        let review = || {
+            let mut text = format!("Croffle-private-form/1 {header}\nurl: {site}");
+            let review = FormReview::extract(&mut text)
+                .expect("snapshot")
+                .expect("review");
+            assert!(text.starts_with("Secure form targets: "));
+            assert!(text.contains("\nSecure fill targets: "));
+            assert!(!text.contains("private"));
+            review
+        };
+        for targets in [
+            [("user", "text"), ("@fill:3", "password")],
+            [("@fill:1", "email"), ("user", "text")],
+            [("@fill:3", "password"), ("@fill:3", "password")],
+            [("@fill:1", "email"), ("@fill:4", "password")],
+        ] {
+            assert!(matches!(review().bind(targets), Err(Fault::Conflict)));
+        }
+        let bound = review()
+            .bind([("@fill:3", "password"), ("@fill:1", "text")])
+            .expect("two inputs");
+        assert!(bound.compatible && bound.password_safe);
+        assert_eq!(bound.direct[0].r#type, "password");
+        assert_eq!(bound.direct[1].name.as_deref(), Some("user"));
+        let bound = review().bind([("@fill:2", "password")]).expect("manual");
+        assert!(!bound.compatible && !bound.password_safe);
+        assert_eq!(bound.direct[0].r#type, "textarea");
+        assert!(bound.direct[0].name.is_none());
+    }
+
+    #[test]
+    fn invalid_or_ambiguous_browser_metadata_cannot_authorize_a_fill() {
+        let direct = json!({"target":"@fill:1","type":"text","name":"user"});
+        let post = json!({"target":"user","type":"text","form":0});
+        for (targets, direct) in [
+            (json!([post, post]), json!([])),
+            (
+                json!([{"target":"@fill:1","type":"text","form":0}]),
+                json!([]),
+            ),
+            (json!([]), json!([direct, direct])),
+            (
+                json!([]),
+                json!([direct,{"target":"@fill:2","type":"text","name":"user"}]),
+            ),
+            (json!([]), json!([{"target":"user","type":"text"}])),
+            (json!([]), json!([{"target":"@fill:01","type":"text"}])),
+            (json!([]), json!([{"target":"@fill:33","type":"text"}])),
+            (json!([]), json!([{"target":"@fill:1","type":"hidden"}])),
+            (
+                json!([]),
+                json!([{"target":"@fill:1","type":"text","value":"private"}]),
+            ),
+        ] {
+            let header = json!({
+                "origin":"https://example.com", "binding":"private",
+                "targets":targets, "direct":direct
+            });
+            let mut text = format!("Croffle-private-form/1 {header}\nurl: https://example.com");
+            assert!(matches!(
+                FormReview::extract(&mut text),
+                Err(Fault::Unavailable)
+            ));
+        }
     }
 
     #[test]
@@ -1058,12 +1231,10 @@ mod tests {
                     target: "password".into(),
                     r#type: input.into(),
                 }],
+                direct: vec![],
             };
-            assert_eq!(
-                review.bind([("password", kind)]),
-                Ok(("binding".into(), compatible)),
-                "{kind} to {input}"
-            );
+            let bound = review.bind([("password", kind)]).expect("bound");
+            assert_eq!(bound.compatible, compatible, "{kind} to {input}");
         }
     }
 
