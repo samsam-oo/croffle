@@ -252,8 +252,7 @@ describe("Vault", () => {
 
   it("tests a saved 1Password connection separately from live lookup", async () => {
     const { user, browse, changes } = openVault(connected);
-    await screen.findByText("No 1Password items.");
-    const test = screen.getByRole("button", { name: "Test connection" });
+    const test = await screen.findByRole("button", { name: "Test connection" });
     await user.click(test);
     expect(await screen.findByText(/Connection successful/)).toBeVisible();
     expect(browse.mock.calls.map(([body]) => body)).toEqual([
@@ -379,9 +378,7 @@ describe("Vault", () => {
       .mockResolvedValueOnce(entries(staging))
       .mockResolvedValueOnce(entries(engineering))
       .mockResolvedValueOnce(entries(cloud));
-    expect(
-      await screen.findByText("Could not load all 1Password items."),
-    ).toBeVisible();
+    expect(await screen.findByRole("alert")).toBeVisible();
     expect(
       await screen.findByRole("button", { name: staging.label }),
     ).toBeVisible();
@@ -391,7 +388,7 @@ describe("Vault", () => {
       await screen.findByRole("button", { name: cloud.label }),
     ).toBeVisible();
     expect(screen.queryByRole("button", { name: staging.label })).toBeNull();
-    expect(screen.queryByText(/Could not load all/)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(changes).toEqual([]);
   });
 

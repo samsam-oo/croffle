@@ -27,11 +27,13 @@ export function OnePasswordActions({
   provider,
   browse,
   state,
+  status,
   disabled,
 }: {
   provider: Provider;
   browse: BrowseProvider;
   state: ReaderState;
+  status: string;
   disabled: boolean;
 }) {
   const [testing, setTesting] = useState(false);
@@ -64,7 +66,7 @@ export function OnePasswordActions({
     return (
       <>
         <span role="status" className="text-sm text-muted-foreground">
-          Testing connection…
+          Testing…
         </span>
         <Button
           size="sm"
@@ -81,15 +83,16 @@ export function OnePasswordActions({
     );
   return (
     <>
-      {outcome === "ready" && state === outcome && (
-        <span role="status" className="text-sm">
-          Connection successful
-        </span>
-      )}
-      {outcome === "failed" && state === outcome && (
+      {outcome === "failed" && state === outcome ? (
         <Problem>
           Connection failed. Check the service account and reader.
         </Problem>
+      ) : (
+        <span role="status" className="text-sm text-muted-foreground">
+          {outcome === "ready" && state === outcome
+            ? "Connection successful"
+            : status}
+        </span>
       )}
       <Button
         size="sm"
@@ -206,7 +209,7 @@ function Fields({
   if (!fields?.length)
     return (
       <p role="status" className="text-sm text-muted-foreground">
-        {fields ? "No fields available." : "Loading fields…"}
+        {fields ? "No fields" : "Loading fields…"}
       </p>
     );
   return (
@@ -313,16 +316,17 @@ export function OnePasswordItems({
         <Button
           size="sm"
           variant="ghost"
+          aria-label="Refresh 1Password"
           disabled={disabled}
           onClick={onRefresh}
         >
-          Refresh 1Password
+          Refresh
         </Button>
       }
     >
       <LiveSearchInput
         aria-label="Search 1Password items"
-        placeholder="Search items, vaults or connections"
+        placeholder="Item, vault or connection"
         value={query}
         onChange={(event) => {
           setQuery(event.target.value);
@@ -332,15 +336,15 @@ export function OnePasswordItems({
       />
       {(failed || loading || !rows.length) && (
         <SettingsGroup layout="list">
-          {failed && <Problem>Could not load all 1Password items.</Problem>}
+          {failed && <Problem>Could not load all items.</Problem>}
           {loading && (
             <p role="status" className="text-sm text-muted-foreground">
-              Loading 1Password items…
+              Loading…
             </p>
           )}
           {!loading && !failed && (
             <p role="status" className="text-sm text-muted-foreground">
-              {term ? "No matching items." : "No 1Password items."}
+              {term ? "No matching items" : "No items"}
             </p>
           )}
         </SettingsGroup>
