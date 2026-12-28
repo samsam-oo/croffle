@@ -249,17 +249,19 @@ docker compose --env-file .env -f deploy/compose.yaml up -d --no-build
 
 Skip `pull` if the image is already loaded locally. Unset
 `CROFFLE_ENGINE_IMAGE` before switching back to local builds. Keep
-`deploy/compose.ai-clis.yaml` beside `deploy/compose.yaml`; Compose loads
+`deploy/compose.cli.yaml` beside `deploy/compose.yaml`; Compose loads
 it automatically.
 
-**Upgrading from the two-image preview?** Update both Compose files
-together and rebuild locally or supply a matching new engine image.
-The preview's engine image lacks the installer. Remove the old installer
-image setting from `.env`; keep your secrets and volumes.
+**Upgrading?** Update both Compose files together. Rebuild locally or
+supply an engine image from the same revision. The old `ai-clis` installer
+isn't compatible with the new entrypoint. Remove any separate installer
+image setting. Keep your project name, secrets and data volumes. The new
+`cli` volume starts fresh; it doesn't need the old download cache.
 
-The image includes neither Codex nor Claude Code. By default the first
-`up` downloads them from their publishers before starting the engine.
-[Disable either download or retry a failure](#ai-engines-codex-and-claude-code).
+The image contains no vendor CLIs. By default the first `up` downloads
+Codex, Claude Code, 1Password, Bitwarden Secrets Manager and Bitwarden
+Password Manager CLIs from their publishers on supported platforms.
+[Disable downloads or retry a failure](#ai-engines-codex-and-claude-code).
 
 Semantic document search (a local multilingual embedding model and
 pgvector) is an opt-in overlay for `linux/amd64` hosts; its build
@@ -301,13 +303,16 @@ Caddy stack with an isolated engine network instead.
    alone on its own bridge. Outbound traffic can still reach private
    addresses. Before use, firewall the `<project>_browser` subnet from
    sensitive host, LAN and cloud metadata endpoints.
-3. In **Environment**, set `CROFFLE_ENGINE_IMAGE` to
-   `ghcr.io/samsam-oo/croffle-engine:preview-ca7fd76ed7` for both `engine`
-   and `ai-clis`. Older engine previews such as `preview-7af502fffa` don't
-   support direct Traefik ingress. **Upgrading?** Replace the entire Raw
-   file and remove any `CROFFLE_BROWSER_IMAGE` override or set it to
-   `ghcr.io/samsam-oo/croffle-browser:preview-ca7fd76ed7-2` (the new default).
-   The old browser image lacks the filter and won't start. If package
+3. In **Environment**, set `CROFFLE_ENGINE_IMAGE` to the full reference
+   of a verified engine image built from the same revision as the Raw
+   file, preferably by digest. Both `engine` and `cli` use it. **Upgrading?**
+   Replace the entire Raw file and image reference together. Older images
+   including `preview-64fe9e38fe` lack `/usr/local/libexec/install-cli.sh`.
+   Don't deploy this file until you have a matching image. Remove any
+   `CROFFLE_BROWSER_IMAGE` override to use the template's sandbox-compatible
+   browser. Leave `CROFFLE_VAULT_PROVIDERS` absent, not blank, for
+   [automatic readers](docs/security.md#external-vault-providers).
+   Don't put provider credentials in Dokploy. If package
    access is restricted, run `docker login ghcr.io` once on the host
    that pulls the images. Keep registry tokens out of Compose.
 
@@ -670,8 +675,8 @@ Rust and Node 24) for both the engine and installer. It does not use the
 production image. The first run takes several minutes to compile Rust
 dependencies into `cache/`. Development uses the same
 [first-run downloads](#ai-engines-codex-and-claude-code) in its own
-Compose project with a separate CLI cache. To skip both downloads, run
-`INSTALL_CODEX_CLI=0 INSTALL_CLAUDE_CLI=0 pnpm dev`. Pairing alone does
+Compose project with a separate CLI cache. To skip all downloads, run
+`INSTALL_CODEX_CLI=0 INSTALL_CLAUDE_CLI=0 INSTALL_OP_CLI=0 INSTALL_BWS_CLI=0 INSTALL_BW_CLI=0 pnpm dev`. Pairing alone does
 not require the installer.
 
 Pair a browser with `pnpm dev:pair`; it starts the database if needed,
@@ -1604,9 +1609,13 @@ croffle or a website. Taking control of the bot's browser doesn't forward
 a site's passkey prompt to your device. Use a paired mobile or desktop
 browser if the app doesn't support WebAuthn.
 
-**External providers.** Ask the operator to
-[enable a reader](docs/security.md#external-vault-providers) on the engine
-or a trusted standalone node. In Settings → Vault → Vault providers,
+**External providers.** By default, non-isolated Compose and Dokploy
+offer 1Password (`op`) and Bitwarden Secrets Manager (`bws`) when installed.
+Bitwarden Password Manager (`bw`) is downloaded too where supported, but
+needs an operator-provisioned, authenticated profile and exact allowlist.
+[Reader configuration](docs/security.md#external-vault-providers) on the
+engine or a trusted standalone node controls what's offered. Installation
+doesn't connect an account. In Settings → Vault → Vault providers,
 choose **Add provider**, check its location, enter the required credentials
 and grant access to the intended bots. Choose it as the item's **Source**.
 Enter one explicit reference per field, **not the value**, for example
@@ -2756,15 +2765,18 @@ a deployed gateway, APNs, FCM or browser push service are unverified.
 
 ### AI engines: Codex and Claude Code
 
-Before starting the engine, Compose runs `ai-clis` with the same image
+Before starting the engine, Compose runs `cli` with the same image
 but a different entrypoint and no engine credentials or account profiles.
-Only this service can write the CLI volume. It downloads the
-pinned Codex CLI and Claude Code from their official sources, checks
-integrity and compatibility, and reuses matching installations on the
-`ai-clis` volume on later starts. The engine mounts that volume read-only.
-Installation does not sign you in. Set `INSTALL_CODEX_CLI=0` or
-`INSTALL_CLAUDE_CLI=0` in `.env` to disable either, even if cached
-(both default to `1`). Apply changes with `up -d`, not `restart`.
+Only this service can write the `cli` volume. It verifies pinned vendor
+downloads and reuses matching installations on later starts. The engine
+mounts the volume read-only. Only Codex and Claude Code go on the AI
+`PATH`; [Vault readers](docs/security.md#external-vault-providers) use
+separate paths. Installation does not sign you in.
+
+`INSTALL_CODEX_CLI`, `INSTALL_CLAUDE_CLI`, `INSTALL_OP_CLI`,
+`INSTALL_BWS_CLI` and `INSTALL_BW_CLI` each default to `1`. Set any to
+`0` in `.env` or Dokploy Environment to disable that command even if
+cached. Apply changes with `up -d` or redeploy, not `restart`.
 
 A download or verification failure leaves that CLI unavailable, not the
 whole engine. Check the installer log, fix connectivity if needed, then
@@ -2772,12 +2784,13 @@ recreate just the installer to retry with the same image and Compose
 files as at startup:
 
 ```sh
-docker compose --env-file .env -f deploy/compose.yaml logs ai-clis
-docker compose --env-file .env -f deploy/compose.yaml up -d --no-build --force-recreate ai-clis
+docker compose --env-file .env -f deploy/compose.yaml logs cli
+docker compose --env-file .env -f deploy/compose.yaml up -d --no-build --force-recreate cli
 ```
 
 Wait for the installer to finish and check its log again before signing
-in. Don't use `down -v` to retry: it also deletes accounts and data.
+in. Restart the engine after a retry to rediscover Vault readers.
+Don't use `down -v` to retry: it also deletes accounts and data.
 Keep the CLI volume private; Claude Code is proprietary and Codex bundles
 third-party components.
 
@@ -4725,7 +4738,7 @@ as the unprivileged node user. The engine listens on loopback only;
 reach it through an SSH tunnel or a trusted LAN address. The bundle ships
 the corresponding source of the AGPL engine and one local engine image
 shared by both services, without vendor CLIs. First boot sets
-`INSTALL_CODEX_CLI=0` and `INSTALL_CLAUDE_CLI=0` in
+all five CLI install flags to `0` in
 `/etc/croffle/engine.env`, so there are no CLI downloads or AI replies.
 This does not disable outbound networking. Building and booting the
 image have not been tested.

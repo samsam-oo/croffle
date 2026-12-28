@@ -44,8 +44,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   browsers. Actions other than looking then need approval
   even on Auto. Lock stops new secure requests and access to protected
   profiles, not sessions at the site.
-  External readers are off by default; they resolve explicit references
-  on demand, not by sync. See [limits](docs/security.md#vault-and-secure-forms);
+  Non-isolated Compose offers installed `op` and `bws` readers by default
+  ([0239](docs/adr/0239-one-cli-installer.md), proposed). `bw` requires
+  explicit configuration and an authenticated profile. Readers resolve
+  references on demand, not by sync. See [limits](docs/security.md#vault-and-secure-forms);
   live providers, passkeys and site sign-ins are unverified.
 
 - **Dokploy** (proposed [0230](docs/adr/0230-direct-traefik-ingress-on-dokploy.md)):
@@ -423,12 +425,13 @@ tied to a single bot: one node holds separate sessions for several bots.
     pinned releases on first startup by default and reuse a dedicated
     volume mounted read-only by the engine. A failed download leaves
     that CLI unavailable without preventing engine startup;
-  - `engine` and the one-shot `ai-clis` service use one image, not one
-    container ([0228](docs/adr/0228-one-engine-image.md), proposed).
-    Only `ai-clis` writes the CLI volume; it gets no engine credentials
+  - `engine` and the one-shot `cli` service use one image, not one
+    container ([0228](docs/adr/0228-one-engine-image.md), extended by
+    [0239](docs/adr/0239-one-cli-installer.md), both proposed).
+    Only `cli` writes the CLI volume; it gets no engine credentials
     or account profiles. Production uses `CROFFLE_ENGINE_IMAGE` (default
     `croffle-engine:local`) for both. The VM bundles that local image
-    once and disables both downloads for offline Compose startup.
+    once and disables all five downloads for offline Compose startup.
     Development shares its own
     `croffle-engine:dev` image between the two services;
   - the engine has outbound network access in the default Compose stack,

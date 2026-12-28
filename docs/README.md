@@ -486,6 +486,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0236](adr/0236-dokploy-browser-sandbox.md) | Browser sandbox on Dokploy without a host profile | proposed; Dokploy Raw only. Load the image's seccomp filter before starting the browser service. Extends 0079 item 10 |
 | [0237](adr/0237-vault-and-secure-forms.md) | Vault and secure forms | proposed; one-time entry without saving, optional Vault items, on-demand provider references without sync and passkey approval in croffle. Amends 0079 for same-origin HTTPS forms in the default browser |
 | [0238](adr/0238-vault-lock-and-browser-approvals.md) | Vault lock and browser approvals | proposed; workspace lock and key rotation, one-use consent, protected default browser profiles and on-demand reader processes. Extends 0237; amends 0079 and 0053 |
+| [0239](adr/0239-one-cli-installer.md) | One CLI installer | proposed; default AI and Vault CLI downloads, automatic engine readers and explicit overrides. Extends 0227 and 0228; amends 0237 item 4 |
 
 ## Adding an ADR
 

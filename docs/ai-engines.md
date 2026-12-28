@@ -781,16 +781,18 @@ when its `work` directory is not empty.
 ### With Compose
 
 [Build locally or supply one verified engine image](../README.md#quick-start).
-The `engine` and `ai-clis` services use the same image, selected by
+The `engine` and `cli` services use the same image, selected by
 `CROFFLE_ENGINE_IMAGE` (default `croffle-engine:local`). It contains the
-installer, not the vendor CLIs. The one-shot `ai-clis` container runs the
+installer, not the vendor CLIs. The one-shot `cli` container runs the
 installer instead of the engine, with no engine credentials or AI profiles.
 Only it can write the CLI volume. On first use it fetches each enabled
 release, verifies it and checks compatibility.
-It reuses matching installations on the named `ai-clis` volume across
+It reuses matching installations on the named `cli` volume across
 container replacements. A changed pin requires a matching verified
-installation. Only enabled, current CLIs are exposed on the engine's
+installation. Only enabled, current AI CLIs are exposed on the engine's
 `PATH` through `/opt/croffle/cli/bin` on this read-only mount.
+[Vault CLIs](security.md#external-vault-providers) install separately
+under `/opt/croffle/cli/vault/bin` on the same volume.
 
 `INSTALL_CODEX_CLI` and `INSTALL_CLAUDE_CLI` each default to `1`. Set
 either to `0` in `.env` and run `up -d` to disable even a cached copy.
@@ -829,8 +831,8 @@ downloads at runtime; this alone does not isolate its network.
 - **No egress.** For an engine without outbound access (then no AI
   account works, only node actions typed in chat, and no channel, push,
   or report endpoint), use the isolation
-  override `deploy/compose.isolated.yaml`. It disables both CLI downloads
-  and cached commands and changes the egress network,
+  override `deploy/compose.isolated.yaml`. It disables all five downloads,
+  cached commands and automatic Vault readers and changes the egress network,
   so stop the stack first when switching either way (volumes are kept), and
   pass the file on every later command:
 
@@ -908,9 +910,9 @@ over a Unix socket, not that network, so no exception is needed.
 
 ## Upgrading an existing stack
 
-**From the two-image preview:** Use `deploy/compose.yaml` and
-`deploy/compose.ai-clis.yaml` from the same revision as the new shared
-engine image. The old engine image cannot run the installer. Remove the
+**From an older installer:** Use `deploy/compose.yaml` and
+`deploy/compose.cli.yaml` from the same revision as the new shared
+engine image. Earlier images cannot run `install-cli.sh`. Remove any
 separate installer image setting from `.env` and follow the
 [local build or prebuilt instructions](../README.md#quick-start).
 Keep the existing volumes; the CLI cache is separate from your logins.
@@ -1828,7 +1830,7 @@ sign-in link.
    ```sh
    dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
    dc up -d --build
-   dc logs ai-clis
+   dc logs cli
    dc exec engine croffle-engine pair device
    ```
 
