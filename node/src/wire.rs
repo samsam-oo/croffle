@@ -29,6 +29,11 @@
 //! - `mcp_result`, node to engine: like `result` without an image, `text` of
 //!   1 to [`MAX_MCP_RESULT`] UTF-8 bytes. Only the final reply of an MCP
 //!   server that is too large for a `result` travels as one.
+//! - `vault_catalog`: node to engine on HTTPS links with [`VAULT_HEADER`]
+//!   and effective MCP. `data` contains only provider schemas.
+//! - `vault`: engine to node, positive `id`, bounded private JSON in `data`.
+//! - `vault_result`: the same `id` and one UTF-8 value in `data`, empty on
+//!   failure. Neither direction uses tool messages or JSON-RPC.
 //! - `open` (engine to node), `opened` (node to engine), and `close` (either
 //!   way): positive screen stream `id`.
 //! - `rfb`, either way: positive stream `id`; `data` is 1 to [`MAX_DATA`]
@@ -75,6 +80,8 @@ pub const HOSTNAME_HEADER: &str = "x-croffle-node-hostname";
 /// Header of the engine's upgrade response, with any value, that says it
 /// knows [`MCP`]. Without it the `auth` frame must not offer the bit.
 pub const MCP_HEADER: &str = "x-croffle-node-mcp";
+/// Enables provider discovery after `ready` over HTTPS.
+pub const VAULT_HEADER: &str = "x-croffle-node-vault";
 
 /// Length of the `auth` node key in hexadecimal characters.
 const KEY_LEN: usize = 64;
@@ -109,7 +116,7 @@ pub struct Frame {
     /// `mcp_result`).
     #[prost(string, tag = "3")]
     pub text: String,
-    /// Screen stream bytes (`rfb`) or raw file bytes (`file_result`).
+    /// Screen stream bytes, raw files, images or private vault messages.
     #[prost(bytes = "vec", tag = "4")]
     pub data: Vec<u8>,
     /// Scope bitmask (`auth`, `ready`).
@@ -236,6 +243,19 @@ fn validate(frame: &Frame) -> Result<(), &'static str> {
             data == 0,
             frame.scopes == 0,
         ),
+        "vault_catalog" => (
+            frame.id == 0,
+            text == 0,
+            (1..=MAX_TEXT).contains(&data),
+            frame.scopes == 0,
+        ),
+        "vault" => (
+            frame.id > 0,
+            text == 0,
+            (1..=120 * 1024).contains(&data),
+            frame.scopes == 0,
+        ),
+        "vault_result" => (frame.id > 0, text == 0, data <= MAX_DATA, frame.scopes == 0),
         "open" | "opened" | "close" => (frame.id > 0, text == 0, data == 0, frame.scopes == 0),
         "rfb" => (
             frame.id > 0,
@@ -282,7 +302,10 @@ mod tests {
     // A 1x1 grayscale PNG.
     const PNG: &str = "89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc0000000049454e44ae426082";
 
-    const VALID: [(&str, &str); 15] = [
+    const VALID: [(&str, &str); 18] = [
+        ("vault_catalog", "0a0d7661756c745f636174616c6f6722025b5d"),
+        ("vault", "0a057661756c74100122027b7d"),
+        ("vault_result", "0a0c7661756c745f726573756c741001220178"),
         (
             "auth",
             "0a04617574681a40303132333435363738396162636465663031323334353637383961626364656630313233343536373839616263646566303132333435363738396162636465662807",
@@ -531,6 +554,9 @@ mod tests {
             "opened" => frame("opened", 300, "", &[], 0),
             "close-max-id" => frame("close", u64::MAX, "", &[], 0),
             "rfb" => frame("rfb", 300, "", b"RFB 003.008\n", 0),
+            "vault_catalog" => frame("vault_catalog", 0, "", b"[]", 0),
+            "vault" => frame("vault", 1, "", b"{}", 0),
+            "vault_result" => frame("vault_result", 1, "", b"x", 0),
             _ => panic!("no expected frame for vector {name}"),
         }
     }
@@ -598,6 +624,13 @@ mod tests {
         let cases = [
             (frame("ping", 1, "", &[], 0), "unknown frame kind"),
             (frame("task", 0, TASK, &[], 0), "invalid frame id"),
+            (frame("task", 1, TASK, b"{}", 0), "invalid frame data"),
+            (frame("vault", 1, TASK, b"{}", 0), "invalid frame text"),
+            (
+                frame("vault_result", 1, RESULT, b"x", 0),
+                "invalid frame text",
+            ),
+            (frame("vault_catalog", 1, "", b"[]", 0), "invalid frame id"),
             (
                 frame("auth", 0, &KEY.to_uppercase(), &[], 1),
                 "invalid frame text",

@@ -60,6 +60,8 @@ use crate::relay::{Programs, Relay};
 use crate::screen::Screen;
 use crate::wire::{self, Frame};
 
+mod providers;
+
 /// Scopes offered when `CROFFLE_NODE_SCOPES` is unset: `shell`, `files`, and
 /// `mcp`, plus `screen` on macOS, where the node serves its own screen.
 /// `browser` is never among them. The engine still has to grant each one.
@@ -550,6 +552,7 @@ pub struct Config {
     scopes: u32,
     computer: Computer,
     programs: Arc<Programs>,
+    providers: croffle_provider::Registry,
     reports: Reports,
 }
 
@@ -561,6 +564,11 @@ impl Config {
     /// them (see [`Computer`]).
     pub fn new(state: &Path, scopes: u32, computer: Computer) -> Result<Self, &'static str> {
         let State { engine, id, key } = State::load(state)?;
+        let providers = if engine.tls() && scopes & wire::MCP != 0 {
+            croffle_provider::Registry::load(true)
+        } else {
+            Default::default()
+        };
         Ok(Self {
             root: crate::managed::standalone_home(state)?,
             engine,
@@ -568,6 +576,7 @@ impl Config {
             scopes,
             computer,
             programs: Arc::new(Programs::from_env(scopes)?),
+            providers,
             reports: Reports::Log { id },
         })
     }
@@ -590,6 +599,7 @@ impl Config {
             scopes,
             computer: Computer::available(scopes),
             programs: Arc::default(),
+            providers: Default::default(),
             reports: Reports::Status(status),
         }
     }
@@ -856,9 +866,10 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
             .send(Message::Binary(auth.into()))
             .await
             .map_err(|_| LOST)?;
-        Ok::<_, &'static str>((socket, offered))
+        let vault = providers::negotiated(&config.engine, response.headers());
+        Ok::<_, &'static str>((socket, offered, vault))
     };
-    let (mut socket, offered) = tokio::select! {
+    let (mut socket, offered, vault) = tokio::select! {
         connected = connect => match connected {
             Ok(connected) => connected,
             Err(reason) => return Outcome::Failed(reason),
@@ -892,13 +903,17 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
     let (sink, mut stream) = socket.split();
     let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);
     let (stop, stopped) = oneshot::channel();
+    let vault = vault && effective & wire::MCP != 0 && providers::announce(&config.providers, &tx);
     let mut writer = tokio::spawn(write(sink, rx, stopped));
     let outcome = serve(
         config,
         &mut stream,
         tx,
-        granted,
-        effective,
+        Access {
+            granted,
+            effective,
+            vault,
+        },
         shutdown,
         &mut writer,
     )
@@ -946,13 +961,22 @@ fn closed(frame: Option<&CloseFrame>, ready: bool) -> Outcome {
     }
 }
 
+struct Access {
+    granted: u32,
+    effective: u32,
+    vault: bool,
+}
+
 /// Serves one ready link until it ends.
 async fn serve(
     config: &Arc<Config>,
     stream: &mut SplitStream<Socket>,
     tx: mpsc::Sender<Frame>,
-    granted: u32,
-    effective: u32,
+    Access {
+        granted,
+        effective,
+        vault,
+    }: Access,
     shutdown: &mut watch::Receiver<bool>,
     writer: &mut JoinHandle<()>,
 ) -> Outcome {
@@ -1028,6 +1052,19 @@ async fn serve(
                     };
                     let _ = tx.send(reply).await;
                     drop(permit);
+                });
+            }
+            "vault" if vault => {
+                let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+                    let _ = tx.try_send(providers::reply(frame.id, None));
+                    continue;
+                };
+                let config = Arc::clone(config);
+                let tx = tx.clone();
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    let value = providers::resolve(&config.providers, frame.data).await;
+                    let _ = tx.send(providers::reply(frame.id, value)).await;
                 });
             }
             "open" | "rfb" | "close" => screen.receive(frame, effective).await,

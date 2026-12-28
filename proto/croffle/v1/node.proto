@@ -37,6 +37,14 @@
 //           node to engine. id: the task id. text: the JSON-RPC response, 1
 //           to 1049600 bytes of UTF-8. Sent instead of result only for the
 //           final reply of an MCP server that is too large for one.
+//   vault_catalog
+//           node to engine after ready with effective mcp and HTTPS header
+//           x-croffle-node-vault. data: 1..32768 bytes of JSON schemas.
+//   vault   engine to node. id: positive. data: 1..122880 bytes of private
+//           JSON {kind,config,reference} for a single field.
+//   vault_result
+//           node to engine. id: vault request id. data: one UTF-8 value up
+//           to 65536 bytes, or empty on failure. Never a tool reply.
 //   open    engine to node. id: positive screen stream id.
 //   opened  node to engine. id: the stream id, sent once the local stream is
 //           connected.
@@ -53,14 +61,13 @@ package croffle.v1;
 
 // One frame of the node link.
 message NodeFrame {
-  // Frame kind: auth, ready, task, result, mcp_result, open, opened, close, or
-  // rfb.
+  // Frame kind as described above.
   string kind = 1;
   // Task or stream id; positive where the kind uses it.
   uint64 id = 2;
   // Node key (auth) or JSON-RPC message (task, result, mcp_result).
   string text = 3;
-  // Stream bytes (rfb) or an image (result).
+  // Stream bytes, image, file data, or private vault payload.
   bytes data = 4;
   // Scope bitmask (auth, ready).
   uint32 scopes = 5;
