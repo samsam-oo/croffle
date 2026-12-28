@@ -277,7 +277,7 @@ function ActionCard({
               ? connection || parseChannelCommand(approval.action)
                 ? " · sending"
                 : defaultBrowser
-                  ? " · running in the default browser"
+                  ? " · running"
                   : " · running on a node"
               : null}
           </p>

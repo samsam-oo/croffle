@@ -1237,7 +1237,7 @@ describe("Conversation", () => {
       <Conversation engine={{ ...engine, events: approved }} bot={bot} />,
     );
     const running = screen.getByRole("article", { name: "Approved" });
-    expect(running).toHaveTextContent("running in the default browser");
+    expect(running).toHaveTextContent(/in the default browser.*· running/u);
 
     rerender(
       <Conversation

@@ -338,7 +338,7 @@ export function replyErrorMessage(code: string): string {
 export function browserErrorMessage(code: string): string {
   switch (code) {
     case "unavailable":
-      return "Unavailable. The default browser is not running or did not answer.";
+      return "The default browser is not running or did not answer.";
     case "forbidden":
       return "Not allowed.";
     case "limited":
