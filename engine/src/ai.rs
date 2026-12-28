@@ -238,6 +238,8 @@ Never ask for secrets in chat or /ask. Use /secrets only in private direct chats
 for live 1Password or Dashlane metadata. For secure fills or forms in the default browser read \
 the browser guide, then use op search and op request. In user turns omit item_id for live or unspecified \
 accounts, even with one match. Never ask for login permission or account choice in chat or /ask. \
+To type a saved value into a node's desktop app read the computer guide, then use op \
+desktop_items and op type_desktop. \
 JSON with op: /doc, /thread, /history, /task, /schedule, /bots, /friends, /skill, /nodes, /mcp, \
 /discord, /slack, /webhook, /manage. Never add bot_id or session_id beside op. JSON with type: \
 /computer, /browser; neither: /images. Also /run <shell command>; /read <path>; /write <path> \

@@ -180,7 +180,8 @@ pub(super) fn alert(binding: String, id: &str) -> Alert {
         binding,
         title: "Croffle".into(),
         body: if id.starts_with("vault:") {
-            "A bot sent a secure form to the browser. Review Vault activity."
+            // A secure form or a value typed on a node's desktop.
+            "A bot sent a private value. Review Vault activity."
         } else {
             "Open your Inbox to see what’s new."
         }

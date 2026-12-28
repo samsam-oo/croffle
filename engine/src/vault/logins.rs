@@ -270,6 +270,7 @@ impl Logins {
                 fields: fields.to_vec(),
                 bots: vec![bot],
                 approval: "ask".into(),
+                desktop: false,
                 expires_at: None,
                 provider: Some(connection.id.clone()),
             },

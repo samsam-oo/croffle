@@ -1130,7 +1130,7 @@ async fn vault_dispatches_alert_opted_in_devices_once_without_site_or_bot_detail
             let expected = json!({
                 "kind":"answer_needed", "binding":fx.binding(&phone).await,
                 "session_id":"inbox", "title":"Croffle",
-                "body":"A bot sent a secure form to the browser. Review Vault activity."
+                "body":"A bot sent a private value. Review Vault activity."
             });
             let mut live = expected.clone();
             live["binding"] = json!(fx.binding(&tab).await);

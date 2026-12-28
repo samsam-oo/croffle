@@ -16,6 +16,7 @@ fn item(revision: char, bot: i64) -> Item {
         fields: vec![],
         bots: vec![bot],
         approval: "auto".into(),
+        desktop: false,
         expires_at: None,
         provider: None,
     }

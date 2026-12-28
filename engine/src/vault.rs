@@ -26,7 +26,10 @@ mod store;
 pub(crate) mod trust;
 mod values;
 
-pub(crate) use access::{check_expiry, eligible, permitted, recheck, resolve, resolve_auto};
+pub(crate) use access::{
+    check_expiry, desktop_items, eligible, permitted, recheck, resolve, resolve_auto,
+    resolve_desktop,
+};
 pub(crate) use catalog::{Catalog, catalog};
 pub(crate) use control::{require_unlocked, unlocked};
 pub(crate) use logins::{Login, Logins, logins, other_logins};
@@ -36,6 +39,8 @@ pub(crate) use values::{MAX_TOTAL, Values};
 
 pub(crate) const DIR: &str = "vault";
 pub(crate) const DOMAIN: &[u8] = b"croffle.vault.values.v1";
+/// Stands for the origin in the activity of a value typed on a node's desktop.
+pub(crate) const DESKTOP: &str = "desktop";
 pub(crate) const MAX_BYTES: usize = 256 * 1024;
 const MAX_ITEMS: i64 = 256;
 const MAX_PROVIDERS: i64 = 32;
@@ -58,6 +63,10 @@ pub(crate) struct Item {
     pub fields: Vec<Field>,
     pub bots: Vec<i64>,
     pub approval: String,
+    /// Its bots may type the values into any app on a node's desktop. Never
+    /// a grant for a website; the only grant an item without an origin has.
+    #[serde(default)]
+    pub desktop: bool,
     // Clearing either is an explicit choice, not an omitted edit field.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub expires_at: Option<i64>,
@@ -226,7 +235,7 @@ impl Item {
     fn inherit_grant(&mut self, provider: &Provider) {
         if provider.grants_items() {
             self.bots.clear();
-            if !self.origin.is_empty() {
+            if !self.origin.is_empty() || self.desktop {
                 self.bots.extend_from_slice(&provider.bots);
             }
             self.approval.clear();
@@ -541,13 +550,14 @@ fn validate_item(item: &Item) -> Result<(), Fault> {
     validate_fields(&item.fields)?;
     if !matches!(item.approval.as_str(), "ask" | "auto")
         || (item.approval == "auto" && item.bots.is_empty())
+        || (item.desktop && item.approval != "auto")
         || item
             .expires_at
             .is_some_and(|at| !(1..=253_402_300_799).contains(&at))
     {
         return Err(Fault::Invalid);
     }
-    if !item.origin.is_empty() || !item.bots.is_empty() {
+    if !item.origin.is_empty() || !(item.bots.is_empty() || item.desktop) {
         validate_origin(&item.origin)?;
     }
     Ok(())
@@ -575,6 +585,7 @@ fn input_item(
             .collect(),
         bots: vec![bot],
         approval: "ask".to_owned(),
+        desktop: false,
         expires_at: None,
         provider: None,
     };
@@ -638,7 +649,9 @@ async fn activity(
     outcome: &str,
     automatic: bool,
 ) -> Result<i64, Fault> {
-    validate_origin(origin)?;
+    if origin != DESKTOP {
+        validate_origin(origin)?;
+    }
     // Serialize pruning independently of the file lock. A dispatch may
     // already hold a shared file lock and must never try to upgrade it.
     sqlx::query("LOCK TABLE croffle.vault_activity IN SHARE ROW EXCLUSIVE MODE")

@@ -15,6 +15,8 @@ use crate::support::{self, BrowserService, RawResponse};
 mod catalog;
 #[path = "vault/control.rs"]
 mod control;
+#[path = "vault/desktop.rs"]
+mod desktop;
 #[path = "vault/flow.rs"]
 mod flow;
 #[path = "vault/search.rs"]

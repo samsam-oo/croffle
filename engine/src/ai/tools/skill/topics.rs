@@ -76,7 +76,7 @@ static TOPICS: [Topic; 14] = [
     ),
     topic!(
         "computer",
-        "See and control a node's desktop with /computer.",
+        "See and control a node's desktop with /computer; type saved Vault values there.",
         []
     ),
     topic!(

@@ -515,6 +515,7 @@ handoffs" nor "Channel messages" controls it.
   [a secure fill or POST](#vault-and-secure-forms). It also takes an automatic
   item grant, an eligible live login under a connection grant or a
   decision on that particular secure form.
+  [Desktop typing](#typing-on-a-nodes-desktop) takes its own item setting.
   Auto does let the bot use existing sign-ins without asking, even in
   [protected browser profiles](#protected-browser-profiles).
 - **Learned skills.** With "Skills" on Auto, a new learned skill can become
@@ -683,7 +684,8 @@ rules are in the [implementation table](#implementation-boundaries).
   incomplete list isn't evidence that no other accounts exist.
   The upgrade also drops reusable template definitions once, without
   changing saved fields, local values or external references.
-- **Lock.** `POST /api/vault` with `op` set to `lock` suspends secure
+- **Lock.** `POST /api/vault` with `op` set to `lock` suspends
+  [desktop typing](#typing-on-a-nodes-desktop), secure
   searches, provider tests and browsing, requests, fills, submissions, saves
   and access to protected default browsers for this workspace. It
   persists across restarts. It doesn't hide saved metadata, prevent
@@ -807,8 +809,12 @@ rules are in the [implementation table](#implementation-boundaries).
   listed bot has automatic item approval. Changes apply immediately,
   without rewriting saved links. The Vault overview reports these
   bots and `auto`, or an empty list and `ask` if the connection grants
-  no bots or the item has no origin. Expiry, lock and reader restrictions
+  no bots or the item has no origin. An item without an origin inherits
+  the grant too if [desktop typing](#typing-on-a-nodes-desktop) is on,
+  for that use only. Expiry, lock and reader restrictions
   still apply. Connecting alone never initiates a fill or submission.
+  In the app a link can be renamed, deleted or allowed for desktop typing;
+  its references, origin, bots and expiry are fixed there.
 - **Automatic fill or submission.** Requires Computer use on Auto through
   dispatch. A saved item needs a current automatic grant for this bot
   and exact HTTPS origin, matching field IDs and kinds, and each ID
@@ -858,7 +864,8 @@ rules are in the [implementation table](#implementation-boundaries).
 - **Limits.** Up to 256 items and 32 providers per
   workspace, 128 bots per grant list and 16 fields per item. Values
   together are limited to 128 KiB including Base64 (files up to 96 KiB
-  before encoding). An item without an origin can't grant bot access.
+  before encoding). An item without an origin can grant bot access only
+  for [desktop typing](#typing-on-a-nodes-desktop).
   Other external providers require both item and provider grants. Changing either
   entry changes the item ID, invalidating the old revision. To change
   the origin or provider, re-enter every value or reference. Changing
@@ -899,9 +906,60 @@ retained history can't be ruled out. New bots start unprotected.
   between. The lock is checked before each step and before the look at the
   end. If it stops, earlier steps stay done and the last one may have been
   carried out.
-- This rule doesn't cover node browsers, desktop control or other tools.
+- This rule doesn't cover node browsers, desktop control or other tools,
+  nor anything reached by [desktop typing](#typing-on-a-nodes-desktop).
   Reads can disclose account data. Trust paired viewers, the browser
   service and anyone with access to its [control socket](#browsers-for-bots).
+
+### Typing on a node's desktop
+
+[ADR 0266](adr/0266-typing-vault-values-on-a-nodes-desktop.md) (proposed).
+A bot can have the engine type one saved field with Computer Use on a
+[node](#m3-nodes). The value is in neither the bot's
+input nor the tool answer, but **treat every item with desktop typing on
+as readable by its bots and their AI providers**. Use credentials with
+limited access. This was not tried with a real Cua Driver, Mac or Windows
+computer.
+
+- **Off by default.** `desktop` on an item is `false` unless a paired
+  device turns it on, also for items saved before. It requires automatic
+  approval and at least one bot. It doesn't widen website use: secure
+  forms still need the exact HTTPS origin and all their other checks.
+- **1Password links.** A linked item takes its bots and automatic approval
+  from the connection at each use. With the setting on, **a bot added to the
+  connection later can type the item too**, and a removed one no longer can.
+  Review the linked items before you add a bot.
+- **What each use needs.** The user's private direct chat or an eligible
+  scheduled prompt, Computer use on Auto, an unlocked
+  Vault, an unexpired item with the setting on and granted to this bot, and
+  the node's `screen` scope and bot access. Linked items also need their
+  provider checks. There is no approval card: without these it is refused,
+  also on Manual. Live 1Password and Dashlane logins can't be typed.
+- **No check of the destination.** A native app has no origin, and
+  croffle doesn't verify which app a window belongs to. A window can
+  impersonate another. A wrong or hostile window, or whatever has the focus,
+  receives the value and can keep or send it.
+- **The screen isn't hidden.** Screenshots and accessibility trees are
+  neither blocked nor masked afterwards. A bot, or a page or document
+  steering it, can type the value into a visible field and read it
+  back. The AI provider then has it too. Paired viewers can also see it.
+- **Who handles the value.** It crosses the link from engine to node, in
+  clear on plain `http` ([Local network transport](#local-network-transport)).
+  The node and Cua Driver see it. Trust that computer and the apps on it.
+- **Lock and revocation.** Locking Vault, turning the setting off, expiry
+  or removing a grant stops new typing. None of them recalls a typed value
+  or ends a session in the app. [Protected browser profiles](#protected-browser-profiles)
+  don't extend to the node, so the bot can keep using an app that is signed
+  in there. Remove its access to the node to stop that.
+- **Outcome and record.** `typed` means the driver accepted the input, not
+  that the right field received it or that sign-in worked. `failed` may
+  still have typed something. The driver's own answer is dropped, since it
+  can repeat the value. Once the call is written to the node link, Vault
+  activity records `desktop` as the origin with `dispatched`, then
+  `submitted` or `failed`, without the app or window. The Inbox notice and
+  alert for Vault use follow then too, even if typing fails. An
+  attempt stopped earlier can appear as `denied` or `failed`, without a
+  notice.
 
 ### Vault key rotation and recovery
 
@@ -934,7 +992,7 @@ original key. Revoke exposed credentials and sessions at their sources.
 ### Which forms work
 
 Only the [original workspace's default browser](#browsers-for-bots)
-supports secure input. A request uses one fresh snapshot in the same
+supports secure forms. A request uses one fresh snapshot in the same
 turn, one the bot asked for from the start of the text, not the page an
 action answers with. It is bound to the active tab, top HTTPS document,
 URL and selected
@@ -2550,10 +2608,11 @@ messages, approval arguments or private reply drafts. A channel approval
 uses session `0`, not the hidden conversation's number. The seven-day
 window for ordinary activity does not delete history or backups.
 
-[Secure form dispatches](#vault-and-secure-forms) appear for up to
-seven days while among the latest 100 Vault activity entries. Inbox
-distinguishes automatic from interactive use. The notification doesn't:
-it opens Inbox and can disclose that a bot sent a secure form and when.
+[Secure form dispatches](#vault-and-secure-forms) and values typed on a
+node's desktop appear for up to seven days while among the latest 100
+Vault activity entries. Inbox distinguishes automatic from interactive
+use and a form from desktop typing. The notification doesn't: it opens
+Inbox and can disclose that a bot sent a private value and when.
 This limit on detail doesn't apply to ordinary reply or question previews,
 which may name sites and accounts.
 

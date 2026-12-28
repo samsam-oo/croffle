@@ -129,23 +129,33 @@ async fn other_activity(state: &AppState, items: &mut Vec<Item>) -> Result<(), F
     items.extend(social::items(state).await?);
     // No conversation, bot, site, account or credential identifiers. Only
     // the secure Vault endpoint can supply the details behind these rows.
-    let mut rows = sqlx::query_as::<_, (i64, i64, bool)>(concat!(
-        "SELECT position, dispatched_at_ms, automatic FROM croffle.vault_activity \
+    let mut rows = sqlx::query_as::<_, (i64, i64, bool, bool)>(concat!(
+        "SELECT position, dispatched_at_ms, automatic, origin = $1 FROM croffle.vault_activity \
          WHERE dispatched_at_ms >= ",
         cutoff!()
     ))
+    .bind(crate::vault::DESKTOP)
     .fetch(&state.pool);
-    while let Some((position, at, automatic)) = rows.try_next().await? {
+    while let Some((position, at, automatic, desktop)) = rows.try_next().await? {
+        let (title, body) = match (desktop, automatic) {
+            (true, _) => (
+                "A bot typed a saved value on a node's desktop",
+                "Sent to the node. Review Vault activity for details.",
+            ),
+            (false, true) => (
+                "A bot used a secure form automatically",
+                "Sent to the browser. Review Vault activity for details.",
+            ),
+            (false, false) => (
+                "A bot used a secure form",
+                "Sent to the browser. Review Vault activity for details.",
+            ),
+        };
         items.push(Item {
             id: format!("vault:{position}"),
             kind: "vault",
-            title: if automatic {
-                "A bot used a secure form automatically"
-            } else {
-                "A bot used a secure form"
-            }
-            .into(),
-            body: "Sent to the browser. Review Vault activity for details.".into(),
+            title: title.into(),
+            body: body.into(),
             at,
             count: 1,
             read: false,

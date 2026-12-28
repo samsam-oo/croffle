@@ -102,7 +102,7 @@ async fn only_the_paired_picker_can_release_a_live_login_to_another_site() {
         assert!(id.as_str().is_some_and(|id| id.starts_with("op:") && !id.contains(LOGIN) && !id.contains(TEAM)));
         assert_eq!(found, json!({"unavailable":false,"items":[{
             "id":id,"name":"Fixture Login · first@example.test","origin":"","provider":provider["id"],
-            "bots":[setup.bot],"approval":"ask","expires_at":null,"fields":[password()]
+            "bots":[setup.bot],"approval":"ask","desktop":false,"expires_at":null,"fields":[password()]
         }]}));
         assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([card]));
 

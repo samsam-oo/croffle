@@ -84,8 +84,9 @@
 //!   host of each picture and the caption for approval. No event holds a URL
 //!   or image data.
 //! - `/secrets` for live 1Password and Dashlane metadata, direct fills and
-//!   same-origin submissions in the default browser. No secret values,
-//!   provider references or chat events.
+//!   same-origin submissions in the default browser, and typing a saved
+//!   field into a node's desktop. No secret values, provider references or
+//!   chat events, but the [`AI_SCREEN`] of typing.
 //! - `/ask` with a JSON prompt, a question card whose answer is the result
 //!   of the call (see [`asking`]). The card's only events are `ask_requested`
 //!   and `ask_resolved`. Its `remember` op saves selected answers without
@@ -133,8 +134,9 @@
 //!   and that of an input bound to a window only [`INPUT_DONE`] or
 //!   [`INPUT_FAILED`]: window lists and accessibility trees reach the CLI
 //!   alone, and images are never logged.
-//! - A `/computer` action, input or observation, or a `/browser` action,
-//!   approved or not in need of an approval, is also logged as
+//! - A `/computer` action, input or observation, a `/secrets` typing on a
+//!   desktop, or a `/browser` action, approved or not in need of an
+//!   approval, is also logged as
 //!   [`AI_SCREEN`] right after the node's link or the default browser's
 //!   socket carried it and before its outcome, so a client can show that
 //!   desktop or the bot's browser.

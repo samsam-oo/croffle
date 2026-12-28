@@ -107,9 +107,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{self, Instant, MissedTickBehavior};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::Fault;
 use crate::api;
@@ -337,7 +338,7 @@ impl fmt::Debug for Image {
 /// Granted scopes of an active node, or with `bot` those it may use there:
 /// 0 when the node is not open to it. `Invalid` for anything but an active
 /// node.
-async fn granted(pool: &PgPool, node: i64, bot: Option<i64>) -> Result<u32, Fault> {
+async fn granted<'e>(db: impl PgExecutor<'e>, node: i64, bot: Option<i64>) -> Result<u32, Fault> {
     let scopes: i32 = sqlx::query_scalar(
         "SELECT CASE WHEN $2::bigint IS NULL OR g.bot_ids IS NULL OR $2 = ANY(g.bot_ids) \
                 THEN coalesce(g.scopes, 0) ELSE 0 END \
@@ -347,7 +348,7 @@ async fn granted(pool: &PgPool, node: i64, bot: Option<i64>) -> Result<u32, Faul
     )
     .bind(node)
     .bind(bot)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await?
     .ok_or(Fault::Invalid)?;
     u32::try_from(scopes).map_err(|_| Fault::Unavailable)
@@ -356,11 +357,16 @@ async fn granted(pool: &PgPool, node: i64, bot: Option<i64>) -> Result<u32, Faul
 /// `Ok` when `node` is an active node whose grant includes every bit of
 /// `scope`, for `bot` if there is one; faults as for [`Hub::allowed`] and
 /// [`Hub::allowed_for`].
-async fn permitted(pool: &PgPool, node: i64, scope: u32, bot: Option<i64>) -> Result<(), Fault> {
+async fn permitted<'e>(
+    db: impl PgExecutor<'e>,
+    node: i64,
+    scope: u32,
+    bot: Option<i64>,
+) -> Result<(), Fault> {
     if scope == 0 || scope & !ALL != 0 {
         return Err(Fault::Invalid);
     }
-    if granted(pool, node, bot).await? & scope == scope {
+    if granted(db, node, bot).await? & scope == scope {
         Ok(())
     } else {
         Err(Fault::Forbidden)
@@ -1003,14 +1009,14 @@ impl Hub {
 
     /// [`Hub::allowed`] for what runs for `bot`: `Forbidden` also when the
     /// node is not open to it.
-    pub(crate) async fn allowed_for(
+    pub(crate) async fn allowed_for<'e>(
         &self,
-        pool: &PgPool,
+        db: impl PgExecutor<'e>,
         node: i64,
         scope: u32,
         bot: i64,
     ) -> Result<(), Fault> {
-        permitted(pool, node, scope, Some(bot)).await
+        permitted(db, node, scope, Some(bot)).await
     }
 
     /// Reads raw bytes from a node root in bounded chunks. The node must
@@ -1218,6 +1224,59 @@ impl Hub {
         }
     }
 
+    /// Types a Vault value into the desktop of `node`: `action` is the
+    /// `/computer` input `type` without its text. Only for a caller that
+    /// authorized all of it, the node included, and holds its locks until
+    /// `written` is told that the node's link carried the call, or closes
+    /// because it never will. Whatever the node says is dropped, since it
+    /// can echo the text; any failure may still have typed something.
+    pub(crate) fn type_secret(
+        &self,
+        node: i64,
+        action: Value,
+        text: Zeroizing<String>,
+        written: oneshot::Sender<()>,
+    ) -> impl Future<Output = Result<(), Fault>> + use<> {
+        let hub = self.clone();
+        // Settles even if the caller is cancelled: a queued call that nobody
+        // waits for would be dropped without telling whether it was written.
+        let settled = tokio::spawn(async move {
+            let id = hub.next_id();
+            let mut call = json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": { "name": "computer", "arguments": { "action": action } },
+            });
+            let slot = &mut call["params"]["arguments"]["action"]["text"];
+            *slot = Value::String(text.to_string());
+            let frame = Frame {
+                kind: "task".to_owned(),
+                id,
+                text: call.to_string(),
+                ..Frame::default()
+            };
+            if let Value::String(text) = &mut call["params"]["arguments"]["action"]["text"] {
+                text.zeroize();
+            }
+            drop(text);
+            let (sent, mut carried) = hub.queue(node, None, SCREEN, Expected::Tool, frame).await?;
+            // The link may itself be waiting for a lock the caller holds.
+            // Take the call back, unless it is being written just now.
+            let told = match time::timeout(SEND_TIMEOUT, &mut carried).await {
+                Ok(told) => told,
+                Err(_) if hub.claim(id).is_some() => return Err(Fault::Unavailable),
+                Err(_) => carried.await,
+            };
+            told.map_err(|_| Fault::Unavailable)?;
+            let _ = written.send(());
+            let (id, answer) = sent.answer(TASK_TIMEOUT).await?.plain()?;
+            match tool_text(id, &answer)? {
+                (_, false) => Ok::<_, Fault>(()),
+                (_, true) => Err(Fault::Unavailable),
+            }
+        });
+        async move { settled.await.map_err(|_| Fault::Unavailable)? }
+    }
+
     /// Checks `device` and the node (`node`, or the only linked one with
     /// `scope` open to `bot`), then sends it a `tools/call` with `params` as
     /// [`Hub::send`] does.
@@ -1397,13 +1456,11 @@ impl Hub {
         }
     }
 
-    /// Notes that the link wrote the frame of task `id` to its socket.
-    fn written(&self, id: u64) {
-        if let Some(task) = self.table().tasks.get_mut(&id)
-            && let Some(written) = task.written.take()
-        {
-            let _ = written.send(());
-        }
+    /// Takes the right to write the frame of task `id`: what to tell once it
+    /// is on the node's socket. `None` when nobody waits for the task any
+    /// more or its sender took it back, so it must not be written.
+    fn claim(&self, id: u64) -> Option<oneshot::Sender<()>> {
+        self.table().tasks.get_mut(&id)?.written.take()
     }
 
     /// The only linked node open to `bot` whose link has every bit of
@@ -2024,10 +2081,17 @@ impl Connection {
                     {
                         continue;
                     }
-                    let task = (frame.kind == "task").then_some(frame.id);
+                    let written = if frame.kind == "task" {
+                        let Some(written) = hub.claim(frame.id) else {
+                            continue;
+                        };
+                        Some(written)
+                    } else {
+                        None
+                    };
                     self.send(frame).await?;
-                    if let Some(id) = task {
-                        hub.written(id);
+                    if let Some(written) = written {
+                        let _ = written.send(());
                     }
                 }
                 kick = &mut attached.kicked => return Err(match kick {
@@ -2616,8 +2680,11 @@ mod tests {
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(waiting.as_mut().poll(&mut context).is_pending());
         assert!(announced.try_recv().is_err());
-        hub.written(task.id);
-        hub.written(task.id);
+        let write = hub.claim(task.id).expect("still awaited");
+        assert!(hub.claim(task.id).is_none(), "written once");
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        assert!(announced.try_recv().is_err());
+        write.send(()).expect("the call waits");
         assert!(waiting.as_mut().poll(&mut context).is_pending());
         assert_eq!(announced.try_recv(), Ok(7));
         let result = Frame {
@@ -2638,6 +2705,15 @@ mod tests {
             .send(7, SCREEN, "tools/call", None)
             .await
             .expect("queued");
+        let abandoned = hub
+            .send(7, SCREEN, "tools/call", None)
+            .await
+            .expect("queued");
+        let given_up = queue.recv().await.expect("first frame").id;
+        assert!(hub.claim(given_up).is_some());
+        let given_up = queue.recv().await.expect("second frame").id;
+        drop(abandoned);
+        assert!(hub.claim(given_up).is_none(), "nobody waits for it");
         drop(link);
         let lost = sent.announced(written, tell).await;
         assert_eq!(lost.map(|answer| answer.text), Err(Fault::Unavailable));

@@ -2155,6 +2155,58 @@ references or example values. For example:
     the site. Don't retry automatically. See [setup](../README.md#vault-and-secure-forms)
     and [supported forms and trust boundaries](security.md#vault-and-secure-forms).
 
+#### Type into a desktop app
+
+Two more operations type a saved Vault field on a node's desktop with
+Computer Use ([ADR 0266](adr/0266-typing-vault-values-on-a-nodes-desktop.md),
+proposed; not tried with a real Cua Driver, Mac or Windows computer).
+They don't use the default browser. For a website prefer a secure form.
+Unknown fields are refused.
+
+```text
+/secrets {"op":"desktop_items","query":"work"}
+/secrets {"op":"type_desktop","item_id":"<ITEM_ID>","field_id":"password","node":3,"pid":4321,"window_id":87}
+```
+
+- `desktop_items` answers
+  `{"items":[{"id":"…","name":"…","fields":[{"id":"…","label":"…","kind":"…"}]}]}`.
+  It lists only unexpired items with
+  [desktop typing](../README.md#typing-into-desktop-apps) and automatic
+  approval that are granted to this bot. For an item linked to 1Password,
+  the connection's current bots count. Never values, provider references
+  or origins. `file` fields are omitted, and so are items with no other field.
+  Optional `query` filters names by case-insensitive substring.
+  An answer over 32 KiB is refused as `limited`: narrow it with `query`.
+  Scheduled calls require Computer use on Auto.
+- `type_desktop` types one field per call. `item_id` and `field_id` come
+  from `desktop_items`; an edit to the item or its connection changes its
+  ID. `node` means the same as in `/computer@<node>` and can be omitted if
+  only one node with a screen is available to the bot. Give both `pid`
+  and `window_id` to type into that window, or neither for the desktop.
+- **It types only: no Enter, no Tab, no click.** First click the field with
+  `/computer`, then look at the window again to check it. A recent look is
+  needed as for a `/computer` `type` input; otherwise the answer is
+  `conflict` and nothing is typed. The value must be 1 to 2048 bytes
+  without control characters, including line breaks and tabs. For any
+  other value the status is `failed` and nothing is typed. A `file` field
+  is refused as `invalid`.
+- The answer is `{"status":"typed"}` or `{"status":"failed"}`, never the
+  value. `typed` means the driver accepted it, not that the right field
+  received it or that sign-in worked. `failed` may still have typed
+  something. Nothing is retried automatically: look before trying again.
+- It works for the same callers as the rest of `/secrets`: a private direct
+  chat, or an eligible scheduled prompt. It needs
+  Computer use on Auto, an unlocked Vault, and a node the bot may use with
+  `screen` access. On Manual, while Vault is locked, for an outdated
+  `item_id`, or for an item without desktop typing, automatic approval or a
+  grant to this bot, it is refused as `forbidden`.
+  There is no approval card. Names and IDs from `catalog` or `live_logins`
+  can't be used.
+- **The screen isn't hidden afterwards.** A value typed into a visible field
+  shows up in the next screenshot or accessibility tree and goes to the AI
+  provider. Never type into a visible field, a terminal or an editor. See
+  the [security limits](security.md#typing-on-a-nodes-desktop).
+
 ### Agent tool `/ask`
 
 With `/ask <JSON>` the AI asks the user something in the middle of its work.

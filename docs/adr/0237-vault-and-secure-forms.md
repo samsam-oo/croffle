@@ -11,6 +11,8 @@
   only the device transport restriction in item 1.
 - Proposed amendment: [0258](0258-direct-secure-fill.md) adds direct
   fill alongside the form-bound POST in items 5–6.
+- Proposed amendment: [0266](0266-typing-vault-values-on-a-nodes-desktop.md)
+  amends items 2 and 5 for desktop typing only.
 
 ## Context
 

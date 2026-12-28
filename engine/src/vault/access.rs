@@ -55,6 +55,19 @@ pub(super) fn granted(
     effective_grant(item, provider, bot, at)
 }
 
+/// A desktop has no origin to match: the item's own setting stands for it.
+pub(super) fn desktop_granted(
+    item: Item,
+    provider: Option<&Provider>,
+    bot: i64,
+    at: i64,
+) -> Option<Item> {
+    if !item.desktop {
+        return None;
+    }
+    effective_grant(item, provider, bot, at).filter(|item| item.approval == "auto")
+}
+
 fn effective_grant(mut item: Item, provider: Option<&Provider>, bot: i64, at: i64) -> Option<Item> {
     if item.expires_at.is_some_and(|expires| at >= expires) {
         return None;
@@ -128,6 +141,26 @@ pub(super) async fn eligible_in(
         }
     }
     Ok(items)
+}
+
+/// What `bot` may type into a node's desktop now, with or without an origin.
+pub(crate) async fn desktop_items(pool: &PgPool, bot: i64, epoch: i64) -> Result<Vec<Item>, Fault> {
+    let mut tx = pool.begin().await?;
+    super::require_unlocked(&mut tx, epoch).await?;
+    let rows: Vec<Candidate> = sqlx::query_as(
+        "SELECT i.public_id, i.metadata, i.provider_id, i.provider_metadata AS provider FROM croffle.vault_index i \
+         WHERE i.kind = 'item' AND i.metadata::jsonb -> 'desktop' = 'true' ORDER BY i.created_at, i.id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let at = now()?;
+    rows.into_iter()
+        .filter_map(|row| {
+            row.select(|item, provider| desktop_granted(item, provider, bot, at))
+                .transpose()
+        })
+        .collect()
 }
 
 // A different site is eligible only for the paired picker or a matching
@@ -205,7 +238,7 @@ pub(crate) async fn resolve(
         device,
         epoch,
         bot,
-        origin,
+        destination: Destination::Site(origin),
         item_id,
         fields,
     }
@@ -229,12 +262,42 @@ pub(crate) async fn resolve_auto(
         device,
         epoch,
         bot,
-        origin,
+        destination: Destination::Site(origin),
         item_id,
         fields,
     }
     .read(true)
     .await
+}
+
+/// [`resolve_auto`] for typing into a node's desktop: the item must allow
+/// that, whatever its origin.
+pub(crate) async fn resolve_desktop(
+    pool: &PgPool,
+    nodes: &Hub,
+    (device, epoch): (i64, i64),
+    bot: i64,
+    item_id: &str,
+    fields: &[Field],
+) -> Result<BTreeMap<String, String>, Fault> {
+    Access {
+        pool,
+        nodes,
+        device,
+        epoch,
+        bot,
+        destination: Destination::Desktop,
+        item_id,
+        fields,
+    }
+    .read(true)
+    .await
+}
+
+/// Where the values go, which decides the grant they need.
+enum Destination<'a> {
+    Site(&'a str),
+    Desktop,
 }
 
 struct Access<'a> {
@@ -243,7 +306,7 @@ struct Access<'a> {
     device: i64,
     epoch: i64,
     bot: i64,
-    origin: &'a str,
+    destination: Destination<'a>,
     item_id: &'a str,
     fields: &'a [Field],
 }
@@ -259,7 +322,9 @@ pub(crate) fn permitted(item: &Item, fields: &[Field], automatic: bool) -> bool 
 
 impl Access<'_> {
     async fn read(self, automatic: bool) -> Result<BTreeMap<String, String>, Fault> {
-        validate_origin(self.origin)?;
+        if let Destination::Site(origin) = self.destination {
+            validate_origin(origin)?;
+        }
         validate_fields(self.fields)?;
         let (mut tx, files) = store::reader(self.pool, self.device).await?;
         super::require_unlocked(&mut tx, self.epoch).await?;
@@ -275,8 +340,11 @@ impl Access<'_> {
             .transpose()?
             .map(|stored| stored.provider);
         let at = now()?;
-        let item =
-            granted(item, provider.as_ref(), self.bot, self.origin, at).ok_or(Fault::Forbidden)?;
+        let item = match self.destination {
+            Destination::Site(origin) => granted(item, provider.as_ref(), self.bot, origin, at),
+            Destination::Desktop => desktop_granted(item, provider.as_ref(), self.bot, at),
+        }
+        .ok_or(Fault::Forbidden)?;
         if !permitted(&item, self.fields, automatic) {
             return Err(Fault::Forbidden);
         }

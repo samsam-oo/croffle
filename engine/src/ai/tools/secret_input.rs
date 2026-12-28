@@ -28,6 +28,8 @@ use crate::vault::trust::{self, Site};
 use crate::vault::{self, Field, Item, Values};
 use crate::{Fault, api, documents, guard};
 
+mod desktop;
+
 const WAIT: Duration = Duration::from_secs(300);
 const MAX_PENDING: usize = 32;
 
@@ -192,6 +194,11 @@ enum Action {
         #[serde(default, deserialize_with = "present")]
         item_id: Option<String>,
     },
+    DesktopItems {
+        #[serde(default)]
+        query: String,
+    },
+    TypeDesktop(desktop::Typing),
 }
 
 #[derive(Deserialize)]
@@ -1531,6 +1538,12 @@ pub(super) async fn execute(
         }
         Action::Search { origin, query } => {
             return search(context, caller, source, &origin, &query).await;
+        }
+        Action::DesktopItems { query } => {
+            return desktop::items(context, caller, source, &query).await;
+        }
+        Action::TypeDesktop(typing) => {
+            return Box::pin(desktop::execute(context, focus, caller, source, typing)).await;
         }
         Action::Request {
             origin,

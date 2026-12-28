@@ -19,6 +19,7 @@ fn item() -> Item {
         fields: vec![field("user", "text"), field("pass", "password")],
         bots: vec![3],
         approval: "ask".into(),
+        desktop: false,
         expires_at: Some(100),
         provider: None,
     }
@@ -111,6 +112,77 @@ fn one_password_inherits_only_the_current_connection_grant() {
     entry.inherit_grant(&provider);
     assert!(entry.bots.is_empty() && entry.approval == "ask");
     assert!(access::granted(entry, Some(&provider), 5, "", 99).is_none());
+}
+
+#[test]
+fn desktop_typing_is_off_for_old_items_and_needs_an_automatic_grant() {
+    let mut old = serde_json::to_value(item()).expect("metadata");
+    assert_eq!(old["desktop"], false);
+    old.as_object_mut().expect("object").remove("desktop");
+    let old: Item = store::parse(&old.to_string()).expect("metadata of before");
+    assert!(!old.desktop && old == item());
+
+    let entry = |desktop, approval: &str, bots: &[i64], origin: &str| Item {
+        desktop,
+        approval: approval.into(),
+        bots: bots.to_vec(),
+        origin: origin.into(),
+        ..item()
+    };
+    for origin in [ORIGIN, ""] {
+        assert!(validate_item(&entry(true, "auto", &[3], origin)).is_ok());
+        for (approval, bots) in [("ask", vec![3]), ("auto", vec![]), ("ask", vec![])] {
+            assert_eq!(
+                validate_item(&entry(true, approval, &bots, origin)),
+                Err(Fault::Invalid)
+            );
+        }
+    }
+    assert_eq!(
+        validate_item(&entry(false, "auto", &[3], "")),
+        Err(Fault::Invalid)
+    );
+    assert_eq!(
+        validate_item(&entry(true, "auto", &[3], "http://example.com")),
+        Err(Fault::Invalid)
+    );
+}
+
+#[test]
+fn a_desktop_grant_needs_no_origin_and_never_reaches_a_website() {
+    let mut entry = item();
+    entry.approval = "auto".into();
+    let granted = |item: &Item, bot, at| access::desktop_granted(item.clone(), None, bot, at);
+    assert!(granted(&entry, 3, 99).is_none(), "off");
+    entry.desktop = true;
+    assert!(granted(&entry, 3, 99).is_some());
+    entry.origin.clear();
+    assert!(granted(&entry, 3, 99).is_some());
+    assert!(granted(&entry, 4, 99).is_none(), "another bot");
+    assert!(granted(&entry, 3, 100).is_none(), "expired");
+    entry.approval = "ask".into();
+    assert!(granted(&entry, 3, 99).is_none(), "asks each time");
+    entry.approval = "auto".into();
+
+    for origin in ["", ORIGIN] {
+        assert!(access::granted(entry.clone(), None, 3, origin, 99).is_none());
+        assert!(access::other_granted(entry.clone(), None, 3, origin, &entry.fields, 99).is_none());
+    }
+
+    // Only a 1Password link takes its grant from the connection.
+    let (mut linked, mut provider) = linked_item("op");
+    linked.origin.clear();
+    let typed = |item: &Item, provider: &Provider, bot| {
+        access::desktop_granted(item.clone(), Some(provider), bot, 99)
+    };
+    assert!(typed(&linked, &provider, 4).is_none());
+    linked.desktop = true;
+    let inherited = typed(&linked, &provider, 4).expect("inherited without an origin");
+    assert!(inherited.approval == "auto" && inherited.bots == [4]);
+    assert!(typed(&linked, &provider, 3).is_none());
+    assert!(access::granted(linked.clone(), Some(&provider), 4, "", 99).is_none());
+    provider.kind = "bws".into();
+    assert!(typed(&linked, &provider, 4).is_none());
 }
 
 #[test]
