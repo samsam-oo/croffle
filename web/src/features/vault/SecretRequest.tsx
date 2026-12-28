@@ -15,13 +15,6 @@ import {
 } from "../../ui";
 import { useWide } from "../shell/useWide";
 import { VaultError, vaultRequest, type Field, type Item } from "./api";
-import {
-  approveRequest,
-  PasskeyError,
-  passkeyStatus,
-  supportsPasskeys,
-  type PasskeyStatus,
-} from "./Passkey";
 import { SecretValueInput } from "./SecretRequestInput";
 import { validOrigin } from "./schema";
 
@@ -54,8 +47,8 @@ function matchingItems(request: Pending) {
   );
 }
 
-// Immutable item IDs change with the revision. Recheck the entire review
-// after a device prompt, which can suspend polling on a phone.
+// Immutable item IDs change with the revision. A changed form or account
+// list invalidates the review, including any typed values and save consent.
 function reviewKey({ items, ...form }: Pending) {
   return JSON.stringify([form, items.map(({ id }) => id)]);
 }
@@ -216,29 +209,6 @@ function RequestForm({
   const wide = useWide();
   const destination = useId();
   const [itemId, setItemId] = useState("");
-  const [status, setStatus] = useState<PasskeyStatus | "failed">();
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    void passkeyStatus(engineKey, signal).then(
-      (result: PasskeyStatus | null) => {
-        if (!signal.aborted) setStatus(result ?? "failed");
-      },
-      () => {
-        if (!signal.aborted) setStatus("failed");
-      },
-    );
-    return () => {
-      controller.abort();
-    };
-  }, [engineKey]);
-  const enrolled =
-    status !== undefined && status !== "failed" && status.origin !== null;
-  const canApprove =
-    status !== undefined &&
-    status !== "failed" &&
-    (status.origin === null ||
-      (status.origin === window.location.origin && supportsPasskeys()));
   const [values, setValues] = useState<ReadonlyMap<string, string>>(
     () => new Map<string, string>(),
   );
@@ -271,8 +241,7 @@ function RequestForm({
   }
 
   async function respond(action: "submit" | "cancel") {
-    if (active.current || (action === "submit" && (!complete || !canApprove)))
-      return;
+    if (active.current || (action === "submit" && !complete)) return;
     const controller = new AbortController();
     active.current = controller;
     const { signal } = controller;
@@ -280,47 +249,30 @@ function RequestForm({
     setAttempt((current) => current + 1);
     choose("");
     try {
-      const { id, origin } = request;
+      const { id } = request;
       if (action === "cancel") {
         await vaultRequest(engineKey, PATH, { id, action }, signal);
       } else {
-        const choice = !manual
-          ? { item_id: itemId, once: true as const }
-          : canSave && save
-            ? { save: true as const }
-            : {};
-        const passkey = await approveRequest(
-          engineKey,
-          { op: "approve", id, origin, ...choice },
-          signal,
-        );
+        // Lock, revocation or another device's decision may have overtaken
+        // the last poll. Recheck before sending any private input.
+        const { requests } = await pendingRequests(engineKey, signal);
         signal.throwIfAborted();
-        if (enrolled && !passkey) throw new PasskeyError();
-        if (passkey) {
-          const { requests } = await pendingRequests(engineKey, signal);
-          signal.throwIfAborted();
-          const pending = requests.find((entry) => entry.id === id);
-          if (!pending) {
-            onDone();
-            return;
-          }
-          if (reviewKey(pending) !== revision) {
-            onDismiss();
-            return;
-          }
+        const pending = requests.find((entry) => entry.id === id);
+        if (!pending) {
+          onDone();
+          return;
         }
-        await vaultRequest(
-          engineKey,
-          PATH,
-          {
-            id,
-            action,
-            ...choice,
-            passkey,
-            ...(manual ? { values: Object.fromEntries(values) } : {}),
-          },
-          signal,
-        );
+        if (reviewKey(pending) !== revision) {
+          onDismiss();
+          return;
+        }
+        const choice = manual
+          ? {
+              values: Object.fromEntries(values),
+              ...(canSave && save ? { save: true } : {}),
+            }
+          : { item_id: itemId, once: true };
+        await vaultRequest(engineKey, PATH, { id, action, ...choice }, signal);
       }
       if (!signal.aborted) onDone();
     } catch (error) {
@@ -335,9 +287,7 @@ function RequestForm({
       active.current = null;
       setBusy(false);
       setProblem(
-        error instanceof PasskeyError
-          ? "Could not verify your passkey. Try a paired browser at the original croffle address."
-          : "Could not complete this request. Check the form and try again.",
+        "Could not complete this request. Check the form and try again.",
       );
     }
   }
@@ -498,29 +448,6 @@ function RequestForm({
               request only. Existing permissions stay the same.
             </p>
           )}
-          {status === undefined ? (
-            <p role="status" className="text-sm">
-              Checking passkey…
-            </p>
-          ) : status === "failed" ? (
-            <p role="alert" className="text-sm text-destructive">
-              Could not check your passkey. Close and reopen this form.
-            </p>
-          ) : (
-            enrolled && (
-              <p role="status" className="text-sm wrap-anywhere">
-                <strong>Passkey required.</strong>{" "}
-                {canApprove ? (
-                  "Confirm with your device before croffle sends anything to the site."
-                ) : (
-                  <>
-                    Use a paired browser that supports passkeys at{" "}
-                    <bdi dir="ltr">{status.origin}</bdi>.
-                  </>
-                )}
-              </p>
-            )
-          )}
         </div>
         <DialogFooter>
           <Button
@@ -534,7 +461,7 @@ function RequestForm({
           </Button>
           <Button
             aria-describedby={destination}
-            disabled={!complete || !canApprove || busy}
+            disabled={!complete || busy}
             onClick={() => {
               void respond("submit");
             }}

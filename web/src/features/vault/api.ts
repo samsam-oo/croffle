@@ -1,4 +1,5 @@
 import { isLoopback } from "../screen/invite";
+import { kinds } from "./schema";
 
 export interface Field {
   id: string;
@@ -16,13 +17,13 @@ export interface Field {
     | "custom";
 }
 
-export interface Template {
+interface VaultEntry {
   id: string;
   name: string;
   fields: Field[];
 }
 
-export interface Item extends Template {
+export interface Item extends VaultEntry {
   origin: string;
   bots: number[];
   approval: "ask" | "auto";
@@ -30,7 +31,7 @@ export interface Item extends Template {
   provider: string | null;
 }
 
-export interface Provider extends Template {
+export interface Provider extends VaultEntry {
   kind: string;
   node: number | null;
   bots: number[];
@@ -53,7 +54,6 @@ export interface VaultOverview {
     "ready" | "offline" | "unavailable" | "failed" | "untested"
   >;
   items: Item[];
-  templates: Template[];
   providers: Provider[];
   activity: Activity[];
   available: Pick<Provider, "kind" | "node" | "fields">[];
@@ -76,8 +76,7 @@ export type Change =
       provider: Provider;
       values: Record<string, string>;
     }
-  | { op: "save_template"; epoch: number; template: Template }
-  | { op: "delete_item" | "delete_template" | "delete_provider"; id: string };
+  | { op: "delete_item" | "delete_provider"; id: string };
 
 /** Never include request data, a response body or a parser diagnostic. */
 export class VaultError extends Error {
@@ -138,6 +137,100 @@ export async function vaultRequest<T>(
   }
 }
 
+export type Browse =
+  | { action: "test" }
+  | { action: "vaults" }
+  | { action: "items"; vault: string }
+  | { action: "fields"; vault: string; item: string };
+
+export interface CatalogEntry {
+  id: string;
+  label: string;
+}
+
+export interface CatalogField extends CatalogEntry {
+  reference: string;
+  kind: Field["kind"];
+}
+
+export type Catalog =
+  | { action: "test" }
+  | { action: "vaults" | "items"; entries: CatalogEntry[] }
+  | { action: "fields"; entries: CatalogField[] };
+
+export type BrowseProvider = (
+  id: string,
+  browse: Browse,
+  signal: AbortSignal,
+) => Promise<Catalog>;
+
+function isEntry(value: unknown): value is CatalogEntry {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "label" in value &&
+    typeof value.label === "string" &&
+    value.label.trim() !== ""
+  );
+}
+
+/** Only accept the metadata for the requested level and selected item. */
+export async function browseProvider(
+  engineKey: string,
+  epoch: number,
+  id: string,
+  browse: Browse,
+  signal: AbortSignal,
+): Promise<Catalog> {
+  const response = await vaultRequest<{ entries: unknown[] } | null>(
+    engineKey,
+    "/api/vault",
+    { op: "browse_provider", epoch, id, browse },
+    signal,
+  );
+  const entries = response?.entries;
+  if (
+    !Array.isArray(entries) ||
+    !entries.every(isEntry) ||
+    new Set(entries.map((entry) => entry.id)).size !== entries.length
+  )
+    throw new VaultError(502);
+
+  const { action } = browse;
+  if (action === "test") {
+    if (entries.length !== 0) throw new VaultError(502);
+    return { action };
+  }
+  if (action === "fields") {
+    const prefix = `op://${browse.vault}/${browse.item}/`;
+    if (
+      !entries.every(
+        (entry): entry is CatalogField =>
+          Object.keys(entry).length === 4 &&
+          "kind" in entry &&
+          typeof entry.kind === "string" &&
+          Object.hasOwn(kinds, entry.kind) &&
+          "reference" in entry &&
+          /^[A-Za-z0-9._ -]+(?:\/[A-Za-z0-9._ -]+)?$/.test(entry.id) &&
+          entry.reference ===
+            prefix + entry.id + (entry.kind === "otp" ? "?attribute=otp" : ""),
+      )
+    )
+      throw new VaultError(502);
+    return { action, entries };
+  }
+  if (
+    !entries.every(
+      (entry) =>
+        Object.keys(entry).length === 2 && /^[A-Za-z0-9]{26}$/.test(entry.id),
+    )
+  )
+    throw new VaultError(502);
+  return { action, entries };
+}
+
 export async function vaultOverview(
   key: string,
   change?: Change,
@@ -161,7 +254,6 @@ export async function vaultOverview(
       data.items,
       data.providers,
       data.available,
-      data.templates,
       data.activity,
     ].every(Array.isArray)
   )

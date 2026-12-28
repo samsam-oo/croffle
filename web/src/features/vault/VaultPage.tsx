@@ -16,32 +16,18 @@ import { nodeLabel } from "../screen/nodeLabel";
 import { ConnectionDialog } from "../settings/ConnectionDialog";
 import { Problem } from "../settings/Problem";
 import {
+  browseProvider,
   VaultError,
   vaultOverview,
+  type BrowseProvider,
   type Change,
   type ControlAction,
   type Item,
   type VaultOverview,
 } from "./api";
-import { approveRequest, passkeyStatus } from "./Passkey";
-import { PasskeySettings } from "./PasskeySettings";
+import { OnePasswordActions } from "./OnePassword";
 import { kinds } from "./schema";
 import { providerLabel, VaultEditor, type Subject } from "./VaultEditor";
-
-/** Verification only needs the public grant; never spread a write into it. */
-function grantFor(change: Change, subject: Subject) {
-  if (change.op === "save_item" && change.item.approval === "auto")
-    return { item: change.item };
-  if (change.op === "save_provider" && subject.type === "provider") {
-    const previous = subject.entry;
-    if (
-      previous &&
-      change.provider.bots.some((id) => !previous.bots.includes(id))
-    )
-      return { provider: change.provider };
-  }
-  return null;
-}
 
 function permissions(item: Item, allowed: number[] | undefined) {
   const count = allowed
@@ -57,8 +43,8 @@ function permissions(item: Item, allowed: number[] | undefined) {
 }
 
 const providerStatus = {
-  ready: "Last lookup succeeded",
-  failed: "Last lookup failed",
+  ready: "Last check succeeded",
+  failed: "Last check failed",
   untested: "Not tested",
   offline: "Node offline",
   unavailable: "Reader unavailable",
@@ -112,7 +98,7 @@ export function VaultPage({
   const epoch = data?.epoch;
   const locked = data?.locked;
   // A lock followed by an unlock still invalidates this editor. The engine
-  // also checks this epoch on writes, including during a passkey ceremony.
+  // also checks this epoch on writes and provider requests.
   useEffect(() => {
     if (!subject) return;
     const controller = new AbortController();
@@ -120,7 +106,7 @@ export function VaultPage({
     let timer: number;
     async function check() {
       try {
-        const next = await passkeyStatus(engineKey, signal);
+        const next = await vaultOverview(engineKey, undefined, signal);
         if (signal.aborted) return;
         if (next.epoch === epoch && next.locked === locked) {
           timer = window.setTimeout(() => {
@@ -201,15 +187,11 @@ export function VaultPage({
         next = await vaultOverview(engineKey, { op });
       } else {
         if (!data) return;
-        const epoch = data.epoch;
-        const passkey = await approveRequest(
+        next = await vaultOverview(
           engineKey,
-          { op: "approve_control", action: op, epoch },
+          { op, epoch: data.epoch },
           signal,
         );
-        signal.throwIfAborted();
-        const change = { op, epoch, passkey };
-        next = await vaultOverview(engineKey, change, signal);
       }
       if (!signal.aborted) setData(next);
     } catch {
@@ -220,7 +202,7 @@ export function VaultPage({
           ? "Could not confirm deletion. Refresh Vault to check the entry."
           : op === "lock"
             ? "Lock not confirmed. Retry now or refresh to check Vault."
-            : "Could not confirm the change. Refresh Vault and check your connection and passkey.",
+            : "Could not confirm the change. Refresh Vault and check your connection.",
       );
     } finally {
       if (!signal.aborted) {
@@ -258,6 +240,40 @@ export function VaultPage({
       </SettingsPage>
     );
 
+  const browse: BrowseProvider = async (id, request, signal) => {
+    const record = (state: "ready" | "failed") => {
+      setData((current) =>
+        current?.epoch === data.epoch
+          ? {
+              ...current,
+              provider_states: { ...current.provider_states, [id]: state },
+            }
+          : current,
+      );
+    };
+    try {
+      const result = await browseProvider(
+        engineKey,
+        data.epoch,
+        id,
+        request,
+        signal,
+      );
+      signal.throwIfAborted();
+      record("ready");
+      return result;
+    } catch (error) {
+      if (!signal.aborted) {
+        if (
+          error instanceof VaultError &&
+          [401, 403, 404, 409].includes(error.status)
+        )
+          refresh();
+        else record("failed");
+      }
+      throw error;
+    }
+  };
   const botNames = botLabels(bots);
   const nodeNames = displayLabels(nodes, nodeLabel);
   const open = (next: Subject, button: HTMLElement) => {
@@ -289,107 +305,105 @@ export function VaultPage({
   };
   const search = query.trim().toLocaleLowerCase();
   const items = data.items.filter((item) => matches(item, category, search));
+  const onePassword = data.available.findIndex(({ kind }) => kind === "op");
+  const security = (
+    <SettingsSection
+      title="Vault security"
+      id="vault-security"
+      href="/settings/vault/items/vault-security"
+      action={
+        <Button variant="ghost" size="sm" disabled={busy} onClick={refresh}>
+          Refresh
+        </Button>
+      }
+    >
+      <SettingsGroup>
+        <SettingsRow
+          label={`${data.locked ? "Locked" : "Unlocked"} · Key version ${String(data.key_version)}`}
+          description={
+            data.locked
+              ? "Forms, saves and protected browsers stay blocked until you unlock. You can still see names and delete entries."
+              : "Locking blocks secure forms, saves and protected browsers. It won’t sign out sites or undo submissions."
+          }
+          control={
+            review ? null : (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setReview(data.locked ? "unlock" : "rotate_key");
+                }}
+              >
+                {busy ? "Updating…" : data.locked ? "Unlock" : "Rotate key"}
+              </Button>
+            )
+          }
+        />
+        {review && (
+          <SettingsRow
+            label={
+              review === "unlock"
+                ? "Resume Vault access?"
+                : "Rotate the Vault encryption key?"
+            }
+            description={
+              review === "unlock"
+                ? "Existing grants, including automatic fills, and protected browser access will resume."
+                : "Re-encrypt saved values and provider credentials. This does not change website passwords, the engine secret or existing backups."
+            }
+            control={
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setReview(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    void apply(review);
+                  }}
+                >
+                  {review === "unlock" ? "Confirm unlock" : "Confirm rotation"}
+                </Button>
+              </>
+            }
+          />
+        )}
+        {data.protected_bots.length > 0 && (
+          <SettingsRow
+            label="Protected default browsers"
+            description={
+              <>
+                <p className="wrap-anywhere">
+                  {data.protected_bots
+                    .map((id) => botNames.get(id) ?? `Bot ${String(id)}`)
+                    .join(" · ")}
+                </p>
+                <p>
+                  These browsers may still be signed in. When unlocked, reads
+                  are private and actions need approval.
+                </p>
+              </>
+            }
+            control={null}
+          />
+        )}
+      </SettingsGroup>
+    </SettingsSection>
+  );
   return (
     <SettingsPage
       title="Vault"
-      description="Store secrets on the engine or link individual fields from a provider. Bots can request a fill, never read the values."
+      description="Bots can fill forms with items you allow, without seeing the values."
       action={data.locked ? null : emergency}
     >
-      <SettingsSection
-        title="Vault security"
-        id="vault-security"
-        href="/settings/vault/items/vault-security"
-        action={
-          <Button variant="ghost" size="sm" disabled={busy} onClick={refresh}>
-            Refresh
-          </Button>
-        }
-      >
-        <SettingsGroup>
-          <SettingsRow
-            label={`${data.locked ? "Locked" : "Unlocked"} · Key version ${String(data.key_version)}`}
-            description={
-              data.locked
-                ? "Secure forms, saves and protected default browsers are blocked across this workspace, even after restart. Locking does not hide metadata or sign out websites. You can still delete entries."
-                : "Lock to stop new secure forms, saves and protected browser use. This won’t sign out websites or recall submissions already sent."
-            }
-            control={
-              review ? null : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => {
-                    setReview(data.locked ? "unlock" : "rotate_key");
-                  }}
-                >
-                  {busy ? "Verifying…" : data.locked ? "Unlock" : "Rotate key"}
-                </Button>
-              )
-            }
-          />
-          {review && (
-            <SettingsRow
-              label={
-                review === "unlock"
-                  ? "Resume Vault access?"
-                  : "Rotate the Vault encryption key?"
-              }
-              description={
-                <>
-                  {review === "unlock"
-                    ? "Existing grants, including automatic fills, and protected browser access will resume."
-                    : "Re-encrypt saved values and provider credentials. This does not change website passwords, the engine secret or existing backups."}{" "}
-                  Verify with your croffle passkey if enrolled.
-                </>
-              }
-              control={
-                <>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      setReview(null);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      void apply(review);
-                    }}
-                  >
-                    {review === "unlock"
-                      ? "Confirm unlock"
-                      : "Confirm rotation"}
-                  </Button>
-                </>
-              }
-            />
-          )}
-          {data.protected_bots.length > 0 && (
-            <SettingsRow
-              label="Protected default browsers"
-              description={
-                <>
-                  <p className="wrap-anywhere">
-                    {data.protected_bots
-                      .map((id) => botNames.get(id) ?? `Bot ${String(id)}`)
-                      .join(" · ")}
-                  </p>
-                  <p>
-                    Secure submissions and viewer control can leave sites signed
-                    in. Older browsers are protected as a precaution. When
-                    unlocked, reads are private and actions need approval.
-                  </p>
-                </>
-              }
-              control={null}
-            />
-          )}
-        </SettingsGroup>
-      </SettingsSection>
+      {data.locked && security}
       <SettingsSection
         title="Items"
         id="vault-items"
@@ -437,9 +451,30 @@ export function VaultPage({
               description={
                 data.items.length
                   ? "Change the category or search."
-                  : "Add a login, key, file or custom item. You choose which bots can use it."
+                  : data.locked
+                    ? "Unlock Vault to add an item."
+                    : "Add a login, key or file and choose which bots can use it."
               }
-              control={null}
+              control={
+                !data.locked &&
+                !data.items.length &&
+                onePassword !== -1 &&
+                !data.providers.some(({ kind }) => kind === "op") && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={(event) => {
+                      open(
+                        { type: "provider", adapter: onePassword },
+                        event.currentTarget,
+                      );
+                    }}
+                  >
+                    Connect 1Password
+                  </Button>
+                )
+              }
             />
           )}
           {items.map((item) => {
@@ -468,53 +503,21 @@ export function VaultPage({
         </SettingsGroup>
       </SettingsSection>
       <SettingsSection
-        title="Item templates"
-        id="vault-templates"
-        href="/settings/vault/items/vault-templates"
-        description="Reuse a set of fields without saving any values. Changing a template leaves existing items alone."
-        action={
-          !data.locked && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={(event) => {
-                open({ type: "template" }, event.currentTarget);
-              }}
-              disabled={busy}
-            >
-              Add template
-            </Button>
-          )
-        }
-      >
-        {data.templates.length > 0 && (
-          <SettingsGroup>
-            {data.templates.map((entry) => (
-              <SettingsRow
-                key={entry.id}
-                label={entry.name}
-                description={
-                  <span className="wrap-anywhere">
-                    {entry.fields.map((field) => field.label).join(" · ")}
-                  </span>
-                }
-                control={edit({ type: "template", entry })}
-              />
-            ))}
-          </SettingsGroup>
-        )}
-      </SettingsSection>
-      <SettingsSection
         title="Vault providers"
         id="vault-providers"
         href="/settings/vault/items/vault-providers"
-        description="Link individual fields by reference. Status reflects reader availability or the last lookup, not a live sign-in check. No importing, syncing or caching."
+        description={
+          data.providers.length || data.available.length
+            ? "Link individual fields without importing or syncing values."
+            : undefined
+        }
         action={
-          !data.locked && (
+          !data.locked &&
+          data.available.length > 0 && (
             <Button
               variant="outline"
               size="sm"
-              disabled={busy || data.available.length === 0}
+              disabled={busy}
               onClick={(event) => {
                 open({ type: "provider" }, event.currentTarget);
               }}
@@ -524,52 +527,75 @@ export function VaultPage({
           )
         }
       >
-        <SettingsGroup>
-          {!data.available.length && (
-            <SettingsRow
-              label="No providers available"
-              description="Ask the operator to enable a provider on the engine or a trusted node. Nodes need HTTPS, MCP access and an online connection. Refresh to check again."
-              control={
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={refresh}
-                >
-                  Check again
-                </Button>
-              }
-            />
-          )}
-          {data.providers.map((entry) => (
-            <SettingsRow
-              key={entry.id}
-              label={entry.name}
-              description={
-                <span className="wrap-anywhere">
-                  {providerLabel(entry, nodeNames)} ·{" "}
-                  {
-                    providerStatus[
-                      data.provider_states[entry.id] ?? "unavailable"
-                    ]
-                  }{" "}
-                  ·{" "}
-                  {entry.bots.length
-                    ? `${String(entry.bots.length)} allowed`
-                    : "No bot access"}
-                </span>
-              }
-              control={edit({ type: "provider", entry })}
-            />
-          ))}
-        </SettingsGroup>
+        {(!data.available.length || data.providers.length > 0) && (
+          <SettingsGroup>
+            {!data.providers.length && (
+              <SettingsRow
+                label="No providers available"
+                description="Ask the operator to enable a provider on the engine or a trusted node."
+                control={
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={refresh}
+                  >
+                    Check again
+                  </Button>
+                }
+              />
+            )}
+            {data.providers.map((entry) => (
+              <SettingsRow
+                key={entry.id}
+                label={entry.name}
+                description={
+                  <span className="wrap-anywhere">
+                    {providerLabel(entry, nodeNames)} ·{" "}
+                    {
+                      providerStatus[
+                        data.provider_states[entry.id] ?? "unavailable"
+                      ]
+                    }{" "}
+                    ·{" "}
+                    {entry.bots.length
+                      ? `${String(entry.bots.length)} allowed`
+                      : "No bot access"}
+                  </span>
+                }
+                control={
+                  <div
+                    className="
+                      flex min-w-0 flex-wrap items-center justify-end gap-2
+                    "
+                  >
+                    {!data.locked && entry.kind === "op" && (
+                      <OnePasswordActions
+                        provider={entry}
+                        state={data.provider_states[entry.id]}
+                        disabled={busy || subject !== null}
+                        browse={browse}
+                        onOpen={(button) => {
+                          open(
+                            { type: "item", browseProvider: entry.id },
+                            button,
+                          );
+                        }}
+                      />
+                    )}
+                    {edit({ type: "provider", entry })}
+                  </div>
+                }
+              />
+            ))}
+          </SettingsGroup>
+        )}
       </SettingsSection>
-      {!data.locked && <PasskeySettings engineKey={engineKey} />}
+      {!data.locked && security}
       <SettingsSection
         title="Vault activity"
         id="vault-activity"
         href="/settings/vault/items/vault-activity"
-        description="Recent use on this workspace, without field values."
         action={
           <Button size="sm" variant="ghost" disabled={busy} onClick={refresh}>
             Refresh activity
@@ -658,6 +684,7 @@ export function VaultPage({
       {subject && !data.locked && (
         <VaultEditor
           subject={subject}
+          browse={browse}
           data={data}
           bots={botNames}
           nodes={nodeNames}
@@ -670,17 +697,7 @@ export function VaultPage({
           }}
           onSave={async (change, signal) => {
             try {
-              const grant = grantFor(change, subject);
-              const passkey = grant
-                ? await approveRequest(
-                    engineKey,
-                    { op: "approve_grant", epoch: data.epoch, ...grant },
-                    signal,
-                  )
-                : undefined;
-              signal.throwIfAborted();
-              const approved = passkey ? { ...change, passkey } : change;
-              const next = await vaultOverview(engineKey, approved, signal);
+              const next = await vaultOverview(engineKey, change, signal);
               if (signal.aborted) return;
               if (change.op === "save_item") {
                 setCategory("all");

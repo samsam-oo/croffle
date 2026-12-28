@@ -13,7 +13,7 @@ import {
   type Organization,
   type Profile,
 } from "../features/settings/integrations";
-import type { VaultOverview } from "../features/vault/api";
+import type { Browse, Change, VaultOverview } from "../features/vault/api";
 import { aiState, saveBotAi } from "./ai";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
 
@@ -954,12 +954,111 @@ function ai(
   }
 }
 
+const workVaults = [
+  {
+    id: "a".repeat(26),
+    label: "Engineering",
+    items: [
+      { id: "b".repeat(26), label: "Staging dashboard" },
+      { id: "c".repeat(26), label: "Cloud console" },
+      { id: "d".repeat(26), label: "Build reports" },
+    ],
+  },
+  {
+    id: "e".repeat(26),
+    label: "Operations",
+    items: [{ id: "f".repeat(26), label: "Support inbox" }],
+  },
+];
+
+function workFields(vault: string, item: string) {
+  const base = `op://${vault}/${item}/`;
+  return [
+    {
+      id: "username",
+      label: "Username",
+      kind: "text",
+      reference: `${base}username`,
+    },
+    {
+      id: "password",
+      label: "Password",
+      kind: "password",
+      reference: `${base}password`,
+    },
+    {
+      id: "otp",
+      label: "One-time code",
+      kind: "otp",
+      reference: `${base}otp?attribute=otp`,
+    },
+  ];
+}
+
+function browseWork(browse: Browse) {
+  if (browse.action === "test") return { entries: [] };
+  if (browse.action === "vaults")
+    return { entries: workVaults.map(({ id, label }) => ({ id, label })) };
+  const vault = workVaults.find(({ id }) => id === browse.vault);
+  if (!vault) return undefined;
+  if (browse.action === "items") return { entries: vault.items };
+  if (vault.items.some(({ id }) => id === browse.item))
+    return { entries: workFields(vault.id, browse.item) };
+  return undefined;
+}
+
+/** Save only the display metadata of links to the synthetic catalog. */
+function changeVault(
+  vault: VaultOverview,
+  body: BodyInit | null | undefined,
+): unknown {
+  if (typeof body !== "string") return undefined;
+  const change = JSON.parse(body) as
+    | Change
+    | {
+        op: "browse_provider";
+        id: string;
+        epoch: number;
+        browse: Browse;
+      };
+  if (change.op === "lock" || change.op === "unlock") {
+    if (change.op === "unlock" && change.epoch !== vault.epoch)
+      return refusal(409, "conflict");
+    vault.locked = change.op === "lock";
+    vault.epoch++;
+    return vault;
+  }
+  if (vault.locked || !("epoch" in change) || change.epoch !== vault.epoch)
+    return refusal(409, "conflict");
+  if (change.op === "browse_provider" && change.id === "work-provider")
+    return browseWork(change.browse);
+  if (change.op !== "save_item" || change.item.provider !== "work-provider")
+    return undefined;
+  const references = new Set(
+    workVaults.flatMap((vault) =>
+      vault.items.flatMap(({ id }) =>
+        workFields(vault.id, id).map((field) => field.reference),
+      ),
+    ),
+  );
+  if (!Object.values(change.values).every((value) => references.has(value)))
+    return refusal(400, "invalid");
+  const item = change.item;
+  if (!item.id)
+    vault.items.push({ ...item, id: `preview-${String(vault.items.length)}` });
+  else
+    vault.items = vault.items.map((saved) =>
+      saved.id === item.id ? item : saved,
+    );
+  return vault;
+}
+
 /**
  * Replaces `fetch` in this frame, and the socket of a chat's screenshots
  * with one that never answers; call before any app UI.
  */
 export function installFixtureApi(): void {
-  // Read-only. The preview never accepts or stores a credential.
+  // The preview never stores credentials or references.
   const login = [
     { id: "email", label: "Email", kind: "email" },
     { id: "password", label: "Password", kind: "password" },
@@ -1002,7 +1101,6 @@ export function installFixtureApi(): void {
         provider: null,
       },
     ],
-    templates: [{ id: "custom", name: "Company login", fields: [...login] }],
     providers: [
       {
         id: "work-provider",
@@ -1077,10 +1175,8 @@ export function installFixtureApi(): void {
     const found =
       url.origin !== window.location.origin
         ? undefined
-        : method === "POST" &&
-            url.pathname === "/api/vault/passkey" &&
-            init?.body === '{"op":"status"}'
-          ? { origin: null, epoch: vault.epoch, locked: vault.locked }
+        : method === "POST" && url.pathname === "/api/vault"
+          ? changeVault(vault, init?.body)
           : method === "GET" && url.pathname === "/api/vault"
             ? vault
             : method === "GET" && url.pathname === "/api/vault/requests"
