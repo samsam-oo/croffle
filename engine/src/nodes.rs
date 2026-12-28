@@ -1772,13 +1772,13 @@ struct RpcError {
 /// a request the node rejected as malformed, `Unavailable` otherwise.
 fn outcome(id: u64, text: &str) -> Result<String, Fault> {
     let (text, failed) = tool_text(id, text)?;
-    Ok(shown(text, failed))
+    Ok(shown(text, failed, MAX_RESULT_TEXT))
 }
 
-/// Tool text bounded to [`MAX_RESULT_TEXT`], prefixed with `error: ` when
-/// the tool `failed`.
-fn shown(mut text: String, failed: bool) -> String {
-    text.truncate(text.floor_char_boundary(MAX_RESULT_TEXT));
+/// Tool text bounded to `limit` bytes, prefixed with `error: ` when the tool
+/// `failed`.
+fn shown(mut text: String, failed: bool, limit: usize) -> String {
+    text.truncate(text.floor_char_boundary(limit));
     if failed {
         format!("error: {text}")
     } else {
@@ -1820,11 +1820,12 @@ struct Captured {
     image: Option<(&'static str, Vec<u8>)>,
 }
 
-impl From<Captured> for ToolOutput {
-    fn from(captured: Captured) -> Self {
-        Self {
-            text: shown(captured.text, captured.failed),
-            image: captured.image.map(|(mime, data)| Image {
+impl Captured {
+    /// The agent's output, its text bounded to `limit` bytes.
+    fn output(self, limit: usize) -> ToolOutput {
+        ToolOutput {
+            text: shown(self.text, self.failed, limit),
+            image: self.image.map(|(mime, data)| Image {
                 mime,
                 data: STANDARD.encode(data),
             }),
@@ -1861,7 +1862,7 @@ fn captured(id: u64, text: &str, data: Vec<u8>, imaged: bool) -> Result<Captured
 
 /// The agent's output of an observation; see [`captured`].
 fn observed(id: u64, text: &str, data: Vec<u8>, imaged: bool) -> Result<ToolOutput, Fault> {
-    captured(id, text, data, imaged).map(ToolOutput::from)
+    captured(id, text, data, imaged).map(|captured| captured.output(MAX_RESULT_TEXT))
 }
 
 /// The [`TOOLS`] within `scopes` that the MCP `tools/list` response `text`

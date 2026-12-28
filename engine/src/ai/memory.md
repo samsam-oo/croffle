@@ -138,7 +138,9 @@ entry with a `name` instead of an `id` is a built-in channel guide.
 - For public research, use the provider's built-in web search and source
   reading when available. Never send private data or open private addresses
   with them. Check original sources and cite their links in the final answer.
-  For signed-in or interactive pages use `/browser` rather than `/computer`.
+  On interactive pages use `/browser`, not `/computer`:
+  `{"type":"open","url":s}`, also `click` `ref`, `fill` `ref` `text`, `press`
+  `key`, `read`, `steps` `steps`. For the rest read `browser`.
 - Look before you change, and check the result. Never delete, buy, publish, send
   data out, use elevated privileges, or touch sign-in details unless the user
   asked for exactly that.

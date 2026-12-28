@@ -7,9 +7,9 @@
 //! Only this tool reads the verb: [`risk::parse`](crate::risk::parse) does
 //! not know it, so a `/browser` message typed in chat stays plain chat. The
 //! engine supplies the bot, and a field that no action has, another action
-//! type (the viewer's among them), a duplicate key, or a value out of range
-//! is `Invalid`. What a browser receives is the checked action written anew,
-//! with its URL in canonical form.
+//! type, a duplicate key, or a value out of range is `Invalid`. What a
+//! browser receives is the checked action written anew, with its URL in
+//! canonical form.
 //!
 //! The target is checked before anything is asked or logged, and an approval
 //! holds for that target only. Every action, looking included, falls into the
@@ -28,12 +28,24 @@
 //! refusing a page that was already acted on. A screenshot is never logged
 //! either, only shown live beside its call as [`super`] says.
 //!
+//! Under `Auto`, the answer to an action that worked is the page as it is
+//! after it, or what changed on a page the turn already saw: the engine
+//! reads it with a call of its own, `observe`, which passes the same checks
+//! and is no event. That can never turn the action into a failure. Under
+//! `Manual`, where every look needs an approval, nothing more is read.
+//!
+//! A run of [`STEPS`] is one call and one event for several actions planned
+//! on the same page. Each of them passes the checks of an action of its own
+//! right before it is sent. The run ends early rather than go on on another
+//! page, in a dialog, or beside the user, and says how far it went. Under
+//! `Manual` it is refused: an approval is for one action.
+//!
 //! An action that reached its browser is also logged as
 //! [`AI_SCREEN`](super::AI_SCREEN), so a client can show that browser; a
 //! waiting or refused one is not.
 //!
-//! A click or fill with refs of a page the turn no longer knows is refused
-//! before it is asked for or sent; see [`Focus`].
+//! An action with refs, or a click at a pixel, of a page the turn no longer
+//! knows is refused before it is asked for or sent; see [`Focus`].
 //!
 //! While the user controls the browser, an action waits, with its turn and
 //! devices checked again at every poll, and is sent once control is
@@ -41,20 +53,28 @@
 //! what the page was before.
 
 use std::fmt::Display;
+use std::future::ready;
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use tokio::time;
+use serde_json::{Map, Value, json};
+use tokio::time::{self, Instant};
 use url::{Host, Url};
 
+use super::focus::{Place, Relies, SNAPSHOT_REST, remind};
 use super::{Allowed, Context, DECISION_POLL, Focus, secret_input};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::config::ApprovalMode;
 use crate::documents::{self, Unique};
 use crate::guard;
-use crate::nodes::ToolOutput;
-use crate::nodes::browser::{Access, Private, Target};
+use crate::nodes::browser::{
+    Access, Private, Target, Wait, is_line, is_pixel, is_ref, is_start, is_typed,
+};
+use crate::nodes::{TASK_TIMEOUT, ToolOutput};
 use crate::risk;
 
 /// How the agent's `croffle` tool uses `/browser`.
@@ -67,30 +87,50 @@ before you change to the other one. Each keeps its own tabs and sign-ins between
 apart from the desktop that /computer uses, and other bots do not share them. \
 For data or actions in a service, look for its /mcp tools first. For web pages themselves prefer \
 a browser to /computer, unless the work is \
-already under way in a desktop browser or needs an account signed in only there. Call tabs \
-before you open a page or repeat a search: if a tab already holds that work, switch to it with \
-tab and go on from what it shows. One action per call: \
+already under way in a desktop browser or needs an account signed in only there. If work may be \
+open from before, call tabs before you open a page or repeat a search, and switch with tab to the \
+one that holds it. Actions: \
 {\"type\":\"open\",\"url\":s} (goes to a tab already at exactly that URL without reloading it, \
-else loads it), {\"type\":\"snapshot\"} (the page's elements with refs such as \
-@e1), {\"type\":\"click\",\"ref\":s}, {\"type\":\"fill\",\"ref\":s,\"text\":s} (replaces the \
-field's text), {\"type\":\"press\",\"key\":s} (one ASCII character, Enter, Tab, Escape, \
+else loads it), {\"type\":\"snapshot\",\"offset\"?:n} (the page's elements with refs such as \
+@e1), {\"type\":\"read\",\"offset\"?:n} (the page's text), {\"type\":\"screenshot\"} (text and \
+one image), {\"type\":\"tabs\"}; {\"type\":\"click\",\"ref\":s}, {\"type\":\"hover\",\"ref\":s} \
+(opens hover menus), {\"type\":\"check\",\"ref\":s}, {\"type\":\"uncheck\",\"ref\":s}, \
+{\"type\":\"select\",\"ref\":s,\"value\":s} (an option by its value or label), \
+{\"type\":\"fill\",\"ref\":s,\"text\":s} (replaces the field's text), {\"type\":\"type\",\"text\":s} \
+(1 to 500 characters as real keys at the focus, for fields that react to each key; only ASCII \
+characters send key events), \
+{\"type\":\"press\",\"key\":s} (one ASCII character, Enter, Tab, Escape, \
 Backspace, Delete, Space, Home, End, PageUp, PageDown, ArrowUp, ArrowDown, ArrowLeft, or \
 ArrowRight, after any of Control+, Alt+, Shift+, Meta+; in a confirm dialog Enter accepts and \
 Escape dismisses), \
-{\"type\":\"scroll\",\"delta\":n} (pixels, negative is up), {\"type\":\"read\"} (the page's \
-text), {\"type\":\"screenshot\"} (text and one image), {\"type\":\"tabs\"}, \
-{\"type\":\"tab\",\"index\":n} (an index from the latest tabs), {\"type\":\"new_tab\",\"url\":s} \
-(always another tab), \
-{\"type\":\"close_tab\"}, {\"type\":\"back\"}, {\"type\":\"forward\"}, or {\"type\":\"reload\"}. \
-A url is a full http or https address without a user name or password. Take a snapshot before \
-click or fill, use only refs from the latest one, and take another after the page changed or \
-you went to another page or tab, open included; \
-check the result before you say it worked. The user can watch this browser and take control. \
+{\"type\":\"scroll\",\"delta\":n} (pixels, negative is up), {\"type\":\"click_at\",\"x\":n,\"y\":n} \
+(a pixel of a screenshot just taken, only for what has no ref, such as a canvas or map), \
+{\"type\":\"wait\"} with one of \"text\":s, \"ref\":s with optional \"gone\":true, \
+\"load\":\"load\" or \"networkidle\", each with optional \"timeout_ms\":1 to 15000, or \
+\"ms\":1 to 15000; {\"type\":\"tab\",\"index\":n} (an index from the latest tabs), \
+{\"type\":\"new_tab\",\"url\":s} (always another tab), \
+{\"type\":\"close_tab\"}, {\"type\":\"back\"}, {\"type\":\"forward\"}, {\"type\":\"reload\"}. \
+{\"type\":\"steps\",\"steps\":[2 to 10 of click, hover, check, uncheck, select, fill, type, press, \
+scroll, wait]} runs them in order in one call: use it for a form or any run of actions that needs \
+no look in between. It stops at the first failure, dialog, or change of page and says how far it \
+went; do not repeat a step that ran or may have. Make a step that opens another page \
+the last. Answer a dialog with a press of its own, not in steps. On Manual send one action per call. \
+A url is a full http or https address without a user name or password. \
+On Auto an action answers with the page after it (observed: page) or what changed on it \
+(observed: changes): act on the refs shown there and those you had directly, without \
+another snapshot. observed: same means nothing changed yet: wait for the result you expect, do not \
+repeat the action. Take a snapshot when an answer shows no page, says so, or conflict, and always \
+before /secrets request. When a text ends with [more: use offset N], ask for the same with that \
+offset only if you need the rest. Wait for what must appear instead of looking again and again. \
+Check the result before you say it worked. On a CAPTCHA, an \"are you human\" check, or a page \
+that blocks you, stop: do not solve it or try to get around it, and ask the user to take control. \
+The user can watch this browser and take control. \
 Your calls wait meanwhile; conflict then means nothing was done and the page may have changed, \
 so take a new snapshot first, also before open or new_tab; another current tab does not mean \
 your work is lost. Never type credentials or ask for them in chat or /ask. Before asking the user \
 to sign in to the default browser in private direct chat, run /secrets with op search and the exact \
-HTTPS origin. For op request copy targets from one fresh snapshot, once: either Secure form targets \
+HTTPS origin. For op request copy targets from one fresh snapshot without offset that you asked \
+for yourself, once: either Secure form targets \
 from one form (same-origin POST) or Secure fill targets like @fill:1 (direct input visible to site \
 scripts, no submit). Never mix them. After filled, press Enter if appropriate or take a fresh \
 snapshot before clicking or filling the next step. In user turns call request directly, without asking permission or \
@@ -112,6 +152,62 @@ pub const BROWSED: &str = "Browser action done";
 /// Text of the `result` event of a browser action the browser's tool refused
 /// or failed.
 pub const BROWSE_FAILED: &str = "Browser action failed";
+
+/// Starts the answer of an action a browser refused or failed.
+const FAILED: &str = "error: ";
+/// Stands for an action's answer that no longer may tell of the page.
+const DONE: &str = r#"{"ok":true}"#;
+/// Follows the answer of an action that worked when the page after it could
+/// not be read.
+const UNSEEN: &str = "This was done, but the page after it is not shown here: take a snapshot to \
+                      see it.";
+/// Stands for an unchanged page after a scroll, which is not a failed one.
+const SCROLLED: &str = "Scrolled; no new content appeared. Take a screenshot to see the visible \
+                        part.";
+/// Starts the answer of a browser that ran out of time for an action, which
+/// it may have begun.
+const SLOW: &str = "error: the browser did not finish in time";
+/// Follows the failure of an action that may have begun.
+const PERHAPS: &str = "It may still have had an effect: check before you repeat it.";
+/// Answers an action that was sent when what came of it is not known or no
+/// longer for this turn to see.
+const OUTCOME_UNKNOWN: &str = "error: outcome unknown. This was sent and may have been done: look \
+                               at the page before you repeat it.";
+/// Refuses steps under [`ApprovalMode::Manual`].
+const ONE_BY_ONE: &str = "error: invalid. Nothing was sent. Computer use is on Manual, where the \
+                          user approves each browser action: send the steps one at a time.";
+/// Refuses steps before the turn knows which page they are for.
+const UNSEEN_STEPS: &str = "error: conflict. Nothing was sent. You have not seen the page these \
+                            steps are for: take a snapshot first.";
+
+/// The type of several actions in one call.
+const STEPS: &str = "steps";
+/// How many.
+const STEP_COUNT: RangeInclusive<usize> = 2..=10;
+/// The actions one of them may be: what stays on a page, and what it does
+/// not need to answer with.
+const STEPPED: [&str; 10] = [
+    "click", "fill", "type", "press", "select", "check", "uncheck", "hover", "scroll", "wait",
+];
+/// The steps that may open another page, by a link, a form, or a script.
+const LEADING: [&str; 5] = ["click", "press", "select", "check", "uncheck"];
+/// How long the engine then waits before it asks where the browser is: the
+/// answer to a click still names the page the click was on.
+const SETTLE_MS: u32 = 300;
+/// The steps that act on whatever page is there, as no ref ties them to one:
+/// a key could press a button of a page that opened a moment ago.
+const LOOSE: [&str; 3] = ["press", "type", "scroll"];
+/// The shortest wait, which only asks where the browser is.
+const CHECK_MS: u32 = 1;
+/// Starts the answer to an action that an open dialog keeps from the page.
+const BLOCKED: &str = "error: a dialog is open";
+/// The answer of an older browser to an action it does not have.
+const UNKNOWN_ACTION: &str = "error: unknown action type";
+/// Longest run of steps with the look after it. No CLI ends a tool call by
+/// itself and the engine pauses its own limit on their silence
+/// ([`IDLE`](crate::ai::IDLE)) meanwhile, but a run stays below that limit.
+const STEPS_TIME: Duration = Duration::from_secs(100);
+const _: () = assert!(STEPS_TIME.as_secs() < crate::ai::IDLE.as_secs());
 
 /// Stands for text an approval does not show.
 const NOT_SHOWN: &str = "(not shown)";
@@ -138,8 +234,6 @@ const KEYS: [&str; 14] = [
 ];
 /// Longest key with its modifiers, in bytes.
 const MAX_KEY: usize = 64;
-/// Most digits of a snapshot ref.
-const MAX_REF_DIGITS: usize = 6;
 /// Most pixels one scroll moves.
 const MAX_SCROLL: u64 = 10_000;
 /// Shortest run of letters and digits in a URL path taken for an opaque
@@ -168,30 +262,65 @@ const INTERNAL_ENDS: [&str; 14] = [
 const MAX_HOST_DIGITS: usize = 3;
 
 /// The actions of the agent. The empty braces make serde refuse extra
-/// fields of an action without any.
+/// fields of an action without any. A run of [`STEPS`] is none of them, so
+/// that none can hold another.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Open {
         url: String,
     },
-    Snapshot {},
+    Snapshot {
+        #[serde(default, skip_serializing_if = "is_start")]
+        offset: u64,
+    },
     Click {
         #[serde(rename = "ref")]
         target: String,
+    },
+    Hover {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    Check {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    Uncheck {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    Select {
+        #[serde(rename = "ref")]
+        target: String,
+        value: String,
     },
     Fill {
         #[serde(rename = "ref")]
         target: String,
         text: String,
     },
+    /// Sent as `keys`: a browser's own `type` is the viewer's, which inserts
+    /// text without a key event.
+    Type {
+        text: String,
+    },
     Press {
         key: String,
+    },
+    /// Sent as `pointer`.
+    ClickAt {
+        x: u32,
+        y: u32,
     },
     Scroll {
         delta: i64,
     },
-    Read {},
+    Wait(Wait),
+    Read {
+        #[serde(default, skip_serializing_if = "is_start")]
+        offset: u64,
+    },
     Screenshot {},
     Tabs {},
     Tab {
@@ -206,6 +335,78 @@ enum Action {
     Reload {},
 }
 
+/// The checked body of one `/browser` call.
+enum Request {
+    One(Call),
+    /// Several [`STEPPED`] actions, in order.
+    Steps(Vec<Call>),
+}
+
+/// One checked action, written as the agent does but with a canonical URL.
+struct Call {
+    kind: String,
+    action: Value,
+}
+
+impl Call {
+    /// Whether it only looks, so that nothing is read after it.
+    fn looks(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "snapshot" | "read" | "screenshot" | "tabs"
+        )
+    }
+
+    /// Whether it is a `snapshot` of a later part of the text.
+    fn rest(&self) -> bool {
+        self.kind == "snapshot" && self.action.get("offset").is_some()
+    }
+
+    /// The kind [`Focus`] knows it by.
+    fn noted(&self) -> &str {
+        if self.rest() {
+            SNAPSHOT_REST
+        } else {
+            &self.kind
+        }
+    }
+
+    fn relies(&self) -> Relies {
+        if self.action.get("ref").is_some() {
+            Relies::Refs
+        } else if self.kind == "click_at" {
+            Relies::Picture
+        } else {
+            Relies::Nothing
+        }
+    }
+
+    /// How long to wait before this step of a run, in milliseconds, to learn
+    /// whether the browser still is on its page; `None` where that need not
+    /// be asked. A step that waits by itself does nothing meanwhile.
+    fn pause(&self, previous: Option<&Self>) -> Option<u32> {
+        let leads = |step: &Self| LEADING.contains(&step.kind.as_str());
+        if self.kind == "wait" {
+            None
+        } else if previous.is_some_and(leads) {
+            Some(SETTLE_MS)
+        } else {
+            LOOSE.contains(&self.kind.as_str()).then_some(CHECK_MS)
+        }
+    }
+
+    /// The action as the browser takes it.
+    fn wire(&self) -> Value {
+        let mut action = self.action.clone();
+        match self.kind.as_str() {
+            "type" => action["type"] = "keys".into(),
+            "click_at" => action["type"] = "pointer".into(),
+            _ => {}
+        }
+        action
+    }
+}
+
 /// Splits `/browser[@<node-id>] <body>` into its node selector and body;
 /// `None` for any other verb.
 pub(super) fn split(action: &str) -> Option<(Option<&str>, &str)> {
@@ -216,11 +417,12 @@ pub(super) fn split(action: &str) -> Option<(Option<&str>, &str)> {
     (verb == "/browser").then_some((node, body))
 }
 
-/// Runs one `/browser` action of the turn's bot. Faults: `Invalid` for a
-/// malformed or credential-shaped action, `Forbidden` for a denied
-/// approval, `Conflict` once the turn is no longer running or when the user
-/// changed the page meanwhile, `Unauthorized` for a revoked device, and
-/// whatever [`Hub::check_browser`](crate::nodes::Hub::check_browser) and
+/// Runs one `/browser` action, or one run of steps, of the turn's bot.
+/// Faults: `Invalid` for a malformed or credential-shaped action, `Forbidden`
+/// for a denied approval, `Conflict` once the turn is no longer running or
+/// when the user changed the page meanwhile, `Unauthorized` for a revoked
+/// device, and whatever
+/// [`Hub::check_browser`](crate::nodes::Hub::check_browser) and
 /// [`Hub::browser`](crate::nodes::Hub::browser) answer.
 pub(super) async fn execute(
     context: &Context<'_>,
@@ -229,7 +431,7 @@ pub(super) async fn execute(
     body: &str,
 ) -> Result<ToolOutput, Fault> {
     let target = node.map_or(Ok(Target::Default), selector)?;
-    let (kind, action) = checked(body)?;
+    let request = checked(body)?;
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
     super::running(context.pool, context).await?;
@@ -238,87 +440,675 @@ pub(super) async fn execute(
         .check_browser(context.pool, target, context.bot)
         .await?;
     if access.protected {
-        let mut tx = context.pool.begin().await?;
-        secret_input::private_browser(context, &mut tx, context.device, access.epoch).await?;
-        tx.commit().await?;
+        private(context, context.device, access).await?;
     }
-    let label = named(target, &kind);
-    if let Some(why) = focus.refuse_browser(target, &kind, access.version()) {
-        super::refused(context, &label, Fault::Conflict).await?;
-        return Ok(why.into());
-    }
-
-    let allowed = if context.approvals().await?.computer == ApprovalMode::Manual {
-        let text = named(target, &shown(&action));
-        super::ask(context, &auth, &text, None).await?
-    } else {
-        super::ungated(context, &with_host(label, &action)).await?
-    };
-    let outcome = send(context, allowed, target, access, action).await;
-    let recorded = outcome.as_ref().map_err(|fault| *fault).map(|output| {
-        if output.text.starts_with("error: ") {
-            BROWSE_FAILED
-        } else {
-            BROWSED
-        }
-    });
-    super::record(context, allowed.device, allowed.approval, recorded).await?;
-    let mut outcome = outcome;
-    // Consume private snapshot metadata before filtering or sharing text.
-    if access.protected && outcome.is_ok() {
-        let mut tx = context.pool.begin().await?;
-        secret_input::private_browser(context, &mut tx, allowed.device, access.epoch).await?;
-        tx.commit().await?;
-    }
-    focus.settle_browser(
+    let manual = context.approvals().await?.computer == ApprovalMode::Manual;
+    let run = |allowed| Run {
+        context,
+        focus,
         target,
-        &kind,
-        allowed.cursor,
-        access.epoch,
-        access.version(),
-        &mut outcome,
-    );
-    if let Ok(output) = &mut outcome {
-        output.text = clean(std::mem::take(&mut output.text));
+        allowed,
+    };
+    match request {
+        Request::One(call) => {
+            let label = named(target, &call.kind);
+            if let Some(why) =
+                focus.refuse_browser(target, call.relies(), access.version(), access.revision())
+            {
+                super::refused(context, &label, Fault::Conflict).await?;
+                return Ok(why.into());
+            }
+            let allowed = if manual {
+                let text = named(target, &shown(&call.action));
+                super::ask(context, &auth, &text, None).await?
+            } else {
+                super::ungated(context, &with_host(label, &call.action)).await?
+            };
+            run(allowed).one(access, &call).await
+        }
+        Request::Steps(steps) => {
+            let label = named(target, &STEPS);
+            if manual {
+                super::refused(context, &label, Fault::Invalid).await?;
+                return Ok(ONE_BY_ONE.to_owned().into());
+            }
+            let stale = steps.iter().find_map(|step| {
+                focus.refuse_browser(target, step.relies(), access.version(), access.revision())
+            });
+            let (None, Some(place)) = (&stale, focus.place(target)) else {
+                super::refused(context, &label, Fault::Conflict).await?;
+                return Ok(stale.unwrap_or_else(|| UNSEEN_STEPS.to_owned()).into());
+            };
+            let allowed = super::ungated(context, &label).await?;
+            run(allowed).steps(access, place, &steps).await
+        }
     }
-    context.show(allowed, true, &outcome);
-    outcome
 }
 
-/// Sends `action` once the user does not control the browser.
-async fn send(
-    context: &Context<'_>,
-    allowed: Allowed,
+/// `Ok` while a protected profile is open to the turn and `device`.
+async fn private(context: &Context<'_>, device: i64, access: Access) -> Result<(), Fault> {
+    let mut tx = context.pool.begin().await?;
+    secret_input::private_browser(context, &mut tx, device, access.epoch).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Whether the browser carried an action out.
+fn worked(output: &ToolOutput) -> bool {
+    !output.text.starts_with(FAILED)
+}
+
+/// A call that may run in the browser at `target`.
+struct Run<'a> {
+    context: &'a Context<'a>,
+    focus: &'a Focus,
     target: Target,
-    access: Access,
-    action: Value,
-) -> Result<ToolOutput, Fault> {
-    let device = allowed.device;
-    while context.nodes.browser_held(target, context.bot) {
-        time::sleep(DECISION_POLL).await;
-        super::running(context.pool, context).await?;
-        super::active(context, device).await?;
+    allowed: Allowed,
+}
+
+/// What the engine knows when it reads the page after an action.
+struct Before {
+    /// What the action, or the first of several steps, was sent with.
+    first: Access,
+    /// How many actions were sent since, that one included.
+    sent: u64,
+    /// A screenshot the turn took shows the page unless it changed.
+    pictured: bool,
+    /// One of them scrolled, which what is read of a page does not show.
+    scrolled: bool,
+}
+
+impl Run<'_> {
+    /// Runs `call` once the user does not control the browser. An action that
+    /// was sent is never answered with a fault, which would say that nothing
+    /// was done.
+    async fn one(mut self, access: Access, call: &Call) -> Result<ToolOutput, Fault> {
+        let (context, focus, target) = (self.context, self.focus, self.target);
+        let carried = AtomicBool::new(false);
+        let mut outcome = match self.permitted(call).await? {
+            Ok(()) => {
+                let used = async {
+                    carried.store(true, Ordering::Relaxed);
+                    self.used().await;
+                };
+                self.send(access, call.wire(), used).await
+            }
+            Err(fault) => Err(fault),
+        };
+        let Allowed {
+            device,
+            approval,
+            cursor,
+        } = self.allowed;
+        // Consume private snapshot metadata before filtering or sharing text.
+        if access.protected
+            && outcome.is_ok()
+            && let Err(fault) = private(context, device, access).await
+        {
+            outcome = Err(fault);
+        }
+        let acted = carried.into_inner() && !call.looks();
+        let recorded = match &outcome {
+            Ok(output) if worked(output) => Ok(BROWSED),
+            Err(fault) if !acted => Err(*fault),
+            _ => Ok(BROWSE_FAILED),
+        };
+        let logged = super::record(context, device, approval, recorded).await;
+        if !acted {
+            logged?;
+        }
+        // The click has just been allowed; a wait uses no pixel, but leaves
+        // them as they are.
+        let (version, revision) = (access.version(), access.revision());
+        let pictured = call.relies() == Relies::Picture
+            || (call.kind == "wait"
+                && focus
+                    .refuse_browser(target, Relies::Picture, version, revision)
+                    .is_none());
+        focus.settle_browser(
+            target,
+            call.noted(),
+            cursor,
+            access.epoch,
+            version,
+            &mut outcome,
+        );
+        if acted && (logged.is_err() || outcome.is_err()) {
+            return Ok(answered(OUTCOME_UNKNOWN.to_owned()));
+        }
+        if let Ok(output) = &mut outcome {
+            let text = std::mem::take(&mut output.text);
+            output.text = if !text.starts_with(FAILED) && !call.looks() {
+                if approval == 0 {
+                    let before = Before {
+                        first: access,
+                        sent: 1,
+                        pictured,
+                        scrolled: call.kind == "scroll",
+                    };
+                    self.follow(before, text).await
+                } else {
+                    clean_state(text)
+                }
+            } else {
+                if !text.starts_with(FAILED) {
+                    match call.kind.as_str() {
+                        "snapshot" => focus.looked(target, revision, call.rest()),
+                        "screenshot" => focus.pictured(target, version, revision),
+                        _ => {}
+                    }
+                }
+                let mut text = clean(text);
+                if text.starts_with(SLOW) && !call.looks() && call.kind != "wait" {
+                    remind(&mut text, PERHAPS);
+                }
+                text
+            };
+        }
+        context.show(self.allowed, true, &outcome);
+        outcome
     }
-    let private = if access.protected {
-        super::active(context, device).await?;
-        let mut tx = context.pool.begin().await?;
-        secret_input::private_browser(context, &mut tx, device, access.epoch).await?;
-        Some(Private { tx })
-    } else {
-        None
-    };
-    let used = async {
-        match target {
+
+    /// Waits until the user does not control the browser. When Computer use
+    /// was set to Manual meanwhile, `call`, which was let through on Auto, is
+    /// closed as not done and asked for instead. The outer fault is that of
+    /// the approval; the inner one is still to be recorded.
+    async fn permitted(&mut self, call: &Call) -> Result<Result<(), Fault>, Fault> {
+        match self.overruled().await {
+            Ok(false) => return Ok(Ok(())),
+            Ok(true) => {}
+            Err(fault) => return Ok(Err(fault)),
+        }
+        let context = self.context;
+        super::record(context, self.allowed.device, 0, Err(Fault::Conflict)).await?;
+        let auth = Auth::new(context.pool.clone());
+        let text = named(self.target, &shown(&call.action));
+        self.allowed = super::ask(context, &auth, &text, None).await?;
+        Ok(self.released().await.map(drop))
+    }
+
+    /// Waits until the user does not control the browser; whether a call that
+    /// needed no approval needs one after that.
+    async fn overruled(&self) -> Result<bool, Fault> {
+        let waited = self.released().await?;
+        Ok(waited && self.allowed.approval == 0 && self.manual().await?)
+    }
+
+    async fn manual(&self) -> Result<bool, Fault> {
+        Ok(self.context.approvals().await?.computer == ApprovalMode::Manual)
+    }
+
+    /// Runs `steps`, planned for the page at `place`, in order until one does
+    /// not work or the rest no longer fits that page, and reads the page once
+    /// at the end. The answer says how far they went, except when not even
+    /// the first one was sent: that is a fault as for a single action.
+    async fn steps(
+        &self,
+        first: Access,
+        mut place: Place,
+        steps: &[Call],
+    ) -> Result<ToolOutput, Fault> {
+        let (context, focus, target) = (self.context, self.focus, self.target);
+        let Allowed {
+            device,
+            approval,
+            cursor,
+        } = self.allowed;
+        match self.overruled().await {
+            Ok(false) => {}
+            Ok(true) => {
+                super::record(context, device, approval, Err(Fault::Invalid)).await?;
+                return Ok(answered(ONE_BY_ONE.to_owned()));
+            }
+            Err(fault) => {
+                super::record(context, device, approval, Err(fault)).await?;
+                return Err(fault);
+            }
+        }
+        let started = Instant::now();
+        let (mut done, mut sent) = (0, 0);
+        let mut state = String::new();
+        let mut stop = None;
+        // Until a browser turns out not to know how to wait.
+        let mut settles = true;
+        for (index, step) in steps.iter().enumerate() {
+            let previous = index.checked_sub(1).and_then(|last| steps.get(last));
+            if settles && let Some(ms) = step.pause(previous) {
+                let found = match self.next(first, sent, started).await {
+                    Ok(access) => {
+                        sent += 1;
+                        self.settle(access, ms).await
+                    }
+                    Err(why) => Err(why),
+                };
+                stop = match found {
+                    Ok(Some(now)) => {
+                        state = now;
+                        Stop::beyond(&mut place, &state)
+                    }
+                    Ok(None) => {
+                        settles = false;
+                        None
+                    }
+                    Err(why) => Some(why),
+                };
+                if stop.is_some() {
+                    break;
+                }
+            }
+            let access = match self.next(first, sent, started).await {
+                Ok(access) => access,
+                Err(why) => {
+                    stop = Some(why);
+                    break;
+                }
+            };
+            let carried = AtomicBool::new(false);
+            let used = async {
+                carried.store(true, Ordering::Relaxed);
+                if index == 0 {
+                    self.used().await;
+                }
+            };
+            let mut outcome = self.send(access, step.wire(), used).await;
+            sent += 1;
+            if access.protected
+                && outcome.is_ok()
+                && let Err(fault) = private(context, device, access).await
+            {
+                outcome = Err(fault);
+            }
+            let failure = outcome
+                .as_ref()
+                .ok()
+                .and_then(|output| output.text.strip_prefix(FAILED))
+                .map(str::to_owned);
+            focus.settle_browser(
+                target,
+                step.noted(),
+                cursor,
+                access.epoch,
+                access.version(),
+                &mut outcome,
+            );
+            stop = match (outcome, failure) {
+                (Err(fault), _) => Some(Stop::interrupted(fault, carried.into_inner())),
+                (Ok(_), Some(why)) => Some(Stop::Failed(clean(why))),
+                (Ok(output), None) => {
+                    done += 1;
+                    state = output.text;
+                    if done == steps.len() {
+                        None
+                    } else {
+                        Stop::beyond(&mut place, &state)
+                    }
+                }
+            };
+            if stop.is_some() {
+                break;
+            }
+        }
+        let recorded = match &stop {
+            Some(Stop::Unsent(fault)) if done == 0 => Err(*fault),
+            Some(stop) if done == 0 || stop.failed() => Ok(BROWSE_FAILED),
+            _ => Ok(BROWSED),
+        };
+        let logged = super::record(context, device, approval, recorded).await;
+        recorded?;
+        let report = report(steps, done, stop.as_ref());
+        if logged.is_err() {
+            // A device was revoked: how far the steps went tells no page.
+            return Ok(answered(report));
+        }
+        let before = Before {
+            first,
+            sent,
+            pictured: false,
+            scrolled: steps[..done].iter().any(|step| step.kind == "scroll"),
+        };
+        let page = self.follow(before, state).await;
+        Ok(answered(format!("{report}\n\n{}", page.trim_start())))
+    }
+
+    /// The access for a call after `sent` others, the first one with `first`,
+    /// all since `started`: the turn, its devices, and the browser are
+    /// checked as for an action of its own, but a user who took control is
+    /// not waited for. In a protected profile nobody else may have acted
+    /// since, since the refs of the rest are from before the first step.
+    async fn next(&self, first: Access, sent: u64, started: Instant) -> Result<Access, Stop> {
+        if sent == 0 {
+            return Ok(first);
+        }
+        if !fits(started.elapsed()) {
+            return Err(Stop::Late);
+        }
+        let context = self.context;
+        let checked = async {
+            if context.nodes.browser_held(self.target, context.bot) {
+                return Err(Fault::Conflict);
+            }
+            let access = self.access().await?;
+            if !access.alike(first) || (first.protected && !access.follows(first, sent)) {
+                return Err(Fault::Conflict);
+            }
+            Ok((access, self.manual().await?))
+        };
+        match checked.await {
+            Ok((access, false)) => Ok(access),
+            Ok((_, true)) => Err(Stop::Manual),
+            Err(fault) => Err(Stop::Unsent(fault)),
+        }
+    }
+
+    /// Lets a page that a step may have led to come up for `ms` and answers
+    /// where the browser is then; `None` from one that cannot wait. This goes
+    /// the way of a step, but is none: it does nothing, and the answer counts
+    /// none.
+    async fn settle(&self, access: Access, ms: u32) -> Result<Option<String>, Stop> {
+        let device = self.allowed.device;
+        let wait = json!({ "type": "wait", "ms": ms });
+        let mut outcome = self.send(access, wait, ready(())).await;
+        if access.protected
+            && outcome.is_ok()
+            && let Err(fault) = private(self.context, device, access).await
+        {
+            outcome = Err(fault);
+        }
+        self.focus.settle_browser(
+            self.target,
+            "wait",
+            self.allowed.cursor,
+            access.epoch,
+            access.version(),
+            &mut outcome,
+        );
+        match outcome {
+            Ok(output) if worked(&output) => Ok(Some(output.text)),
+            Ok(output) if output.text.starts_with(UNKNOWN_ACTION) => Ok(None),
+            Ok(output) if output.text.starts_with(BLOCKED) => Err(Stop::Dialog),
+            Ok(_) | Err(Fault::Unavailable) => Err(Stop::Unsettled),
+            Err(fault) => Err(Stop::Unsent(fault)),
+        }
+    }
+
+    /// What an action that worked answers: the page as it is after it, or the
+    /// action's own `state` with a note when that could not be read. Never a
+    /// fault, since the action was carried out. Credential-shaped text is
+    /// withheld from each part on its own, so that none of a page can take
+    /// the state with it.
+    async fn follow(&self, before: Before, state: String) -> String {
+        let fault = match self.observe(&before, &state).await {
+            Ok(Some((state, page))) => {
+                return format!("{}\n\n{}", clean_state(state), clean(page));
+            }
+            Ok(None) => return clean_state(state),
+            Err(fault) => fault,
+        };
+        self.focus.unobserved(self.target, fault);
+        let mut text = match fault {
+            // A lock or revocation since then also withholds what the action
+            // itself answered of the page.
+            Fault::Forbidden | Fault::Unauthorized if !state.is_empty() => DONE.to_owned(),
+            _ => clean_state(state),
+        };
+        remind(&mut text, UNSEEN);
+        text
+    }
+
+    /// Reads the page after an action that answered `state`, as far as the
+    /// turn does not know it yet: where it is, and the page; `None` once Computer use is on Manual,
+    /// where each look needs its own approval. A user who has control is not
+    /// waited for: that is a `Conflict`.
+    async fn observe(
+        &self,
+        before: &Before,
+        state: &str,
+    ) -> Result<Option<(String, String)>, Fault> {
+        let (context, focus, target) = (self.context, self.focus, self.target);
+        if self.manual().await? {
+            return Ok(None);
+        }
+        if context.nodes.browser_held(target, context.bot) {
+            return Err(Fault::Conflict);
+        }
+        let access = self.access().await?;
+        // Another turn's look or action in between leaves the browser with a
+        // page to compare with that this turn never saw.
+        let ours = access.follows(before.first, before.sent);
+        let fresh = ours && focus.fresh(target, before.first.revision());
+        let look = json!({ "type": "observe", "fresh": fresh });
+        let output = self.send(access, look, ready(())).await?;
+        if access.protected {
+            private(context, self.allowed.device, access).await?;
+        }
+        let (observed, state, mut page) =
+            observation(&output.text, state).ok_or(Fault::Unavailable)?;
+        if observed == Observed::Same && before.scrolled {
+            SCROLLED.clone_into(&mut page);
+        }
+        // A page behind a dialog was not shown. What the turn saw before is
+        // still what the browser compares with once the dialog is answered.
+        if paused(&state) {
+            if fresh {
+                focus.interrupted(target, access.revision());
+            }
+        } else {
+            focus.observed(
+                target,
+                access.version(),
+                access.revision(),
+                &state,
+                ours && before.pictured && observed == Observed::Same,
+            );
+        }
+        Ok(Some((state, page)))
+    }
+
+    /// The browser as it may be used now, once the turn still runs and its
+    /// devices are active.
+    async fn access(&self) -> Result<Access, Fault> {
+        let context = self.context;
+        super::running(context.pool, context).await?;
+        super::active(context, self.allowed.device).await?;
+        context
+            .nodes
+            .check_browser(context.pool, self.target, context.bot)
+            .await
+    }
+
+    /// Waits until the user does not control the browser; whether it had to.
+    async fn released(&self) -> Result<bool, Fault> {
+        let context = self.context;
+        let mut waited = false;
+        while context.nodes.browser_held(self.target, context.bot) {
+            waited = true;
+            time::sleep(DECISION_POLL).await;
+            super::running(context.pool, context).await?;
+            super::active(context, self.allowed.device).await?;
+        }
+        Ok(waited)
+    }
+
+    /// Sends `action`, in a protected profile under the locks that prove the
+    /// private turn.
+    async fn send(
+        &self,
+        access: Access,
+        action: Value,
+        used: impl Future<Output = ()>,
+    ) -> Result<ToolOutput, Fault> {
+        let (context, device) = (self.context, self.allowed.device);
+        let private = if access.protected {
+            super::active(context, device).await?;
+            let mut tx = context.pool.begin().await?;
+            secret_input::private_browser(context, &mut tx, device, access.epoch).await?;
+            Some(Private { tx })
+        } else {
+            None
+        };
+        // Boxed, as a run of steps has several of these calls to hold.
+        Box::pin(
+            context
+                .nodes
+                .browser(context.pool, device, access, action, private, used),
+        )
+        .await
+    }
+
+    /// Logs that the call reached its browser.
+    async fn used(&self) {
+        let (context, device) = (self.context, self.allowed.device);
+        match self.target {
             Target::Default => super::screen_used(context, device, "browser").await,
             Target::Node(node) => {
                 super::screen_used(context, device, &format!("{node}:browser")).await;
             }
         }
+    }
+}
+
+/// Why a run of steps ended before its last one.
+enum Stop {
+    /// The browser answered this failure to a step.
+    Failed(String),
+    /// A step was sent, but not known to be done or not.
+    Unknown,
+    /// The next step was not sent.
+    Unsent(Fault),
+    /// Computer use was set to Manual.
+    Manual,
+    Dialog,
+    /// The tab or its address changed.
+    Moved,
+    /// The browser did not tell where a step had led.
+    Unsettled,
+    Late,
+}
+
+impl Stop {
+    /// Why a step ended with `fault`, `carried` when its browser has got it.
+    /// `Unavailable` also ends the wait for a call that a node's link still
+    /// holds and sends later.
+    fn interrupted(fault: Fault, carried: bool) -> Self {
+        if carried || fault == Fault::Unavailable {
+            Self::Unknown
+        } else {
+            Self::Unsent(fault)
+        }
+    }
+
+    /// Why no step planned for the page at `place` may follow an answer
+    /// `state`, if so.
+    fn beyond(place: &mut Place, state: &str) -> Option<Self> {
+        if paused(state) {
+            Some(Self::Dialog)
+        } else if place.stays(state) {
+            None
+        } else {
+            Some(Self::Moved)
+        }
+    }
+
+    fn failed(&self) -> bool {
+        matches!(self, Self::Failed(_) | Self::Unknown | Self::Unsent(_))
+    }
+}
+
+/// Whether another step, and the look after it, surely end within
+/// [`STEPS_TIME`] when `elapsed` of it has passed.
+fn fits(elapsed: Duration) -> bool {
+    elapsed + 2 * TASK_TIMEOUT <= STEPS_TIME
+}
+
+/// How far `steps` went: `done` of them worked before `stop`.
+fn report(steps: &[Call], done: usize, stop: Option<&Stop>) -> String {
+    let total = steps.len();
+    let Some(stop) = stop else {
+        return format!("All {total} steps ran.");
     };
-    context
-        .nodes
-        .browser(context.pool, device, access, action, private, used)
-        .await
+    let at = done + 1;
+    let kind = steps.get(done).map_or("", |step| step.kind.as_str());
+    let why = match stop {
+        Stop::Failed(why) if kind == "wait" => format!("Step {at} ({kind}) failed: {why}."),
+        Stop::Failed(why) => format!("Step {at} ({kind}) failed: {why}. {PERHAPS}"),
+        Stop::Unknown => format!(
+            "The outcome of step {at} ({kind}) is unknown: it may have been done, so check \
+             before you repeat it."
+        ),
+        Stop::Unsent(Fault::Conflict) => {
+            "The user took control, or the page was changed from elsewhere.".to_owned()
+        }
+        Stop::Unsent(fault) => format!("The next one was refused: {}.", fault.code()),
+        Stop::Manual => "Computer use is now on Manual: send the rest one at a time.".to_owned(),
+        Stop::Dialog => "A dialog is open.".to_owned(),
+        Stop::Moved => "The page changed, and the rest was planned for the one before.".to_owned(),
+        Stop::Unsettled => "The browser did not answer where it is now.".to_owned(),
+        Stop::Late => "There was no time left in this call.".to_owned(),
+    };
+    let next = match stop {
+        Stop::Failed(_) | Stop::Unknown => at + 1,
+        _ => at,
+    };
+    let rest = match total.checked_sub(next) {
+        None => String::new(),
+        Some(0) => format!(" Step {next} was not sent."),
+        Some(_) => format!(" Steps {next} to {total} were not sent."),
+    };
+    let mark = if done == 0 || stop.failed() {
+        FAILED
+    } else {
+        ""
+    };
+    format!("{mark}{done} of {total} steps ran. {why}{rest}")
+}
+
+/// Whether an action's answer `state` tells of an open dialog, which pauses
+/// the page. Its `note` alone does where the message is withheld.
+fn paused(state: &str) -> bool {
+    serde_json::from_str::<Value>(state)
+        .is_ok_and(|state| state.get("dialog").is_some() || state.get("note").is_some())
+}
+
+/// What a browser answers an `observe` with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Observed {
+    /// The page from its start.
+    Page,
+    Changes,
+    Same,
+}
+
+/// What the answer `text` to `observe` holds, its first line with the
+/// `resumed` of the action's own `state`, and what it shows; `None` for a
+/// failure and anything else that is no observation.
+fn observation(text: &str, state: &str) -> Option<(Observed, String, String)> {
+    let (first, page) = text.split_once('\n').unwrap_or((text, ""));
+    let mut fields: Map<String, Value> = serde_json::from_str(first).ok()?;
+    let observed = match fields.get("observed")?.as_str()? {
+        "page" => Observed::Page,
+        "changes" => Observed::Changes,
+        "same" => Observed::Same,
+        _ => return None,
+    };
+    if let Ok(Value::Object(mut state)) = serde_json::from_str(state)
+        && let Some(resumed) = state.remove("resumed")
+    {
+        fields.insert("resumed".to_owned(), resumed);
+    }
+    Some((
+        observed,
+        Value::Object(fields).to_string(),
+        page.trim_start_matches('\n').to_owned(),
+    ))
+}
+
+/// The output of an action with the checked `text`.
+fn answered(text: String) -> ToolOutput {
+    ToolOutput {
+        text,
+        image: None,
+        observation: true,
+    }
 }
 
 /// The browser on the node with a positive ID, written as in other node
@@ -380,28 +1170,71 @@ pub(in crate::ai) fn public_host(url: &str) -> Option<String> {
     (public && plain && !risk::text_sensitive(name)).then(|| name.to_owned())
 }
 
-/// The type of the action in `body` and the action to send.
-fn checked(body: &str) -> Result<(String, Value), Fault> {
-    // Serde would also take an array, `["snapshot"]`, for a tagged enum.
-    let Ok(Unique(value @ Value::Object(_))) = serde_json::from_str(body) else {
+/// The checked action or steps in `body`.
+fn checked(body: &str) -> Result<Request, Fault> {
+    /// The body of a run of steps beside its type.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Steps {
+        #[serde(rename = "type")]
+        _kind: IgnoredAny,
+        steps: Vec<Value>,
+    }
+    let Ok(Unique(value)) = serde_json::from_str(body) else {
         return Err(Fault::Invalid);
     };
     documents::guarded(&value)?;
+    if value["type"] != STEPS {
+        return one(value).map(Request::One);
+    }
+    let Steps { steps, .. } = super::parse(value)?;
+    if !STEP_COUNT.contains(&steps.len()) {
+        return Err(Fault::Invalid);
+    }
+    let steps = steps
+        .into_iter()
+        .map(|step| one(step).and_then(|call| stepped(&call.kind).map(|()| call)))
+        .collect::<Result<_, _>>()?;
+    Ok(Request::Steps(steps))
+}
+
+/// `Ok` for an action that may be one of several steps.
+fn stepped(kind: &str) -> Result<(), Fault> {
+    if STEPPED.contains(&kind) {
+        Ok(())
+    } else {
+        Err(Fault::Invalid)
+    }
+}
+
+/// The checked single action `value`.
+fn one(value: Value) -> Result<Call, Fault> {
+    // Serde would also take an array, `["snapshot"]`, for a tagged enum.
+    if !value.is_object() {
+        return Err(Fault::Invalid);
+    }
     let mut action: Action = super::parse(value)?;
     let valid = match &mut action {
         Action::Open { url } | Action::NewTab { url } => {
             *url = address(url)?;
             true
         }
-        Action::Click { target } => is_ref(target),
+        Action::Click { target }
+        | Action::Hover { target }
+        | Action::Check { target }
+        | Action::Uncheck { target } => is_ref(target),
+        Action::Select { target, value } => is_ref(target) && is_line(value),
         Action::Fill { target, text } => {
             is_ref(target)
                 && !text.contains(|c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
         }
+        Action::Type { text } => is_typed(text),
         Action::Press { key } => is_key(key),
+        Action::ClickAt { x, y } => is_pixel(*x, *y),
         Action::Scroll { delta } => (1..=MAX_SCROLL).contains(&delta.unsigned_abs()),
-        Action::Snapshot {}
-        | Action::Read {}
+        Action::Wait(wait) => wait.is_valid(),
+        Action::Snapshot { .. }
+        | Action::Read { .. }
         | Action::Screenshot {}
         | Action::Tabs {}
         | Action::Tab { .. }
@@ -415,7 +1248,7 @@ fn checked(body: &str) -> Result<(String, Value), Fault> {
     }
     let action = serde_json::to_value(action).map_err(|_| Fault::Invalid)?;
     let kind = action["type"].as_str().ok_or(Fault::Invalid)?.to_owned();
-    Ok((kind, action))
+    Ok(Call { kind, action })
 }
 
 /// The canonical form of an absolute `http` or `https` URL without user
@@ -437,13 +1270,6 @@ fn address(url: &str) -> Result<String, Fault> {
     Ok(url)
 }
 
-/// Whether `target` is an element ref of a snapshot, `@e<number>`.
-fn is_ref(target: &str) -> bool {
-    target.strip_prefix("@e").is_some_and(|digits| {
-        (1..=MAX_REF_DIGITS).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
-    })
-}
-
 /// Whether `key` is one of [`KEYS`] or a printable ASCII character, after
 /// any [`MODIFIERS`].
 fn is_key(key: &str) -> bool {
@@ -457,8 +1283,9 @@ fn is_key(key: &str) -> bool {
 
 /// The checked `action` as an approval shows it: the same object without
 /// text that may be private. A URL keeps its host and path but no query,
-/// fragment, or path segment that looks like a secret, a filled text only
-/// its length, and a key only when it is not a character being typed.
+/// fragment, or path segment that looks like a secret, a text that is filled,
+/// typed, chosen, or waited for only its length, and a key only when it is
+/// not a character being typed.
 fn shown(action: &Value) -> Value {
     let mut shown = action.clone();
     let mut hide = |field: &str, hidden: fn(&str) -> String| {
@@ -468,6 +1295,7 @@ fn shown(action: &Value) -> Value {
     };
     hide("url", shown_url);
     hide("text", characters);
+    hide("value", characters);
     hide("key", shown_key);
     shown
 }
@@ -524,6 +1352,38 @@ fn handle(part: &str) -> bool {
     })
 }
 
+/// The `state` an action that worked answers with, without credential-shaped
+/// text. Whatever a page's title, address, or dialog says, it still tells
+/// that the action worked.
+fn clean_state(state: String) -> String {
+    if guard::check(&state).is_ok() {
+        return state;
+    }
+    let Ok(Value::Object(mut fields)) = serde_json::from_str(&state) else {
+        return DONE.to_owned();
+    };
+    // First each text on its own, then, as two may be one credential
+    // together, every one but what the engine itself reads.
+    for whole in [false, true] {
+        for (name, value) in &mut fields {
+            if let Value::String(text) = value
+                && name != "observed"
+            {
+                *text = if whole {
+                    guard::WITHHELD.to_owned()
+                } else {
+                    guard::withhold(std::mem::take(text))
+                };
+            }
+        }
+        let cleaned = Value::Object(fields.clone()).to_string();
+        if guard::check(&cleaned).is_ok() {
+            return cleaned;
+        }
+    }
+    DONE.to_owned()
+}
+
 /// `text` with every credential-shaped line withheld, or all of it when a
 /// credential spans lines. Of a line that is a JSON object, such as the
 /// `ok`, `url`, and `title` of an action, only the strings are withheld, so
@@ -555,8 +1415,23 @@ mod tests {
 
     use super::*;
 
+    /// The single action in `body` as a browser gets it.
     fn sent(body: &str) -> Result<Value, Fault> {
-        checked(body).map(|(_, action)| action)
+        checked(body).map(|request| match request {
+            Request::One(call) => call.wire(),
+            Request::Steps(_) => panic!("{body}: one action"),
+        })
+    }
+
+    fn fake_key() -> String {
+        format!("sk-{}-{}", "proj", "Ab1".repeat(14))
+    }
+
+    fn steps(body: &str) -> Vec<Call> {
+        match checked(body) {
+            Ok(Request::Steps(steps)) => steps,
+            _ => panic!("{body}: steps"),
+        }
     }
 
     #[test]
@@ -592,8 +1467,208 @@ mod tests {
                 r#"{"type":"press","key":"Control+Shift++"}"#,
                 json!({ "type": "press", "key": "Control+Shift++" }),
             ),
+            (
+                r#"{"type":"hover","ref":"@e123456789"}"#,
+                json!({ "type": "hover", "ref": "@e123456789" }),
+            ),
+            (
+                r#"{"type":"select","ref":"@e1","value":""}"#,
+                json!({ "type": "select", "ref": "@e1", "value": "" }),
+            ),
+            // These two have another name in the browser.
+            (
+                r#"{"type":"type","text":"안녕"}"#,
+                json!({ "type": "keys", "text": "안녕" }),
+            ),
+            (
+                r#"{"type":"click_at","x":0,"y":719}"#,
+                json!({ "type": "pointer", "x": 0, "y": 719 }),
+            ),
+            (
+                r#"{"type":"wait","ref":"@e1","gone":true,"timeout_ms":500}"#,
+                json!({ "type": "wait", "ref": "@e1", "gone": true, "timeout_ms": 500 }),
+            ),
+            (
+                r#"{"type":"wait","load":"networkidle"}"#,
+                json!({ "type": "wait", "load": "networkidle" }),
+            ),
+            // An older browser knows no offset.
+            (
+                r#"{"type":"snapshot","offset":0}"#,
+                json!({ "type": "snapshot" }),
+            ),
+            (
+                r#"{"type":"read","offset":20480}"#,
+                json!({ "type": "read", "offset": 20_480 }),
+            ),
         ] {
             assert_eq!(sent(body), Ok(action), "{body}");
+        }
+    }
+
+    #[test]
+    fn steps_are_a_few_actions_that_stay_on_a_page() {
+        let run = steps(
+            r#"{"type":"steps","steps":[{"type":"fill","ref":"@e1","text":"a"},{"type":"type","text":"b"}]}"#,
+        );
+        let sent: Vec<Value> = run.iter().map(Call::wire).collect();
+        assert_eq!(
+            sent,
+            [
+                json!({ "type": "fill", "ref": "@e1", "text": "a" }),
+                json!({ "type": "keys", "text": "b" }),
+            ]
+        );
+        let enter = r#"{"type":"press","key":"Enter"}"#;
+        let list = |steps: &[&str]| format!(r#"{{"type":"steps","steps":[{}]}}"#, steps.join(","));
+        assert_eq!(steps(&list(&[enter; 10])).len(), 10);
+        for body in [
+            list(&[]),
+            list(&[enter]),
+            list(&[enter; 11]),
+            list(&[enter, r#"{"type":"press","key":"F5"}"#]),
+            list(&[enter, r#"{"type":"open","url":"https://example.com"}"#]),
+            list(&[enter, r#"{"type":"snapshot"}"#]),
+            list(&[enter, r#"{"type":"click_at","x":1,"y":1}"#]),
+            list(&[enter, r#"{"type":"keys","text":"a"}"#]),
+            list(&[enter, r#"["press","Enter"]"#]),
+            list(&[enter, &list(&[enter, enter])]),
+            r#"{"type":"steps"}"#.to_owned(),
+            format!(r#"{{"type":"steps","steps":[{enter},{enter}],"fresh":true}}"#),
+        ] {
+            assert!(
+                matches!(checked(&body), Err(Fault::Invalid)),
+                "{body} is refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_report_names_what_ran_and_what_may_have() {
+        let run = steps(
+            r#"{"type":"steps","steps":[{"type":"fill","ref":"@e1","text":"my illness"},{"type":"click","ref":"@e2"},{"type":"wait","text":"my illness"}]}"#,
+        );
+        for (done, stop, text) in [
+            (3, None, "All 3 steps ran."),
+            (
+                1,
+                Some(Stop::Failed("that element is covered".to_owned())),
+                "error: 1 of 3 steps ran. Step 2 (click) failed: that element is covered. It may \
+                 still have had an effect: check before you repeat it. Step 3 was not sent.",
+            ),
+            (
+                2,
+                Some(Stop::Failed("it did not appear in time".to_owned())),
+                "error: 2 of 3 steps ran. Step 3 (wait) failed: it did not appear in time.",
+            ),
+            (
+                2,
+                Some(Stop::Unknown),
+                "error: 2 of 3 steps ran. The outcome of step 3 (wait) is unknown: it may have \
+                 been done, so check before you repeat it.",
+            ),
+            (
+                1,
+                Some(Stop::Unsent(Fault::Conflict)),
+                "error: 1 of 3 steps ran. The user took control, or the page was changed from \
+                 elsewhere. Steps 2 to 3 were not sent.",
+            ),
+            (
+                2,
+                Some(Stop::Late),
+                "2 of 3 steps ran. There was no time left in this call. Step 3 was not sent.",
+            ),
+        ] {
+            assert_eq!(report(&run, done, stop.as_ref()), text);
+        }
+    }
+
+    #[test]
+    fn a_step_starts_only_with_time_for_it_and_the_look_after_it() {
+        assert!(fits(Duration::ZERO));
+        assert!(fits(STEPS_TIME - 2 * TASK_TIMEOUT));
+        assert!(!fits(
+            STEPS_TIME - 2 * TASK_TIMEOUT + Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn an_observation_keeps_how_the_page_was_opened() {
+        let state = r#"{"observed":"page","ok":true}"#;
+        let page = "url: https://example.com/\n\n@e1";
+        let text = format!("{state}\n\n{page}");
+        assert_eq!(
+            observation(&text, "opened"),
+            Some((Observed::Page, state.to_owned(), page.to_owned()))
+        );
+        assert_eq!(
+            observation(&text, r#"{"ok":true,"resumed":true}"#),
+            Some((
+                Observed::Page,
+                r#"{"observed":"page","ok":true,"resumed":true}"#.to_owned(),
+                page.to_owned()
+            ))
+        );
+        for (state, observed) in [
+            (r#"{"observed":"same"}"#, Observed::Same),
+            (r#"{"observed":"changes"}"#, Observed::Changes),
+        ] {
+            assert_eq!(
+                observation(state, "{}"),
+                Some((observed, state.to_owned(), String::new()))
+            );
+        }
+        for text in [
+            "error: unknown action type",
+            "url: https://example.com/",
+            r#"{"ok":true}"#,
+            r#"{"observed":"else"}"#,
+            "",
+        ] {
+            assert_eq!(observation(text, "{}"), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn whatever_a_page_says_its_state_tells_that_the_action_worked() {
+        let key = fake_key();
+        for (state, told) in [
+            (
+                json!({ "ok": true, "title": "Shop", "observed": "same" }),
+                json!({ "ok": true, "title": "Shop", "observed": "same" }),
+            ),
+            (
+                json!({ "ok": true, "title": key, "url": "https://example.com/" }),
+                json!({ "ok": true, "title": guard::WITHHELD, "url": "https://example.com/" }),
+            ),
+        ] {
+            assert_eq!(clean_state(state.to_string()), told.to_string());
+        }
+        // A label in one field and its code in another, or no JSON at all.
+        for state in [
+            r#"{"dialog":"authorization code:","index":482913,"ok":true,"observed":"page"}"#
+                .to_owned(),
+            json!({ "ok": true, "nested": { "key": key } }).to_string(),
+            format!("done {key}"),
+        ] {
+            let told = clean_state(state);
+            let fields: Value = serde_json::from_str(&told).expect("a state");
+            assert_eq!(fields["ok"], true, "{told}");
+            assert!(!told.contains(&key), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_step_that_a_stalled_link_still_holds_may_be_done_later() {
+        for (fault, carried, unknown) in [
+            (Fault::Unavailable, false, true),
+            (Fault::Unavailable, true, true),
+            (Fault::Forbidden, true, true),
+            (Fault::Conflict, false, false),
+            (Fault::Limited, false, false),
+        ] {
+            let stop = Stop::interrupted(fault, carried);
+            assert_eq!(matches!(stop, Stop::Unknown), unknown, "{fault:?}");
         }
     }
 
@@ -604,7 +1679,9 @@ mod tests {
             r#"{"type":"frame"}"#,
             r#"{"type":"take"}"#,
             r#"{"type":"pointer","x":1,"y":2}"#,
-            r#"{"type":"type","text":"hi"}"#,
+            r#"{"type":"keys","text":"hi"}"#,
+            r#"{"type":"observe","fresh":true}"#,
+            r#"{"type":"resume","url":"https://example.com"}"#,
             r#"{"type":"eval","script":"1"}"#,
             // Fields that would reach past the action.
             r#"{"type":"snapshot","bot_id":2}"#,
@@ -629,6 +1706,17 @@ mod tests {
             r#"{"type":"press","key":"Control+"}"#,
             r#"{"type":"press","key":"é"}"#,
             r#"{"type":"fill","ref":"@e1","text":"a\u001bb"}"#,
+            r#"{"type":"click","ref":"@e1234567890"}"#,
+            r#"{"type":"select","ref":"@e1"}"#,
+            r#"{"type":"type","text":""}"#,
+            r#"{"type":"type","text":"a\n"}"#,
+            r#"{"type":"click_at","x":16384,"y":1}"#,
+            r#"{"type":"click_at","x":-1,"y":1}"#,
+            r#"{"type":"wait"}"#,
+            r#"{"type":"wait","text":"a","load":"load"}"#,
+            r#"{"type":"wait","ms":15001}"#,
+            r#"{"type":"snapshot","offset":-1}"#,
+            r#"{"type":"tabs","offset":1}"#,
             r#"{"type":"scroll","delta":0}"#,
             r#"{"type":"scroll","delta":1.5}"#,
             r#"{"type":"scroll","delta":-9223372036854775808}"#,
@@ -668,6 +1756,18 @@ mod tests {
                 json!({ "type": "fill", "ref": "@e4", "text": "(2 characters, not shown)" }),
             ),
             (
+                json!({ "type": "type", "text": "my illness" }),
+                json!({ "type": "type", "text": "(10 characters, not shown)" }),
+            ),
+            (
+                json!({ "type": "select", "ref": "@e4", "value": "x" }),
+                json!({ "type": "select", "ref": "@e4", "value": "(1 character, not shown)" }),
+            ),
+            (
+                json!({ "type": "wait", "text": "안녕", "timeout_ms": 5 }),
+                json!({ "type": "wait", "text": "(2 characters, not shown)", "timeout_ms": 5 }),
+            ),
+            (
                 json!({ "type": "press", "key": "Shift+a" }),
                 json!({ "type": "press", "key": "(1 character, not shown)" }),
             ),
@@ -686,10 +1786,10 @@ mod tests {
 
     /// The label logged for opening `url`, without its base.
     fn logged_site(kind: &str, url: &str) -> String {
-        let body = json!({ "type": kind, "url": url }).to_string();
-        let (kind, action) = checked(&body).expect("a valid action");
-        let base = named(Target::Node(3), &kind);
-        let label = with_host(base.clone(), &action);
+        let body = json!({ "type": kind, "url": url });
+        let call = one(body).expect("a valid action");
+        let base = named(Target::Node(3), &call.kind);
+        let label = with_host(base.clone(), &call.action);
         label
             .strip_prefix(&base)
             .expect("the base stays")
@@ -761,7 +1861,7 @@ mod tests {
 
     #[test]
     fn only_credential_shaped_lines_of_a_page_are_withheld() {
-        let key = format!("sk-{}-{}", "proj", "Ab1".repeat(14));
+        let key = fake_key();
         assert_eq!(
             clean(format!("Welcome\nkey {key}\nBye")),
             format!("Welcome\n{}\nBye", guard::WITHHELD)

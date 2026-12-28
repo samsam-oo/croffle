@@ -529,6 +529,9 @@ describe("ToolCall", () => {
     ['/computer {"type":"list_windows","app":"vault"}', "Checked open windows"],
     ["/browser@7 fill", "Filled in a field on the web page"],
     ["/browser@7 new_tab", "Opened a browser tab"],
+    ["/browser type", "Typed on the web page"],
+    ["/browser@7 select", "Chose an option on the web page"],
+    ["/browser steps", "Worked on the web page"],
     ["/browser new_tab", "Opened a browser tab"],
   ])("names what %s did without its input or answer", (action, line) => {
     expectPlain(

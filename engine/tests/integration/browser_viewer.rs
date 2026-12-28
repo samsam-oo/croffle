@@ -414,6 +414,41 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
     }
 }
 
+/// A look that wants only the changes gets the whole page when somebody else
+/// came first: the browser compares with the page it showed last.
+#[tokio::test]
+async fn a_look_overtaken_by_another_turn_asks_for_the_whole_page() {
+    let setup = Setup::start().await;
+    let mut service = Backend::Default(setup.browser.serve());
+    let look = json!({ "type": "observe", "fresh": true });
+    let pool = &setup.harness.pool;
+    let access = async || {
+        let access = setup.hub.check_browser(pool, Target::Default, setup.bot);
+        access.await.expect("access")
+    };
+    for overtaken in [false, true] {
+        let access = access().await;
+        if overtaken {
+            let other = setup.agent(Target::Default, json!({ "type": "snapshot" }));
+            let (call, _) = service.task(setup.bot).await;
+            service.reply(call, "@e1", false, &[]).await;
+            other.await.expect("joined").expect("their snapshot");
+        }
+        let device = setup.device.id;
+        let ours = setup
+            .hub
+            .browser(pool, device, access, look.clone(), None, ready(()));
+        let answered = async {
+            let (call, sent) = service.task(setup.bot).await;
+            assert_eq!(sent, json!({ "type": "observe", "fresh": !overtaken }));
+            service.reply(call, "page", false, &[]).await;
+        };
+        let (output, ()) = tokio::join!(ours, answered);
+        assert_eq!(output.expect("a look").text, "page");
+    }
+    setup.harness.finish().await;
+}
+
 #[tokio::test]
 async fn a_view_needs_a_device_a_bot_and_the_browser_scope() {
     let setup = Setup::start().await;

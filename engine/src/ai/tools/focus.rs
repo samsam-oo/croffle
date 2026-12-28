@@ -6,7 +6,8 @@
 //! A [`Focus`] lives in memory for one turn and ends with it. It keeps node,
 //! process, window, and tab numbers, times, that one image and the latest
 //! secure form's origin, field metadata and one-shot binding, never a page
-//! title, action URL or typed text. Nothing of it is logged or stored.
+//! title, action URL or typed text; of a page's address only a hash that
+//! tells another one. Nothing of it is logged or stored.
 //! Beside that it holds the MCP tools the turn already searched
 //! ([`Catalogs`]).
 //!
@@ -30,14 +31,21 @@
 //! - An input or a look that failed takes the window's look back, so the
 //!   turn looks again instead of trying the same input elsewhere.
 //!
-//! In a bot's browser, `click` and `fill` need a new snapshot once the turn
-//! moved to another page or tab, met `conflict`, or had an action fail.
+//! In a bot's browser, an action with a ref needs a new snapshot once the
+//! turn moved to another page or tab, met `conflict`, or had an action fail.
+//! What the engine reads by itself after an action ([`Focus::observed`])
+//! counts as one, but never offers targets for a secure form: only a
+//! snapshot the turn asked for does. A click at a pixel needs a screenshot
+//! that nothing else in that browser followed, another turn or the user
+//! included, but such clicks and waits of the turn after which nothing on the
+//! page had changed: anything else may have scrolled it.
 //!
 //! A refused action reaches no node and asks for no approval. The guard
 //! only ever refuses; it allows nothing the approvals and grants do not.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -58,6 +66,9 @@ const REFUSED: &str = "error: conflict. Nothing was sent.";
 /// Stands for an image the turn already has.
 const UNCHANGED: &str =
     "The image is identical to the last one you received, so it is not repeated.";
+/// The kind of a `snapshot` that starts within the text. It shows refs, but
+/// a page can write whatever its first line says, a secure form's header too.
+pub(super) const SNAPSHOT_REST: &str = "snapshot rest";
 
 /// What one AI turn last saw and where it works, for all its tool calls.
 #[derive(Default)]
@@ -253,10 +264,79 @@ struct Browser {
     moved: bool,
     /// A protected profile may be used by another turn of the same bot.
     refs: Option<(i64, u64)>,
+    /// The session's revision right after the turn last saw the whole page.
+    /// Any other one means that the page may have changed since, or that the
+    /// browser last showed it to another turn.
+    seen: Option<u64>,
+    /// The last screenshot, while its pixels still show the page.
+    picture: Option<Picture>,
     /// An action met `conflict` since the turn last looked.
     lost: bool,
     /// Where the turn works.
     tab: Option<Tab>,
+    /// The page the last answer that named one was from.
+    place: Option<Place>,
+}
+
+/// A screenshot of a browser's page: the version of a protected profile and
+/// the session's revision it was taken at.
+#[derive(PartialEq, Eq)]
+struct Picture {
+    version: Option<(i64, u64)>,
+    revision: u64,
+}
+
+/// What an action takes from an earlier look at the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Relies {
+    Nothing,
+    /// An element ref.
+    Refs,
+    /// A pixel of a screenshot.
+    Picture,
+}
+
+/// A page the turn knows it is on: its tab and a hash of its address without
+/// the fragment, each where the answer named it.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    tab: Option<u32>,
+    page: Option<u64>,
+}
+
+impl Place {
+    fn new(tab: Option<Tab>, url: &str) -> Self {
+        // After a secure fill a snapshot names only the site, where any whole
+        // address has at least the path `/`.
+        let whole = url
+            .split_once("://")
+            .is_some_and(|(_, rest)| rest.contains('/'));
+        Self {
+            tab: tab.map(|tab| tab.id),
+            page: whole.then(|| {
+                let mut hasher = DefaultHasher::new();
+                url.split('#').next().hash(&mut hasher);
+                hasher.finish()
+            }),
+        }
+    }
+
+    /// Whether an action's answer `text` names this page. The tab and the
+    /// address count from the first answer on that names them.
+    pub(super) fn stays(&mut self, text: &str) -> bool {
+        let Some((
+            _,
+            Some(Self {
+                tab: Some(tab),
+                page: Some(page),
+            }),
+        )) = landed(text)
+        else {
+            return false;
+        };
+        self.tab.replace(tab).is_none_or(|known| known == tab)
+            & self.page.replace(page).is_none_or(|known| known == page)
+    }
 }
 
 /// A browser tab as its browser names it.
@@ -309,14 +389,97 @@ impl Focus {
             .settle(node, action, cursor, outcome, Instant::now());
     }
 
-    /// [`Focus::refuse`] for the action `kind` in the browser `target`.
+    /// [`Focus::refuse`] for an action in the browser `target` that relies
+    /// on `relies`, with the profile's `version` and the session's
+    /// `revision` as they are now.
     pub(super) fn refuse_browser(
         &self,
         target: Target,
-        kind: &str,
+        relies: Relies,
         version: Option<(i64, u64)>,
+        revision: u64,
     ) -> Option<String> {
-        self.state().refuse_browser(target, kind, version)
+        self.state()
+            .refuse_browser(target, relies, version, revision)
+    }
+
+    /// Notes a screenshot that the turn got of the browser at `version` and
+    /// `revision`.
+    pub(super) fn pictured(&self, target: Target, version: Option<(i64, u64)>, revision: u64) {
+        let mut state = self.state();
+        state.browsers.entry(target).or_default().picture = Some(Picture { version, revision });
+    }
+
+    /// The page of the browser `target` as the turn last saw it, if it did.
+    pub(super) fn place(&self, target: Target) -> Option<Place> {
+        self.state().browsers.get(&target)?.place
+    }
+
+    /// Whether the turn saw the page as it was at the session's `revision`
+    /// and did not move to another one.
+    pub(super) fn fresh(&self, target: Target, revision: u64) -> bool {
+        self.state()
+            .browsers
+            .get(&target)
+            .is_some_and(|browser| !browser.moved && browser.seen == Some(revision))
+    }
+
+    /// Notes a snapshot that the turn asked for at the session's `revision`
+    /// and got; one that is only the `rest` of the text keeps what was seen.
+    pub(super) fn looked(&self, target: Target, revision: u64, rest: bool) {
+        let mut state = self.state();
+        let browser = state.browsers.entry(target).or_default();
+        if !rest || browser.seen == Some(revision) {
+            browser.seen = Some(revision.wrapping_add(1));
+        }
+    }
+
+    /// Notes that the engine showed the turn the page after an action, by a
+    /// call sent at `revision` and `version` that answered `state` first.
+    /// `pictured` when the screenshot from before still shows the page.
+    pub(super) fn observed(
+        &self,
+        target: Target,
+        version: Option<(i64, u64)>,
+        revision: u64,
+        state: &str,
+        pictured: bool,
+    ) {
+        let mut focus = self.state();
+        if target == Target::Default {
+            focus.form = None;
+        }
+        let browser = focus.browsers.entry(target).or_default();
+        // As for a snapshot, this call was the revision's next dispatch.
+        let version = version.map(following);
+        browser.moved = false;
+        browser.refs = version;
+        let revision = revision.wrapping_add(1);
+        browser.seen = Some(revision);
+        browser.picture = pictured.then_some(Picture { version, revision });
+        if let Some((tab, place)) = landed(state) {
+            browser.tab = tab.or(browser.tab);
+            browser.place = place;
+        }
+    }
+
+    /// Notes that a dialog kept a look at `revision` from a page the turn had
+    /// seen as it was before: the next look need not show all of it again.
+    /// This one showed no refs, so it does not count for them.
+    pub(super) fn interrupted(&self, target: Target, revision: u64) {
+        let mut state = self.state();
+        state.browsers.entry(target).or_default().seen = Some(revision.wrapping_add(1));
+    }
+
+    /// Notes that the engine could not show the turn the page after an
+    /// action. A `conflict` means that the user or another turn has it now.
+    pub(super) fn unobserved(&self, target: Target, fault: Fault) {
+        if fault == Fault::Conflict {
+            let mut state = self.state();
+            let browser = state.browsers.entry(target).or_default();
+            browser.lost = true;
+            browser.leave();
+        }
     }
 
     /// Pin the request (including an unattended one) to the snapshot
@@ -344,7 +507,7 @@ impl Focus {
             .browsers
             .entry(Target::Default)
             .or_default()
-            .moved = true;
+            .leave();
     }
 
     /// [`Focus::settle`] for the action `kind` in the browser `target`.
@@ -359,13 +522,18 @@ impl Focus {
     ) {
         let mut state = self.state();
         if target == Target::Default {
+            let browser = state.browsers.entry(target).or_default();
+            // A later part shows only its own refs: those of before stay as
+            // good or as old as they were.
+            let snapshot = kind == "snapshot" || (kind == SNAPSHOT_REST && browser.refs == version);
+            if snapshot && succeeded(outcome) {
+                // Dispatching a snapshot advances the profile revision by
+                // one. Never sample it here: a later turn may already have
+                // replaced the refs while this result was being logged.
+                browser.refs = version.map(following);
+            }
             if kind == "snapshot" && succeeded(outcome) {
                 if let Ok(output) = outcome {
-                    // Dispatching a snapshot advances the profile revision by
-                    // one. Never sample it here: a later turn may already have
-                    // replaced the refs while this result was being logged.
-                    state.browsers.entry(target).or_default().refs =
-                        version.map(|(epoch, revision)| (epoch, revision.wrapping_add(1)));
                     match FormReview::extract(&mut output.text) {
                         Ok(review) => state.form = review.map(|form| (epoch, form)),
                         Err(fault) => {
@@ -532,7 +700,7 @@ impl State {
         };
         if let Ok(output) = outcome {
             if let Some(note) = note {
-                remind(output, &note);
+                remind(&mut output.text, &note);
             }
             if let Action::Observe(observation) = action {
                 self.keep(output, cursor, || Source::Screen(node, observation.clone()));
@@ -543,18 +711,33 @@ impl State {
     fn refuse_browser(
         &self,
         target: Target,
-        kind: &str,
+        relies: Relies,
         version: Option<(i64, u64)>,
+        revision: u64,
     ) -> Option<String> {
         let browser = self.browsers.get(&target);
-        let stale = browser.is_some_and(|browser| browser.moved)
-            || (version.is_some() && browser.and_then(|browser| browser.refs) != version);
-        (stale && matches!(kind, "click" | "fill")).then(|| {
-            format!(
-                "{REFUSED} Your refs may be from before the page changed: take a snapshot and \
-                 use its refs."
-            )
-        })
+        match relies {
+            Relies::Nothing => None,
+            Relies::Refs => {
+                let stale = browser.is_some_and(|browser| browser.moved)
+                    || (version.is_some() && browser.and_then(|browser| browser.refs) != version);
+                stale.then(|| {
+                    format!(
+                        "{REFUSED} Your refs may be from before the page changed: take a \
+                         snapshot without offset and use its refs."
+                    )
+                })
+            }
+            Relies::Picture => {
+                let picture = browser.and_then(|browser| browser.picture.as_ref());
+                (picture != Some(&Picture { version, revision })).then(|| {
+                    format!(
+                        "{REFUSED} x and y are pixels of a screenshot of the page as it is now: \
+                         take a screenshot and click at what it shows, or use a ref."
+                    )
+                })
+            }
+        }
     }
 
     fn settle_browser(
@@ -569,11 +752,27 @@ impl State {
         if matches!(outcome, Err(Fault::Conflict)) {
             // Nothing was sent, but the user may have changed the page.
             browser.lost = true;
-            browser.moved = true;
+            browser.leave();
             return;
         }
-        let looks = matches!(kind, "snapshot" | "read" | "screenshot" | "tabs");
-        let acts = matches!(kind, "click" | "fill" | "press" | "scroll");
+        let looks = matches!(
+            kind,
+            "snapshot" | SNAPSHOT_REST | "read" | "screenshot" | "tabs"
+        );
+        let acts = matches!(
+            kind,
+            "click"
+                | "hover"
+                | "check"
+                | "uncheck"
+                | "select"
+                | "fill"
+                | "type"
+                | "press"
+                | "click_at"
+                | "scroll"
+                | "wait"
+        );
         let mut note = None;
         if looks {
             if done && std::mem::take(&mut browser.lost) {
@@ -589,11 +788,29 @@ impl State {
             if done && kind == "snapshot" {
                 browser.moved = false;
             }
+            if kind == "screenshot" {
+                browser.picture = None;
+            }
+            if done
+                && kind == "snapshot"
+                && let Ok(output) = outcome
+            {
+                browser.place = shown(&output.text).map(|url| Place::new(None, url));
+            }
         } else {
-            let tab = outcome.as_ref().ok().and_then(|output| tab(&output.text));
+            browser.picture = None;
+            let (tab, place) = outcome
+                .as_ref()
+                .ok()
+                .and_then(|output| landed(&output.text))
+                .unwrap_or_default();
+            if done {
+                browser.place = place;
+            }
             if acts {
                 browser.tab = tab.or(browser.tab);
-                if !done {
+                // What a wait did not see happen has not changed the page.
+                if !done && kind != "wait" {
                     browser.moved = true;
                     note = browser.tab.map(|tab| {
                         format!(
@@ -616,7 +833,7 @@ impl State {
         let tab = browser.tab.map(|tab| tab.id);
         if let Ok(output) = outcome {
             if let Some(note) = note {
-                remind(output, &note);
+                remind(&mut output.text, &note);
             }
             self.keep(output, cursor, || Source::Browser(target, tab));
         }
@@ -646,7 +863,15 @@ impl State {
             });
             sending(cursor, mime)
         };
-        remind(output, &note);
+        remind(&mut output.text, &note);
+    }
+}
+
+impl Browser {
+    /// The page may be another one: nothing seen of it before counts.
+    fn leave(&mut self) {
+        self.moved = true;
+        self.picture = None;
     }
 }
 
@@ -674,10 +899,15 @@ fn named(node: i64, window: Window) -> String {
     )
 }
 
-/// Adds the engine's own `note` after the node's text.
-fn remind(output: &mut ToolOutput, note: &str) {
-    output.text.push_str("\n\n[croffle] ");
-    output.text.push_str(note);
+/// Adds the engine's own `note` after the node's `text`.
+pub(super) fn remind(text: &mut String, note: &str) {
+    text.push_str("\n\n[croffle] ");
+    text.push_str(note);
+}
+
+/// The version of a protected profile after one more dispatch.
+fn following((epoch, revision): (i64, u64)) -> (i64, u64) {
+    (epoch, revision.wrapping_add(1))
 }
 
 /// How the turn shows the image captured at `cursor` in its chat or sends it
@@ -697,19 +927,31 @@ fn sending(cursor: i64, mime: &str) -> String {
     )
 }
 
-/// The tab a browser action's answer names. Only its numbers are read: the
-/// rest of the answer is page data.
-fn tab(text: &str) -> Option<Tab> {
+/// The tab and the page a browser action's answer names. Of the tab only its
+/// numbers are read and of the page a hash is taken: the answer is page data.
+fn landed(text: &str) -> Option<(Option<Tab>, Option<Place>)> {
     #[derive(Deserialize)]
     struct Landed {
-        tab: String,
-        index: u32,
+        tab: Option<String>,
+        index: Option<u32>,
+        url: Option<String>,
     }
     let landed: Landed = serde_json::from_str(text).ok()?;
-    Some(Tab {
-        id: landed.tab.strip_prefix('t')?.parse().ok()?,
-        index: landed.index,
-    })
+    let tab = landed.tab.zip(landed.index).and_then(|(id, index)| {
+        let id = id.strip_prefix('t')?.parse().ok()?;
+        Some(Tab { id, index })
+    });
+    let place = landed.url.map(|url| Place::new(tab, &url));
+    Some((tab, place))
+}
+
+/// The page's address in a snapshot, on its first line after those with the
+/// targets of a secure form, which [`FormReview::extract`] wrote.
+fn shown(snapshot: &str) -> Option<&str> {
+    snapshot
+        .lines()
+        .find(|line| !line.starts_with("Secure f"))?
+        .strip_prefix("url: ")
 }
 
 #[cfg(test)]
@@ -770,9 +1012,9 @@ mod tests {
             outcome.expect("output")
         }
 
-        fn refuses_browser(&self, kind: &str) -> bool {
+        fn refuses_browser(&self, relies: Relies) -> bool {
             self.state
-                .refuse_browser(Target::Default, kind, None)
+                .refuse_browser(Target::Default, relies, None, 0)
                 .is_some()
         }
     }
@@ -1062,8 +1304,10 @@ mod tests {
     fn a_snapshot_holds_for_its_own_browser_alone() {
         let mut turn = Turn::new();
         turn.browsed("open", "done");
-        let refuses =
-            |turn: &Turn, target| turn.state.refuse_browser(target, "click", None).is_some();
+        let refuses = |turn: &Turn, target| {
+            let refused = turn.state.refuse_browser(target, Relies::Refs, None, 0);
+            refused.is_some()
+        };
         let mut outcome = Ok(output("@e1", None));
         turn.state
             .settle_browser(Target::Node(1), "snapshot", 9, &mut outcome);
@@ -1097,6 +1341,15 @@ mod tests {
         snapshot(Target::Node(1), &text);
         assert!(matches!(take(), Err(Fault::Conflict)));
         snapshot(Target::Default, &format!("url: {site}\n{header}"));
+        assert!(matches!(take(), Err(Fault::Conflict)));
+        // A page decides what a later part of its text starts with, and what
+        // the engine reads by itself is no snapshot the turn asked for.
+        let mut rest = Ok(output(&text, None));
+        focus.settle_browser(Target::Default, SNAPSHOT_REST, 1, 3, None, &mut rest);
+        assert_eq!(rest.expect("the rest").text, text);
+        assert!(matches!(take(), Err(Fault::Conflict)));
+        snapshot(Target::Default, &text);
+        focus.observed(Target::Default, None, 0, &text, false);
         assert!(matches!(take(), Err(Fault::Conflict)));
         let shown = snapshot(Target::Default, &text);
         assert!(shown.starts_with("Secure form targets: ") && !shown.contains(&binding));
@@ -1241,18 +1494,169 @@ mod tests {
     #[test]
     fn refs_of_an_earlier_page_need_a_new_snapshot() {
         let mut turn = Turn::new();
-        assert!(!turn.refuses_browser("click"), "nothing known yet");
+        assert!(!turn.refuses_browser(Relies::Refs), "nothing known yet");
         turn.browsed("open", "done");
-        assert!(turn.refuses_browser("click") && turn.refuses_browser("fill"));
-        for kind in ["press", "open", "new_tab"] {
-            assert!(!turn.refuses_browser(kind), "{kind}");
-        }
+        assert!(turn.refuses_browser(Relies::Refs));
+        assert!(!turn.refuses_browser(Relies::Nothing));
         turn.browsed("snapshot", "error: no page");
-        assert!(turn.refuses_browser("click"));
+        assert!(turn.refuses_browser(Relies::Refs));
         turn.browsed("snapshot", "@e1");
-        assert!(!turn.refuses_browser("click"));
-        turn.browsed("click", "error: action failed");
-        assert!(turn.refuses_browser("click"), "the page may have changed");
+        assert!(!turn.refuses_browser(Relies::Refs));
+        turn.browsed("wait", "error: timed out");
+        assert!(!turn.refuses_browser(Relies::Refs), "nothing was done");
+        for kind in ["click", "select", "type", "click_at"] {
+            turn.browsed(kind, "error: action failed");
+            assert!(turn.refuses_browser(Relies::Refs), "{kind}");
+            turn.browsed("snapshot", "@e1");
+        }
+    }
+
+    #[test]
+    fn a_click_at_a_pixel_needs_a_picture_of_the_page_as_it_is() {
+        const HERE: Target = Target::Default;
+        let version = Some((3, 7));
+        let focus = Focus::default();
+        let refuses = |target, version, revision| {
+            let refused = focus.refuse_browser(target, Relies::Picture, version, revision);
+            refused.is_some()
+        };
+        let ran = |kind: &str, text: &str| {
+            let mut outcome = Ok(output(text, None));
+            focus.settle_browser(HERE, kind, 1, 3, None, &mut outcome);
+        };
+        let shot = |version| focus.pictured(HERE, version, 7);
+        assert!(refuses(HERE, None, 7), "never seen");
+        ran("snapshot", "@e1");
+        assert!(refuses(HERE, None, 7), "refs are no pixels");
+        shot(None);
+        assert!(!refuses(HERE, None, 7));
+        assert!(refuses(Target::Node(1), None, 7), "another browser");
+        ran("read", "text");
+        assert!(!refuses(HERE, None, 7), "reading moves nothing");
+        for kind in ["scroll", "press", "click", "open", "tab", "click_at"] {
+            shot(None);
+            ran(kind, "{}");
+            assert!(refuses(HERE, None, 7), "{kind}");
+            ran("snapshot", "@e1");
+            assert!(refuses(HERE, None, 7), "{kind}, and no picture since");
+        }
+        // The user, or another turn, acted since, in any profile. In a
+        // protected one so did a lock.
+        shot(None);
+        assert!(refuses(HERE, None, 8));
+        shot(version);
+        assert!(!refuses(HERE, version, 7));
+        assert!(refuses(HERE, Some((3, 8)), 8) && refuses(HERE, Some((4, 7)), 7));
+        // Only an observation that found nothing changed keeps it.
+        focus.observed(HERE, version, 7, "{}", true);
+        assert!(refuses(HERE, version, 7) && !refuses(HERE, Some((3, 8)), 8));
+        focus.observed(HERE, version, 7, "{}", false);
+        assert!(refuses(HERE, Some((3, 8)), 8));
+        shot(version);
+        focus.unobserved(HERE, Fault::Conflict);
+        assert!(refuses(HERE, version, 7));
+        shot(None);
+        ran("screenshot", "error: no page");
+        assert!(refuses(HERE, None, 7));
+    }
+
+    /// A later part of a snapshot has refs of its own, and says nothing of
+    /// those the turn got before.
+    #[test]
+    fn a_later_part_of_a_snapshot_revives_no_earlier_refs() {
+        const HERE: Target = Target::Default;
+        let focus = Focus::default();
+        let refuses = |revision| {
+            let version = Some((3, revision));
+            let refused = focus.refuse_browser(HERE, Relies::Refs, version, revision);
+            refused.is_some()
+        };
+        let ran = |kind: &str, revision| {
+            let mut outcome = Ok(output("url: https://example.com/", None));
+            let version = Some((3, revision));
+            focus.settle_browser(HERE, kind, 1, 3, version, &mut outcome);
+        };
+        ran("snapshot", 1);
+        ran(SNAPSHOT_REST, 2);
+        assert!(!refuses(3), "nobody else came in between");
+        // Another turn acts, which makes it 4.
+        ran(SNAPSHOT_REST, 4);
+        assert!(refuses(5));
+        ran("snapshot", 5);
+        assert!(!refuses(6));
+        // The user had control.
+        focus.unobserved(HERE, Fault::Conflict);
+        ran(SNAPSHOT_REST, 6);
+        assert!(refuses(7));
+        let mut turn = Turn::new();
+        turn.browsed("open", "done");
+        turn.browsed(SNAPSHOT_REST, "@e900");
+        assert!(turn.refuses_browser(Relies::Refs), "in any profile");
+    }
+
+    /// Only the changes are asked for when no other call came in between.
+    #[test]
+    fn what_the_engine_read_after_an_action_counts_as_a_snapshot() {
+        const HERE: Target = Target::Default;
+        let focus = Focus::default();
+        let refuses = |revision| {
+            let refused = focus.refuse_browser(HERE, Relies::Refs, Some((3, revision)), revision);
+            refused.is_some()
+        };
+        let mut opened = Ok(output("{}", None));
+        focus.settle_browser(HERE, "open", 1, 3, Some((3, 4)), &mut opened);
+        assert!(refuses(5) && !focus.fresh(HERE, 5));
+        focus.observed(HERE, Some((3, 5)), 5, "{}", false);
+        assert!(!refuses(6) && focus.fresh(HERE, 6));
+        assert!(refuses(7) && !focus.fresh(HERE, 7), "another turn acted");
+        focus.unobserved(HERE, Fault::Unavailable);
+        assert!(!refuses(6), "an older browser cannot answer at all");
+        focus.unobserved(HERE, Fault::Conflict);
+        assert!(refuses(6) && !focus.fresh(HERE, 6));
+
+        // The rest of a snapshot shows the page only beside its start.
+        focus.looked(HERE, 9, true);
+        assert!(!focus.fresh(HERE, 10));
+        let mut start = Ok(output("url: https://example.com/", None));
+        focus.settle_browser(HERE, "snapshot", 1, 3, Some((3, 9)), &mut start);
+        focus.looked(HERE, 9, false);
+        focus.looked(HERE, 10, true);
+        assert!(focus.fresh(HERE, 11));
+        // Nor does a dialog in front of the page take away what was seen.
+        focus.interrupted(HERE, 12);
+        assert!(focus.fresh(HERE, 13) && refuses(13));
+    }
+
+    #[test]
+    fn a_page_stays_the_same_until_its_tab_or_address_changes() {
+        let mut turn = Turn::new();
+        let state = |tab: &str, url: &str| {
+            json!({ "ok": true, "tab": tab, "index": 0, "url": url }).to_string()
+        };
+        let place = |turn: &Turn| turn.state.browsers[&Target::Default].place;
+        turn.browsed("screenshot", "{}");
+        assert!(place(&turn).is_none());
+        let targets = "Secure form targets: []\nurl: https://example.com/a?b#c\n\n@e1";
+        turn.browsed("snapshot", targets);
+        let mut known = place(&turn).expect("the snapshot names its page");
+        assert!(known.stays(&state("t1", "https://example.com/a?b#d")));
+        assert!(!known.stays(&state("t2", "https://example.com/a?b")), "tab");
+        // After a secure fill a snapshot tells only the site.
+        turn.browsed("snapshot", "url: https://example.com\n\nSecure fill");
+        let mut site = place(&turn).expect("the snapshot names the site");
+        assert!(site.stays(&state("t1", "https://example.com/login")));
+        assert!(site.stays(&state("t1", "https://example.com/login")));
+        assert!(!site.stays(&state("t1", "https://example.com/code")));
+        turn.browsed("click", &state("t2", "https://example.com/a?b"));
+        for (text, stays) in [
+            (state("t2", "https://example.com/a?b"), true),
+            (state("t2", "https://example.com/a?c"), false),
+            ("done".to_owned(), false),
+            (json!({ "ok": true }).to_string(), false),
+        ] {
+            let mut known = place(&turn).expect("the click names it too");
+            assert_eq!(known.stays(&text), stays, "{text}");
+        }
     }
 
     #[test]
@@ -1268,7 +1672,7 @@ mod tests {
         turn.state
             .settle_browser(Target::Default, "click", 9, &mut outcome);
         assert_eq!(outcome, Err(Fault::Conflict));
-        assert!(turn.refuses_browser("click"));
+        assert!(turn.refuses_browser(Relies::Refs));
 
         let tabs = turn.browsed("tabs", "tabs").text;
         assert!(tabs.starts_with("tabs\n\n[croffle] ") && tabs.contains("index 3"));

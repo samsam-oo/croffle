@@ -382,7 +382,8 @@ pub async fn execute(
         return Err(Fault::Invalid);
     }
     if let Some((node, body)) = browser::split(action) {
-        return browser::execute(context, focus, node, body).await;
+        // By far the largest of the calls, which every turn has room for.
+        return Box::pin(browser::execute(context, focus, node, body)).await;
     }
     if let Some(words) = room::call(action) {
         return room::execute(context, words).await.map(Into::into);
@@ -1496,6 +1497,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A turn's future holds that of its tool calls, and is itself polled
+    /// deep in the stack of a worker thread. A call with a larger one of its
+    /// own must be boxed.
+    #[test]
+    fn a_tool_call_takes_little_room_in_its_turn() {
+        fn size<F>(_: fn(&'static Context<'static>, &'static Focus, &'static str) -> F) -> usize {
+            size_of::<F>()
+        }
+        let bytes = size(execute);
+        assert!(bytes <= 12 * 1024, "{bytes} bytes");
+    }
 
     /// A Document of `role` as `/doc` answers it, with `content`.
     fn document(id: i64, role: &str, content: &str) -> Value {

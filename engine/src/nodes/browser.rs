@@ -10,7 +10,9 @@
 //! A browser session belongs to one bot on one target; the engine alone
 //! picks the bot in `{"bot_id":n,"action":{…}}`. The agent
 //! ([`Hub::browser`]) and the live viewer ([`crate::browser`]) use the same
-//! session, each with its own set of [`Action`]s.
+//! session, each with its own set of [`Action`]s. After an action that worked
+//! the agent's tool may read the page by itself with [`Action::Observe`],
+//! which goes the same way as an action and is held to the same checks.
 //!
 //! Only one side acts at a time. The agent's calls share an unprotected session; a
 //! viewer's [`Control`] excludes them. Taking control refuses new agent
@@ -47,7 +49,7 @@ use url::Url;
 use super::{Hub, Shared, TASK_TIMEOUT, ToolOutput, captured};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
-use crate::node_wire::BROWSER;
+use crate::node_wire::{BROWSER, MAX_TEXT};
 use crate::vault;
 
 pub(super) use service::Service;
@@ -79,6 +81,13 @@ const MAX_URL: usize = 4096;
 const MAX_KEY: usize = 64;
 /// Most digits of an element reference.
 const MAX_REF_DIGITS: usize = 9;
+/// Longest text one [`Action::Keys`] types or one [`Wait`] looks for, and
+/// longest option one [`Action::Select`] names, in characters.
+const MAX_WORDS: usize = 500;
+/// Largest viewport coordinate, in pixels.
+const MAX_PIXEL: u32 = 16_383;
+/// Longest [`Wait`], in milliseconds.
+const MAX_WAIT_MS: u32 = 15_000;
 
 /// One browser action, as the `browser` tool takes it. Not `Debug`:
 /// it may hold what a person typed.
@@ -93,15 +102,50 @@ pub(crate) enum Action {
     Resume {
         url: String,
     },
-    Snapshot {},
+    Snapshot {
+        /// Byte offset into the whole text, left out at its start: an older
+        /// browser does not know the field.
+        #[serde(default, skip_serializing_if = "is_start")]
+        offset: u64,
+    },
     Click {
         #[serde(rename = "ref")]
         target: String,
+    },
+    Hover {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    Check {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    Uncheck {
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    /// Chooses the option with this value or label.
+    Select {
+        #[serde(rename = "ref")]
+        target: String,
+        value: String,
     },
     Fill {
         #[serde(rename = "ref")]
         target: String,
         text: String,
+    },
+    /// Text typed at the focus as key events, for the agent.
+    Keys {
+        text: String,
+    },
+    Wait(Wait),
+    /// What the page shows after an action. `fresh` when the turn that asks
+    /// has seen the page as it was before, so that changes are enough; the
+    /// hub drops it when somebody else came first. Only the engine chooses
+    /// it, never the model or a viewer.
+    Observe {
+        fresh: bool,
     },
     Press {
         key: String,
@@ -110,7 +154,10 @@ pub(crate) enum Action {
         /// Vertical pixels, negative for up.
         delta: i32,
     },
-    Read {},
+    Read {
+        #[serde(default, skip_serializing_if = "is_start")]
+        offset: u64,
+    },
     Screenshot {},
     Tabs {},
     Tab {
@@ -125,7 +172,7 @@ pub(crate) enum Action {
     Reload {},
     /// The viewport image with the URL and tabs, for viewers.
     Frame {},
-    /// A click at a viewport pixel, for viewers.
+    /// A click at a viewport pixel.
     Pointer {
         x: u32,
         y: u32,
@@ -136,12 +183,82 @@ pub(crate) enum Action {
     },
 }
 
+/// What a `wait` waits for, exactly one of `text`, `ref`, `ms`, and `load`.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Wait {
+    /// Text the page shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    /// An element that is visible, or with `gone` no longer is.
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gone: Option<bool>,
+    /// Only time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    load: Option<Load>,
+    /// How long at most, not for `ms`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeout_ms: Option<u32>,
+}
+
+/// How far a page must have loaded.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Load {
+    Load,
+    Networkidle,
+}
+
+impl Wait {
+    pub(crate) fn is_valid(&self) -> bool {
+        let reasons = [
+            self.text.is_some(),
+            self.target.is_some(),
+            self.ms.is_some(),
+            self.load.is_some(),
+        ];
+        let within = |ms: Option<u32>| ms.is_none_or(|ms| (1..=MAX_WAIT_MS).contains(&ms));
+        reasons.into_iter().filter(|given| *given).count() == 1
+            && (self.gone.is_none() || self.target.is_some())
+            && (self.timeout_ms.is_none() || self.ms.is_none())
+            && within(self.ms)
+            && within(self.timeout_ms)
+            && self.text.as_deref().is_none_or(is_typed)
+            && self.target.as_deref().is_none_or(is_ref)
+    }
+}
+
+/// Whether an `offset` is that of the first page.
+pub(crate) fn is_start(offset: &u64) -> bool {
+    *offset == 0
+}
+
+/// Whether `text` has 1 to [`MAX_WORDS`] characters and no control one.
+pub(crate) fn is_typed(text: &str) -> bool {
+    !text.is_empty() && is_line(text)
+}
+
+/// Whether `text` has at most [`MAX_WORDS`] characters and no control one.
+pub(crate) fn is_line(text: &str) -> bool {
+    text.chars().count() <= MAX_WORDS && !text.chars().any(char::is_control)
+}
+
+/// Whether a viewport may have the pixel `x`, `y`.
+pub(crate) fn is_pixel(x: u32, y: u32) -> bool {
+    x <= MAX_PIXEL && y <= MAX_PIXEL
+}
+
 impl Action {
     /// An action the agent may take; `Invalid` for anything else.
     fn agent(action: Value) -> Result<Self, Fault> {
         let action = Self::parse(action)?;
         match action {
-            Self::Frame {} | Self::Pointer { .. } | Self::Type { .. } => Err(Fault::Invalid),
+            Self::Frame {} | Self::Type { .. } => Err(Fault::Invalid),
+            Self::Pointer { x, y } if !is_pixel(x, y) => Err(Fault::Invalid),
             Self::Open { url } => Ok(Self::Resume { url }),
             _ => Ok(action),
         }
@@ -151,10 +268,17 @@ impl Action {
     pub(crate) fn viewer(action: Value) -> Result<Self, Fault> {
         let action = Self::parse(action)?;
         match action {
-            Self::Snapshot {}
+            Self::Snapshot { .. }
             | Self::Click { .. }
+            | Self::Hover { .. }
+            | Self::Check { .. }
+            | Self::Uncheck { .. }
+            | Self::Select { .. }
             | Self::Fill { .. }
-            | Self::Read {}
+            | Self::Keys { .. }
+            | Self::Wait(_)
+            | Self::Observe { .. }
+            | Self::Read { .. }
             | Self::Screenshot {}
             | Self::Tabs {} => Err(Fault::Invalid),
             _ => Ok(action),
@@ -169,7 +293,14 @@ impl Action {
         let action: Self = serde_json::from_value(action).map_err(|_| Fault::Invalid)?;
         let valid = match &action {
             Self::Open { url } | Self::NewTab { url } => is_url(url),
-            Self::Click { target } | Self::Fill { target, .. } => is_ref(target),
+            Self::Click { target }
+            | Self::Hover { target }
+            | Self::Check { target }
+            | Self::Uncheck { target }
+            | Self::Fill { target, .. } => is_ref(target),
+            Self::Select { target, value } => is_ref(target) && is_line(value),
+            Self::Keys { text } => is_typed(text),
+            Self::Wait(wait) => wait.is_valid(),
             Self::Press { key } => {
                 (1..=MAX_KEY).contains(&key.len()) && !key.chars().any(char::is_control)
             }
@@ -189,11 +320,18 @@ impl Action {
     }
 
     /// Navigation must not replace a page the user just handed back unseen.
+    /// [`Action::Observe`] follows an action, so it is no first look at that
+    /// page either: what it answers would pass for the action's effect.
     fn observes(&self) -> bool {
         matches!(
             self,
-            Self::Snapshot {} | Self::Screenshot {} | Self::Read {} | Self::Tabs {}
+            Self::Snapshot { .. } | Self::Screenshot {} | Self::Read { .. } | Self::Tabs {}
         )
+    }
+
+    /// Whether what a turn knew of the page before may no longer hold.
+    fn revises(&self) -> bool {
+        !self.observes() || matches!(self, Self::Snapshot { .. })
     }
 }
 
@@ -209,7 +347,7 @@ fn is_url(url: &str) -> bool {
 }
 
 /// Whether `target` is an element reference of a snapshot, such as `@e1`.
-fn is_ref(target: &str) -> bool {
+pub(crate) fn is_ref(target: &str) -> bool {
     target.strip_prefix("@e").is_some_and(|digits| {
         (1..=MAX_REF_DIGITS).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
     })
@@ -250,6 +388,28 @@ impl Access {
     /// Ref numbers belong to a particular snapshot of one private turn.
     pub(crate) fn version(self) -> Option<(i64, u64)> {
         self.protected.then_some((self.epoch, self.revision))
+    }
+
+    /// Every action and snapshot of any turn, submission, and takeover adds
+    /// one to it, protected or not.
+    pub(crate) fn revision(self) -> u64 {
+        self.revision
+    }
+
+    /// Whether since `first` exactly `sent` dispatches, those of the caller,
+    /// came to this profile, and nobody else's.
+    pub(crate) fn follows(self, first: Self, sent: u64) -> bool {
+        (self.protected, self.epoch, self.revision)
+            == (
+                first.protected,
+                first.epoch,
+                first.revision.wrapping_add(sent),
+            )
+    }
+
+    /// Whether the profile is still as protected as `first` found it.
+    pub(crate) fn alike(self, first: Self) -> bool {
+        self.protected == first.protected && (!self.protected || self.epoch == first.epoch)
     }
 
     /// A bot never inherits an earlier decision across a protection change,
@@ -334,8 +494,10 @@ pub(super) struct Session {
     acting: Arc<RwLock<()>>,
     /// A viewer had control since the agent last saw the page.
     changed: AtomicBool,
-    /// Invalidate outstanding decisions when another turn acts, changes
-    /// snapshot refs, submits a form, or the user takes control.
+    /// Counts what [`Action::revises`], a submitted form, and the user taking
+    /// control. In a protected profile it invalidates outstanding decisions;
+    /// in any it tells whether the page a turn last saw is also the last one
+    /// this browser showed the agent.
     revision: AtomicU64,
 }
 
@@ -483,27 +645,24 @@ impl Hub {
         if bot <= 0 {
             return Err(Fault::Invalid);
         }
-        let (epoch, protected, revision) = match target {
+        let (epoch, protected) = match target {
             Target::Default => {
-                let (epoch, protected) = profile(pool, bot).await?;
+                let state = profile(pool, bot).await?;
                 if !self.default_browser().await {
                     return Err(Fault::Unavailable);
                 }
-                (
-                    epoch,
-                    protected,
-                    self.session(target, bot).revision.load(Ordering::Acquire),
-                )
+                state
             }
             Target::Node(node) => {
                 self.allowed_for(pool, node, BROWSER, bot).await?;
                 match self.table().links.get(&node) {
                     None => return Err(Fault::Unavailable),
                     Some(link) if link.scopes & BROWSER == 0 => return Err(Fault::Forbidden),
-                    Some(_) => (0, false, 0),
+                    Some(_) => (0, false),
                 }
             }
         };
+        let revision = self.session(target, bot).revision.load(Ordering::Acquire);
         Ok(Access {
             target,
             bot,
@@ -552,7 +711,7 @@ impl Hub {
         private: Option<Private>,
         used: impl Future<Output = ()>,
     ) -> Result<ToolOutput, Fault> {
-        let action = Action::agent(action)?;
+        let mut action = Action::agent(action)?;
         let Access { target, bot, .. } = access;
         let auth = Auth::new(pool.clone());
         let session = self.session(target, bot);
@@ -561,9 +720,6 @@ impl Hub {
             let acting = session.exclusive(action.observes())?;
             if access.revision != session.revision.load(Ordering::Acquire) {
                 return Err(Fault::Conflict);
-            }
-            if !action.observes() || matches!(action, Action::Snapshot {}) {
-                session.revision.fetch_add(1, Ordering::Release);
             }
             (OwnedRwLockWriteGuard::downgrade(acting), Some(private.tx))
         } else {
@@ -574,6 +730,14 @@ impl Hub {
             access.agent_granted(self, pool).await?;
             (acting, None)
         };
+        if action.revises() {
+            let before = session.revision.fetch_add(1, Ordering::AcqRel);
+            // Another turn's call since `access` was taken may have left the
+            // browser with a page to compare with that this turn never saw.
+            if let Action::Observe { fresh } = &mut action {
+                *fresh &= before == access.revision;
+            }
+        }
         // Still held here, so no viewer takes control before `changed` is
         // cleared.
         let (answer, _acting) = self
@@ -587,7 +751,9 @@ impl Hub {
         if action.observes() && !output.failed {
             session.changed.store(false, Ordering::Release);
         }
-        Ok(output.into())
+        // A browser pages its own answers. Each fits one response, and cut
+        // here it would lose the line that names the next page.
+        Ok(output.output(MAX_TEXT))
     }
 
     fn reserve_submission(&self, bot: i64) -> Result<Submission, Fault> {
@@ -828,7 +994,34 @@ mod tests {
                 true,
             ),
             (json!({ "type": "snapshot" }), true, false),
-            (json!({ "type": "click", "ref": "@e12" }), true, false),
+            (json!({ "type": "snapshot", "offset": 20_480 }), true, false),
+            (
+                json!({ "type": "click", "ref": "@e123456789" }),
+                true,
+                false,
+            ),
+            (json!({ "type": "hover", "ref": "@e1" }), true, false),
+            (json!({ "type": "check", "ref": "@e1" }), true, false),
+            (json!({ "type": "uncheck", "ref": "@e1" }), true, false),
+            (
+                json!({ "type": "select", "ref": "@e1", "value": "--서울" }),
+                true,
+                false,
+            ),
+            (json!({ "type": "keys", "text": "안녕" }), true, false),
+            (json!({ "type": "wait", "text": "--done" }), true, false),
+            (
+                json!({ "type": "wait", "ref": "@e1", "gone": true, "timeout_ms": 15_000 }),
+                true,
+                false,
+            ),
+            (json!({ "type": "wait", "ms": 1 }), true, false),
+            (
+                json!({ "type": "wait", "load": "networkidle" }),
+                true,
+                false,
+            ),
+            (json!({ "type": "observe", "fresh": true }), true, false),
             (
                 json!({ "type": "fill", "ref": "@e1", "text": "" }),
                 true,
@@ -837,6 +1030,7 @@ mod tests {
             (json!({ "type": "press", "key": "Enter" }), true, true),
             (json!({ "type": "scroll", "delta": -300 }), true, true),
             (json!({ "type": "read" }), true, false),
+            (json!({ "type": "read", "offset": 9 }), true, false),
             (json!({ "type": "screenshot" }), true, false),
             (json!({ "type": "tabs" }), true, false),
             (json!({ "type": "tab", "index": 0 }), true, true),
@@ -850,7 +1044,12 @@ mod tests {
             (json!({ "type": "forward" }), true, true),
             (json!({ "type": "reload" }), true, true),
             (json!({ "type": "frame" }), false, true),
-            (json!({ "type": "pointer", "x": 0, "y": 719 }), false, true),
+            (json!({ "type": "pointer", "x": 0, "y": 719 }), true, true),
+            (
+                json!({ "type": "pointer", "x": 0, "y": 16_384 }),
+                false,
+                true,
+            ),
             (json!({ "type": "type", "text": "안녕" }), false, true),
         ] {
             assert_eq!(Action::agent(action.clone()).is_ok(), agent, "{action}");
@@ -904,6 +1103,24 @@ mod tests {
             json!({ "type": "press", "key": "" }),
             json!({ "type": "press", "key": "a".repeat(MAX_KEY + 1) }),
             json!({ "type": "scroll", "delta": 1.5 }),
+            json!({ "type": "click", "ref": "@e1234567890" }),
+            json!({ "type": "snapshot", "offset": -1 }),
+            json!({ "type": "select", "ref": "@e1", "value": "a\nb" }),
+            json!({ "type": "keys", "text": "" }),
+            json!({ "type": "keys", "text": "a\tb" }),
+            json!({ "type": "keys", "text": "가".repeat(MAX_WORDS + 1) }),
+            json!({ "type": "wait" }),
+            json!({ "type": "wait", "text": "" }),
+            json!({ "type": "wait", "text": "a", "ms": 5 }),
+            json!({ "type": "wait", "text": "a", "gone": true }),
+            json!({ "type": "wait", "ref": "e1" }),
+            json!({ "type": "wait", "ms": 0 }),
+            json!({ "type": "wait", "ms": 15_001 }),
+            json!({ "type": "wait", "ms": 5, "timeout_ms": 5 }),
+            json!({ "type": "wait", "load": "domcontentloaded" }),
+            json!({ "type": "wait", "load": "load", "timeout_ms": 0 }),
+            json!({ "type": "wait", "ms": 5, "url": "https://example.com" }),
+            json!({ "type": "observe" }),
             json!({ "type": "tab", "index": -1 }),
             json!({ "type": "pointer", "x": -1, "y": 0 }),
             json!({ "type": "type", "text": "" }),
@@ -1006,9 +1223,15 @@ mod tests {
         drop(control);
         assert!(!hub.browser_held(NODE, 2));
         assert_eq!(session.act(click).err(), Some(Fault::Conflict));
-        let acting = session
-            .act(Action::Snapshot {}.observes())
-            .expect("agent looks");
+        // What follows an action would pass the user's changes off as its.
+        assert_eq!(
+            session
+                .act(Action::Observe { fresh: true }.observes())
+                .err(),
+            Some(Fault::Conflict)
+        );
+        let look = Action::Snapshot { offset: 0 }.observes();
+        let acting = session.act(look).expect("agent looks");
 
         // A viewer that leaves while it waits holds nothing.
         let mut take = Box::pin(hub.take_browser(NODE, 2));
@@ -1016,6 +1239,6 @@ mod tests {
         drop(take);
         assert!(!hub.browser_held(NODE, 2));
         drop(acting);
-        assert!(session.act(Action::Snapshot {}.observes()).is_ok());
+        assert!(session.act(look).is_ok());
     }
 }

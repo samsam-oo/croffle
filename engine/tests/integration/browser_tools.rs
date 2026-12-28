@@ -6,6 +6,10 @@
 //! while the user controls that browser, and an `ai_screen` event names the
 //! browser once it has the agent's action, never for what a viewer does.
 //! Neither the default browser nor a node ever stands in for the other.
+//!
+//! On Auto the engine reads the page after an action that worked, under the
+//! same checks and without an event of its own, and runs several steps in one
+//! call only as far as they still fit the page they were planned for.
 
 use croffle_engine::ai::tools::{BROWSE_FAILED, BROWSED};
 use croffle_engine::node_wire::BROWSER;
@@ -69,6 +73,32 @@ async fn service_call(service: &BrowserService, bot: i64) -> BrowserCall {
     let call = service.next().await;
     assert_eq!(call.bot, bot);
     call
+}
+
+/// Answers the engine's look after an action as a browser from before it.
+pub(super) async fn unobserved(service: &BrowserService, bot: i64) {
+    let call = service_call(service, bot).await;
+    assert_eq!(call.action["type"], "observe");
+    call.answer("unknown action type", true, &[]).await;
+}
+
+/// The same for the browser on a node.
+async fn unobserved_on(node: &mut Node, bot: i64) {
+    let (id, action) = browser_task(node, bot).await;
+    assert_eq!(action["type"], "observe");
+    node.answer(id, "unknown action type", true).await;
+}
+
+/// Expects the answer `text` of an action that worked, with the engine's note
+/// that the page after it is not shown.
+#[track_caller]
+pub(super) fn unseen(answer: Result<String, Fault>, text: &str) {
+    let answer = answer.expect("the action worked");
+    let note = answer.strip_prefix(text).expect("the action's own answer");
+    assert!(
+        note.starts_with("\n\n[croffle] ") && note.contains("take a snapshot"),
+        "{answer}"
+    );
 }
 
 /// A viewer of one bot's browser.
@@ -355,7 +385,12 @@ async fn an_action_waits_while_the_user_controls_the_browser() {
             format!("{}:{node}:browser", setup.turn)
         );
         link.answer(id, "done", false).await;
-        assert_eq!(finished(task).await, Ok("done".to_owned()));
+        if matches!(sent["type"].as_str(), Some("resume" | "click")) {
+            unobserved_on(&mut link, bot).await;
+            unseen(finished(task).await, "done");
+        } else {
+            assert_eq!(finished(task).await, Ok("done".to_owned()));
+        }
     }
     setup.harness.finish().await;
 }
@@ -373,7 +408,8 @@ async fn refs_of_an_earlier_page_are_refused_and_new_tabs_are_not() {
     let task = setup.spawn(setup.turn, &on(node, open));
     let (id, _) = browser_task(&mut link, bot).await;
     link.answer(id, "opened", false).await;
-    assert_eq!(finished(task).await, Ok("opened".to_owned()));
+    unobserved_on(&mut link, bot).await;
+    unseen(finished(task).await, "opened");
     let answer = setup.execute(&on(node, CLICK)).await.expect("a reason");
     assert!(
         answer.starts_with("error: conflict. Nothing was sent."),
@@ -383,7 +419,8 @@ async fn refs_of_an_earlier_page_are_refused_and_new_tabs_are_not() {
     let (id, action) = browser_task(&mut link, bot).await;
     assert_eq!(action["type"], "new_tab");
     link.answer(id, "opened", false).await;
-    assert_eq!(finished(task).await, Ok("opened".to_owned()));
+    unobserved_on(&mut link, bot).await;
+    unseen(finished(task).await, "opened");
 
     let calls: Vec<_> = setup
         .log()
@@ -437,7 +474,8 @@ async fn an_opened_page_is_logged_by_its_public_host_alone() {
         let call = service_call(&service, bot).await;
         assert_eq!(call.action, json!({ "type": sent, "url": url }));
         call.answer("opened", false, &[]).await;
-        assert_eq!(finished(task).await, Ok("opened".to_owned()));
+        unobserved(&service, bot).await;
+        unseen(finished(task).await, "opened");
     }
 
     let log = setup.log().await;
@@ -532,7 +570,9 @@ async fn the_default_browser_needs_an_approval_but_no_node() {
     );
     assert!(!task.is_finished(), "the browser has not answered yet");
     call.answer("filled my diagnosis", false, &[]).await;
+    // The approval was for the fill alone, not for a look after it.
     assert_eq!(finished(task).await, Ok("filled my diagnosis".to_owned()));
+    service.idle().await;
 
     // A denied action never reaches the service.
     let task = setup.spawn(setup.turn, SNAPSHOT);
@@ -669,14 +709,20 @@ async fn control_of_the_default_browser_leaves_the_one_on_a_node_alone() {
         let call = service_call(&service, bot).await;
         assert_eq!(call.action, sent);
         call.answer("on the default", false, &[]).await;
-        assert_eq!(finished(task).await, Ok("on the default".to_owned()));
+        if action == CLICK {
+            unobserved(&service, bot).await;
+            unseen(finished(task).await, "on the default");
+        } else {
+            assert_eq!(finished(task).await, Ok("on the default".to_owned()));
+        }
     }
     // Nor did the user's control of the default browser touch the node's.
     let task = setup.spawn(setup.turn, &on(node, CLICK));
     let (id, action) = browser_task(&mut link, bot).await;
     assert_eq!(action, json!({ "type": "click", "ref": "@e1" }));
     link.answer(id, "on the node", false).await;
-    assert_eq!(finished(task).await, Ok("on the node".to_owned()));
+    unobserved_on(&mut link, bot).await;
+    unseen(finished(task).await, "on the node");
 
     let on_default = format!("{}:browser", setup.turn);
     let on_node = format!("{}:{node}:browser", setup.turn);
@@ -785,5 +831,1050 @@ async fn an_unavailable_browser_is_never_replaced_by_the_other() {
         .await
         .expect("count approvals");
     assert_eq!(approvals, 0);
+    setup.harness.finish().await;
+}
+
+const PAGE: &str = "https://example.com/form";
+
+/// What a browser answers to an action that worked, on `url` in tab `tab`.
+fn landed(tab: &str, url: &str) -> Value {
+    json!({ "ok": true, "url": url, "title": "Form", "tab": tab, "index": 0 })
+}
+
+/// What a browser answers to `observe` there.
+fn observation(observed: &str, tab: &str, url: &str, body: &str) -> String {
+    let mut state = landed(tab, url);
+    state["observed"] = observed.into();
+    format!("{state}\n\n{body}")
+}
+
+impl Setup {
+    /// Runs `action` of the turn in the default browser, whose next calls
+    /// must be those of `exchange`, each a wire action and its answer.
+    async fn browses(
+        &self,
+        service: &BrowserService,
+        action: &str,
+        exchange: &[(Value, &str)],
+    ) -> Result<String, Fault> {
+        let task = self.spawn(self.turn, action);
+        for (sent, answer) in exchange {
+            let call = service_call(service, self.bot).await;
+            assert_eq!(call.action, *sent, "{action}");
+            let failure = answer.strip_prefix("error: ");
+            call.answer(failure.unwrap_or(answer), failure.is_some(), &[])
+                .await;
+        }
+        finished(task).await
+    }
+
+    /// Shows the turn [`PAGE`].
+    async fn look(&self, service: &BrowserService) {
+        let page = format!("url: {PAGE}\n\n@e1 @e2");
+        let looked = self
+            .browses(service, SNAPSHOT, &[(json!({ "type": "snapshot" }), &page)])
+            .await;
+        assert_eq!(looked, Ok(page));
+    }
+
+    /// Makes the default profile a protected one, in a turn that may use it.
+    async fn protect(&mut self) {
+        self.turn = super::manage_tools::caused(self, self.session, &[self.bot], "user").await[0];
+        let mut viewer = Viewer::open(self, Target::Default).await;
+        viewer.ask("take").await;
+        viewer.ask("release").await;
+    }
+
+    /// Another private chat of the bot with a turn of its own; answers both.
+    async fn beside(&self) -> (i64, i64) {
+        let session: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary) VALUES ($1, false) RETURNING id",
+        )
+        .bind(self.bot)
+        .fetch_one(self.pool())
+        .await
+        .expect("second chat");
+        let turn = super::manage_tools::caused(self, session, &[self.bot], "user").await[0];
+        (session, turn)
+    }
+
+    /// Looks at the default browser in the turn `turn` of `session`.
+    async fn looks_in(&self, service: &BrowserService, (session, turn): (i64, i64)) {
+        let look = self.spawn_in(self.bot, session, turn, SNAPSHOT);
+        service_call(service, self.bot)
+            .await
+            .answer("@e1", false, &[])
+            .await;
+        finished(look).await.expect("their snapshot");
+    }
+
+    /// Waits until a viewer has or awaits control of the browser, or not.
+    async fn until_held(&self, target: Target, held: bool) {
+        tokio::time::timeout(WAIT, async {
+            while self.hub.browser_held(target, self.bot) != held {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("control changes in time");
+    }
+
+    /// The text of every event of the turn so far, by kind.
+    async fn events(&self) -> Vec<(String, String)> {
+        let log = self.log().await.into_iter();
+        log.map(|(kind, _, _, text)| (kind, text)).collect()
+    }
+}
+
+fn observe(fresh: bool) -> Value {
+    json!({ "type": "observe", "fresh": fresh })
+}
+
+fn conflicts(answer: Result<String, Fault>) {
+    let answer = answer.expect("a reason");
+    assert!(
+        answer.starts_with("error: conflict. Nothing was sent."),
+        "{answer}"
+    );
+}
+
+/// The page is in the answer of the action that led there, so its refs are
+/// good for the next one, whose answer then has only what it changed.
+#[tokio::test]
+async fn an_action_answers_with_the_page_after_it() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (device, service) = (setup.device.id, setup.browser.serve());
+    let open = format!(r#"/browser {{"type":"open","url":"{PAGE}"}}"#);
+    let mut opened = landed("t1", PAGE);
+    opened["resumed"] = true.into();
+    let key = fake_credential();
+    let page = observation(
+        "page",
+        "t1",
+        PAGE,
+        &format!("url: {PAGE}\n\nkey {key}\n@e1"),
+    );
+    let text = setup
+        .browses(
+            &service,
+            &open,
+            &[
+                (
+                    json!({ "type": "resume", "url": PAGE }),
+                    &opened.to_string(),
+                ),
+                (observe(false), &page),
+            ],
+        )
+        .await
+        .expect("the page");
+    let (state, body) = text.split_once("\n\n").expect("a state and a page");
+    opened["observed"] = "page".into();
+    assert_eq!(serde_json::from_str::<Value>(state).ok(), Some(opened));
+    assert!(
+        body.starts_with("url: ") && body.ends_with("\n@e1") && !body.contains(&key),
+        "{body}"
+    );
+
+    let changes = observation("changes", "t1", PAGE, "Controls gone:\n@e1");
+    for (action, sent) in [
+        (CLICK, json!({ "type": "click", "ref": "@e1" })),
+        (
+            r#"/browser {"type":"type","text":"my illness"}"#,
+            json!({ "type": "keys", "text": "my illness" }),
+        ),
+        (
+            r#"/browser {"type":"select","ref":"@e2","value":"my illness"}"#,
+            json!({ "type": "select", "ref": "@e2", "value": "my illness" }),
+        ),
+        (
+            r#"/browser {"type":"wait","text":"my illness"}"#,
+            json!({ "type": "wait", "text": "my illness" }),
+        ),
+    ] {
+        let answer = landed("t1", PAGE).to_string();
+        let exchange = [(sent, answer.as_str()), (observe(true), &changes)];
+        assert_eq!(
+            setup.browses(&service, action, &exchange).await,
+            Ok(changes.clone()),
+            "{action}"
+        );
+    }
+
+    // Looking is no action, and a failed one leaves nothing to look at.
+    let read = r#"/browser {"type":"read","offset":20480}"#;
+    let sent = json!({ "type": "read", "offset": 20_480 });
+    let rest = setup.browses(&service, read, &[(sent, "the rest")]).await;
+    assert_eq!(rest, Ok("the rest".to_owned()));
+    let sent = json!({ "type": "click", "ref": "@e1" });
+    let failed = setup
+        .browses(&service, CLICK, &[(sent, "error: gone")])
+        .await;
+    assert!(failed.is_ok_and(|text| text.starts_with("error: gone")));
+    service.idle().await;
+
+    let log = setup.log().await;
+    let screen = format!("{}:browser", setup.turn);
+    let mut expected = Vec::new();
+    for (label, result) in [
+        (r#"open {"host":"example.com"}"#, BROWSED),
+        ("click", BROWSED),
+        ("type", BROWSED),
+        ("select", BROWSED),
+        ("wait", BROWSED),
+        ("read", BROWSED),
+        ("click", BROWSE_FAILED),
+    ] {
+        expected.push(entry("ai_tool", 0, device, &format!("/browser {label}")));
+        expected.push(entry(AI_SCREEN, 0, device, &screen));
+        expected.push(entry("result", 0, device, result));
+    }
+    assert_eq!(log, expected, "one event each, and nothing private");
+    setup.harness.finish().await;
+}
+
+/// An action that worked stays one when the page after it cannot be read,
+/// and a user who took control meanwhile is not waited for.
+#[tokio::test]
+async fn a_look_that_fails_does_not_undo_the_action() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (bot, service) = (setup.bot, setup.browser.serve());
+    setup.look(&service).await;
+    let click = json!({ "type": "click", "ref": "@e1" });
+    let state = landed("t1", PAGE).to_string();
+    for answer in ["error: unknown action type", "error: no page", "gibberish"] {
+        let exchange = [(click.clone(), state.as_str()), (observe(true), answer)];
+        unseen(setup.browses(&service, CLICK, &exchange).await, &state);
+        // The refs from before still work, as they do without such a look.
+        setup.look(&service).await;
+    }
+
+    let mut viewer = Viewer::open(&setup, Target::Default).await;
+    let task = setup.spawn(setup.turn, CLICK);
+    let call = service_call(&service, bot).await;
+    viewer.send("take").await;
+    setup.until_held(Target::Default, true).await;
+    call.answer(&state, false, &[]).await;
+    unseen(finished(task).await, &state);
+    viewer.answered("ok").await;
+    service.idle().await;
+    viewer.ask("release").await;
+    let results = setup.events().await;
+    let results = results.iter().filter(|(kind, _)| kind == "result");
+    assert_eq!(results.count(), 8, "each call once");
+    setup.harness.finish().await;
+}
+
+/// In a signed-in profile the look counts as the turn's own snapshot, until
+/// another turn uses that browser.
+#[tokio::test]
+async fn refs_of_a_look_hold_in_a_protected_profile_until_another_turn_acts() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    setup.protect().await;
+    let beside = setup.beside().await;
+    let state = landed("t1", PAGE).to_string();
+    let page = observation("page", "t1", PAGE, "url: x\n\n@e1");
+    let changes = observation("changes", "t1", PAGE, "Controls gone:\n@e2");
+    let click = json!({ "type": "click", "ref": "@e1" });
+
+    setup.look(&service).await;
+    for _ in 0..2 {
+        let exchange = [(click.clone(), state.as_str()), (observe(true), &changes)];
+        assert_eq!(
+            setup.browses(&service, CLICK, &exchange).await,
+            Ok(changes.clone())
+        );
+    }
+    setup.looks_in(&service, beside).await;
+    conflicts(setup.execute(CLICK).await);
+
+    // What the browser compares with is now the page the other turn saw.
+    let reload = r#"/browser {"type":"press","key":"End"}"#;
+    let pressed = json!({ "type": "press", "key": "End" });
+    let exchange = [(pressed, state.as_str()), (observe(false), &page)];
+    let answer = setup.browses(&service, reload, &exchange).await;
+    assert_eq!(answer, Ok(page));
+    let exchange = [(click, state.as_str()), (observe(true), &changes)];
+    let answer = setup.browses(&service, CLICK, &exchange).await;
+    assert_eq!(answer, Ok(changes));
+    service.idle().await;
+    setup.harness.finish().await;
+}
+
+const STEPS: &str = r#"/browser {"type":"steps","steps":[{"type":"fill","ref":"@e1","text":"my illness"},{"type":"type","text":"my illness"},{"type":"click","ref":"@e2"}]}"#;
+
+/// How the engine asks where the browser is, before a step without a ref.
+fn check() -> Value {
+    json!({ "type": "wait", "ms": 1 })
+}
+
+/// The three [`STEPS`] as a browser gets them.
+fn stepped() -> [Value; 3] {
+    [
+        json!({ "type": "fill", "ref": "@e1", "text": "my illness" }),
+        json!({ "type": "keys", "text": "my illness" }),
+        json!({ "type": "click", "ref": "@e2" }),
+    ]
+}
+
+#[tokio::test]
+async fn steps_run_in_order_as_one_call_with_one_look() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (device, service) = (setup.device.id, setup.browser.serve());
+    let here = landed("t1", PAGE).to_string();
+    let [fill, keys, click] = stepped();
+
+    // Which page they were planned for must be known, and each must be valid.
+    conflicts(setup.execute(STEPS).await);
+    let broken = STEPS.replace("@e2", "#submit");
+    assert_eq!(setup.execute(&broken).await, Err(Fault::Invalid));
+    service.idle().await;
+    setup.look(&service).await;
+
+    // The last one may lead to another page.
+    let next = "https://example.com/done";
+    let page = observation("page", "t1", next, "url: x\n\nThanks");
+    let there = landed("t1", next).to_string();
+    let fragment = landed("t1", &format!("{PAGE}#name")).to_string();
+    let exchange = [
+        (fill, here.as_str()),
+        (check(), &here),
+        (keys, &fragment),
+        (click, &there),
+        (observe(true), &page),
+    ];
+    assert_eq!(
+        setup.browses(&service, STEPS, &exchange).await,
+        Ok(format!("All 3 steps ran.\n\n{page}"))
+    );
+    service.idle().await;
+    let screen = format!("{}:browser", setup.turn);
+    assert_eq!(
+        setup.log().await,
+        [
+            entry("ai_tool", 0, device, "/browser steps"),
+            entry("error", 0, device, "conflict"),
+            entry("ai_tool", 0, device, "/browser snapshot"),
+            entry(AI_SCREEN, 0, device, &screen),
+            entry("result", 0, device, BROWSED),
+            entry("ai_tool", 0, device, "/browser steps"),
+            entry(AI_SCREEN, 0, device, &screen),
+            entry("result", 0, device, BROWSED),
+        ]
+    );
+    setup.harness.finish().await;
+}
+
+/// Whatever no longer fits the plan ends it, and the answer tells what was
+/// done, what was not sent, and what may have been done.
+#[tokio::test]
+async fn steps_stop_where_the_plan_ends() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    let here = landed("t1", PAGE).to_string();
+    let elsewhere = landed("t1", "https://example.com/other").to_string();
+    let tab = landed("t2", PAGE).to_string();
+    let mut dialog = landed("t1", PAGE);
+    dialog["note"] = "a dialog is open".into();
+    let dialog = dialog.to_string();
+    let page = observation("page", "t1", PAGE, "url: x\n\n@e1");
+
+    // The page of the last answer is known; each case starts on `PAGE` anew.
+    for (second, fresh, report, result) in [
+        (
+            "error: that element is covered",
+            false,
+            "error: 1 of 3 steps ran. Step 2 (type) failed: that element is covered. It may still \
+             have had an effect: check before you repeat it. Step 3 was not sent.",
+            BROWSE_FAILED,
+        ),
+        (
+            &elsewhere,
+            true,
+            "2 of 3 steps ran. The page changed, and the rest was planned for the one before. \
+             Step 3 was not sent.",
+            BROWSED,
+        ),
+        (
+            &tab,
+            true,
+            "2 of 3 steps ran. The page changed, and the rest was planned for the one before. \
+             Step 3 was not sent.",
+            BROWSED,
+        ),
+        (
+            &dialog,
+            true,
+            "2 of 3 steps ran. A dialog is open. Step 3 was not sent.",
+            BROWSED,
+        ),
+    ] {
+        setup.look(&service).await;
+        let [fill, keys, _] = stepped();
+        let exchange = [
+            (fill, here.as_str()),
+            (check(), &here),
+            (keys, second),
+            (observe(fresh), &page),
+        ];
+        assert_eq!(
+            setup.browses(&service, STEPS, &exchange).await,
+            Ok(format!("{report}\n\n{page}"))
+        );
+        let last = setup.events().await.pop();
+        assert_eq!(last, Some(("result".to_owned(), result.to_owned())));
+    }
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_step_that_was_not_answered_may_have_been_done() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (bot, service) = (setup.bot, setup.browser.serve());
+    let here = landed("t1", PAGE).to_string();
+    let page = observation("page", "t1", PAGE, "url: x\n\n@e1");
+    setup.look(&service).await;
+    let task = setup.spawn(setup.turn, STEPS);
+    let call = service_call(&service, bot).await;
+    call.answer(&here, false, &[]).await;
+    let asked = service_call(&service, bot).await;
+    assert_eq!(asked.action, check());
+    asked.answer(&here, false, &[]).await;
+    // The browser goes away with the second one.
+    drop(service_call(&service, bot).await);
+    let call = service_call(&service, bot).await;
+    assert_eq!(call.action, observe(false));
+    call.answer(&page, false, &[]).await;
+    let answer = finished(task).await.expect("a report");
+    assert!(
+        answer.starts_with("error: 1 of 3 steps ran. The outcome of step 2 (type) is unknown")
+            && answer.contains("may have been done")
+            && answer.contains("Step 3 was not sent.")
+            && answer.ends_with(&page),
+        "{answer}"
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn steps_end_when_the_user_takes_control() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (bot, service) = (setup.bot, setup.browser.serve());
+    let here = landed("t1", PAGE).to_string();
+    setup.look(&service).await;
+    let mut viewer = Viewer::open(&setup, Target::Default).await;
+    let task = setup.spawn(setup.turn, STEPS);
+    let call = service_call(&service, bot).await;
+    viewer.send("take").await;
+    setup.until_held(Target::Default, true).await;
+    call.answer(&here, false, &[]).await;
+    unseen(
+        finished(task).await,
+        &format!(
+            "error: 1 of 3 steps ran. The user took control, or the page was changed from \
+             elsewhere. Steps 2 to 3 were not sent.\n\n{here}"
+        ),
+    );
+    viewer.answered("ok").await;
+    service.idle().await;
+    let last = setup.events().await.pop();
+    assert_eq!(last, Some(("result".to_owned(), BROWSE_FAILED.to_owned())));
+    setup.harness.finish().await;
+}
+
+/// In a signed-in profile the rest relies on refs that only the turn's own
+/// steps may have outlived.
+#[tokio::test]
+async fn steps_in_a_protected_profile_end_when_another_turn_acts() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (bot, service) = (setup.bot, setup.browser.serve());
+    setup.protect().await;
+    let beside = setup.beside().await;
+    let here = landed("t1", PAGE).to_string();
+    let page = observation("page", "t1", PAGE, "url: x\n\n@e1");
+    setup.look(&service).await;
+    let [fill, keys, click] = stepped();
+    let exchange = [
+        (fill, here.as_str()),
+        (check(), here.as_str()),
+        (keys, &here),
+        (click, &here),
+        (observe(true), &page),
+    ];
+    assert_eq!(
+        setup.browses(&service, STEPS, &exchange).await,
+        Ok(format!("All 3 steps ran.\n\n{page}"))
+    );
+
+    let task = setup.spawn(setup.turn, STEPS);
+    let call = service_call(&service, bot).await;
+    setup.screen_shown(3).await;
+    // Holds the engine between its first and second step.
+    let mut lock = setup.pool().begin().await.expect("begin");
+    sqlx::query("SELECT 1 FROM croffle.sessions WHERE id = $1 FOR UPDATE")
+        .bind(setup.session)
+        .execute(&mut *lock)
+        .await
+        .expect("lock the chat");
+    call.answer(&here, false, &[]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    setup.looks_in(&service, beside).await;
+    lock.commit().await.expect("unlock the chat");
+    let call = service_call(&service, bot).await;
+    assert_eq!(call.action, observe(false), "no second step");
+    call.answer(&page, false, &[]).await;
+    let answer = finished(task).await.expect("a report");
+    assert!(
+        answer.contains("1 of 3 steps ran.") && answer.ends_with(&page),
+        "{answer}"
+    );
+    setup.harness.finish().await;
+}
+
+/// An approval is for one action, so several in one call have none to get.
+#[tokio::test]
+async fn steps_are_refused_where_each_action_is_approved() {
+    let setup = Setup::start().await;
+    let (device, service) = (setup.device.id, setup.browser.serve());
+    let answer = setup.execute(STEPS).await.expect("a reason");
+    assert!(
+        answer.starts_with("error: ") && answer.contains("one at a time"),
+        "{answer}"
+    );
+    service.idle().await;
+    assert_eq!(
+        setup.log().await,
+        [
+            entry("ai_tool", 0, device, "/browser steps"),
+            entry("error", 0, device, "invalid"),
+        ]
+    );
+    setup.harness.finish().await;
+}
+
+/// A page behind a dialog was not shown, so its refs are not known either.
+#[tokio::test]
+async fn a_dialog_after_an_action_is_no_look_at_the_page() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    let open = format!(r#"/browser {{"type":"open","url":"{PAGE}"}}"#);
+    let mut state = landed("t1", PAGE);
+    state["note"] = "a dialog is open".into();
+    let opened = state.to_string();
+    state["observed"] = "page".into();
+    let hidden = format!("{state}\n\nThe page cannot be read while the dialog is open.");
+    let resume = json!({ "type": "resume", "url": PAGE });
+    let exchange = [(resume, opened.as_str()), (observe(false), &hidden)];
+    let answer = setup.browses(&service, &open, &exchange).await;
+    assert_eq!(answer, Ok(hidden));
+    conflicts(setup.execute(CLICK).await);
+
+    let here = landed("t1", PAGE).to_string();
+    let page = observation("page", "t1", PAGE, "url: x\n\n@e1");
+    let escape = json!({ "type": "press", "key": "Escape" });
+    let exchange = [(escape, here.as_str()), (observe(false), &page)];
+    let press = r#"/browser {"type":"press","key":"Escape"}"#;
+    assert_eq!(setup.browses(&service, press, &exchange).await, Ok(page));
+    setup.harness.finish().await;
+}
+
+/// Pixels are those of a screenshot of the page as it is.
+#[tokio::test]
+async fn a_click_at_a_pixel_needs_a_screenshot_of_the_same_page() {
+    const AT: &str = r#"/browser {"type":"click_at","x":3,"y":4}"#;
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (bot, service) = (setup.bot, setup.browser.serve());
+    let here = landed("t1", PAGE).to_string();
+    let changes = observation("changes", "t1", PAGE, "Text that appeared:\nhi");
+    let shoot = async || {
+        let task = setup.spawn_output(r#"/browser {"type":"screenshot"}"#);
+        let call = service_call(&service, bot).await;
+        call.answer("{}", false, &png()).await;
+        finished(task).await.expect("screenshot");
+    };
+    let point = json!({ "type": "pointer", "x": 3, "y": 4 });
+
+    setup.look(&service).await;
+    let refused = setup.execute(AT).await.expect("a reason");
+    assert!(
+        refused.starts_with("error: conflict.") && refused.contains("take a screenshot"),
+        "{refused}"
+    );
+    shoot().await;
+    // It holds while nothing on the page changed.
+    let same = observation("same", "t1", PAGE, "Nothing on the page changed.");
+    for answer in [&same, &changes] {
+        let exchange = [(point.clone(), here.as_str()), (observe(true), answer)];
+        let seen = setup.browses(&service, AT, &exchange).await;
+        assert_eq!(seen.as_ref(), Ok(answer));
+    }
+    conflicts(setup.execute(AT).await);
+    // A snapshot is asked for after a look, and may follow another page's.
+    shoot().await;
+    setup.look(&service).await;
+    conflicts(setup.execute(AT).await);
+    shoot().await;
+    let scroll = r#"/browser {"type":"scroll","delta":9}"#;
+    let sent = json!({ "type": "scroll", "delta": 9 });
+    // What a browser reads does not tell where the page was scrolled to.
+    let exchange = [(sent, here.as_str()), (observe(true), &same)];
+    let scrolled = setup.browses(&service, scroll, &exchange).await;
+    assert!(
+        scrolled.is_ok_and(|text| text.contains("Scrolled; no new content")
+            && !text.contains("Nothing on the page changed"))
+    );
+    conflicts(setup.execute(AT).await);
+    service.idle().await;
+    setup.harness.finish().await;
+}
+
+/// A receipt can look like a sign-in code. Withholding it must not hide that
+/// the purchase went through, or the bot makes another.
+#[tokio::test]
+async fn a_page_that_looks_like_a_credential_does_not_hide_that_the_action_worked() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    setup.look(&service).await;
+    let here = landed("t1", PAGE).to_string();
+    let receipt = "Thank you\nAuthorization code\nWDJB-MJHT";
+    let page = observation("page", "t1", PAGE, receipt);
+    let click = json!({ "type": "click", "ref": "@e1" });
+    let exchange = [(click, here.as_str()), (observe(true), &page)];
+    let answer = setup.browses(&service, CLICK, &exchange).await;
+    let answer = answer.expect("the click worked");
+    let (state, body) = answer.split_once("\n\n").expect("a state and a page");
+    let mut told = landed("t1", PAGE);
+    told["observed"] = "page".into();
+    assert_eq!(serde_json::from_str::<Value>(state).ok(), Some(told));
+    assert!(
+        !body.contains("WDJB") && body.contains("withheld"),
+        "{body}"
+    );
+
+    let [fill, keys, click] = stepped();
+    let exchange = [
+        (fill, here.as_str()),
+        (check(), here.as_str()),
+        (keys, &here),
+        (click, &here),
+        (observe(true), &page),
+    ];
+    let answer = setup.browses(&service, STEPS, &exchange).await;
+    let answer = answer.expect("the steps ran");
+    assert!(
+        answer.starts_with(&format!("All 3 steps ran.\n\n{state}\n\n")) && !answer.contains("WDJB"),
+        "{answer}"
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_later_part_of_a_snapshot_does_not_renew_the_refs_of_its_start() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    setup.protect().await;
+    let beside = setup.beside().await;
+    setup.look(&service).await;
+    setup.looks_in(&service, beside).await;
+    let rest = json!({ "type": "snapshot", "offset": 20_480 });
+    let action = format!("/browser {rest}");
+    let answer = setup.browses(&service, &action, &[(rest, "@e9")]).await;
+    assert_eq!(answer, Ok("@e9".to_owned()));
+    conflicts(setup.execute(CLICK).await);
+    service.idle().await;
+    setup.harness.finish().await;
+}
+
+/// The browser gives up on an action it may have begun.
+#[tokio::test]
+async fn an_action_that_ran_out_of_time_may_still_have_had_an_effect() {
+    const SLOW: &str = "error: the browser did not finish in time; look at it again";
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    setup.look(&service).await;
+    let wait = r#"/browser {"type":"wait","ms":5}"#;
+    for (action, sent, answer, perhaps) in [
+        (wait, json!({ "type": "wait", "ms": 5 }), SLOW, false),
+        (
+            CLICK,
+            json!({ "type": "click", "ref": "@e1" }),
+            "error: that element is covered",
+            false,
+        ),
+        (
+            r#"/browser {"type":"press","key":"Enter"}"#,
+            json!({ "type": "press", "key": "Enter" }),
+            SLOW,
+            true,
+        ),
+    ] {
+        let failed = setup.browses(&service, action, &[(sent, answer)]).await;
+        let failed = failed.expect("a failure");
+        assert!(failed.starts_with(answer), "{failed}");
+        assert_eq!(
+            failed.contains("may still have had an effect"),
+            perhaps,
+            "{failed}"
+        );
+    }
+    setup.harness.finish().await;
+}
+
+/// `unauthorized` would say that nothing was done.
+#[tokio::test]
+async fn an_action_sent_before_its_device_was_revoked_may_have_been_done() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (bot, service) = (setup.bot, setup.browser.serve());
+    setup.look(&service).await;
+    let task = setup.spawn(setup.turn, CLICK);
+    let call = service_call(&service, bot).await;
+    setup.screen_shown(2).await;
+    Auth::new(setup.pool().clone())
+        .revoke(setup.device.id)
+        .await
+        .expect("revoke the turn's device");
+    call.answer(&landed("t1", PAGE).to_string(), false, &[])
+        .await;
+    let answer = finished(task).await.expect("an answer");
+    assert!(
+        answer.starts_with("error: outcome unknown.") && !answer.contains("example.com"),
+        "{answer}"
+    );
+    assert_eq!(setup.execute(CLICK).await, Err(Fault::Unauthorized));
+    service.idle().await;
+    setup.harness.finish().await;
+}
+
+/// A call let through on Auto waits for the user, who sets Manual meanwhile.
+#[tokio::test]
+async fn an_action_that_waited_follows_the_approval_setting_of_now() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (device, other, bot) = (setup.device.id, setup.other.id, setup.bot);
+    let (node, mut link) = browser_node(&setup, 4).await;
+    let snapshot = on(node, SNAPSHOT);
+    let page = format!("url: {PAGE}\n\n@e1 @e2");
+    let task = setup.spawn(setup.turn, &snapshot);
+    let (id, _) = browser_task(&mut link, bot).await;
+    link.answer(id, &page, false).await;
+    assert_eq!(finished(task).await, Ok(page.clone()));
+
+    let mut viewer = Viewer::open(&setup, Target::Node(node)).await;
+    viewer.ask("take").await;
+    let steps = setup.spawn(setup.turn, &on(node, STEPS));
+    let look = setup.spawn(setup.turn, &snapshot);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!steps.is_finished() && !look.is_finished());
+    setup.store_approvals(bot, &["computer"]).await;
+    viewer.ask("release").await;
+
+    let answer = finished(steps).await.expect("a reason");
+    assert!(answer.contains("one at a time"), "{answer}");
+    let asked = setup.pending(setup.turn, 0).await;
+    assert!(!look.is_finished(), "nothing is sent before the decision");
+    assert_eq!(setup.screens().await.len(), 1);
+    assert_eq!(setup.chat.decide(other, asked, true).await, Ok(None));
+    let (id, action) = browser_task(&mut link, bot).await;
+    assert_eq!(action, json!({ "type": "snapshot" }));
+    link.answer(id, &page, false).await;
+    assert_eq!(finished(look).await, Ok(page));
+    let log = setup.log().await;
+    let screen = format!("{}:{node}:browser", setup.turn);
+    for expected in [
+        entry("error", 0, device, "invalid"),
+        entry("error", 0, device, "conflict"),
+        entry("approval_requested", asked, device, &snapshot),
+    ] {
+        let count = log.iter().filter(|event| **event == expected).count();
+        assert_eq!(count, 1, "{expected:?} in {log:?}");
+    }
+    assert!(log.ends_with(&[
+        entry("approval_approved", asked, other, ""),
+        entry(AI_SCREEN, 0, other, &screen),
+        entry("result", asked, other, BROWSED),
+    ]));
+    setup.harness.finish().await;
+}
+
+/// Also where no profile is protected: the user may have scrolled the page.
+#[tokio::test]
+async fn a_screenshot_from_before_the_user_had_control_is_used_up() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let bot = setup.bot;
+    let (node, mut link) = browser_node(&setup, 4).await;
+    let task = setup.spawn_output(&on(node, r#"/browser {"type":"screenshot"}"#));
+    let (id, _) = browser_task(&mut link, bot).await;
+    link.answer_with(id, "{}", false, png()).await;
+    finished(task).await.expect("screenshot");
+    let mut viewer = Viewer::open(&setup, Target::Node(node)).await;
+    viewer.ask("take").await;
+    viewer.ask("release").await;
+    let task = setup.spawn(setup.turn, &on(node, r#"/browser {"type":"tabs"}"#));
+    let (id, _) = browser_task(&mut link, bot).await;
+    link.answer(id, "0 (active): Form", false).await;
+    finished(task).await.expect("tabs");
+    let at = on(node, r#"/browser {"type":"click_at","x":3,"y":4}"#);
+    conflicts(setup.execute(&at).await);
+    setup.harness.finish().await;
+}
+
+/// After a secure fill a snapshot names only the site, an action the page.
+#[tokio::test]
+async fn steps_run_on_after_a_snapshot_that_names_only_the_site() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    let limited = "url: https://example.com\n\nSecure fill: page text and input values hidden.";
+    let look = [(json!({ "type": "snapshot" }), limited)];
+    let looked = setup.browses(&service, SNAPSHOT, &look).await;
+    assert_eq!(looked, Ok(limited.to_owned()));
+    let here = landed("t1", PAGE).to_string();
+    let page = observation("page", "t1", PAGE, limited);
+    let [fill, keys, click] = stepped();
+    let exchange = [
+        (fill, here.as_str()),
+        (check(), here.as_str()),
+        (keys, &here),
+        (click, &here),
+        (observe(true), &page),
+    ];
+    let answer = setup.browses(&service, STEPS, &exchange).await;
+    assert_eq!(answer, Ok(format!("All 3 steps ran.\n\n{page}")));
+    setup.harness.finish().await;
+}
+
+/// Whatever a browser answers in one page reaches the agent to its last line,
+/// which names the next one.
+#[tokio::test]
+async fn a_long_page_arrives_whole() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (bot, service) = (setup.bot, setup.browser.serve());
+    let more = "\n[more: use offset 20400]";
+    let mut long = format!("url: {PAGE}\n\n");
+    while long.len() + more.len() < 20 * 1024 {
+        long.push_str("- link \"Next\" [ref=e1]\n");
+    }
+    long.push_str(more);
+    let read = r#"/browser {"type":"read"}"#;
+    for (action, sent) in [
+        (SNAPSHOT, json!({ "type": "snapshot" })),
+        (read, json!({ "type": "read" })),
+    ] {
+        let answer = setup.browses(&service, action, &[(sent, &long)]).await;
+        assert!(answer.is_ok_and(|text| text == long), "{action}");
+    }
+    let here = landed("t1", PAGE).to_string();
+    let page = observation("page", "t1", PAGE, &long);
+    let click = json!({ "type": "click", "ref": "@e1" });
+    let exchange = [(click, here.as_str()), (observe(true), &page)];
+    let answer = setup.browses(&service, CLICK, &exchange).await;
+    assert!(answer.is_ok_and(|text| text == page), "a look");
+    let [fill, keys, click] = stepped();
+    let exchange = [
+        (fill, here.as_str()),
+        (check(), here.as_str()),
+        (keys, &here),
+        (click, &here),
+        (observe(true), &page),
+    ];
+    let answer = setup.browses(&service, STEPS, &exchange).await;
+    let whole = format!("All 3 steps ran.\n\n{page}");
+    assert!(answer.is_ok_and(|text| text == whole), "steps");
+
+    let (node, mut link) = browser_node(&setup, 4).await;
+    let task = setup.spawn(setup.turn, &on(node, SNAPSHOT));
+    let (id, _) = browser_task(&mut link, bot).await;
+    link.answer(id, &long, false).await;
+    assert!(finished(task).await.is_ok_and(|text| text == long));
+    setup.harness.finish().await;
+}
+
+/// `body` in a run of steps that begins with a click, which may lead to
+/// another page.
+fn after_a_click(body: &str) -> String {
+    format!(
+        r#"/browser {{"type":"steps","steps":[{{"type":"click","ref":"@e1"}},{body},{{"type":"press","key":"Enter"}}]}}"#
+    )
+}
+
+/// The answer to a click still names the page it was on. No step may type on
+/// the page it led to, which nobody has looked at.
+#[tokio::test]
+async fn steps_learn_where_a_click_led_before_the_next_one() {
+    const TYPED: &str = r#"{"type":"type","text":"hi"}"#;
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    // In a protected profile the waits count as the turn's own calls.
+    setup.protect().await;
+    let next = "https://example.com/next";
+    let here = landed("t1", PAGE).to_string();
+    let there = landed("t1", next).to_string();
+    let page = observation("page", "t1", next, "url: x\n\nWelcome");
+    let click = json!({ "type": "click", "ref": "@e1" });
+    let settle = json!({ "type": "wait", "ms": 300 });
+    let keys = json!({ "type": "keys", "text": "hi" });
+    let enter = json!({ "type": "press", "key": "Enter" });
+    let typing = after_a_click(TYPED);
+    let moved = |done: usize, rest: &str| {
+        format!(
+            "{done} of 3 steps ran. The page changed, and the rest was planned for the one \
+             before. {rest} not sent.\n\n{page}"
+        )
+    };
+
+    setup.look(&service).await;
+    let exchange = [
+        (click.clone(), here.as_str()),
+        (settle.clone(), &there),
+        (observe(true), &page),
+    ];
+    let answer = setup.browses(&service, &typing, &exchange).await;
+    assert_eq!(answer, Ok(moved(1, "Steps 2 to 3 were")));
+
+    // Where the page stays, the run goes on, without a wait after the last.
+    setup.look(&service).await;
+    let exchange = [
+        (click.clone(), here.as_str()),
+        (settle.clone(), &here),
+        (keys, &here),
+        (check(), &here),
+        (enter.clone(), &here),
+        (observe(true), &page),
+    ];
+    let answer = setup.browses(&service, &typing, &exchange).await;
+    assert_eq!(answer, Ok(format!("All 3 steps ran.\n\n{page}")));
+
+    // A wait of the run's own takes its place and is compared all the same.
+    setup.look(&service).await;
+    let exchange = [
+        (click.clone(), here.as_str()),
+        (json!({ "type": "wait", "text": "Welcome" }), &there),
+        (observe(true), &page),
+    ];
+    let waiting = after_a_click(r#"{"type":"wait","text":"Welcome"}"#);
+    let answer = setup.browses(&service, &waiting, &exchange).await;
+    assert_eq!(answer, Ok(moved(2, "Step 3 was")));
+
+    // An older browser cannot wait, and is asked once.
+    setup.look(&service).await;
+    let twice = after_a_click(r#"{"type":"press","key":"Tab"}"#);
+    let exchange = [
+        (click.clone(), here.as_str()),
+        (settle.clone(), "error: unknown action type"),
+        (json!({ "type": "press", "key": "Tab" }), &here),
+        (enter, &here),
+        (observe(true), "error: unknown action type"),
+    ];
+    unseen(
+        setup.browses(&service, &twice, &exchange).await,
+        &format!("All 3 steps ran.\n\n{here}"),
+    );
+
+    // Any other failure leaves open where the next step would go.
+    setup.look(&service).await;
+    let exchange = [
+        (click, here.as_str()),
+        (settle, "error: the browser did not finish in time"),
+        (observe(true), &page),
+    ];
+    let answer = setup.browses(&service, &typing, &exchange).await;
+    let answer = answer.expect("a report");
+    assert!(
+        answer.starts_with("1 of 3 steps ran. The browser did not answer where it is now.")
+            && answer.ends_with(&page),
+        "{answer}"
+    );
+    service.idle().await;
+    setup.harness.finish().await;
+}
+
+/// Enter must never press a button of a page that opened under it, however
+/// late that page came.
+#[tokio::test]
+async fn no_key_is_pressed_on_a_page_that_steps_were_not_planned_for() {
+    const KEYS: &str = r#"/browser {"type":"steps","steps":[{"type":"click","ref":"@e1"},{"type":"press","key":"Enter"},{"type":"fill","ref":"@e2","text":"a"},{"type":"press","key":"Tab"}]}"#;
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    let pay = "https://example.com/pay";
+    let here = landed("t1", PAGE).to_string();
+    let there = landed("t1", pay).to_string();
+    let page = observation("page", "t1", pay, "url: x\n\nPay 500");
+    let run = [
+        (json!({ "type": "click", "ref": "@e1" }), &here),
+        (json!({ "type": "wait", "ms": 300 }), &here),
+        (json!({ "type": "press", "key": "Enter" }), &here),
+        (json!({ "type": "wait", "ms": 300 }), &here),
+        (json!({ "type": "fill", "ref": "@e2", "text": "a" }), &here),
+        (check(), &here),
+        (json!({ "type": "press", "key": "Tab" }), &here),
+    ];
+    // The page comes up at one of the looks between the steps.
+    for (at, done) in [(1, 1), (3, 2), (5, 3)] {
+        setup.look(&service).await;
+        let mut exchange: Vec<_> = run[..at]
+            .iter()
+            .map(|(sent, answer)| (sent.clone(), answer.as_str()))
+            .collect();
+        exchange.push((run[at].0.clone(), &there));
+        exchange.push((observe(true), &page));
+        let answer = setup.browses(&service, KEYS, &exchange).await;
+        let answer = answer.expect("a report");
+        assert!(
+            answer.starts_with(&format!("{done} of 4 steps ran. The page changed,")),
+            "{answer}"
+        );
+    }
+
+    // Or before the first of them, which then is not sent either.
+    setup.look(&service).await;
+    let keys = r#"/browser {"type":"steps","steps":[{"type":"press","key":"Enter"},{"type":"press","key":"Tab"}]}"#;
+    let exchange = [(check(), there.as_str()), (observe(true), &page)];
+    let answer = setup.browses(&service, keys, &exchange).await;
+    let answer = answer.expect("a report");
+    assert!(
+        answer.starts_with("error: 0 of 2 steps ran. The page changed,")
+            && answer.contains("Steps 1 to 2 were not sent."),
+        "{answer}"
+    );
+    // Nor does one accept a dialog that came up meanwhile.
+    setup.look(&service).await;
+    let blocked = "error: a dialog is open on the page; press Enter to accept it";
+    let exchange = [(check(), blocked), (observe(true), &page)];
+    let answer = setup.browses(&service, keys, &exchange).await;
+    assert!(answer.is_ok_and(|text| text.contains("0 of 2 steps ran. A dialog is open.")));
+    let last = setup.events().await.pop();
+    assert_eq!(last, Some(("result".to_owned(), BROWSE_FAILED.to_owned())));
+    service.idle().await;
+    setup.harness.finish().await;
+}
+
+/// A dialog only stands in front of the page: once it is answered, the turn
+/// is told what that changed.
+#[tokio::test]
+async fn an_answered_dialog_tells_what_it_changed() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    setup.protect().await;
+    setup.look(&service).await;
+    let mut state = landed("t1", PAGE);
+    state["note"] = "a dialog is open".into();
+    let clicked = state.to_string();
+    state["observed"] = "page".into();
+    let hidden = format!("{state}\n\nThe page cannot be read while the dialog is open.");
+    let click = json!({ "type": "click", "ref": "@e1" });
+    let exchange = [(click.clone(), clicked.as_str()), (observe(true), &hidden)];
+    let answer = setup.browses(&service, CLICK, &exchange).await;
+    assert_eq!(answer, Ok(hidden));
+    conflicts(setup.execute(CLICK).await);
+
+    let here = landed("t1", PAGE).to_string();
+    let deleted = "Text that appeared:\nDeleted everything";
+    let changes = observation("changes", "t1", PAGE, deleted);
+    let press = r#"/browser {"type":"press","key":"Enter"}"#;
+    let enter = json!({ "type": "press", "key": "Enter" });
+    for (action, sent) in [(press, enter), (CLICK, click)] {
+        let exchange = [(sent, here.as_str()), (observe(true), &changes)];
+        let answer = setup.browses(&service, action, &exchange).await;
+        assert_eq!(answer, Ok(changes.clone()), "{action}");
+    }
     setup.harness.finish().await;
 }

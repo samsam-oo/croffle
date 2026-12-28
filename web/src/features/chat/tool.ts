@@ -163,6 +163,46 @@ const BROWSER: Readonly<Record<string, Phrase>> = {
     "Clicked on the web page",
     "Click on the web page",
   ),
+  click_at: phrase(
+    "Clicking on the web page",
+    "Clicked on the web page",
+    "Click on the web page",
+  ),
+  hover: phrase(
+    "Pointing at the web page",
+    "Pointed at the web page",
+    "Point at the web page",
+  ),
+  check: phrase(
+    "Ticking a box on the web page",
+    "Ticked a box on the web page",
+    "Tick a box on the web page",
+  ),
+  uncheck: phrase(
+    "Unticking a box on the web page",
+    "Unticked a box on the web page",
+    "Untick a box on the web page",
+  ),
+  select: phrase(
+    "Choosing an option on the web page",
+    "Chose an option on the web page",
+    "Choose an option on the web page",
+  ),
+  type: phrase(
+    "Typing on the web page",
+    "Typed on the web page",
+    "Type on the web page",
+  ),
+  wait: phrase(
+    "Waiting for the web page",
+    "Waited for the web page",
+    "Wait for the web page",
+  ),
+  steps: phrase(
+    "Working on the web page",
+    "Worked on the web page",
+    "Work on the web page",
+  ),
   fill: phrase(
     "Filling in a field on the web page",
     "Filled in a field on the web page",
