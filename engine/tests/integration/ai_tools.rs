@@ -75,6 +75,8 @@ mod shell_tools;
 mod skill_tools;
 #[path = "task_tools.rs"]
 mod task_tools;
+#[path = "vault.rs"]
+mod vault;
 
 /// Longest wait for one frame or state change.
 const WAIT: Duration = Duration::from_secs(15);
@@ -120,12 +122,19 @@ impl Setup {
     }
 
     async fn start_in(mode: ApprovalMode) -> Self {
+        Self::start_with(
+            mode,
+            Ai::new(std::env::temp_dir().join("croffle-ai-unused")),
+        )
+        .await
+    }
+
+    async fn start_with(mode: ApprovalMode, ai: Ai) -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         croffle_engine::db::migrate(&pool)
             .await
             .expect("migrate test database");
-        let ai = Ai::new(std::env::temp_dir().join("croffle-ai-unused"));
         let browser = BrowserHome::new();
         let hub = browser.hub();
         let state =

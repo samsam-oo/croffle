@@ -482,6 +482,48 @@ impl BrowserService {
     }
 
     async fn accept(&self) -> BrowserCall {
+        let (request, stream) = self.read_call().await;
+        let arguments = &request["params"]["arguments"];
+        let bot = arguments["bot_id"].as_i64().expect("bot ID");
+        let action = arguments["action"].clone();
+        assert!(
+            request
+                == json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "browser",
+                        "arguments": { "bot_id": bot, "action": action },
+                    },
+                }),
+            "unexpected browser call"
+        );
+        BrowserCall {
+            bot,
+            action,
+            stream,
+        }
+    }
+
+    /// A secure form uses a separate RPC, not a model-visible browser action.
+    /// Never print its arguments on a mismatch.
+    pub async fn submission(&self, arguments: &Value, failure: Option<&str>) {
+        let (request, stream) = tokio::time::timeout(RESPONSE_TIMEOUT, self.read_call())
+            .await
+            .expect("secure form in time");
+        assert!(
+            request
+                == json!({
+                    "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                    "params":{"name":"submit_secrets", "arguments":arguments}
+                }),
+            "unexpected browser submission"
+        );
+        answer_browser(stream, failure.unwrap_or_default(), failure.is_some(), &[]).await;
+    }
+
+    async fn read_call(&self) -> (Value, UnixStream) {
         loop {
             let (mut stream, _) = self.listener.accept().await.expect("accept a call");
             let len = match stream.read_u32().await {
@@ -496,26 +538,7 @@ impl BrowserService {
                 .await
                 .expect("read the whole request");
             let request: Value = serde_json::from_slice(&request).expect("request is JSON");
-            let arguments = &request["params"]["arguments"];
-            let bot = arguments["bot_id"].as_i64().expect("bot ID");
-            let action = arguments["action"].clone();
-            assert_eq!(
-                request,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "browser",
-                        "arguments": { "bot_id": bot, "action": action },
-                    },
-                })
-            );
-            return BrowserCall {
-                bot,
-                action,
-                stream,
-            };
+            return (request, stream);
         }
     }
 }
@@ -530,18 +553,22 @@ pub struct BrowserCall {
 impl BrowserCall {
     /// Answers `text`, as a failure of the tool if `failed`, and `image`,
     /// empty for none.
-    pub async fn answer(mut self, text: &str, failed: bool, image: &[u8]) {
-        let reply = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": { "content": [{ "type": "text", "text": text }], "isError": failed },
-        })
-        .to_string();
-        for part in [reply.as_bytes(), image] {
-            let len = u32::try_from(part.len()).expect("answer length");
-            self.stream.write_u32(len).await.expect("send length");
-            self.stream.write_all(part).await.expect("send answer");
-        }
+    pub async fn answer(self, text: &str, failed: bool, image: &[u8]) {
+        answer_browser(self.stream, text, failed, image).await;
+    }
+}
+
+async fn answer_browser(mut stream: UnixStream, text: &str, failed: bool, image: &[u8]) {
+    let reply = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": { "content": [{ "type": "text", "text": text }], "isError": failed },
+    })
+    .to_string();
+    for part in [reply.as_bytes(), image] {
+        let len = u32::try_from(part.len()).expect("answer length");
+        stream.write_u32(len).await.expect("send length");
+        stream.write_all(part).await.expect("send answer");
     }
 }
 

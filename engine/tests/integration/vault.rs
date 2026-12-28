@@ -1,0 +1,625 @@
+//! `/secrets` from a live private turn, through paired HTTP devices and the
+//! default browser's service socket. Only the browser may see the inputs.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
+use croffle_engine::{ai, secrets};
+
+use super::*;
+use crate::accounts::{self, Device};
+use crate::support::{self, BrowserService, RawResponse};
+
+#[path = "vault/control.rs"]
+mod control;
+#[path = "vault/flow.rs"]
+mod flow;
+#[path = "vault/passkey.rs"]
+mod passkey;
+#[path = "vault/session.rs"]
+mod session;
+
+const VAULT: &str = "/api/vault";
+const REQUESTS: &str = "/api/vault/requests";
+const SITE: &str = "https://signin.example.com";
+const BINDING: &str = "0123456789abcdef0123456789abcdef";
+const ONCE: &str = "test-only-disposable-value";
+const SAVED: &str = "test-only-retained-value";
+const TOKEN: &str = "test-only-provider-token";
+const REFERENCE: &str = "op://example-vault/example-login/example-password";
+const PRIVATE: [&str; 4] = [ONCE, SAVED, TOKEN, REFERENCE];
+
+fn private_free(text: &str) {
+    assert!(
+        PRIVATE.iter().all(|value| !text.contains(value)),
+        "private input leaked"
+    );
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os(ai::HOME).expect("private AI home"))
+}
+
+/// Both engine keys and provider configuration are process-wide. Keep each
+/// test in a separate process with no access to an operator's real provider.
+async fn isolated(test: &str, run: impl AsyncFnOnce(&Setup)) {
+    const CHILD: &str = "CROFFLE_TEST_VAULT";
+    if std::env::var_os(CHILD).is_some() {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .init();
+        let mut setup = Setup::start_with(ApprovalMode::Auto, Ai::new(home())).await;
+        secrets::initialize(setup.pool()).await.expect("engine key");
+        // Unlike ordinary browser calls, a secure request needs a turn
+        // linked to this device's actual private message.
+        let event = |kind: &str, text: String| v1::Event {
+            kind: kind.to_owned(),
+            bot_id: setup.bot,
+            session_id: setup.session,
+            text,
+            ..v1::Event::default()
+        };
+        let user = setup
+            .events
+            .append(setup.device.id, event("user", "Sign in".into()))
+            .await
+            .expect("ask to sign in");
+        setup.turn = setup
+            .events
+            .append(
+                setup.device.id,
+                event("ai_started", user.cursor.to_string()),
+            )
+            .await
+            .expect("linked turn")
+            .cursor;
+        setup.update(setup.turn, false, HOUR).await;
+        run(&setup).await;
+        crate::fakes::assert_no_secret(setup.pool(), &[], &PRIVATE).await;
+        accounts::finish(setup.harness).await;
+        return;
+    }
+    let temp = tempfile::tempdir().expect("private engine directory");
+    let program = temp.path().join("op");
+    fs::write(&program, "#!/bin/sh\n: > \"$0.called\"\nexit 1\n").expect("write provider probe");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("executable probe");
+    let (_, module) = module_path!().split_once("::").expect("crate prefix");
+    let name = format!("{module}::{test}");
+    let mut command = tokio::process::Command::new(std::env::current_exe().expect("test binary"));
+    command
+        .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .env(ai::HOME, temp.path().join("ai"))
+        .env_remove(secrets::KEY_VAR)
+        .env(
+            "CROFFLE_VAULT_PROVIDERS",
+            json!([{"kind":"op", "program":program}]).to_string(),
+        )
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(120), command.output())
+        .await
+        .expect("child test ends in time")
+        .expect("run child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    private_free(&stdout);
+    private_free(&stderr);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "child test failed:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        !program.with_extension("called").exists(),
+        "provider was invoked without a fill"
+    );
+}
+
+async fn request(
+    setup: &Setup,
+    key: Option<&str>,
+    path: &str,
+    body: Option<&Value>,
+) -> RawResponse {
+    let header = key.map(|key| format!("Authorization: Bearer {key}"));
+    let mut headers: Vec<_> = header.as_deref().into_iter().collect();
+    let addr = setup.harness.addr();
+    let response = if let Some(body) = body {
+        headers.push("Content-Type: application/json");
+        support::request_with_body(addr, "POST", path, &headers, &body.to_string()).await
+    } else {
+        support::request(addr, "GET", path, &headers).await
+    };
+    private_free(&response.body);
+    response.assert_security_headers();
+    response
+}
+
+async fn device(setup: &Setup, path: &str, body: Option<&Value>) -> Value {
+    let response = request(setup, Some(&setup.device.key), path, body).await;
+    assert_eq!(response.status, 200, "{path}: {}", response.body);
+    serde_json::from_str(&response.body).expect("JSON response")
+}
+
+async fn denied(setup: &Setup, key: &str, path: &str, body: &Value) {
+    let response = request(setup, Some(key), path, Some(body)).await;
+    assert!(
+        (400..500).contains(&response.status),
+        "{path}: {}",
+        response.status
+    );
+}
+
+fn password() -> Value {
+    json!({"id":"password", "kind":"password", "label":"Password"})
+}
+
+struct Form {
+    call: JoinHandle<Result<String, Fault>>,
+    id: Value,
+}
+
+async fn snapshot(setup: &Setup, service: &BrowserService, binding: &str) {
+    let call = setup.spawn(setup.turn, r#"/browser {"type":"snapshot"}"#);
+    let browser = service.next().await;
+    assert_eq!(browser.bot, setup.bot);
+    assert_eq!(browser.action, json!({"type":"snapshot"}));
+    let header = json!({
+        "binding":binding, "origin":SITE,
+        "targets":[{"form":0, "target":"password", "type":"password"}]
+    });
+    browser
+        .answer(
+            &format!("Croffle-private-form/1 {header}\nurl: {SITE}/"),
+            false,
+            &[],
+        )
+        .await;
+    let shown = finished(call).await.expect("browser snapshot");
+    assert!(shown.contains("Secure form targets: ") && !shown.contains(binding));
+}
+
+impl Form {
+    async fn open(
+        setup: &Setup,
+        service: &BrowserService,
+        allow_save: bool,
+        item: Option<&Value>,
+    ) -> Self {
+        snapshot(setup, service, BINDING).await;
+        let mut field = password();
+        field["target"] = json!("password");
+        let mut prompt =
+            json!({"op":"request", "title":"Sign in", "origin":SITE, "fields":[field]});
+        if allow_save {
+            prompt["allow_save"] = json!(true);
+        }
+        if let Some(id) = item {
+            prompt["item_id"] = id.clone();
+        }
+        let call = setup.spawn(setup.turn, &format!("/secrets {prompt}"));
+        let form = tokio::time::timeout(WAIT, async {
+            loop {
+                let mut open = device(setup, REQUESTS, None).await;
+                if let Some(form) = open["requests"].as_array_mut().expect("requests").pop() {
+                    return form;
+                }
+                assert!(!call.is_finished(), "tool ended before showing the form");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("form in time");
+        assert_eq!(form["session"], setup.session);
+        assert_eq!(form["bot"], setup.bot);
+        assert_eq!(form["origin"], SITE);
+        assert_eq!(form["fields"], prompt["fields"]);
+        assert_eq!(form["allow_save"], allow_save);
+        assert_eq!(form["item_id"], prompt["item_id"]);
+        if let Some(id) = item {
+            assert_eq!(&form["items"][0]["id"], id);
+        }
+        assert!(form["id"].as_str().is_some_and(|id| !id.is_empty()));
+        Self {
+            call,
+            id: form["id"].clone(),
+        }
+    }
+
+    fn manual(&self, value: &str) -> Value {
+        json!({"id":self.id, "action":"submit", "values":{"password":value}})
+    }
+
+    async fn submit(self, setup: &Setup, service: &BrowserService, body: &Value, expected: &str) {
+        let args = json!({"bot_id":setup.bot, "origin":SITE, "binding":BINDING, "inputs":[["password",expected]]});
+        let (response, ()) = tokio::join!(
+            device(setup, REQUESTS, Some(body)),
+            service.submission(&args, None)
+        );
+        assert_eq!(response, json!({"ok":true}));
+        let text = finished(self.call).await.expect("completed form");
+        private_free(&text);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).expect("outcome"),
+            json!({"status":"submitted"})
+        );
+        assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
+    }
+}
+
+async fn sealed(setup: &Setup, count: usize) {
+    let files: Vec<String> = sqlx::query_scalar(
+        "SELECT generation FROM croffle.vault_entries WHERE generation IS NOT NULL",
+    )
+    .fetch_all(setup.pool())
+    .await
+    .expect("sealed generations");
+    assert_eq!(files.len(), count);
+    for generation in files {
+        let bytes = fs::read(home().join("vault").join(generation)).expect("sealed file");
+        assert!(!bytes.is_empty());
+        private_free(&String::from_utf8_lossy(&bytes));
+    }
+    if count > 0 {
+        crate::fakes::assert_no_secret(setup.pool(), &[], &PRIVATE).await;
+    }
+}
+
+/// The three write endpoints must reject credentials in the URL, insecure
+/// non-loopback hosts, cross-origin pages and oversized request bodies.
+#[tokio::test]
+async fn vault_writes_require_a_secure_origin_and_a_device() {
+    let setup = Setup::start().await;
+    let addr = setup.harness.addr();
+    for path in [VAULT, REQUESTS, "/api/vault/passkey"] {
+        for (key, status) in [(None, 401), (Some(setup.node.key.as_str()), 403)] {
+            assert_eq!(
+                request(&setup, key, path, Some(&json!({}))).await.status,
+                status
+            );
+        }
+        let bearer = format!("Authorization: Bearer {}", setup.device.key);
+        let insecure = format!(
+            "POST {path} HTTP/1.1\r\nHost: engine.example.com\r\nConnection: close\r\n{bearer}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+        );
+        support::send_raw(addr, insecure.as_bytes())
+            .await
+            .assert_json(403, r#"{"error":"forbidden"}"#);
+        let json = "Content-Type: application/json";
+        for (target, extra, status) in [
+            (format!("{path}?token=x"), "Content-Length: 0", 400),
+            (path.to_owned(), "Origin: https://other.example.com", 403),
+            (path.to_owned(), "Content-Length: 1048576", 413),
+        ] {
+            let response = support::request(addr, "POST", &target, &[&bearer, json, extra]).await;
+            assert_eq!(response.status, status, "{path}");
+            response.assert_security_headers();
+        }
+    }
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn one_shot_is_private_and_cannot_be_saved_or_replayed() {
+    isolated(
+        "one_shot_is_private_and_cannot_be_saved_or_replayed",
+        async |setup| {
+            let service = setup.browser.serve();
+            let owner = Device::owner(&setup.harness).await;
+            let member = owner.invite("bob").await;
+            let form = Form::open(setup, &service, false, None).await;
+            let mut body = form.manual(ONCE);
+            assert_eq!(member.get(REQUESTS).await["requests"], json!([]));
+            denied(setup, &member.key, REQUESTS, &body).await;
+            Auth::new(setup.pool().clone())
+                .revoke(setup.other.id)
+                .await
+                .expect("revoke device");
+            for path in [VAULT, REQUESTS] {
+                for (key, status) in [
+                    (None, 401),
+                    (Some(setup.node.key.as_str()), 403),
+                    (Some(setup.other.key.as_str()), 401),
+                ] {
+                    for payload in [None, Some(&body)] {
+                        let response = request(setup, key, path, payload).await;
+                        assert_eq!(response.status, status);
+                        assert!(!response.body.contains(form.id.as_str().expect("form ID")));
+                    }
+                }
+                let query = format!("{path}?extra=1");
+                assert_eq!(
+                    request(setup, Some(&setup.device.key), &query, None)
+                        .await
+                        .status,
+                    400
+                );
+            }
+            body["save"] = json!(true);
+            denied(setup, &setup.device.key, REQUESTS, &body).await;
+            assert_eq!(
+                device(setup, REQUESTS, None).await["requests"][0]["id"],
+                form.id
+            );
+            let body = form.manual(ONCE);
+            form.submit(setup, &service, &body, ONCE).await;
+            denied(setup, &setup.device.key, REQUESTS, &body).await;
+            assert_eq!(device(setup, VAULT, None).await["items"], json!([]));
+            sealed(setup, 0).await;
+            let directory = home().join("vault");
+            if directory.exists() {
+                assert!(
+                    fs::read_dir(directory)
+                        .expect("Vault directory")
+                        .next()
+                        .is_none()
+                );
+            }
+            let stale = Form::open(setup, &service, false, None).await;
+            setup.update(setup.turn, true, HOUR).await;
+            denied(setup, &setup.device.key, REQUESTS, &stale.manual(ONCE)).await;
+            assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
+            assert!(matches!(finished(stale.call).await, Err(Fault::Conflict)));
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn saving_needs_consent_and_edited_items_fill_without_revealing_values() {
+    isolated(
+        "saving_needs_consent_and_edited_items_fill_without_revealing_values",
+        async |setup| {
+            let service = setup.browser.serve();
+            let member = Device::owner(&setup.harness).await.invite("bob").await;
+            let form = Form::open(setup, &service, true, None).await;
+            let body = form.manual(ONCE);
+            form.submit(setup, &service, &body, ONCE).await;
+            assert_eq!(device(setup, VAULT, None).await["items"], json!([]));
+            // Even explicit consent cannot persist a failed submission, and
+            // the browser's diagnostic must not be returned to the model.
+            let failed = Form::open(setup, &service, true, None).await;
+            let mut answer = failed.manual(ONCE);
+            answer["save"] = json!(true);
+            // A newer snapshot cannot retarget an outstanding request.
+            // The submitted binding must still be the original one, which
+            // the browser now refuses, with a diagnostic we must discard.
+            snapshot(setup, &service, &"a".repeat(32)).await;
+            let args = json!({"bot_id":setup.bot, "origin":SITE, "binding":BINDING, "inputs":[["password",ONCE]]});
+            let (response, ()) = tokio::join!(
+                device(setup, REQUESTS, Some(&answer)),
+                service.submission(&args, Some(ONCE))
+            );
+            assert_eq!(response, json!({"ok":true}));
+            let text = finished(failed.call).await.expect("fixed failure outcome");
+            private_free(&text);
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).expect("outcome"),
+                json!({"status":"failed"})
+            );
+            assert_eq!(device(setup, VAULT, None).await["items"], json!([]));
+            let form = Form::open(setup, &service, true, None).await;
+            let mut body = form.manual(SAVED);
+            body["save"] = json!(true);
+            form.submit(setup, &service, &body, SAVED).await;
+            let overview = device(setup, VAULT, None).await;
+            let mut item = overview["items"][0].clone();
+            assert_eq!(item["origin"], SITE);
+            assert_eq!(item["approval"], "ask");
+            assert_eq!(item["bots"], json!([setup.bot]));
+            assert_eq!(item["fields"], json!([password()]));
+            assert_eq!(member.get(VAULT).await["items"], json!([]));
+            denied(
+                setup,
+                &member.key,
+                VAULT,
+                &json!({"op":"delete_item", "id":item["id"]}),
+            )
+            .await;
+            sealed(setup, 1).await;
+            item["name"] = json!("Work sign-in");
+            let edit = json!({"op":"save_item", "epoch":overview["epoch"], "item":item, "values":{}});
+            let edited = device(setup, VAULT, Some(&edit)).await;
+            let id = &edited["items"][0]["id"];
+            assert_ne!(id, &item["id"]);
+            assert_eq!(edited["items"][0]["name"], "Work sign-in");
+            let form = Form::open(setup, &service, false, Some(id)).await;
+            let body = json!({"id":form.id, "action":"submit", "item_id":id, "once":true});
+            form.submit(setup, &service, &body, SAVED).await;
+            let delete = json!({"op":"delete_item", "id":id});
+            assert_eq!(
+                device(setup, VAULT, Some(&delete)).await["items"],
+                json!([])
+            );
+            sealed(setup, 0).await;
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn explicit_provider_references_do_not_trigger_sync() {
+    isolated(
+        "explicit_provider_references_do_not_trigger_sync",
+        async |setup| {
+            let provider = json!({"op":"save_provider", "epoch":0, "provider":{
+            "id":"", "name":"Work", "kind":"op", "node":null, "bots":[setup.bot],
+            "fields":[{"id":"token", "label":"Service account token", "kind":"api_key"}]
+        }, "values":{"token":TOKEN}});
+            let overview = device(setup, VAULT, Some(&provider)).await;
+            let provider = &overview["providers"][0]["id"];
+            assert!(provider.is_string());
+            assert_eq!(overview["items"], json!([]));
+            let item = json!({"op":"save_item", "epoch":0, "item":{
+            "id":"", "name":"Work login", "origin":SITE, "fields":[password()],
+            "bots":[setup.bot], "approval":"ask", "expires_at":null, "provider":provider
+        }, "values":{"password":REFERENCE}});
+            let saved = device(setup, VAULT, Some(&item)).await;
+            assert_eq!(&saved["items"][0]["provider"], provider);
+            let id = &saved["items"][0]["id"];
+            assert_eq!(device(setup, VAULT, None).await["items"], saved["items"]);
+            for (origin, visible) in [(SITE, true), ("https://other.example.com", false)] {
+                let search = json!({"op":"search", "origin":origin});
+                let found = setup
+                    .execute(&format!("/secrets {search}"))
+                    .await
+                    .expect("search");
+                private_free(&found);
+                let result: Value = serde_json::from_str(&found).expect("matching metadata");
+                if visible {
+                    assert_eq!(&result["items"][0]["id"], id);
+                } else {
+                    assert_eq!(result["items"], json!([]));
+                }
+            }
+            sealed(setup, 2).await;
+            let delete = json!({"op":"delete_item", "id":id});
+            assert_eq!(
+                device(setup, VAULT, Some(&delete)).await["items"],
+                json!([])
+            );
+            let delete = json!({"op":"delete_provider", "id":provider});
+            assert_eq!(
+                device(setup, VAULT, Some(&delete)).await["providers"],
+                json!([])
+            );
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn stale_edits_and_provider_retargeting_fail_closed() {
+    isolated(
+        "stale_edits_and_provider_retargeting_fail_closed",
+        async |setup| {
+            let key = &setup.device.key;
+            let mut template = json!({"op":"save_template", "epoch":0, "template":{
+                "id":"", "name":"Login", "fields":[password()]
+            }});
+            let first = device(setup, VAULT, Some(&template)).await;
+            template["template"] = first["templates"][0].clone();
+            template["template"]["name"] = json!("Work login");
+            let second = device(setup, VAULT, Some(&template)).await;
+            let first_id = &first["templates"][0]["id"];
+            assert_ne!(&second["templates"][0]["id"], first_id);
+            denied(setup, key, VAULT, &template).await;
+            denied(
+                setup,
+                key,
+                VAULT,
+                &json!({"op":"delete_template", "id":first_id}),
+            )
+            .await;
+
+            let create = json!({"op":"save_provider", "epoch":0, "provider":{
+                "id":"", "name":"Work", "kind":"op", "node":null, "bots":[setup.bot],
+                "fields":[{"id":"token", "label":"Service account token", "kind":"api_key"}]
+            }, "values":{"token":TOKEN}});
+            let overview = device(setup, VAULT, Some(&create)).await;
+            let provider = &overview["providers"][0];
+            let item = json!({"op":"save_item", "epoch":0, "item":{
+                "id":"", "name":"Work login", "origin":SITE, "fields":[password()],
+                "bots":[setup.bot], "approval":"auto", "expires_at":null, "provider":provider["id"]
+            }, "values":{"password":REFERENCE}});
+            let saved = device(setup, VAULT, Some(&item)).await;
+            let item_id = &saved["items"][0]["id"];
+            let mut edit =
+                json!({"op":"save_provider", "epoch":0, "provider":provider, "values":{}});
+            let mut moved = edit.clone();
+            moved["provider"]["node"] = json!(setup.node.id);
+            denied(setup, key, VAULT, &moved).await;
+            let mut replaced = edit.clone();
+            replaced["values"] = create["values"].clone();
+            denied(setup, key, VAULT, &replaced).await;
+
+            edit["provider"]["bots"] = json!([]);
+            let revoked = device(setup, VAULT, Some(&edit)).await;
+            let revoked_id = &revoked["providers"][0]["id"];
+            assert_ne!(revoked_id, &provider["id"]);
+            assert_eq!(&revoked["items"][0]["provider"], revoked_id);
+            assert_ne!(&revoked["items"][0]["id"], item_id);
+            denied(setup, key, VAULT, &edit).await;
+            denied(setup, key, VAULT, &item).await;
+            denied(
+                setup,
+                key,
+                VAULT,
+                &json!({"op":"delete_provider", "id":revoked_id}),
+            )
+            .await;
+            denied(
+                setup,
+                key,
+                VAULT,
+                &json!({"op":"delete_item", "id":item_id}),
+            )
+            .await;
+            let search = format!("/secrets {}", json!({"op":"search", "origin":SITE}));
+            let hidden = setup.execute(&search).await.expect("search while revoked");
+            assert_eq!(
+                serde_json::from_str::<Value>(&hidden).expect("search")["items"],
+                json!([])
+            );
+
+            edit["provider"]["id"] = revoked_id.clone();
+            edit["provider"]["bots"] = json!([setup.bot]);
+            let restored = device(setup, VAULT, Some(&edit)).await;
+            assert_ne!(&restored["items"][0]["id"], item_id);
+            let mut expire =
+                json!({"op":"save_item", "epoch":0, "item":restored["items"][0], "values":{}});
+            expire["item"]["expires_at"] = json!(1);
+            let expired = device(setup, VAULT, Some(&expire)).await;
+            assert_ne!(expired["items"][0]["id"], restored["items"][0]["id"]);
+            denied(setup, key, VAULT, &expire).await;
+            let hidden = setup.execute(&search).await.expect("search after expiry");
+            assert_eq!(
+                serde_json::from_str::<Value>(&hidden).expect("search")["items"],
+                json!([])
+            );
+            sealed(setup, 2).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sealed_generations_cannot_move_between_accounts() {
+    isolated(
+        "sealed_generations_cannot_move_between_accounts",
+        async |setup| {
+            let member = Device::owner(&setup.harness).await.invite("bob").await;
+            let create = json!({"op":"save_item", "epoch":0, "item":{
+                "id":"", "name":"Private", "origin":"", "fields":[password()],
+                "bots":[], "approval":"ask", "expires_at":null, "provider":null
+            }, "values":{"password":SAVED}});
+            let mine = device(setup, VAULT, Some(&create)).await;
+            let theirs = member.post(VAULT, &create).await;
+            private_free(&theirs.to_string());
+            let edit = json!({"op":"save_item", "epoch":0, "item":theirs["items"][0], "values":{}});
+            denied(setup, &setup.device.key, VAULT, &edit).await;
+            assert_ne!(mine["items"][0]["id"], theirs["items"][0]["id"]);
+            let only_file = |root: PathBuf| {
+                let mut entries = fs::read_dir(root.join("vault")).expect("workspace vault");
+                let file = entries.next().expect("file").expect("entry").path();
+                assert!(entries.next().is_none());
+                file
+            };
+            let owner_path = only_file(home());
+            let member_path = only_file(home().join(format!("user-{}", member.user)));
+            let original = fs::read(&member_path).expect("sealed member entry");
+            private_free(&String::from_utf8_lossy(&original));
+            fs::copy(&owner_path, &member_path).expect("substitute sealed file");
+            let failed = request(setup, Some(&member.key), VAULT, Some(&edit)).await;
+            failed.assert_json(503, r#"{"error":"unavailable"}"#);
+            fs::write(&member_path, original).expect("restore original entry");
+            let updated = member.post(VAULT, &edit).await;
+            assert_ne!(updated["items"][0]["id"], theirs["items"][0]["id"]);
+            assert!(!member_path.exists() && owner_path.is_file());
+            assert_eq!(device(setup, VAULT, None).await["items"], mine["items"]);
+        },
+    )
+    .await;
+}

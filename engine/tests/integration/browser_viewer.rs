@@ -124,7 +124,8 @@ impl Setup {
         let (hub, pool) = (self.hub.clone(), self.harness.pool.clone());
         let (device, bot) = (self.device.id, self.bot);
         tokio::spawn(async move {
-            hub.browser(&pool, device, target, bot, action, ready(()))
+            let access = hub.check_browser(&pool, target, bot).await?;
+            hub.browser(&pool, device, access, action, None, ready(()))
                 .await
         })
     }
@@ -385,6 +386,18 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
     assert!(setup.held(target), "the viewer's action still runs");
     link.reply(call, "", false, &[]).await;
     setup.until_held(target, false).await;
+
+    // The default profile now requires proof of a private user or scheduled
+    // turn, even to look. A raw hub call cannot supply that proof.
+    if target == Target::Default {
+        for action in [json!({ "type": "snapshot" }), click] {
+            assert_eq!(
+                setup.agent(target, action).await.expect("joined"),
+                Err(Fault::Forbidden)
+            );
+        }
+        return;
+    }
 
     // The agent looks at the page before it acts on it again.
     assert_eq!(

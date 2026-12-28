@@ -72,10 +72,10 @@ async fn service_call(service: &BrowserService, bot: i64) -> BrowserCall {
 }
 
 /// A viewer of one bot's browser.
-struct Viewer(Ws);
+pub(super) struct Viewer(Ws);
 
 impl Viewer {
-    async fn open(setup: &Setup, target: Target) -> Self {
+    pub(super) async fn connect(setup: &Setup, target: Target) -> Self {
         let path = match target {
             Target::Default => format!("/api/browser/{}", setup.bot),
             Target::Node(node) => format!("/api/nodes/{node}/browser/{}", setup.bot),
@@ -100,11 +100,16 @@ impl Viewer {
             .send(Message::Binary(bytes.into()))
             .await
             .expect("authenticate");
+        viewer
+    }
+
+    pub(super) async fn open(setup: &Setup, target: Target) -> Self {
+        let mut viewer = Self::connect(setup, target).await;
         assert_eq!(viewer.next().await, Message::Binary(READY.into()));
         viewer
     }
 
-    async fn next(&mut self) -> Message {
+    pub(super) async fn next(&mut self) -> Message {
         loop {
             let message = tokio::time::timeout(WAIT, self.0.next())
                 .await
@@ -117,7 +122,7 @@ impl Viewer {
         }
     }
 
-    async fn send(&mut self, kind: &str) {
+    pub(super) async fn send(&mut self, kind: &str) {
         self.0
             .send(Message::Text(json!({ "type": kind }).to_string().into()))
             .await
@@ -134,7 +139,7 @@ impl Viewer {
     }
 
     /// Sends a request that must be answered `ok`.
-    async fn ask(&mut self, kind: &str) {
+    pub(super) async fn ask(&mut self, kind: &str) {
         self.send(kind).await;
         self.answered("ok").await;
     }
@@ -627,7 +632,8 @@ async fn watching_devices_get_the_screenshots_of_both_browsers_with_their_calls(
 /// with its own page and its own control.
 #[tokio::test]
 async fn control_of_the_default_browser_leaves_the_one_on_a_node_alone() {
-    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    setup.turn = super::manage_tools::caused(&setup, setup.session, &[setup.bot], "user").await[0];
     let (device, bot) = (setup.device.id, setup.bot);
     let service = setup.browser.serve();
     let (node, mut link) = browser_node(&setup, 4).await;
@@ -635,7 +641,9 @@ async fn control_of_the_default_browser_leaves_the_one_on_a_node_alone() {
     viewer.ask("take").await;
 
     // The turn waits for the default browser and works on the node meanwhile.
-    let waiting = setup.spawn(setup.turn, CLICK);
+    let waiting = setup.spawn(setup.turn, r#"/browser {"type":"reload"}"#);
+    let approval = setup.pending(setup.turn, 0).await;
+    assert_eq!(setup.chat.decide(device, approval, true).await, Ok(None));
     let task = setup.spawn(setup.turn, &on(node, SNAPSHOT));
     let (id, _) = browser_task(&mut link, bot).await;
     link.answer(id, "on the node", false).await;
@@ -656,6 +664,10 @@ async fn control_of_the_default_browser_leaves_the_one_on_a_node_alone() {
         (CLICK, json!({ "type": "click", "ref": "@e1" })),
     ] {
         let task = setup.spawn(setup.turn, action);
+        if action == CLICK {
+            let next = setup.pending(setup.turn, approval).await;
+            assert_eq!(setup.chat.decide(device, next, true).await, Ok(None));
+        }
         let call = service_call(&service, bot).await;
         assert_eq!(call.action, sent);
         call.answer("on the default", false, &[]).await;
@@ -688,20 +700,14 @@ async fn control_of_the_default_browser_leaves_the_one_on_a_node_alone() {
         .collect();
     let node_click = format!("/browser@{node} click");
     let node_snapshot = format!("/browser@{node} snapshot");
-    assert_eq!(labels.len(), 6, "{labels:?}");
-    // The first two calls started side by side.
-    for label in ["/browser click", node_snapshot.as_str()] {
-        assert!(
-            labels[..2].contains(&entry("ai_tool", 0, device, label)),
-            "{label}: {labels:?}"
-        );
-    }
+    // The default reload and fresh click have approval events instead;
+    // the refused stale ref remains an ordinary tool failure.
     assert_eq!(
-        labels[2..],
+        labels,
         [
+            entry("ai_tool", 0, device, &node_snapshot),
             entry("ai_tool", 0, device, "/browser click"),
             entry("ai_tool", 0, device, "/browser snapshot"),
-            entry("ai_tool", 0, device, "/browser click"),
             entry("ai_tool", 0, device, &node_click),
         ]
     );
