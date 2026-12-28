@@ -823,9 +823,8 @@ export function VaultPage({
           </Button>
         )}
       </SettingsSection>
-      {subject && deleteOnly(subject) && subject.entry && (
       <DialogExit>
-        {subject && data.locked && subject.entry ? (
+        {subject && deleteOnly(subject) && subject.entry ? (
           <ConnectionDialog
             title={`Delete ${subject.type}?`}
             description="Deletion is permanent."
@@ -869,7 +868,6 @@ export function VaultPage({
           </ConnectionDialog>
         ) : null}
       </DialogExit>
-      {subject && !data.locked && (
       {subject && !deleteOnly(subject) && (
         <VaultEditor
           subject={subject}
