@@ -33,6 +33,8 @@
 //! reads it with a call of its own, `observe`, which passes the same checks
 //! and is no event. That can never turn the action into a failure. Under
 //! `Manual`, where every look needs an approval, nothing more is read.
+//! Where the page is one that a sign-in cannot get past, a note of the
+//! engine's own after it says what to do; see [`walls`].
 //!
 //! A run of [`STEPS`] is one call and one event for several actions planned
 //! on the same page. Each of them passes the checks of an action of its own
@@ -76,6 +78,8 @@ use crate::nodes::browser::{
 };
 use crate::nodes::{TASK_TIMEOUT, ToolOutput};
 use crate::risk;
+
+pub(super) mod walls;
 
 /// How the agent's `croffle` tool uses `/browser`.
 pub(super) const HELP: &str = "/browser <JSON object> uses your own web browser in croffle \
@@ -123,28 +127,26 @@ repeat the action. Take a snapshot when an answer shows no page, says so, or con
 before /secrets request. When a text ends with [more: use offset N], ask for the same with that \
 offset only if you need the rest. Wait for what must appear instead of looking again and again. \
 Check the result before you say it worked. On a CAPTCHA, an \"are you human\" check, or a page \
-that blocks you, stop: do not solve it or try to get around it, and ask the user to take control. \
+that blocks you, stop: do not solve it or try to get around it. Hand such a step to the user: in \
+the default browser, in private direct chat, with a single_select /ask card that has \
+\"take_control\":true, then take a \
+fresh snapshot; on a node by asking them to take control there. \
 The user can watch this browser and take control. \
 Your calls wait meanwhile; conflict then means nothing was done and the page may have changed, \
 so take a new snapshot first, also before open or new_tab; another current tab does not mean \
-your work is lost. Never type credentials or ask for them in chat or /ask. Before asking the user \
-to sign in to the default browser in private direct chat, run /secrets with op search and the exact \
-HTTPS origin. For op request copy targets from one fresh snapshot without offset that you asked \
-for yourself, once: either Secure form targets \
-from one form (same-origin POST) or Secure fill targets like @fill:1 (direct input visible to site \
-scripts, no submit). Never mix them. After filled, press Enter if appropriate or take a fresh \
-snapshot before clicking or filling the next step. In user turns call request directly, without asking permission or \
-which account to use in chat or /ask. Omit item_id for live or unspecified accounts, even for one \
- match. Auto can use a sole compatible login from an authorized 1Password or Dashlane connection. \
- If the user wants a particular or different account, or search shows none, several or was \
- incomplete, add \"account\":s with the email or username you already know from the chat, USER, \
- MEMORY or search, the same on each step: the card opens at once and asks the user about it. It \
- is only a proposal: only a login the user already trusts for this site under that name can be \
- used without asking. Never invent one, and do not browse catalog \
- or repeat search to find one. If you know none, omit it, or use \"choose_login\":true if the \
- user wants to choose. Keep the exact HTTPS origin from the \
- snapshot. Only the user can choose, confirm or trust a different-site login. \
- Otherwise the request handles account choice or consent when needed. \
+your work is lost. Never type credentials or ask for them in chat or /ask. To sign in in the \
+default browser, in private direct chat, open the sign-in page and call /secrets \
+{\"op\":\"login\",\"account\"?:s,\"choose_login\"?:true}: it fills and submits step by step, with a \
+card for the user where needed, and answers with status, next and mostly the page. Do what next \
+says. No status proves a sign-in. Call it directly, without asking permission or which account to \
+use in chat or /ask. Add account, an email or username you already know, only if the user wants a \
+particular or different one or the chat, USER or MEMORY names one for this site: the card asks the \
+user about it, and only a login they already trust there under that name is used without asking. \
+Never invent one or browse catalog or search to find one. Use choose_login if the user wants to \
+choose. Only where login answers no_fields or refuses on Manual or in a scheduled prompt, or for \
+a form that is no sign-in, use op search with the exact HTTPS origin, then op request with targets \
+from one fresh snapshot without offset, as the guide says; never mix Secure fill targets and \
+Secure form targets. Only the user can choose, confirm or trust a different-site login. \
 A secure fill, submission or takeover protects your \
 default profile: only private user turns and eligible scheduled prompts may use it, and a \
 Vault lock blocks it. Computer use on Manual asks for every browser action. Auto lets you \
@@ -582,6 +584,14 @@ impl Run<'_> {
         }
         if let Ok(output) = &mut outcome {
             let text = std::mem::take(&mut output.text);
+            // Before credential-shaped text is withheld, which an address may
+            // be. A later part of a text starts with the page's own words, and
+            // what follows an action on Auto has its own note.
+            let wall = if call.action.get("offset").is_some() || (acted && approval == 0) {
+                None
+            } else {
+                walls::notice(&text)
+            };
             output.text = if !text.starts_with(FAILED) && !call.looks() {
                 if approval == 0 {
                     let before = Before {
@@ -608,6 +618,9 @@ impl Run<'_> {
                 }
                 text
             };
+            if let Some(wall) = wall {
+                remind(&mut output.text, wall);
+            }
         }
         context.show(self.allowed, true, &outcome);
         outcome
@@ -842,8 +855,12 @@ impl Run<'_> {
     /// the state with it.
     async fn follow(&self, before: Before, state: String) -> String {
         let fault = match self.observe(&before, &state).await {
-            Ok(Some((state, page))) => {
-                return format!("{}\n\n{}", clean_state(state), clean(page));
+            Ok(Some((state, page, wall))) => {
+                let mut text = format!("{}\n\n{}", clean_state(state), clean(page));
+                if let Some(wall) = wall {
+                    remind(&mut text, wall);
+                }
+                return text;
             }
             Ok(None) => return clean_state(state),
             Err(fault) => fault,
@@ -860,14 +877,15 @@ impl Run<'_> {
     }
 
     /// Reads the page after an action that answered `state`, as far as the
-    /// turn does not know it yet: where it is, and the page; `None` once Computer use is on Manual,
-    /// where each look needs its own approval. A user who has control is not
-    /// waited for: that is a `Conflict`.
+    /// turn does not know it yet: where it is, the page, and the notice of
+    /// [`walls`] if any; `None` once Computer use is on Manual, where each
+    /// look needs its own approval. A user who has control is not waited for:
+    /// that is a `Conflict`.
     async fn observe(
         &self,
         before: &Before,
         state: &str,
-    ) -> Result<Option<(String, String)>, Fault> {
+    ) -> Result<Option<(String, String, Option<&'static str>)>, Fault> {
         let (context, focus, target) = (self.context, self.focus, self.target);
         if self.manual().await? {
             return Ok(None);
@@ -905,7 +923,7 @@ impl Run<'_> {
                 ours && before.pictured && observed == Observed::Same,
             );
         }
-        Ok(Some((state, page)))
+        Ok(Some((state, page, walls::notice(&output.text))))
     }
 
     /// The browser as it may be used now, once the turn still runs and its

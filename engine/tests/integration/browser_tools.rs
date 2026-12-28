@@ -1469,6 +1469,55 @@ async fn a_page_that_looks_like_a_credential_does_not_hide_that_the_action_worke
     setup.harness.finish().await;
 }
 
+/// The address that tells is withheld here, and a later part of a text only
+/// starts like one that names it.
+#[tokio::test]
+async fn a_page_that_stops_a_sign_in_is_followed_by_one_notice() {
+    const NOTICE: &str = "\n\n[croffle] Sign-in blocked, from croffle: ";
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let service = setup.browser.serve();
+    let key = fake_credential();
+    let url = format!("https://accounts.google.com/v3/signin/rejected?continue={key}");
+    let shown = format!("url: {url}\n\n- link \"Help\" [ref=e1]");
+    let here = landed("t1", &url).to_string();
+    let page = observation("page", "t1", &url, &shown);
+    let [fill, keys, submit] = stepped();
+    let look = (json!({ "type": "snapshot" }), shown.as_str());
+    let click = (json!({ "type": "click", "ref": "@e1" }), here.as_str());
+    let seen = (observe(true), page.as_str());
+    let steps = [
+        (fill, here.as_str()),
+        (check(), &here),
+        (keys, &here),
+        (submit, &here),
+        seen.clone(),
+    ];
+    for (action, exchange, start) in [
+        (SNAPSHOT, &[look][..], ""),
+        (CLICK, &[click, seen], "{"),
+        (STEPS, &steps, "All 3 steps ran.\n\n{"),
+    ] {
+        let answer = setup.browses(&service, action, exchange).await;
+        let answer = answer.expect("the page");
+        let (page, notice) = answer.split_once(NOTICE).expect("a notice");
+        assert!(
+            page.starts_with(start) && page.ends_with("[ref=e1]") && !notice.contains(NOTICE),
+            "{answer}"
+        );
+        assert!(
+            page.contains("withheld") && !answer.contains(&key),
+            "{answer}"
+        );
+    }
+
+    let rest = json!({ "type": "snapshot", "offset": 20_480 });
+    let action = format!("/browser {rest}");
+    let fake = "url: https://accounts.google.com/v3/signin/rejected";
+    let answer = setup.browses(&service, &action, &[(rest, fake)]).await;
+    assert_eq!(answer, Ok(fake.to_owned()));
+    setup.harness.finish().await;
+}
+
 #[tokio::test]
 async fn a_later_part_of_a_snapshot_does_not_renew_the_refs_of_its_start() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;

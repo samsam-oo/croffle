@@ -58,6 +58,7 @@ use crate::Fault;
 use crate::nodes::ToolOutput;
 use crate::nodes::browser::Target;
 use crate::nodes::observe::{Action, Observation, Window};
+use crate::vault::Role;
 
 /// How long a look at a window or the desktop holds for inputs.
 const FRESH: Duration = Duration::from_secs(120);
@@ -102,6 +103,9 @@ struct FormReview {
     targets: Vec<FormTarget>,
     #[serde(default)]
     direct: Vec<DirectTarget>,
+    /// Whether the service can also submit what it filled.
+    #[serde(default)]
+    submit: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -119,6 +123,9 @@ pub(super) struct DirectTarget {
     pub r#type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// What the service takes the input for, left out when that is unclear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
 }
 
 /// Only the selected direct inputs, in request order, go to a paired
@@ -131,6 +138,10 @@ pub(super) struct FormBinding {
 }
 
 impl DirectTarget {
+    pub(super) fn target(&self) -> &str {
+        &self.target
+    }
+
     fn valid(&self) -> bool {
         self.target.strip_prefix("@fill:").is_some_and(|n| {
             !n.starts_with('0')
@@ -480,6 +491,19 @@ impl Focus {
             browser.lost = true;
             browser.leave();
         }
+    }
+
+    /// What `read` makes of the origin, the direct inputs, and whether the
+    /// service can submit them, in the snapshot the next secure request is
+    /// bound to. It stays there for that request.
+    pub(super) fn direct_inputs<T>(
+        &self,
+        epoch: i64,
+        read: impl FnOnce(&str, &[DirectTarget], bool) -> T,
+    ) -> Option<T> {
+        let state = self.state();
+        let (captured, review) = state.form.as_ref()?;
+        (*captured == epoch).then(|| read(&review.origin, &review.direct, review.submit))
     }
 
     /// Pin the request (including an unattended one) to the snapshot
@@ -947,7 +971,7 @@ fn landed(text: &str) -> Option<(Option<Tab>, Option<Place>)> {
 
 /// The page's address in a snapshot, on its first line after those with the
 /// targets of a secure form, which [`FormReview::extract`] wrote.
-fn shown(snapshot: &str) -> Option<&str> {
+pub(super) fn shown(snapshot: &str) -> Option<&str> {
     snapshot
         .lines()
         .find(|line| !line.starts_with("Secure f"))?
@@ -1427,6 +1451,37 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_reads_the_roles_of_the_snapshot_the_next_request_uses() {
+        let focus = Focus::default();
+        let site = "https://example.com";
+        for submit in [None, Some(true)] {
+            let mut header = json!({"origin":site, "binding":"private", "targets":[], "direct":[
+                {"target":"@fill:1", "type":"password", "role":"password"},
+                {"target":"@fill:2", "type":"text"}
+            ]});
+            if let Some(submit) = submit {
+                header["submit"] = submit.into();
+            }
+            let text = format!("Croffle-private-form/1 {header}\nurl: {site}");
+            let mut result = Ok(output(&text, None));
+            focus.settle_browser(Target::Default, "snapshot", 1, 3, None, &mut result);
+            let shown = result.expect("snapshot").text;
+            assert!(shown.contains(r#""role":"password""#) && !shown.contains("submit"));
+            let read = |origin: &str, direct: &[DirectTarget], submits| {
+                assert_eq!(origin, site);
+                let roles: Vec<_> = direct.iter().map(|input| input.role).collect();
+                assert_eq!(roles, [Some(Role::Password), None]);
+                submits
+            };
+            assert_eq!(focus.direct_inputs(4, read), None);
+            assert_eq!(focus.direct_inputs(3, read), Some(submit.is_some()));
+            let form = || focus.take_form(site, [("@fill:1", "password")], 3);
+            assert!(form().is_ok() && form().is_err());
+            assert_eq!(focus.direct_inputs(3, read), None);
+        }
+    }
+
+    #[test]
     fn invalid_or_ambiguous_browser_metadata_cannot_authorize_a_fill() {
         let direct = json!({"target":"@fill:1","type":"text","name":"user"});
         let post = json!({"target":"user","type":"text","form":0});
@@ -1445,6 +1500,10 @@ mod tests {
             (json!([]), json!([{"target":"@fill:01","type":"text"}])),
             (json!([]), json!([{"target":"@fill:33","type":"text"}])),
             (json!([]), json!([{"target":"@fill:1","type":"hidden"}])),
+            (
+                json!([]),
+                json!([{"target":"@fill:1","type":"text","role":"admin"}]),
+            ),
             (
                 json!([]),
                 json!([{"target":"@fill:1","type":"text","value":"private"}]),
@@ -1485,6 +1544,7 @@ mod tests {
                     r#type: input.into(),
                 }],
                 direct: vec![],
+                submit: false,
             };
             let bound = review.bind([("password", kind)]).expect("bound");
             assert_eq!(bound.compatible, compatible, "{kind} to {input}");

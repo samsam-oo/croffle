@@ -404,6 +404,27 @@ describe("private secure forms", () => {
     expect(posts).toEqual([]);
   });
 
+  it("says that a fill is also submitted and confirms that with the answer", async () => {
+    const { posts } = serve({ ...direct, submits: true });
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review("Fill and sign in");
+    expect(submit).toHaveAccessibleDescription(
+      /fills the fields and submits them\. Site scripts can read/,
+    );
+    expect(panel.queryByText(/without submitting/)).toBeNull();
+    await user.type(panel.getByLabelText(field.label), "example");
+    await user.click(submit);
+    expect(posts).toEqual([
+      {
+        id: request.id,
+        action: "submit",
+        direct: true,
+        submits: true,
+        values: { password: "example" },
+      },
+    ]);
+  });
+
   it("never sends fill consent when dismissing or cancelling", async () => {
     const { posts } = serve(direct);
     render(<SecretRequest {...chat} />);
@@ -1060,6 +1081,45 @@ describe("private secure forms", () => {
       expect(panel.queryByRole("button", { name: otherSites })).toBeNull();
       expect(posts).toEqual([]);
     });
+
+    it.each([
+      {
+        step: "a username",
+        fields: [{ ...email, target: "@fill:1" }],
+        sent: [{ values: { login: account } }],
+      },
+      {
+        step: "a sole exact login",
+        fields: [{ ...email, target: "@fill:1" }, directField],
+        sent: [lookedUp, { item_id: live.id, once: true }],
+      },
+    ])(
+      "says before the approval that $step is also submitted, and confirms it",
+      async ({ fields, sent }) => {
+        const { user, panel, approve, posts } = await ask(
+          { ...proposed, direct: true, submits: true, fields },
+          answer([live]),
+        );
+        const note = /This fills the fields and submits them\./;
+        expect(panel.getByText(note)).toBeVisible();
+        expect(approve).toHaveAccessibleDescription(note);
+        expect(posts).toEqual([]);
+        await user.click(approve);
+        await waitFor(() => {
+          expect(screen.queryByRole("dialog")).toBeNull();
+        });
+        expect(posts).toEqual([
+          ...sent.slice(0, -1),
+          {
+            id: request.id,
+            action: "submit",
+            ...sent.at(-1),
+            direct: true,
+            submits: true,
+          },
+        ]);
+      },
+    );
 
     it.each([false, true])(
       "submits the sole exact login right after approval (direct: %s)",

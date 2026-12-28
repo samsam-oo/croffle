@@ -32,7 +32,7 @@ pub(crate) use access::{
 };
 pub(crate) use catalog::{Catalog, catalog};
 pub(crate) use control::{require_unlocked, unlocked};
-pub(crate) use logins::{Login, Logins, logins, other_logins};
+pub(crate) use logins::{Login, Logins, Role, logins, other_logins};
 pub(crate) use store::check_files;
 use store::{Entry, Writer};
 pub(crate) use values::{MAX_TOTAL, Values};

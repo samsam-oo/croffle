@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use croffle_provider::{Browse, Choice, Listing};
 use futures_util::{StreamExt, stream};
+use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{Field, Item, MAX_ITEMS, Values, access, catalog, providers, store, trust};
@@ -39,15 +40,17 @@ enum Selection<'a> {
     Trusted(&'a trust::Site),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
+/// What a sign-in field is for.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Role {
     Username,
     Password,
     Otp,
 }
 
 impl Role {
-    fn requested(field: &Field) -> Option<Self> {
+    pub(crate) fn requested(field: &Field) -> Option<Self> {
         match field.kind.as_str() {
             "email" => Some(Self::Username),
             "text"

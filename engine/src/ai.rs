@@ -234,10 +234,10 @@ const CHILD_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const APP_DESCRIPTION: &str = "One croffle action string per call: verb then arguments. \
 In user-started app chats ask the user via /ask, not prose: JSON card without op; op remember \
 only for answered preferences in the same private direct turn. \
-Never ask for secrets in chat or /ask. Use /secrets only in private direct chats: op catalog \
-for live 1Password or Dashlane metadata. For secure fills or forms in the default browser read \
-the browser guide, then use op search and op request. In user turns omit item_id for live or unspecified \
-accounts, even with one match. Never ask for login permission or account choice in chat or /ask. \
+Never ask for secrets in chat or /ask. Use /secrets only in private direct chats: \
+{\"op\":\"login\"} signs in on the page open in the default browser, then do what next says; op \
+catalog lists live 1Password or Dashlane metadata. For other secure fills or forms read the \
+browser guide. Never ask for login permission or account choice in chat or /ask. \
 To type a saved value into a node's desktop app read the computer guide, then use op \
 desktop_items and op type_desktop. \
 JSON with op: /doc, /thread, /history, /task, /schedule, /bots, /friends, /skill, /nodes, /mcp, \

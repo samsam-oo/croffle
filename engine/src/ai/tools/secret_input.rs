@@ -23,12 +23,14 @@ use crate::auth::Auth;
 use crate::config::ApprovalMode;
 use crate::documents::Unique;
 use crate::http::{self, AppState};
+use crate::nodes::browser::Secrets;
 use crate::settings::{self, present};
 use crate::vault::trust::{self, Site};
 use crate::vault::{self, Field, Item, Values};
 use crate::{Fault, api, documents, guard};
 
 mod desktop;
+mod login;
 
 const WAIT: Duration = Duration::from_secs(300);
 const MAX_PENDING: usize = 32;
@@ -194,6 +196,13 @@ enum Action {
         #[serde(default, deserialize_with = "present")]
         item_id: Option<String>,
     },
+    /// Signs in on the page that is open, whose fields the engine finds.
+    Login {
+        #[serde(default)]
+        choose_login: bool,
+        #[serde(default, deserialize_with = "present")]
+        account: Option<String>,
+    },
     DesktopItems {
         #[serde(default)]
         query: String,
@@ -221,6 +230,9 @@ struct Form {
     /// decides on the card, unless they already trust that login here.
     account: Option<String>,
     item_id: Option<String>,
+    /// The browser may also submit the direct inputs it fills. Only for a
+    /// service that offered it with the snapshot.
+    submits: bool,
 }
 
 fn live_id(id: &str) -> bool {
@@ -285,6 +297,7 @@ impl Form {
             allow_save,
             account,
             item_id,
+            submits: false,
         })
     }
 
@@ -492,6 +505,9 @@ struct Submission {
     device: i64,
     decision: Decision,
     permission: Permission,
+    /// The browser also submits what it fills: under an automatic permission
+    /// as the form says, else only if the user was told so.
+    submits: bool,
 }
 
 enum Reply {
@@ -522,6 +538,10 @@ enum Answer {
         once: bool,
         #[serde(default, deserialize_with = "present")]
         direct: Option<bool>,
+        /// Confirms a card that says the browser also submits. An app that
+        /// doesn't know such cards leaves it out: then it only fills.
+        #[serde(default, deserialize_with = "present")]
+        submits: Option<bool>,
         #[serde(default, deserialize_with = "present")]
         other_site: Option<String>,
         #[serde(default, deserialize_with = "present")]
@@ -773,6 +793,9 @@ struct View<'a> {
     fields: Vec<Targeted<'a>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     direct: bool,
+    /// A direct fill that is submitted, too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    submits: bool,
     allow_save: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<&'a str>,
@@ -835,6 +858,7 @@ async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
             origin: &form.origin,
             fields,
             direct: !card.direct.is_empty(),
+            submits: form.submits,
             allow_save: form.allow_save,
             account: form.account.as_deref(),
             item_id: form.item_id.as_deref(),
@@ -975,11 +999,13 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                 save,
                 once,
                 direct,
+                submits,
                 other_site,
                 trust_site,
                 ..
             } => {
                 if direct != (!card.direct.is_empty()).then_some(true)
+                    || submits.is_some_and(|submits| !submits || !card.form.submits)
                     || trust_site.is_some_and(|trust| !trust || other_site.is_none())
                 {
                     return Err(Fault::Invalid);
@@ -1025,6 +1051,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                         deadline: card.deadline,
                         remember,
                     },
+                    submits: submits.is_some(),
                 })
             }
         };
@@ -1179,6 +1206,7 @@ fn search_result(
     answer
 }
 
+/// Whether the browser submitted the inputs it filled.
 async fn submit(
     context: &Context<'_>,
     focus: &Focus,
@@ -1186,11 +1214,12 @@ async fn submit(
     binding: &str,
     submission: Submission,
     dispatched: &mut Option<i64>,
-) -> Result<(), Fault> {
+) -> Result<bool, Fault> {
     let Submission {
         device,
         decision,
         permission,
+        submits,
     } = submission;
     let pool = context.pool;
     let bot = context.bot;
@@ -1355,9 +1384,12 @@ async fn submit(
     let submitted = context.nodes.dispatch_secrets(
         permit,
         device,
-        &form.origin,
-        binding,
-        &inputs.0,
+        Secrets {
+            origin: &form.origin,
+            binding,
+            inputs: &inputs.0,
+            submit: submits,
+        },
         written,
     )?;
     // The socket task can outlive the turn. Its authorization must, too:
@@ -1370,7 +1402,7 @@ async fn submit(
     .await
     .map_err(|_| Fault::Unavailable)??;
     *dispatched = Some(position);
-    submitted.await?;
+    let submitted = submitted.await?;
     if save && !automatic {
         form.caller.live(pool, device).await?;
         for (field, (_, value)) in form.fields.iter().zip(inputs.0.iter_mut()) {
@@ -1387,7 +1419,7 @@ async fn submit(
         )
         .await?;
     }
-    Ok(())
+    Ok(submitted)
 }
 
 async fn request(
@@ -1455,6 +1487,7 @@ async fn request(
             device: context.device,
             decision: Decision::Use(selection),
             permission,
+            submits: form.submits,
         },
         None => {
             let pending = context.events.secret_input();
@@ -1469,20 +1502,55 @@ async fn request(
         }
     };
     // Neither provider failures nor browser output ever cross the tool boundary.
-    if submit(
+    Ok(
+        match submit(
+            context,
+            focus,
+            &form,
+            &bound.binding,
+            submission,
+            dispatched,
+        )
+        .await
+        {
+            Ok(false) if direct => "filled",
+            Ok(_) => "submitted",
+            Err(_) => "failed",
+        },
+    )
+}
+
+/// Runs one [`request`] and records what came of it.
+async fn recorded(
+    context: &Context<'_>,
+    focus: &Focus,
+    source: Source,
+    form: Arc<Form>,
+    choose_login: bool,
+) -> Result<&'static str, Fault> {
+    let mut dispatched = None;
+    let outcome = request(
         context,
         focus,
-        &form,
-        &bound.binding,
-        submission,
-        dispatched,
+        source,
+        form.clone(),
+        choose_login,
+        &mut dispatched,
     )
-    .await
-    .is_err()
-    {
-        return Ok("failed");
+    .await;
+    let status = outcome.unwrap_or("denied");
+    if let Some(position) = dispatched {
+        // Activity tracks delivery to the browser, not a site's next step.
+        let delivered = if status == "filled" {
+            "submitted"
+        } else {
+            status
+        };
+        vault::finish_dispatch(context.pool, position, delivered).await?;
+    } else {
+        vault::audit(context.pool, form.caller.bot, &form.origin, status).await?;
     }
-    Ok(if direct { "filled" } else { "submitted" })
+    outcome
 }
 
 pub(super) async fn execute(
@@ -1560,30 +1628,17 @@ pub(super) async fn execute(
             let form = Form::new(caller, origin, title, fields, allow_save, account, item_id)?;
             (Arc::new(form), choose_login)
         }
+        Action::Login {
+            choose_login,
+            account,
+        } => {
+            // Boxed: it holds the futures of a browser call and a request.
+            let login = login::run(context, focus, caller, source, account, choose_login);
+            return Box::pin(login).await;
+        }
     };
-    let mut dispatched = None;
-    let outcome = request(
-        context,
-        focus,
-        source,
-        form.clone(),
-        choose_login,
-        &mut dispatched,
-    )
-    .await;
-    let status = outcome.unwrap_or("denied");
-    if let Some(position) = dispatched {
-        // Activity tracks delivery to the browser, not a site's next step.
-        let delivered = if status == "filled" {
-            "submitted"
-        } else {
-            status
-        };
-        vault::finish_dispatch(context.pool, position, delivered).await?;
-    } else {
-        vault::audit(context.pool, caller.bot, &form.origin, status).await?;
-    }
-    super::answer(json!({"status": outcome?}))
+    let status = recorded(context, focus, source, form, choose_login).await?;
+    super::answer(json!({"status": status}))
 }
 
 #[cfg(test)]

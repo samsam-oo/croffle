@@ -225,3 +225,47 @@ async fn an_invalid_or_scheduled_proposal_is_refused_before_any_lookup() {
     )
     .await;
 }
+
+/// `login` hands the proposal on, and submits what the user found there.
+#[tokio::test]
+async fn a_sign_in_submits_the_login_the_user_found_on_the_card() {
+    isolated(
+        "catalog::logins::other_logins::proposed_account::a_sign_in_submits_the_login_the_user_found_on_the_card",
+        async |setup| {
+            let service = setup.browser.serve();
+            let (_, mut link, _) = reader(setup, &[setup.bot]).await;
+            let prompt = json!({"op":"login","account":ACCOUNT});
+            let fields = [login::secret(1)];
+            let ((form, card), ()) = tokio::join!(
+                Form::pending(setup, &prompt),
+                login::show(&service, SITE, &fields)
+            );
+            assert_eq!(card["account"], ACCOUNT);
+            assert_eq!(card["submits"], true);
+            idle(&service, &mut link).await;
+
+            let rows = owned_by(ACCOUNT);
+            let search = searching(&form);
+            let (found, ()) =
+                tokio::join!(device(setup, REQUESTS, Some(&search)), exact(&mut link, &rows));
+            let body = json!({"action":"submit","id":form.id,"item_id":found["items"][0]["id"],
+                "once":true,"direct":true,"submits":true});
+            let args = login::filled_in(&json!([["@fill:1", ONCE]]), setup, true);
+            tokio::join!(
+                device(setup, REQUESTS, Some(&body)),
+                service.submitted(&args, "submitted"),
+                async {
+                    exact(&mut link, &rows).await;
+                    read_credentials(&mut link, &[("password", ONCE)]).await;
+                    exact(&mut link, &rows).await;
+                }
+            );
+            login::waited(&service).await;
+            login::show_text(&service, &format!("url: {SITE}")).await;
+            assert_eq!(login::ended(form.call).await.0, "advanced");
+            assert_eq!(flow::uses(setup).await, [(false, "submitted".to_owned())]);
+            idle(&service, &mut link).await;
+        },
+    )
+    .await;
+}

@@ -52,6 +52,7 @@ use crate::auth::{Auth, Kind};
 use crate::node_wire::{BROWSER, MAX_TEXT};
 use crate::vault;
 
+pub(crate) use service::Secrets;
 pub(super) use service::Service;
 
 /// Socket of the `croffle-browser` service in the engine's container; the
@@ -781,16 +782,22 @@ impl Hub {
     /// device, can submit. Not an `Action`: neither side can deserialize
     /// it, and no node link, tool result, screen event or picture is used.
     /// Dispatch while the caller holds the authorization locks; only the
-    /// returned future waits for the browser. It borrows no inputs or locks.
+    /// returned future waits for the browser. It borrows no inputs or locks,
+    /// and answers whether the service submitted the values it was also
+    /// asked to submit.
     pub(crate) fn dispatch_secrets(
         &self,
         permit: Submission,
         device: i64,
-        origin: &str,
-        binding: &str,
-        inputs: &[(String, String)],
+        secrets: Secrets<'_>,
         written: oneshot::Sender<()>,
-    ) -> Result<impl Future<Output = Result<(), Fault>> + use<>, Fault> {
+    ) -> Result<impl Future<Output = Result<bool, Fault>> + use<>, Fault> {
+        let Secrets {
+            origin,
+            binding,
+            inputs,
+            submit,
+        } = secrets;
         let bot = permit.bot;
         if device <= 0
             || bot <= 0
@@ -803,17 +810,18 @@ impl Hub {
         {
             return Err(Fault::Invalid);
         }
-        let request = service::submission(bot, origin, binding, inputs)?;
+        let request = service::submission(bot, secrets)?;
         let hub = self.clone();
         // Keep the side until the socket settles, even on cancellation.
         let settled = tokio::spawn(async move {
             let _permit = permit;
             let (text, data) = hub.shared.service.exchange(request, written, ()).await?;
             let answer = captured(service::ID, &text, data, false)?;
-            if answer.failed || !answer.text.is_empty() {
-                return Err(Fault::Unavailable);
+            match (answer.failed, submit, answer.text.as_str()) {
+                (false, false, "") | (false, true, "filled") => Ok(false),
+                (false, true, "submitted") => Ok(true),
+                _ => Err(Fault::Unavailable),
             }
-            Ok(())
         });
         Ok(async move {
             match time::timeout(TASK_TIMEOUT, settled).await {
@@ -1135,13 +1143,20 @@ mod tests {
         let hub = Hub::default();
         let inputs = [("login".to_owned(), "example".to_owned())];
         let binding = "a".repeat(32);
+        let secrets = Secrets {
+            origin: "https://example.com",
+            binding: &binding,
+            inputs: &inputs,
+            submit: false,
+        };
         assert_eq!(
             hub.dispatch_secrets(
                 hub.reserve_submission(2).expect("exclusive"),
                 1,
-                "https://example.com",
-                "",
-                &inputs,
+                Secrets {
+                    binding: "",
+                    ..secrets
+                },
                 oneshot::channel().0
             )
             .err(),
@@ -1156,9 +1171,7 @@ mod tests {
                 hub.dispatch_secrets(
                     hub.reserve_submission(2).expect("exclusive"),
                     1,
-                    origin,
-                    &binding,
-                    &inputs,
+                    Secrets { origin, ..secrets },
                     oneshot::channel().0
                 )
                 .err(),
@@ -1166,15 +1179,8 @@ mod tests {
             );
         }
         let submit = || async {
-            hub.dispatch_secrets(
-                hub.reserve_submission(2)?,
-                1,
-                "https://example.com",
-                &binding,
-                &inputs,
-                oneshot::channel().0,
-            )?
-            .await
+            hub.dispatch_secrets(hub.reserve_submission(2)?, 1, secrets, oneshot::channel().0)?
+                .await
         };
         let _node = hub
             .take_browser(Target::Node(1), 2)

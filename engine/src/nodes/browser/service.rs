@@ -33,20 +33,26 @@ const MAX_SUBMISSION: usize = 800 * 1024;
 /// Bound each local dispatch step while authorization rows are held.
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// What one secure submission sends, for the page `binding` stands for.
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct Secrets<'a> {
+    pub origin: &'a str,
+    pub binding: &'a str,
+    pub inputs: &'a [(String, String)],
+    /// Also submit the filled inputs. Only for a service that offered it: an
+    /// older one refuses the field.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub submit: bool,
+}
+
 /// Serialize directly to the private socket buffer, without an intermediate
 /// JSON tree holding another copy of the values.
-pub(super) fn submission(
-    bot_id: i64,
-    origin: &str,
-    binding: &str,
-    inputs: &[(String, String)],
-) -> Result<Vec<u8>, Fault> {
+pub(super) fn submission(bot_id: i64, secrets: Secrets<'_>) -> Result<Vec<u8>, Fault> {
     #[derive(Serialize)]
     struct Arguments<'a> {
         bot_id: i64,
-        origin: &'a str,
-        binding: &'a str,
-        inputs: &'a [(String, String)],
+        #[serde(flatten)]
+        secrets: Secrets<'a>,
     }
     #[derive(Serialize)]
     struct Params<'a> {
@@ -56,12 +62,7 @@ pub(super) fn submission(
     request(
         Params {
             name: "submit_secrets",
-            arguments: Arguments {
-                bot_id,
-                origin,
-                binding,
-                inputs,
-            },
+            arguments: Arguments { bot_id, secrets },
         },
         MAX_SUBMISSION,
     )

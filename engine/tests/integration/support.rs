@@ -509,6 +509,17 @@ impl BrowserService {
     /// A secure form uses a separate RPC, not a model-visible browser action.
     /// Never print its arguments on a mismatch.
     pub async fn submission(&self, arguments: &Value, failure: Option<&str>) {
+        let stream = self.expect_submission(arguments).await;
+        answer_browser(stream, failure.unwrap_or_default(), failure.is_some(), &[]).await;
+    }
+
+    /// The same for one that also asks to submit, which answers `outcome`.
+    pub async fn submitted(&self, arguments: &Value, outcome: &str) {
+        let stream = self.expect_submission(arguments).await;
+        answer_browser(stream, outcome, false, &[]).await;
+    }
+
+    async fn expect_submission(&self, arguments: &Value) -> UnixStream {
         let (request, stream) = tokio::time::timeout(RESPONSE_TIMEOUT, self.read_call())
             .await
             .expect("secure form in time");
@@ -520,7 +531,7 @@ impl BrowserService {
                 }),
             "unexpected browser submission"
         );
-        answer_browser(stream, failure.unwrap_or_default(), failure.is_some(), &[]).await;
+        stream
     }
 
     async fn read_call(&self) -> (Value, UnixStream) {

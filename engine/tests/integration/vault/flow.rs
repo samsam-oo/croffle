@@ -2,7 +2,13 @@
 
 use super::*;
 
-async fn save(setup: &Setup, name: &str, bots: &[i64], approval: &str, extra: bool) -> Value {
+pub(super) async fn save(
+    setup: &Setup,
+    name: &str,
+    bots: &[i64],
+    approval: &str,
+    extra: bool,
+) -> Value {
     let mut fields = vec![password()];
     let mut values = json!({"password": SAVED});
     if extra {

@@ -19,6 +19,8 @@ mod control;
 mod desktop;
 #[path = "vault/flow.rs"]
 mod flow;
+#[path = "vault/login.rs"]
+mod login;
 #[path = "vault/search.rs"]
 mod search;
 #[path = "vault/session.rs"]

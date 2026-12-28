@@ -43,6 +43,8 @@ interface Pending {
   readonly origin: string;
   readonly title: string;
   readonly direct?: true;
+  /** The browser also submits a direct fill, once the answer confirms it. */
+  readonly submits?: true;
   readonly fields: readonly RequestedField[];
   readonly items: readonly Item[];
   readonly live_logins_unavailable?: boolean;
@@ -280,6 +282,7 @@ function RequestForm({
   const consequence = useId();
   const warning = useId();
   const direct = request.direct === true;
+  const submits = direct && request.submits === true;
   const suggested = request.item_id ? undefined : request.account;
   const usernames =
     suggested === undefined ? [] : request.fields.filter(isUsername);
@@ -524,6 +527,7 @@ function RequestForm({
             action: "submit",
             ...choice,
             ...(direct ? { direct: true } : {}),
+            ...(submits ? { submits: true } : {}),
           },
           signal,
         );
@@ -821,8 +825,10 @@ function RequestForm({
           {!busy && direct && (
             <div id={consequence} className="text-sm wrap-anywhere">
               <p>
-                This fills the fields without submitting. Site scripts can read
-                the values immediately.
+                {submits
+                  ? "This fills the fields and submits them."
+                  : "This fills the fields without submitting."}{" "}
+                Site scripts can read the values immediately.
               </p>
               <FieldMapping fields={request.fields} selected={selected} />
               <p className="text-muted-foreground">
@@ -972,14 +978,18 @@ function RequestForm({
               onClick={submit}
             >
               {trusting
-                ? direct
-                  ? "Fill and trust"
-                  : "Submit and trust"
-                : direct
-                  ? "Fill once"
-                  : manual
-                    ? "Submit to site"
-                    : "Submit once"}
+                ? submits
+                  ? "Sign in and trust"
+                  : direct
+                    ? "Fill and trust"
+                    : "Submit and trust"
+                : submits
+                  ? "Fill and sign in"
+                  : direct
+                    ? "Fill once"
+                    : manual
+                      ? "Submit to site"
+                      : "Submit once"}
             </Button>
           )}
         </DialogFooter>
