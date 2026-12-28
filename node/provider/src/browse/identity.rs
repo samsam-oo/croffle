@@ -112,7 +112,7 @@ impl Pending {
                 }
                 None
             }
-            Browse::Logins { origin } => {
+            Browse::Logins { origin } | Browse::OtherLogins { origin } => {
                 // A second, unrelated origin must not hide a duplicate identity.
                 let mut seen = HashSet::new();
                 if items.iter().any(|Object(i)| {
@@ -131,11 +131,18 @@ impl Pending {
             let active = matches!(item.state, None | Some("ACTIVE"));
             let login = active && item.category == Some("LOGIN");
             let (mut row, login_id) = if let Some(origin) = &origin {
-                let (true, Some(urls)) = (login, item.urls) else {
+                if !login {
                     continue;
+                }
+                // Classify the whole Login, not individual URLs. A secondary
+                // match excludes the item from the other-site picker too.
+                let exact = if let Some(urls) = item.urls {
+                    let sites: Vec<Object<Website>> = serde_json::from_str(urls.get()).ok()?;
+                    sites.iter().any(|Object(site)| site.matches(origin))
+                } else {
+                    false
                 };
-                let sites: Vec<Object<Website>> = serde_json::from_str(urls.get()).ok()?;
-                if !sites.iter().any(|Object(site)| site.matches(origin)) {
+                if exact != matches!(browse, Browse::Logins { .. }) {
                     continue;
                 }
                 let id = format!("{}/{}/{}", item.vault.0.id, item.id, item.version?);

@@ -149,14 +149,22 @@ fn bulk_get_uses_only_selected_login_ids_and_binds_results_by_version() {
     assert_eq!(list.entries[1].username.as_deref(), Some("another"));
     assert!(!json!(list).to_string().contains("private"));
 
-    unrelated["id"] = json!(ITEM);
-    assert!(
-        project(
-            &logins(),
-            json!([details, unrelated]).to_string().as_bytes()
-        )
-        .is_none()
+    let others = Browse::OtherLogins {
+        origin: ORIGIN.into(),
+    };
+    let (list, pending) = project(&others, &bytes).expect("other logins");
+    assert_eq!(json!(pending.0), json!([{"id":VAULT,"vault":{"id":VAULT}}]));
+    assert_eq!(
+        json!(list),
+        json!({"entries":[{"id":format!("{VAULT}/{VAULT}/7"),"label":"Example"}]})
     );
+
+    unrelated["id"] = json!(ITEM);
+    unrelated["version"] = json!(8);
+    let duplicate = serde_json::to_vec(&[details, unrelated]).expect("fixture");
+    for query in [logins(), others] {
+        assert!(project(&query, &duplicate).is_none());
+    }
 }
 
 #[test]

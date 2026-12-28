@@ -110,7 +110,7 @@ fn identifier<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
 // Unknown properties (including every secret) are skipped by serde_json.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Metadata {
+struct Metadata<'a> {
     #[serde(deserialize_with = "identifier")]
     id: String,
     #[serde(default)]
@@ -119,6 +119,8 @@ struct Metadata {
     url: String,
     #[serde(default)]
     modification_datetime: String,
+    #[serde(default, borrow, deserialize_with = "super::present")]
+    status: Option<&'a str>,
 }
 
 fn name(title: String, url: &str) -> String {
@@ -219,8 +221,9 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<Listing> {
             .into_iter()
             .map(|Object(row)| Choice::named(row.id, name(row.title, &row.url)))
             .collect(),
-        Browse::Logins { origin } => {
+        Browse::Logins { origin } | Browse::OtherLogins { origin } => {
             let origin = reqwest::Url::parse(origin).ok()?;
+            let exact = matches!(browse, Browse::Logins { .. });
             let rows = metadata()?;
             // A duplicate with a different origin must not disappear in the filter.
             let mut seen = HashSet::new();
@@ -229,8 +232,18 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<Listing> {
             }
             rows.into_iter()
                 .filter_map(|Object(row)| {
+                    // dcli lists current credentials only. Don't offer a
+                    // login marked invalid or unknown as an alternate.
+                    if !exact
+                        && !matches!(
+                            row.status,
+                            None | Some("ACCOUNT_VERIFIED" | "ACCOUNT_NOT_VERIFIED")
+                        )
+                    {
+                        return None;
+                    }
                     let site = Website { href: row.url };
-                    site.matches(&origin).then(|| {
+                    (site.matches(&origin) == exact).then(|| {
                         let id = format!("{DASHLANE}/{}/{}", row.id, row.modification_datetime);
                         Choice::named(id, name(row.title, &site.href))
                     })

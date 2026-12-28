@@ -51,6 +51,7 @@ pub enum Browse {
     Items { vault: String },
     Fields { vault: String, item: String },
     Logins { origin: String },
+    OtherLogins { origin: String },
 }
 
 // Internally tagged unit variants would otherwise silently accept extra keys.
@@ -76,6 +77,7 @@ impl TryFrom<Object<Query>> for Browse {
             ("items", Some(vault), None, None) => Self::Items { vault },
             ("fields", Some(vault), Some(item), None) => Self::Fields { vault, item },
             ("logins", None, None, Some(origin)) => Self::Logins { origin },
+            ("other_logins", None, None, Some(origin)) => Self::OtherLogins { origin },
             _ => return Err("invalid selection"),
         };
         action.valid().then_some(action).ok_or("invalid identifier")
@@ -124,7 +126,7 @@ impl Browse {
             Self::Test | Self::Vaults => true,
             Self::Items { vault } => vault_id(kind, vault),
             Self::Fields { vault, item } => vault_id(kind, vault) && item_id(kind, item),
-            Self::Logins { origin } => {
+            Self::Logins { origin } | Self::OtherLogins { origin } => {
                 origin.len() <= 512
                     && origin.starts_with("https://")
                     && !origin.contains('*')
@@ -269,7 +271,10 @@ impl Choice {
         if !label(&self.label)
             || self.username.as_deref().is_some_and(|name| {
                 provider != "op"
-                    || !matches!(browse, Browse::Items { .. } | Browse::Logins { .. })
+                    || !matches!(
+                        browse,
+                        Browse::Items { .. } | Browse::Logins { .. } | Browse::OtherLogins { .. }
+                    )
                     || !username(name)
             })
             || self.version.is_some_and(|number| {
@@ -296,7 +301,7 @@ impl Choice {
                 vault_id(provider, &self.id) && (provider != "dcli" || self.label == "Dashlane")
             }
             (Browse::Items { .. }, None, None) => item_id(provider, &self.id),
-            (Browse::Logins { .. }, None, None) => {
+            (Browse::Logins { .. } | Browse::OtherLogins { .. }, None, None) => {
                 let (path, version) = self.id.rsplit_once('/')?;
                 let (vault, item) = path.split_once('/')?;
                 return (vault_id(provider, vault)
@@ -468,7 +473,9 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<(Listing, identity::Pending)
                 .map(|Object(v)| Choice::named(v.id, v.name))
                 .collect()
         }
-        Browse::Items { .. } | Browse::Logins { .. } => pending.inventory(browse, bytes)?,
+        Browse::Items { .. } | Browse::Logins { .. } | Browse::OtherLogins { .. } => {
+            pending.inventory(browse, bytes)?
+        }
         Browse::Fields { vault, item } => {
             let Object(details): Object<Details> = serde_json::from_slice(bytes).ok()?;
             if details.id != *item || details.vault.0.id != *vault {
@@ -502,7 +509,9 @@ pub(super) async fn discover_op(path: &Path, config: &Config, browse: &Browse) -
     match browse {
         Browse::Test | Browse::Vaults => cli.args(["vault", "list"]),
         Browse::Items { vault } => cli.args(["item", "list", "--vault", vault]),
-        Browse::Logins { .. } => cli.args(["item", "list", "--categories", "Login"]),
+        Browse::Logins { .. } | Browse::OtherLogins { .. } => {
+            cli.args(["item", "list", "--categories", "Login"])
+        }
         Browse::Fields { vault, item } => cli.args(["item", "get", item, "--vault", vault]),
     }
     .arg("--format=json");
@@ -542,15 +551,24 @@ mod tests {
             "https://@example.com",
             "https://*.example.com",
         ] {
-            let request = json!({"action":"logins","origin":origin});
-            assert!(serde_json::from_value::<Browse>(request).is_err());
+            for action in ["logins", "other_logins"] {
+                let request = json!({"action":action,"origin":origin});
+                assert!(serde_json::from_value::<Browse>(request).is_err());
+            }
+        }
+        for action in ["logins", "other_logins"] {
+            for request in [
+                json!({"action":action}),
+                json!({"action":action,"origin":null}),
+                json!({"action":action,"origin":ORIGIN,"vault":null}),
+                json!({"action":action,"origin":ORIGIN,"item":ITEM}),
+                json!({"action":action,"origin":ORIGIN,"vault":VAULT}),
+                json!({"action":action,"origin":ORIGIN,"query":"user"}),
+            ] {
+                assert!(serde_json::from_value::<Browse>(request).is_err());
+            }
         }
         for request in [
-            json!({"action":"logins"}),
-            json!({"action":"logins","origin":null}),
-            json!({"action":"logins","origin":ORIGIN,"vault":null}),
-            json!({"action":"logins","origin":ORIGIN,"item":ITEM}),
-            json!({"action":"logins","origin":ORIGIN,"vault":VAULT}),
             json!({"action":"test","origin":null}),
             json!({"action":"items","vault":VAULT,"origin":ORIGIN}),
             json!({"action":"fields","vault":VAULT,"item":ITEM,"origin":ORIGIN}),
@@ -563,8 +581,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_origin_of_an_active_login_website_can_match() {
-        let request = Browse::Logins {
+    fn active_logins_are_partitioned_by_any_matching_website() {
+        let exact = Browse::Logins {
+            origin: ORIGIN.into(),
+        };
+        let others = Browse::OtherLogins {
             origin: ORIGIN.into(),
         };
         let mut login = json!({
@@ -572,15 +593,20 @@ mod tests {
             "additional_information":ORIGIN,"fields":[{"type":"URL","value":ORIGIN}]
         });
         let matches = |login: &serde_json::Value| {
-            project(&request, json!([login]).to_string().as_bytes())
-                .expect("valid inventory")
-                .0
-                .entries
-                .len()
+            let bytes = serde_json::to_vec(&[login]).expect("fixture");
+            [&exact, &others].map(|query| {
+                project(query, &bytes)
+                    .expect("valid inventory")
+                    .0
+                    .entries
+                    .len()
+            })
         };
-        assert_eq!(matches(&login), 0);
+        assert_eq!(matches(&login), [0, 1]);
         login["urls"] = json!(null);
-        assert_eq!(matches(&login), 0);
+        assert_eq!(matches(&login), [0, 1]);
+        login["urls"] = json!([]);
+        assert_eq!(matches(&login), [0, 1]);
         for href in [
             "http://example.com",
             "https://sub.example.com/login",
@@ -599,29 +625,40 @@ mod tests {
             "blob:https://example.com/id",
         ] {
             login["urls"] = json!([{"href":href}]);
-            assert_eq!(matches(&login), 0);
+            assert_eq!(matches(&login), [0, 1]);
         }
         login["urls"] = json!([
             {"primary":true,"href":"https://example.org"},
             {"href":"HTTPS://EXAMPLE.COM:443/sign-in?key=private#secret"},
             {"href":"https://example.com/accounts/name@example.com"}
         ]);
-        assert_eq!(matches(&login), 1);
-        for state in ["ARCHIVED", "DELETED", "UNKNOWN"] {
-            login["state"] = json!(state);
-            assert_eq!(matches(&login), 0);
+        assert_eq!(matches(&login), [1, 0]);
+        for urls in [
+            login["urls"].clone(),
+            json!([{"href":"https://other.example"}]),
+        ] {
+            login["urls"] = urls;
+            for state in ["ARCHIVED", "DELETED", "DISABLED", "UNKNOWN"] {
+                login["state"] = json!(state);
+                assert_eq!(matches(&login), [0, 0]);
+            }
         }
         login["state"] = json!("ACTIVE");
-        assert_eq!(matches(&login), 1);
+        assert_eq!(matches(&login), [0, 1]);
         login["category"] = json!("PASSWORD");
-        assert_eq!(matches(&login), 0);
+        assert_eq!(matches(&login), [0, 0]);
     }
 
     #[test]
     fn reject_ambiguous_cli_login_and_node_metadata() {
-        let request = Browse::Logins {
-            origin: ORIGIN.into(),
-        };
+        let requests = [
+            Browse::Logins {
+                origin: ORIGIN.into(),
+            },
+            Browse::OtherLogins {
+                origin: "https://other.example".into(),
+            },
+        ];
         let login = json!({
             "id":ITEM,"vault":{"id":VAULT},"version":7,"category":"LOGIN","title":"Example",
             "urls":[{"href":ORIGIN}]
@@ -640,15 +677,22 @@ mod tests {
         ] {
             let mut row = login.clone();
             row[key] = bad;
-            assert!(project(&request, json!([row]).to_string().as_bytes()).is_none());
+            let bytes = serde_json::to_vec(&[row]).expect("fixture");
+            for request in &requests {
+                assert!(project(request, &bytes).is_none());
+            }
         }
         let id = format!("{VAULT}/{ITEM}/7");
         let row = json!({"id":id,"label":"Example"});
         let accepted = |entries: serde_json::Value| {
-            serde_json::from_value::<Listing>(json!({"entries":entries}))
-                .is_ok_and(|list| list.valid_for("op", &request))
+            let listing = serde_json::from_value::<Listing>(json!({"entries":entries}));
+            requests.each_ref().map(|request| {
+                listing
+                    .as_ref()
+                    .is_ok_and(|list| list.valid_for("op", request))
+            })
         };
-        assert!(accepted(json!([row])));
+        assert_eq!(accepted(json!([row])), [true, true]);
         for version in [
             "",
             "0",
@@ -659,9 +703,10 @@ mod tests {
             "1.5",
             "18446744073709551616",
         ] {
-            assert!(!accepted(
-                json!([{"id":format!("{VAULT}/{ITEM}/{version}"),"label":"Example"}])
-            ));
+            assert_eq!(
+                accepted(json!([{"id":format!("{VAULT}/{ITEM}/{version}"),"label":"Example"}])),
+                [false, false]
+            );
         }
         for entries in [
             json!([row, row]),
@@ -674,8 +719,10 @@ mod tests {
             json!([{"id":id,"label":"Example","reference":"op://v/i/f"}]),
             json!([{"id":id,"label":"Example","value":"private"}]),
             json!([{"id":id,"label":"Example","urls":[{"href":ORIGIN}]}]),
+            json!([{"id":id,"label":"Example","version":7}]),
+            json!([{"id":id,"label":"Example","username":"op://private"}]),
         ] {
-            assert!(!accepted(entries));
+            assert_eq!(accepted(entries), [false, false]);
         }
     }
 

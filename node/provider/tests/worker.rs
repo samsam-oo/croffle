@@ -282,10 +282,11 @@ esac
                 let items = Browse::Items { vault: VAULT.into() };
                 let fields = Browse::Fields { vault: VAULT.into(), item: ITEM.into() };
                 let logins = Browse::Logins { origin: "https://example.com:8443".into() };
+                let others = Browse::OtherLogins { origin: "https://example.com".into() };
                 let login_frame = json!({"kind":"op","config":config,"browse":logins}).to_string();
                 let frame = json!({"kind":"op","config":config,"browse":fields}).to_string();
                 if restricted {
-                    for request in [Browse::Vaults, items, fields, logins] {
+                    for request in [Browse::Vaults, items, fields, logins, others] {
                         assert!(registry.browse("op", &config, &request).await.is_none());
                     }
                     assert!(registry.resolve_frame(frame.into_bytes()).await.is_none());
@@ -306,9 +307,12 @@ esac
                 }
                 let echoed = Config::from([("token".into(), "echoed-login".into())]);
                 assert!(registry.browse("op", &echoed, &logins).await.is_none());
-                let reply = registry.resolve_frame(login_frame.into_bytes()).await.expect("login names");
+                let other_frame = json!({"kind":"op","config":config,"browse":others}).to_string();
                 let expected = json!({"entries":[{"id":format!("{VAULT}/{ITEM}/17"),"label":"Équipe","username":"actual-user"}]});
-                assert!(serde_json::from_str::<serde_json::Value>(&reply).ok() == Some(expected));
+                for request in [login_frame, other_frame] {
+                    let reply = registry.resolve_frame(request.into_bytes()).await.expect("login names");
+                    assert_eq!(serde_json::from_str::<serde_json::Value>(&reply).expect("metadata"), expected);
+                }
                 let reply = registry.resolve_frame(frame.into_bytes()).await.expect("private response");
                 let expected = json!({"entries":[
                     {"id":"username","label":"Username","kind":"text","editable":true,"reference":format!("op://{VAULT}/{ITEM}/username")},
@@ -385,13 +389,14 @@ esac
                 let items = Browse::Items { vault: "dashlane".into() };
                 let fields = Browse::Fields { vault: "dashlane".into(), item: UUID.into() };
                 let logins = Browse::Logins { origin: "https://example.com:8443".into() };
+                let others = Browse::OtherLogins { origin: "https://example.com".into() };
                 let password = format!("dl://{UUID}/password");
                 let otp = format!("dl://{UUID}/otp");
                 assert!(registry.resolve("dcli", &config, &password).await.as_deref() == Some("private password"));
                 assert!(registry.resolve("dcli", &config, "op://v/i/f").await.is_none());
                 assert!(registry.browse("op", &config, &items).await.is_none());
                 if restricted {
-                    for request in [Browse::Vaults, items, fields, logins] {
+                    for request in [Browse::Vaults, items, fields, logins, others] {
                         assert!(registry.resolve_frame(frame(&request)).await.is_none());
                     }
                     assert!(registry.resolve("dcli", &config, &otp).await.is_none());
@@ -405,6 +410,7 @@ esac
                     (Browse::Vaults, json!([{"id":"dashlane","label":"Dashlane"}])),
                     (items, json!([{"id":UUID,"label":"Équipe"}])),
                     (logins, json!([{"id":format!("dashlane/{UUID}/17"),"label":"Équipe"}])),
+                    (others, json!([{"id":format!("dashlane/{UUID}/17"),"label":"Équipe"}])),
                     (fields, json!([
                         {"id":"username","label":"Username","kind":"text","reference":format!("dl://{UUID}/login")},
                         {"id":"password","label":"Password","kind":"password","reference":password},

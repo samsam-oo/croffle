@@ -20,6 +20,12 @@ fn logins() -> Browse {
     }
 }
 
+fn other_logins() -> Browse {
+    Browse::OtherLogins {
+        origin: ORIGIN.into(),
+    }
+}
+
 fn fields() -> Browse {
     Browse::Fields {
         vault: DASHLANE.into(),
@@ -39,6 +45,7 @@ fn full_credentials_are_projected_to_metadata_only() {
             json!([{"id":"dashlane","label":"Dashlane"}]),
         ),
         (items, json!([{"id":ITEM,"label":"Work"}])),
+        (other_logins(), json!([])),
         (
             logins(),
             json!([{"id":format!("dashlane/{ITEM}/1730000010"),"label":"Work"}]),
@@ -121,16 +128,49 @@ fn login_uses_only_exact_https_and_never_falls_back_to_account_data() {
 }
 
 #[test]
+fn other_logins_include_missing_sites_but_not_exact_or_inactive_credentials() {
+    let mut data: serde_json::Value = serde_json::from_slice(OUTPUT).expect("fixture");
+    let project_rows = |rows: &serde_json::Value| {
+        let bytes = serde_json::to_vec(rows).expect("fixture");
+        let list = project(&other_logins(), &bytes).expect("valid metadata");
+        json!(list.entries)
+    };
+    let expected = json!([{"id":format!("dashlane/{ITEM}/1730000010"),"label":"Work"}]);
+    data[0].as_object_mut().expect("login").remove("url");
+    assert_eq!(project_rows(&data), expected);
+    for url in [
+        "",
+        "example.com",
+        "http://example.com",
+        "https://example.com:8443/?private",
+    ] {
+        data[0]["url"] = json!(url);
+        assert_eq!(project_rows(&data), expected);
+    }
+    for status in ["ACCOUNT_VERIFIED", "ACCOUNT_NOT_VERIFIED"] {
+        data[0]["status"] = json!(status);
+        assert_eq!(project_rows(&data), expected);
+    }
+    for status in ["ACCOUNT_INVALID", "DISABLED", "UNKNOWN"] {
+        data[0]["status"] = json!(status);
+        assert_eq!(project_rows(&data), json!([]));
+    }
+}
+
+#[test]
 fn identifiers_versions_and_single_result_are_not_inferred() {
     for version in ["", "0", "+1", "01", "1/2", "18446744073709551616"] {
         let data = json!([{"id":ITEM,"url":ORIGIN,"modificationDatetime":version}]);
         assert!(project(&logins(), data.to_string().as_bytes()).is_none());
+        let data = json!([{"id":ITEM,"modificationDatetime":version}]);
+        assert!(project(&other_logins(), data.to_string().as_bytes()).is_none());
     }
     let duplicate = json!([
         {"id":ITEM,"url":ORIGIN,"modificationDatetime":"1"},
-        {"id":format!("{{{}}}", ITEM.to_ascii_lowercase()),"url":"https://other.example"}
+        {"id":format!("{{{}}}", ITEM.to_ascii_lowercase()),"url":"https://other.example","modificationDatetime":"2"}
     ]);
     assert!(project(&logins(), duplicate.to_string().as_bytes()).is_none());
+    assert!(project(&other_logins(), duplicate.to_string().as_bytes()).is_none());
     for data in [
         duplicate,
         json!([]),
