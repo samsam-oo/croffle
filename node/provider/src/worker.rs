@@ -1,4 +1,4 @@
-//! One read per child process. Its caller supplies only the chosen operator
+//! One request per child process. Its caller supplies only the chosen operator
 //! profile in an otherwise clean environment. Neither the private request
 //! nor a node frame can specify a command, a URL or an authorization policy.
 
@@ -11,7 +11,10 @@ use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::{Config, Entry, Field, Reader, Registry, Setting, builtin, checked, command};
+use super::{
+    Browse, Config, Entry, Field, Listing, MAX_VALUE, Reader, Registry, Setting, browse, builtin,
+    checked, command,
+};
 
 pub const WORKER: &str = "--croffle-vault-reader";
 const PROFILE: &str = "CROFFLE_VAULT_READER_PROFILE";
@@ -54,7 +57,15 @@ impl<'a> From<&'a Entry> for Profile<'a> {
 struct Input<'a> {
     kind: &'a str,
     config: &'a Config,
-    reference: &'a str,
+    #[serde(flatten)]
+    action: Action<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Action<'a> {
+    Reference(&'a str),
+    Browse(&'a Browse),
 }
 
 #[derive(Deserialize)]
@@ -63,7 +74,10 @@ pub(super) struct Request {
     pub(super) kind: String,
     #[serde(deserialize_with = "config")]
     pub(super) config: Config,
-    pub(super) reference: String,
+    #[serde(default, deserialize_with = "browse::present")]
+    pub(super) reference: Option<String>,
+    #[serde(default, deserialize_with = "browse::present")]
+    pub(super) browse: Option<Browse>,
 }
 
 // Do not silently replace a credential when a request repeats a key.
@@ -101,7 +115,12 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Request> {
     if bytes.len() > MAX_REQUEST || !bytes.trim_ascii_start().starts_with(b"{") {
         return None;
     }
-    serde_json::from_slice(bytes).ok()
+    let request: Request = serde_json::from_slice(bytes).ok()?;
+    match (&request.reference, &request.browse) {
+        (Some(_), None) => Some(request),
+        (None, Some(_)) if request.kind == "op" => Some(request),
+        _ => None,
+    }
 }
 
 fn read() -> Option<Request> {
@@ -118,7 +137,11 @@ fn read() -> Option<Request> {
     parse(&bytes)
 }
 
-pub(super) async fn lookup(entry: &Entry, config: &Config, reference: &str) -> Option<String> {
+async fn exchange(
+    entry: &Entry,
+    config: &Config,
+    action: Action<'_>,
+) -> Option<Zeroizing<Vec<u8>>> {
     // Linux can execute this exact inode even while the installed binary is
     // being replaced. Elsewhere trust the installation path, never PATH.
     #[cfg(target_os = "linux")]
@@ -133,12 +156,25 @@ pub(super) async fn lookup(entry: &Entry, config: &Config, reference: &str) -> O
         serde_json::to_vec(&Input {
             kind: &entry.schema.kind,
             config,
-            reference,
+            action,
         })
         .ok()?,
     );
-    let response = command::invoke(child, &request, true).await?;
+    command::invoke(child, &request, true).await
+}
+
+pub(super) async fn lookup(entry: &Entry, config: &Config, reference: &str) -> Option<String> {
+    let response = exchange(entry, config, Action::Reference(reference)).await?;
     checked(command::value(&response)?)
+}
+
+pub(super) async fn browse(entry: &Entry, config: &Config, browse: &Browse) -> Option<Listing> {
+    let response = exchange(entry, config, Action::Browse(browse)).await?;
+    if response.len() > MAX_VALUE {
+        return None;
+    }
+    let listing: Listing = serde_json::from_slice(&response).ok()?;
+    listing.valid(browse).then_some(listing)
 }
 
 #[derive(Serialize)]
@@ -158,12 +194,25 @@ fn serve(node: bool) -> Option<()> {
         .enable_all()
         .build()
         .ok()?;
-    let value = Zeroizing::new(runtime.block_on(registry.execute(
-        &request.kind,
-        &request.config,
-        &request.reference,
-    ))?);
-    let reply = Zeroizing::new(serde_json::to_vec(&Reply { value: &value }).ok()?);
+    let reply = if let Some(browse) = &request.browse {
+        let entry = registry.discoverable(&request.config, browse)?;
+        let Reader::Program { path, .. } = &entry.reader else {
+            return None;
+        };
+        let listing = runtime.block_on(browse::discover(path, &request.config, browse))?;
+        let bytes = Zeroizing::new(serde_json::to_vec(&listing).ok()?);
+        if bytes.len() > MAX_VALUE {
+            return None;
+        }
+        bytes
+    } else {
+        let value = Zeroizing::new(runtime.block_on(registry.execute(
+            &request.kind,
+            &request.config,
+            request.reference.as_deref()?,
+        ))?);
+        Zeroizing::new(serde_json::to_vec(&Reply { value: &value }).ok()?)
+    };
     let mut output = stdout.lock();
     output.write_all(&reply).ok()?;
     output.flush().ok()
@@ -186,13 +235,14 @@ pub async fn smoke() -> ExitCode {
     };
     let registry = Registry::load(false);
     if matches!(request.kind.as_str(), "op" | "bw" | "bws")
+        && let Some(reference) = request.reference.as_deref()
         && let [entry] = registry.0.as_slice()
         && entry
             .allow
             .as_ref()
-            .is_some_and(|refs| refs.len() == 1 && refs.contains(&request.reference))
+            .is_some_and(|refs| refs.len() == 1 && refs.contains(reference))
         && let Some(value) = registry
-            .resolve(&request.kind, &request.config, &request.reference)
+            .resolve(&request.kind, &request.config, reference)
             .await
     {
         drop(Zeroizing::new(value));
@@ -214,6 +264,18 @@ mod tests {
             r#"["op",{"token":"a"},"op://v/i/f"]"#,
             r#"{"kind":"op","config":{},"reference":"one","reference":"two"}"#,
             r#"{"kind":"op","config":{},"reference":"one"}{}"#,
+            r#"{"kind":"op","config":{},"reference":"one","browse":{"action":"test"}}"#,
+            r#"{"kind":"op","config":{},"reference":"one","browse":null}"#,
+            r#"{"kind":"op","config":{},"reference":null,"browse":{"action":"test"}}"#,
+            r#"{"kind":"bws","config":{},"browse":{"action":"test"}}"#,
+            r#"{"kind":"op","config":{},"browse":{"action":"test","config":{}}}"#,
+            r#"{"kind":"op","config":{},"browse":{"action":"vaults","vault":null}}"#,
+            r#"{"kind":"op","config":{},"browse":{"action":"vaults","action":"test"}}"#,
+            r#"{"kind":"op","config":{},"browse":["test"]}"#,
+            r#"{"kind":"op","config":{},"browse":{"action":"items","vault":"--help"}}"#,
+            r#"{"kind":"op","config":{},"browse":{"action":"items","vault":"a","item":"b"}}"#,
+            r#"{"kind":"op","config":{},"browse":{"action":"exec"}}"#,
+            r#"{"kind":"op","config":{}}"#,
         ] {
             assert!(parse(request.as_bytes()).is_none());
         }

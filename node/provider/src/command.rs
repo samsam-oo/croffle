@@ -1,5 +1,5 @@
-//! Process protocol. Only Bitwarden's nonsecret item UUID and a fixed field
-//! selector reach argv. The operator chooses trusted absolute executables.
+//! Process protocol. Only fixed selectors and nonsecret item or vault IDs
+//! reach argv. The operator chooses trusted absolute executables.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -75,6 +75,14 @@ pub(super) fn isolated(path: &Path) -> Option<(Command, tempfile::TempDir)> {
     Some((command, scratch))
 }
 
+pub(super) fn op(command: &mut Command, dir: &Path, token: &str) {
+    command
+        .env("OP_SERVICE_ACCOUNT_TOKEN", token)
+        .env("OP_CONFIG_DIR", dir)
+        .env("OP_CACHE", "false")
+        .env("OP_BIOMETRIC_UNLOCK_ENABLED", "false");
+}
+
 pub(super) async fn run(
     path: &Path,
     data_dir: Option<&Path>,
@@ -86,12 +94,8 @@ pub(super) async fn run(
     let dir = scratch.path();
     let input = Zeroizing::new(match kind {
         "op" => {
-            command
-                .arg("inject")
-                .env("OP_SERVICE_ACCOUNT_TOKEN", config.get("token")?)
-                .env("OP_CONFIG_DIR", dir)
-                .env("OP_CACHE", "false")
-                .env("OP_BIOMETRIC_UNLOCK_ENABLED", "false");
+            op(&mut command, dir, config.get("token")?);
+            command.arg("inject");
             // Only a validated literal op URI, never a template from a caller.
             // Delimit the value so a final newline in the secret survives.
             format!("[{{{{ {reference} }}}}]\n").into_bytes()
