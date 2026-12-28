@@ -305,8 +305,10 @@ Caddy stack with an isolated engine network instead.
    sensitive host, LAN and cloud metadata endpoints.
 3. In **Environment**, set `CROFFLE_ENGINE_IMAGE` to the full reference
    of a verified engine image built from the same revision as the Raw
-   file, preferably by digest. Both `engine` and `cli` use it. **Upgrading?**
-   Replace the entire Raw file and image reference together. Older images
+   file, preferably by digest. Every deploy checks the registry for the
+   configured image for both `engine` and `cli`. It won't automatically
+   select a newer preview. **Upgrading?** Change the tag or digest and
+   replace the entire Raw file at the same time. Older images
    including `preview-64fe9e38fe` lack `/usr/local/libexec/install-cli.sh`.
    Don't deploy this file until you have a matching image. Remove any
    `CROFFLE_BROWSER_IMAGE` override to use the template's sandbox-compatible

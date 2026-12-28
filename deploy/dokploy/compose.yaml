@@ -43,6 +43,7 @@ services:
 
   cli:
     image: &engine-image ${CROFFLE_ENGINE_IMAGE:?set CROFFLE_ENGINE_IMAGE}
+    pull_policy: always
     entrypoint: [/usr/local/libexec/install-cli.sh]
     healthcheck:
       disable: true
@@ -68,6 +69,7 @@ services:
 
   engine:
     image: *engine-image
+    pull_policy: always
     restart: unless-stopped
     depends_on:
       postgres:
