@@ -252,7 +252,10 @@ pub(super) async fn browse(
     let readers = Readers::new(pool, nodes)?;
     let config = row.open(&files)?;
     drop(files);
-    let link = match readers.target(&provider, &config.0).ok_or(Fault::Unavailable)? {
+    let link = match readers
+        .target(&provider, &config.0)
+        .ok_or(Fault::Unavailable)?
+    {
         Target::Engine => None,
         Target::Node { node, conn } => {
             let bot = match requesting_bot {
