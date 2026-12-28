@@ -22,8 +22,7 @@ const CONFLICT: &str = r#"{"error":"conflict"}"#;
 const SHAPED: &str = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
 /// The last migration before the shared USER profile.
 const BEFORE_USER: i64 = 28;
-/// Most content SOUL, MEMORY, and USER may hold, in bytes.
-const CONTEXT_BYTES: usize = 8 * 1024;
+const USER_BYTES: usize = 8 * 1024;
 
 /// A migrated engine with one paired device.
 struct Docs {
@@ -754,7 +753,7 @@ async fn soul_and_memory_keep_their_roles() {
             json!({ "title": "Renamed" }),
             json!({ "status": "archived" }),
             json!({ "status": "superseded" }),
-            json!({ "content": "x".repeat(8 * 1024 + 1) }),
+            json!({ "content": "x".repeat(64 * 1024 + 1) }),
         ] {
             let request = merged(
                 json!({ "op": "edit", "id": document, "version": 1 }),
@@ -763,7 +762,7 @@ async fn soul_and_memory_keep_their_roles() {
             docs.refused(bot, request, 400, INVALID).await;
         }
         // A device may write them within bounds.
-        let content = format!("{role}: {}", "y".repeat(8 * 1024 - role.len() - 2));
+        let content = format!("{role}: {}", "y".repeat(64 * 1024 - role.len() - 2));
         let edited = docs
             .ok(
                 bot,
@@ -987,11 +986,11 @@ async fn the_user_profile_is_content_only_unlinked_and_unsearchable() {
     ] {
         docs.refused(bot, request, 400, INVALID).await;
     }
-    // Credentials and more than 8 KiB are refused like in SOUL and MEMORY.
+    // USER still refuses credentials and more than 8 KiB.
     for content in [
         format!("token: {SHAPED}"),
-        "u".repeat(CONTEXT_BYTES + 1),
-        format!("{}한", "u".repeat(CONTEXT_BYTES - 2)),
+        "u".repeat(USER_BYTES + 1),
+        format!("{}한", "u".repeat(USER_BYTES - 2)),
     ] {
         docs.refused(
             bot,
@@ -1030,7 +1029,7 @@ async fn the_user_profile_is_content_only_unlinked_and_unsearchable() {
     }
 
     // The full 8 KiB fits, and it is never split for semantic search.
-    let largest = "u".repeat(CONTEXT_BYTES);
+    let largest = "u".repeat(USER_BYTES);
     let full = docs
         .ok(
             other,
@@ -1038,7 +1037,7 @@ async fn the_user_profile_is_content_only_unlinked_and_unsearchable() {
         )
         .await;
     assert_eq!(full["version"], 3, "{full}");
-    assert_eq!(full["content"].as_str().map(str::len), Some(CONTEXT_BYTES));
+    assert_eq!(full["content"].as_str().map(str::len), Some(USER_BYTES));
     let chunks: i64 =
         sqlx::query_scalar("SELECT count(*) FROM croffle.document_chunks WHERE document_id = $1")
             .bind(user)

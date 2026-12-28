@@ -4,6 +4,7 @@ import { Fragment, memo, useId, useState, type ReactNode } from "react";
 import { Button, Checkbox, cn, Input, Textarea } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { byteLength, reveal } from "../chat/text";
+import { MAX_DOCUMENT_BYTES, MAX_ENABLED_SKILL_BYTES } from "../profile/api";
 import { Problem } from "../settings/Problem";
 import type { ImportedMessage, ImportItem } from "./botImport";
 
@@ -12,6 +13,7 @@ export interface Entry {
   readonly item: ImportItem;
   readonly included: boolean;
   readonly problem: string | null;
+  readonly longSkill: boolean;
 }
 
 /** Keep oversized items intact so the user can edit or exclude them. */
@@ -21,6 +23,7 @@ export function entry(
   included: boolean,
 ): Entry {
   let problem: string | null = null;
+  let longSkill = false;
   if (item.kind === "chat") {
     if (!/^[^\p{Cc}]{1,80}$/u.test(item.title.trim())) {
       problem = "Use a one-line chat title of 1 to 80 characters.";
@@ -38,15 +41,16 @@ export function entry(
         }
       }
     }
+    const bytes = byteLength(item.content);
     if (!item.content.trim()) {
       problem = "Enter some text or deselect this item.";
-    } else if (
-      byteLength(item.content) > (item.kind === "note" ? 65_536 : 8192)
-    ) {
-      problem = `Shorten the text to ${item.kind === "note" ? "65,536" : "8,192"} bytes or less, or deselect this item.`;
+    } else if (bytes > MAX_DOCUMENT_BYTES) {
+      problem = `Shorten the text to ${MAX_DOCUMENT_BYTES.toLocaleString()} bytes or less, or deselect this item.`;
+    } else if (item.kind === "skill" && bytes > MAX_ENABLED_SKILL_BYTES) {
+      longSkill = true;
     }
   }
-  return { index, item, problem, included };
+  return { index, item, problem, included, longSkill };
 }
 
 /** Page the preview, never the data being imported. */
@@ -371,6 +375,13 @@ export const ReviewItem = memo(function ReviewItem({
           )}
         </>
       ) : null}
+      {included && row.longSkill && row.problem === null && (
+        <p className="text-xs text-muted-foreground">
+          To enable this skill, shorten it to{" "}
+          {MAX_ENABLED_SKILL_BYTES.toLocaleString()} bytes or less now or ask
+          the bot after import.
+        </p>
+      )}
       <Problem>{included ? row.problem : null}</Problem>
     </div>
   );

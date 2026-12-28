@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
-use super::{skill_draft, store, write_device_document};
+use super::{MAX_CONTENT_BYTES, guarded, store, write_device_document};
+use crate::ai::tools::skill;
 use crate::{Fault, api, guard};
 
 const MAX_SKILLS: usize = 64;
@@ -64,7 +65,7 @@ impl BotImport {
             checked.push(store::NewNote::checked(note.title, note.content)?);
         }
         for text in soul.iter().chain(&memory) {
-            store::text(text, store::MAX_CONTEXT_BYTES)?;
+            store::text(text, MAX_CONTENT_BYTES)?;
             if text.trim().is_empty() {
                 return Err(Fault::Invalid);
             }
@@ -76,7 +77,9 @@ impl BotImport {
             if !titles.insert(skill.title.trim()) {
                 return Err(Fault::Invalid);
             }
-            drafts.push(skill_draft(&skill.title, &skill.summary, &skill.content)?);
+            let draft = skill::imported_draft(&skill.title, &skill.summary, &skill.content)?;
+            guarded(&draft)?;
+            drafts.push(draft);
         }
         Ok(Self {
             soul,

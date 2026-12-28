@@ -15,7 +15,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::{Actor, Unique, announce, guarded, store};
 use crate::ai::tools::schedule::lock_devices;
-use crate::http::{self, AppState, MAX_DOCUMENT_BYTES};
+use crate::http::{self, AppState, MAX_BOT_PROFILE_BYTES};
 use crate::images::Picture;
 use crate::{Fault, api, chat, guard};
 
@@ -149,7 +149,7 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let body = match api::read_json_within(request, MAX_DOCUMENT_BYTES).await {
+    let body = match api::read_json_within(request, MAX_BOT_PROFILE_BYTES).await {
         Ok(Unique(Value::Object(body))) => body,
         Ok(_) => return http::fault(Fault::Invalid),
         Err(response) => return response,

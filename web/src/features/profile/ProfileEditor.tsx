@@ -16,10 +16,14 @@ import {
 import { BotAvatar } from "../bots/BotAvatar";
 import { byteLength } from "../chat/text";
 import { RequestError } from "../connection/http";
-import { loadProfile, profileProblem, saveProfile, type Profile } from "./api";
+import {
+  loadProfile,
+  MAX_DOCUMENT_BYTES,
+  profileProblem,
+  saveProfile,
+  type Profile,
+} from "./api";
 import { profilePhoto } from "./photo";
-
-const PERSONALITY_BYTES = 8192;
 
 /** The draft and the version it came from stay together even when a live
  * reload changes the profile behind the form. Only a deliberate reload
@@ -76,7 +80,7 @@ export function ProfileEditor({
     !dirty ||
     nameProblem !== null ||
     bioSize > 160 ||
-    soulSize > PERSONALITY_BYTES;
+    soulSize > MAX_DOCUMENT_BYTES;
 
   function cancel() {
     if (busy === "save" || busy === "reload") return;
@@ -259,7 +263,7 @@ export function ProfileEditor({
             className="max-h-full"
             readOnly={busy === "save" || busy === "reload"}
             placeholder="Describe what this bot does and how it should respond."
-            aria-invalid={soulSize > PERSONALITY_BYTES}
+            aria-invalid={soulSize > MAX_DOCUMENT_BYTES}
             aria-describedby={`${soulId}-hint`}
             onChange={(event) => {
               setSoul(event.target.value);
@@ -275,11 +279,11 @@ export function ProfileEditor({
             <span
               className={cn(
                 "tabular-nums",
-                soulSize > PERSONALITY_BYTES && "text-destructive",
+                soulSize > MAX_DOCUMENT_BYTES && "text-destructive",
               )}
             >
-              {soulSize.toLocaleString()} / {PERSONALITY_BYTES.toLocaleString()}{" "}
-              bytes
+              {soulSize.toLocaleString()} /{" "}
+              {MAX_DOCUMENT_BYTES.toLocaleString()} bytes
             </span>
           </p>
         </div>

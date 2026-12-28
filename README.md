@@ -128,8 +128,8 @@ header no longer shows or switches the AI; instead one "<account> ·
 and then the chosen account's models, for that chat only, and a model picked
 there runs on that account alone, without fallback (proposed
 [ADR 0040](docs/adr/0040-account-and-model-for-this-chat.md)). Each bot keeps
-documents in the engine's database: a SOUL and a MEMORY that every new
-AI session starts with, plus linked notes, decisions, and journals the
+documents in the engine's database: [SOUL and MEMORY](docs/documents.md#soul-and-memory)
+for direct chats, plus linked notes, decisions, and journals the
 agent reads, writes, and searches with its `/doc` tool (keyword search
 plus, with an optional Compose overlay, semantic search with a local
 multilingual model and pgvector). While the bot is quiet, the engine
@@ -1172,7 +1172,12 @@ like tabs, in an order you set and your devices share (proposed
 
   Review the personality, memories and skills, and select the notes and
   conversations you want. Remove secrets and instructions you don't trust.
-  Skills start disabled. Each selected conversation starts as a separate
+  Personality (including identity), core memory and each skill body can
+  now be up to **64 KiB (65,536 UTF-8 bytes) each**. Skills start
+  disabled. You can keep a longer skill intact, but you must shorten it
+  to 8 KiB or less before enabling it.
+
+  Each selected conversation starts as a separate
   **archived** private chat. To continue one, go to **Settings → Other →
   Archived chats**, choose **Restore**, then open it in **Chats**.
   To ask about an old project in **New chat**, just mention its name

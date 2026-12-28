@@ -39,7 +39,7 @@ use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
 use super::{Actor, newest};
 use crate::Fault;
-use crate::documents::{authorize, review_write, search};
+use crate::documents::{MAX_CONTENT_BYTES, authorize, review_write, search};
 use crate::events::Events;
 use crate::settings;
 
@@ -47,16 +47,15 @@ use crate::settings;
 const MEMORY_BYTES: usize = 6000;
 /// Room kept for notes in a MEMORY that is mostly the user's own text.
 const NOTES_BYTES: usize = 1024;
-/// Most bytes and links the store takes for MEMORY.
-const MEMORY_MAX: usize = 8 * 1024;
+/// Most links the store takes for MEMORY.
 const MAX_LINKS: usize = 256;
 /// Most sources the store takes per write.
 pub(super) const MAX_SOURCES: usize = 64;
 /// Longest title, in characters, and most aliases the store takes.
 const MAX_TITLE: usize = 180;
 const MAX_ALIASES: usize = 16;
-/// Size from which a document is continued in a new one: the store takes
-/// 64 KiB, and one review adds at most its facts and all of MEMORY.
+/// Size from which a stored document is continued in a new one. A large
+/// batch of whole lines can also fill a part within a single review.
 const PART_BYTES: usize = 24 * 1024;
 /// How often each bot's notes are tidied, and when again after a failure or
 /// while the bot is busy.
@@ -388,7 +387,7 @@ impl Shelf {
                             .retire(spot.at, Why::Replaced(fact.sources.clone()));
                         self.archive("MEMORY", vec![gone]);
                     }
-                } else if (spot.alone && !indented(old)) || grown <= MEMORY_MAX {
+                } else if (spot.alone && !indented(old)) || grown <= MAX_CONTENT_BYTES {
                     let gone = self
                         .memory
                         .retired(spot.at, Why::Replaced(fact.sources.clone()));
@@ -412,8 +411,7 @@ impl Shelf {
                 page.sources.extend(&fact.sources);
                 page.point = page.point.max(fact.sources.iter().copied().max());
             } else {
-                self.memory
-                    .insert_auto(line("- "), strength::Experience::default());
+                self.add_note(line("- "), strength::Experience::default(), &fact.sources);
             }
         }
         // A pointer is as new as the review that made it.
@@ -437,6 +435,23 @@ impl Shelf {
             page.insert_moved(filed, history);
             page.point = page.point.max(batch);
             page.sources.extend(cited);
+        }
+    }
+
+    /// When the user's own text fills MEMORY, do not insert a note into
+    /// it even temporarily: indentation can make it inseparable from the
+    /// user's next line. File the new note, not any of that text.
+    fn add_note(&mut self, line: String, history: strength::Experience, sources: &[i64]) {
+        if self.memory.bytes() + line.len() + 2 > MAX_CONTENT_BYTES
+            && self.memory.fixed(&self.known) + line.len() + 2 > MAX_CONTENT_BYTES
+        {
+            let at = self.topic(EARLIER);
+            let page = &mut self.pages[at];
+            page.sources.extend(sources);
+            page.point = page.point.max(sources.iter().copied().max());
+            page.insert_auto(line, history);
+        } else {
+            self.memory.insert_auto(line, history);
         }
     }
 
@@ -483,10 +498,15 @@ impl Shelf {
         kind: Kind,
     ) -> Result<bool, Fault> {
         let mut changed = false;
-        for page in &mut self.pages {
-            if page.kind != kind || !page.touched() {
+        for at in 0..self.pages.len() {
+            if self.pages[at].kind != kind || !self.pages[at].touched() {
                 continue;
             }
+            if let Some(previous) = self.pages[at].previous.take() {
+                let (id, _) = self.pages[previous].stored.ok_or(Fault::Unavailable)?;
+                self.pages[at].links.push(id);
+            }
+            let page = &mut self.pages[at];
             changed |= page.save(tx, bot, actor).await?;
             let Some((id, _)) = page.stored else {
                 continue;
@@ -502,7 +522,7 @@ impl Shelf {
                 // Notes make room for a pointer; the user's own text does
                 // not. The link is there either way.
                 if !self.memory.mentions(&mark)
-                    && self.memory.fixed(&self.known) + line.len() + 2 <= MEMORY_MAX
+                    && self.memory.fixed(&self.known) + line.len() + 2 <= MAX_CONTENT_BYTES
                 {
                     self.memory.insert(line);
                 }
@@ -513,7 +533,8 @@ impl Shelf {
 
     /// Moves the oldest notes of a MEMORY that is too large to [`EARLIER`].
     fn overflow(&mut self) {
-        let room = (self.memory.fixed(&self.known) + NOTES_BYTES).clamp(MEMORY_BYTES, MEMORY_MAX);
+        let room =
+            (self.memory.fixed(&self.known) + NOTES_BYTES).clamp(MEMORY_BYTES, MAX_CONTENT_BYTES);
         let mut left = self.memory.bytes();
         if left <= room {
             return;
@@ -551,18 +572,29 @@ impl Shelf {
         filed.sort_unstable();
         let mut lines = Vec::with_capacity(filed.len());
         for at in filed.into_iter().rev() {
-            let cited = note(&self.memory.lines[at]).map_or_else(Vec::new, |said| said.cited);
-            let citable = self.citable(&cited);
-            let page = &mut self.pages[at_earlier];
-            page.sources.extend(citable);
-            page.point = page.point.max(cited.into_iter().max());
             lines.push(self.memory.take(at));
         }
-        let page = &mut self.pages[at_earlier];
+        let mut at = at_earlier;
         for (line, history) in lines.into_iter().rev() {
+            if !self.pages[at].lines.is_empty()
+                && self.pages[at].bytes() + line.len() + 2 > MAX_CONTENT_BYTES
+            {
+                self.tidy_earlier(at);
+                at = self.continue_page(at, "Older notes moved out of MEMORY");
+            }
+            let cited = note(&line).map_or_else(Vec::new, |said| said.cited);
+            let citable = self.citable(&cited);
+            let page = &mut self.pages[at];
+            page.sources.extend(citable);
+            page.point = page.point.max(cited.into_iter().max());
             page.insert_moved(line, history);
         }
-        // Filed before under the same words: once is enough.
+        self.tidy_earlier(at);
+    }
+
+    /// Filed before under the same words: once is enough.
+    fn tidy_earlier(&mut self, at: usize) {
+        let page = &mut self.pages[at];
         let gone = page.tidy(&self.known, &self.today);
         let from = page
             .stored
@@ -593,7 +625,6 @@ impl Shelf {
                 .pages
                 .iter()
                 .rposition(|page| page.kind == Kind::Archive);
-            let at = self.open_page(found, Kind::Archive, ARCHIVE, "Replaced and expired notes");
             let today = &self.today;
             let mut cited = note(&line).map_or_else(Vec::new, |said| self.citable(&said.cited));
             let why = match why {
@@ -605,11 +636,22 @@ impl Shelf {
                 }
             };
             let heading = heading.map_or(String::new(), |heading| format!(", {heading:?}"));
+            let label = format!("{why}, from {from}{heading}:");
+            let summary = "Replaced and expired notes";
+            let at = match found {
+                Some(at)
+                    if self.pages[at].bytes() + label.len() + line.len() + 3
+                        > MAX_CONTENT_BYTES =>
+                {
+                    self.continue_page(at, summary)
+                }
+                _ => self.open_page(found, Kind::Archive, ARCHIVE, summary),
+            };
             let page = &mut self.pages[at];
             if page.lines.last().is_some_and(|last| !last.is_empty()) {
                 page.lines.push(String::new());
             }
-            page.lines.push(format!("{why}, from {from}{heading}:"));
+            page.lines.push(label);
             page.lines.push(line);
             page.sources.extend(cited);
         }
@@ -623,26 +665,35 @@ impl Shelf {
         name: &str,
         summary: &'static str,
     ) -> usize {
-        let page = if let Some(at) = found {
-            let old = &self.pages[at];
-            let Some((id, _)) = old.stored.filter(|_| old.content.len() >= PART_BYTES) else {
-                return at;
-            };
-            let mut page = Page::new(kind, old.next_title(), summary);
-            // Every name that finds the old document finds the new one, the
-            // first and the latest ones when there are too many.
-            page.aliases.clone_from(&old.aliases);
-            if !old.aliases.contains(&old.title) {
-                page.aliases.push(old.title.clone());
+        match found {
+            Some(at) if self.pages[at].content.len() >= PART_BYTES => {
+                self.continue_page(at, summary)
             }
-            if page.aliases.len() > MAX_ALIASES {
-                page.aliases.remove(1);
+            Some(at) => at,
+            None => {
+                self.pages.push(Page::new(kind, name.to_owned(), summary));
+                self.pages.len() - 1
             }
+        }
+    }
+
+    fn continue_page(&mut self, at: usize, summary: &'static str) -> usize {
+        let old = &self.pages[at];
+        let mut page = Page::new(old.kind, old.next_title(), summary);
+        // Every name that finds the old document finds the new one, the
+        // first and the latest ones when there are too many.
+        page.aliases.clone_from(&old.aliases);
+        if !old.aliases.contains(&old.title) {
+            page.aliases.push(old.title.clone());
+        }
+        if page.aliases.len() > MAX_ALIASES {
+            page.aliases.remove(1);
+        }
+        if let Some((id, _)) = old.stored {
             page.links.push(id);
-            page
         } else {
-            Page::new(kind, name.to_owned(), summary)
-        };
+            page.previous = Some(at);
+        }
         self.pages.push(page);
         self.pages.len() - 1
     }
@@ -703,6 +754,8 @@ struct Page {
     lines: Vec<String>,
     /// All links of MEMORY, or those of a new page; ascending.
     links: Vec<i64>,
+    /// An earlier part made in this review; resolve its ID on save.
+    previous: Option<usize>,
     /// Links of MEMORY as stored.
     linked: usize,
     /// Sources to record.
@@ -724,6 +777,7 @@ impl Page {
             content: String::new(),
             lines: Vec::new(),
             links: Vec::new(),
+            previous: None,
             linked: 0,
             sources: BTreeSet::new(),
             point: None,
@@ -842,12 +896,7 @@ impl Page {
                 shape.section.is_none() && shape.item && shape.alone && !indented(&self.lines[at])
             });
         let at = last.map_or(0, |last| last + 1);
-        if last.is_none()
-            && self
-                .lines
-                .first()
-                .is_some_and(|line| !line.trim().is_empty())
-        {
+        if last.is_none() && !self.lines.is_empty() {
             self.lines.insert(0, String::new());
         }
         self.lines.insert(at, line);
@@ -968,11 +1017,7 @@ impl Page {
     }
 
     fn render(&self) -> String {
-        if self.lines.iter().all(|line| line.trim().is_empty()) {
-            String::new()
-        } else {
-            self.lines.join("\n")
-        }
+        self.lines.join("\n")
     }
 
     /// Whether there is anything to write, a pointer in MEMORY included.
@@ -1489,11 +1534,46 @@ mod tests {
         assert!(left.starts_with(&notes[filed.len()]), "{left}");
 
         // The user's own text alone is too much: nothing of it moves.
-        let own = "나".repeat(2729);
+        let own = "나".repeat(MAX_CONTENT_BYTES / 3);
         let mut shelf = self::shelf(&format!("- a (#1)\n\n{own}"));
         shelf.overflow();
         assert_eq!(shelf.memory.render(), own);
         assert_eq!(page(&shelf, EARLIER), "- a (#1)");
+    }
+
+    #[test]
+    fn a_full_manual_memory_stays_exact_while_new_facts_are_filed() {
+        let own = format!("\n    {}", "m".repeat(MAX_CONTENT_BYTES - 5));
+        let mut shelf = shelf(&own);
+        shelf.merge(&[fact(5, "Ship on Monday")], &[]);
+        shelf.overflow();
+        assert_eq!(shelf.memory.render(), own);
+        assert_eq!(page(&shelf, EARLIER), "- Ship on Monday (#5)");
+    }
+
+    #[test]
+    fn a_large_batch_of_whole_notes_continues_an_earlier_topic() {
+        let notes: Vec<_> = (1..=60)
+            .map(|n| format!("- Note {n}: {} (#{n})", "x".repeat(1000)))
+            .collect();
+        let mut shelf = shelf(&notes.join("\n"));
+        let mut earlier = Page::stored(Kind::Topic, (12, 1), "y".repeat(20000));
+        earlier.title = EARLIER.to_owned();
+        shelf.pages.push(earlier);
+        shelf.overflow();
+        assert!(
+            shelf
+                .pages
+                .iter()
+                .all(|page| page.bytes() <= MAX_CONTENT_BYTES)
+        );
+        assert_eq!(shelf.pages[1].links, [12]);
+        let moved = shelf
+            .pages
+            .iter()
+            .flat_map(|page| &page.lines)
+            .filter(|line| line.starts_with("- "));
+        assert!(moved.chain(&shelf.memory.lines).eq(&notes));
     }
 
     #[test]

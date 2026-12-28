@@ -88,6 +88,9 @@
   [0109](0109-automatic-learning-on-by-default-and-set-per-bot.md)
   (proposed): `CROFFLE_IDLE_REVIEW` of item 11 is gone; the reviews are set
   per bot in the app.
+- Superseded in part by [0255](0255-long-bot-imports.md) (proposed):
+  the SOUL and MEMORY body limit in item 3 and how long documents
+  reach the agent in item 10.
 
 ## Context
 

@@ -18,8 +18,8 @@ use crate::fakes::TOKEN_A;
 
 /// A quiet period no test waits out.
 const HOUR: Duration = Duration::from_secs(3600);
-/// Longest content of MEMORY, in bytes.
-const MAX_MEMORY: usize = 8 * 1024;
+/// Consolidation's byte budget, not the limit on device-written MEMORY.
+const CAPTURE_BUDGET: usize = 8 * 1024;
 
 /// Appends an event of the first bot to `session`; answers its cursor.
 async fn log(env: &Env, session: i64, kind: &str, text: &str) -> i64 {
@@ -958,9 +958,8 @@ async fn cleanup_needs_no_model_and_keeps_the_users_lines() {
     env.finish().await;
 }
 
-/// More facts than MEMORY can hold are all kept: it stays within its limit
-/// and the oldest captured notes move to topic documents, whole. The
-/// user's own line stays where it is.
+/// When facts exceed the capture budget, the oldest captured notes move
+/// to topic documents, whole. The user's own line stays where it is.
 #[tokio::test(flavor = "multi_thread")]
 async fn notes_beyond_the_limit_move_out_whole() {
     let env = Env::start("codex").await;
@@ -982,7 +981,7 @@ async fn notes_beyond_the_limit_move_out_whole() {
     assert_eq!(pass(&env).await, Ok(1));
 
     let content = env.document(memory).await.3;
-    assert!(content.len() <= MAX_MEMORY, "{}", content.len());
+    assert!(content.len() <= CAPTURE_BUDGET, "{}", content.len());
     assert!(content.lines().any(|line| line == mine), "{content}");
     let topics = learned(&env, "topic").await;
     assert!(!topics.is_empty());

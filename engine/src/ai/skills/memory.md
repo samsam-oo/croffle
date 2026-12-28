@@ -49,7 +49,10 @@ it as a reusable procedure.
 
 If SOUL, USER, or MEMORY in the latest `<croffle-context>` or a `/doc`
 answer, or the latest `<croffle-chat-notes>`, already answers, use it; no
-tool is needed. USER is read only through
+tool is needed. When the block shows only the start of SOUL or MEMORY,
+use its `/doc` read request to continue that version. Follow `content_next`
+as `content_offset` until null before relying on what the document omits.
+USER is read only through
 `{"op":"context"}` (its `user`) or by its ID; search never finds it. For
 anything else from earlier chats ("지난번에", "전에 말한", "기억나?"):
 `{"op":"search","q":"<words>"}`, then `{"op":"read","id":<id from a result>}`.
@@ -76,7 +79,10 @@ target and save in the same turn unless it already says it:
 2. `{"op":"edit","id":<id>,"version":<version>,"content":"<full new text>"}`.
    `content` replaces the body: keep unrelated lines and pointers
    (correcting or condensing is fine), and send only `content`, never
-   `status` or `links`.
+   `status` or `links`. SOUL and MEMORY each hold up to 64 KiB, but the
+   entire SOUL edit action must fit in 16 KiB. If the edit cannot fit,
+   never drop text to force it through; tell the user they can edit the
+   full text in the bot's profile.
 3. It is saved only once the answer shows the new `version`; only then
    acknowledge it. On `conflict`, rerun `context`, merge your change into the
    latest text, and retry; on other errors tell the user plainly that it was

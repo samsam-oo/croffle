@@ -542,9 +542,11 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   provider of the first step.
 - **Bot documents.** A new direct-chat CLI session starts with the bot's
   SOUL and MEMORY and the shared USER profile as one `<croffle-context>`
-  block before the message (nothing while all three are empty); a
-  resumed session gets it again after a change or when compaction
-  clears the record of which versions it received. The agent
+  block before the message (omitted when all are empty and the bot
+  hasn't been renamed). For long SOUL or MEMORY the agent gets the
+  start and [instructions to read the rest](documents.md#soul-and-memory).
+  A resumed session gets the block again after a change or when
+  compaction clears the record of which versions it received. The agent
   reaches its bot's documents and USER with `/doc` through the
   `croffle` tool. A direct chat with notes of its own gets them in a
   separate `<croffle-chat-notes>` block, by the same rule.

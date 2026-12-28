@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -134,6 +134,37 @@ describe("memory detail", () => {
     ).toBeVisible();
   });
 
+  it.each([
+    {
+      doc: { ...note, id: 10, role: "memory", title: "MEMORY" },
+      body: `${"기".repeat(21_845)} `,
+    },
+    { doc: shared, body: ` ${"나".repeat(2730)} ` },
+  ] as const)(
+    "keeps the full $doc.title draft and enforces its UTF-8 limit",
+    async ({ doc, body }) => {
+      const writes: Action[] = [];
+      const { press } = open(doc, (action) => {
+        if (action.op === "read") return reply(doc);
+        writes.push(action);
+        return reply({ ...doc, content: action.content, version: 12 });
+      });
+      await press("Edit");
+      const draft = screen.getByRole("textbox", { name: "Memory content" });
+      fireEvent.change(draft, { target: { value: `${body}!` } });
+      await press("Save changes");
+      expect(await screen.findByRole("alert")).toHaveTextContent(/Shorten/);
+      expect(draft).toHaveValue(`${body}!`);
+      expect(writes).toEqual([]);
+      fireEvent.change(draft, { target: { value: body } });
+      await press("Save changes");
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(writes).toMatchObject([{ op: "edit", id: doc.id, content: body }]);
+    },
+  );
+
   it("warns about all bots, keeps the shared memory on cancel and only clears the reviewed version", async () => {
     const writes: Action[] = [];
     const { press, onBack } = open(shared, (action) => {
@@ -167,6 +198,17 @@ describe("memory detail", () => {
     expect(
       screen.queryByRole("button", { name: /Edit|Forget/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows the full disabled skill and how to shorten it before enabling", async () => {
+    const skill = { ...note, skill: true, content: `${"법".repeat(21_845)}!` };
+    open(skill, () => reply(skill));
+    expect(
+      await screen.findByText(/ask the bot in a private chat/u),
+    ).toHaveTextContent(/8,192 bytes or less/u);
+    expect(screen.getByRole("tabpanel", { name: "Read" })).toHaveTextContent(
+      skill.content,
+    );
   });
 
   it("moves from a memory to its source message and back with the arrow keys", async () => {

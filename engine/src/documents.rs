@@ -117,6 +117,8 @@ pub(crate) mod profile;
 pub(crate) mod search;
 mod store;
 
+pub(crate) use store::MAX_CONTENT_BYTES;
+
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -161,8 +163,8 @@ only in a private app chat when the owner explicitly renames this bot, include \
 {\"op\":\"link\",\"id\":n,\"version\":n,\"target_id\":n,\"remove\"?:true} adds or removes one outbound link. \
 version is the Document version you last read; a stale one is conflict, so read again. \
 status is active (default), proposed, accepted, superseded, or archived; record decisions \
-as proposed. Titles are 1 to 180 characters, content at most 64 KiB, SOUL, USER, and MEMORY at \
-most 8 KiB and never renamed or archived. USER (role user, bot_id null) is edited by id and \
+as proposed. Titles are 1 to 180 characters, content at most 64 KiB except USER (8 KiB). \
+Never rename or archive SOUL, USER, or MEMORY. USER (role user, bot_id null) is edited by id and \
 version with content only: no other field, links, or sources, and search never finds it. \
 create, edit, and link answer the updated Document \
 {id,bot_id,version,role,title,summary,content,tags,aliases,status,metadata,links,backlinks,sources}. \
@@ -287,14 +289,9 @@ pub(crate) async fn draft_skill(
     summary: &str,
     content: &str,
 ) -> Result<i64, Fault> {
-    let request = skill_draft(title, summary, content)?;
-    write_device_document(tx, bot, device, request).await
-}
-
-fn skill_draft(title: &str, summary: &str, content: &str) -> Result<Value, Fault> {
     let request = crate::ai::tools::skill::draft(title, summary, content)?;
     guarded(&request)?;
-    Ok(request)
+    write_device_document(tx, bot, device, request).await
 }
 
 /// The caller has checked the text and locked the device and bot.

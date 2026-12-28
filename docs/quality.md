@@ -938,6 +938,23 @@ understand a screen stays unverified until people are tested with it.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
 
+### Long bot import checks
+
+Use synthetic UTF-8 text with distinct beginnings and endings
+([0255](adr/0255-long-bot-imports.md), proposed).
+
+- Review and import a combined identity and personality, core memory
+  and disabled skill beyond 8,192 bytes. Check the exact text and order
+  at 65,536 bytes, including multibyte characters. Reject one extra
+  byte without creating a partial bot. Keep the 1 MiB and 32 MiB
+  [request limits](documents.md#import-api) and secret checks.
+- Edit the full personality and core memory through the profile. Include
+  JSON escapes and check stale versions. USER still stops at 8 KiB.
+  Check the model can reach the final lines of both long documents.
+- Read a long disabled skill to the end. Refuse activation even on Auto.
+  Shorten it to 8 KiB, check the full text in Manual approval and enable
+  only that version. Keep the 512-byte summary and 8 KiB creation limits.
+
 ### Imported chat archive checks
 
 Use synthetic transcripts and isolated workspaces

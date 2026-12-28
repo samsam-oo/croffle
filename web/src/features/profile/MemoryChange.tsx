@@ -16,7 +16,16 @@ import {
 import { PlainText } from "../chat/PlainText";
 import { RequestError } from "../connection/http";
 import { Problem } from "../settings/Problem";
-import { editDoc, forgetDoc, profileProblem, readDoc, type Doc } from "./api";
+import {
+  editDoc,
+  exceedsBytes,
+  forgetDoc,
+  MAX_DOCUMENT_BYTES,
+  MAX_USER_BYTES,
+  profileProblem,
+  readDoc,
+  type Doc,
+} from "./api";
 
 interface Props {
   readonly engineKey: string;
@@ -77,7 +86,7 @@ function ChangeDialog({
     };
   }, []);
 
-  const limit = doc.role === null ? 65_536 : 8192;
+  const limit = doc.role === "user" ? MAX_USER_BYTES : MAX_DOCUMENT_BYTES;
   const confirm =
     doc.role === "user"
       ? "Clear shared profile"
@@ -90,10 +99,7 @@ function ChangeDialog({
         setError("To clear this memory, cancel and choose Forget.");
         return;
       }
-      if (
-        draft.length * 3 > limit &&
-        new TextEncoder().encode(draft).length > limit
-      ) {
+      if (exceedsBytes(draft, limit)) {
         setError(
           `Shorten the text to ${limit.toLocaleString()} bytes or less.`,
         );
@@ -167,7 +173,6 @@ function ChangeDialog({
               value={draft}
               rows={6}
               className="composer-field-large font-normal"
-              maxLength={limit + 1}
               autoComplete="off"
               readOnly={busy || conflict}
               onChange={(event) => {

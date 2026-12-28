@@ -91,6 +91,10 @@ const MAX_INT64 = 2n ** 63n - 1n;
 const MAX_PHOTO_BYTES = 32 * 1024;
 const encoder = new TextEncoder();
 
+export const MAX_DOCUMENT_BYTES = 64 * 1024;
+export const MAX_USER_BYTES = 8 * 1024;
+export const MAX_ENABLED_SKILL_BYTES = 8 * 1024;
+
 function positive(value: number): number {
   if (!Number.isSafeInteger(value) || value <= 0) throw invalid();
   return value;
@@ -169,7 +173,10 @@ function doc(
     ...summary(fields, 256),
     role,
     skill,
-    content: text(fields["content"]),
+    content: content(
+      text(fields["content"]),
+      role === "user" ? MAX_USER_BYTES : MAX_DOCUMENT_BYTES,
+    ),
     created_at: timestamp(fields["created_at"]),
     backlinks:
       backlinks === undefined && op === "history"
@@ -205,13 +212,15 @@ function identity(name: string, bio: string): void {
     throw invalid();
 }
 
-function content(value: string, maxBytes: number): string {
-  if (
+export function exceedsBytes(value: string, maxBytes: number): boolean {
+  return (
     value.length > maxBytes ||
-    value.includes("\0") ||
     (value.length * 3 > maxBytes && encoder.encode(value).length > maxBytes)
-  )
-    throw invalid();
+  );
+}
+
+function content(value: string, maxBytes: number): string {
+  if (exceedsBytes(value, maxBytes) || value.includes("\0")) throw invalid();
   return value;
 }
 
@@ -272,7 +281,7 @@ export async function saveProfile(
     bio,
     photo: photo(input.photo),
     version: positive(version),
-    soul: content(soul, 8192),
+    soul: content(soul, MAX_DOCUMENT_BYTES),
   });
   return profile(reply, "save");
 }
@@ -402,7 +411,7 @@ export async function editDoc(
     op: "edit",
     id: positive(docId),
     version: positive(version),
-    content: content(body, 64 * 1024),
+    content: content(body, MAX_DOCUMENT_BYTES),
   });
   const result = doc(fields, "edit");
   if (result.id !== docId || result.version < version) throw invalid();

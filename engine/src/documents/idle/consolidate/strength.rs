@@ -237,7 +237,7 @@ impl Shelf {
                 self.archive(&format!("(doc {id})"), gone);
             }
         } else {
-            self.memory.insert_auto(line, history);
+            self.add_note(line, history, &sources);
         }
         true
     }
@@ -245,7 +245,7 @@ impl Shelf {
     /// Leave room for ordinary consolidation in the same archive part.
     /// Another sweep can take the next set of old lines.
     pub(super) fn fade(&mut self) {
-        let mut room = MEMORY_MAX;
+        let mut room = 8 * 1024;
         let mut gone = Vec::new();
         for page in std::iter::once(&mut self.memory).chain(&mut self.pages) {
             if !page.history.values().any(|entry| entry.faded) {

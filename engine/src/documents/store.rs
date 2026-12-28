@@ -35,12 +35,12 @@
 //!   transaction.
 //!
 //! Roles: SOUL and MEMORY keep their title and status `active`, hold at most
-//! [`MAX_CONTEXT_BYTES`] of content and [`MAX_CONTEXT_SUMMARY_BYTES`] of
+//! [`MAX_CONTENT_BYTES`] of content and [`MAX_CONTEXT_SUMMARY_BYTES`] of
 //! summary (or a full 160-character SOUL bio). A profile change versions
 //! SOUL even if only the roster name or photo changed, without copying a
 //! photo into any document. USER is the one row without a bot, read and edited through any
 //! bot except by the idle reviewer, to which it does not exist: an edit
-//! changes only its content, of at most [`MAX_CONTEXT_BYTES`], and never
+//! changes only its content, of at most [`MAX_USER_BYTES`], and never
 //! gives it links or sources; it is never rechunked, so search never finds
 //! it, and links never reach it. An agent changes SOUL only with
 //! `approved`; through [`write`] the idle reviewer only edits MEMORY
@@ -64,12 +64,13 @@ use sqlx::types::Json;
 use sqlx::{PgExecutor, Postgres, Transaction};
 
 use super::{Actor, profile};
+use crate::ai::tools::skill;
 use crate::{Fault, guard};
 
 const MAX_TITLE_CHARS: usize = 180;
 const MAX_SUMMARY_BYTES: usize = 2 * 1024;
-const MAX_CONTENT_BYTES: usize = 64 * 1024;
-pub(super) const MAX_CONTEXT_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_CONTENT_BYTES: usize = 64 * 1024;
+const MAX_USER_BYTES: usize = 8 * 1024;
 const MAX_CONTEXT_SUMMARY_BYTES: usize = 512;
 const MAX_TAGS: usize = 32;
 const MAX_TAG_CHARS: usize = 64;
@@ -568,7 +569,11 @@ async fn edit(
             || change.status.is_some()
             || change.metadata.is_some()
             || change.links.is_some()
-            || change.sources.is_some())
+            || change.sources.is_some()
+            || change
+                .content
+                .as_ref()
+                .is_some_and(|s| s.len() > MAX_USER_BYTES))
     {
         return Err(Fault::Invalid);
     }
@@ -613,9 +618,7 @@ async fn edit(
             s.len() > MAX_CONTEXT_SUMMARY_BYTES
                 && !(current.role == Role::Soul && profile::fits_bio(s))
         });
-        let content_bytes = content.as_ref().map_or(0, String::len);
-        if title.is_some() || status.is_some() || long_summary || content_bytes > MAX_CONTEXT_BYTES
-        {
+        if title.is_some() || status.is_some() || long_summary {
             return Err(Fault::Invalid);
         }
     }
@@ -783,8 +786,8 @@ fn bounded(change: &Change, made: Made) -> Result<(), Fault> {
     };
     let status = matches!(change.status.as_deref(), None | Some("active" | "archived"));
     let skill = made != Made::Skill
-        || (fits(change.summary.as_deref(), MAX_CONTEXT_SUMMARY_BYTES)
-            && fits(change.content.as_deref(), MAX_CONTEXT_BYTES));
+        || (fits(change.summary.as_deref(), skill::MAX_SUMMARY_BYTES)
+            && fits(change.content.as_deref(), skill::MAX_CONTENT_BYTES));
     if status && skill {
         Ok(())
     } else {

@@ -106,6 +106,74 @@ async fn answered(task: JoinHandle<Result<String, Fault>>) -> Result<Value, Faul
 }
 
 #[tokio::test]
+async fn an_imported_skill_must_fit_the_approval_before_it_can_be_enabled() {
+    let setup = Setup::start().await;
+    let shortened = "점검\n ".repeat(1024);
+    let original = format!("{shortened}!");
+    let response = crate::support::request_with_body(
+        setup.harness.addr(),
+        "POST",
+        "/api/bots/import",
+        &[
+            "Content-Type: application/json",
+            &format!("Authorization: Bearer {}", setup.device.key),
+        ],
+        &json!({"name":"Finch","skills":[{"title":TITLE,"summary":SUMMARY,"content":original}]})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(response.status, 201, "{response:?}");
+    let created: Value = serde_json::from_str(&response.body).expect("created bot");
+    let session = created["session_id"].as_i64().expect("primary session");
+    let bot = sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
+        .bind(session)
+        .fetch_one(setup.pool())
+        .await
+        .expect("imported bot");
+    let turn = setup.start_turn(bot, session).await;
+    let call = |request| setup.spawn_in(bot, session, turn, &skill(request));
+    let list = answered(call(json!({"op":"list"}))).await.expect("skills");
+    let [draft] = list["skills"].as_array().expect("skills").as_slice() else {
+        panic!("expected one imported draft");
+    };
+    let id = draft["id"].as_i64().expect("draft ID");
+    let read = answered(call(json!({"op":"read","id":id})))
+        .await
+        .expect("read");
+    assert_eq!(read["content"], original);
+    assert_eq!(enabled(&read), (&json!(1), &json!(false), &Value::Null));
+
+    setup.store_approvals(bot, &[]).await;
+    assert_eq!(
+        answered(call(json!({"op":"enable","id":id,"version":1}))).await,
+        Err(Fault::Limited)
+    );
+    assert_eq!(setup.binding(id).await, None);
+    setup.store_approvals(bot, &["skills"]).await;
+    let edited = answered(call(
+        json!({"op":"update","id":id,"version":1,"content":shortened}),
+    ))
+    .await
+    .expect("shorten draft");
+    assert_eq!(enabled(&edited), (&json!(2), &json!(false), &Value::Null));
+    let task = call(json!({"op":"enable","id":id,"version":2}));
+    let approval = setup.pending(turn, 0).await;
+    assert!(
+        setup
+            .requested(approval)
+            .await
+            .ends_with(&format!("\nbody (8192 bytes):\n{shortened}"))
+    );
+    assert_eq!(
+        setup.chat.decide(setup.other.id, approval, true).await,
+        Ok(None)
+    );
+    let approved = answered(task).await.expect("enable shortened version");
+    assert_eq!(enabled(&approved), (&json!(2), &json!(true), &json!(2)));
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
 async fn skills_enable_only_the_approved_version() {
     let setup = Setup::start().await;
     let (device, other) = (setup.device.id, setup.other.id);

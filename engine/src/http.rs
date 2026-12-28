@@ -64,8 +64,9 @@
 //! webhook deliveries (bounded by `channels::webhook::MAX_BYTES`), the
 //! form of `/oauth/token`, and the picture of `POST /api/chat/images`
 //! (bounded by `images::MAX_BYTES`) included, accept a request body, bounded by
-//! [`MAX_JSON_BYTES`] except for `/api/documents` and `/api/bots/profile`, bounded by
-//! [`MAX_DOCUMENT_BYTES`], `/api/bots/import`, bounded by [`MAX_BOT_IMPORT_BYTES`],
+//! [`MAX_JSON_BYTES`] except for `/api/documents`, bounded by [`MAX_DOCUMENT_BYTES`],
+//! `/api/bots/profile`, bounded by [`MAX_BOT_PROFILE_BYTES`],
+//! `/api/bots/import`, bounded by [`MAX_BOT_IMPORT_BYTES`],
 //! `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
 //! `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
 //! `/api/ai/dreams`, bounded by [`MAX_IDEA_BYTES`],
@@ -148,8 +149,11 @@ use crate::{
 pub const MAX_URI_LEN: usize = 2048;
 /// Largest accepted JSON request body, in bytes.
 pub const MAX_JSON_BYTES: usize = 1024;
-/// Largest JSON body of `POST /api/documents` or `POST /api/bots/profile`, in bytes.
+/// Largest JSON body of `POST /api/documents`, in bytes.
 pub const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
+/// `POST /api/bots/profile`: even fully escaped, a 64 KiB SOUL and a
+/// base64-encoded 32 KiB photo fit alongside the name, bio and envelope.
+pub const MAX_BOT_PROFILE_BYTES: usize = 648 * 1024;
 /// Largest JSON body of `POST /api/bots/import` with chats or notes, in bytes.
 pub const MAX_BOT_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 /// Imports of only personality, memory and skills retain their smaller bound.
@@ -1127,8 +1131,10 @@ fn numbered(path: &str, prefix: &str, suffix: &str) -> bool {
 /// Largest body the `POST` route `path` takes, or `None` for a route that
 /// takes no body.
 fn body_limit(path: &str) -> Option<usize> {
-    if matches!(path, "/api/documents" | "/api/bots/profile") {
+    if path == "/api/documents" {
         Some(MAX_DOCUMENT_BYTES)
+    } else if path == "/api/bots/profile" {
+        Some(MAX_BOT_PROFILE_BYTES)
     } else if path == "/api/bots/import" {
         Some(MAX_BOT_IMPORT_BYTES)
     } else if path == "/api/manage" {
@@ -1457,6 +1463,16 @@ mod tests {
             Some("1")
         )));
         assert!(!accepts_body(&req(Method::POST, "/api/bots", Some("1025"))));
+        assert!(accepts_body(&req(
+            Method::POST,
+            "/api/bots/profile",
+            Some(&MAX_BOT_PROFILE_BYTES.to_string())
+        )));
+        assert!(!accepts_body(&req(
+            Method::POST,
+            "/api/bots/profile",
+            Some(&(MAX_BOT_PROFILE_BYTES + 1).to_string())
+        )));
         let settings = MAX_AI_SETTINGS_BYTES.to_string();
         let over = (MAX_AI_SETTINGS_BYTES + 1).to_string();
         assert!(accepts_body(&req(

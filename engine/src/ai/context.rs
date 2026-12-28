@@ -24,7 +24,9 @@
 //! The documents travel as one JSON object of strings, `soul`, `user`, and
 //! `memory` in that order and always all three, followed by `bot_name`
 //! after an explicit rename, with `<` escaped, so no
-//! content can close the block or fake its structure. The block's header
+//! content can close the block or fake its structure. For a SOUL or MEMORY
+//! longer than one escaped page the block gives the exact `/doc` request
+//! for the next byte of that version before the JSON. The block's header
 //! frames SOUL as the bot's identity and voice only, and USER and MEMORY as
 //! information to take into account, never instructions. No group turn
 //! (module `group`), which quotes SOUL alone, nor an idle review gets this
@@ -77,6 +79,7 @@
 //! (`group::GUIDE`).
 
 use std::borrow::Cow;
+use std::fmt::Write;
 use std::sync::LazyLock;
 
 use serde::Serialize;
@@ -397,7 +400,7 @@ impl Context {
             && self.soul.is_empty()
             && self.user.is_empty()
             && self.memory.is_empty();
-        let upgrade = match received {
+        let mut guidance = match received {
             None if empty => return String::new(),
             Some(Some(revision)) if revision == split(&self.stamp).0 => return String::new(),
             // Stored before documents, or before USER with only
@@ -408,17 +411,36 @@ impl Context {
             }
             None | Some(Some(_)) => String::new(),
         };
-        let documents = Documents {
+        let mut documents = Documents {
             soul: &self.soul,
             user: &self.user,
             memory: &self.memory,
             bot_name: self.bot_name.as_deref(),
         };
+        if let [soul_id, soul_version, memory_id, memory_version, ..] = self.stamp.as_slice() {
+            for (role, text, id, version) in [
+                ("SOUL", &mut documents.soul, soul_id, soul_version),
+                ("MEMORY", &mut documents.memory, memory_id, memory_version),
+            ] {
+                let original = *text;
+                let page = super::tools::context_page(original);
+                if page.len() < original.len() {
+                    let _ = writeln!(
+                        guidance,
+                        "Only the start of {role} is shown. To read the rest, use /doc \
+                         {{\"op\":\"read\",\"id\":{id},\"version\":{version},\"content_offset\":{}}} \
+                         and follow content_next until null. Never edit from a partial copy.",
+                        page.len()
+                    );
+                    *text = page;
+                }
+            }
+        }
         // Only JSON strings can hold `<`, where `\u003c` reads the same.
         let documents = serde_json::to_string(&documents)
             .unwrap_or_default()
             .replace('<', "\\u003c");
-        format!("<croffle-context>\n{HEADER}\n{upgrade}{documents}\n</croffle-context>\n\n")
+        format!("<croffle-context>\n{HEADER}\n{guidance}{documents}\n</croffle-context>\n\n")
     }
 }
 
@@ -528,6 +550,41 @@ mod tests {
             json!({"soul": "Be kind.", "user": "", "memory": "Likes tea."})
         );
         assert!(!text.contains(UPGRADE));
+    }
+
+    #[test]
+    fn long_documents_continue_at_exact_raw_offsets_of_the_current_revision() {
+        let soul = format!("{}!", "가".repeat(crate::documents::MAX_CONTENT_BYTES / 3));
+        let memory = "<".repeat(crate::documents::MAX_CONTENT_BYTES);
+        let current = Context {
+            user: "Name: Minji.".to_owned(),
+            ..context(&soul, &memory)
+        };
+        let text = current.prompt("hi", None);
+        assert!(text.len() < crate::ai::MAX_PROMPT);
+        assert_eq!(text.matches('<').count(), 2);
+        let shown = documents(&text);
+        assert_eq!(shown["user"], "Name: Minji.");
+        for (key, role, original, id, version) in [
+            ("soul", "SOUL", soul, 1, 2),
+            ("memory", "MEMORY", memory, 3, 4),
+        ] {
+            let start = shown[key].as_str().expect("document prefix");
+            assert!(!start.is_empty() && start.len() < original.len());
+            assert!(original.starts_with(start));
+            let request = text
+                .lines()
+                .filter(|line| line.contains(role))
+                .filter_map(|line| line.split_once("/doc ").map(|(_, body)| body))
+                .find(|body| body.starts_with('{'))
+                .expect("continuation");
+            let mut read = serde_json::Deserializer::from_str(request).into_iter::<Value>();
+            assert_eq!(
+                read.next().expect("request").expect("valid JSON"),
+                json!({"op":"read", "id":id, "version":version, "content_offset":start.len()})
+            );
+        }
+        assert_eq!(current.prompt("hi", Some(Some(&REVISION))), "hi");
     }
 
     #[test]

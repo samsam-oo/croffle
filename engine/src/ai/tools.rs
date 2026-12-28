@@ -1002,10 +1002,22 @@ fn size(value: &impl serde::Serialize) -> usize {
 }
 
 /// The longest prefix that fits the JSON string budget, excluding quotes.
-fn cut(text: &str, budget: usize) -> &str {
+pub(crate) fn cut(text: &str, budget: usize) -> &str {
+    json_prefix(text, budget, escape_len)
+}
+
+/// One page for a tagged prompt block, which also escapes `<` as `\u003c`.
+pub(super) fn context_page(text: &str) -> &str {
+    if text.len() <= DOC_PAGE / 6 {
+        return text;
+    }
+    json_prefix(text, DOC_PAGE, |c| if c == '<' { 6 } else { escape_len(c) })
+}
+
+fn json_prefix(text: &str, budget: usize, cost: impl Fn(char) -> usize) -> &str {
     let mut used = 0;
     for (index, character) in text.char_indices() {
-        used += escape_len(character);
+        used += cost(character);
         if used > budget {
             return &text[..index];
         }
@@ -1544,10 +1556,12 @@ mod tests {
 
     #[test]
     fn a_context_of_heavily_escaped_documents_fits_one_answer() {
-        // At most 8 KiB each, escaping to 2 to 6 bytes a character.
-        let soul = "\n".repeat(8 * 1024);
+        let soul = "\n".repeat(crate::documents::MAX_CONTENT_BYTES);
         let user = "\u{1}".repeat(8 * 1024);
-        let memory = "\"\t가".repeat(1638);
+        let memory = format!(
+            "{}끝",
+            "\"\t가".repeat((crate::documents::MAX_CONTENT_BYTES - 3) / 5)
+        );
         let original = context(&soul, &user, &memory);
         let answer = page(original.clone(), 0).expect("page");
         assert!(size(&answer) <= MAX_DOC_ANSWER, "{}", size(&answer));

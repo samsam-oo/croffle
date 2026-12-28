@@ -72,7 +72,7 @@ afterEach(() => {
 describe("bot identity", () => {
   it("cannot redirect a save through extra draft fields or send the shared USER", async () => {
     const bio = "\u{10400}".repeat(160);
-    const soul = "\u{10400}".repeat(2048);
+    const soul = "\u{10400}".repeat(16_384);
     const input = { name: "Scout", bio, photo: "", version: 4, soul };
     const draft = { ...input, op: "forget", bot_id: 9, user: PROFILE.user };
     const sent = serve({
@@ -89,6 +89,21 @@ describe("bot identity", () => {
       saveProfile(KEY, 7, { ...input, soul: `${soul}a` }),
     ).rejects.toMatchObject({ code: "invalid" });
     expect(sent).toHaveLength(1);
+  });
+
+  it("loads and saves full-size documents even when JSON escaping expands them", async () => {
+    const soul = ` ${"\\".repeat(65_534)}\n`;
+    const memory = `${"기".repeat(21_845)} `;
+    const profile = {
+      ...PROFILE,
+      soul: { ...PROFILE.soul, content: soul },
+      memory: { ...PROFILE.memory, content: memory },
+    };
+    const sent = serve(profile);
+    expect(await loadProfile(KEY, 7)).toEqual(profile);
+    const input = { name: "Maple", bio: "", photo: "", version: 4, soul };
+    await saveProfile(KEY, 7, input);
+    expect(sent[1]).toEqual({ bot_id: 7, op: "save", ...input });
   });
 
   it("rejects a swapped shared profile before it can be edited as a bot memory", async () => {

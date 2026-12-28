@@ -40,7 +40,8 @@ async fn a_rejected_selection_leaves_no_bot_documents_or_events() {
         .post(IMPORT, &legacy)
         .await
         .assert_json(413, r#"{"error":"payload_too_large"}"#);
-    let secret = format!("sk-{}-{}", "proj", "Ab1".repeat(14));
+    let secret = format!("{}\nsk-{}-{}", "가".repeat(3000), "proj", "Ab1".repeat(14));
+    let too_long = format!("{}한", "é".repeat(32_767));
     let too_many: Vec<_> = (0..65).map(|n| skill(&format!("Step {n}"))).collect();
     for request in [
         json!({"name":"New"}),
@@ -50,8 +51,8 @@ async fn a_rejected_selection_leaves_no_bot_documents_or_events() {
         json!({"name":"New","soul":"Keep","memory":null}),
         json!({"name":"New","soul":"Keep","user":"Overwrite"}),
         json!({"name":"New","soul":"Keep","ai":null}),
-        json!({"name":"New","soul":"é".repeat(4097)}),
-        json!({"name":"New","memory":"é".repeat(4097)}),
+        json!({"name":"New","soul":too_long,"memory":"Keep"}),
+        json!({"name":"New","soul":"Keep","memory":too_long}),
         json!({"name":"New","memory":secret}),
         json!({"name":"New","soul":secret}),
     ] {
@@ -65,7 +66,7 @@ async fn a_rejected_selection_leaves_no_bot_documents_or_events() {
         ("title", json!("x".repeat(181))),
         ("summary", json!("é".repeat(257))),
         ("summary", json!(" ")),
-        ("content", json!("é".repeat(4097))),
+        ("content", json!(too_long)),
         ("content", json!("\n")),
         ("content", json!(secret)),
         ("enabled", json!(true)),

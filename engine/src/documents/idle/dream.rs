@@ -234,6 +234,7 @@ fn fit(
     mut related: &[String],
     turns: &mut [Sample],
 ) -> Result<String, Fault> {
+    memory.truncate(super::review_memory(memory).len());
     let mut limit = 1500;
     loop {
         match review::prompt(memory, titles, related, turns) {

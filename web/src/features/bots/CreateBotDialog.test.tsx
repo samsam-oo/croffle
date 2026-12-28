@@ -543,6 +543,59 @@ describe("CreateBotDialog", () => {
     );
   });
 
+  it("imports a 65,536-byte merged personality and memory and an 8,193-byte skill intact", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([]);
+    await startImport(user);
+    const identity = " 나";
+    const soul = `${"가".repeat(21_843)}\n`;
+    const memory = `${"기".repeat(21_845)} `;
+    const content = ` ${"법".repeat(2730)}\n `;
+    await user.upload(screen.getByLabelText("Choose folder"), [
+      folderFile("workspace/SOUL.md", soul),
+      folderFile("workspace/IDENTITY.md", identity),
+      folderFile("workspace/MEMORY.md", memory),
+      folderFile(
+        "workspace/skills/maps/SKILL.md",
+        `---\nname: maps\n---\n${content}`,
+      ),
+    ]);
+    expect(await screen.findByText(/To enable this skill/u)).toHaveTextContent(
+      /8,192 bytes or less/u,
+    );
+    await user.click(review());
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
+      soul: `${identity}\n\n${soul}`,
+      memory,
+      skills: [{ title: "maps", summary: "maps", content }],
+    });
+  });
+
+  it("keeps an oversized skill editable and separates import from the enable limit", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([]);
+    await startImport(user);
+    const content = `${"법".repeat(21_845)}\n`;
+    await user.upload(screen.getByLabelText("Choose files"), [
+      new File([`${content}!`], "SKILL.md"),
+    ]);
+    const skill = await screen.findByRole("textbox", { name: "Skill content" });
+    expect(skill).toHaveValue(`${content}!`);
+    expect(screen.getByText(/Shorten the text to 65,536 bytes/u)).toBeVisible();
+    expect(review()).toBeDisabled();
+    fireEvent.change(skill, { target: { value: `${"법".repeat(2730)}\n ` } });
+    expect(screen.queryByText(/To enable this skill/u)).toBeNull();
+    expect(review()).toBeEnabled();
+    fireEvent.change(skill, { target: { value: content } });
+    expect(screen.getByText(/To enable this skill/u)).toBeVisible();
+    await user.click(review());
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
+      skills: [{ title: "Imported skill", summary: "Imported skill", content }],
+    });
+  });
+
   it("adds chats from another folder without losing OpenClaw edits or silently selecting history", async () => {
     const user = userEvent.setup();
     const { onCreate } = show([]);

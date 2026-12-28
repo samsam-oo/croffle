@@ -150,6 +150,41 @@ async fn editing_a_legacy_profile_keeps_the_whole_unchanged_summary() {
 }
 
 #[tokio::test]
+async fn a_device_can_save_full_size_escaped_soul_and_memory_without_changing_user() {
+    let harness = Harness::start().await;
+    let key = pair(&harness, Kind::Device).await.key;
+    create_bot(harness.addr(), &key, "Robin").await;
+    let bot = &roster(&harness, &key).await[0]["id"];
+    let get = json!({"bot_id":bot,"op":"get"}).to_string();
+    let before = ok(post(&harness, &key, &get).await);
+    let save = format!(
+        r#"{{"bot_id":{bot},"op":"save","version":1,"name":"Robin","bio":"","photo":"","soul":"{}"}}"#,
+        r"\u0061".repeat(64 * 1024)
+    );
+    let saved = ok(post(&harness, &key, &save).await);
+    assert_eq!(saved["soul"]["content"], "a".repeat(64 * 1024));
+
+    let edit = |role: &str, content: &str| {
+        let doc = &before[role];
+        json!({"op":"edit","bot_id":bot,"id":doc["id"],"version":doc["version"],"content":content})
+            .to_string()
+    };
+    for (role, limit) in [("memory", 64 * 1024), ("user", 8 * 1024)] {
+        post(&harness, &key, &edit(role, &"x".repeat(limit + 1)))
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    let memory = "\\".repeat(64 * 1024);
+    let edited = ok(post(&harness, &key, &edit("memory", &memory)).await);
+    assert_eq!(edited["content"], memory);
+    let after = ok(post(&harness, &key, &get).await);
+    assert_eq!(after["memory"], edited);
+    assert_eq!(after["soul"], saved["soul"]);
+    assert_eq!(after["user"], before["user"]);
+    harness.finish().await;
+}
+
+#[tokio::test]
 async fn malformed_or_unauthorized_profiles_do_not_change_identity() {
     let harness = Harness::start().await;
     let device = pair(&harness, Kind::Device).await;
@@ -164,7 +199,7 @@ async fn malformed_or_unauthorized_profiles_do_not_change_identity() {
         ("name", "new\nname".to_owned()),
         ("name", "a".repeat(65)),
         ("bio", "a".repeat(161)),
-        ("soul", "a".repeat(8193)),
+        ("soul", "a".repeat(64 * 1024 + 1)),
         (
             "soul",
             "ghp_0123456789abcdefghijABCDEFGHIJ012345".to_owned(),

@@ -189,7 +189,7 @@ Every bot has exactly one SOUL and one MEMORY document, titled `SOUL`
 and `MEMORY`. Both are created with the bot (by the migration for bots
 that already existed) and start empty unless [imported](#import-a-bot).
 Their role comes from the bot, not from the title. Each holds at most
-8 KiB and cannot be archived or renamed.
+64 KiB (65,536 UTF-8 bytes) and cannot be archived or renamed.
 
 - **SOUL** changes only when the bot's identity changes. A paired device
   may edit it; the agent may too, needing an approval for each change
@@ -213,6 +213,13 @@ three documents are empty. Before a rename the block can look like this:
 ```text
 <croffle-context>{"soul":"","user":"The user's name is Minji. The user prefers to be addressed as 대표님. The user prefers short answers.","memory":""}</croffle-context>
 ```
+
+**Long documents in direct chats.** The prompt includes up to 16 KiB
+each of SOUL and MEMORY after JSON and `<` escaping. If either is longer,
+the model gets the start, the document's role, ID and version, and the
+UTF-8 byte offset where it can [continue with `/doc` `read`](#agent-tool-doc).
+It can follow `content_next` to the end. The saved document stays intact.
+Put important details near the start: the model may not request every page.
 
 A resumed session gets the block again when a version changes or
 [native compaction](ai-engines.md#context-in-long-chats) clears the
@@ -626,7 +633,8 @@ and merge it with any edits you want to keep:
 - **Memories → Recent → Core memory → Edit**: paste the core memory
   and **Save changes**. Don't use **About you**; that's shared by all bots.
 
-Each field holds up to 8 KiB. Skills are read-only in the profile.
+Each field holds up to 64 KiB. **About you** still holds up to 8 KiB.
+Skills are read-only in the profile.
 To recreate a missing note or disabled skill, you can ask the bot in
 a private chat to save the reviewed text, then check the result in
 **Memories** or **Skills**. That sends the text to the AI provider.
@@ -641,8 +649,21 @@ read-only here: if one contains a secret or unsafe instructions, leave
 it out or clean a copy of the export and select it again. Check the
 name, choose an account and model if you like, confirm **I reviewed
 and trust the selected content** and choose **Create bot**. Only the selection
-goes into the new bot. Review [skills](#checking-learned-skills) before
-asking the bot to enable them.
+goes into the new bot.
+
+**Long documents.** You can keep up to **65,536 UTF-8 bytes (64 KiB)**
+each for personality, core memory, each skill body and each note.
+Identity and personality count together when combined. The bot keeps
+the reviewed text in order, without cutting it or moving overflow to
+notes. If an item is larger, edit it or leave it out. The [total request
+limit](#import-api) still applies.
+
+**Skills start disabled.** A skill summary can be up to 512 bytes. You
+can import a body over 8,192 bytes and read it in **Skills**. To use
+it, ask the bot to [read the full skill and shorten it](#agent-tool-skill)
+to at most 8,192 bytes, then [review the result](#checking-learned-skills)
+before asking it to enable that version. This sends the skill to the
+AI provider. You can also shorten it yourself during import review.
 
 Each selected conversation starts as a separate **archived** private
 chat, not the empty draft for the new bot. To read or continue one,
@@ -813,9 +834,10 @@ or paths. For example:
   or chats, 1 MiB otherwise. Byte limits count UTF-8. Titles are trimmed
   and allow no control characters. Supplied document and skill fields
   must not be blank.
-- `soul` and `memory` each take at most 8 KiB. `skills` takes up to 64
+- `soul` and `memory` each take at most 64 KiB. `skills` takes up to 64
   entries. Each needs a `title` (1–180 characters, unique among skills,
-  case-sensitive), `summary` (up to 512 bytes) and `content` (up to 8 KiB).
+  case-sensitive), `summary` (up to 512 bytes) and `content` (up to 64 KiB).
+  Import never enables a skill.
 - `notes` takes up to 512 documents with `title` (1–180 characters) and
   `content` (up to 64 KiB).
 - `chats` takes up to 512 chats with `title` (1–80 characters) and
@@ -843,12 +865,13 @@ See [ADR 0201](adr/0201-import-a-bot.md),
 [ADR 0213](adr/0213-discover-bot-folders.md),
 [ADR 0215](adr/0215-detect-local-bots-on-desktop.md),
 [ADR 0219](adr/0219-import-detected-node-bots.md),
-[ADR 0251](adr/0251-archive-imported-chats.md) and
-[ADR 0254](adr/0254-recall-imported-chats.md) (proposed).
+[ADR 0251](adr/0251-archive-imported-chats.md),
+[ADR 0254](adr/0254-recall-imported-chats.md) and
+[ADR 0255](adr/0255-long-bot-imports.md) (proposed).
 
 ## Bot profile API
 
-`POST /api/bots/profile` takes one JSON object of at most 128 KiB with
+`POST /api/bots/profile` takes one JSON object of at most 648 KiB with
 `bot_id`, `op` and the fields below. Use the same active device key,
 origin and error rules as the [documents API](#http-api). The key
 selects the workspace. `bot_id` must name one of its bots. USER is
@@ -872,7 +895,7 @@ control characters). `photo` is a base64 JPEG without a data URL prefix,
 up to 32 KiB decoded and 256 pixels per side, or `""` for the generated
 picture. `bio` is at most 160 Unicode characters. A longer existing SOUL
 summary shows its first 160 and is preserved if the bio is unchanged.
-`soul` on save is at most 8192 UTF-8 bytes. Even a name or photo change
+`soul` on save is at most 65,536 UTF-8 bytes. Even a name or photo change
 uses the SOUL version check. Every SOUL version change sends
 `bot_profile_changed` with the bot ID and no profile data so devices
 can refresh the roster.
@@ -898,7 +921,7 @@ metadata, actor details or source events are in that response.
 **Access by ID.** The browser can also open USER and an empty MEMORY.
 Skills are read-only. SOUL is part of `get` and `save`, not a target
 for the other operations. `edit` replaces only the body (up to 8 KiB for
-MEMORY and USER, 64 KiB for ordinary documents). `save`, `edit` and
+USER, 64 KiB for MEMORY and ordinary documents). `save`, `edit` and
 `forget` require the current version; a stale write gets `409` `conflict`.
 
 **Sources.** Up to 256 recent user or assistant messages from the same
@@ -1004,9 +1027,9 @@ connected app or background turn to rename the bot in the roster.
   `content_offset` 0; read on with
   `{"op":"read","id":<id>,"version":<version>,"content_offset":<content_next>}`
   until there is no `content_next` (`null`) before replacing it with
-  `edit`. The
-  `<croffle-context>` block in the prompt is never cut this way. A
-  longer `search` or `history` answer
+  `edit`. The [prompt](#soul-and-memory) has its own limit and points
+  to the same `read` operation for longer documents. A longer `search`
+  or `history` answer
   keeps the leading entries that fit (a search hit that does not fit
   whole is cut to `id`, `title`, `version`, `status`, `snippet`, and
   `score`) and adds `limit` (the number kept) and `next` (the offset for
@@ -1305,6 +1328,10 @@ paged `content` and `updated_at`.
   [become active by themselves](#when-a-learned-skill-becomes-active); one
   the agent creates or the user [imports](#import-a-bot) or saves from
   a [Dream idea](#ideas) stays disabled until enabled.
+- **Long imports.** `read` pages through the entire body, even when it
+  exceeds 8 KiB. `update` can change just the title or summary without
+  replacing the body. A supplied replacement body must fit the same
+  8 KiB as `create`. Shorten a longer draft before `enable`, even on Auto.
 - **Enable.** `version` must be the current one (`conflict`). An empty
   summary or body is `invalid`, and a summary over 512 bytes or a body
   over 8 KiB is `limited`; both are possible for a skill made with
@@ -2923,8 +2950,9 @@ may learn late. Each change is a normal
 - **What the vendor gets.** At most 12 turns, oldest first: the date, the
   start of the user message (1 KiB), and the start of the reply (2 KiB). For
   a turn from Discord also the sender's ID.
-  Also the current MEMORY and the titles, without content, of the 20
-  newest topic documents. At most 64 KiB in all. No SOUL, USER, other
+  Also the first complete lines of MEMORY (up to 8 KiB of UTF-8 and
+  16 KiB after JSON escaping) and the titles, without content, of the
+  20 newest topic documents. At most 64 KiB in all. No SOUL, USER, other
   documents, tool calls, or tool output.
 - **What the model answers.** `NO_CHANGE`, or JSON with up to 24 facts and
   up to 24 `moves`:
@@ -3001,7 +3029,8 @@ even in the same channel.
   1,500 bytes of user text and 500 of reply per turn, 40,000 bytes of
   exchanges in all. To fit the prompt, the engine can shorten text,
   omit titles and excerpts and trim MEMORY at line boundaries, without
-  dropping selected turns.
+  dropping selected turns. MEMORY starts with the same limits as
+  [Capture](#capture): 8 KiB of UTF-8 and 16 KiB after JSON escaping.
 - **Context.** The bot's AI also gets MEMORY, up to 20 topic titles
   and up to four related titles with excerpts of up to 240 characters
   each. A hybrid search uses up to 16 distinct words (512 characters)
@@ -3102,9 +3131,11 @@ direct chat is answering, it tries again 15 minutes later.
 - **Repeats.** Of equal notes under the same heading, one stays; case,
   spacing, and a final full stop do not matter. If only the last day
   differs, the newer note stays and the older is archived.
-- **A full MEMORY.** Above 6000 bytes the oldest notes move whole into the
-  topic "Earlier notes", with a pointer. If the user's own text takes most
-  of the space, this starts later, at 8 KiB at most. Nothing is cut.
+- **A full MEMORY.** Above 6,000 bytes the oldest notes move whole into
+  the topic "Earlier notes". If text that can't move takes most of the
+  space, cleanup allows 1,024 bytes beyond that text, up to 64 KiB in
+  all. MEMORY links to the topic even if there's no room for a pointer
+  in the text. Nothing is cut.
 - **What it leaves alone.** Cleanup touches only lines with a `(#…)`
   reference to a reply that MEMORY records as a source. It skips lines
   with nested lines below them and anything in code. A line of the user or

@@ -56,7 +56,9 @@ fields; \
 where the engine requires one; \
 {\"op\":\"disable\",\"id\":n,\"version\":n} disables it. \
 Other ops answer a Skill {id,version,title,summary,enabled,approved_version}. Titles are 1 to \
-180 characters on one line, summaries 1 to 512 bytes, content 1 byte to 8 KiB. version is the \
+180 characters on one line, summaries 1 to 512 bytes, content 1 byte to 8 KiB for create, \
+update, and enable. Imported drafts can be longer: read all pages before editing and ask \
+the user before shortening one to enable it. version is the \
 one you last read; a stale one is conflict. enabled is true only while the approved version is \
 the current one: any change, by /skill or /doc, disables the skill until it is enabled \
 again. Enable only when the user asked for it. Content is sent 16 KiB at a time with \
@@ -71,10 +73,10 @@ const CHANNEL_SETUP: &str = "channel-setup";
 /// Most characters of a skill title, as of any document title.
 const MAX_TITLE_CHARS: usize = 180;
 /// Most bytes of a skill summary.
-const MAX_SUMMARY_BYTES: usize = 512;
+pub(crate) const MAX_SUMMARY_BYTES: usize = 512;
 /// Most bytes of a skill body, so the approval text shows it whole within
 /// [`croffle_proto::MAX_CHAT_TEXT_BYTES`].
-const MAX_CONTENT_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_CONTENT_BYTES: usize = 8 * 1024;
 const DEFAULT_LIST: i64 = 20;
 const MAX_LIST: i64 = 50;
 /// Most bytes of the skills of one `list` answer.
@@ -192,11 +194,26 @@ pub(super) async fn execute(
     }
 }
 
-/// A disabled skill, whether drafted in a chat or by a paired device.
+/// A disabled skill drafted in a chat or saved from a Dream idea.
 pub(crate) fn draft(name: &str, description: &str, body: &str) -> Result<Value, Fault> {
+    draft_with_limit(name, description, body, MAX_CONTENT_BYTES)
+}
+
+/// Keep the entire reviewed document disabled. Enabling still requires a
+/// version whose complete text fits the approval.
+pub(crate) fn imported_draft(name: &str, description: &str, body: &str) -> Result<Value, Fault> {
+    draft_with_limit(name, description, body, crate::documents::MAX_CONTENT_BYTES)
+}
+
+fn draft_with_limit(
+    name: &str,
+    description: &str,
+    body: &str,
+    max_bytes: usize,
+) -> Result<Value, Fault> {
     let title = title(name)?;
     summary(description)?;
-    content(body)?;
+    bounded(body, max_bytes)?;
     Ok(json!({
         "op": "create",
         "title": title,

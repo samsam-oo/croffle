@@ -406,6 +406,11 @@ impl Setup {
         .fetch_one(self.pool())
         .await
         .expect("add chat");
+        let turn = self.start_turn(bot, session).await;
+        (bot, session, turn)
+    }
+
+    async fn start_turn(&self, bot: i64, session: i64) -> i64 {
         let started = v1::Event {
             kind: "ai_started".to_owned(),
             bot_id: bot,
@@ -428,7 +433,7 @@ impl Setup {
         .execute(self.pool())
         .await
         .expect("lease session");
-        (bot, session, turn)
+        turn
     }
 
     async fn expire(&self, turn: i64) {

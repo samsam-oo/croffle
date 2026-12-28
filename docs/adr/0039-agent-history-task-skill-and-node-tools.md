@@ -60,6 +60,8 @@
   8: the details about these tools are in built-in guides that the agent
   reads by name with `/skill` when needed. Every turn keeps the safety
   rules and says which guide to read.
+- Amended in part by [0255](0255-long-bot-imports.md) (proposed):
+  imported drafts can exceed item 4's body limit, but not when enabled.
 
 ## Context
 

@@ -108,9 +108,10 @@ it("counts Unicode characters in a bio but UTF-8 bytes in a personality", () => 
   const bio = screen.getByLabelText("Bio");
   const role = screen.getByLabelText("Role and personality");
   fireEvent.change(bio, { target: { value: "\u{10400}".repeat(160) } });
-  fireEvent.change(role, { target: { value: "\u{10400}".repeat(2048) } });
+  const personality = "\u{10400}".repeat(16_384);
+  fireEvent.change(role, { target: { value: personality } });
   expect(save).toBeEnabled();
-  fireEvent.change(role, { target: { value: `${"\u{10400}".repeat(2048)}a` } });
+  fireEvent.change(role, { target: { value: `${personality}a` } });
   expect(role).toBeInvalid();
   expect(save).toBeDisabled();
   fireEvent.change(role, { target: { value: "" } });

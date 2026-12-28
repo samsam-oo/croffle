@@ -216,10 +216,18 @@ async fn importing_into_a_member_workspace_adds_one_private_bot_with_disabled_sk
         )
         .await;
     let before = member.post(PROFILE, &get).await;
+    // Exactly 64 KiB each, including the reviewed whitespace and final Korean text.
+    let full = |start: &str| {
+        let end = "\r\n끝\n";
+        format!(
+            "{start}{}{end}",
+            "x".repeat(64 * 1024 - start.len() - end.len())
+        )
+    };
     let request = json!({
-        "name":"Finch", "soul":"Write in short sentences.", "memory":"회의는 금요일입니다.",
+        "name":"Finch", "soul":full("  성격"), "memory":full("  기억"),
         "skills":[
-            {"title":"Review","summary":"Check work","content":"Read the diff."},
+            {"title":"Review","summary":"Check work","content":full("  검토")},
             {"title":"Plan","summary":"Break down work","content":"List the next steps."}
         ]
     });
@@ -245,6 +253,15 @@ async fn importing_into_a_member_workspace_adds_one_private_bot_with_disabled_sk
     assert_eq!(profile["user"], before["user"]);
     assert_eq!(member.post(PROFILE, &get).await, before);
     assert_eq!(owner.get("/api/bots").await, owner_bots);
+
+    let memories = member
+        .post(
+            PROFILE,
+            &json!({"op":"list","section":"memories","bot_id":bot,"q":"","offset":0,"limit":1}),
+        )
+        .await;
+    assert_eq!(memories["total"], 1);
+    assert_eq!(memories["items"][0]["id"], profile["memory"]["id"]);
 
     let skills = member
         .post(

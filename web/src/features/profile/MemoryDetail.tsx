@@ -8,8 +8,10 @@ import { displayLabels } from "../labels";
 import { ChannelPanel, ChannelTabs } from "../settings/ChannelTabs";
 import { Problem } from "../settings/Problem";
 import {
+  exceedsBytes,
   listHistory,
   listSources,
+  MAX_ENABLED_SKILL_BYTES,
   readDoc,
   type BrowseProps,
   type Doc,
@@ -405,6 +407,15 @@ function DocumentPage(
                 Shared by all bots on your account.
               </p>
             )}
+            {version === undefined &&
+              doc.skill &&
+              exceedsBytes(doc.content, MAX_ENABLED_SKILL_BYTES) && (
+                <p className="text-sm text-muted-foreground">
+                  Before enabling this skill, ask the bot in a private chat to
+                  shorten it to {MAX_ENABLED_SKILL_BYTES.toLocaleString()} bytes
+                  or less.
+                </p>
+              )}
           </header>
           <ChannelTabs<View>
             base={base}

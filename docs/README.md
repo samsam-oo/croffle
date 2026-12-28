@@ -503,6 +503,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0252](adr/0252-bot-access-defaults.md) | Bot access defaults | proposed; all nine approvals Auto and Manage croffle on unless saved otherwise. Amends 0118, 0140, 0229 and 0241 |
 | [0253](adr/0253-delete-a-bot.md) | Delete a bot | proposed; retire all affected private chats, close affected shared rooms and retain history |
 | [0254](adr/0254-recall-imported-chats.md) | Recall imported chats | proposed; use matching excerpts automatically or by agent keyword lookup in private direct app chats. Extends 0039, 0206 and 0251 |
+| [0255](adr/0255-long-bot-imports.md) | Long bot imports | proposed; keep up to 64 KiB each for SOUL, MEMORY and imported skill bodies. Extends 0201 and amends 0031 and 0039 in part |
 
 ## Adding an ADR
 

@@ -178,7 +178,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0250](docs/adr/0250-hermes-write-ahead-log.md)).
   `POST /api/bots/import` creates a new bot with the
   selected personality, memory, disabled skills, notes and one archived
-  private chat per selected transcript. A Hermes `state.db` alone
+  private chat per selected transcript. SOUL (including identity),
+  MEMORY and each imported skill body hold up to 64 KiB each. You can
+  edit SOUL and MEMORY in the profile at that size. Imported skills
+  over 8 KiB need shortening before activation (proposed
+  [0255](docs/adr/0255-long-bot-imports.md)). A Hermes `state.db` alone
   imports chats, [not profile documents](docs/documents.md#missing-hermes-profile).
   Each imported chat keeps the order, roles, text, inline PNG or JPEG
   pictures and known times of supported messages without starting a
@@ -1256,9 +1260,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   metadata) beside a Markdown body, links by document ID, versions with
   a version check on every write, and sources pointing at events. Every
   bot has SOUL and MEMORY linked through `croffle.bot_contexts`. They
-  start empty unless imported. Both are given to each new Codex or
-  Claude Code session and refreshed
-  in a resumed one after a change. Devices use `POST /api/documents`; the
+  start empty unless imported. Both are given to each new direct chat
+  session and refreshed in a resumed one after a change. For long
+  documents the bot gets the start and can [read on with `/doc`](docs/documents.md#soul-and-memory).
+  Devices use `POST /api/documents`; the
   agent uses `/doc` through its `croffle` tool, only for its own bot, and
   changes SOUL only with an approval in manual mode (see the approval
   mode item below). Search combines keyword (typos and
@@ -3400,6 +3405,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |
 | Archive imported chats | proposed | Owner direction, 2026-12-28: archive all imported conversations. [0251](docs/adr/0251-archive-imported-chats.md) amends 0206: start each imported chat archived and archive earlier imports once, including those continued in croffle. |
 | Recall imported chats | proposed | Owner direction, 2026-12-28: bring in relevant imported history automatically and let the bot look it up as needed. [0254](docs/adr/0254-recall-imported-chats.md) proposes bounded keyword matches in private direct app chats, including archived imports. |
+| Long bot imports | proposed | Owner direction, 2026-12-28: import text beyond 8,192 bytes without shortening it first. [0255](docs/adr/0255-long-bot-imports.md) proposes 64 KiB each for SOUL, MEMORY and imported skill bodies, with no increase to skill activation limits. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |
 | Closed shared chats | proposed | [0221](docs/adr/0221-closed-shared-chats.md): read history in Archived chats without restoring access. |
