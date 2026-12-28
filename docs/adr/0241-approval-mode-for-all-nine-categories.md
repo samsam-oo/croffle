@@ -1,6 +1,8 @@
 # 0241 — Approval mode for all nine categories
 
 - Status: proposed
+- MCP setup default superseded by [0252](0252-bot-access-defaults.md)
+  (proposed): Auto without a saved policy.
 - Date: 2026-12-28
 - Deciders: project owner (pending review)
 - Amends only the “Approval mode” exception in item 2 of

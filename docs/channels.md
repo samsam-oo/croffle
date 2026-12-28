@@ -47,8 +47,8 @@ connection if you allow them, under the platform bot's name.
 Allowed people on Discord and Slack can ask the answering bot to use its
 normal app tools, including tools that reach nodes, subject to the bot's
 and node's existing grants and the bot's [approval settings](security.md#approval-mode).
-Without saved settings, only "MCP setup" is Manual; the other eight
-categories, including "Channel messages", are Auto. A tool call that needs
+Without saved settings, all nine categories use Auto, including "MCP setup"
+and "Channel messages". A tool call that needs
 approval shows a normal card in the paired app; deciding it does not expose
 the channel transcript there. Each channel turn uses a fresh provider
 session, and a tool call is not replayed after the first non-lookup tool
@@ -215,10 +215,10 @@ member ID (`U…` or `W…`) is in the ⋮ menu of the person's profile.
 ## Let the AI set it up
 
 You still create the platform bot yourself and copy its token, as described
-above. For the rest, choose a bot that may set croffle up: turn on
+above. For the rest, choose a bot that may set croffle up: check
 Settings → Bots → the bot → Access → "Manage croffle", which is
-off by default
-([ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md), proposed).
+on by default
+([ADR 0252](adr/0252-bot-access-defaults.md), proposed).
 Then ask it in its chat in the app:
 
 - "Connect my Discord bot to Mina. She should answer only me in #team."
@@ -307,11 +307,11 @@ there; what needs you happens in a paired croffle app or browser (proposed
 not run against real Discord or Slack).
 
 1. **Once, in the app:** under Settings → Bots → the answering bot →
-   Access, turn on "Manage croffle", which is off by default. App tools have
+   Access, check "Manage croffle", which is on by default. App tools have
    to be on for the channel, as they are by default.
 2. **Ask in the channel.** Name the server's address. The bot gets the server
    for itself alone.
-3. **Approve in the app.** The request waits in "Channel approvals", at the
+3. **On Manual, approve in the app.** The request waits in "Channel approvals", at the
    bottom right of croffle. The bot posts once in the conversation that it
    needs your OK there, without saying what for. With
    [notifications](../README.md#notifications-optional)
@@ -323,7 +323,7 @@ not run against real Discord or Slack).
    on in the same answer, without another message from you (proposed [ADR 0142](adr/0142-the-ai-continues-after-an-mcp-sign-in.md)).
    If the sign-in fails or is cancelled, ask the bot again.
 
-Step 3 applies by default. Choosing Auto for "MCP setup" skips it.
+Step 3 is skipped by default. Set "MCP setup" to Manual to review additions.
 Choosing Auto under [Approval mode](security.md#approval-mode)
 skips it too and sets "MCP tools" to Auto.
 **On Auto, everyone who may use the bot there can add a server for it
@@ -338,7 +338,7 @@ account, check whether it still fits. Signing in is never skipped.
   such as servers on your computer, other bots' access, and removing a
   server, is done in the app.
 - Whoever may use the bot there can cause such requests. Approve only what you
-  expect, keep "MCP setup" on Manual where others can write to the bot, or
+  expect, set "MCP setup" on Manual where others can write to the bot, or
   turn "Manage croffle" off.
 
 ## Set up the connection

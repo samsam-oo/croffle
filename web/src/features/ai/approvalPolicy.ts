@@ -1,9 +1,9 @@
 /**
  * Per-bot approval policies: which kinds of action a bot runs at once
  * (`auto`) and which wait for an approval in the chat (`manual`). A bot
- * without a stored policy starts on `auto` except for `mcp_setup`, which
- * starts on `manual`. The engine reports every kind even for policies
- * stored before `mcp` and `mcp_setup` existed.
+ * without a stored policy starts on `auto` for all nine kinds. For policies
+ * stored before `mcp` and `mcp_setup` existed the engine reports `mcp` as
+ * `commands` and `mcp_setup` as `manual`.
  * Changes apply from the bot's next action, or its
  * next reply for direct web access under `computer`.
  * Loaded and saved by policyAutosave.ts.

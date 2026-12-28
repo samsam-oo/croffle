@@ -8,9 +8,9 @@
 /// from Discord or Slack. Like [`GUIDE`] it holds no data of the engine and
 /// allows nothing.
 pub(crate) const HELP: &str = "/manage <JSON object> here only connects a remote MCP server, such \
-as Notion's, to you: only when the current message asks for that, and only while the user has \
-turned on Manage croffle for this bot (in the croffle app, Settings > Bots > this bot > \
-Access). It takes exactly these two requests, without any other field. \
+as Notion's, to you: only when the current message asks for that, and only while Manage croffle \
+is on for this bot (on by default in the croffle app, Settings > Bots > this bot > Access). \
+It takes exactly these two requests, without any other field. \
 {\"op\":\"change_mcp\",\"body\":{\"op\":\"add\",\"name\":\"Notion\",\
 \"url\":\"https://mcp.notion.com/mcp\"}} adds a server for you alone and answers its id. url is the \
 service's official public https address, without a query: use the one the person gave or the one \
@@ -18,7 +18,7 @@ you are sure the service publishes, never a guess. \
 {\"op\":\"change_mcp_oauth\",\"body\":{\"op\":\"start\",\"id\":\"<id>\"}} starts the sign-in of a \
 server from /mcp list. Do it in this order: /mcp list, and add the server only if it is not there; \
 then /mcp tools with a query for it: tools mean that it works; unauthorized means that it needs a \
-sign-in, so start that. An add waits only where the user left MCP setup on Manual, and a sign-in \
+sign-in, so start that. An add waits only with MCP setup on Manual, and a sign-in \
 always waits, until someone opens the request in the croffle app on a paired device; croffle \
 itself says so in this conversation. \
 The start then keeps waiting, about 11 minutes at most, while the person signs in: never ask \

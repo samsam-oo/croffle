@@ -11,7 +11,7 @@
 //! value failing closed; and what each bot learns on its own over
 //! `GET`/`POST /api/ai/learning`, with the review positions that a change
 //! and the upgrade move; and what each bot may ask for over
-//! `GET`/`POST /api/ai/permissions`: nothing until a device grants it.
+//! `GET`/`POST /api/ai/permissions`: Manage croffle on unless turned off.
 
 use std::time::Duration;
 
@@ -1156,27 +1156,12 @@ fn uniform(mode: &str) -> Value {
         .collect()
 }
 
-/// The approvals of a bot without stored ones under the fallback `mode`.
-fn unset(mode: &str) -> Value {
-    let mut approvals = uniform(mode);
-    approvals["mcp_setup"] = json!("manual");
-    approvals
-}
-
 /// `approvals` as stored before both MCP kinds existed.
 fn legacy(mut approvals: Value) -> Value {
     let fields = approvals.as_object_mut().expect("object");
     fields.remove("mcp");
     fields.remove("mcp_setup");
     approvals
-}
-
-/// What a device stored as all automatic.
-fn all_auto() -> Approvals {
-    Approvals {
-        mcp_setup: ApprovalMode::Auto,
-        ..Approvals::fallback(ApprovalMode::Auto)
-    }
 }
 
 /// Issues a pairing token of `kind` and pairs it over HTTP; answers the
@@ -1275,7 +1260,7 @@ async fn each_bot_keeps_its_own_approvals_over_the_fallback() {
 
     let first = bot(&pool, device).await;
     let second = bot(&pool, device).await;
-    let auto = unset("auto");
+    let auto = uniform("auto");
     let manual = uniform("manual");
     assert_eq!(
         listed(&harness, &key).await,
@@ -1285,6 +1270,7 @@ async fn each_bot_keeps_its_own_approvals_over_the_fallback() {
     let mut custom = uniform("auto");
     custom["computer"] = json!("manual");
     custom["bots"] = json!("manual");
+    custom["mcp_setup"] = json!("manual");
     set_approvals(&harness, &key, second, &custom)
         .await
         .assert_json(200, r#"{"ok":true}"#);
@@ -1297,7 +1283,8 @@ async fn each_bot_keeps_its_own_approvals_over_the_fallback() {
     let expected = Approvals {
         computer: ApprovalMode::Manual,
         bots: ApprovalMode::Manual,
-        ..all_auto()
+        mcp_setup: ApprovalMode::Manual,
+        ..Approvals::fallback(ApprovalMode::Auto)
     };
     for fallback in [ApprovalMode::Auto, ApprovalMode::Manual] {
         assert_eq!(
@@ -1397,7 +1384,7 @@ async fn a_manual_fallback_holds_only_bots_without_their_own_approvals() {
     );
     assert_eq!(
         settings::approvals(&pool, second, ApprovalMode::Manual).await,
-        Ok(all_auto())
+        Ok(Approvals::fallback(ApprovalMode::Auto))
     );
     assert_eq!(
         settings::approvals(&pool, first, ApprovalMode::Manual).await,
@@ -1408,7 +1395,7 @@ async fn a_manual_fallback_holds_only_bots_without_their_own_approvals() {
 }
 
 /// A policy from before both MCP kinds keeps deciding MCP use by its
-/// `commands`, allows no setup, and is not touched by an older client.
+/// `commands`, asks before setup, and is not touched by an older client.
 #[tokio::test]
 async fn approvals_stored_before_the_mcp_kinds_widen_nothing() {
     let harness = Harness::start().await;
@@ -1434,8 +1421,7 @@ async fn approvals_stored_before_the_mcp_kinds_widen_nothing() {
         assert_eq!(listed(&harness, &key).await, listing(&[(bot, &shown)]));
     }
 
-    // Only a device's own choice makes setup automatic, and an older client
-    // does not take it back.
+    // An older client cannot undo a saved choice of automatic setup.
     let auto = uniform("auto");
     set_approvals(&harness, &key, bot, &auto)
         .await
@@ -1456,7 +1442,7 @@ async fn approval_writes_are_strict_and_refusals_leave_no_trace() {
     let (device, key) = pair(&harness, Kind::Device).await;
     let (_, node_key) = pair(&harness, Kind::Node).await;
     let bot = bot(&pool, device).await;
-    let auto = unset("auto");
+    let auto = uniform("auto");
     let manual = uniform("manual");
     let valid = json!({ "bot_id": bot, "approvals": manual }).to_string();
 
@@ -1584,7 +1570,7 @@ async fn damaged_stored_approvals_fail_closed() {
     let (device, key) = pair(&harness, Kind::Device).await;
     let damaged = bot(&pool, device).await;
     let intact = bot(&pool, device).await;
-    let auto = unset("auto");
+    let auto = uniform("auto");
     let manual = uniform("manual");
     let mut extra = manual.clone();
     extra["documents"] = json!("auto");
@@ -2230,44 +2216,43 @@ fn permission_listing(bots: &[(i64, bool)]) -> Value {
     json!({ "bots": bots })
 }
 
-/// Automatic approvals grant nothing, a grant is one bot's only, and a bot
-/// created later has none.
+/// Manage croffle is independent of approvals and can be revoked per bot.
 #[tokio::test]
-async fn no_bot_manages_croffle_until_a_device_grants_it() {
+async fn bots_can_manage_croffle_by_default_unless_a_device_turns_it_off() {
     let harness = Harness::start().await;
     let pool = harness.pool.clone();
     let (device, key) = pair(&harness, Kind::Device).await;
     let first = bot(&pool, device).await;
     let second = bot(&pool, device).await;
-    set_approvals(&harness, &key, first, &uniform("auto"))
+    set_approvals(&harness, &key, first, &uniform("manual"))
         .await
         .assert_json(200, r#"{"ok":true}"#);
     assert_eq!(
         parsed(&get_permissions(&harness, &key).await, 200),
-        permission_listing(&[(first, false), (second, false)])
+        permission_listing(&[(first, true), (second, true)])
     );
 
-    set_manage(&harness, &key, second, true)
+    set_manage(&harness, &key, second, false)
         .await
         .assert_json(200, r#"{"ok":true}"#);
     let third = bot(&pool, device).await;
     assert_eq!(
         parsed(&get_permissions(&harness, &key).await, 200),
-        permission_listing(&[(first, false), (second, true), (third, false)])
+        permission_listing(&[(first, true), (second, false), (third, true)])
     );
-    for (bot, manage) in [(first, false), (second, true), (third, false)] {
+    for (bot, manage) in [(first, true), (second, false), (third, true)] {
         assert_eq!(
             settings::permissions(&pool, bot).await,
             Ok(Permissions { manage })
         );
     }
 
-    set_manage(&harness, &key, second, false)
+    set_manage(&harness, &key, second, true)
         .await
         .assert_json(200, r#"{"ok":true}"#);
     assert_eq!(
         settings::permissions(&pool, second).await,
-        Ok(Permissions { manage: false })
+        Ok(Permissions { manage: true })
     );
     assert_eq!(
         setting_changes(&pool).await,
@@ -2397,7 +2382,7 @@ async fn damaged_stored_permissions_grant_nothing() {
     }
     assert_eq!(
         settings::permissions(&pool, intact).await,
-        Ok(Permissions { manage: false })
+        Ok(Permissions { manage: true })
     );
 
     // Saving a valid choice replaces the damaged one.
@@ -2406,7 +2391,7 @@ async fn damaged_stored_permissions_grant_nothing() {
         .assert_json(200, r#"{"ok":true}"#);
     assert_eq!(
         parsed(&get_permissions(&harness, &key).await, 200),
-        permission_listing(&[(damaged, false), (intact, false)])
+        permission_listing(&[(damaged, false), (intact, true)])
     );
     harness.finish().await;
 }
@@ -2419,50 +2404,55 @@ async fn a_grant_in_use_holds_off_its_own_revocation_only() {
     let device = device(&pool, "device", 1).await;
     let used = bot(&pool, device).await;
     let other = bot(&pool, device).await;
-    let (on, off) = (json!({ "manage": true }), json!({ "manage": false }));
-    for bot in [used, other] {
-        let stored = put(&pool, device, &permissions_key(bot), on.clone(), false).await;
-        assert_eq!(stored, Ok(true));
-    }
-
-    let mut request = pool.begin().await.expect("begin");
-    assert_eq!(
-        settings::permissions_in(&mut request, used).await,
-        Ok(Permissions { manage: true })
-    );
-    let revocation = tokio::spawn({
-        let (pool, off) = (pool.clone(), off.clone());
-        async move { put(&pool, device, &permissions_key(used), off, false).await }
-    });
-    let stored = put(&pool, device, &permissions_key(other), off, false).await;
-    assert_eq!(stored, Ok(true));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
-                 WHERE datname = current_database() AND wait_event_type = 'Lock')",
-            )
-            .fetch_one(&pool)
-            .await
-            .expect("read waiting sessions");
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    // The first revocation must wait too, even without a settings row.
+    for stored in [false, true] {
+        if stored {
+            let on = json!({ "manage": true });
+            assert_eq!(
+                put(&pool, device, &permissions_key(used), on, false).await,
+                Ok(true)
+            );
         }
-    })
-    .await
-    .expect("the revocation waits");
-    assert_eq!(
-        settings::permissions(&mut *request, used).await,
-        Ok(Permissions { manage: true })
-    );
-    request.commit().await.expect("commit");
-    assert_eq!(revocation.await.expect("join"), Ok(true));
-    assert_eq!(
-        settings::permissions(&pool, used).await,
-        Ok(Permissions { manage: false })
-    );
+        let off = json!({ "manage": false });
+        let mut request = pool.begin().await.expect("begin");
+        assert_eq!(
+            settings::permissions_in(&mut request, used).await,
+            Ok(Permissions { manage: true })
+        );
+        let revocation = tokio::spawn({
+            let (pool, off) = (pool.clone(), off.clone());
+            async move { put(&pool, device, &permissions_key(used), off, false).await }
+        });
+        let stored = put(&pool, device, &permissions_key(other), off, false).await;
+        assert_eq!(stored, Ok(true));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock')",
+                )
+                .fetch_one(&pool)
+                .await
+                .expect("read waiting sessions");
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the revocation waits");
+        assert_eq!(
+            settings::permissions(&mut *request, used).await,
+            Ok(Permissions { manage: true })
+        );
+        request.commit().await.expect("commit");
+        assert_eq!(revocation.await.expect("join"), Ok(true));
+        assert_eq!(
+            settings::permissions(&pool, used).await,
+            Ok(Permissions { manage: false })
+        );
+    }
     teardown(test_db, pool).await;
 }
 

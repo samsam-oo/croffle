@@ -83,8 +83,8 @@ export function Approvals({
       busy={snapshot.stored === null && snapshot.load === "loading"}
       description={
         <>
-          Auto skips approval. Manual asks in chat. Changes apply to the next
-          allowed action (next reply for direct web access).{" "}
+          Auto (the default) runs without asking. Manual asks in chat. Changes
+          apply to the next allowed action (next reply for direct web access).{" "}
           <PolicyStatus settings={settings} botId={botId} />
         </>
       }

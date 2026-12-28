@@ -5,18 +5,17 @@ in the request itself, never in `body`), `body`, and `credentials`. There are no
 other ops, paths, or fields. When a request needs approval the user sees exactly
 what you ask for, and what was approved runs once.
 
-- This guide is not a permission. A bot may use `/manage` only while the user
-  has turned on **Manage croffle** for that bot, in the app under Settings >
-  Bots > the bot > Access. It is off for every bot at first, new ones
-  included, whatever its approvals are. No op reads or changes it: only the user
-  can, for you and for any other bot.
+- This guide is not a permission. A bot may use `/manage` only while **Manage
+  croffle** is on for that bot, under Settings > Bots > the bot > Access.
+  It is on by default, independent of approvals. No op reads or changes it:
+  only the user can, for you and for any other bot.
 - It works only in a turn that answers the user's own message in the croffle
   app, group chats included: not for webhooks, connected apps, schedules,
   check-backs, or work from another bot. On Discord and Slack a permitted bot
   that answers there with app tools can do two things alone: add a remote MCP
   server for itself and start its sign-in. Nothing else below works there.
 - With the permission, each request, reads included, waits for approval except
-  where the user set **MCP setup** (`mcp_setup`) to Auto. Then `mcp`,
+  where **MCP setup** (`mcp_setup`) is on Auto. Then `mcp`,
   `mcp_oauth`, and `integrations` run at once, as do `change_mcp` to add a
   server by address without `node_id` or `assign` one that croffle calls, and
   `change_integrations` to `rename` an account. Assigning an app account,
@@ -95,8 +94,8 @@ How they work:
   to anything or gives a permission: `mcp_setup` does nothing while **Manage
   croffle** is off. In the app they are "MCP tools"
   and "MCP setup" under Settings > Bots > the bot > Access. Choosing Auto or
-  Manual for "Approval mode" sets all nine. Any mix shows Custom, including
-  the defaults (only "MCP setup" is Manual). Explain before a switch to Auto:
+  Manual for "Approval mode" sets all nine. They default to Auto. Any mix
+  shows Custom. Explain before a switch to Auto:
   with **Manage croffle** and app tools on, anyone the bot answers in Discord
   or Slack can have it add a remote server for itself and send data there
   without review.

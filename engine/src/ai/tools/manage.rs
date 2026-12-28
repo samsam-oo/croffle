@@ -1,7 +1,7 @@
 //! `/manage` with a JSON request `{"op","id"?,"body"?,"credentials"?}`: the
 //! app's own API, for the agent, one approved request at a time.
 //!
-//! Only a bot whose user turned on [`Permissions::manage`] may ask, itself
+//! Only a bot with [`Permissions::manage`] enabled may ask, itself
 //! and not through another bot, and only in a turn that answers the user's
 //! message in the app: not one of a connected app, which `chat` refuses, nor
 //! an automatic one (a schedule, a check-back, another bot's work, or a
@@ -21,7 +21,7 @@
 //!
 //! Every request, reads included, waits for an active paired device; no
 //! chat or connected app allows one by itself. The one exception is
-//! [`setup`]'s: a bot whose user set `mcp_setup` to Auto looks up and adds
+//! [`setup`]'s: a bot with `mcp_setup` on Auto looks up and adds
 //! MCP servers that the engine calls, assigns them to bots, and, in the app,
 //! reads the integrations overview and renames accounts without a card.
 //! What may be asked and how it runs is [`dispatch`]'s: a fixed list of

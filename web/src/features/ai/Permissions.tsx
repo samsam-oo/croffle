@@ -52,15 +52,15 @@ export function Permissions({
             label="Manage croffle"
             description={
               <>
-                Lets this bot ask to read and change croffle in your app chats,
-                including other bots and their chats. From Discord or Slack it
-                can only connect MCP servers for itself. Only MCP setup on Auto
-                skips approval.
+                On by default. Lets this bot ask to read and change croffle in
+                your app chats, including other bots and their chats. From
+                Discord or Slack it can only connect MCP servers for itself.
+                Only MCP setup on Auto skips approval.
                 {failed && permissions.manage ? (
                   <>
                     {" "}
                     <span className="text-warning">
-                      Turning this off was not saved, so this bot may still ask.
+                      Turning this off was not saved. This bot still has access.
                     </span>
                   </>
                 ) : null}

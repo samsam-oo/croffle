@@ -3,8 +3,8 @@
  * permission lets a bot ask, and every request still waits for a person,
  * except the MCP setup its approvals allow on `auto`.
  * Only a person on a paired device changes one. The engine reports every
- * bot's effective permissions, all off until they are turned on. Loaded and
- * saved by policyAutosave.ts.
+ * bot's effective permissions, with `manage` on unless explicitly disabled.
+ * Loaded and saved by policyAutosave.ts.
  */
 import { flag, invalid, record, type Json } from "../connection/http";
 import type { PolicyRoute } from "./policyAutosave";

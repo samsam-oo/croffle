@@ -6,10 +6,10 @@
 //! | `telemetry`    | `bool`; absent means the question was never answered         | any active device      |
 //! | `ai.default`   | provider name (`"codex"`, `"claude"`), or `null` for none     | any active device¹     |
 //! | `bot.<id>.ai`  | [`BotAi`] steps, never none; absent means the bot follows `ai.default` | any active device |
-//! | `bot.<id>.approvals` | [`Approvals`]: all nine modes; defaults to `manual` for `mcp_setup` and `auto` for the other eight | any active device |
+//! | `bot.<id>.approvals` | [`Approvals`]: all nine modes default to `auto` | any active device |
 //! | `bot.<id>.learning` | [`Learning`]: what the bot learns on its own; absent means [`Learning::default`] | any active device |
 //! | `bot.<id>.asking` | [`Asking`]: how often the bot asks the user; absent means [`Asking::Balanced`] | any active device |
-//! | `bot.<id>.permissions` | [`Permissions`]: what the bot may ask for at all; absent means nothing | any active device |
+//! | `bot.<id>.permissions` | [`Permissions`]: what the bot may ask for; absent means [`Permissions::default`] | any active device |
 //! | `ai.helper`    | [`Helper`]: the account and model of helper runs; absent means Automatic | any active device |
 //! | `ai.first_sign_in` | `true` once an AI account was first signed in; else absent | the engine only²   |
 //! | `channels`     | [`Rooms`]: the sponsoring device and the linked room IDs      | the sponsor itself     |
@@ -73,7 +73,7 @@
 //! (`Unavailable`). Every write but one that keeps `manage` on also closes
 //! the bot's pending `/manage` requests in the same transaction, so none
 //! outlives the grant it was made under. Lock order: the session row, the
-//! writing device's row, the permissions row, the approval rows, and the
+//! writing device's row, the permissions key, the approval rows, and the
 //! event log; so nobody waits for a session or device under
 //! [`permissions_in`].
 //!
@@ -352,8 +352,7 @@ pub struct Approvals {
     /// Using MCP servers and connected accounts: every `/mcp call`, and
     /// every `/mcp tools` that starts a program on a node.
     pub mcp: ApprovalMode,
-    /// The agent setting up MCP servers. Automatic only where a device
-    /// stored it so.
+    /// Eligible MCP server and app account requests through `/manage`.
     pub mcp_setup: ApprovalMode,
 }
 
@@ -417,13 +416,19 @@ pub enum Asking {
 }
 
 /// What one bot may ask for, stored under [`permissions_key`]. Every field
-/// is required and off by default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// is required on write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Permissions {
-    /// Whether it may ask to manage croffle itself with `/manage`. Each
-    /// request still waits for a device's approval.
+    /// Whether it may use `/manage`. Only eligible MCP setup requests
+    /// on Auto can run without a device's approval.
     pub manage: bool,
+}
+
+impl Default for Permissions {
+    fn default() -> Self {
+        Self { manage: true }
+    }
 }
 
 /// The registered MCP servers, stored under `mcp`, in registration order.
@@ -657,9 +662,7 @@ pub fn same_mcp_name(a: &str, b: &str) -> bool {
 }
 
 impl Approvals {
-    /// The effective approvals of a bot without stored ones, under the
-    /// engine's fallback `mode`: every kind of action by it, but
-    /// `mcp_setup` always manual.
+    /// A bot without a saved policy uses `mode` for all nine categories.
     pub fn fallback(mode: ApprovalMode) -> Self {
         Self {
             commands: mode,
@@ -670,7 +673,7 @@ impl Approvals {
             schedules: mode,
             bots: mode,
             mcp: mode,
-            mcp_setup: ApprovalMode::Manual,
+            mcp_setup: mode,
         }
     }
 }
@@ -962,10 +965,14 @@ pub async fn put(
         Key::BotLearning(bot) => Some(Restart::between(tx, bot, &value).await?),
         _ => None,
     };
-    // Requests stay open only from a valid grant to another. The row stays
-    // locked, so none is registered between this read and the write.
+    // Lock the key before reading: even the first write can revoke a grant,
+    // and there is no row to lock until then. See `permissions_in`.
     let revoked = match parsed {
         Key::BotPermissions(bot) => {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(key)
+                .execute(&mut **tx)
+                .await?;
             let kept = effective_permissions(read_in(tx, key).await?).is_ok_and(|old| {
                 old.manage && typed_permissions(&value).is_ok_and(|new| new.manage)
             });
@@ -1382,7 +1389,7 @@ fn effective_asking(stored: Option<Value>) -> Result<Asking, Fault> {
     })
 }
 
-/// What `bot` may ask for: its stored choice, else nothing. `Unavailable`
+/// What `bot` may ask for: its stored choice or the default. `Unavailable`
 /// for a stored value that is not valid, so a damaged row grants nothing.
 pub async fn permissions(db: impl PgExecutor<'_>, bot: i64) -> Result<Permissions, Fault> {
     let stored = sqlx::query_scalar("SELECT value FROM croffle.settings WHERE key = $1")
@@ -1393,14 +1400,19 @@ pub async fn permissions(db: impl PgExecutor<'_>, bot: i64) -> Result<Permission
 }
 
 /// [`permissions`] inside `tx`: whatever it grants stays granted until `tx`
-/// ends, since its row is locked against [`put`]. Without a row nothing is
-/// granted and nothing is locked. See the module docs for the lock order.
+/// ends. Lock the key against [`put`] even for a grant by default. Read in
+/// a separate statement to see any write we waited for.
 pub async fn permissions_in(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
 ) -> Result<Permissions, Fault> {
-    let stored = sqlx::query_scalar("SELECT value FROM croffle.settings WHERE key = $1 FOR SHARE")
-        .bind(permissions_key(bot))
+    let key = permissions_key(bot);
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))")
+        .bind(&key)
+        .execute(&mut **tx)
+        .await?;
+    let stored = sqlx::query_scalar("SELECT value FROM croffle.settings WHERE key = $1")
+        .bind(key)
         .fetch_optional(&mut **tx)
         .await?;
     effective_permissions(stored)
@@ -1421,7 +1433,7 @@ pub async fn every_permissions(pool: &PgPool) -> Result<Vec<(i64, Permissions)>,
         .collect()
 }
 
-/// The `stored` choice, else nothing granted; `Unavailable` for a stored
+/// The `stored` choice, else [`Permissions::default`]; `Unavailable` for a stored
 /// value that is not valid.
 fn effective_permissions(stored: Option<Value>) -> Result<Permissions, Fault> {
     stored.map_or(Ok(Permissions::default()), |value| {
@@ -1558,10 +1570,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_valid_object_grants_a_permission() {
+    fn only_absent_permissions_use_the_default() {
         assert_eq!(
             effective_permissions(None),
-            Ok(Permissions { manage: false })
+            Ok(Permissions { manage: true })
         );
         for manage in [false, true] {
             let value = json!({ "manage": manage });

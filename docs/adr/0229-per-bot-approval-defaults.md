@@ -1,6 +1,8 @@
 # 0229 — Per-bot approval defaults
 
 - Status: proposed
+- MCP setup default superseded by [0252](0252-bot-access-defaults.md)
+  (proposed): Auto without a saved policy.
 - Date: 2026-12-28
 - Deciders: project owner (removal requested; details pending review)
 

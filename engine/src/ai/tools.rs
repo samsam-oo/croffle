@@ -66,7 +66,7 @@
 //!   bot's policy sets channel messages to [`ApprovalMode::Manual`]. A
 //!   fixed-room command for a room such a connection covers is `Forbidden`.
 //! - `/manage` with a JSON request, the app's own API (see [`manage`]), only
-//!   for a bot the user permitted to use it and only in a turn that answers
+//!   for a bot with the permission enabled and only in a turn that answers
 //!   the user's message in the app; else `Forbidden`, with nothing logged.
 //!   Requests, reads included, wait for an active device's approval and run
 //!   for that device. With MCP setup on [`ApprovalMode::Auto`], the bot can

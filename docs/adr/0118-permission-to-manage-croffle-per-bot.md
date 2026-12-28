@@ -1,6 +1,8 @@
 # 0118 — Managing croffle is a permission of each bot
 
 - Status: proposed
+- Default in items 2–3 superseded by [0252](0252-bot-access-defaults.md)
+  (proposed): on without a saved permission.
 - Item 1 amended by [0235](0235-use-assigned-app-accounts-by-id.md)
   (proposed): the permission is still required, but MCP setup Auto also
   covers integration settings lookup and app account renaming.

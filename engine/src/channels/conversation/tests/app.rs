@@ -565,6 +565,12 @@ async fn an_automatic_reply_reads_guides_without_a_permission_or_an_approval() {
             }),
         )
         .await;
+        store(
+            &live,
+            &settings::permissions_key(live.c.config.owner),
+            json!({ "manage": false }),
+        )
+        .await;
         let state = live
             .state
             .clone()

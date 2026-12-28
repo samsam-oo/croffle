@@ -1,3 +1,4 @@
+import { withMode } from "../features/ai/approvalPolicy";
 import {
   closedConfig,
   isChat,
@@ -74,42 +75,27 @@ const MODELS: Readonly<Record<number, unknown>> = {
     ],
   },
 };
-/** Every approval on the same mode, but MCP setup on Manual, its default. */
-function uniform(mode: "auto" | "manual") {
-  return {
-    commands: mode,
-    mcp: mode,
-    mcp_setup: "manual",
-    computer: mode,
-    channels: mode,
-    soul: mode,
-    skills: mode,
-    schedules: mode,
-    bots: mode,
-  };
-}
-/**
- * Saved approval policies until the frame reloads: at first a mixed one
- * and a manual one. Other bots start with only MCP setup on Manual.
- */
+const DEFAULT_APPROVALS = withMode("auto");
+/** The manager has a pending MCP setup request; its saved policy asks first. */
 const policies = new Map<number, unknown>([
   [
-    1,
+    MANAGER,
     {
-      ...uniform("auto"),
+      ...DEFAULT_APPROVALS,
+      mcp_setup: "manual",
       commands: "manual",
       computer: "manual",
       soul: "manual",
     },
   ],
-  [2, uniform("manual")],
+  [2, withMode("manual")],
 ]);
 /** Every bot's approval policy, bots created here included. */
 function approvals() {
   return {
     bots: aiState().bots.map(({ bot_id: id }) => ({
       bot_id: id,
-      approvals: policies.get(id) ?? uniform("auto"),
+      approvals: policies.get(id) ?? DEFAULT_APPROVALS,
     })),
   };
 }
@@ -179,21 +165,16 @@ function saveLearning(body: BodyInit | null | undefined): unknown {
   learning.set(id, chosen);
   return { ok: true };
 }
-/**
- * What each bot may do in the app, as last saved until the frame reloads.
- * The bot whose requests wait in the chats of manage.ts was allowed to ask.
- */
-const permissions = new Map<number, { manage: boolean }>([
-  [MANAGER, { manage: true }],
-]);
-/** Whether that bot lost it since: those requests then stay refused. */
+/** What each bot may do in the app, as last saved until the frame reloads. */
+const permissions = new Map<number, { manage: boolean }>();
+/** Revoking the manager's permission permanently denies its pending requests. */
 let revoked = false;
-/** Every bot's permissions; one nobody changed may not manage croffle. */
+/** Every bot may manage croffle unless the user turned it off. */
 function permissionChoices() {
   return {
     bots: aiState().bots.map(({ bot_id: id }) => ({
       bot_id: id,
-      permissions: permissions.get(id) ?? { manage: false },
+      permissions: permissions.get(id) ?? { manage: true },
     })),
   };
 }

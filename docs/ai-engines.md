@@ -1322,13 +1322,13 @@ when you press Enter or leave it
    whole policy at once with `POST /api/ai/approvals`; a failed save is
    shown on the page with a retry, and other devices update on the
    `settings_changed` event. Approvals are independent of the model
-   order. Without saved approval settings, a bot has "MCP setup" on
-   Manual and the other eight categories on Auto. A change applies to
+   order. Without saved approval settings, all nine categories use Auto.
+   A change applies to
    the bot's next action that could need approval, even later in a reply
    already running, and never decides a request already waiting.
    [Provider web search](#provider-web-search) is set at launch instead.
    "Manage croffle", on the same tab, lets the bot ask to look up or change
-   croffle's own settings; it is off by default and approves nothing
+   croffle's own settings; it is on by default and approves nothing
    ([documents.md](documents.md#agent-tool-manage)).
    What the bot is allowed to do on a Discord or Slack connection is
    separate from Auto and Manual. The "Channels" tab sets it for one

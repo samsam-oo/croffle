@@ -437,8 +437,8 @@ prints a summary of the gates that passed. Gates, in order:
   only the message log (the page and the rail header stay
   in place), a risky `/run` on the unconfigured test bot running
   without an approval, then Settings → Bots → that bot →
-  Access showing "Approval mode" Custom (only MCP setup is Manual),
-  Auto setting all nine, one category changed below it showing Custom,
+  Access showing "Approval mode" Auto and "Manage croffle" on,
+  one category changed below it showing Custom, Auto setting all nine,
   and Manual setting all nine
   (kept after a reload), after which a risky `/run rm` is denied (file
   kept) and then approved (file removed), "Automatic learning" on that
@@ -821,8 +821,8 @@ understand a screen stays unverified until people are tested with it.
   [ADR 0053](adr/0053-approval-settings-per-bot.md) it also means
   `POST /api/ai/approvals` refusing a missing, extra, or unknown field
   or value and an unknown bot without storing anything, node and
-  revoked keys refused, bots without saved policies using Manual for
-  "MCP setup" and Auto for the other eight categories, a saved policy
+  revoked keys refused, bots without saved policies using Auto for
+  all nine categories, a saved policy
   overriding those defaults, each category gating only its own actions, a change
   applying to the next engine action of a running turn, and a switch to
   auto leaving pending approvals pending. For [provider web search](adr/0199-provider-web-search.md)
@@ -843,7 +843,7 @@ understand a screen stays unverified until people are tested with it.
   on again, and a learned skill becoming active only when it is new,
   automatic activation is on, and "Skills" is Auto. Since the proposed
   [ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md) it also means
-  `/manage` refused without an approval event for a bot without the
+  `manage` on unless explicitly disabled, `/manage` refused without an approval event for a bot without the
   permission, also with every approval on Auto, and in turns of connected
   apps, other bots, and schedules with it; one bot's permission never
   counting for another in a group; permitted requests still waiting for

@@ -1352,10 +1352,7 @@ mod tests {
 
     #[test]
     fn each_action_follows_its_own_category() {
-        let auto = Approvals {
-            mcp_setup: ApprovalMode::Auto,
-            ..Approvals::fallback(ApprovalMode::Auto)
-        };
+        let auto = Approvals::fallback(ApprovalMode::Auto);
         let manual = ApprovalMode::Manual;
         let policies = [
             (

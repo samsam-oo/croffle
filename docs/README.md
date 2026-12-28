@@ -56,8 +56,8 @@ the original chat (no schedule manager), with reminders that wake the bot
 for a check-back turn in that chat and an agent-only `/bots` tool for
 one-way messages and parallel delegation to other bots with one report
 turn on the results, and [approval settings per bot](security.md#approval-mode)
-(Auto or Manual for all nine categories, Custom for a mix such as the
-default of eight Auto and MCP setup Manual), and a chat
+(Auto by default for all nine categories, Manual for all or Custom for a
+mix), and a chat
 list in the left pane (one "Chats" list of all direct and group
 chats in an order set by dragging and shared by every device,
 optional nested folders, search, pins, renaming, and archiving
@@ -190,7 +190,7 @@ searches its current MEMORY and knowledge documents, and leaves messages,
 information, and task requests; not run against a real AI app), and the AI
 using croffle's own features when asked, such as registering an MCP server
 or setting up Discord, through the agent's `/manage` with a permission per
-bot that is off by default and an approval on a paired device for every
+bot that is on by default and an approval on a paired device for every
 request except [MCP setup on Auto](documents.md#mcp-setup-without-a-card),
 which also covers reading integration settings and renaming app accounts
 in the user's own app chats (not run with a real AI CLI), connecting
@@ -477,7 +477,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0226](adr/0226-sharing-without-private-instructions.md) | Sharing without private instructions | proposed; set limits in your own bot harness. Removes private instructions, previews and standing approvals. Supersedes parts of 0159, 0163, 0190, 0192, 0193, 0195, 0198, 0205, 0208, 0220 and 0223 |
 | [0227](adr/0227-first-run-ai-clis.md) | AI CLIs on first Compose startup | proposed; owner-directed downloads from official sources without redistribution. Supersedes the build-time default in 0021 item 1; image layout clarified by 0228 |
 | [0228](adr/0228-one-engine-image.md) | One engine image for two Compose services | proposed; the engine and credential-free installer share an image, not a container. Clarifies 0227 and supersedes only the engine base in 0014 item 8 |
-| [0229](adr/0229-per-bot-approval-defaults.md) | Per-bot approval defaults | proposed; remove the environment fallback in 0046, 0053, 0109 and 0140. Without a saved policy, eight categories are Auto and MCP setup is Manual, including on Dokploy |
+| [0229](adr/0229-per-bot-approval-defaults.md) | Per-bot approval defaults | proposed; remove the environment fallback in 0046, 0053, 0109 and 0140. Original MCP setup default superseded by 0252 |
 | [0230](adr/0230-direct-traefik-ingress-on-dokploy.md) | Direct Traefik ingress on Dokploy | proposed; Dokploy-only alternative to the Caddy path in 0006 and 0015 |
 | [0231](adr/0231-mac-screen-permission-checks.md) | Check Mac screen permissions before asking | proposed; limits viewer requests and distinguishes Cua Driver permissions from successful capture; amends 0051 and 0153 |
 | [0232](adr/0232-ai-sign-in-from-the-app-window.md) | AI sign-in from the app window | proposed; open only official ChatGPT and Claude sign-in links in the system browser; amends 0018 item 6 |
@@ -489,7 +489,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0238](adr/0238-vault-lock-and-browser-approvals.md) | Vault lock and browser approvals | proposed; workspace lock and key rotation, one-use consent, protected default browser profiles and on-demand reader processes. Extends 0237; amends 0079 and 0053 |
 | [0239](adr/0239-one-cli-installer.md) | One CLI installer | proposed; default AI and Vault CLI downloads, automatic engine readers and explicit overrides. Extends 0227 and 0228; amends 0237 item 4 |
 | [0240](adr/0240-vault-provider-browsing-and-device-approval.md) | Vault provider browsing and device approval | proposed; paired users can test and browse 1Password. Removes Vault passkeys and reusable item templates. Amends 0237 and 0238 |
-| [0241](adr/0241-approval-mode-for-all-nine-categories.md) | Approval mode for all nine categories | proposed; Auto and Manual set all nine, including MCP setup. Custom for any mix. Amends only the Auto exception in 0140 item 2; keeps the defaults in 0229 |
+| [0241](adr/0241-approval-mode-for-all-nine-categories.md) | Approval mode for all nine categories | proposed; Auto and Manual set all nine, including MCP setup. Custom for any mix. Amends only the Auto exception in 0140 item 2; defaults changed by 0252 |
 | [0242](adr/0242-browser-action-approvals.md) | Browser action approvals | proposed; Computer use governs ordinary actions on protected profiles too. Amends only the browser approval exception in 0238 item 3 retained by 0240 item 4 |
 | [0243](adr/0243-onepassword-connection-grants.md) | 1Password connection grants | proposed; live lookup in Vault and by authorized bots replaces linking items. Existing links with an origin inherit automatic connection grants. Amends 0237 and 0240 |
 | [0244](adr/0244-live-onepassword-logins-in-secure-forms.md) | Live 1Password Logins in secure forms | proposed; search by exact HTTPS origin and let the user submit a matching Login once. Amends 0243 |

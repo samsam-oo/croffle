@@ -1,6 +1,6 @@
 //! `/manage` of AI turns, through the tool call, the approval, and
-//! `POST /api/manage` as a paired device sends it. Only a bot the user
-//! permitted may ask, only in a turn that answers a message typed in the
+//! `POST /api/manage` as a paired device sends it. Only a bot with the
+//! permission may ask, only in a turn that answers a message typed in the
 //! app, and only until that permission is taken away. Then every request, a
 //! read too, waits for one device's decision whatever the approval mode; the
 //! device sees the exact request, the shared log only its name; an approved
@@ -31,21 +31,18 @@ fn main_turn(setup: &Setup) -> Turn {
     (setup.bot, setup.session, setup.turn)
 }
 
-/// A setup under automatic approval whose turn answers a message typed in
-/// the app. Its bot has no permission yet.
-async fn unpermitted() -> Setup {
+/// A reply to the user's message with no saved approvals or permissions.
+async fn permitted() -> Setup {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
-    // A stored policy that lets everything else pass permits none of this.
-    setup.store_approvals(setup.bot, &["mcp_setup"]).await;
     setup.turn = caused(&setup, setup.session, &[setup.bot], "user").await[0];
     setup.start = setup.turn;
     setup
 }
 
-/// [`unpermitted`], with the permission.
-async fn permitted() -> Setup {
-    let setup = unpermitted().await;
-    permit(&setup, setup.bot, true).await;
+/// [`permitted`], with Manage croffle explicitly turned off.
+async fn unpermitted() -> Setup {
+    let setup = permitted().await;
+    permit(&setup, setup.bot, false).await;
     setup
 }
 
@@ -240,11 +237,9 @@ async fn a_bot_without_the_permission_asks_nobody_whatever_its_approvals() {
             assert_eq!(ended, Err(Fault::Forbidden), "{request}");
         }
     };
+    permit(&setup, alpha, false).await;
     for bot in [setup.bot, alpha] {
-        assert!(
-            !allowed(&setup, bot).await,
-            "off until the user turns it on"
-        );
+        assert!(!allowed(&setup, bot).await);
     }
     refused(main_turn(&setup)).await;
 
@@ -275,6 +270,7 @@ async fn a_bot_without_the_permission_asks_nobody_whatever_its_approvals() {
 async fn no_bot_gives_itself_or_another_the_permission() {
     let setup = permitted().await;
     let (alpha, session, _) = setup.chat_of("alpha").await;
+    permit(&setup, alpha, false).await;
     let turn = caused(&setup, session, &[alpha], "user").await[0];
     let change = |bot: i64| json!({ "bot_id": bot, "permissions": { "manage": true } });
     for (bot, turn) in [
@@ -303,10 +299,10 @@ async fn no_bot_gives_itself_or_another_the_permission() {
     let _ = finished(asked.call).await;
     assert!(!allowed(&setup, alpha).await);
 
-    // A bot made by one that has the permission starts without it.
+    // Bots created by an approved request get the same default as any other.
     let created = run(&setup, &create("Helper")).await;
     let id = created["bot_id"].as_i64().expect("bot");
-    assert!(!allowed(&setup, id).await);
+    assert!(allowed(&setup, id).await);
     setup.harness.finish().await;
 }
 
@@ -324,7 +320,6 @@ async fn taking_the_permission_away_ends_what_waits_for_good() {
 
     // Off, then off and on again before anything could look.
     for back in [false, true] {
-        permit(&setup, setup.bot, true).await;
         let asked = Asked::new(&setup, &create("Stale")).await;
         permit(&setup, setup.bot, false).await;
         if back {
@@ -369,8 +364,9 @@ async fn taking_the_permission_away_ends_what_waits_for_good() {
 /// The settings always deny what waits as they take the permission away; a
 /// row changed by any other hand still shows and runs nothing.
 #[tokio::test]
-async fn a_permission_that_is_missing_or_damaged_lets_nothing_be_seen_or_run() {
+async fn a_permission_that_is_off_or_damaged_lets_nothing_be_seen_or_run() {
     let setup = permitted().await;
+    permit(&setup, setup.bot, true).await;
     let device = Some(setup.other.key.as_str());
     let asked = Asked::new(&setup, &create("Guarded")).await;
     let review = json!({ "approval_id": asked.approval, "action": "review" });
@@ -378,20 +374,16 @@ async fn a_permission_that_is_missing_or_damaged_lets_nothing_be_seen_or_run() {
     let mut filled = approval(asked.approval);
     filled["values"] = json!({ "token": "not asked for" });
     for (stored, status, fault) in [
-        (Some(json!({ "manage": false })), 409, Fault::Forbidden),
-        (Some(json!({ "manage": "yes" })), 503, Fault::Unavailable),
-        (None, 409, Fault::Forbidden),
+        (json!({ "manage": false }), 409, Fault::Forbidden),
+        (json!({ "manage": "yes" }), 503, Fault::Unavailable),
+        (json!({}), 503, Fault::Unavailable),
     ] {
-        // Without a value the row goes.
-        sqlx::query(
-            "WITH gone AS (DELETE FROM croffle.settings WHERE key = $1 AND $2::jsonb IS NULL) \
-             UPDATE croffle.settings SET value = $2 WHERE key = $1 AND $2::jsonb IS NOT NULL",
-        )
-        .bind(format!("bot.{}.permissions", setup.bot))
-        .bind(&stored)
-        .execute(setup.pool())
-        .await
-        .expect("change the stored permission");
+        sqlx::query("UPDATE croffle.settings SET value = $2 WHERE key = $1")
+            .bind(format!("bot.{}.permissions", setup.bot))
+            .bind(&stored)
+            .execute(setup.pool())
+            .await
+            .expect("change the stored permission");
         for body in [&review, &approval(asked.approval), &filled] {
             let refused = send(&setup, device, body).await;
             assert_eq!(refused.status, status, "{stored:?}: {refused:?}");
@@ -462,7 +454,7 @@ async fn only_a_turn_that_answers_a_message_typed_in_the_app_may_ask() {
     .fetch_one(setup.pool())
     .await
     .expect("add group");
-    permit(&setup, bravo, true).await;
+    permit(&setup, alpha, false).await;
     let turns = caused(&setup, group, &[alpha, bravo], "user").await;
     let request = create("From the group");
     let lead = unasked(&setup, (alpha, group, turns[0]), &request).await;
@@ -534,6 +526,7 @@ async fn new_discord_and_slack_saves_review_the_open_answer_defaults() {
 #[tokio::test]
 async fn mcp_servers_are_added_assigned_and_removed_once_approved() {
     let setup = permitted().await;
+    setup.store_approvals(setup.bot, &["mcp_setup"]).await;
     let (alpha, ..) = setup.chat_of("alpha").await;
     let change = |body: Value| json!({ "op": "change_mcp", "body": body });
 
@@ -616,9 +609,8 @@ async fn mcp_setup_covers_the_settings_overview_and_an_account_label_not_its_gra
     assert_eq!(expected["accounts"][0]["imported"], true);
     assert!(!expected.to_string().contains("private"));
 
-    // The Settings snapshot and label change work even for an account
-    // this bot cannot use.
-    setup.store_approvals(setup.bot, &[]).await;
+    // By default the Settings snapshot and label change work even for an
+    // account this bot cannot use.
     assert_eq!(alone(&setup, &overview).await, Ok(expected.clone()));
     let renamed = alone(&setup, &rename("  개인  ")).await;
     assert_eq!(renamed, Ok(json!({ "ok": true })));
@@ -696,7 +688,6 @@ async fn mcp_setup_still_asks_for_other_changes_and_provider_requests() {
     let on_node = run(&setup, &change(on_node)).await["id"].clone();
     let on_node = on_node.as_str().expect("server ID");
 
-    setup.store_approvals(setup.bot, &[]).await;
     let before = setup.log().await.len();
     let added = alone(&setup, &change(add("Notes", URL, json!([setup.bot])))).await;
     let id = id_of(&read(&setup, "/api/mcp").await, "Notes");

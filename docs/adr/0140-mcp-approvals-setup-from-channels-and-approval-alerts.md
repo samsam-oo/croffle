@@ -1,6 +1,8 @@
 # 0140 — MCP approvals of their own, setup from Discord and Slack, and alerts for approvals
 
 - Status: proposed
+- MCP setup default superseded by [0252](0252-bot-access-defaults.md)
+  (proposed): Auto without a saved policy.
 - Amended in part by [0241](0241-approval-mode-for-all-nine-categories.md)
   (proposed): in item 2, choosing "Approval mode" Auto also sets MCP
   setup to Auto. Its default stays Manual.

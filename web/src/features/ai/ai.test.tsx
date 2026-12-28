@@ -215,7 +215,7 @@ function policy(mode: FakeMode, extra: Partial<FakePolicy> = {}): FakePolicy {
   };
 }
 
-const DEFAULT_POLICY = policy("auto", { mcp_setup: "manual" });
+const DEFAULT_POLICY = policy("auto");
 
 /** The engine's strict check of a policy: all nine kinds, nothing else. */
 function enginePolicy(value: unknown): value is FakePolicy {
@@ -310,7 +310,7 @@ const server = {
   settingsError: null as string | null,
   /**
    * Each bot's stored approval policy; a bot missing here answers the
-   * engine's fallback, every kind Auto except MCP setup.
+   * engine's fallback, every kind Auto.
    */
   approvals: new Map<number, FakePolicy>(),
   /** Error code answered to an approval policy write, when set. */
@@ -320,7 +320,7 @@ const server = {
   /** What each bot learns; a bot missing here learns everything. */
   learning: new Map<number, FakeLearning>(),
   dreams: [] as { bot_id: number; ideas: string[]; expires_at_ms: number }[],
-  /** What each bot may do in the app; a bot missing here may do nothing. */
+  /** A bot missing here may manage croffle. */
   permissions: new Map<number, { manage: boolean }>(),
   /** The stored helper model; null account and "" for Automatic. */
   helper: { account_id: null as number | null, model: "" },
@@ -569,7 +569,7 @@ function handle(path: string, init: RequestInit): Response {
           .toSorted((a, b) => a - b)
           .map((id) => ({
             bot_id: id,
-            permissions: server.permissions.get(id) ?? { manage: false },
+            permissions: server.permissions.get(id) ?? { manage: true },
           })),
       });
     case "POST /api/ai/permissions": {
@@ -1897,7 +1897,7 @@ describe("bot AI choice", () => {
     ).not.toBeInTheDocument();
     expect(await screen.findByText(UNBOUND_HINT)).toBeInTheDocument();
     expect(shownSteps()).toEqual([[UNCHOSEN, AUTO_LABEL]]);
-    await modeShown("Custom");
+    await modeShown("Auto");
 
     await chooseBot(view, "Second");
     expectDetail("Second");
@@ -1953,7 +1953,7 @@ describe("bot AI choice", () => {
     expect(shown("Account")).toEqual([SPARE]);
 
     view.update({ botId: 1 });
-    await modeShown("Custom");
+    await modeShown("Auto");
     expect(kindSelect("soul")).toHaveTextContent("Auto");
     expectDetail("Helper (1)");
     expect(await screen.findByText(UNBOUND_HINT)).toBeInTheDocument();
@@ -2390,7 +2390,7 @@ describe("bot AI choice", () => {
     expect(catalogLoads()).toEqual([]);
     expect(saved()).toEqual([]);
     // Approvals need no AI account.
-    await modeShown("Custom");
+    await modeShown("Auto");
     expect(modeSelect()).toBeEnabled();
   });
 
@@ -3176,7 +3176,7 @@ describe("bot settings tabs", () => {
     // A link opens its tab at once, before anything loaded.
     const view = render(page({ id: "approvals" }));
     expectTab("Access");
-    await modeShown("Custom");
+    await modeShown("Auto");
 
     const places: readonly (readonly [string, BotTab])[] = [
       ["order", "General"],
@@ -3281,7 +3281,7 @@ describe("bot settings tabs", () => {
     await user.type(customField(1), "fake model!");
 
     await user.click(botTab("Access"));
-    await modeShown("Custom");
+    await modeShown("Auto");
     await user.click(botTab("General"));
     expect(customField(1)).toHaveValue("fake model!");
     expect(customField(1)).toBeInvalid();
@@ -3292,7 +3292,7 @@ describe("bot settings tabs", () => {
     server.offline.add("POST /api/ai/approvals");
     const user = userEvent.setup();
     const view = await showBot();
-    await modeShown("Custom");
+    await modeShown("Auto");
     await pickOption(user, modeSelect(), "Manual");
     await within(approvalsSection()).findByText(
       "Not saved: the engine is unreachable.",
@@ -3332,13 +3332,9 @@ describe("bot approvals", () => {
     const user = userEvent.setup();
     const view = await showBot();
 
-    await modeShown("Custom");
-    expect(await options(user, modeSelect())).toEqual([
-      "Auto",
-      "Manual",
-      "Custom (disabled)",
-    ]);
-    expect(shownPolicy()).toEqual(DEFAULT_POLICY);
+    await modeShown("Auto");
+    expect(await options(user, modeSelect())).toEqual(["Auto", "Manual"]);
+    expect(shownPolicy()).toEqual(policy("auto"));
     expect(policyWrites()).toEqual([]);
 
     await pickOption(user, modeSelect(), "Manual");
@@ -3381,7 +3377,10 @@ describe("bot approvals", () => {
     expect(policyWrites()).toHaveLength(2);
   });
 
-  it("includes MCP setup in both bulk choices and still lets it change on its own", async () => {
+  it("preserves saved Manual setup and disabled management until explicitly changed", async () => {
+    const manualSetup = policy("auto", { mcp_setup: "manual" });
+    server.approvals.set(1, manualSetup);
+    server.permissions.set(1, { manage: false });
     const user = userEvent.setup();
     const view = await showBot();
     await modeShown("Custom");
@@ -3412,7 +3411,7 @@ describe("bot approvals", () => {
 
     await pickOption(user, kindSelect("mcp_setup"), "Manual");
     await modeShown("Custom");
-    expect(shownPolicy()).toEqual(DEFAULT_POLICY);
+    expect(shownPolicy()).toEqual(manualSetup);
     await pickOption(user, kindSelect("mcp_setup"), "Auto");
     await modeShown("Auto");
     expect(shownPolicy()).toEqual(policy("auto"));
@@ -3425,7 +3424,7 @@ describe("bot approvals", () => {
     expect(shownPolicy()).toEqual(policy("manual"));
     expect(policyWrites()).toEqual([
       { bot_id: 1, approvals: policy("auto") },
-      { bot_id: 1, approvals: DEFAULT_POLICY },
+      { bot_id: 1, approvals: manualSetup },
       { bot_id: 1, approvals: policy("auto") },
       { bot_id: 1, approvals: policy("manual") },
     ]);
@@ -3508,7 +3507,7 @@ describe("bot approvals", () => {
     async (_case, code, text) => {
       const user = userEvent.setup();
       const view = await showBot();
-      await modeShown("Custom");
+      await modeShown("Auto");
       if (code === null) {
         server.offline.add("POST /api/ai/approvals");
       } else {
@@ -3526,7 +3525,7 @@ describe("bot approvals", () => {
       // Another bot's page has its own policy and nothing to retry; the
       // unsaved one is still there on coming back.
       await chooseBot(view, "Second");
-      await modeShown("Custom");
+      await modeShown("Auto");
       expect(within(approvalsSection()).queryByText(text)).toBeNull();
       expect(
         within(approvalsSection()).queryByRole("button", {
@@ -3562,7 +3561,7 @@ describe("bot approvals", () => {
   it("writes changes made during a save once, as the newest policy", async () => {
     const user = userEvent.setup();
     await showBot();
-    await modeShown("Custom");
+    await modeShown("Auto");
     const release = hold("POST /api/ai/approvals");
 
     await pickOption(user, kindSelect("commands"), "Manual");
@@ -3599,7 +3598,7 @@ describe("bot approvals", () => {
     server.approvals.set(2, policy("manual"));
     const user = userEvent.setup();
     const view = await showBot();
-    await modeShown("Custom");
+    await modeShown("Auto");
     const release = hold("POST /api/ai/approvals");
 
     await pickOption(user, modeSelect(), "Manual");
@@ -3665,7 +3664,7 @@ describe("bot approvals", () => {
   it("lets another device's policy win over an unsaved failed one, and keeps the failed one otherwise", async () => {
     const user = userEvent.setup();
     const { update } = await showBot();
-    await modeShown("Custom");
+    await modeShown("Auto");
     server.offline.add("POST /api/ai/approvals");
 
     await pickOption(user, modeSelect(), "Manual");
@@ -3713,7 +3712,7 @@ describe("bot approvals", () => {
 
   it("refreshes approvals only for policy changes, not model order changes", async () => {
     const { update } = await showBot();
-    await modeShown("Custom");
+    await modeShown("Auto");
 
     const loads = approvalLoads();
     update({ revision: 2n });
@@ -3741,7 +3740,7 @@ describe("bot approvals", () => {
     expect(approvalsSection()).toHaveAttribute("aria-busy", "true");
     expect(within(approvalsSection()).getByText("Loading…")).toBeVisible();
     release();
-    await modeShown("Custom");
+    await modeShown("Auto");
     expect(approvalsSection()).not.toHaveAttribute("aria-busy", "true");
 
     // A failed refresh keeps the last loaded policy usable.
@@ -3751,7 +3750,7 @@ describe("bot approvals", () => {
     expect(
       await within(approvalsSection()).findByRole("alert"),
     ).toHaveTextContent(/Refresh failed.*previous settings/u);
-    expect(modeSelect().textContent).toBe("Custom");
+    expect(modeSelect().textContent).toBe("Auto");
     expect(modeSelect()).toBeEnabled();
 
     server.offline.clear();
@@ -3772,7 +3771,7 @@ describe("bot approvals", () => {
       steps: [step("codex", 3, "fake-codex-beta")],
     };
     const { update } = await showBot();
-    await modeShown("Custom");
+    await modeShown("Auto");
     await waitFor(() => {
       expect(shownSteps()).toEqual([[WORK, "Fake Beta"]]);
     });
@@ -3788,7 +3787,7 @@ describe("bot approvals", () => {
     update({ page: "bot-settings" });
     expect(shownSteps()).toEqual([[WORK, "Fake Beta"]]);
     expect(within(orderSection()).queryByText(/^Loading/u)).toBeNull();
-    expect(modeSelect().textContent).toBe("Custom");
+    expect(modeSelect().textContent).toBe("Auto");
     expect(within(approvalsSection()).queryByText(/^Loading/u)).toBeNull();
 
     for (const release of releases) {
@@ -3800,7 +3799,7 @@ describe("bot approvals", () => {
 
   it("keeps saying a refresh failed until one works", async () => {
     const { update } = await showBot();
-    await modeShown("Custom");
+    await modeShown("Auto");
     const problem = /Refresh failed.*previous settings/u;
     server.offline.add("GET /api/ai/approvals");
     update({ approvalsRevision: 2n });
@@ -3816,7 +3815,7 @@ describe("bot approvals", () => {
         within(approvalsSection()).queryByText(problem),
       ).not.toBeInTheDocument();
     });
-    expect(modeSelect().textContent).toBe("Custom");
+    expect(modeSelect().textContent).toBe("Auto");
   });
 
   it("explains approvals that never loaded, while the model order still works", async () => {
@@ -3857,7 +3856,7 @@ describe("bot approvals", () => {
         name: "Retry loading approvals",
       }),
     );
-    await modeShown("Custom");
+    await modeShown("Auto");
     expect(policyWrites()).toEqual([]);
   });
 
@@ -3881,7 +3880,7 @@ describe("bot approvals", () => {
 
   it("shows the first bot when the open bot is removed", async () => {
     const { update } = await showBot("Second");
-    await modeShown("Custom");
+    await modeShown("Auto");
 
     update({ bots: BOTS.slice(0, 1) });
     expect(await screen.findByRole("region", { name: "Helper" })).toBeVisible();
@@ -3947,7 +3946,7 @@ describe("asking mode", () => {
     expect(askingWrites()).toEqual([{ bot_id: 1, mode: "collaborative" }]);
     expect(policyWrites()).toEqual([]);
     expect(saved()).toEqual([]);
-    expect(modeSelect().textContent).toBe("Custom");
+    expect(modeSelect().textContent).toBe("Auto");
 
     await chooseBot(view, "Second");
     await askingShown("Balanced");
@@ -4061,7 +4060,7 @@ describe("asking mode", () => {
     ).toBeInTheDocument();
     expect(within(askingSection()).queryByRole("combobox")).toBeNull();
     // The approvals still work.
-    await modeShown("Custom");
+    await modeShown("Auto");
 
     server.offline.clear();
     await user.click(
@@ -4685,7 +4684,7 @@ describe("automatic learning", () => {
     ).toBeInTheDocument();
     expect(within(learningSection()).queryByRole("switch")).toBeNull();
     // The approvals still work.
-    await modeShown("Custom");
+    await modeShown("Auto");
 
     server.offline.clear();
     await user.click(
@@ -4718,15 +4717,15 @@ function permissionWrites(): unknown[] {
 }
 
 /** What is said while turning the permission off failed. */
-const STILL_ON = "Turning this off was not saved, so this bot may still ask.";
+const STILL_ON = "Turning this off was not saved. This bot still has access.";
 
 describe("bot permissions", () => {
-  it("starts off also with every approval on Auto, and lets only the chosen bot manage croffle", async () => {
-    server.approvals.set(1, policy("auto"));
+  it("starts on with Auto approvals and saves a revocation only for the chosen bot", async () => {
     const user = userEvent.setup();
     const view = await showBot();
     await modeShown("Auto");
-    expect(await manageSwitch()).not.toBeChecked();
+    expect(await manageSwitch()).toBeChecked();
+    expect(permissionWrites()).toEqual([]);
 
     await user.click(await manageSwitch());
     await waitFor(() => {
@@ -4734,24 +4733,24 @@ describe("bot permissions", () => {
         within(permissionsSection()).getByRole("status"),
       ).toHaveTextContent("Saved.");
     });
-    expect(await manageSwitch()).toBeChecked();
+    expect(await manageSwitch()).not.toBeChecked();
     expect(permissionWrites()).toEqual([
-      { bot_id: 1, permissions: { manage: true } },
+      { bot_id: 1, permissions: { manage: false } },
     ]);
     expect(modeSelect().textContent).toBe("Auto");
 
     await chooseBot(view, "Second");
-    expect(await manageSwitch()).not.toBeChecked();
-    await chooseBot(view, "Helper");
     expect(await manageSwitch()).toBeChecked();
+    await chooseBot(view, "Helper");
+    expect(await manageSwitch()).not.toBeChecked();
 
-    // Opened anew, it shows what the engine kept, and can be taken back.
+    // Opened anew, it shows what the engine kept, and can be enabled again.
     view.unmount();
     await showBot();
-    expect(await manageSwitch()).toBeChecked();
+    expect(await manageSwitch()).not.toBeChecked();
     await user.click(await manageSwitch());
     await waitFor(() => {
-      expect(server.permissions.get(1)).toEqual({ manage: false });
+      expect(server.permissions.get(1)).toEqual({ manage: true });
     });
     expect(server.permissions.has(2)).toBe(false);
     expect(policyWrites()).toEqual([]);
@@ -4808,6 +4807,7 @@ describe("bot permissions", () => {
   });
 
   it("stays off when turning it on was not saved, until it is pressed again", async () => {
+    server.permissions.set(1, { manage: false });
     const user = userEvent.setup();
     await showBot();
     server.offline.add("POST /api/ai/permissions");
@@ -6375,7 +6375,7 @@ describe("api", () => {
     ).not.toBeInTheDocument();
 
     // Approvals do not wait for the AI settings.
-    await modeShown("Custom");
+    await modeShown("Auto");
     await pickOption(user, modeSelect(), "Manual");
     await waitFor(() => {
       expect(server.approvals.get(1)).toEqual(policy("manual"));

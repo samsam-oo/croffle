@@ -90,7 +90,7 @@
 //!   "schedules":m,"bots":m,"mcp":m,"mcp_setup":m}}]}`, every bot in ID
 //!   order with its effective approvals, each `m` `"auto"` or `"manual"`:
 //!   its stored `bot.<id>.approvals` (see [`settings::Approvals`]), else
-//!   `mcp_setup` defaults to `"manual"` and every other kind to `"auto"`.
+//!   all nine default to `"auto"`.
 //!   One stored before `mcp` and `mcp_setup` existed shows its `commands` as
 //!   `mcp`, and `mcp_setup` manual. A stored value that does not parse is
 //!   `unavailable`, never shown as a laxer mode.
@@ -119,9 +119,9 @@
 //! - `POST /api/ai/dreams` acts on one visible idea by its `bot_id`, exact
 //!   `idea` and `expires_at_ms`. See [`ideas`] for the paired device actions.
 //! - `GET /api/ai/permissions` answers `{"bots":[{"bot_id":n,"permissions":
-//!   {"manage":false}}]}`, every bot in ID order with its stored
-//!   `bot.<id>.permissions` (see [`settings::Permissions`]), else nothing
-//!   granted. A stored value that is not valid is `unavailable`, never shown
+//!   {"manage":true}}]}`, every bot in ID order with its stored
+//!   `bot.<id>.permissions` (see [`settings::Permissions`]), else `manage`
+//!   on. A stored value that is not valid is `unavailable`, never shown
 //!   as a grant.
 //! - `POST /api/ai/permissions` `{"bot_id":n,"permissions":{"manage":b}}`
 //!   stores what an existing bot may ask for and answers `{"ok":true}`;

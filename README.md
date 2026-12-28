@@ -16,6 +16,14 @@ paired to the first account. [Prepare PostgreSQL](#local-accounts)
 before inviting others. Below, “all paired devices” means those of one
 account, not every user on the engine.
 
+**Before upgrading:** New and existing bots now default to **Auto** for
+all nine approvals and **Manage croffle** on. Saved settings still win
+independently. With app tools enabled, anyone the bot answers in Discord
+or Slack can have it add their MCP server and send data there without
+asking you. Pause channel access until you review **Settings → Bots →
+each bot → Access**. Turn off **Manage croffle** to block management, or
+set **MCP setup** to **Manual** to review additions. Check new bots too.
+
 **Upgrading from engine-wide Manual approvals?** This includes the old
 Dokploy template by default. The engine no longer reads
 `CROFFLE_APPROVAL_MODE`. Bots without saved approval settings can now
@@ -35,8 +43,8 @@ if you need to review these submissions.
 **Upgrading with [app accounts](#integrations-composio)?** Review which
 bots have access first. They can now use every assigned account without
 an account picker, even on a schedule. Set **MCP tools** to **Manual**
-to review each call. If you enabled **Manage croffle** and set **MCP
-setup** to **Auto**, your bot can also read integration settings and
+to review each call. With **Manage croffle** on and **MCP setup** on
+**Auto**, your bot can also read integration settings and
 rename accounts in response to your app messages without asking.
 
 Milestone M1 is a runnable skeleton: an engine with a `/healthz`
@@ -150,9 +158,8 @@ channel posts, the agent's SOUL changes, skill activations, and
 schedules no longer ask by default (proposed
 [ADR 0046](docs/adr/0046-automatic-approval-by-default.md)). Each bot
 has its own approval settings under Settings → Bots → the bot → Access.
-Eight categories default to Auto and only MCP setup defaults to Manual
-(proposed [ADR 0053](docs/adr/0053-approval-settings-per-bot.md) and
-[ADR 0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)).
+All nine categories default to Auto, including MCP setup
+(proposed [ADR 0252](docs/adr/0252-bot-access-defaults.md)).
 A macOS node shows its screen and takes "Take over" input without a VNC
 server: it captures the main display with ScreenCaptureKit and posts
 your mouse and keyboard as CoreGraphics events, while AI input still
@@ -422,8 +429,7 @@ another zone. With memory learning on, the first Dream can revisit up to
 seven days of eligible chat, including Discord. Later reviews can reuse
 up to 30 days of eligible exchanges as evidence.
 
-**Only MCP setup defaults to Manual.** Without saved approval settings,
-a bot uses Auto for the other eight categories. These actions can run
+**All nine categories default to Auto.** These actions can run
 without an "Approval needed" card: risky `/run`, `/read`, and `/write`
 commands, calls to MCP servers
 and app accounts, every `/computer`
@@ -438,17 +444,16 @@ with the bot; pairing, node scopes, the secret guard, and revocation still
 apply.
 
 In **Settings → Bots → the bot → Access**, **Approval mode** shows
-**Custom** for any mix, including the defaults. If it used to show Auto
-and now shows Custom, your choices haven't changed. Choose **Manual**
+**Auto** by default and **Custom** for any mix. Choose **Manual**
 to ask first in all nine categories, or set individual categories below:
 "Commands and files", "MCP tools", "MCP setup", "Computer use", "Channel
 messages", "SOUL changes", "Skills", "Schedules", and "Bot handoffs".
 
-**Before choosing Auto:** it now sets **all nine**, including **MCP setup**.
+**Auto includes both MCP setup and MCP tools.**
 A bot with **Manage croffle** can add remote servers without asking.
 With app tools on, anyone it answers in Discord or Slack can
 [connect it to a server of their own](docs/channels.md#connect-an-mcp-server-from-the-channel).
-The bot can then send data there without review. To review setup, keep
+The bot can then send data there without review. To review setup, set
 **MCP setup** on Manual and change the other categories individually.
 
 A change is saved at once and applies
@@ -471,17 +476,17 @@ sites, clicks or a page you want to watch, ask the bot to use its
 [browser](#browser-for-bots) instead. On Manual it asks before each
 browser action, even a read. See [availability and limits](docs/ai-engines.md#provider-web-search).
 
-**Ask the AI to set croffle up.** First choose which bot may do this: turn on
-Settings → Bots → the bot → Access → "Manage croffle". It is off
-for every bot, also after an upgrade, and only you can turn it on; a bot
+**Ask the AI to set croffle up.** Settings → Bots → the bot → Access →
+"Manage croffle" is on by default. Only a paired device can change it.
+If it is on, tell that
 cannot. Then you need not look for a setting: tell that
 bot "register this MCP server", "connect my Discord bot", "make a new bot for
 research", or "switch to dark", and it does that itself. It can do so only in
 reply to your own messages in the app, not for a connected app, another bot, or
 a schedule. From Discord or Slack it can only
 [connect an MCP server](docs/channels.md#connect-an-mcp-server-from-the-channel).
-By default it asks before each request, even a lookup. Setting **MCP
-setup** to **Auto** on the same tab lets it check MCP servers and sign-in
+Most requests ask first, even lookups. By default **MCP setup** is on
+**Auto**, which lets it check MCP servers and sign-in
 status, add a server by URL and choose bots for servers the engine calls.
 In your own app chats it can also read integration settings and rename an
 app account without a card. Changing account access, removing an account,

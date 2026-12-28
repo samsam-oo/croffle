@@ -43,8 +43,8 @@
   For configurable approvals, "manual mode" and "auto mode" below mean
   the acting bot's setting for that category
   ([ADR 0053](adr/0053-approval-settings-per-bot.md)). Without saved
-  [approval settings](security.md#approval-mode), only "MCP setup" is
-  Manual; the other eight categories are Auto. Sending a question with
+  [approval settings](security.md#approval-mode), all nine categories
+  use Auto. Sending a question with
   [`/friends`](#agent-tool-friends) always asks
   ([ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md)).
   `/manage` asks regardless of mode, except
@@ -2404,9 +2404,8 @@ connections nobody added are not visible to any bot.
 
 With `/manage` the AI does what a user would do in Settings or in the chat
 list, instead of explaining where to click
-([ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), proposed). First
-[let the bot do it](#who-may-use-it): that is off for every bot. Then ask in
-plain words:
+([ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), proposed). If the
+bot has [permission](#who-may-use-it) (the default), ask in plain words:
 
 - "Register the MCP server https://mcp.example.com/mcp for this bot."
 - "Connect my Discord bot, and let it answer only in one channel."
@@ -2414,8 +2413,8 @@ plain words:
 - "Rename the living-room node" or "remove my old phone from the devices."
 - "Tidy up my chats" or "switch the app to dark."
 
-**Every request asks you first**, also when it only looks something up,
-unless you turned on [MCP setup without a card](#mcp-setup-without-a-card).
+**Every request asks you first**, even a lookup, except for
+[MCP setup on Auto](#mcp-setup-without-a-card) (the default).
 A card in the chat shows
 exactly what will happen, on any of your paired devices. Approve it only if
 it is what you asked for: a web page or a message that the bot read can
@@ -2431,10 +2430,9 @@ the other service is up to you.
 
 #### Who may use it
 
-Turn on Settings → Bots → the bot → Access → **Manage croffle**
-([ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md), proposed). It
-is off for every bot until you do, also for bots from before the upgrade and
-with approvals on Auto.
+Settings → Bots → the bot → Access → **Manage croffle** defaults to on,
+including after an upgrade. A saved choice to turn it off stays off,
+even with approvals on Auto ([ADR 0252](adr/0252-bot-access-defaults.md), proposed).
 
 - **It does not replace the approval.** With it the bot may ask. You still
   approve every single request, also one that only reads; the one exception
@@ -2470,7 +2468,7 @@ To allow the requests below without asking, set Settings → Bots →
 the bot → Access → **MCP setup** to Auto
 ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
 and [ADR 0235](adr/0235-use-assigned-app-accounts-by-id.md), proposed).
-It defaults to Manual and does nothing without "Manage croffle".
+It defaults to Auto and does nothing without "Manage croffle".
 Choosing Auto for [Approval mode](security.md#approval-mode) also sets
 **MCP setup** and **MCP tools** to Auto. This can let people in
 [Discord and Slack](#mcp-setup-from-discord-and-slack) connect the bot

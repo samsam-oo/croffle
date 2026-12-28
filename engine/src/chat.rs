@@ -385,8 +385,7 @@ pub struct Chat {
     nodes: Hub,
     queue: Queue,
     drain: Drain,
-    /// Mode of every category but `mcp_setup` for a bot without a stored
-    /// approval policy.
+    /// Mode of every category for a bot without a stored approval policy.
     approval_mode: ApprovalMode,
 }
 
@@ -433,8 +432,8 @@ impl Chat {
         }
     }
 
-    /// The mode of every category but `mcp_setup` for a bot without a stored
-    /// approval policy, as set by [`Chat::with_approval_mode`].
+    /// The mode for a bot without a stored approval policy, as set by
+    /// [`Chat::with_approval_mode`].
     pub(crate) fn approval_default(&self) -> ApprovalMode {
         self.approval_mode
     }

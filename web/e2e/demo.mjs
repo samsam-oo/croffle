@@ -39,7 +39,7 @@
  * bot's page, opened from there, keeps its only model as the primary one on
  * Auto, asking for an account when there is none, with no effort, Fast
  * mode, removal, or
- * "Add model", shows its Approvals as Custom on its tab Access, walks its
+ * "Add model", shows its Approvals as Auto on its tab Access, walks its
  * tabs General, Access, Channels, and Apps with the arrow keys, and writes
  * nothing; Helper
  * model on Automatic without a model to pick; Archived chats empty;
@@ -112,7 +112,7 @@
  * account each removed after its inline confirmation with its profile
  * directory, taking only its own models out of the bot's page until the
  * bot is back on Auto without an account, while Bots lists the
- * first bot on Manual and the explorer's Scout on Custom, switched between
+ * first bot on Manual and the explorer's Scout on Auto, switched between
  * directly; between the two the first bot answers with its Codex model,
  * and a draft to Scout, left without a model, offers "Select model", whose
  * dialog opens over the draft on a 320px and a 390px screen with the models
@@ -3547,10 +3547,9 @@ function approvalsOf(bot) {
 /**
  * The Approvals of `bot`, on its tab Access, which stays shown, show `mode`
  * (Auto, Manual, or Custom), with Custom offered only then and never as a
- * choice. The mixed policies here have one kind on Manual, MCP setup by
- * default, and all others on Auto.
+ * choice. The mixed policies here have one kind on Manual, all others Auto.
  */
-async function assertApprovals(bot, mode, stage, manualKind = "MCP setup") {
+async function assertApprovals(bot, mode, stage, manualKind) {
   await showBotTab(bot, "Access", stage);
   const approvals = approvalsOf(bot);
   await until(`${stage}: Approval mode ${mode}`, async () => {
@@ -6635,19 +6634,27 @@ async function checkSetDefault(page, name, shots) {
 }
 
 /**
- * Opening the first bot's approvals shows Custom and writes nothing. Auto
- * sets every kind, including MCP setup. Changing one kind to Manual brings
- * back Custom. Manual then sets every kind and sticks across a reopen.
+ * Access starts with Manage croffle on and all nine approvals on Auto.
+ * Changing one kind to Manual shows Custom. Both bulk choices include MCP
+ * setup, and Manual sticks across a reopen.
  */
 async function setManualApprovals(page) {
   let settings = await openSettings(page);
   let bot = await botPage(settings);
-  await noSettingsWrite(page, "opening the approvals", () =>
-    assertApprovals(bot, "Custom", "default approvals"),
-  );
+  await noSettingsWrite(page, "opening the approvals", async () => {
+    await assertApprovals(bot, "Auto", "default approvals");
+    const manage = await visible(
+      bot.getByRole("switch", { name: "Manage croffle" }),
+    );
+    check(await manage.isChecked(), "Manage croffle starts off");
+  });
   const approvals = approvalsOf(bot);
   const saved = (stage, action) =>
     sectionSaved(page, approvals.section, "/api/ai/approvals", stage, action);
+  await saved("MCP setup on Manual", () =>
+    pickOption(approvals.kind("MCP setup"), "Manual"),
+  );
+  await assertApprovals(bot, "Custom", "manual setup", "MCP setup");
   await saved("Approval mode Auto", () => pickOption(approvals.mode, "Auto"));
   await assertApprovals(bot, "Auto", "every approval on Auto");
   await saved("Channel messages on Manual", () =>
@@ -7548,7 +7555,7 @@ async function demo(work) {
     appearance: true,
     search: true,
     steps: UNBOUND,
-    approval: "Custom",
+    approval: "Auto",
   });
   log("usage reports opted out; Settings shows the bot without an account");
   await checkUnbound(page, shots);
@@ -8209,7 +8216,7 @@ async function demo(work) {
   // Removing an account takes only its own models out of the order.
   // Only the first bot was set to Manual; Scout, added by the chat
   // explorer, keeps the default approvals.
-  const approvals = { [LEAD]: "Manual", Scout: "Custom" };
+  const approvals = { [LEAD]: "Manual", Scout: "Auto" };
   await removeAccount(page, aiHome, "E2E Claude", {
     profiles: 1,
     steps: MODEL_ORDER.filter((entry) => entry.account !== CLAUDE_ACCOUNT),
