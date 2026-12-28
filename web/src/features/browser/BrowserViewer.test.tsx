@@ -289,6 +289,40 @@ describe("connection", () => {
     ).toBe("wss://engine.example.com:8443/api/browser/7");
   });
 
+  it("explains permanent protection before takeover and removes a locked page", async () => {
+    render(<Host nodeId={null} />);
+    const socket = lastSocket();
+    act(() => {
+      socket.binary(new TextEncoder().encode("ready"));
+    });
+    await frame(socket);
+    expect(button("Take control")).toHaveAccessibleDescription(
+      /permanently protects.*approval.*Auto/,
+    );
+    expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
+    await reply(socket, { type: "error", code: "forbidden" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Vault");
+    expect(screen.getByLabelText("Address")).toHaveValue("");
+    expect(
+      screen.queryByRole("img", { name: /Example/ }),
+    ).not.toBeInTheDocument();
+    expect(socket.closed).toBe(true);
+  });
+
+  it("withdraws a pending default takeover instead of waiting for a grant", async () => {
+    render(<Host nodeId={null} />);
+    const socket = lastSocket();
+    act(() => {
+      socket.binary(new TextEncoder().encode("ready"));
+    });
+    await frame(socket);
+    fireEvent.click(button("Take control"));
+    expect(socket.requests().at(-1)).toEqual({ type: "take" });
+    fireEvent.click(button("Cancel takeover"));
+    expect(socket.closed).toBe(true);
+    expect(screen.getByRole("alert")).toHaveTextContent("cancelled");
+  });
+
   it.each(["forbidden", "unavailable"])(
     "blames no node when the default browser is refused as %s, and opens no other",
     async (code) => {

@@ -140,7 +140,7 @@ function refusalReason(code: string, nodeId: number | null): string {
       return "This device is no longer paired.";
     case "forbidden":
       return nodeId === null
-        ? "The engine does not allow this browser."
+        ? "Browser access denied. Check Settings → Vault and reconnect if unlocked."
         : "This node does not allow the browser for this bot.";
     case "unavailable":
       return nodeId === null
@@ -334,7 +334,13 @@ export function openBrowser({
     wanted = false;
     held = false;
     pending = null;
-    update({ phase: "failed", reason, settling: false, notice: null });
+    update({
+      phase: "failed",
+      reason,
+      settling: false,
+      notice: null,
+      page: nodeId === null ? null : state.page,
+    });
     stop();
   };
 
@@ -599,6 +605,12 @@ export function openBrowser({
   return {
     setControl(next) {
       if (closed || state.phase !== "live" || next === wanted) {
+        return;
+      }
+      if (!next && nodeId === null && pending?.kind === "take") {
+        // A queued release can arrive only *after* the engine grants control
+        // and protects the profile. Disconnect to withdraw a pending take.
+        fail("Takeover cancelled. Reconnect to watch.");
         return;
       }
       wanted = next;

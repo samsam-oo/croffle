@@ -207,6 +207,7 @@ export function BrowserViewer({
 }) {
   const botId = bot.id;
   const hintId = useId();
+  const protectionId = useId();
   const errorId = useId();
   const canvas = useRef<HTMLCanvasElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -784,8 +785,11 @@ export function BrowserViewer({
       </p>
     );
   const ControlIcon = wanted ? LogOut : Hand;
-  // On an upright phone "Take control" says as much as "View only" does.
-  const quiet = control === "none" && notice === null;
+  // The default profile's permanent policy change must also be visible
+  // before taking control on a phone, not just in a hover hint.
+  const explainProtection =
+    nodeId === null && phase === "live" && control === "none";
+  const quiet = control === "none" && notice === null && !explainProtection;
 
   // There, what is said lies above the row of the source and the control,
   // with the keyboard's button beside it.
@@ -811,7 +815,13 @@ export function BrowserViewer({
             quiet ? "max-sm:sr-only" : "max-sm:order-first max-sm:basis-3/4",
           )}
         >
-          {phase === "live" ? (
+          {explainProtection ? (
+            <p id={protectionId} className="text-muted-foreground">
+              Taking control permanently protects this browser. Only private
+              chats and their schedules can use it. The bot needs approval to
+              act, even on Auto.
+            </p>
+          ) : phase === "live" ? (
             <p
               aria-live="polite"
               className={cn(
@@ -861,6 +871,7 @@ export function BrowserViewer({
           size="sm"
           className="ml-auto"
           disabled={phase !== "live"}
+          aria-describedby={explainProtection ? protectionId : undefined}
           onClick={toggleControl}
         >
           <ControlIcon aria-hidden="true" className="size-4" />
