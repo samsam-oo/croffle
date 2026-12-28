@@ -36,8 +36,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0243](docs/adr/0243-onepassword-connection-grants.md),
   [0244](docs/adr/0244-live-onepassword-logins-in-secure-forms.md),
   [0245](docs/adr/0245-live-dashlane-logins.md),
-  [0246](docs/adr/0246-vault-over-local-http.md) and
-  [0247](docs/adr/0247-vault-readers-per-workspace.md)):
+  [0246](docs/adr/0246-vault-over-local-http.md),
+  [0247](docs/adr/0247-vault-readers-per-workspace.md) and
+  [0248](docs/adr/0248-automatic-secure-login.md)):
   Settings → Vault manages items, provider references, grants, a persistent
   lock and Vault key rotation per workspace. Add item starts with Login;
   Item type selects the initial fields. Upgrading removes reusable templates
@@ -50,7 +51,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   Secure forms need the original workspace's default
   browser. In a private direct chat, `/secrets` can submit a same-origin
   HTTPS form without saving anything to Vault. Scheduled prompts need
-  an explicit automatic grant. The tool returns a status, not the values.
+  an explicit saved item with automatic approval. The tool returns a
+  status, not the values.
   Secure submission attempts and taking control protect that bot's
   entire default browser. Upgrade protects all existing bots' default
   browsers. Only private direct chats and eligible scheduled prompts
@@ -72,9 +74,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   private chats. An exact allowlist permits testing but not browsing.
   In private direct chats, `search` also returns live login names from
   both providers for the exact HTTPS origin. A secure form without a
-  specified item checks independently and lets the user choose a matching
-  login and submit once without linking or saving it.
-  Dashlane has no unattended grants. Use a dedicated, limited account:
+  specified item checks independently. With Computer use on Auto and a
+  complete lookup, a single eligible match across saved and live items
+  can submit without asking. Existing connection grants now permit this
+  for compatible live logins. Saved items still need automatic approval
+  and matching input names. Otherwise the form asks; choosing once
+  doesn't save a login. Use a dedicated, limited Dashlane account:
   [service device keys](docs/security.md#browsing-dashlane) contain its
   master password. `dcli` is no longer available as a custom reader kind.
   Review existing 1Password links: those with
@@ -3364,6 +3369,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Live Dashlane logins | proposed | [0245](docs/adr/0245-live-dashlane-logins.md): connect a dedicated account for live lookup and one-use secure forms, never saved links or unattended submission. Extends 0239, 0243 and 0244. |
 | Vault over local HTTP | proposed | [0246](docs/adr/0246-vault-over-local-http.md): allow paired devices to use Vault over HTTP from local addresses under 0015. Amends only device transport in 0237 item 1. |
 | Vault readers per workspace | proposed | Owner direction, 2026-12-28: each local account connects installed 1Password and Dashlane with its own credentials, items and bot grants. No sharing operator-configured programs. [0247](docs/adr/0247-vault-readers-per-workspace.md) amends 0239 item 3. |
+| Automatic secure login | proposed | Owner direction, 2026-12-28: skip the permission prompt on Computer use Auto for a single matching login. [0248](docs/adr/0248-automatic-secure-login.md) proposes the private chat, grant and matching rules; schedules still require an explicit saved item. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |

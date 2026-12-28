@@ -236,6 +236,9 @@ describe("a request in words", () => {
       approvals: { ...approvals, computer: "auto" },
     });
     expect(browser.cautions).toMatch(/signed-in accounts.*without asking/);
+    expect(browser.cautions).toMatch(
+      /private direct chats.*only matching login/,
+    );
     const auto = summarize("set_approvals", {
       bot_id: 1,
       approvals: { ...approvals, mcp_setup: "auto" },

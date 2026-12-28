@@ -509,8 +509,9 @@ handoffs" nor "Channel messages" controls it.
   classifier decides what is risky the same way in
   both modes; the policy decides only whether a gated action waits.
 - **Secure forms.** Auto for "Computer use" alone doesn't authorize
-  [a submission](#vault-and-secure-forms). It also takes an explicit
-  automatic item grant or a decision on that particular secure form.
+  [a submission](#vault-and-secure-forms). It also takes an automatic
+  item grant, an eligible live login under a connection grant or a
+  decision on that particular secure form.
   Auto does let the bot use existing sign-ins without asking, even in
   [protected browser profiles](#protected-browser-profiles).
 - **Learned skills.** With "Skills" on Auto, a new learned skill can become
@@ -623,8 +624,9 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0243](adr/0243-onepassword-connection-grants.md),
 [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md),
 [ADR 0245](adr/0245-live-dashlane-logins.md),
-[ADR 0246](adr/0246-vault-over-local-http.md) and
-[ADR 0247](adr/0247-vault-readers-per-workspace.md) (all proposed)
+[ADR 0246](adr/0246-vault-over-local-http.md),
+[ADR 0247](adr/0247-vault-readers-per-workspace.md) and
+[ADR 0248](adr/0248-automatic-secure-login.md) (all proposed)
 
 - **Device transport.** Prefer HTTPS. HTTP is allowed only for a local
   client address under [ingress](#implementation-boundaries): loopback,
@@ -658,6 +660,9 @@ rules are in the [implementation table](#implementation-boundaries).
   upgrading.** Its bots can look up metadata even for unlinked items
   and can now use existing links with an origin even
   if the item previously required approval or excluded those bots.
+  **Review existing Dashlane and 1Password bot access too.** Even
+  without saved links, these grants now let bots on Computer use Auto
+  sign in without asking in private direct chats.
   If you named a custom reader `dcli`, [move it to a new kind](#browsing-dashlane)
   before upgrading. Update the engine, web client and reader nodes together.
   The upgrade also drops reusable template definitions once, without
@@ -692,11 +697,20 @@ rules are in the [implementation table](#implementation-boundaries).
   bots and `auto`, or an empty list and `ask` if the connection grants
   no bots or the item has no origin. Expiry, lock and reader restrictions
   still apply. Connecting alone never initiates a submission.
-- **Unattended use.** Requires a specific current item, matching field
-  IDs and kinds, each ID equal to the site's input name, an automatic
-  grant for this bot and exact origin, and Computer use on Auto. This
-  is the only submission path for scheduled prompts. A page can steer
-  a bot into exercising a grant. Restrict bots, sites and lifetimes.
+- **Automatic submission.** Requires Computer use on Auto through
+  dispatch. A saved item needs a current automatic grant for this bot
+  and exact HTTPS origin, matching field IDs and kinds, and each ID
+  equal to the site's input name. Scheduled prompts must name that
+  saved item explicitly. Ask grants aren't upgraded.
+- **Automatic selection.** Only in the user's private direct turn,
+  without `item_id`, after complete discovery finds exactly one eligible
+  match across saved items and live logins. Saved items still need the
+  checks above. For live 1Password or Dashlane logins the connection's
+  bot grant permits use at the exact HTTPS origin with compatible fields
+  in the bound default-browser snapshot. A password requires a password
+  input, not merely a plausible label. No automatic saving. Otherwise
+  ask the user; choosing once needs no second approval. A page can
+  steer a bot into exercising a grant. Restrict bots, sites and lifetimes.
   Revocation can't recall a submission already sent or end a site session.
 - **Storage.** The [engine key](#engine-secret-key) protects saved local
   values (including OTP seeds), provider configuration and item references
@@ -972,8 +986,9 @@ don't create saved items or authorize form submissions.
 Interactive `search` and secure forms without a specified item each
 check authorized connections on demand. A Login's website must match
 the exact HTTPS origin, not just a related domain. Search gives the
-bot matching names, not identifiers. The paired user can select a
-live Login for one explicit submission. The engine, not the bot,
+bot matching names, not identifiers. The paired user or the
+[automatic selection rules](#vault-and-secure-forms) can select a
+live Login for one submission. The engine, not the bot,
 chooses the field references. It checks the selected item version,
 Vault epoch, provider revision and bot and reader access. Nothing is
 linked, imported or granted for future use. A reader failure can leave
@@ -1058,7 +1073,8 @@ paired form uses a request-local choice ID, not the catalog UUID.
 Neither a name nor an ID lets a bot submit a live login. An incomplete
 lookup (`live_logins_unavailable`) isn't proof that no account matches.
 There's no Dashlane equivalent of a previously linked 1Password item:
-no saved links, automatic grant or scheduled submission.
+no saved links or scheduled submission. The connection grant can
+authorize [automatic selection](#vault-and-secure-forms) in private chat.
 
 #### Other reader considerations
 

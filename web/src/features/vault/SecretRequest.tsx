@@ -510,7 +510,7 @@ function RequestForm({
               void respond("submit");
             }}
           >
-            {manual ? "Submit to site" : "Use once"}
+            {manual ? "Submit to site" : "Submit once"}
           </Button>
         </DialogFooter>
       </form>

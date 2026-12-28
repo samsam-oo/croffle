@@ -782,12 +782,17 @@ understand a screen stays unverified until people are tested with it.
   pagination, filtering, lock, revocation and reader restrictions.
   Neither the app nor bots should receive values, references or CLI
   output. Catalog IDs must not authorize submission. Check exact HTTPS
-  origin matching in search and in a form opened without search. Live
-  choices require explicit submission even on Auto. Cover unavailable
+  origin matching in search and in a form opened without search. Cover unavailable
   readers, changed Logins and revoked access before use. Check existing
   links against changed connection grants, expiry, missing origins,
   stale revisions, Manual versus Auto and mismatched targets. Other
   sources keep per-item grants.
+- For [automatic secure login](adr/0248-automatic-secure-login.md), cover
+  each provider alone, a sole saved Auto item, mixed choices with one
+  approval, incomplete discovery, Ask, Manual and incompatible targets.
+  Check username to `login`, password and code input restrictions, no
+  automatic saving even with `allow_save`, and Auto revocation before
+  dispatch. Schedules still need an explicit saved item.
 - Exercise [Dashlane](adr/0245-live-dashlane-logins.md) alongside 1Password
   with a fake CLI and disposable data. Check the installer offline,
   including opt-out and failed verification. Check that service device

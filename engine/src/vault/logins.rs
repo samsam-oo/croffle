@@ -1,5 +1,5 @@
 //! Live Login choices for one request. List only at discovery; inspect
-//! fields and resolve values only for the Login the paired user chose.
+//! fields and resolve values only for the selected Login.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -146,6 +146,8 @@ pub(crate) async fn logins(
     // Recheck the device, epoch and all grants together in connection order.
     for connection in catalog::connections(pool, nodes, device, epoch, bot).await? {
         let Some(entries) = found.remove(&connection.id) else {
+            // A newly granted or revised connection was never queried.
+            result.unavailable = true;
             continue;
         };
         for choice in entries {
@@ -205,7 +207,10 @@ impl Login {
         Ok(())
     }
 
-    fn confirm(&self, listing: Listing) -> Result<(), Fault> {
+    fn confirm(&self, listing: Listing, automatic: bool) -> Result<(), Fault> {
+        if automatic && listing.entries.len() != 1 {
+            return Err(Fault::Conflict);
+        }
         if listing
             .entries
             .iter()
@@ -224,6 +229,7 @@ impl Login {
         device: i64,
         epoch: i64,
         bot: i64,
+        automatic: bool,
     ) -> Result<Values, Fault> {
         let revision = self.revision(bot)?;
         let fields = &self.item.fields;
@@ -234,7 +240,7 @@ impl Login {
             origin: self.item.origin.clone(),
         };
         let list = || providers::browse(pool, nodes, device, epoch, Some(bot), revision, &query);
-        self.confirm(list().await?)?;
+        self.confirm(list().await?, automatic)?;
         // The validated locator is vault ID / item ID / positive version.
         let (vault, rest) = self.locator.split_once('/').ok_or(Fault::Unavailable)?;
         let (item, _) = rest.split_once('/').ok_or(Fault::Unavailable)?;
@@ -284,7 +290,7 @@ impl Login {
         drop(config);
         // A reference names a field, not a version. Discard all values if
         // the Login changed or ceased matching this origin during the reads.
-        self.confirm(list().await?)?;
+        self.confirm(list().await?, automatic)?;
         Ok(selected)
     }
 }

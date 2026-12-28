@@ -101,6 +101,69 @@ async fn resolve(link: &mut Node, logins: &Value) {
 }
 
 #[tokio::test]
+async fn sole_dashlane_login_requires_complete_discovery_for_auto() {
+    isolated(
+        "catalog::dashlane::sole_dashlane_login_requires_complete_discovery_for_auto",
+        async |setup| {
+            let service = setup.browser.serve();
+            let (_, mut op, _) = reader(setup, &[setup.bot]).await;
+            let (node, mut dcli) = connect(setup.pool(), setup.harness.addr()).await;
+            wait_for_reader(node, true, async || device(setup, VAULT, None).await).await;
+            let create = save_provider("dcli", Some(node), setup.bot);
+            let before = device(setup, VAULT, Some(&create)).await;
+            let action = json!({"action":"logins","origin":SITE});
+            let logins = json!({"entries":[{
+                "id":format!("dashlane/{UUID}/123"),"label":"Fixture Personal"
+            }]});
+
+            // A malformed reply from the other granted reader is not an empty list.
+            let invalid = json!({"entries":[{"id":"invalid","label":"Fixture Login"}]});
+            let (form, (), ()) = tokio::join!(
+                Form::open(setup, &service, true, None),
+                reply(&mut op, &action, &invalid, async {}),
+                metadata(&mut dcli, &action, &logins)
+            );
+            let pending = device(setup, REQUESTS, None).await;
+            let card = &pending["requests"][0];
+            assert_eq!(card["live_logins_unavailable"], true);
+            let [choice] = card["items"].as_array().expect("items").as_slice() else {
+                panic!("expected just the Dashlane login");
+            };
+            assert!(
+                choice["id"]
+                    .as_str()
+                    .expect("login ID")
+                    .starts_with("dcli:")
+            );
+            device(
+                setup,
+                REQUESTS,
+                Some(&json!({"action":"cancel","id":form.id})),
+            )
+            .await;
+            assert_outcome(setup, form.call, "cancelled").await;
+            assert!(flow::uses(setup).await.is_empty());
+
+            let empty = json!({"entries":[]});
+            tokio::join!(
+                auto_password(setup, &service, ONCE),
+                reply(&mut op, &action, &empty, async {}),
+                async {
+                    metadata(&mut dcli, &action, &logins).await;
+                    resolve(&mut dcli, &logins).await;
+                }
+            );
+            let state = device(setup, VAULT, None).await;
+            assert_eq!(state["items"], json!([]));
+            assert_eq!(state["providers"], before["providers"]);
+            sealed(setup, 2).await;
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn grants_isolate_catalogs_and_only_the_chosen_login_is_resolved() {
     isolated(
         "catalog::dashlane::grants_isolate_catalogs_and_only_the_chosen_login_is_resolved",
@@ -194,6 +257,7 @@ async fn grants_isolate_catalogs_and_only_the_chosen_login_is_resolved() {
                 resolve(&mut dcli, &logins)
             );
             denied(setup, &setup.device.key, REQUESTS, &body).await;
+            assert_eq!(flow::uses(setup).await, [(false, "submitted".to_owned())]);
             assert_eq!(device(setup, VAULT, None).await["items"], json!([]));
             sealed(setup, 2).await;
             snapshot(setup, &service, BINDING).await;

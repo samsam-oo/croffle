@@ -268,14 +268,47 @@ impl Form {
             && vault::permitted(item, &self.fields, false)
     }
 
-    fn automatic(&self, item: &Item) -> bool {
-        self.item_id.as_ref() == Some(&item.id)
+    fn bind(&self, focus: &Focus) -> Result<(String, bool), Fault> {
+        let targets = self
+            .targets
+            .iter()
+            .zip(&self.fields)
+            .map(|(target, field)| (target.as_str(), field.kind.as_str()));
+        focus.take_form(&self.origin, targets, self.caller.epoch)
+    }
+
+    fn automatic_saved(&self, item: &Item) -> bool {
+        self.item_id.as_ref().is_none_or(|id| *id == item.id)
             && vault::permitted(item, &self.fields, true)
             && self
                 .fields
                 .iter()
                 .zip(&self.targets)
                 .all(|(field, target)| field.id == *target)
+    }
+
+    /// Count all choices, including Ask items, before testing automatic
+    /// grants. Leave every live choice on the card if we need a decision.
+    async fn automatic_login(
+        &self,
+        context: &Context<'_>,
+        logins: &mut vault::Logins,
+    ) -> Result<Option<Selection>, Fault> {
+        if logins.unavailable || logins.entries.len() > 1 || !can_auto(context).await? {
+            return Ok(None);
+        }
+        let mut saved = self.items(context.pool).await?;
+        Ok(match (saved.len(), logins.entries.len()) {
+            (1, 0) => saved
+                .pop()
+                .filter(|item| self.automatic_saved(item))
+                .map(|item| Selection::Saved(item.id)),
+            (0, 1) => logins
+                .entries
+                .pop()
+                .map(|login| Selection::Login(Box::new(login))),
+            _ => None,
+        })
     }
 
     async fn items(&self, pool: &PgPool) -> Result<Vec<Item>, Fault> {
@@ -816,10 +849,17 @@ async fn submit(
                     )
                     .await?,
                 ),
-                Selection::Login(_) if automatic => return Err(Fault::Forbidden),
+                Selection::Login(_) if expected != Source::User => return Err(Fault::Forbidden),
                 Selection::Login(login) => {
                     login
-                        .resolve(pool, context.nodes, device, form.caller.epoch, bot)
+                        .resolve(
+                            pool,
+                            context.nodes,
+                            device,
+                            form.caller.epoch,
+                            bot,
+                            automatic,
+                        )
                         .await?
                 }
             };
@@ -921,50 +961,48 @@ async fn request(
     form: Arc<Form>,
     dispatched: &mut Option<i64>,
 ) -> Result<&'static str, Fault> {
-    let auto = if let Some(id) = &form.item_id {
+    let mut auto = if form.item_id.is_some() {
         let items = form.items(context.pool).await?;
-        let item = items.first().ok_or(Fault::Forbidden)?;
-        (form.automatic(item) && can_auto(context).await?)
-            .then(|| Decision::Use(Selection::Saved(id.clone())))
+        let item = items.into_iter().next().ok_or(Fault::Forbidden)?;
+        (form.automatic_saved(&item) && can_auto(context).await?)
+            .then_some(Selection::Saved(item.id))
     } else {
         None
     };
     if auto.is_none() && source == Source::Schedule {
         return Err(Fault::Forbidden);
     }
-    let binding = focus.take_form(&form.origin, &form.targets, form.caller.epoch)?;
+    let (binding, compatible) = form.bind(focus)?;
+    if auto.is_none() && !context.nodes.default_browser().await {
+        return Err(Fault::Unavailable);
+    }
+    // Only an unpinned, bound request from a user turn can discover live
+    // logins. Reuse that listing if the user needs to choose an account.
+    let mut logins = vault::Logins::default();
+    if form.item_id.is_none() {
+        logins = vault::logins(
+            context.pool,
+            context.nodes,
+            form.caller.device,
+            form.caller.epoch,
+            form.caller.bot,
+            &form.origin,
+            &form.fields,
+        )
+        .await?;
+        if compatible {
+            auto = form.automatic_login(context, &mut logins).await?;
+        }
+    }
     let submission = match auto {
-        Some(decision) => Submission {
+        Some(selection) => Submission {
             device: context.device,
-            decision,
+            decision: Decision::Use(selection),
             permission: Permission::Automatic(source),
         },
         None => {
-            if !context.nodes.default_browser().await {
-                return Err(Fault::Unavailable);
-            }
-            // Only a bound, interactive form can offer one-use selections.
-            // Keep them on this card, never on the bot's form or in Vault.
-            let logins = if form.item_id.is_none() {
-                vault::logins(
-                    context.pool,
-                    context.nodes,
-                    form.caller.device,
-                    form.caller.epoch,
-                    form.caller.bot,
-                    &form.origin,
-                    &form.fields,
-                )
-                .await?
-            } else {
-                vault::Logins::default()
-            };
-            match context
-                .events
-                .secret_input()
-                .wait(context.pool, form.clone(), logins)
-                .await?
-            {
+            let pending = context.events.secret_input();
+            match pending.wait(context.pool, form.clone(), logins).await? {
                 Some(Reply::Cancel) => return Ok("cancelled"),
                 None => return Ok("expired"),
                 Some(Reply::Submit(submission)) => submission,

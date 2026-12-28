@@ -111,19 +111,30 @@ impl FormReview {
         Ok(Some(review))
     }
 
-    fn matches(&self, origin: &str, targets: &[String]) -> bool {
-        let Some(first) = targets.first() else {
-            return false;
-        };
-        let Some(field) = self.targets.iter().find(|field| field.target == *first) else {
-            return false;
-        };
-        self.origin == origin
-            && targets.iter().all(|target| {
-                self.targets
-                    .iter()
-                    .any(|entry| entry.form == field.form && entry.target == *target)
-            })
+    fn bind<'a>(
+        self,
+        targets: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<(String, bool), Fault> {
+        let mut form = None;
+        let mut login = true;
+        for (target, kind) in targets {
+            let input = self
+                .targets
+                .iter()
+                .find(|entry| entry.target == target)
+                .ok_or(Fault::Conflict)?;
+            if *form.get_or_insert(input.form) != input.form {
+                return Err(Fault::Conflict);
+            }
+            login &= matches!(
+                (kind, input.r#type.as_str()),
+                ("text" | "email", "text" | "email")
+                    | ("password", "password")
+                    | ("otp", "text" | "tel" | "number")
+            );
+        }
+        form.ok_or(Fault::Conflict)?;
+        Ok((self.binding, login))
     }
 }
 
@@ -217,18 +228,21 @@ impl Focus {
 
     /// Pin the request (including an unattended one) to the snapshot
     /// *before* asking for approval, not to whatever is active afterwards.
-    pub(super) fn take_form(
+    /// Return the binding and whether every (target, kind) pair fits a
+    /// login. Other input types still allow a paired user to review the form.
+    pub(super) fn take_form<'a>(
         &self,
         origin: &str,
-        targets: &[String],
+        targets: impl IntoIterator<Item = (&'a str, &'a str)>,
         epoch: i64,
-    ) -> Result<String, Fault> {
-        self.state()
+    ) -> Result<(String, bool), Fault> {
+        let (_, review) = self
+            .state()
             .form
             .take()
-            .filter(|(captured, review)| *captured == epoch && review.matches(origin, targets))
-            .map(|(_, review)| review.binding)
-            .ok_or(Fault::Conflict)
+            .filter(|(captured, review)| *captured == epoch && review.origin == origin)
+            .ok_or(Fault::Conflict)?;
+        review.bind(targets)
     }
 
     /// A secure submission can navigate, even if its result is uncertain.
@@ -985,7 +999,7 @@ mod tests {
             focus.settle_browser(target, "snapshot", 1, 3, None, &mut result);
             result.expect("snapshot").text
         };
-        let take = || focus.take_form(site, &["pw".into()], 3);
+        let take = || focus.take_form(site, [("pw", "password")], 3);
         let text = format!("{header}\nurl: {site}");
         snapshot(Target::Node(1), &text);
         assert_eq!(take(), Err(Fault::Conflict));
@@ -994,17 +1008,17 @@ mod tests {
         let shown = snapshot(Target::Default, &text);
         assert!(shown.starts_with("Secure form targets: ") && !shown.contains(&binding));
         assert_eq!(
-            focus.take_form(site, &["account".into(), "pw".into()], 3),
+            focus.take_form(site, [("account", "text"), ("pw", "password")], 3),
             Err(Fault::Conflict)
         );
         snapshot(Target::Default, &text);
         assert_eq!(
-            focus.take_form("https://other.example", &["pw".into()], 3),
+            focus.take_form("https://other.example", [("pw", "password")], 3),
             Err(Fault::Conflict)
         );
         snapshot(Target::Default, &text);
         assert_eq!(
-            focus.take_form(site, &["pw".into()], 4),
+            focus.take_form(site, [("pw", "password")], 4),
             Err(Fault::Conflict)
         );
         snapshot(Target::Default, &text);
@@ -1018,8 +1032,39 @@ mod tests {
         );
         assert_eq!(take(), Err(Fault::Conflict));
         snapshot(Target::Default, &text);
-        assert_eq!(take(), Ok(binding));
+        assert_eq!(take(), Ok((binding, true)));
         assert_eq!(take(), Err(Fault::Conflict));
+    }
+
+    #[test]
+    fn login_compatibility_uses_snapshot_types_not_target_names() {
+        for (kind, input, compatible) in [
+            ("password", "text", false),
+            ("password", "email", false),
+            ("text", "password", false),
+            ("email", "search", false),
+            ("text", "email", true),
+            ("otp", "text", true),
+            ("otp", "tel", true),
+            ("otp", "number", true),
+            ("otp", "url", false),
+            ("otp", "email", false),
+        ] {
+            let review = FormReview {
+                binding: "binding".into(),
+                origin: "https://example.com".into(),
+                targets: vec![FormTarget {
+                    form: 0,
+                    target: "password".into(),
+                    r#type: input.into(),
+                }],
+            };
+            assert_eq!(
+                review.bind([("password", kind)]),
+                Ok(("binding".into(), compatible)),
+                "{kind} to {input}"
+            );
+        }
     }
 
     #[test]

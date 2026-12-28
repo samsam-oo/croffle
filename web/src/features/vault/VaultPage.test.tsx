@@ -313,7 +313,7 @@ describe("Vault", () => {
     await user.type(keys, "dls_fake_example");
     await user.click(editor.getByRole("checkbox", { name: "First" }));
     expect(editor.getByText(/all Dashlane login names/)).toHaveTextContent(
-      /Each submission needs your approval/,
+      /Computer use on Auto.*submit a login without asking.*only match.*exact HTTPS site/,
     );
     await user.click(add);
     expect(changes).toEqual([
@@ -878,6 +878,9 @@ describe("Vault", () => {
     const { user, changes } = openVault();
     await user.click(await screen.findByRole("button", { name: "Edit Work" }));
     await user.click(screen.getByRole("checkbox", { name: "First" }));
+    expect(screen.getByText(/accessible 1Password vaults/)).toHaveTextContent(
+      /Computer use on Auto.*submit a login without asking.*only match.*exact HTTPS site/,
+    );
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     const expanded = { ...data.providers[0], bots: [2, 1] };
     expect(changes).toEqual([

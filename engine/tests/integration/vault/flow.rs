@@ -23,7 +23,7 @@ async fn save(setup: &Setup, name: &str, bots: &[i64], approval: &str, extra: bo
         .clone()
 }
 
-async fn uses(setup: &Setup) -> Vec<(bool, String)> {
+pub(super) async fn uses(setup: &Setup) -> Vec<(bool, String)> {
     sqlx::query_as(
         "SELECT automatic, outcome FROM croffle.vault_activity \
          WHERE dispatched_at_ms IS NOT NULL AND bot = $1 AND origin = $2 ORDER BY position",
@@ -33,6 +33,39 @@ async fn uses(setup: &Setup) -> Vec<(bool, String)> {
     .fetch_all(setup.pool())
     .await
     .expect("dispatches eligible for alerts")
+}
+
+#[tokio::test]
+async fn implicit_saved_login_requires_an_auto_grant() {
+    isolated(
+        "flow::implicit_saved_login_requires_an_auto_grant",
+        async |setup| {
+            let service = setup.browser.serve();
+            let id = save(setup, "Personal", &[setup.bot], "ask", false).await;
+            let form = Form::open(setup, &service, false, None).await;
+            let pending = device(setup, REQUESTS, None).await;
+            assert_eq!(pending["requests"][0]["items"][0]["id"], id);
+            device(
+                setup,
+                REQUESTS,
+                Some(&json!({"action":"cancel", "id":form.id})),
+            )
+            .await;
+            assert_outcome(setup, form.call, "cancelled").await;
+            assert!(uses(setup).await.is_empty());
+
+            let mut item = device(setup, VAULT, None).await["items"][0].clone();
+            assert_eq!(item["approval"], "ask");
+            item["approval"] = json!("auto");
+            let edit = json!({"op":"save_item", "epoch":0, "item":item, "values":{}});
+            let saved = device(setup, VAULT, Some(&edit)).await;
+            auto_password(setup, &service, SAVED).await;
+            assert_eq!(device(setup, VAULT, None).await["items"], saved["items"]);
+            sealed(setup, 1).await;
+            service.idle().await;
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -95,7 +95,7 @@ async function review() {
   return {
     user: userEvent.setup(),
     panel,
-    submit: panel.getByRole("button", { name: /^(Submit to site|Use once)$/ }),
+    submit: panel.getByRole("button", { name: /^Submit (to site|once)$/ }),
   };
 }
 
@@ -369,7 +369,7 @@ describe("private secure forms", () => {
     expect(panel.getByRole("checkbox")).not.toBeChecked();
     expect(submit).toBeDisabled();
     await pickOption(user, source, suggested);
-    expect(submit).toHaveAccessibleName("Use once");
+    expect(submit).toHaveAccessibleName("Submit once");
     expect(submit).toHaveAccessibleDescription(
       `${request.origin} ${item.name} The bot can act as you while signed in.`,
     );
@@ -380,7 +380,7 @@ describe("private secure forms", () => {
     ]);
   });
 
-  it("offers a sole 1Password login without typing or submitting until Use once", async () => {
+  it("waits for explicit submission of a pending single 1Password login", async () => {
     const { posts } = serve({ ...request, items: [login], allow_save: true });
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
@@ -389,7 +389,7 @@ describe("private secure forms", () => {
     expect(source).toHaveTextContent(account);
     expect(panel.queryByLabelText(field.label)).toBeNull();
     expect(panel.queryByRole("checkbox")).toBeNull();
-    expect(submit).toHaveAccessibleName("Use once");
+    expect(submit).toHaveAccessibleName("Submit once");
     expect(submit).toHaveAccessibleDescription(
       `${request.origin} ${account} The bot can act as you while signed in.`,
     );
@@ -429,6 +429,7 @@ describe("private secure forms", () => {
       await pickOption(user, source, account);
       expect(source).toHaveTextContent(account);
       expect(panel.queryByLabelText(field.label)).toBeNull();
+      expect(submit).toHaveAccessibleName("Submit once");
       expect(panel.queryByRole("checkbox")).toBeNull();
       expect(posts).toEqual([]);
       await user.click(submit);
@@ -455,7 +456,7 @@ describe("private secure forms", () => {
     expect(panel.queryByText(/1Password/)).toBeNull();
     expect(panel.queryByLabelText(field.label)).toBeNull();
     expect(panel.queryByRole("checkbox")).toBeNull();
-    expect(submit).toHaveAccessibleName("Use once");
+    expect(submit).toHaveAccessibleName("Submit once");
     expect(submit).toHaveAccessibleDescription(
       `${request.origin} ${account} The bot can act as you while signed in.`,
     );
@@ -521,7 +522,7 @@ describe("private secure forms", () => {
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
     expect(panel.queryByLabelText(field.label)).toBeNull();
-    expect(submit).toHaveAccessibleName("Use once");
+    expect(submit).toHaveAccessibleName("Submit once");
     expect(submit).toBeDisabled();
     const source = panel.getByRole("combobox", { name: "Fill from" });
     await openOptions(user, source);

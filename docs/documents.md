@@ -30,8 +30,9 @@
   [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md),
   [ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md),
   [ADR 0243](adr/0243-onepassword-connection-grants.md),
-  [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md) and
-  [ADR 0245](adr/0245-live-dashlane-logins.md),
+  [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md),
+  [ADR 0245](adr/0245-live-dashlane-logins.md) and
+  [ADR 0248](adr/0248-automatic-secure-login.md),
   and for `/manage` in
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
   permission per bot in
@@ -1751,10 +1752,17 @@ references or example values. For example:
   or `-`. Title and labels are 1–120 characters, no outer whitespace or
   controls. `kind` is `text`, `email`, `url`, `password`, `concealed`,
   `otp`, `api_key`, `ssh_key` or `custom`, not `file`.
-- In an interactive turn the user can enter values once or approve one
-  use of an eligible item with matching field IDs and kinds. A suggested
-  match isn't consent. Omit `item_id` to let the user choose a live
-  1Password or Dashlane login. The form checks independently of search.
+- Search the exact HTTPS origin, then request the form directly. Don't
+  ask for permission or an account choice in chat or `/ask`. Omit
+  `item_id` for live or unspecified accounts, even with one match.
+  Without `item_id` the form checks independently of search. In a private
+  direct user turn, Computer use Auto can submit a sole eligible match
+  across saved items and live 1Password and Dashlane logins after complete
+  discovery. Saved items need the same automatic grant and target checks
+  as below. Live logins need connection access and compatible snapshot
+  targets: `username` can go to a text input named `login`, but `password`
+  only to a password input and `otp` only to a compatible code input.
+  Otherwise the user can enter values or choose a match for one submission.
   For Dashlane, `username` is the login (`text`) or, if absent, the email
   (`email`). Use `password` for the password and `otp` for a current code.
   Never ask for service device keys or a master password.

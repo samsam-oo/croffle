@@ -513,11 +513,14 @@ export function VaultEditor({
           access.length > 0 ? (
             <p className="text-sm text-warning">
               {schema.kind === "dcli"
-                ? "Selected bots can see all Dashlane login names and field labels without asking. Each submission needs your approval."
-                : "Selected bots can see names and field labels across all accessible 1Password vaults without asking."}
+                ? "Selected bots can see all Dashlane login names and field labels without asking."
+                : "Selected bots can see names and field labels across all accessible 1Password vaults without asking."}{" "}
+              With Computer use on Auto, they can submit a login without asking
+              in private direct chats if it’s the only match for the exact HTTPS
+              site. If several accounts match, you choose.
               {schema.kind === "op" &&
                 inUse &&
-                " Computer use on Auto also lets them submit linked items to saved sites without approval."}
+                " Auto also lets them submit linked items to saved sites without approval."}
             </p>
           ) : (
             connection &&

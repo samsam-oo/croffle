@@ -235,8 +235,9 @@ const APP_DESCRIPTION: &str = "One croffle action string per call: verb then arg
 In user-started app chats ask the user via /ask, not prose: JSON card without op; op remember \
 only for answered preferences in the same private direct turn. \
 Never ask for secrets in chat or /ask. Use /secrets only in private direct chats: op catalog \
-for live 1Password or Dashlane metadata; op request or search for default browser forms. \
-Read the browser guide first. \
+for live 1Password or Dashlane metadata. For supported default browser forms read the browser \
+guide, then use op search and op request. In user turns omit item_id for live or unspecified \
+accounts, even with one match. Never ask for login permission or account choice in chat or /ask. \
 JSON with op: /doc, /thread, /history, /task, /schedule, /bots, /friends, /skill, /nodes, /mcp, \
 /discord, /slack, /webhook, /manage. Never add bot_id or session_id beside op. JSON with type: \
 /computer, /browser; neither: /images. Also /run <shell command>; /read <path>; /write <path> \

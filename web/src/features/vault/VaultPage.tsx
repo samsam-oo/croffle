@@ -409,7 +409,7 @@ export function VaultPage({
             }
             description={
               review === "unlock"
-                ? "Grants, automatic fills and protected browser access resume."
+                ? "Grants, automatic submissions and protected browser access resume."
                 : "Re-encrypt saved values and provider credentials. Website passwords, the engine secret and backups stay unchanged."
             }
             control={
@@ -446,8 +446,9 @@ export function VaultPage({
                     .join(" · ")}
                 </p>
                 <p>
-                  Private chats and eligible schedules only. Auto can act as you
-                  on signed-in sites. Manual asks per action.
+                  Private direct chats and eligible schedules only. Auto can act
+                  as you on signed-in sites and submit authorized logins without
+                  asking. Manual asks per action.
                 </p>
               </>
             }

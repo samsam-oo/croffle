@@ -189,14 +189,25 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
     assert_eq!(login.item.name, "Example · Work");
     assert!(!crate::vault::permitted(&login.item, &fields, true));
     assert_eq!(login.revision(8), Err(Fault::Forbidden));
-    let confirm = |entries| login.confirm(Listing { entries });
-    assert_eq!(confirm(vec![choice(ITEM, 3, "Example")]), Ok(()));
-    assert_eq!(confirm(vec![]), Err(Fault::Conflict));
-    for other in [
-        choice(ITEM, 3, "Renamed"),
-        choice(ITEM, 4, "Example"),
-        choice(VAULT, 3, "Example"),
-    ] {
-        assert_eq!(confirm(vec![other]), Err(Fault::Conflict));
+    for automatic in [false, true] {
+        let confirm = |entries| login.confirm(Listing { entries }, automatic);
+        assert_eq!(confirm(vec![choice(ITEM, 3, "Example")]), Ok(()));
+        assert_eq!(confirm(vec![]), Err(Fault::Conflict));
+        for other in [
+            choice(ITEM, 3, "Renamed"),
+            choice(ITEM, 4, "Example"),
+            choice(VAULT, 3, "Example"),
+        ] {
+            assert_eq!(confirm(vec![other]), Err(Fault::Conflict));
+        }
+        let multiple = vec![choice(VAULT, 1, "Other"), choice(ITEM, 3, "Example")];
+        assert_eq!(
+            confirm(multiple),
+            if automatic {
+                Err(Fault::Conflict)
+            } else {
+                Ok(())
+            }
+        );
     }
 }

@@ -91,8 +91,10 @@ so take a new snapshot first, also before open or new_tab; another current tab d
 your work is lost. Never type credentials or ask for them in chat or /ask. Before asking the user \
 to sign in to the default browser in private direct chat, run /secrets with op search and the exact \
 HTTPS origin. For a supported form, use op request with exact input names from one fresh snapshot \
-(one request per snapshot). Omit item_id for the user to choose a live 1Password or Dashlane \
-login for one submission. Otherwise the user can take control and sign in. \
+(one request per snapshot). In user turns call request directly, without asking permission or \
+which account to use in chat or /ask. Omit item_id for live or unspecified accounts, even for one \
+match. Auto can submit a sole compatible login from an authorized 1Password or Dashlane connection. \
+The form handles account choice or consent when needed. Otherwise the user can take control and sign in. \
 A secure submission or takeover protects your \
 default profile: only private user turns and eligible scheduled prompts may use it, and a \
 Vault lock blocks it. Computer use on Manual asks for every browser action. Auto lets you \

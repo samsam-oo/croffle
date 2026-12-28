@@ -13,13 +13,16 @@ async fn offer(
     link: &mut Node,
     provider: &Value,
 ) -> (Form, Value) {
+    setup.store_approvals(setup.bot, &[]).await;
+    snapshot(setup, service, BINDING).await;
+    setup.store_approvals(setup.bot, &["computer"]).await;
     let action = json!({"action":"logins","origin":SITE});
     let accounts = listing(1);
     let before_reply = async {
         assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
     };
     let (form, ()) = tokio::join!(
-        Form::open(setup, service, true, None),
+        Form::request(setup, true, None),
         reply(link, &action, &accounts, before_reply)
     );
     let pending = device(setup, REQUESTS, None).await;
@@ -46,13 +49,20 @@ async fn offer(
     (form, body)
 }
 
-async fn resolve(link: &mut Node, final_version: u32) {
+async fn resolve(
+    link: &mut Node,
+    final_version: u32,
+    credentials: &[(&str, &str)],
+    before_confirmation: impl Future<Output = ()>,
+) {
     let action = json!({"action":"logins","origin":SITE});
     reply(link, &action, &listing(1), async {}).await;
-    let reference = format!("op://{TEAM}/{LOGIN}/password");
-    let fields = json!({"entries":[{
-        "id":"password","label":"Password","kind":"password","reference":reference
-    }]});
+    let fields = json!({"entries":[
+        {"id":"username","label":"Username","kind":"text",
+            "reference":format!("op://{TEAM}/{LOGIN}/username")},
+        {"id":"password","label":"Password","kind":"password",
+            "reference":format!("op://{TEAM}/{LOGIN}/password")}
+    ]});
     reply(
         link,
         &json!({"action":"fields","vault":TEAM,"item":LOGIN}),
@@ -60,14 +70,67 @@ async fn resolve(link: &mut Node, final_version: u32) {
         async {},
     )
     .await;
-    answer(
-        link,
-        json!({"kind":"op","config":{"token":TOKEN},"reference":reference}),
-        ONCE.as_bytes().to_vec(),
-        async {},
+    for (id, value) in credentials {
+        let reference = format!("op://{TEAM}/{LOGIN}/{id}");
+        answer(
+            link,
+            json!({"kind":"op","config":{"token":TOKEN},"reference":reference}),
+            value.as_bytes().to_vec(),
+            async {},
+        )
+        .await;
+    }
+    reply(link, &action, &listing(final_version), before_confirmation).await;
+}
+
+#[tokio::test]
+async fn auto_login_maps_username_to_login_and_rechecks_mode_before_dispatch() {
+    isolated(
+        "catalog::logins::auto_login_maps_username_to_login_and_rechecks_mode_before_dispatch",
+        async |setup| {
+            let service = setup.browser.serve();
+            let (_, mut link, provider) = reader(setup, &[setup.bot]).await;
+            let action = json!({"action":"logins","origin":SITE});
+            let accounts = listing(1);
+            let credentials = [("username", ONCE), ("password", SAVED)];
+            let targets = json!([
+                {"form":0,"target":"login","type":"text"},
+                {"form":0,"target":"password","type":"password"}
+            ]);
+            let prompt = json!({"op":"request","title":"Sign in","origin":SITE,"allow_save":true,
+            "fields":[
+                {"id":"username","kind":"text","label":"Username","target":"login"},
+                {"id":"password","kind":"password","label":"Password","target":"password"}
+            ]});
+            for switch_to_manual in [false, true] {
+                snapshot_targets(setup, &service, BINDING, targets.clone()).await;
+                let call = setup.spawn(setup.turn, &format!("/secrets {prompt}"));
+                reply(&mut link, &action, &accounts, async {}).await;
+                resolve(&mut link, 1, &credentials, async {
+                    assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
+                    if switch_to_manual {
+                        setup.store_approvals(setup.bot, &["computer"]).await;
+                    }
+                })
+                .await;
+                if switch_to_manual {
+                    assert_outcome(setup, call, "failed").await;
+                } else {
+                    let args = json!({"bot_id":setup.bot,"origin":SITE,"binding":BINDING,
+                        "inputs":[["login",ONCE],["password",SAVED]]});
+                    service.submission(&args, None).await;
+                    assert_outcome(setup, call, "submitted").await;
+                }
+                assert_eq!(flow::uses(setup).await, [(true, "submitted".to_owned())]);
+            }
+            let state = device(setup, VAULT, None).await;
+            assert_eq!(state["items"], json!([]));
+            assert_eq!(state["providers"], json!([provider]));
+            sealed(setup, 1).await;
+            service.idle().await;
+        },
     )
     .await;
-    reply(link, &action, &listing(final_version), async {}).await;
 }
 
 #[tokio::test]
@@ -90,7 +153,7 @@ async fn private_form_offers_a_live_login_without_search_or_saving() {
             }
             tokio::join!(
                 form.submit(setup, &service, &body, ONCE),
-                resolve(&mut link, 1)
+                resolve(&mut link, 1, &[("password", ONCE)], async {})
             );
             denied(setup, &setup.device.key, REQUESTS, &body).await;
             let state = device(setup, VAULT, None).await;
@@ -100,6 +163,7 @@ async fn private_form_offers_a_live_login_without_search_or_saving() {
 
             // Even with a fresh snapshot and Computer use on Auto, a bot
             // cannot promote a device's live choice to a saved grant.
+            setup.store_approvals(setup.bot, &[]).await;
             snapshot(setup, &service, BINDING).await;
             let action = format!("/secrets {}", item_request(&body["item_id"]));
             assert!(matches!(
@@ -133,7 +197,7 @@ async fn live_choice_fails_closed_on_site_revision_or_grant_change() {
                     .await;
                 } else {
                     // The item changed while the password was being read.
-                    resolve(&mut link, 2).await;
+                    resolve(&mut link, 2, &[("password", ONCE)], async {}).await;
                 }
                 let text = finished(form.call).await.expect("fixed outcome");
                 private_free(&text);

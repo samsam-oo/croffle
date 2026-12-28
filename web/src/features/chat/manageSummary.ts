@@ -603,7 +603,7 @@ export function manageSummary(
         }
         if (policy["computer"] === "auto") {
           cautions.push(
-            "Computer use on Auto lets the bot use signed-in accounts without asking.",
+            "Computer use on Auto lets the bot use signed-in accounts and submit automatic Vault items without asking. In private direct chats it can also submit the only matching login from a connection you grant it.",
           );
         }
         if (policy["mcp_setup"] === "auto") {

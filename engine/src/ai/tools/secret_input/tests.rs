@@ -78,7 +78,7 @@ fn save_requires_both_consents_and_never_copies_a_saved_item() {
 }
 
 #[test]
-fn automatic_use_requires_an_explicit_item_and_no_mapped_targets() {
+fn automatic_saved_use_requires_the_grant_and_exact_targets_even_without_an_item_id() {
     let mut form = form("password", false);
     let mut item = Item {
         id: "saved".into(),
@@ -90,9 +90,16 @@ fn automatic_use_requires_an_explicit_item_and_no_mapped_targets() {
         expires_at: None,
         provider: None,
     };
-    assert!(!form.automatic(&item));
-    form.item_id = Some(item.id.clone());
-    assert!(form.automatic(&item));
+    for id in [None, Some(item.id.clone())] {
+        form.item_id = id;
+        assert!(form.automatic_saved(&item));
+        item.approval = "ask".into();
+        assert!(!form.automatic_saved(&item));
+        item.approval = "auto".into();
+        form.targets[0] = "displayName".into();
+        assert!(!form.automatic_saved(&item));
+        form.targets[0] = "login".into();
+    }
     assert!(matches!(
         form.decision(&[], None, Some("other".into()), false, true),
         Err(Fault::Invalid)
@@ -101,13 +108,66 @@ fn automatic_use_requires_an_explicit_item_and_no_mapped_targets() {
         form.decision(&[], Some(values()), None, false, false),
         Err(Fault::Invalid)
     ));
-    item.approval = "ask".into();
-    assert!(!form.automatic(&item));
-    item.approval = "auto".into();
-    form.targets[0] = "displayName".into();
-    assert!(!form.automatic(&item));
     item.fields[0].kind = "text".into();
     assert!(!form.matches(&item));
+    assert!(!form.automatic_saved(&item));
+    item.fields[0].kind = "password".into();
+    item.id = "other".into();
+    assert!(!form.automatic_saved(&item));
+}
+
+#[test]
+fn github_login_can_map_a_username_to_login_but_not_a_password_to_text() {
+    use crate::nodes::ToolOutput;
+    use crate::nodes::browser::Target;
+
+    let site = "https://github.com";
+    for (kind, password_type, compatible) in [
+        ("text", "password", true),
+        ("email", "password", true),
+        ("text", "text", false),
+    ] {
+        let focus = Focus::default();
+        let header = json!({
+            "origin":site, "binding":"private", "targets":[
+                {"form":0, "target":"password", "type":password_type},
+                {"form":0, "target":"login", "type":"text"}
+            ]
+        });
+        let mut snapshot = Ok(ToolOutput {
+            text: format!("Croffle-private-form/1 {header}\nurl: {site}/login"),
+            image: None,
+            observation: true,
+        });
+        focus.settle_browser(
+            Target::Default,
+            "snapshot",
+            1,
+            CALLER.epoch,
+            None,
+            &mut snapshot,
+        );
+        let form = Form::new(
+            CALLER,
+            site.into(),
+            "Sign in".into(),
+            vec![
+                Input {
+                    id: "username".into(),
+                    ..input(kind)
+                },
+                Input {
+                    id: "password".into(),
+                    target: "password".into(),
+                    ..input("password")
+                },
+            ],
+            true,
+            None,
+        )
+        .expect("login");
+        assert_eq!(form.bind(&focus), Ok(("private".into(), compatible)));
+    }
 }
 
 #[test]

@@ -201,9 +201,15 @@ fn password() -> Value {
     json!({"id":"password", "kind":"password", "label":"Password"})
 }
 
-fn item_request(id: &Value) -> Value {
-    json!({"op":"request", "title":"Sign in", "origin":SITE, "item_id":id,
+fn password_request() -> Value {
+    json!({"op":"request", "title":"Sign in", "origin":SITE,
         "fields":[{"id":"password", "kind":"password", "label":"Password", "target":"password"}]})
+}
+
+fn item_request(id: &Value) -> Value {
+    let mut prompt = password_request();
+    prompt["item_id"] = id.clone();
+    prompt
 }
 
 struct Form {
@@ -212,14 +218,16 @@ struct Form {
 }
 
 async fn snapshot(setup: &Setup, service: &BrowserService, binding: &str) {
+    let targets = json!([{"form":0, "target":"password", "type":"password"}]);
+    snapshot_targets(setup, service, binding, targets).await;
+}
+
+async fn snapshot_targets(setup: &Setup, service: &BrowserService, binding: &str, targets: Value) {
     let call = setup.spawn(setup.turn, r#"/browser {"type":"snapshot"}"#);
     let browser = service.next().await;
     assert_eq!(browser.bot, setup.bot);
     assert_eq!(browser.action, json!({"type":"snapshot"}));
-    let header = json!({
-        "binding":binding, "origin":SITE,
-        "targets":[{"form":0, "target":"password", "type":"password"}]
-    });
+    let header = json!({"binding":binding, "origin":SITE, "targets":targets});
     browser
         .answer(
             &format!("Croffle-private-form/1 {header}\nurl: {SITE}/"),
@@ -231,6 +239,28 @@ async fn snapshot(setup: &Setup, service: &BrowserService, binding: &str) {
     assert!(shown.contains("Secure form targets: ") && !shown.contains(binding));
 }
 
+async fn auto_password(setup: &Setup, service: &BrowserService, expected: &str) {
+    snapshot(setup, service, BINDING).await;
+    let mut prompt = password_request();
+    prompt["allow_save"] = json!(true);
+    let call = setup.spawn(setup.turn, &format!("/secrets {prompt}"));
+    let args = json!({"bot_id":setup.bot, "origin":SITE, "binding":BINDING,
+        "inputs":[["password",expected]]});
+    service.submission(&args, None).await;
+    assert_outcome(setup, call, "submitted").await;
+    assert_eq!(flow::uses(setup).await, [(true, "submitted".to_owned())]);
+}
+
+async fn assert_outcome(setup: &Setup, call: JoinHandle<Result<String, Fault>>, status: &str) {
+    let text = finished(call).await.expect("fixed outcome");
+    private_free(&text);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).expect("outcome"),
+        json!({"status":status})
+    );
+    assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
+}
+
 impl Form {
     async fn open(
         setup: &Setup,
@@ -239,10 +269,11 @@ impl Form {
         item: Option<&Value>,
     ) -> Self {
         snapshot(setup, service, BINDING).await;
-        let mut field = password();
-        field["target"] = json!("password");
-        let mut prompt =
-            json!({"op":"request", "title":"Sign in", "origin":SITE, "fields":[field]});
+        Self::request(setup, allow_save, item).await
+    }
+
+    async fn request(setup: &Setup, allow_save: bool, item: Option<&Value>) -> Self {
+        let mut prompt = password_request();
         if allow_save {
             prompt["allow_save"] = json!(true);
         }

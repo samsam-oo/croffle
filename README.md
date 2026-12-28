@@ -25,6 +25,13 @@ need prompts, pause unattended work before upgrading and set **Settings
 → Bots → each bot → Access → Approval mode** to **Manual** before
 resuming. Do this for new bots too.
 
+**Upgrading with [Vault](#vault-and-secure-forms)?** Review existing
+1Password and Dashlane **Bot access** before upgrading. In a private
+direct chat, bots with **Computer use → Auto** (the default) can now
+sign in without asking using a single matching login, even one you've
+never used in croffle. Remove access or switch Computer use to Manual
+if you need to review these submissions.
+
 **Upgrading with [app accounts](#integrations-composio)?** Review which
 bots have access first. They can now use every assigned account without
 an account picker, even on a schedule. Set **MCP tools** to **Manual**
@@ -1539,18 +1546,27 @@ without saving. Never put secrets in chat or an ordinary question card.
 Every workspace has a Vault, but only the **original workspace** has the
 default browser needed to submit forms. A node's browser can't replace it.
 
+**When does it ask?** If the bot doesn't name a saved item, the form
+checks saved items and connected 1Password and Dashlane accounts for
+the exact HTTPS origin, even without a prior search. With Computer use
+on Auto, one eligible match across all sources can submit without a
+prompt. A live login needs bot access and compatible site fields. A saved
+item needs automatic approval and matching input names. Nothing is saved
+automatically. Trust the entire origin, not just its login page.
+
+With Manual, an incomplete lookup, no match, multiple matches or no
+permission to submit automatically, the form asks you:
+
 1. A new form opens automatically once while you're viewing that chat.
    Opening it doesn't submit anything. Check the bot and exact HTTPS
    origin. Expand **Field details** to check which site fields receive
    each value. The bot supplies the title and labels and can be misled by
-   a page. Trust the entire site at that origin, not just its login page.
+   a page.
    Choose **Cancel request** if unsure. Closing the form clears your
    entries but leaves the request pending. Choose **Open form** to reopen
    it before the request expires after five minutes.
-2. Choose a matching account and **Use once** to approve one submission.
-   The form checks [connected 1Password and Dashlane accounts](#external-providers)
-   for matching logins, even if the bot didn't search first. Choosing
-   one doesn't save it or grant future use. If the bot named a saved
+2. Choose a matching account and **Submit once** to approve one submission.
+   This doesn't save it or grant future use. If the bot named a saved
    item, you can only use that item or cancel.
 3. Otherwise enter your values and choose **Submit to site**. A request
    without saving has **no save control**. If offered, **Save to Vault**
@@ -1558,7 +1574,7 @@ default browser needed to submit forms. A node's browser can't replace it.
    item for that bot and origin, set to ask each time. Fields marked as
    one-time codes aren't saved. Don't save a code under another label.
 
-In either case the tool returns an outcome, not your
+The tool returns an outcome, not your
 entries. It sends a standard HTTPS form back to the same origin,
 without following redirects or displaying the response. Embedded
 forms, JavaScript-only sign-ins and site passkey prompts aren't
@@ -1607,8 +1623,8 @@ You can't read back or export saved values. Keep a separate recovery copy.
    delete the item. Where available, keep **Ask each time** to review
    each submission. Automatic submission needs field IDs equal
    to the site's input **names** and Settings → Bots → the bot → Access →
-   Computer use on Auto. Scheduled prompts can submit forms only with
-   these permissions. The engine and browser service can run with your
+   Computer use on Auto. Scheduled prompts also have to name that
+   saved item explicitly. The engine and browser service can run with your
    PC off. A reader on your PC cannot.
 3. Review **Vault activity** for recent outcomes. A private Inbox notice
    means a submission was dispatched, not that it succeeded. Turn on
@@ -1654,8 +1670,9 @@ the [original workspace's default browser](#vault-and-secure-forms).
 2. Give the connection a name. Under **Provider and location**, choose
    **1Password · Engine** or **Dashlane · Engine**. Enter your own service
    account token or service device keys as described below.
-3. Under **Bot access**, select only the bots that may see account
-   metadata, or leave all unchecked. Choose **Add provider**, then
+3. Under **Bot access**, select only bots you trust to see account
+   metadata and use matching logins on Auto, or leave all unchecked.
+   Choose **Add provider**, then
    **Test connection**. Repeat for each account you want to connect.
 
 **Missing an Engine option?** Check the [CLI installer](#ai-engines-codex-and-claude-code)
@@ -1686,8 +1703,7 @@ personal account to make this work.
    quotes or a master password. Keep it out of chat, logs and `.env`.
 
 For a site match, save the full HTTPS website in Dashlane, not just a
-domain. There's no saved Dashlane item or unattended submission in
-croffle, even with **Computer use → Auto**.
+domain. Dashlane logins can't be saved as links or used by schedules.
 
 **1Password.** Limit the service account to the vaults you want to
 share. Paste its token into **Service account token**, not chat or
@@ -1705,7 +1721,7 @@ but blocks browsing and live choices.
 Before asking you to sign in, the bot can search for logins whose website
 matches the exact HTTPS origin. It sees names, not passwords or field
 references. If a reader is unavailable, some accounts may be missing.
-Only you can select and submit a live login in the secure form.
+An incomplete lookup prevents [automatic selection](#vault-and-secure-forms).
 
 **Upgrading with a custom reader named `dcli`?** That name now belongs
 to Dashlane. Move to a different custom kind and reconnect before
