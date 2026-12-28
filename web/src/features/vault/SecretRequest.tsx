@@ -23,7 +23,7 @@ import {
 import { useWide } from "../shell/useWide";
 import { VaultError, vaultRequest, type Field, type Item } from "./api";
 import { SecretValueInput } from "./SecretRequestInput";
-import { validOrigin } from "./schema";
+import { liveKinds, providerName, validOrigin } from "./schema";
 
 const PATH = "/api/vault/requests";
 
@@ -35,18 +35,19 @@ interface Pending {
   readonly title: string;
   readonly fields: readonly (Field & { target: string })[];
   readonly items: readonly Item[];
-  readonly one_password_unavailable?: boolean;
+  readonly live_logins_unavailable?: boolean;
   readonly item_id?: string | null;
   /** Only literal true on the wire may enable retention. */
   readonly allow_save: unknown;
 }
 
-function isLive(item: Item) {
-  return item.id.startsWith("op:");
+function liveKind(item: Item) {
+  return liveKinds.find((kind) => item.id.startsWith(`${kind}:`));
 }
 
-function accountName(item: Item) {
-  return isLive(item) ? `1Password · ${item.name}` : item.name;
+function sourceName(item: Item) {
+  const kind = liveKind(item);
+  return kind ? providerName(kind) : "Vault";
 }
 
 // Keep the engine's ranking (fewest extra fields first). Never offer
@@ -56,7 +57,7 @@ function matchingItems(request: Pending) {
     (item) =>
       item.origin === request.origin &&
       item.bots.includes(request.bot) &&
-      (!request.item_id || (!isLive(item) && request.item_id === item.id)) &&
+      (!request.item_id || (!liveKind(item) && request.item_id === item.id)) &&
       request.fields.every(({ id, kind }) =>
         item.fields.some((field) => field.id === id && field.kind === kind),
       ),
@@ -227,7 +228,7 @@ function RequestForm({
   const destination = useId();
   const account = useId();
   const consequence = useId();
-  const hasLive = choices.some(isLive);
+  const hasLive = choices.some(liveKind);
   const [itemId, setItemId] = useState(() => {
     if (request.item_id) return "";
     if (!hasLive) return "manual";
@@ -248,25 +249,31 @@ function RequestForm({
     [],
   );
   const sources = useMemo(() => {
-    const accounts = choices.map((item, index) => ({
-      value: item.id,
-      label:
-        !hasLive && index === 0
-          ? `${item.name} (Recommended)`
-          : accountName(item),
-    }));
     const entry = { value: "manual", label: "Enter manually" };
     if (!hasLive) {
       return [
         request.item_id
           ? { value: "", label: "Fill from", disabled: true }
           : entry,
-        ...accounts,
+        ...choices.map(({ id, name }, index) => ({
+          value: id,
+          label: index === 0 ? `${name} (Recommended)` : name,
+        })),
       ];
     }
-    const prompt = choices.every(isLive)
-      ? "Choose a 1Password account"
-      : "Choose an account from 1Password or Vault";
+    const names = new Set<string>();
+    const accounts = choices.map((item) => {
+      const source = sourceName(item);
+      names.add(source);
+      return { value: item.id, label: `${source} · ${item.name}` };
+    });
+    const providers = new Intl.ListFormat("en", { type: "disjunction" }).format(
+      names,
+    );
+    const prompt =
+      names.size === 1
+        ? `Choose a ${providers} account`
+        : `Choose an account from ${providers}`;
     return [{ value: "", label: prompt, disabled: true }, ...accounts, entry];
   }, [choices, hasLive, request.item_id]);
   const manual = !request.item_id && itemId === "manual";
@@ -394,9 +401,9 @@ function RequestForm({
             phone-stage:**:scroll-mb-16
           "
         >
-          {!busy && request.one_password_unavailable === true && (
+          {!busy && request.live_logins_unavailable === true && (
             <p role="status" className="text-sm text-muted-foreground">
-              Couldn’t check 1Password for accounts.
+              Couldn’t check all connected accounts.
             </p>
           )}
           {!busy && choices.length > 0 && (
@@ -410,7 +417,8 @@ function RequestForm({
           )}
           {!busy && selected && (
             <bdi id={account} hidden>
-              {accountName(selected)}
+              {hasLive && `${sourceName(selected)} · `}
+              {selected.name}
             </bdi>
           )}
           {busy ? (
@@ -477,7 +485,7 @@ function RequestForm({
                       </bdi>
                       {selected && (
                         <p>
-                          {isLive(selected) ? "1Password" : "Vault"}:{" "}
+                          {sourceName(selected)}:{" "}
                           <bdi>
                             {
                               selected.fields.find((field) => field.id === id)

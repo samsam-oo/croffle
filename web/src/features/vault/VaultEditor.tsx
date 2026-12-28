@@ -12,7 +12,13 @@ import {
   type VaultOverview,
 } from "./api";
 import { changedValues, FieldEditor, rowsFor } from "./FieldEditor";
-import { localTime, providerName, starters, validOrigin } from "./schema";
+import {
+  liveKinds,
+  localTime,
+  providerName,
+  starters,
+  validOrigin,
+} from "./schema";
 import { SecretValueInput } from "./SecretRequestInput";
 
 export type Subject =
@@ -129,7 +135,9 @@ export function VaultEditor({
     item?.expires_at ?? null,
   );
   const [source, setSource] = useState(item?.provider ?? "");
-  const sources = data.providers.filter((other) => other.kind !== "op");
+  const sources = data.providers.filter(
+    (other) => !liveKinds.includes(other.kind),
+  );
   const provider = sources.find((other) => other.id === source);
   const [auto, setAuto] = useState(item?.approval === "auto");
   const [selected, setSelected] = useState(
@@ -213,6 +221,13 @@ export function VaultEditor({
       if (new Blob(Object.values(values)).size > 16 * 1024) {
         setProblem("Limit credentials to 16 KB total.");
         return;
+      }
+      if (schema.kind === "dcli" && replace) {
+        const token = values["token"] ?? "";
+        if (!/^dls_[^_]+_.+$/.test(token) || !/^[!-~]+$/.test(token)) {
+          setProblem("Paste only the dls_ value from dcli devices register.");
+          return;
+        }
       }
       void change({
         op: "save_provider",
@@ -407,6 +422,7 @@ export function VaultEditor({
                     const next = data.available[Number(value)];
                     if (next) {
                       setAdapter(Number(value));
+                      setProblem(null);
                       setRows(rowsFor(next.fields));
                       setSelected([]);
                     }
@@ -416,9 +432,17 @@ export function VaultEditor({
               {replace && rows.length > 0 && (
                 <p className="text-sm text-muted-foreground">
                   The selected engine or node receives these credentials.{" "}
-                  {schema?.kind === "op"
-                    ? "Limit which vaults this account can access."
-                    : "Use a restricted account."}
+                  {schema?.kind === "dcli"
+                    ? "Use a dedicated Dashlane account with only the logins you need. The keys contain the encoded master password."
+                    : schema?.kind === "op"
+                      ? "Limit which vaults this account can access."
+                      : "Use a restricted account."}
+                </p>
+              )}
+              {replace && schema?.kind === "dcli" && (
+                <p className="text-sm">
+                  Run <code>dcli devices register croffle</code>. Paste only the{" "}
+                  <code>dls_</code> value, not your master password.
                 </p>
               )}
               {inUse ? (
@@ -476,11 +500,16 @@ export function VaultEditor({
               }}
             />
           )}
-          {type === "provider" && schema?.kind === "op" && access.length > 0 ? (
+          {type === "provider" &&
+          schema &&
+          liveKinds.includes(schema.kind) &&
+          access.length > 0 ? (
             <p className="text-sm text-warning">
-              Selected bots can see names and field labels across all accessible
-              1Password vaults without asking.
-              {inUse &&
+              {schema.kind === "dcli"
+                ? "Selected bots can see all Dashlane login names and field labels without asking. Each submission needs your approval."
+                : "Selected bots can see names and field labels across all accessible 1Password vaults without asking."}
+              {schema.kind === "op" &&
+                inUse &&
                 " Computer use on Auto also lets them submit linked items to saved sites without approval."}
             </p>
           ) : (

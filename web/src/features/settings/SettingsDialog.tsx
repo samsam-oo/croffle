@@ -223,7 +223,8 @@ const PAGES: readonly {
       {
         id: "vault-providers",
         title: "Providers",
-        keywords: "vault 1password bitwarden keychain hashicorp references",
+        keywords:
+          "vault 1password dashlane dcli bitwarden keychain hashicorp references",
       },
       {
         id: "vault-activity",

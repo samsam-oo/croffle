@@ -976,17 +976,27 @@ const workVaults = [
   },
 ];
 
+const dashlaneVaults = [
+  {
+    id: "dashlane",
+    label: "Dashlane",
+    items: [
+      { id: "11111111-2222-4333-8444-AAAAAAAAAAAA", label: "Example team" },
+    ],
+  },
+];
+
 const workFields = [
   { id: "username", label: "Username", kind: "text" },
   { id: "password", label: "Password", kind: "password" },
   { id: "otp", label: "One-time code", kind: "otp" },
 ];
 
-function browseWork(browse: Browse) {
+function browseCatalog(browse: Browse, vaults: typeof workVaults) {
   if (browse.action === "test") return { entries: [] };
   if (browse.action === "vaults")
-    return { entries: workVaults.map(({ id, label }) => ({ id, label })) };
-  const vault = workVaults.find(({ id }) => id === browse.vault);
+    return { entries: vaults.map(({ id, label }) => ({ id, label })) };
+  const vault = vaults.find(({ id }) => id === browse.vault);
   if (!vault) return undefined;
   if (browse.action === "items") return { entries: vault.items };
   if (vault.items.some(({ id }) => id === browse.item))
@@ -1025,19 +1035,29 @@ function changeVault(
   }
   if (vault.locked || !("epoch" in change) || change.epoch !== vault.epoch)
     return refusal(409, "conflict");
-  if (change.op === "browse_provider" && change.id === "work-provider")
-    return browseWork(change.browse);
-  const work = vault.providers.find(({ id }) => id === "work-provider");
-  if (!work) return undefined;
+  if (change.op === "browse_provider") {
+    const provider = vault.providers.find(({ id }) => id === change.id);
+    if (!provider || vault.provider_states[provider.id] === "failed")
+      return refusal(503, "unavailable");
+    return browseCatalog(
+      change.browse,
+      provider.kind === "dcli" ? dashlaneVaults : workVaults,
+    );
+  }
   if (
     change.op === "save_provider" &&
-    change.provider.id === work.id &&
     Object.keys(change.values).length === 0
   ) {
-    work.name = change.provider.name;
-    work.bots = change.provider.bots;
-    for (const item of vault.items) {
-      if (item.provider === work.id) applyWorkAccess(item, work.bots);
+    const provider = vault.providers.find(
+      ({ id }) => id === change.provider.id,
+    );
+    if (!provider) return undefined;
+    provider.name = change.provider.name;
+    provider.bots = change.provider.bots;
+    if (provider.kind === "op") {
+      for (const item of vault.items) {
+        if (item.provider === provider.id) applyWorkAccess(item, provider.bots);
+      }
     }
     return vault;
   }
@@ -1050,16 +1070,26 @@ function changeVault(
  */
 export function installFixtureApi(): void {
   // The preview never stores credentials or references.
+  const options = new URLSearchParams(window.location.search);
+  const catalog = options.get("vault");
+  const dashlane: VaultOverview["available"][number] = {
+    kind: "dcli",
+    node: null,
+    fields: [{ id: "token", label: "Service device keys", kind: "api_key" }],
+  };
   const login = [
-    { id: "email", label: "Email", kind: "email" },
+    { id: "username", label: "Email", kind: "email" },
     { id: "password", label: "Password", kind: "password" },
   ] as const;
   const vault: VaultOverview = {
-    locked: new URLSearchParams(window.location.search).has("locked"),
+    locked: options.has("locked"),
     epoch: 3,
     key_version: 2,
     protected_bots: [2],
-    provider_states: { "work-provider": "untested" },
+    provider_states: {
+      "work-provider": "untested",
+      "team-provider": catalog === "partial" ? "failed" : "untested",
+    },
     items: [
       {
         id: "work",
@@ -1103,6 +1133,12 @@ export function installFixtureApi(): void {
           { id: "token", label: "Service account token", kind: "concealed" },
         ],
       },
+      {
+        ...dashlane,
+        id: "team-provider",
+        name: "Team",
+        bots: [2],
+      },
     ],
     available: [
       {
@@ -1112,6 +1148,7 @@ export function installFixtureApi(): void {
           { id: "token", label: "Service account token", kind: "concealed" },
         ],
       },
+      dashlane,
     ],
     activity: [
       {
@@ -1122,17 +1159,27 @@ export function installFixtureApi(): void {
       },
     ],
   };
-  const mode = new URLSearchParams(window.location.search).get("secret");
-  function liveLogin(id: string, name: string): Item {
+  if (catalog === "empty") {
+    vault.providers = [];
+    vault.items = [];
+    vault.provider_states = {};
+  } else if (catalog === "dcli") {
+    vault.providers = vault.providers.filter(({ kind }) => kind === "dcli");
+    vault.items = vault.items.filter(({ provider }) => provider === null);
+    vault.available = [dashlane];
+    delete vault.provider_states["work-provider"];
+  }
+  const mode = options.get("secret");
+  function liveLogin(id: string, name: string, kind = "op"): Item {
     return {
-      id: `op:${id}`,
-      name: `${name} · Work`,
+      id: `${kind}:${id}`,
+      name: `${name} · ${kind === "dcli" ? "Team" : "Work"}`,
       origin: "https://example.com",
       fields: [{ ...login[0], label: "Username" }, login[1]],
       bots: [2],
       approval: "ask",
       expires_at: null,
-      provider: "work-provider",
+      provider: kind === "dcli" ? "team-provider" : "work-provider",
     };
   }
   const requests =
@@ -1146,11 +1193,20 @@ export function installFixtureApi(): void {
             origin: "https://example.com",
             fields: login.map((field) => ({
               ...field,
-              target: field.id === "email" ? "username" : "password",
+              target: field.id,
             })),
             allow_save: mode !== "once",
-            one_password_unavailable: mode === "op-unavailable" || undefined,
+            live_logins_unavailable:
+              mode === "op-unavailable" || mode === "partial" || undefined,
             get items() {
+              if (mode === "dcli" || mode === "partial")
+                return [liveLogin("team", "Example team", "dcli")];
+              if (mode === "mixed")
+                return [
+                  ...vault.items.filter((item) => item.id === "personal"),
+                  liveLogin("team", "Example team"),
+                  liveLogin("team", "Example team", "dcli"),
+                ];
               if (mode === "op" || mode === "op-many") {
                 const account = liveLogin("team", "Example team");
                 return mode === "op"

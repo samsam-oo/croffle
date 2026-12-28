@@ -16,6 +16,7 @@ import type {
   Provider,
   VaultOverview,
 } from "./api";
+import { liveKinds, providerName } from "./schema";
 
 type ReaderState = VaultOverview["provider_states"][string] | undefined;
 
@@ -23,7 +24,7 @@ function offline(state: ReaderState) {
   return !state || state === "offline" || state === "unavailable";
 }
 
-export function OnePasswordActions({
+export function LiveProviderActions({
   provider,
   browse,
   state,
@@ -51,7 +52,7 @@ export function OnePasswordActions({
     setTesting(true);
     setOutcome(null);
     try {
-      await browse(provider.id, { action: "test" }, controller.signal);
+      await browse(provider, { action: "test" }, controller.signal);
       if (!controller.signal.aborted) setOutcome("ready");
     } catch {
       if (!controller.signal.aborted) setOutcome("failed");
@@ -85,7 +86,9 @@ export function OnePasswordActions({
     <>
       {outcome === "failed" && state === outcome ? (
         <Problem>
-          Connection failed. Check the service account and reader.
+          {provider.kind === "dcli"
+            ? "Connection failed. Check the service device keys and reader."
+            : "Connection failed. Check the service account and reader."}
         </Problem>
       ) : (
         <span role="status" className="text-sm text-muted-foreground">
@@ -118,7 +121,7 @@ interface Inventory {
   providers: Provider[];
   batches: Batch[];
   loading: boolean;
-  failed: boolean;
+  failed: string[];
 }
 
 /** Share the request limit across connections and the vaults they discover. */
@@ -129,10 +132,13 @@ function loadInventory(
   publish: (result: Inventory) => void,
 ) {
   const pending: { provider: Provider; vault?: CatalogEntry }[] = [];
-  let failed = false;
+  let failed: string[] = [];
+  function fail({ kind }: Provider) {
+    if (!failed.includes(kind)) failed = [...failed, kind];
+  }
   for (const provider of providers) {
-    if (provider.kind !== "op") continue;
-    if (offline(provider_states[provider.id])) failed = true;
+    if (!liveKinds.includes(provider.kind)) continue;
+    if (offline(provider_states[provider.id])) fail(provider);
     else pending.push({ provider });
   }
   let active = 0;
@@ -141,7 +147,7 @@ function loadInventory(
   async function load(provider: Provider, vault?: CatalogEntry) {
     try {
       const page = await browse(
-        provider.id,
+        provider,
         vault ? { action: "items", vault: vault.id } : { action: "vaults" },
         signal,
       );
@@ -154,7 +160,7 @@ function loadInventory(
       }
     } catch {
       if (signal.aborted) return;
-      failed = true;
+      fail(provider);
     }
     active--;
     dispatch();
@@ -179,7 +185,7 @@ function Fields({
   item,
 }: {
   browse: BrowseProvider;
-  provider: string;
+  provider: Provider;
   vault: string;
   item: string;
 }) {
@@ -224,14 +230,16 @@ function Fields({
   );
 }
 
-export function OnePasswordItems({
+export function LiveProviderItems({
   data,
+  connected,
   browse,
   paused,
   disabled,
   onRefresh,
 }: {
   data: VaultOverview;
+  connected: string[];
   browse: BrowseProvider;
   paused: boolean;
   disabled: boolean;
@@ -258,13 +266,25 @@ export function OnePasswordItems({
 
   const inventory = result?.providers === data.providers ? result : null;
   const loading = !paused && (!inventory || inventory.loading);
-  const failed = paused || inventory?.failed === true;
+  const names = connected.map(providerName).join(" and ");
+  const failed = paused
+    ? "Could not load all items."
+    : inventory?.failed.length
+      ? `Could not load all ${inventory.failed.map(providerName).join(" and ")} items.`
+      : null;
   const term = query.trim().toLocaleLowerCase();
   const rows = [];
   let more = false;
   for (const { provider, vault, items } of inventory?.batches ?? []) {
-    const source = `${provider.name} · ${vault.label}`;
-    const all = !term || source.toLocaleLowerCase().includes(term);
+    const brand = providerName(provider.kind);
+    const source =
+      provider.kind === "dcli"
+        ? `${brand} · ${provider.name}`
+        : `${connected.length > 1 ? `${brand} · ` : ""}${provider.name} · ${vault.label}`;
+    const all =
+      !term ||
+      source.toLocaleLowerCase().includes(term) ||
+      brand.toLocaleLowerCase().includes(term);
     for (const item of items) {
       if (!all && !item.label.toLocaleLowerCase().includes(term)) continue;
       if (rows.length === limit) {
@@ -279,6 +299,7 @@ export function OnePasswordItems({
             variant="ghost"
             aria-expanded={open}
             aria-label={item.label}
+            aria-description={source}
             className="
               min-w-0 justify-between px-2 py-1 text-left whitespace-normal
               text-foreground
@@ -299,7 +320,7 @@ export function OnePasswordItems({
           {open && (
             <Fields
               browse={browse}
-              provider={provider.id}
+              provider={provider}
               vault={vault.id}
               item={item.id}
             />
@@ -311,12 +332,12 @@ export function OnePasswordItems({
   }
   return (
     <SettingsSection
-      title="1Password items"
+      title={`${names} items`}
       action={
         <Button
           size="sm"
           variant="ghost"
-          aria-label="Refresh 1Password"
+          aria-label={`Refresh ${names}`}
           disabled={disabled}
           onClick={onRefresh}
         >
@@ -326,8 +347,8 @@ export function OnePasswordItems({
     >
       <LiveSearchInput
         className="vault-fields"
-        aria-label="Search 1Password items"
-        placeholder="Item, vault or connection"
+        aria-label={`Search ${names} items`}
+        placeholder="Item, provider, vault or connection"
         value={query}
         onChange={(event) => {
           setQuery(event.target.value);
@@ -335,9 +356,9 @@ export function OnePasswordItems({
           setLimit(40);
         }}
       />
-      {(failed || loading || !rows.length) && (
+      {(failed !== null || loading || !rows.length) && (
         <SettingsGroup layout="list">
-          {failed && <Problem>Could not load all items.</Problem>}
+          <Problem>{failed}</Problem>
           {loading && (
             <p role="status" className="text-sm text-muted-foreground">
               Loading…

@@ -2816,6 +2816,7 @@ describe("settings links", () => {
     ["gmail", "integrations", "integrations"],
     ["app provider", "integrations", "app-provider"],
     ["1password", "vault", "vault-providers"],
+    ["dashlane", "vault", "vault-providers"],
   ])(
     "opens “%s” from search at its shared page address",
     async (words, page, id) => {

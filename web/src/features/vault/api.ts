@@ -158,7 +158,7 @@ export type Catalog =
   | { action: "fields"; entries: CatalogField[] };
 
 export type BrowseProvider = (
-  id: string,
+  provider: Provider,
   browse: Browse,
   signal: AbortSignal,
 ) => Promise<Catalog>;
@@ -175,11 +175,28 @@ function isEntry(value: unknown): value is CatalogEntry {
   );
 }
 
+const dashlaneItem =
+  /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
+
+function validField(provider: string, id: string, kind: string) {
+  if (provider === "dcli")
+    return (
+      (id === "username" && (kind === "text" || kind === "email")) ||
+      (id === "password" && kind === "password") ||
+      (id === "otp" && kind === "otp")
+    );
+  return (
+    provider === "op" &&
+    Object.hasOwn(kinds, kind) &&
+    /^[A-Za-z0-9._ -]+(?:\/[A-Za-z0-9._ -]+)?$/.test(id)
+  );
+}
+
 /** Only accept the metadata for the requested level. */
 export async function browseProvider(
   engineKey: string,
   epoch: number,
-  id: string,
+  { id, kind }: Provider,
   browse: Browse,
   signal: AbortSignal,
 ): Promise<Catalog> {
@@ -209,8 +226,7 @@ export async function browseProvider(
           Object.keys(entry).length === 3 &&
           "kind" in entry &&
           typeof entry.kind === "string" &&
-          Object.hasOwn(kinds, entry.kind) &&
-          /^[A-Za-z0-9._ -]+(?:\/[A-Za-z0-9._ -]+)?$/.test(entry.id),
+          validField(kind, entry.id, entry.kind),
       )
     )
       throw new VaultError(502);
@@ -219,7 +235,12 @@ export async function browseProvider(
   if (
     !entries.every(
       (entry) =>
-        Object.keys(entry).length === 2 && /^[A-Za-z0-9]{26}$/.test(entry.id),
+        Object.keys(entry).length === 2 &&
+        (kind === "dcli"
+          ? action === "vaults"
+            ? entry.id === "dashlane" && entry.label === "Dashlane"
+            : dashlaneItem.test(entry.id)
+          : kind === "op" && /^[A-Za-z0-9]{26}$/.test(entry.id)),
     )
   )
     throw new VaultError(502);

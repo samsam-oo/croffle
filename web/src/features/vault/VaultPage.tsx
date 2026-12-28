@@ -26,8 +26,8 @@ import {
   type Provider,
   type VaultOverview,
 } from "./api";
-import { OnePasswordActions, OnePasswordItems } from "./OnePassword";
-import { kinds } from "./schema";
+import { LiveProviderActions, LiveProviderItems } from "./LiveProviders";
+import { kinds, liveKinds, providerName } from "./schema";
 import { providerLabel, VaultEditor, type Subject } from "./VaultEditor";
 
 function botCount(count: number) {
@@ -260,7 +260,8 @@ export function VaultPage({
       </SettingsPage>
     );
 
-  const browse: BrowseProvider = async (id, request, signal) => {
+  const browse: BrowseProvider = async (provider, request, signal) => {
+    const { id } = provider;
     const record = (state: "ready" | "failed") => {
       setData((current) =>
         current?.providers === data.providers &&
@@ -276,7 +277,7 @@ export function VaultPage({
       const result = await browseProvider(
         engineKey,
         data.epoch,
-        id,
+        provider,
         request,
         signal,
       );
@@ -335,8 +336,31 @@ export function VaultPage({
   };
   const search = query.trim().toLocaleLowerCase();
   const items = data.items.filter((item) => matches(item, category, search));
-  const onePassword = data.available.findIndex(({ kind }) => kind === "op");
-  const connected = data.providers.some(({ kind }) => kind === "op");
+  const connected = liveKinds.filter((kind) =>
+    data.providers.some((entry) => entry.kind === kind),
+  );
+  const hasLive = connected.length > 0;
+  const empty = !data.items.length && !hasLive;
+  const shortcuts =
+    !data.locked &&
+    liveKinds.map((kind) => {
+      if (connected.includes(kind)) return null;
+      const adapter = data.available.findIndex((entry) => entry.kind === kind);
+      if (adapter === -1) return null;
+      return (
+        <Button
+          key={kind}
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={(event) => {
+            open({ type: "provider", adapter }, event.currentTarget);
+          }}
+        >
+          Connect {providerName(kind)}
+        </Button>
+      );
+    });
   const security = (
     <SettingsSection
       title="Vault security"
@@ -429,10 +453,11 @@ export function VaultPage({
   return (
     <SettingsPage title="Vault" action={data.locked ? null : emergency}>
       {data.locked && security}
-      {connected && !data.locked && (
-        <OnePasswordItems
+      {hasLive && !data.locked && (
+        <LiveProviderItems
           key={data.epoch}
           data={data}
+          connected={connected}
           browse={browse}
           paused={catalogPaused}
           disabled={busy}
@@ -440,7 +465,7 @@ export function VaultPage({
         />
       )}
       <SettingsSection
-        title={connected ? "Saved items" : "Items"}
+        title={hasLive ? "Saved items" : "Items"}
         id="vault-items"
         href="/settings/vault/items/vault-items"
         action={
@@ -485,28 +510,16 @@ export function VaultPage({
               label={
                 data.items.length
                   ? "No matching items"
-                  : connected
+                  : hasLive
                     ? "No saved items"
                     : "No items"
               }
               control={
-                !data.locked &&
-                !data.items.length &&
-                onePassword !== -1 &&
-                !connected && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={(event) => {
-                      open(
-                        { type: "provider", adapter: onePassword },
-                        event.currentTarget,
-                      );
-                    }}
-                  >
-                    Connect 1Password
-                  </Button>
+                empty &&
+                !data.locked && (
+                  <div className="flex flex-wrap justify-end gap-2">
+                    {shortcuts}
+                  </div>
                 )
               }
             />
@@ -539,16 +552,19 @@ export function VaultPage({
         action={
           !data.locked &&
           data.available.length > 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={(event) => {
-                open({ type: "provider" }, event.currentTarget);
-              }}
-            >
-              Add provider
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {!empty && shortcuts}
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={(event) => {
+                  open({ type: "provider" }, event.currentTarget);
+                }}
+              >
+                Add provider
+              </Button>
+            </div>
           )
         }
       >
@@ -572,7 +588,7 @@ export function VaultPage({
             {data.providers.map((entry) => {
               const state = data.provider_states[entry.id];
               const status = providerStatus[state ?? "unavailable"];
-              const canTest = !data.locked && entry.kind === "op";
+              const canTest = !data.locked && liveKinds.includes(entry.kind);
               return (
                 <SettingsRow
                   key={entry.id}
@@ -591,7 +607,7 @@ export function VaultPage({
                       "
                     >
                       {canTest && (
-                        <OnePasswordActions
+                        <LiveProviderActions
                           provider={entry}
                           state={state}
                           status={status}

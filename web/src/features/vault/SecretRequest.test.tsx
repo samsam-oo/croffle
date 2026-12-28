@@ -52,6 +52,8 @@ const login = {
   fields: [{ ...field, label: "Sign-in password" }],
 };
 
+const dashlane = { ...login, id: "dcli:one", provider: "team" };
+
 function serve(pending: unknown, status = 200) {
   const posts: unknown[] = [];
   const fetch = vi.fn((path: string, init: RequestInit) => {
@@ -425,12 +427,67 @@ describe("private secure forms", () => {
     },
   );
 
-  it("allows manual entry when 1Password lookup fails", async () => {
-    const { posts } = serve({ ...request, one_password_unavailable: true });
+  it("offers a sole matching Dashlane account even when another lookup failed", async () => {
+    const { posts } = serve({
+      ...request,
+      items: [dashlane, { ...login, origin: "https://accounts.example.com" }],
+      allow_save: true,
+      live_logins_unavailable: true,
+    });
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review();
+    const account = `Dashlane · ${dashlane.name}`;
+    expect(panel.getByRole("status")).toHaveTextContent(
+      "Couldn’t check all connected accounts",
+    );
+    expect(panel.getByRole("combobox")).toHaveTextContent(account);
+    expect(panel.queryByText(/1Password/)).toBeNull();
+    expect(panel.queryByLabelText(field.label)).toBeNull();
+    expect(panel.queryByRole("checkbox")).toBeNull();
+    expect(submit).toHaveAccessibleName("Use once");
+    expect(submit).toHaveAccessibleDescription(
+      `${request.origin} ${account} The bot can act as you while signed in.`,
+    );
+    await user.click(panel.getByText("Field details"));
+    expect(panel.getByText("Dashlane:", { exact: false })).toHaveTextContent(
+      "Dashlane: Sign-in password",
+    );
+    expect(posts).toEqual([]);
+    await user.click(submit);
+    expect(posts).toEqual([
+      { id: request.id, action: "submit", item_id: dashlane.id, once: true },
+    ]);
+  });
+
+  it("distinguishes identically named live and saved logins and submits only the chosen source", async () => {
+    const { posts } = serve({
+      ...request,
+      items: [login, { ...item, name: login.name }, dashlane],
+    });
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review();
+    const source = panel.getByRole("combobox", { name: "Fill from" });
+    expect(source).toHaveTextContent(/Choose.*1Password.*Vault.*Dashlane/);
+    expect(submit).toBeDisabled();
+    await openOptions(user, source);
+    for (const provider of ["1Password", "Vault", "Dashlane"]) {
+      expect(
+        screen.getByRole("option", { name: `${provider} · ${login.name}` }),
+      ).toBeVisible();
+    }
+    await pickOption(user, source, `Dashlane · ${login.name}`);
+    await user.click(submit);
+    expect(posts).toEqual([
+      { id: request.id, action: "submit", item_id: dashlane.id, once: true },
+    ]);
+  });
+
+  it("allows manual entry when live lookup fails", async () => {
+    const { posts } = serve({ ...request, live_logins_unavailable: true });
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
     expect(panel.getByRole("status")).toHaveTextContent(
-      "Couldn’t check 1Password",
+      "Couldn’t check all connected accounts",
     );
     expect(panel.queryByRole("combobox")).toBeNull();
     await user.type(panel.getByLabelText(field.label), "manual");
@@ -444,7 +501,12 @@ describe("private secure forms", () => {
     const { posts } = serve({
       ...request,
       item_id: item.id,
-      items: [item, login, { ...item, id: "other", name: "Unrelated" }],
+      items: [
+        item,
+        login,
+        dashlane,
+        { ...item, id: "other", name: "Unrelated" },
+      ],
     });
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
@@ -455,13 +517,30 @@ describe("private secure forms", () => {
     await openOptions(user, source);
     expect(screen.queryByRole("option", { name: "Enter manually" })).toBeNull();
     expect(
-      screen.queryByRole("option", { name: /Unrelated|1Password/ }),
+      screen.queryByRole("option", { name: /Unrelated|1Password|Dashlane/ }),
     ).toBeNull();
     await pickOption(user, source, `${item.name} (Recommended)`);
     expect(submit).toBeEnabled();
     expect(posts).toEqual([]);
     await user.click(panel.getByRole("button", { name: "Cancel request" }));
     expect(posts).toEqual([{ id: request.id, action: "cancel" }]);
+  });
+
+  it("rejects a preselected live ID even when the requested Dashlane login matches", async () => {
+    const { posts } = serve({
+      ...request,
+      item_id: dashlane.id,
+      items: [dashlane],
+    });
+    render(<SecretRequest {...chat} />);
+    const { panel, submit } = await review();
+    expect(panel.getByRole("alert")).toHaveTextContent(
+      "Vault item unavailable",
+    );
+    expect(panel.queryByRole("combobox")).toBeNull();
+    expect(panel.queryByLabelText(field.label)).toBeNull();
+    expect(submit).toBeDisabled();
+    expect(posts).toEqual([]);
   });
 
   it("does not use a replacement revision of the selected account", async () => {

@@ -47,10 +47,15 @@ export const starters: { name: string; fields: Field[] }[] = [
   },
 ];
 
+/** Live catalogs are never sources for new saved links. */
+export const liveKinds: readonly string[] = ["op", "dcli"];
+
 export function providerName(kind: string) {
   switch (kind) {
     case "op":
       return "1Password";
+    case "dcli":
+      return "Dashlane";
     case "bw":
       return "Bitwarden";
     case "bws":

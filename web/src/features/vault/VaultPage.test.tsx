@@ -59,6 +59,23 @@ const connected: VaultOverview = {
   provider_states: { external: "untested" },
 };
 
+const dashlane: VaultOverview["available"][number] = {
+  kind: "dcli",
+  node: null,
+  fields: [{ id: "token", kind: "api_key", label: "Service device keys" }],
+};
+const team = { ...dashlane, id: "team", name: "Team", bots: [1] };
+const mixed: VaultOverview = {
+  ...connected,
+  providers: [...connected.providers, team],
+  provider_states: { ...connected.provider_states, team: "untested" },
+};
+const teamVault = { id: "dashlane", label: "Dashlane" };
+const dashboard = {
+  id: "12345678-1234-4AAA-9BCD-0123456789AB",
+  label: "Team dashboard",
+};
+
 const linkedItems = data.items.map((item) => ({
   ...item,
   provider: "external",
@@ -248,6 +265,142 @@ describe("Vault", () => {
     await user.click(screen.getByRole("button", { name: "Confirm rotation" }));
     expect(await screen.findByText("Unlocked · Key v3")).toBeVisible();
     expect(changes).toEqual([{ op: "rotate_key", epoch: 7 }]);
+  });
+
+  it("connects a dedicated Dashlane account without accepting a raw password or granting implicit access", async () => {
+    const { user, changes } = openVault({
+      ...data,
+      providers: [],
+      items: [],
+      available: [{ kind: "op", node: null, fields: [] }, dashlane],
+    });
+    const connect = await screen.findByRole("button", {
+      name: "Connect Dashlane",
+    });
+    expect(
+      screen.getByRole("button", { name: "Connect 1Password" }),
+    ).toBeVisible();
+    await user.click(connect);
+    const editor = within(screen.getByRole("dialog"));
+    expect(editor.getByLabelText("Provider and location")).toHaveTextContent(
+      "Dashlane · Engine",
+    );
+    expect(editor.getByText(/dedicated Dashlane account/)).toHaveTextContent(
+      /encoded master password/,
+    );
+    expect(editor.getByText(/dcli devices register/)).toBeVisible();
+    const keys = editor.getByLabelText("Service device keys");
+    expect(keys).toHaveAttribute("type", "password");
+    await user.type(editor.getByLabelText("Name"), team.name);
+    await user.type(keys, "not-a-device-key");
+    const add = editor.getByRole("button", { name: "Add provider" });
+    await user.click(add);
+    expect(editor.getByRole("alert")).toHaveTextContent(/dls_/);
+    expect(changes).toEqual([]);
+    await user.clear(keys);
+    await user.type(keys, "dls_fake_example");
+    await user.click(editor.getByRole("checkbox", { name: "First" }));
+    expect(editor.getByText(/all Dashlane login names/)).toHaveTextContent(
+      /Each submission needs your approval/,
+    );
+    await user.click(add);
+    expect(changes).toEqual([
+      {
+        op: "save_provider",
+        epoch: data.epoch,
+        provider: { ...team, id: "" },
+        values: { token: "dls_fake_example" },
+      },
+    ]);
+    expect(keys).toHaveValue("");
+  });
+
+  it("offers only advertised connections and tests Dashlane without linking an item", async () => {
+    const { user, setOverview, browse, changes } = openVault({
+      ...data,
+      providers: [],
+      available: [dashlane],
+    });
+    expect(
+      await screen.findByRole("button", { name: "Connect Dashlane" }),
+    ).toBeVisible();
+    expect(screen.queryByText(/1Password/)).toBeNull();
+    setOverview({ ...mixed, providers: [team], available: [dashlane] });
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    const test = await screen.findByRole("button", { name: "Test connection" });
+    expect(screen.getByLabelText("Search Dashlane items")).toBeVisible();
+    expect(screen.queryByText(/Connect Dashlane|1Password/)).toBeNull();
+    await user.click(test);
+    expect(await screen.findByText("Connection successful")).toBeVisible();
+    expect(browse.mock.calls.map(([body]) => body)).toEqual([
+      { ...provider, id: team.id, browse: { action: "vaults" } },
+      { ...provider, id: team.id, browse: { action: "test" } },
+    ]);
+    await user.click(screen.getByRole("button", { name: "Add item" }));
+    expect(screen.queryByLabelText("Source")).toBeNull();
+    expect(changes).toEqual([]);
+  });
+
+  it("filters a mixed catalog by provider and reads only the expanded Dashlane login’s fields", async () => {
+    const { user, browse, changes } = openVault(mixed);
+    browse.mockImplementation(({ id, browse }) => {
+      if (browse.action === "vaults")
+        return Promise.resolve(
+          entries(id === team.id ? teamVault : engineering),
+        );
+      if (browse.action === "items")
+        return Promise.resolve(entries(id === team.id ? dashboard : cloud));
+      return Promise.resolve(
+        Response.json({
+          entries: [
+            { id: "username", label: "Team email", kind: "email" },
+            { id: "password", label: "Team password", kind: "password" },
+            { id: "otp", label: "Team code", kind: "otp" },
+          ],
+        }),
+      );
+    });
+    const login = await screen.findByRole("button", { name: dashboard.label });
+    expect(
+      await screen.findByRole("button", { name: cloud.label }),
+    ).toBeVisible();
+    expect(login).toHaveTextContent("Dashlane · Team");
+    expect(screen.getByText("1Password · Work · Engineering")).toBeVisible();
+    await user.type(
+      screen.getByLabelText("Search 1Password and Dashlane items"),
+      "DASHLANE",
+    );
+    expect(screen.queryByRole("button", { name: cloud.label })).toBeNull();
+    expect(browse).toHaveBeenCalledTimes(4);
+    await user.click(login);
+    expect(await screen.findByText("Team email")).toBeVisible();
+    expect(screen.getByText("Team password")).toBeVisible();
+    expect(screen.getByText("Team code")).toBeVisible();
+    expect(browse.mock.calls.at(-1)?.[0]).toEqual({
+      ...provider,
+      id: team.id,
+      browse: { action: "fields", vault: teamVault.id, item: dashboard.id },
+    });
+    expect(document.body).not.toHaveTextContent(dashboard.id);
+    expect(changes).toEqual([]);
+  });
+
+  it("drops malformed Dashlane entries without hiding healthy 1Password results", async () => {
+    const { browse } = openVault(mixed);
+    browse.mockImplementation(({ id, browse }) => {
+      if (browse.action === "vaults")
+        return Promise.resolve(
+          entries(id === team.id ? teamVault : engineering),
+        );
+      return Promise.resolve(
+        entries(id === team.id ? { ...dashboard, id: itemId } : cloud),
+      );
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Dashlane/);
+    expect(
+      await screen.findByRole("button", { name: cloud.label }),
+    ).toBeVisible();
+    expect(screen.queryByText(dashboard.label)).toBeNull();
   });
 
   it("tests a saved 1Password connection separately from live lookup", async () => {
@@ -704,11 +857,11 @@ describe("Vault", () => {
     });
   });
 
-  it("offers only local and Bitwarden sources when adding an item alongside 1Password", async () => {
+  it("offers only local and Bitwarden sources alongside both live catalogs", async () => {
     const { user } = openVault({
-      ...connected,
+      ...mixed,
       providers: [
-        ...connected.providers,
+        ...mixed.providers,
         {
           id: "bw",
           kind: "bw",
@@ -718,7 +871,7 @@ describe("Vault", () => {
           fields: [],
         },
       ],
-      provider_states: { ...connected.provider_states, bw: "ready" },
+      provider_states: { ...mixed.provider_states, bw: "ready" },
     });
     await user.click(await screen.findByRole("button", { name: "Add item" }));
     const editor = within(screen.getByRole("dialog", { name: "Add item" }));
