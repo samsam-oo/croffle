@@ -292,13 +292,15 @@ Caddy stack with an isolated engine network instead.
    in front.
 2. Install the browser's seccomp profile once on the host **where Dokploy
    runs Docker Compose**. Compose reads this file before creating the
-   container. These commands copy it from the public browser image
-   without starting it. No checkout or second Compose file is needed.
+   container. These commands copy it from the browser image without
+   starting it. No checkout or second Compose file is needed. If package
+   access is restricted, run `docker login ghcr.io` once on the host
+   that pulls the image. Keep registry tokens out of Compose.
 
    ```sh
    (
      set -eu
-     image=ghcr.io/samsam-oo/croffle-engine:browser-ca7fd76ed7
+     image=ghcr.io/samsam-oo/croffle-browser:preview-ca7fd76ed7
      docker pull "$image"
      tmp=$(mktemp -d)
      trap 'if [ -n "${cid:-}" ]; then docker rm -v "$cid"; fi; rm -rf "$tmp"' EXIT
@@ -316,7 +318,7 @@ Caddy stack with an isolated engine network instead.
 3. In **Environment**, set `CROFFLE_ENGINE_IMAGE` to
    `ghcr.io/samsam-oo/croffle-engine:preview-ca7fd76ed7` for both `engine`
    and `ai-clis`. Leave `CROFFLE_BROWSER_IMAGE` unset to use the matching
-   public `ghcr.io/samsam-oo/croffle-engine:browser-ca7fd76ed7` image.
+   `ghcr.io/samsam-oo/croffle-browser:preview-ca7fd76ed7` image.
    Older previews such as `preview-7af502fffa` don't support direct
    Traefik ingress. Set `CROFFLE_DOMAIN` to one bare
    DNS hostname, e.g. `engine.example.com` (no scheme or port). The
