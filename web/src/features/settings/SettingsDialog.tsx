@@ -210,24 +210,25 @@ const PAGES: readonly {
     items: [
       {
         id: "vault-items",
-        title: "Vault items",
+        title: "Items",
         keywords:
-          "secret password login file otp ssh api key autofill temporary access item type custom fields",
+          "vault secret password login file otp ssh api key autofill temporary access item type custom fields",
       },
       {
         id: "vault-security",
-        title: "Vault security",
-        keywords: "emergency lock unlock rotate key protected browser sessions",
+        title: "Security",
+        keywords:
+          "vault emergency lock unlock rotate key protected browser sessions",
       },
       {
         id: "vault-providers",
-        title: "Vault providers",
-        keywords: "1password bitwarden keychain hashicorp references",
+        title: "Providers",
+        keywords: "vault 1password bitwarden keychain hashicorp references",
       },
       {
         id: "vault-activity",
-        title: "Vault activity",
-        keywords: "usage log history",
+        title: "Activity",
+        keywords: "vault usage log history",
       },
     ],
   },
