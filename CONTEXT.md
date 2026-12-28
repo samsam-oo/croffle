@@ -30,12 +30,15 @@ tied to a single bot: one node holds separate sessions for several bots.
 ## Current status
 
 - **[Vault and secure forms](README.md#vault-and-secure-forms)** (proposed
-  [0237](docs/adr/0237-vault-and-secure-forms.md) and
-  [0238](docs/adr/0238-vault-lock-and-browser-approvals.md)): Settings →
-  Vault manages items, templates, provider references, grants, a persistent
-  lock, Vault key rotation and optional passkey approval per workspace.
-  The passkey approves actions in croffle, not
-  sign-in at a site. Secure forms need the original workspace's default
+  [0237](docs/adr/0237-vault-and-secure-forms.md),
+  [0238](docs/adr/0238-vault-lock-and-browser-approvals.md) and
+  [0240](docs/adr/0240-vault-provider-browsing-and-device-approval.md)):
+  Settings → Vault manages items, provider references, grants, a persistent
+  lock and Vault key rotation per workspace. Add item starts with Login;
+  Item type selects the initial fields. Upgrading removes reusable templates
+  but preserves each item's fields. Paired devices approve actions without
+  a second factor. Upgrading removes Vault passkey registrations.
+  Secure forms need the original workspace's default
   browser. In a private direct chat, `/secrets` can submit a same-origin
   HTTPS form without saving anything to Vault. Scheduled prompts need
   an explicit automatic grant. The tool returns a status, not the values.
@@ -47,8 +50,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   Non-isolated Compose offers installed `op` and `bws` readers by default
   ([0239](docs/adr/0239-one-cli-installer.md), proposed). `bw` requires
   explicit configuration and an authenticated profile. Readers resolve
-  references on demand, not by sync. See [limits](docs/security.md#vault-and-secure-forms);
-  live providers, passkeys and site sign-ins are unverified.
+  references on demand, not by sync. Users can test a saved 1Password
+  connection and, unless restricted by an exact allowlist, browse live
+  metadata to select field references. Bots search authorized saved
+  names for one origin, not provider inventories. See
+  [limits](docs/security.md#vault-and-secure-forms); live providers and
+  site sign-ins are unverified.
 
 - **Dokploy** (proposed [0230](docs/adr/0230-direct-traefik-ingress-on-dokploy.md)):
   the [Raw Compose file](deploy/dokploy/compose.yaml) routes through
@@ -3324,6 +3331,7 @@ These items are not decided. Do not treat any of them as a requirement.
 |---|---|---|
 | Vault and secure forms | proposed | Owner direction, 2026-12-28 ([0237](docs/adr/0237-vault-and-secure-forms.md)): work without a running PC, never sync external stores, and allow a secure request with no save control or optional saving by consent. Routes, limits and approval details are draft choices. |
 | Vault lock and browser approvals | proposed | [0238](docs/adr/0238-vault-lock-and-browser-approvals.md): protect a bot's default browser even after a one-time submission, require approval beyond reads, lock per workspace and rotate the Vault key separately from the engine key. |
+| Vault provider browsing and device approval | proposed | [0240](docs/adr/0240-vault-provider-browsing-and-device-approval.md): let paired users find 1Password fields on demand without importing entries. Replace reusable templates with per-item fields. Remove Vault passkey approval, not the lock, grants or per-use consent. Amends 0237 and 0238. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |

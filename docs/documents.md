@@ -26,8 +26,9 @@
   for Dream in [ADR 0160](adr/0160-nightly-dream.md) and
   [ADR 0164](adr/0164-dream-evidence-and-ideas.md),
   for `/ask` in [ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md),
-  for `/secrets` in [ADR 0237](adr/0237-vault-and-secure-forms.md)
-  and [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md),
+  for `/secrets` in [ADR 0237](adr/0237-vault-and-secure-forms.md),
+  [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md) and
+  [ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md),
   and for `/manage` in
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
   permission per bot in
@@ -1703,15 +1704,18 @@ browser is required for submission. Never supply credentials, provider
 references or example values. For example:
 
 ```text
-/secrets {"op":"search","origin":"https://login.example.com"}
+/secrets {"op":"search","origin":"https://login.example.com","query":"work"}
 /browser {"type":"snapshot"}
 /secrets {"op":"request","origin":"https://login.example.com","title":"Sign in","fields":[{"id":"password","label":"Password","kind":"password","target":"password"}],"allow_save":false}
 ```
 
 - `search` returns `items` with `id`, `name`, `fields` and `approval`
   for entries granted to this bot at this exact HTTPS origin (no path,
-  trailing slash or default port). It never queries a remote inventory
-  or returns values. An edit to an item or its provider changes the
+  trailing slash or default port). Optional `query` filters those saved
+  display names case-insensitively. Omit it to see all eligible items.
+  Expired grants don't count. A linked item also needs its provider's
+  grant. Search never contacts a provider or returns its inventory,
+  references or values. An edit to an item or its provider changes the
   item ID. Scheduled searches require Computer use on Auto and return
   only automatic items.
 - For `request`, take a fresh default-browser snapshot in this turn.
@@ -1727,7 +1731,7 @@ references or example values. For example:
   `otp`, `api_key`, `ssh_key` or `custom`, not `file`.
 - In an interactive turn the user can enter values once or approve one
   use of an eligible item with matching field IDs and kinds. A suggested
-  match isn't consent. No saved item or template is needed.
+  match isn't consent. Manual entry needs no saved item.
   If `allow_save` is absent or false, there is **no save option** and
   the engine rejects saving. `true` permits opt-in for manual entries
   only. Mark codes as `otp`: those fields are excluded. Saving after

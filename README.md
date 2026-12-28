@@ -1554,10 +1554,11 @@ details and delete entries, but not edit them. Lock doesn't recall work
 already sent or sign you out. Use the site's own controls to revoke
 sessions. Choose **Unlock** to resume; request a new form if needed.
 
-**To reuse a credential**, open Settings → Vault → Add item. Start with
-Login, API key, SSH key, File, Secure note, One-time password, Custom or
-a template you make. Templates describe fields, not values. Use nonsecret
-names, field IDs and labels: eligible item metadata can reach the AI.
+**To reuse a credential**, open Settings → Vault → **Add item**.
+Leave **Item type** on **Login** for a username and password. For other
+credentials, choose API key, SSH key, File, Secure note, One-time password
+or **Custom**. The type sets the starting fields for this item. Use
+nonsecret names, field IDs and labels: eligible item metadata can reach the AI.
 For a built-in one-time password enter the Base32 setup secret, not
 today's code (six digits, SHA-1, 30 seconds). Files are for storage only.
 You can't read back or export saved values. Keep a separate recovery copy.
@@ -1593,21 +1594,16 @@ at the sites or the engine's other data. Confirm the rotation, then
 check the key version. Have the operator [back up the data and engine
 key](docs/security.md#vault-key-rotation-and-recovery) first.
 
-**Optional passkey.** In Settings → Vault → Passkeys, choose **Add
-passkey** in a paired browser on an HTTPS domain or localhost, not an IP
-address. One passkey covers the workspace. Keep access to it and to that
-exact croffle address, including the port. You'll need both to:
+**Used item templates?** The upgrade removes reusable templates. Saved
+items keep their fields, values and provider references. You don't need
+to recreate them.
 
-- approve an interactive submission, even without saving;
-- create or edit an item with automatic submission enabled, or add a bot
-  to an existing provider;
-- unlock Vault, rotate its key or remove the passkey.
-
-It doesn't lock all edits or prompt again for each use of an existing
-automatic grant. It approves actions **in croffle**, not sign-in to
-croffle or a website. Taking control of the bot's browser doesn't forward
-a site's passkey prompt to your device. Use a paired mobile or desktop
-browser if the app doesn't support WebAuthn.
+**Upgrading from Vault passkey approval?** The upgrade removes the
+registration from croffle. There's no second factor for Vault actions.
+Any paired device in your workspace can unlock Vault, rotate the key,
+change grants and approve submissions. Review paired devices and revoke
+any you don't trust before upgrading. The lock state and existing grants
+don't change.
 
 **External providers.** By default, non-isolated Compose and Dokploy
 offer 1Password (`op`) and Bitwarden Secrets Manager (`bws`) when installed.
@@ -1617,18 +1613,38 @@ needs an operator-provisioned, authenticated profile and exact allowlist.
 engine or a trusted standalone node controls what's offered. Installation
 doesn't connect an account. In Settings → Vault → Vault providers,
 choose **Add provider**, check its location, enter the required credentials
-and grant access to the intended bots. Choose it as the item's **Source**.
-Enter one explicit reference per field, **not the value**, for example
-`op://Work/Example/password` for 1Password. Both the provider and item
-must allow the bot. A node reader also needs to be online and allow that bot.
-
-croffle stores your connection credentials and references encrypted.
-It doesn't list, import, sync or cache your provider's entries. It resolves
-only requested fields at use time, with no offline fallback. Engine readers
+and grant access to the intended bots. Save the provider. Engine readers
 are available only to the original workspace.
-**Ready** means the last lookup worked, not that a credential is still
-valid. [Provider status](docs/security.md#external-vault-providers)
-doesn't test your account in the background.
+
+**Link a 1Password item:**
+
+1. Use a service account token limited to the vaults you need. On the
+   saved provider, choose **Test connection**. Success doesn't guarantee
+   access to a particular field. A node reader must be online and allow
+   a bot granted access to this provider.
+2. Choose **Browse 1Password**, select a vault, search its items by title
+   and open one item. Your paired device sees names and field labels,
+   not values. The [reader host](docs/security.md#external-vault-providers)
+   may see the entire selected item while finding its fields.
+3. Pick the fields to link. In the item editor check the references,
+   give the item a nonsecret name, review the website origin, bot access
+   and approval setting, then save. Picking fields alone grants nothing.
+
+**To link manually**, choose the provider as the item's **Source** and
+enter one reference per field, **not the value**, for example
+`op://Work/Example/password`. Use this for other readers too, with their
+[reference formats](docs/security.md#external-vault-providers). If your
+operator set an exact 1Password allowlist, you can test the connection
+but can't browse. Enter the exact allowed references instead. Manual
+entry also works when a list is too large to browse.
+
+Both the provider and item must allow the bot. A node reader must also
+allow that bot. The bot can search eligible saved item names for the
+exact origin, not your 1Password inventory. croffle encrypts connection
+credentials and saved references. It doesn't import, sync or cache
+provider entries. It resolves references at use time with no offline
+fallback. **Ready** reflects a recent success, not a background check
+or a guarantee that a credential is still valid.
 
 **To rotate provider credentials**, add a provider with the new credentials.
 Grant the intended bots access and move each linked item to it, re-entering
@@ -1637,7 +1653,7 @@ connection and revoke its credentials at the source.
 
 See [security limits](docs/security.md#vault-and-secure-forms) and
 [the bot's instructions](docs/documents.md#agent-tool-secrets). Live
-provider access, passkeys and real site sign-ins are unverified.
+provider access and real site sign-ins are unverified.
 
 #### Settings
 
@@ -1648,8 +1664,8 @@ to jump to a setting by name.
 - **General** has Appearance, Privacy, Notifications, and Helper model.
 - **AI Accounts** is where you sign in to your AI providers.
 - **Integrations** has MCP servers, Apps, and App provider on one page.
-- **[Vault](#vault-and-secure-forms)** has items, templates, providers,
-  passkeys and recent activity. Edits take effect when you save them.
+- **[Vault](#vault-and-secure-forms)** has items, providers,
+  lock controls and recent activity. Edits take effect when you save them.
 - **Bots** shows up to six bots based on recent and frequent chats.
   "Show more" lists the rest in place; "Show less" hides them again.
 - **Connections** includes Nodes, Devices, Channels and Server where available.
