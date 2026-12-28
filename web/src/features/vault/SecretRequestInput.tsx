@@ -44,13 +44,13 @@ function readFile(input: HTMLInputElement, onChange: ValueProps["onChange"]) {
     input.reportValidity();
     return;
   }
-  input.setCustomValidity("Wait for the file to finish loading.");
+  input.setCustomValidity("Loading file…");
   const reader = new FileReader();
   reader.onloadend = () => {
     if (!input.isConnected || input.files?.[0] !== file) return;
     const result = reader.result;
     if (typeof result !== "string") {
-      input.setCustomValidity("Could not read this file.");
+      input.setCustomValidity("Couldn’t read file.");
       input.reportValidity();
       return;
     }

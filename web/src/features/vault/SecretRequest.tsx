@@ -173,19 +173,16 @@ function RequestNotice({
 }: PromptProps & { readonly initiallyOpen: boolean }) {
   const [review, setReview] = useState(initiallyOpen);
   return (
-    <div
-      className="
-        mx-auto mb-2 flex w-full thread-width min-w-0 items-center gap-2
-        rounded-xl bg-muted p-2
-      "
-    >
-      <LockKeyhole className="size-4 shrink-0" aria-hidden="true" />
-      <p className="min-w-0 flex-1 text-sm font-medium" role="status">
+    <div className="mx-auto mb-2 w-full thread-width">
+      <p className="sr-only" role="status">
         Secure form requested
       </p>
       <Dialog open={review} onOpenChange={setReview}>
         <DialogTrigger asChild>
-          <Button size="sm">Open form</Button>
+          <Button size="sm">
+            <LockKeyhole className="size-4" aria-hidden="true" />
+            Open form
+          </Button>
         </DialogTrigger>
         {review && (
           <RequestForm
@@ -212,7 +209,8 @@ function RequestForm({
 }: PromptProps & { readonly onDismiss: () => void }) {
   const wide = useWide();
   const destination = useId();
-  const permission = useId();
+  const account = useId();
+  const consequence = useId();
   const [itemId, setItemId] = useState("");
   const [values, setValues] = useState<ReadonlyMap<string, string>>(
     () => new Map<string, string>(),
@@ -292,7 +290,9 @@ function RequestForm({
       active.current = null;
       setBusy(false);
       setProblem(
-        "Could not complete this request. Check the form and try again.",
+        action === "cancel"
+          ? "Couldn’t cancel. Try again."
+          : "Submission unconfirmed. Check the site before retrying.",
       );
     }
   }
@@ -313,17 +313,25 @@ function RequestForm({
         <DialogTitle>
           <bdi>{request.title}</bdi>
         </DialogTitle>
-        <p className="text-sm text-muted-foreground">
-          From <bdi className="font-medium text-foreground">{name}</bdi>
-        </p>
-        <p id={destination} dir="ltr" className="text-sm font-semibold">
-          <LockKeyhole className="inline size-4" aria-hidden="true" /> To:{" "}
-          <bdi dir="ltr" className="font-mono">
-            {request.origin}
-          </bdi>
-        </p>
-        <DialogDescription>
-          The bot can act as you while signed in.
+        <DialogDescription
+          dir="ltr"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1"
+        >
+          <bdi>{name}</bdi>
+          <span
+            className="
+              flex min-w-0 items-start gap-1 font-mono font-semibold
+              text-foreground
+            "
+          >
+            <LockKeyhole
+              className="mt-0.5 size-4 shrink-0"
+              aria-hidden="true"
+            />
+            <bdi id={destination} dir="ltr">
+              {request.origin}
+            </bdi>
+          </span>
         </DialogDescription>
       </DialogHeader>
       <form
@@ -346,7 +354,11 @@ function RequestForm({
                 key={item.id}
                 type="radio"
                 name="source"
-                label={<bdi>{item.name}</bdi>}
+                label={
+                  <bdi id={item === selected ? account : undefined}>
+                    {item.name}
+                  </bdi>
+                }
                 badge={
                   index === 0 ? (
                     <span className="text-xs text-muted-foreground">
@@ -375,7 +387,7 @@ function RequestForm({
         )}
         {busy ? (
           <p role="status" className="text-sm text-muted-foreground">
-            Processing request…
+            Processing…
           </p>
         ) : manual ? (
           request.fields.map((field) => (
@@ -391,14 +403,9 @@ function RequestForm({
               }}
             />
           ))
-        ) : selected ? (
-          <p id={permission} className="text-sm wrap-anywhere">
-            Use <bdi className="font-medium">{selected.name}</bdi> for this
-            request only.
-          </p>
         ) : choices.length === 0 ? (
           <p role="alert" className="text-sm text-destructive">
-            This Vault item is no longer available.
+            Vault item unavailable.
           </p>
         ) : null}
         {!busy && canSave && (
@@ -424,10 +431,16 @@ function RequestForm({
             >
               Field details
             </summary>
-            <ul className="flex flex-col gap-2 py-1">
+            <p id={consequence}>The bot can act as you while signed in.</p>
+            <ul className="flex flex-col gap-1 py-1">
               {request.fields.map(({ id, label, target }) => (
                 <li key={id}>
-                  <bdi className="font-medium">{label}</bdi>
+                  <bdi className="font-medium">{label}</bdi>{" "}
+                  <span aria-hidden="true">→</span>
+                  <span className="sr-only">to site field</span>{" "}
+                  <bdi dir="ltr" className="font-mono">
+                    {target}
+                  </bdi>
                   {selected && (
                     <p>
                       Vault:{" "}
@@ -444,12 +457,6 @@ function RequestForm({
                       )
                     </p>
                   )}
-                  <p>
-                    Site field:{" "}
-                    <bdi dir="ltr" className="font-mono">
-                      {target}
-                    </bdi>
-                  </p>
                 </li>
               ))}
             </ul>
@@ -472,7 +479,11 @@ function RequestForm({
           </Button>
           <Button
             aria-describedby={
-              selected ? `${destination} ${permission}` : destination
+              selected
+                ? `${destination} ${account} ${consequence}`
+                : manual && !busy
+                  ? `${destination} ${consequence}`
+                  : destination
             }
             disabled={!complete || busy}
             onClick={() => {

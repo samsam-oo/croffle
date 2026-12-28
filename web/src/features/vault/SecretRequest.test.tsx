@@ -78,12 +78,10 @@ function nextPoll() {
 async function review() {
   const dialog = await screen.findByRole("dialog", { name: request.title });
   const panel = within(dialog);
-  expect(
-    panel.getByText((text) => text.includes(request.origin)),
-  ).toBeVisible();
+  expect(panel.getByText(chat.name)).toBeVisible();
+  expect(panel.getByText(request.origin)).toBeVisible();
   return {
     user: userEvent.setup(),
-    dialog,
     panel,
     submit: panel.getByRole("button", { name: /^(Submit to site|Use once)$/ }),
   };
@@ -208,12 +206,16 @@ describe("private secure forms", () => {
     const bot = { id: chat.bot, name: chat.name, sessionId: chat.session };
     const drafts = new Map([[chat.session, "unfinished note"]]);
     render(<Conversation engine={engine} bot={bot} drafts={drafts} />);
-    const { user, dialog, panel, submit } = await review();
-    expect(dialog).toHaveTextContent(`From ${chat.name}`);
-    expect(dialog).toHaveTextContent(/bot can act as you while signed in/i);
+    const { user, panel, submit } = await review();
+    expect(submit).toHaveAccessibleDescription(
+      `${request.origin} The bot can act as you while signed in.`,
+    );
     expect(panel.getByText(field.target)).not.toBeVisible();
     await user.click(panel.getByText("Field details"));
     expect(panel.getByText(field.target)).toBeVisible();
+    expect(
+      panel.getByText(/bot can act as you while signed in/i),
+    ).toBeVisible();
     expect(panel.queryByText(/save|vault/i)).toBeNull();
     expect(panel.queryByRole("checkbox")).toBeNull();
     const input = panel.getByLabelText(field.label);
@@ -224,7 +226,6 @@ describe("private secure forms", () => {
     expect(input).not.toHaveAttribute("value");
     await user.keyboard("{Enter}");
     expect(posts).toEqual([]);
-    expect(submit).toHaveAccessibleDescription(`To: ${request.origin}`);
     await user.click(submit);
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -345,7 +346,7 @@ describe("private secure forms", () => {
     await user.click(suggested);
     expect(submit).toHaveAccessibleName("Use once");
     expect(submit).toHaveAccessibleDescription(
-      /Work account for this request only/,
+      `${request.origin} ${item.name} The bot can act as you while signed in.`,
     );
     expect(posts).toEqual([]);
     await user.click(submit);
@@ -421,7 +422,9 @@ describe("private secure forms", () => {
     expect(screen.getByRole("checkbox")).not.toBeChecked();
     expect(
       screen.getByRole("button", { name: "Submit to site" }),
-    ).toHaveAccessibleDescription(`To: ${pending.origin}`);
+    ).toHaveAccessibleDescription(
+      `${pending.origin} The bot can act as you while signed in.`,
+    );
     fireEvent.change(next, { target: { value: "discard" } });
     fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
     await nextPoll();
