@@ -461,7 +461,9 @@ describe("Vault", () => {
     await user.click(consoleItem);
     expect(await screen.findByText("Account name")).toBeVisible();
     expect(screen.getByText("Security code")).toBeVisible();
-    expect(screen.getByText("otp")).toBeVisible();
+    const code = within(screen.getByTitle("One-time password"));
+    expect(code.getByRole("term")).toHaveTextContent("Security code");
+    expect(code.getByRole("definition")).toHaveTextContent("One-time password");
     expect(screen.queryByText(/field1|field2|op:\/\//)).toBeNull();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByLabelText("Website origin")).toBeNull();

@@ -1,4 +1,15 @@
-import { ChevronRight } from "lucide-react";
+import {
+  ChevronRight,
+  EyeOff,
+  File,
+  KeyRound,
+  Link,
+  Lock,
+  Mail,
+  Timer,
+  Type,
+  UserRound,
+} from "lucide-react";
 import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import {
@@ -16,7 +27,7 @@ import type {
   Provider,
   VaultOverview,
 } from "./api";
-import { liveKinds, providerName } from "./schema";
+import { kinds, liveKinds, providerName } from "./schema";
 
 type ReaderState = VaultOverview["provider_states"][string] | undefined;
 
@@ -178,6 +189,19 @@ function loadInventory(
   dispatch();
 }
 
+const fieldIcons = {
+  text: Type,
+  email: Mail,
+  url: Link,
+  password: Lock,
+  concealed: EyeOff,
+  otp: Timer,
+  api_key: KeyRound,
+  ssh_key: KeyRound,
+  file: File,
+  custom: Type,
+};
+
 function Fields({
   browse,
   provider,
@@ -219,17 +243,25 @@ function Fields({
       </p>
     );
   return (
-    <dl
-      className="
-        grid items-baseline justify-start gap-x-4 gap-y-1 text-sm wrap-anywhere
-      "
-    >
-      {fields.map(({ id, label, kind }) => (
-        <div key={id} className="contents">
-          <dt>{label}</dt>
-          <dd className="col-start-2 text-xs text-muted-foreground">{kind}</dd>
-        </div>
-      ))}
+    <dl className="flex flex-col gap-2 text-sm text-foreground">
+      {fields.map(({ id, label, kind }) => {
+        const Icon =
+          kind === "text" && (id === "username" || /^username$/i.test(label))
+            ? UserRound
+            : fieldIcons[kind];
+        return (
+          <div key={id} title={kinds[kind]}>
+            <dt className="flex items-start gap-2">
+              <Icon
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+              />
+              <bdi className="wrap-anywhere">{label}</bdi>
+            </dt>
+            <dd className="sr-only">Type: {kinds[kind]}</dd>
+          </div>
+        );
+      })}
     </dl>
   );
 }
@@ -322,7 +354,7 @@ export function LiveProviderItems({
             />
           </Button>
           {open && (
-            <div className="mb-2 ml-2 min-w-0 border-l border-border pl-3">
+            <div className="mb-2 ml-2 min-w-0 border-l border-border/60 pl-3">
               <Fields
                 browse={browse}
                 provider={provider}
