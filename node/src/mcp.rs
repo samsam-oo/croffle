@@ -30,7 +30,7 @@
 //! `browser` drives the own, persistent browser of the bot `bot_id`, which
 //! the engine alone chooses. It is likewise advertised and run only when the
 //! operator configured it; see the `browser` module. [`handle_browser`]
-//! answers calls of this one tool without a node link or scopes.
+//! also answers a private form operation, never offered on the node link.
 //!
 //! Tool text is limited to 12 KiB and the whole response to 32 KiB; error
 //! messages are fixed strings. Only a successful `computer_observe` capture
@@ -106,8 +106,8 @@ pub async fn handle(
 }
 
 /// Answers one JSON-RPC request with the `id` 1 for the default browser:
-/// only `tools/call` of the `browser` tool exists here, whatever else a node
-/// offers. The caller limits the length of `request`.
+/// only browser commands and private form submissions exist here. The
+/// caller limits the length of `request`.
 pub async fn handle_browser(request: &[u8]) -> Response {
     const ID: u64 = 1;
     let answer = async {
@@ -117,7 +117,12 @@ pub async fn handle_browser(request: &[u8]) -> Response {
             return Err(Fault::Method);
         }
         match tool(&params)? {
-            ("browser", arguments) => browse(arguments).await,
+            ("browser", arguments) if request.len() <= 131_072 => browse(arguments, true).await,
+            ("submit_secrets", arguments) => Ok(Answer::tool(
+                browser::submit_secrets(arguments)
+                    .await
+                    .map(|()| String::new()),
+            )),
             _ => Err(UNKNOWN_TOOL),
         }
     };
@@ -558,7 +563,7 @@ async fn call(
                 Err(message) => Answer::failure(message),
             })
         }
-        "browser" => browse(arguments).await,
+        "browser" => browse(arguments, false).await,
         _ => {
             let action = computer::parse_observation(action(arguments)?).map_err(Fault::Params)?;
             let Some(driver) = driver else {
@@ -574,13 +579,13 @@ async fn call(
 }
 
 /// Runs one call of the browser tool.
-async fn browse(arguments: &Map<String, Value>) -> Result<Answer, Fault> {
+async fn browse(arguments: &Map<String, Value>, default_browser: bool) -> Result<Answer, Fault> {
     let (bot_id, action) = browser_arguments(arguments)?;
     let (kind, _) = computer::kind(action).map_err(Fault::Params)?;
     if !browser::configured() {
         return Ok(Answer::failure(NO_BROWSER));
     }
-    Ok(match browser::run(bot_id, action).await {
+    Ok(match browser::run(bot_id, action, default_browser).await {
         Ok((text, image)) => Answer::browsed(kind, text, image),
         Err(message) => Answer::failure(message),
     })
@@ -671,6 +676,21 @@ mod tests {
 
     fn root() -> Root {
         Root::new(".")
+    }
+
+    #[tokio::test]
+    async fn private_forms_are_not_node_tools_even_with_all_scopes() {
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "submit_secrets", "arguments": {
+                "bot_id": 1, "origin": "http://example.com", "inputs": [["id", "private-example"]]
+            }}
+        });
+        let refused = ask(ALL, request.clone(), None).await;
+        assert_eq!(refused["error"]["code"], -32602);
+        let answer = handle_browser(request.to_string().as_bytes()).await;
+        assert_eq!(parse(&answer.text)["result"]["isError"], true);
+        assert!(answer.image.is_empty() && !answer.text.contains("private-example"));
     }
 
     async fn ask(scopes: u32, request: Value, driver: Option<&Driver>) -> Value {

@@ -1,5 +1,5 @@
 //! The engine's default browser: the `browser` tool of [`crate::mcp`] and
-//! nothing else, served on a Unix socket instead of a node link. There is no
+//! private form submissions, served on a Unix socket instead of a node link. There is no
 //! pairing and no key; whoever can reach the socket may use every bot's
 //! browser, so the directory holding it is what keeps others out.
 //!
@@ -29,8 +29,9 @@ use crate::mcp::{self, Response};
 
 /// Where the engine expects the service.
 pub const SOCKET: &str = "/cache/croffle-browser/control.sock";
-/// Longest request, in bytes. Responses are shorter.
-pub const MAX_MESSAGE: usize = 131_072;
+/// Room for 128 KiB of private inputs even with six-byte JSON escapes.
+/// Ordinary browser requests still stop at 131072 bytes.
+pub const MAX_MESSAGE: usize = 800 * 1024;
 
 /// Most connections served at once; later ones wait in the backlog.
 const MAX_CONNECTIONS: usize = 32;

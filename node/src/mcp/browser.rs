@@ -6,7 +6,7 @@
 //! reach another bot. agent-browser keeps one background process per bot that
 //! owns that Chrome and closes it after [`IDLE_MS`] without a command.
 //!
-//! Each action is parsed onto a fixed list of agent-browser commands: no
+//! Each ordinary action is parsed onto a fixed list of agent-browser commands: no
 //! script, file, command-line flag, or profile can be chosen from outside.
 //! The commands, including any typed text, go to `agent-browser batch` over
 //! stdin and never appear in a process list. The child starts with a cleared
@@ -27,6 +27,13 @@
 //!
 //! A `confirm` or `prompt` dialog pauses its page. As on a desktop, pressing
 //! `Enter` accepts it and `Escape` dismisses it; `alert` closes by itself.
+//!
+//! Only the default browser supports private forms. [`forms`] uses a fixed
+//! function in an isolated world on Chrome's existing local connection, not
+//! `agent-browser eval`, which shares the page's JavaScript environment and
+//! broadcasts the command. The values never enter a CLI command or the DOM.
+
+mod forms;
 
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -141,8 +148,15 @@ const LAST_TAB: &str = "the last tab cannot be closed";
 const TOO_LARGE: &str = "the page is too large";
 const FAILED: &str = "the browser could not do that";
 
-/// One bot's turn: whether something has placed the pointer yet.
-type Turn = Arc<tokio::sync::Mutex<bool>>;
+/// Only the latest default-browser snapshot can authorize one private
+/// operation. No form entries are retained between calls.
+#[derive(Default)]
+struct State {
+    pointed: bool,
+    review: Option<forms::Review>,
+}
+
+type Turn = Arc<tokio::sync::Mutex<State>>;
 
 /// Commands of one bot run one at a time.
 static TURNS: Mutex<BTreeMap<i64, Turn>> = Mutex::new(BTreeMap::new());
@@ -154,10 +168,37 @@ pub(super) fn configured() -> bool {
 
 /// Runs one action in the browser of bot `bot_id`, starting it if needed.
 /// Returns the text and, for `frame` and `screenshot`, a JPEG.
-pub(super) async fn run(bot_id: i64, action: &Value) -> Result<(String, Vec<u8>), &'static str> {
-    let action = Action::parse(action)?;
+pub(super) async fn run(
+    bot_id: i64,
+    action: &Value,
+    default_browser: bool,
+) -> Result<(String, Vec<u8>), &'static str> {
+    let action = Action::parse(action, default_browser)?;
     let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
     browser.run(bot_id, &action, LIMIT).await
+}
+
+/// Service only. The same turn lock covers every action, including frames.
+pub(super) async fn submit_secrets(arguments: &Map<String, Value>) -> Result<(), &'static str> {
+    let (bot, origin, binding, inputs) = forms::submission(arguments)?;
+    let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
+    timeout(LIMIT, async {
+        let turn = turn(bot);
+        let mut state = turn.lock().await;
+        let review = forms::Review::claim(&mut state.review, binding)?;
+        browser.submit(bot, origin, inputs, review).await
+    })
+    .await
+    .map_err(|_| SLOW)?
+}
+
+fn turn(bot: i64) -> Turn {
+    TURNS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(bot)
+        .or_default()
+        .clone()
 }
 
 /// Closes every browser this node started, so Chrome saves its cookies.
@@ -181,7 +222,9 @@ pub(super) async fn close_all() {
 enum Action<'a> {
     /// `frame` and `screenshot`.
     Capture,
-    Snapshot,
+    Snapshot {
+        forms: bool,
+    },
     Read,
     Tabs,
     Tab(usize),
@@ -202,7 +245,7 @@ enum Action<'a> {
 }
 
 impl<'a> Action<'a> {
-    fn parse(action: &'a Value) -> Result<Self, &'static str> {
+    fn parse(action: &'a Value, default_browser: bool) -> Result<Self, &'static str> {
         let (kind, fields) = computer::kind(action)?;
         let allowed: &[&str] = match kind {
             "open" | "resume" | "new_tab" => &["url"],
@@ -223,7 +266,9 @@ impl<'a> Action<'a> {
         }
         Ok(match kind {
             "frame" | "screenshot" => Self::Capture,
-            "snapshot" => Self::Snapshot,
+            "snapshot" => Self::Snapshot {
+                forms: default_browser,
+            },
             "read" => Self::Read,
             "tabs" => Self::Tabs,
             "tab" => Self::Tab(
@@ -261,9 +306,11 @@ impl<'a> Action<'a> {
 }
 
 fn address(fields: &Map<String, Value>) -> Result<Url, &'static str> {
-    let url = fields
-        .get("url")
-        .and_then(Value::as_str)
+    web_url(fields.get("url").and_then(Value::as_str).ok_or(BAD_URL)?)
+}
+
+fn web_url(url: &str) -> Result<Url, &'static str> {
+    let url = Some(url)
         .filter(|url| url.len() <= MAX_URL)
         .and_then(|url| Url::parse(url).ok())
         .filter(|url| matches!(url.scheme(), "http" | "https"))
@@ -414,15 +461,13 @@ impl Browser {
         action: &Action<'_>,
         limit: Duration,
     ) -> Result<(String, Vec<u8>), &'static str> {
-        let turn = TURNS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(bot)
-            .or_default()
-            .clone();
+        let turn = turn(bot);
         timeout(limit, async {
-            let mut pointed = turn.lock().await;
-            self.perform(bot, action, &mut pointed).await
+            let mut state = turn.lock().await;
+            if !matches!(action, Action::Capture | Action::Read | Action::Tabs) {
+                state.review = None;
+            }
+            self.perform(bot, action, &mut state).await
         })
         .await
         .map_err(|_| SLOW)?
@@ -432,13 +477,13 @@ impl Browser {
         &self,
         bot: i64,
         action: &Action<'_>,
-        pointed: &mut bool,
+        state: &mut State,
     ) -> Result<(String, Vec<u8>), &'static str> {
         let commands = match action {
             Action::Capture => return self.capture(bot).await,
-            Action::Snapshot => {
-                let [page] = self.look(bot, json!(["snapshot", "-i"])).await?;
-                return Ok((page_text(&page, "origin", "snapshot"), Vec::new()));
+            Action::Snapshot { forms } => {
+                let page = self.snapshot(bot, *forms, &mut state.review).await?;
+                return Ok((page, Vec::new()));
             }
             Action::Read => {
                 // `read` alone does not start the browser; `tab list` does.
@@ -478,14 +523,14 @@ impl Browser {
             // inside the page.
             Action::Scroll(delta) => {
                 let wheel = json!(["mouse", "wheel", delta.to_string()]);
-                if *pointed {
+                if state.pointed {
                     vec![wheel]
                 } else {
                     vec![json!(["mouse", "move", CENTER.0, CENTER.1]), wheel]
                 }
             }
         };
-        let (_, state) = match (self.act(bot, commands).await, action) {
+        let (_, answer) = match (self.act(bot, commands).await, action) {
             (Err(DIALOG), Action::Press(key)) if key == "Enter" => {
                 self.act(bot, vec![json!(["dialog", "accept"])]).await?
             }
@@ -498,9 +543,9 @@ impl Browser {
             action,
             Action::Click(_) | Action::Pointer(..) | Action::Scroll(_)
         ) {
-            *pointed = true;
+            state.pointed = true;
         }
-        Ok((state.to_string(), Vec::new()))
+        Ok((answer.to_string(), Vec::new()))
     }
 
     /// Shows a tab that is at `url` without loading it again, the active one
@@ -830,7 +875,7 @@ mod tests {
     use super::*;
 
     fn parse(action: &Value) -> Result<Action<'_>, &'static str> {
-        Action::parse(action)
+        Action::parse(action, false)
     }
 
     #[test]
@@ -909,6 +954,8 @@ mod tests {
     fn rejects_other_malformed_actions() {
         for action in [
             json!({"type": "eval", "script": "1"}),
+            json!({"type": "submit_secrets"}),
+            json!({"type": "submit_secrets", "origin": "https://example.com", "inputs": [["id", "x"]]}),
             json!({"type": "open", "url": "https://example.com/", "profile": "/tmp"}),
             json!({"type": "snapshot", "selector": "body"}),
             json!({"type": "click", "ref": "#submit"}),
@@ -1041,7 +1088,7 @@ mod tests {
                 bot: i64,
                 action: Value,
             ) -> Result<(String, Vec<u8>), &'static str> {
-                let action = Action::parse(&action)?;
+                let action = Action::parse(&action, false)?;
                 self.browser.run(bot, &action, LIMIT).await
             }
 
@@ -1092,6 +1139,31 @@ mod tests {
                 })
             );
             assert!(image.is_empty());
+        }
+
+        #[tokio::test]
+        async fn private_submission_never_gives_inputs_to_the_cli_even_on_failure() {
+            let tabs = ok(
+                r#"{"tabs":[{"type":"page","active":true,"url":"https://other.example/","targetId":"abcdef0123456789abcdef0123456789"}]}"#,
+            );
+            let endpoint = ok(r#"{"cdpUrl":"ws://127.0.0.1:9222/devtools/browser/test"}"#);
+            let fake = Fake::new("", &[format!("[{tabs},{endpoint}]")]);
+            let inputs = json!([["account", "private-example"]]);
+            assert_eq!(
+                fake.browser
+                    .submit(
+                        112,
+                        "https://example.com",
+                        &inputs,
+                        forms::Review::fixture()
+                    )
+                    .await,
+                Err(FAILED)
+            );
+            assert_eq!(fake.input(1), json!([["tab", "list"], ["get", "cdp-url"]]));
+            for path in ["args", "env"] {
+                assert!(!fake.read(path).contains("private-example"));
+            }
         }
 
         #[tokio::test]
