@@ -173,7 +173,7 @@ function controlLabel({ control, settling }: BrowserState): string {
     case "none":
       return "View only";
     case "taking":
-      return "Waiting for the bot to finish its step";
+      return "Waiting for the bot";
     case "held":
       return settling ? "Waiting for the page" : "You have control";
     case "returning":
@@ -817,9 +817,9 @@ export function BrowserViewer({
         >
           {explainProtection ? (
             <p id={protectionId} className="text-muted-foreground">
-              Taking control permanently protects this browser. Only your
-              private chats and eligible schedules can use it. With Computer use
-              on Auto, the bot can use signed-in accounts without asking.
+              Taking control permanently limits this browser to your private
+              direct chats and eligible schedules. Computer use on Auto lets the
+              bot use signed-in accounts without asking.
             </p>
           ) : phase === "live" ? (
             <p
@@ -832,10 +832,10 @@ export function BrowserViewer({
             </p>
           ) : null}
           <p id={hintId} hidden={!held} className="text-muted-foreground">
-            The bot cannot use this browser until you return control.
+            The bot can’t use this browser.
             <span className="phone-stage:hidden">
               {" "}
-              Press Shift+Esc to return it.
+              Shift+Esc returns control.
             </span>
           </p>
           {noticeText}
