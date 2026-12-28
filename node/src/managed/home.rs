@@ -358,7 +358,8 @@ mod tests {
     async fn bot_import_checks_history_journals_and_protected_places_on_each_chunk() {
         let (_around, home) = home();
         let state = home.join(".openclaw/workspace/SOUL.md");
-        let root = root(&home, &[state.clone(), home.join("private")]);
+        let wal = home.join(".hermes/state.db-wal");
+        let root = root(&home, &[state.clone(), home.join("private"), wal.clone()]);
         for folder in ["Library", "private"] {
             put(home.join(folder).join("SOUL.md"));
             assert_eq!(list_bot_import(&root, folder, false).await, Err(PROTECTED));
@@ -384,7 +385,14 @@ mod tests {
             |history| read_bot_import_chunk(&root, ".hermes", "state.db", history, None, 0, 1);
         assert!(read_db(false).await.is_err());
         assert_eq!(read_db(true).await, Ok((vec![b's'], 6)));
-        put(home.join(".hermes/state.db-wal"));
+        // Even an empty WAL is off limits when the name holds pairing state.
+        fs::write(&wal, []).expect("empty WAL");
+        assert_eq!(
+            list_bot_import(&root, ".hermes", true).await,
+            Err("state.db has an active journal")
+        );
+        assert_eq!(read_db(true).await, Err("state.db has an active journal"));
+        put(wal);
         assert_eq!(read_db(true).await, Err("state.db has an active journal"));
     }
 
@@ -407,17 +415,25 @@ mod tests {
             .expect("open")
             .set_len(65 * 1024 * 1024)
             .expect("sparse padding");
-        let (bytes, _) = list_bot_import(&root, ".hermes", true)
-            .await
-            .expect("preview");
-        let manifest: Value = serde_json::from_slice(&bytes).expect("manifest");
-        let token = manifest["files"][0]["snapshot"].as_str().expect("token");
+        let journal = home.join(".hermes/state.db-journal");
+        fs::write(&journal, [0; 512]).expect("inactive PERSIST");
         refused(&root, ".hermes/state.db").await;
-        std::os::unix::fs::symlink(&db, home.join(".profile")).expect("settings link");
-        assert_eq!(
-            read_bot_import_chunk(&root, ".hermes", "state.db", true, Some(token), 0, 1).await,
-            Err(PROTECTED)
-        );
+        for (target, error) in [
+            (&journal, "state.db has an active journal"),
+            (&db, PROTECTED),
+        ] {
+            let (bytes, _) = list_bot_import(&root, ".hermes", true)
+                .await
+                .expect("preview");
+            let manifest: Value = serde_json::from_slice(&bytes).expect("manifest");
+            let token = manifest["files"][0]["snapshot"].as_str().expect("token");
+            std::os::unix::fs::symlink(target, home.join(".profile")).expect("settings link");
+            assert_eq!(
+                read_bot_import_chunk(&root, ".hermes", "state.db", true, Some(token), 0, 1).await,
+                Err(error)
+            );
+            fs::remove_file(home.join(".profile")).expect("remove link");
+        }
     }
 
     #[cfg(unix)]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Compact an oversized Hermes database for the existing SQLite history reader.
+//! Compact a large or journaled Hermes database for the SQLite history reader.
 //! The source is an already authorized handle; only a new in-memory database
 //! crosses the import boundary, never source pages, indexes or schema text.
 
@@ -19,11 +19,14 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CONTENT: i64 = 12 * 1024 * 1024;
 const PAGE_SIZE: usize = 4096;
 
-pub(super) fn preview(file: File) -> Result<Vec<u8>, &'static str> {
-    super::hermes_vfs::open(file)
-        .and_then(|source| project(source, MAX_BYTES / PAGE_SIZE))
-        // Even a schema error can contain private data.
-        .map_err(|_| "invalid Hermes database")
+pub(super) fn preview(file: File, wal: Option<File>) -> Result<Vec<u8>, &'static str> {
+    let deadline = Instant::now() + Duration::from_secs(85);
+    super::hermes_vfs::with_source(
+        file,
+        wal,
+        |source| restrict(source, deadline),
+        |source| compact(source, MAX_BYTES / PAGE_SIZE, deadline),
+    )
 }
 
 fn restrict(source: &mut Connection, deadline: Instant) -> rusqlite::Result<()> {
@@ -299,11 +302,9 @@ fn copy_chat(
     tx.commit()
 }
 
-fn project(mut source: Connection, pages: usize) -> rusqlite::Result<Vec<u8>> {
-    let deadline = Instant::now() + Duration::from_secs(85);
-    restrict(&mut source, deadline)?;
-    let session_fields = columns(&source, "PRAGMA main.table_xinfo(sessions)")?;
-    let fields = columns(&source, "PRAGMA main.table_xinfo(messages)")?;
+fn compact(source: &Connection, pages: usize, deadline: Instant) -> rusqlite::Result<Vec<u8>> {
+    let session_fields = columns(source, "PRAGMA main.table_xinfo(sessions)")?;
+    let fields = columns(source, "PRAGMA main.table_xinfo(messages)")?;
     let mut sessions = source.prepare(&session_query(&session_fields))?;
     let (metadata, visible) = message_query(&fields);
     // Never ORDER BY an unindexed id or group raw messages. Common Hermes
@@ -391,7 +392,16 @@ fn project(mut source: Connection, pages: usize) -> rusqlite::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use super::*;
+
+    fn project(mut source: Connection, pages: usize) -> rusqlite::Result<Vec<u8>> {
+        let deadline = Instant::now() + Duration::from_secs(85);
+        restrict(&mut source, deadline)?;
+        compact(&source, pages, deadline)
+    }
 
     fn fixture(sql: &str) -> Connection {
         let source = Connection::open_in_memory().expect("source");
@@ -412,6 +422,88 @@ mod tests {
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='croffle_preview_truncated')",
             [], |row| row.get(0)
         ).expect("omission marker")
+    }
+
+    fn handle(path: &Path) -> File {
+        File::from_std(fs::File::open(path).expect("read-only handle"))
+    }
+
+    fn messages(path: &Path, wal: Option<&Path>) -> String {
+        let image = preview(handle(path), wal.map(handle)).expect("preview");
+        read(&image)
+            .query_one(
+                "SELECT group_concat(content, '|' ORDER BY id) FROM messages",
+                [],
+                |row| row.get(0),
+            )
+            .expect("messages")
+    }
+
+    #[test]
+    fn retained_wal_includes_commits_but_not_a_flushed_uncommitted_tail()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let live = temp.path().join("live.db");
+        let log = temp.path().join("live.db-wal");
+        let db = temp.path().join("state.db");
+        let wal = temp.path().join("state.db-wal");
+        let writer = Connection::open(&live)?;
+        writer.execute_batch(
+            "PRAGMA page_size = 1024;
+             CREATE TABLE sessions(id TEXT PRIMARY KEY);
+             CREATE TABLE messages(session_id TEXT, role TEXT, content TEXT);
+             INSERT INTO sessions VALUES ('s');
+             INSERT INTO messages VALUES ('s','user','old');
+             PRAGMA journal_mode = WAL;
+             UPDATE messages SET content = 'edited';
+             INSERT INTO messages VALUES ('s','assistant','latest');",
+        )?;
+        let mut committed = fs::read(&log)?;
+        writer.execute_batch("BEGIN; UPDATE messages SET content = 'not committed';")?;
+        writer.cache_flush()?;
+        fs::copy(&live, &db)?;
+        fs::copy(&log, &wal)?;
+        drop(writer);
+        let main = fs::read(&db)?;
+        let retained = fs::read(&wal)?;
+        assert!(retained.starts_with(&committed));
+        assert_eq!(&retained[committed.len() + 4..committed.len() + 8], &[0; 4]);
+
+        assert_eq!(messages(&db, None), "old");
+        assert_eq!(messages(&db, Some(&wal)), "edited|latest");
+        assert_eq!(messages(&live, None), "edited|latest"); // Checkpointed on close.
+        assert_eq!(fs::read(&db)?, main);
+        assert_eq!(fs::read(&wal)?, retained);
+        assert!(!temp.path().join("state.db-shm").exists());
+
+        // SQLite alone would stop at the bad frame and silently omit 'latest'.
+        *committed.last_mut().expect("last committed frame") ^= 1;
+        fs::write(&wal, committed)?;
+        assert_eq!(
+            preview(handle(&db), Some(handle(&wal))),
+            Err("state.db has an active journal")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn restarted_wal_ignores_older_checkpointed_frames() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let db = temp.path().join("state.db");
+        let wal = temp.path().join("state.db-wal");
+        let writer = Connection::open(&db)?;
+        writer.execute_batch(
+            "PRAGMA page_size = 65536;
+             PRAGMA journal_mode = WAL;
+             CREATE TABLE sessions(id TEXT PRIMARY KEY);
+             CREATE TABLE messages(session_id TEXT, role TEXT, content TEXT);
+             INSERT INTO sessions VALUES ('s');
+             INSERT INTO messages VALUES ('s','user','old');
+             PRAGMA wal_checkpoint(RESTART);
+             UPDATE messages SET content = 'new';",
+        )?;
+        assert_eq!(messages(&db, Some(&wal)), "new");
+        Ok(())
     }
 
     #[test]
@@ -579,9 +671,8 @@ mod tests {
                 .expect("sessions");
             source.execute_batch(schema).expect("messages");
             drop(source);
-            let opened = std::fs::File::open(file.path()).expect("read-only handle");
             assert_eq!(
-                preview(File::from_std(opened)),
+                preview(handle(file.path()), None),
                 Err("invalid Hermes database")
             );
         }

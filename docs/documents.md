@@ -550,27 +550,39 @@ copy account settings, credentials or the shared USER profile.
 
 ### Hermes history
 
-Stop Hermes cleanly and keep it stopped during the load. Use a
-checkpointed `state.db`: all changes must already be in the database
-itself. If there's an active journal, let Hermes finish writing or use
-a session export. Don't delete journal files or copy the database alone
-from a running agent; recent messages may be missing.
+A write-ahead log (`state.db-wal`) can contain recent messages even
+after Hermes stops. Its presence doesn't tell you whether Hermes is
+running. Keep the database and its companion files together and avoid
+writing during import.
 
-- **Up to 64 MiB:** the whole database goes to the reviewing page,
-  including tables unrelated to chats. This is also the limit for files
-  you choose or drop manually, even in the desktop app.
-- **Over 64 MiB through 8 GiB:** update and restart the engine and node,
-  then choose the computer by name, turn on **Include chat history**
-  and choose **Load from node**. Alternatively, update and restart the
-  desktop app on the computer with Hermes, select the detected **Local**
-  bot, enable history and confirm **Load bot**.
-  The source computer prepares up to 64 MiB of recent conversations,
-  newest whole chats first, at most 512 chats and 50,000 messages.
-  Check for an incomplete preview warning. Titles and message content
-  can still include secrets; this isn't redaction.
-- **Missing a chat or over 8 GiB?** Use a smaller session export. If a
-  node preview expires, choose **Load from node** again. To import only
-  the profile, leave history off.
+- **Named node:** update and restart the engine and node. Choose the
+  computer by name, turn on **Include chat history** and choose **Load
+  from node**. If the preview expires, load again.
+- **Detected Local bot:** update and restart the desktop app on the
+  computer with Hermes, select the detected **Local** bot, enable history
+  and confirm **Load bot**.
+- **Manual selection or drop**, even on desktop: choose only a standalone,
+  checkpointed `state.db` up to 64 MiB. All committed changes must already
+  be in that file. The picker can't check for missing companion files.
+
+The first two options read `state.db` up to 8 GiB and include committed
+changes in a stable log up to 512 MiB. They don't need `state.db-shm`
+or modify the originals. The source prepares a compact preview for a
+database over 64 MiB or **at any size** with a nonempty log or a nonempty
+rollback journal that SQLite has marked inactive. The preview includes the newest
+whole chats first, up to 512 chats, 50,000 messages and 64 MiB. Otherwise
+the whole database transfers, including unrelated tables. Check for an
+incomplete preview warning. Message contents can still include secrets.
+
+**Journal error, even after closing Hermes?** A changing, incomplete,
+corrupt, oversized or unsafe log, or a rollback journal that may need
+recovery, blocks the read rather than silently skipping messages. Let
+writes finish and retry. Never delete journal files or copy `state.db`
+alone to bypass the error. If SQLite can read the source, use its backup
+API (for example, the SQLite shell's `.backup` command) to create a new,
+standalone `state.db` in a separate private folder. Never overwrite the
+original. For missing chats or a database beyond the limit, use a smaller
+session export. Leave history off to import only the profile.
 
 The preview isn't a backup. Even if all the chats fit in review, the
 selected content for **Create bot** must fit in 32 MiB of JSON including
@@ -669,7 +681,8 @@ requests a raw database up to 64 MiB, not a general directory read. Keep
 subdirectories in `path`, never in a hidden `folder`. Both the engine
 and node enforce the [import restrictions](security.md#bot-import).
 
-For a [large Hermes database](#hermes-history) only, the node's file
+For a [compact Hermes preview](#hermes-history), including a small
+database with a nonempty write-ahead log or inactive rollback journal, the node's file
 list includes an opaque `snapshot` on the `state.db` entry. `size` is
 the compact SQLite byte count, **not** the source size. For example:
 
@@ -692,7 +705,7 @@ or five minutes of inactivity removes it. List again for a new download.
 
 | HTTP | Node preview failure | What to do |
 |---|---|---|
-| `409` | `state.db has an active journal` | Stop Hermes cleanly and retry with a checkpointed database. |
+| `409` | `state.db has an active journal` | The journal couldn't be read safely. Retry after writes finish or use a [standalone backup](#hermes-history). This doesn't establish that Hermes is running. |
 | `410` | `Hermes preview expired` | Request a fresh file list and use the new snapshot. |
 | `413` | `state.db is larger than 8 GiB`, legacy `state.db is larger than 64 MiB` or another size limit | Update and restart an older node, or use a smaller export. |
 | `422` | `invalid Hermes database` | Use a supported standalone database or session export. |

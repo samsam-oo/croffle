@@ -463,12 +463,13 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
               </div>
             </div>
             <Problem>{dropProblem}</Problem>
-            {desktop?.bots.length ? null : (
-              <p className="text-xs text-muted-foreground">
-                Files stay on this device until you create the bot. Close Hermes
-                before importing state.db.
-              </p>
-            )}
+            <p className="text-xs text-muted-foreground">
+              {desktop?.bots.length
+                ? null
+                : "Files stay on this device until you create the bot. "}
+              For picked or dropped files, use a consistent SQLite backup of
+              state.db. Manual imports cannot read separate journals.
+            </p>
             {local.length ? (
               <>
                 <h3 className="text-sm font-medium">Choose a bot folder</h3>

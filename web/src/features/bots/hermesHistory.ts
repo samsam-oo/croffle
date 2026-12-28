@@ -6,7 +6,11 @@ export interface HermesHistory {
 }
 
 export const INVALID_HERMES_DATABASE =
-  "Could not read the Hermes database. Close Hermes and try again with an intact state.db, or turn off chat history.";
+  "Could not read the Hermes database. Use an intact state.db from a consistent SQLite backup or turn off chat history.";
+
+export function hermesJournalProblem(source: "node" | "desktop app"): string {
+  return `state.db changed or its journal couldn't be read safely. Stop writes and retry. If writes have stopped, update the ${source}, use a consistent SQLite backup or turn off chat history.`;
+}
 
 export const LARGE_HERMES_HINT =
   "For state.db over 64 MiB and up to 8 GiB, select a connected node by name or a detected bot under Local in the desktop app. Turn on Include chat history to preview recent chats.";

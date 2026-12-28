@@ -47,7 +47,7 @@ export function discoverLocalImports(
         }
         group.files.push(file);
         if (
-          kind !== "wal" &&
+          kind !== "journal" &&
           (kind !== "database" || !depth || /^\.?hermes$/iu.test(root))
         ) {
           group.recognized = true;

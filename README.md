@@ -1140,12 +1140,14 @@ like tabs, in an order you set and your devices share (proposed
   **Include chat history** can expose whole logs and databases, even
   chats you won't import.
 
-  **Large Hermes history?** Stop Hermes cleanly first. For `state.db`
-  over 64 MiB and up to 8 GiB, an updated, restarted node or a detected
-  **Local** bot in the updated desktop app prepares a smaller preview of
-  recent chats. Update the engine too. Chat contents can still contain
-  secrets. Databases up to 64 MiB transfer whole. Dropping or choosing
-  files manually still has a 64 MiB database limit. See
+  **Hermes history?** A `state.db-wal` can remain after Hermes stops.
+  Update and restart the engine and named node, or use the updated desktop
+  app's detected **Local** bot. Both preview recent chats from `state.db`
+  up to 8 GiB, including committed changes in a stable write-ahead log
+  up to 512 MiB. Databases up to 64 MiB transfer whole only if both the
+  log and rollback journal are absent or empty. Manual selection and
+  drop require a standalone, checkpointed
+  copy up to 64 MiB. Never delete journal files to make an import work. See
   [Hermes history](docs/documents.md#hermes-history) for limits and recovery.
   Review the personality, memories and skills, and select the notes and
   conversations you want. Remove secrets and instructions you don't trust.

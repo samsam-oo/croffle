@@ -85,7 +85,7 @@ export function safeImportPath(source: string): boolean {
 export function fileKind(
   source: string,
   direct: boolean,
-): InputKind | "wal" | null {
+): InputKind | "journal" | null {
   if (!safeImportPath(source)) return null;
   if (direct && (source.startsWith(".") || source.includes("/"))) return null;
   const name = source.slice(source.lastIndexOf("/") + 1);
@@ -123,7 +123,7 @@ export function fileKind(
   )
     return "manus";
   if (path === "state.db") return "database";
-  if (path === "state.db-wal") return "wal";
+  if (path === "state.db-wal" || path === "state.db-journal") return "journal";
   if (!/\.jsonl?$/u.test(name) || NON_CHAT.test(name)) return null;
   if (direct || /^(?:history|conversations|messages)\.jsonl?$/u.test(path))
     return "history";
@@ -138,7 +138,7 @@ export function fileKind(
 export function isBotImportPath(path: string, history: boolean): boolean {
   const kind = fileKind(`node/${path}`, false);
   if (kind === "history" || kind === "database") return history;
-  return kind !== null && kind !== "wal";
+  return kind !== null && kind !== "journal";
 }
 
 interface Input {
@@ -161,7 +161,7 @@ function previewFiles(files: ImportFiles, warnings: string[]) {
       : file.webkitRelativePath || file.name;
   const inputs: Input[] = [];
   const skills: File[] = [];
-  const journals = new Set<string>();
+  const journals = new Map<string, string>();
   let skipped = files.importRoot?.skipped ?? 0;
   let largeDocuments = 0;
   let largeHistories = 0;
@@ -198,8 +198,9 @@ function previewFiles(files: ImportFiles, warnings: string[]) {
     const kind = fileKind(source, !file.webkitRelativePath);
     if (kind === null) {
       skipped++;
-    } else if (kind === "wal") {
-      if (file.size) journals.add(source.slice(0, -4));
+    } else if (kind === "journal") {
+      if (file.size)
+        journals.set(source.slice(0, source.lastIndexOf("-")), file.name);
     } else if (kind === "database") {
       database(file, source, kind);
     } else if (kind === "history") {
@@ -346,15 +347,16 @@ export async function readBotImport(
 
   for (const { file, source, kind } of inputs) {
     if (kind === "database") {
-      if (journals.has(source)) {
+      const journal = journals.get(source);
+      if (journal) {
         warnings.push(
-          `${source}: skipped because state.db-wal may contain newer messages. Close Hermes and select the folder again.`,
+          `${source}: skipped. Manual imports can't safely read ${journal}. Use a consistent SQLite backup, an updated node or a detected bot in the updated desktop app.`,
         );
         continue;
       }
       if (!file.webkitRelativePath) {
         warnings.push(
-          `${source}: use a copy saved after closing Hermes. Newer messages in state.db-wal aren't in this file.`,
+          `${source}: a file picked alone may be missing changes from its journal. Use a consistent SQLite backup.`,
         );
       }
       const history = await readHermesHistory(file);

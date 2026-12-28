@@ -163,9 +163,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   sends matching content through the engine before review; history is off
   by default there. With history on, named nodes and detected desktop
   **Local** bots can preview [recent Hermes chats](docs/documents.md#hermes-history)
-  from a checkpointed `state.db` over 64 MiB through 8 GiB. Smaller
-  databases still transfer whole; manual selection still stops at 64 MiB
-  (proposed [0249](docs/adr/0249-large-hermes-history.md)).
+  from `state.db` up to 8 GiB. A stable nonempty write-ahead log up to
+  512 MiB, a nonempty invalidated rollback journal or a database over
+  64 MiB triggers a compact preview. Otherwise
+  the database transfers whole. Manual selection requires a checkpointed
+  standalone copy up to 64 MiB (proposed
+  [0249](docs/adr/0249-large-hermes-history.md) and
+  [0250](docs/adr/0250-hermes-write-ahead-log.md)).
   `POST /api/bots/import` creates a new bot with the
   selected personality, memory, disabled skills, notes and private chats.
   Each imported chat keeps the order, roles, text, inline PNG or JPEG
@@ -3377,6 +3381,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Automatic secure login | proposed | Owner direction, 2026-12-28: skip the permission prompt on Computer use Auto for a single matching login. [0248](docs/adr/0248-automatic-secure-login.md) proposes the private chat, grant and matching rules; schedules still require an explicit saved item. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Large Hermes history | proposed | [0249](docs/adr/0249-large-hermes-history.md) amends 0206, 0215 and 0233: prepare a compact preview on the source computer without raising transfer or creation limits. |
+| Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |
 | Closed shared chats | proposed | [0221](docs/adr/0221-closed-shared-chats.md): read history in Archived chats without restoring access. |

@@ -5,6 +5,8 @@
 mod bot_layout;
 #[path = "../../../node/src/ops/files/hermes.rs"]
 mod hermes;
+#[path = "../../../node/src/ops/files/hermes_journal.rs"]
+mod hermes_journal;
 #[path = "../../../node/src/ops/files/hermes_vfs.rs"]
 mod hermes_vfs;
 
@@ -209,30 +211,39 @@ impl Scan<'_> {
 
         // Only a requested history load from the detected Hermes installation
         // reaches this point. Discovery never opens the database with SQLite.
-        checkpointed(dir)?;
         if meta.len() > MAX_DATABASE_SOURCE {
             return Err("large");
         }
-        if meta.len() > MAX_DATABASE {
-            let preview = hermes::preview(file);
-            checkpointed(dir)?;
-            // Recheck the directory entry, not just the original handle, so
-            // a replacement or new link during projection fails the load.
-            let (_, current) = regular(dir, name)?.ok_or("unavailable")?;
-            if meta.dev() != current.dev()
-                || meta.ino() != current.ino()
-                || meta.len() != current.len()
-                || meta.modified().map_err(unavailable)?
-                    != current.modified().map_err(unavailable)?
-            {
-                return Err("unavailable");
-            }
-            let bytes = preview.map_err(|_| "database")?;
-            output.append(bytes.as_slice(), path, bytes.len() as u64)?;
+        let inspect = || hermes_journal::inspect(dir, |_| Ok(())).map_err(|_| "journal");
+        let (wal, stamp) = inspect()?;
+        let result = if wal.is_some() || stamp.has_persist() || meta.len() > MAX_DATABASE {
+            hermes::preview(file, wal)
+                .map_err(|error| match error {
+                    "state.db has an active journal" => "journal",
+                    _ => "database",
+                })
+                .and_then(|bytes| output.append(bytes.as_slice(), path, bytes.len() as u64))
         } else {
-            output.append(file, path, meta.len())?;
-            checkpointed(dir)?;
+            output.append(file, path, meta.len())
+        };
+
+        // Check both the raw and projected paths, including a failed SQLite
+        // read: a changing journal is not evidence of a malformed database.
+        if inspect()?.1 != stamp {
+            return Err("journal");
         }
+        let current = dir.symlink_metadata(name).map_err(unavailable)?;
+        if !current.is_file()
+            || linked(&current)
+            || current.nlink() != 1
+            || meta.dev() != current.dev()
+            || meta.ino() != current.ino()
+            || meta.len() != current.len()
+            || meta.modified().map_err(unavailable)? != current.modified().map_err(unavailable)?
+        {
+            return Err("unavailable");
+        }
+        result?;
         Ok(false)
     }
 }
@@ -246,18 +257,6 @@ fn regular(dir: &Dir, name: &str) -> Result<Option<(File, Metadata)>, &'static s
         return Ok(None);
     }
     Ok(Some((file, meta)))
-}
-
-fn checkpointed(dir: &Dir) -> Result<(), &'static str> {
-    for journal in ["state.db-wal", "state.db-journal"] {
-        match dir.symlink_metadata(journal) {
-            Ok(meta) if meta.is_file() && !linked(&meta) && meta.len() == 0 => {}
-            Ok(_) => return Err("journal"),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err("unavailable"),
-        }
-    }
-    Ok(())
 }
 
 #[derive(Default)]
@@ -502,6 +501,64 @@ mod tests {
             .expect("reviewable conversation");
         assert_eq!(message, "Hello");
         assert_eq!(fs::metadata(path).expect("source").len(), size);
+    }
+
+    #[test]
+    fn retained_wal_without_shared_memory_supplies_the_latest_history() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let home = dir.path();
+        let bot = home.join(".hermes");
+        fs::create_dir(&bot).expect("bot");
+        let source = rusqlite::Connection::open(home.join("source")).expect("source");
+        source
+            .execute_batch(
+                "CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT);
+                 CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT,
+                                       content TEXT, timestamp REAL);
+                 INSERT INTO sessions VALUES ('chat', 'Travel');
+                 INSERT INTO messages VALUES (1, 'chat', 'user', 'old', 42);
+                 PRAGMA journal_mode = WAL;
+                 UPDATE messages SET content = 'latest';",
+            )
+            .expect("committed change in WAL");
+        let db = bot.join("state.db");
+        let wal = bot.join("state.db-wal");
+        fs::copy(home.join("source"), &db).expect("database");
+        fs::copy(home.join("source-wal"), &wal).expect("retained WAL");
+        drop(source);
+        let original = fs::read(&wal).expect("WAL bytes");
+
+        for size in [
+            fs::metadata(&db).expect("database").len(),
+            1434 * MIB as u64,
+        ] {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&db)
+                .expect("database")
+                .set_len(size)
+                .expect("resize");
+            assert_eq!(load(home, Bot::Hermes, false), Ok(vec![]));
+            let bundle = load(home, Bot::Hermes, true).expect("history");
+            let files = records(&bundle);
+            assert_eq!(files.len(), 1);
+            let (name, bytes) = files[0];
+            assert_eq!(name, "state.db");
+            let mut preview = rusqlite::Connection::open_in_memory().expect("preview");
+            preview
+                .deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), true)
+                .expect("readable SQLite");
+            let content: String = preview
+                .query_row("SELECT content FROM messages", [], |row| row.get(0))
+                .expect("message");
+            assert_eq!(content, "latest");
+            assert_eq!(fs::read(&wal).expect("WAL"), original);
+            assert_eq!(fs::metadata(&db).expect("database").len(), size);
+            assert!(!bot.join("state.db-shm").exists());
+        }
+
+        fs::hard_link(&wal, home.join("alias")).expect("hard link");
+        assert_eq!(load(home, Bot::Hermes, true), Err("journal"));
     }
 
     #[test]

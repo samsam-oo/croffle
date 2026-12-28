@@ -445,7 +445,11 @@ describe("node import", () => {
   });
 
   it.each([
-    { status: 409, message: /Close Hermes/u },
+    {
+      status: 409,
+      message:
+        /journal.*update the node.*SQLite backup.*turn off chat history/u,
+    },
     { status: 413, message: /128 MiB.*64 MiB.*8 GiB.*update/u },
     { status: 422, message: /Hermes database.*intact state.db/u },
     { status: 503, message: /connected.*restart.*without chat history/u },

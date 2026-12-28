@@ -244,7 +244,9 @@ describe("desktop bot preview", () => {
 
   it("keeps cancellation silent and never echoes native error details", () => {
     expect(desktopImportProblem("cancelled")).toBeNull();
-    expect(desktopImportProblem("journal")).toMatch(/close Hermes/iu);
+    expect(desktopImportProblem("journal")).toMatch(
+      /journal.*update the desktop app.*SQLite backup.*turn off chat history/u,
+    );
     expect(desktopImportProblem("large")).toMatch(/128 MiB.*8 GiB/u);
     expect(desktopImportProblem("database")).toMatch(
       /Hermes database.*intact state.db/u,

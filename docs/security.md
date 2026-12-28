@@ -3235,16 +3235,25 @@ from creation ([ADR 0201](adr/0201-import-a-bot.md),
   compact previews without saving them.
   Cancelling can't retract data already transferred. Trust the operator
   and both links. Treat the node's replies as untrusted, too.
-- **Large Hermes preview** ([ADR 0249](adr/0249-large-hermes-history.md),
-  proposed). Only with history requested, a named node or the desktop
-  app after Local confirmation reads a checkpointed `state.db` over
-  64 MiB through 8 GiB from the already opened, link-checked file.
-  SQLite gets no path to reopen. Check for journals before and after;
-  this isn't a lock against concurrent changes. A new in-memory database
+- **Hermes preview** (proposed [0249](adr/0249-large-hermes-history.md)
+  and [0250](adr/0250-hermes-write-ahead-log.md)). Only with history
+  requested, a named node or confirmed desktop Local import may inspect
+  `state.db-wal` and `state.db-journal` beside an authorized `state.db`
+  (up to 8 GiB). No `state.db-shm` access, raw sidecar downloads or broader
+  folder access. Use link-checked handles, never reopen paths through
+  SQLite, checkpoint, write to the source or create temporary files.
+  Reject unsafe, incomplete, corrupt or changing journals, a rollback
+  journal that may require recovery and WALs over 512 MiB. Recheck before
+  and after projection, after raw reads and on every snapshot chunk.
+  These checks neither lock the source nor establish process status.
+  A database over 64 MiB, a nonempty WAL or a nonempty PERSIST rollback
+  journal with a zeroed header requires a compact preview including
+  committed changes. Never fall back
+  to the main file alone. A new in-memory database
   contains conversation data, not unrelated tables or free pages from
   the source. **Raw chat content can still contain secrets**, including
   in structured message fields not shown in review. Treat it as untrusted.
-  Manual selection doesn't use this exception.
+  Manual selection requires a standalone checkpointed copy.
 - **Node reads.** `list_bot_import` returns a JSON manifest in `file_result`
   (up to 512 KiB, 4,096 files; 16,384 directory entries scanned).
   Raw reads use `read_bot_import_chunk` for the three hidden installations

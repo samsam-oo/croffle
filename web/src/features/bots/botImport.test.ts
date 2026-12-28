@@ -242,21 +242,27 @@ Compare headings.`,
     );
   });
 
-  it("does not offer a potentially incomplete state.db while Hermes still has a journal", async () => {
-    const db = file(".hermes/state.db", "database");
-    const wal = file(".hermes/state.db-wal", "pending changes");
-    const reads = [db, wal].map((entry) => vi.spyOn(entry, "arrayBuffer"));
-    const { items, warnings } = await readBotImport([
-      db,
-      file(".hermes/SOUL.md", "Hello"),
-      wal,
-    ]);
-    expect(items).toEqual([
-      { kind: "soul", source: ".hermes/SOUL.md", content: "Hello" },
-    ]);
-    expect(warnings.join(" ")).toMatch(/state\.db-wal.*close Hermes/iu);
-    for (const read of reads) expect(read).not.toHaveBeenCalled();
-  });
+  it.each(["state.db-wal", "state.db-journal"])(
+    "skips a manual database accompanied by nonempty %s",
+    async (name) => {
+      const db = file(".hermes/state.db", "database");
+      const journal = file(`.hermes/${name}`, "pending changes");
+      const reads = [db, journal].map((entry) =>
+        vi.spyOn(entry, "arrayBuffer"),
+      );
+      const { items, warnings } = await readBotImport([
+        db,
+        file(".hermes/SOUL.md", "Hello"),
+        journal,
+      ]);
+      expect(items).toEqual([
+        { kind: "soul", source: ".hermes/SOUL.md", content: "Hello" },
+      ]);
+      expect(warnings.join(" ")).toContain(name);
+      expect(warnings.join(" ")).toContain("consistent SQLite backup");
+      for (const read of reads) expect(read).not.toHaveBeenCalled();
+    },
+  );
 
   it("reserves profile and full conversations even after exhausting the skill preview", async () => {
     const skills = Array.from({ length: 513 }, (_, index) =>
@@ -431,6 +437,7 @@ describe("isBotImportPath", () => {
     }
     for (const path of [
       "state.db-wal",
+      "state.db-journal",
       "/SOUL.md",
       "workspace/../MEMORY.md",
       "archive.json",

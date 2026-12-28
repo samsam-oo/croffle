@@ -498,6 +498,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0247](adr/0247-vault-readers-per-workspace.md) | Vault readers per workspace | proposed; each local account can connect automatic 1Password and Dashlane readers independently. Amends only workspace access in 0239 item 3 |
 | [0248](adr/0248-automatic-secure-login.md) | Automatic secure login | proposed; Computer use Auto can submit a sole eligible match in private direct chat. Amends 0237, 0243, 0244 and 0245, not schedules |
 | [0249](adr/0249-large-hermes-history.md) | Preview large Hermes history | proposed; named nodes and detected desktop Local bots prepare recent chats at the source. Amends 0206, 0215 and 0233 |
+| [0250](adr/0250-hermes-write-ahead-log.md) | Read stable Hermes write-ahead logs | proposed; compact previews include committed changes even for small databases. Amends 0249 |
 
 ## Adding an ADR
 

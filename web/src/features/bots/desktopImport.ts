@@ -4,7 +4,7 @@ import { inAndroidApp } from "../../android";
 import { inDesktopApp } from "../../desktop";
 import { inIosApp } from "../../ios";
 import { isBotImportPath } from "./botImport";
-import { INVALID_HERMES_DATABASE } from "./hermesHistory";
+import { hermesJournalProblem, INVALID_HERMES_DATABASE } from "./hermesHistory";
 import { validPath } from "./nodeImport";
 
 export interface DesktopBot {
@@ -111,8 +111,7 @@ export function desktopImportProblem(
     return "Could not search this computer. Update and relaunch the desktop app or choose files manually.";
   if (reason === "cancelled") return null;
   if (reason === "database") return INVALID_HERMES_DATABASE;
-  if (reason === "journal")
-    return "Close Hermes so it can finish saving state.db, then try again.";
+  if (reason === "journal") return hermesJournalProblem("desktop app");
   if (
     reason === "large" ||
     (reason instanceof Error && reason.message === "large")

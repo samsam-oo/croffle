@@ -143,7 +143,7 @@ describe("Hermes SQLite history", () => {
         messages: [{ role: "user", text: "Day trip", created_at_ms: 0 }],
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/stop Hermes/iu);
+    expect(warnings.join(" ")).toMatch(/checkpointed.*SQLite backup/u);
   });
 
   it("warns instead of importing partial or malformed messages", async () => {

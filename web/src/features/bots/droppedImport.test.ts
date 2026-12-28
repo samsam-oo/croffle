@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { MAX_PATHS } from "./botImport";
+import { MAX_PATHS, readBotImport } from "./botImport";
 import { droppedImportFiles } from "./droppedImport";
 import { discoverLocalImports } from "./localImport";
 
@@ -45,6 +45,17 @@ function drop(...entries: FileSystemEntry[]): DataTransfer {
 }
 
 describe("droppedImportFiles", () => {
+  it("keeps a rollback journal from a later batch with the dropped database", async () => {
+    const db = new File(["database"], "state.db");
+    const journal = new File(["changes"], "state.db-journal");
+    const files = await droppedImportFiles(
+      drop(folder(".hermes", [leaf(db)], [leaf(journal)])),
+    );
+    const [group] = discoverLocalImports(files);
+    const { warnings } = await readBotImport(group?.files ?? []);
+    expect(warnings.join(" ")).toContain("state.db-journal");
+  });
+
   it("captures the whole drop before it expires and groups files across batches without reading them", async () => {
     const soul = new File(["Hello"], "SOUL.md");
     const skill = new File(["Skill"], "SKILL.md");

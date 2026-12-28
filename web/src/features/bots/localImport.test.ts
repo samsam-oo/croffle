@@ -127,8 +127,9 @@ describe("discoverLocalImports", () => {
     const groups = discoverLocalImports([
       picked("Exports/unrelated/state.db"),
       picked("Exports/orphan/state.db-wal"),
+      picked("Exports/other/state.db-journal"),
       picked("Exports/Hermes/state.db"),
-      picked("Exports/team/bot/state.db-wal"),
+      picked("Exports/team/bot/state.db-journal"),
       picked("Exports/team/bot/SOUL.md"),
       picked("Exports/team/bot/state.db"),
     ]);
@@ -138,7 +139,7 @@ describe("discoverLocalImports", () => {
     ]);
     const { items, warnings } = await readBotImport(groups[1]?.files ?? []);
     expect(items).toMatchObject([{ kind: "soul", source: "bot/SOUL.md" }]);
-    expect(warnings.join(" ")).toMatch(/state\.db-wal.*close Hermes/iu);
+    expect(warnings.join(" ")).toMatch(/state\.db-journal.*SQLite backup/u);
   });
 
   it("does not bypass the full picker limit or reinterpret individual files", () => {

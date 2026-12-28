@@ -7,6 +7,8 @@
   1 and 2, [0215](0215-detect-local-bots-on-desktop.md) and
   [0233](0233-node-home-and-bot-import.md) item 3 for large Hermes
   databases only.
+- Amended by [0250](0250-hermes-write-ahead-log.md) (proposed) for
+  journal handling and compact previews of small databases with a WAL.
 
 ## Context
 

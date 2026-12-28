@@ -941,7 +941,8 @@ understand a screen stays unverified until people are tested with it.
 ### Hermes history checks
 
 Use only synthetic SQLite databases in disposable folders, never a real
-profile or chat log ([ADR 0249](adr/0249-large-hermes-history.md), proposed).
+profile or chat log (proposed [0249](adr/0249-large-hermes-history.md)
+and [0250](adr/0250-hermes-write-ahead-log.md)).
 
 - Exercise a named node (visible export and `.hermes`) and confirmed
   desktop Local. Discovery and history off must not prepare history.
@@ -952,7 +953,16 @@ profile or chat log ([ADR 0249](adr/0249-large-hermes-history.md), proposed).
   and tool results. Check whole-chat selection and warnings at the
   session, message and byte limits, and no warning for unrelated bulk
   alone. Enforce the separate 32 MiB selected creation request limit.
-- Reject links, active journals, malformed databases and executable
+- For small and large databases, check that a retained WAL without
+  `state.db-shm` yields a compact preview with the latest committed
+  messages. A nonempty PERSIST journal with a zeroed header must also
+  yield a compact preview, even for a small database.
+  An idle connection alone isn't a failure. Check the 512 MiB
+  WAL limit, unchanged originals and no new files or sidecar downloads.
+  Reject incomplete, corrupt or unsafe logs, potentially hot rollback
+  journals and changes during reads or between snapshot chunks. Never
+  silently fall back to stale main-file data.
+- Reject links, malformed databases and executable
   schema substitutes. Check manifest sizes and exact chunk assembly,
   malformed or misplaced tokens, expiry, wrong folders and loss of
   access between chunks. No fallback to an oversized raw read. Check

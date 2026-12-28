@@ -10,7 +10,7 @@ import {
   type Json,
 } from "../connection/http";
 import { isBotImportPath } from "./botImport";
-import { INVALID_HERMES_DATABASE } from "./hermesHistory";
+import { hermesJournalProblem, INVALID_HERMES_DATABASE } from "./hermesHistory";
 
 const MIB = 1024 * 1024;
 const REQUEST_MS = 185_000;
@@ -19,7 +19,7 @@ export function nodeImportProblem(error: unknown): string {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 409:
-        return "Close Hermes so it can finish saving state.db, then try again.";
+        return hermesJournalProblem("node");
       case 410:
         return "The Hermes preview expired. Choose Load from node again.";
       case 413:

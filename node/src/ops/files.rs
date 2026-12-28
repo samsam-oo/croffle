@@ -3,6 +3,7 @@
 
 pub(super) mod bot_import;
 mod hermes;
+mod hermes_journal;
 mod hermes_vfs;
 
 use std::io::{self, Read, Write};
@@ -78,7 +79,13 @@ pub(super) fn read_bytes(
     length: usize,
 ) -> Result<(Vec<u8>, u64), &'static str> {
     let (dir, name) = parent(root, path)?;
-    chunk(&dir, name, offset, length)
+    chunk(&dir, name, offset, length, |journal| {
+        if let Some(home) = &root.home {
+            let prefix = &path[..path.len() - name.len()];
+            home.check(&format!("{prefix}{journal}"))?;
+        }
+        Ok(())
+    })
 }
 
 fn chunk(
@@ -86,14 +93,26 @@ fn chunk(
     name: &str,
     offset: u64,
     length: usize,
+    check: impl Fn(&str) -> Result<(), &'static str>,
 ) -> Result<(Vec<u8>, u64), &'static str> {
+    if ["state.db-wal", "state.db-journal", "state.db-shm"]
+        .iter()
+        .any(|sidecar| name.eq_ignore_ascii_case(sidecar))
+    {
+        return Err("invalid bot import source");
+    }
     regular(&dir.symlink_metadata(name).map_err(fault)?)?;
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
     let mut file = dir.open_with(name, &options).map_err(fault)?;
     let meta = file.metadata().map_err(fault)?;
     single(&meta)?;
-    check_binary(dir, name, meta.len())?;
+    check_size(name, meta.len())?;
+    let before = if name.eq_ignore_ascii_case("state.db") {
+        Some(raw_stamp(dir, &meta, &check)?)
+    } else {
+        None
+    };
     if offset > meta.len() {
         return Err("invalid file offset");
     }
@@ -104,32 +123,64 @@ fn chunk(
     file.take(u64::try_from(length.min(remaining)).unwrap_or(u64::MAX))
         .read_to_end(&mut bytes)
         .map_err(fault)?;
+    if let Some(before) = before {
+        let after = dir.symlink_metadata(name).map_err(fault)?;
+        single(&after)?;
+        if before != raw_stamp(dir, &after, &check)? || bytes.len() != length.min(remaining) {
+            return Err("state.db has an active journal");
+        }
+    }
     Ok((bytes, meta.len()))
 }
 
-fn check_binary(dir: &Dir, name: &str, size: u64) -> Result<(), &'static str> {
+fn check_size(name: &str, size: u64) -> Result<(), &'static str> {
     if name == "state.db" {
         if size > MAX_RAW_DB {
             return Err("state.db is larger than 64 MiB");
         }
-        check_journals(dir)?;
     } else if size > 10 * 1024 * 1024 {
         return Err("file is larger than 10 MiB");
     }
     Ok(())
 }
 
-/// Neither raw reads nor a projection can include uncheckpointed changes.
-fn check_journals(dir: &Dir) -> Result<(), &'static str> {
-    for journal in ["state.db-wal", "state.db-journal"] {
-        match dir.symlink_metadata(journal) {
-            Ok(meta) if meta.is_file() && meta.len() == 0 => {}
-            Ok(_) => return Err("state.db has an active journal"),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(fault(error)),
-        }
+#[derive(PartialEq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    modified: cap_std::time::SystemTime,
+}
+
+impl FileStamp {
+    fn new(meta: &Metadata) -> Result<Self, &'static str> {
+        Ok(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            modified: meta.modified().map_err(fault)?,
+        })
     }
-    Ok(())
+}
+
+/// Raw chunks can't include changes from a WAL. Only the explicit history
+/// projection may open sidecars; here require them absent or empty.
+fn raw_stamp(
+    dir: &Dir,
+    meta: &Metadata,
+    check: &impl Fn(&str) -> Result<(), &'static str>,
+) -> Result<(FileStamp, [Option<FileStamp>; 2]), &'static str> {
+    let empty = |journal: &str| match dir.symlink_metadata(journal) {
+        Ok(meta) if meta.len() == 0 && single(&meta).is_ok() && check(journal).is_ok() => {
+            FileStamp::new(&meta).map(Some)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        _ => Err("state.db has an active journal"),
+    };
+    Ok((
+        FileStamp::new(meta)?,
+        [empty("state.db-wal")?, empty("state.db-journal")?],
+    ))
 }
 
 /// Reads a file of a validated path. The caller has run [`validate`].

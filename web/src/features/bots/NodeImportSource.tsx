@@ -354,9 +354,9 @@ export function NodeImportSource({
                 >
                   Files pass through the engine before review. History may
                   include secrets, full chats and the entire Hermes state.db.
-                  For larger databases (over 64 MiB, up to 8 GiB), the node
-                  sends a smaller copy with recent chats instead. Close Hermes
-                  before loading.
+                  Stop writes before loading. For databases over 64 MiB (up to 8
+                  GiB) or with a stable WAL, the updated node sends a smaller
+                  copy with recent chats instead.
                 </p>
               </div>
               {loading ? (

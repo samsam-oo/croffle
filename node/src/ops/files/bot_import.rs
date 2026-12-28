@@ -7,14 +7,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, OpenOptionsSyncExt};
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
 use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use serde::Serialize;
 use tokio::time::Instant;
 
 use super::{
-    MAX_RAW_DB, Root, check_binary, check_journals, chunk, directory, fault, hermes, regular,
-    single, validate,
+    FileStamp, MAX_RAW_DB, Root, check_size, chunk, directory, fault, hermes, hermes_journal,
+    regular, single, validate,
 };
 use crate::managed::Home;
 use bot_layout::{Section, excluded};
@@ -278,7 +278,7 @@ pub(in crate::ops) fn list(
     };
     scan.visit(&dir, Section::Base, &mut path)?;
     let mut manifest = scan.manifest;
-    let Some((file, stamp)) = scan.database else {
+    let Some((file, wal, stamp)) = scan.database else {
         return manifest.encode();
     };
 
@@ -287,7 +287,7 @@ pub(in crate::ops) fn list(
     let mut slot = root.preview.blocking_lock();
     *slot = None;
     stamp.recheck(root, folder)?;
-    let projected = hermes::preview(file);
+    let projected = hermes::preview(file, wal);
     stamp.recheck(root, folder)?;
     let bytes = projected?;
     let mut random = [0; 16];
@@ -303,24 +303,12 @@ pub(in crate::ops) fn list(
     Ok(encoded)
 }
 
-#[derive(PartialEq)]
 struct Stamp {
-    dev: u64,
-    ino: u64,
-    size: u64,
-    modified: cap_std::time::SystemTime,
+    database: FileStamp,
+    journals: hermes_journal::Stamp,
 }
 
 impl Stamp {
-    fn new(meta: &Metadata) -> Result<Self, &'static str> {
-        Ok(Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            size: meta.len(),
-            modified: meta.modified().map_err(fault)?,
-        })
-    }
-
     // Reopen from the root, not just from the original parent: a whole
     // installation can be moved, replaced or newly protected.
     fn recheck(&self, root: &Root, folder: &str) -> Result<(), &'static str> {
@@ -330,11 +318,14 @@ impl Stamp {
         }
         check(&relative(folder, "state.db"))?;
         let dir = directory(root, folder)?;
-        check_journals(&dir)?;
         regular(&dir.symlink_metadata("state.db").map_err(fault)?)?;
         let (_, meta) = source(&dir, "state.db")?.ok_or(EXPIRED)?;
-        if *self != Self::new(&meta)? {
+        if self.database != FileStamp::new(&meta)? {
             return Err(EXPIRED);
+        }
+        let (_, journals) = hermes_journal::inspect(&dir, |name| check(&relative(folder, name)))?;
+        if self.journals != journals {
+            return Err("state.db has an active journal");
         }
         Ok(())
     }
@@ -459,14 +450,18 @@ pub(in crate::ops) async fn read_chunk(
         return Err("invalid bot import source");
     }
     let full = relative(folder, path);
-    validate(&full)?;
     let root = root.clone();
     crate::ops::blocking_bytes(move || {
-        if let Some(home) = &root.home {
-            home.bot_import_check()?(&full)?;
-        }
+        let check = checker(&root)?;
+        check(&full)?;
         let (parent, name) = full.rsplit_once('/').ok_or("invalid bot import source")?;
-        chunk(&directory(&root, parent)?, name, offset, length)
+        chunk(
+            &directory(&root, parent)?,
+            name,
+            offset,
+            length,
+            |journal| check(&relative(parent, journal)),
+        )
     })
     .await
 }
@@ -480,8 +475,8 @@ fn encode(result: &impl Serialize) -> Result<(Vec<u8>, u64), &'static str> {
     Ok((bytes, size))
 }
 
-/// Inspect the handle without reading file contents. Oversized databases
-/// are discoverable even if a load would report a size or journal error.
+/// Discovery checks only the handle. Inspect journals and enforce database
+/// size limits only when the user explicitly requests history.
 fn source(dir: &Dir, name: &str) -> Result<Option<(File, Metadata)>, &'static str> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
@@ -490,8 +485,8 @@ fn source(dir: &Dir, name: &str) -> Result<Option<(File, Metadata)>, &'static st
     if single(&meta).is_err() {
         return Ok(None);
     }
-    if name != "state.db" || meta.len() <= MAX_RAW_DB {
-        check_binary(dir, name, meta.len())?;
+    if name != "state.db" {
+        check_size(name, meta.len())?;
     }
     Ok(Some((file, meta)))
 }
@@ -502,7 +497,7 @@ struct Scan<'a> {
     prefix: usize,
     visited: usize,
     manifest: Manifest,
-    database: Option<(File, Stamp)>,
+    database: Option<(File, Option<File>, Stamp)>,
 }
 
 impl Scan<'_> {
@@ -539,12 +534,21 @@ impl Scan<'_> {
                 if self.manifest.files.len() + usize::from(self.database.is_some()) == 4096 {
                     return Err("bot import exceeds 4096 files");
                 }
-                if name == "state.db" && meta.len() > MAX_RAW_DB {
+                if name == "state.db" {
                     if meta.len() > MAX_HERMES_DB {
                         return Err("state.db is larger than 8 GiB");
                     }
-                    self.database = Some((file, Stamp::new(&meta)?));
-                    continue;
+                    let folder = path[..start].trim_end_matches('/');
+                    let (wal, journals) =
+                        hermes_journal::inspect(dir, |name| (self.check)(&relative(folder, name)))?;
+                    if meta.len() > MAX_RAW_DB || wal.is_some() || journals.has_persist() {
+                        let stamp = Stamp {
+                            database: FileStamp::new(&meta)?,
+                            journals,
+                        };
+                        self.database = Some((file, wal, stamp));
+                        continue;
+                    }
                 }
                 self.manifest.files.push(Source {
                     path: path[self.prefix..].to_owned(),
@@ -805,7 +809,7 @@ mod tests {
         );
     }
 
-    fn large_database(root: &Root, folder: &str, bytes: u64) -> std::path::PathBuf {
+    fn database(root: &Root, folder: &str) -> std::path::PathBuf {
         let dir = root.join(folder);
         fs::create_dir_all(&dir).expect("installation");
         let path = dir.join("state.db");
@@ -819,6 +823,11 @@ mod tests {
                                          (2, 'a', 'tool', 'not for review', 1700000001),
                                          (3, 'a', 'assistant', 'Hi', 1700000002);"
         ).expect("chat");
+        path
+    }
+
+    fn large_database(root: &Root, folder: &str, bytes: u64) -> std::path::PathBuf {
+        let path = database(root, folder);
         // SQLite records its page count in the header; add only sparse
         // padding beyond those pages, without altering the database.
         fs::File::options()
@@ -847,6 +856,137 @@ mod tests {
             json!({"files": [{"path":"state.db", "size":size, "snapshot":token}]})
         );
         (token.to_owned(), size)
+    }
+
+    /// Capture an idle installation before SQLite checkpoints on final close.
+    /// The test imports the retained pair without a writer or shared memory.
+    fn retained_wal(root: &Root, folder: &str) {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let source = Root::new(fixture.path());
+        let db = Connection::open(database(&source, "")).expect("writer");
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL;
+              INSERT INTO messages VALUES(4, 'a', 'user', 'Only in WAL', 1700000003);",
+        )
+        .expect("commit");
+        let target = root.join(folder);
+        fs::create_dir_all(&target).expect("installation");
+        for name in ["state.db", "state.db-wal"] {
+            fs::copy(source.join(name), target.join(name)).expect("retain");
+        }
+    }
+
+    #[tokio::test]
+    async fn retained_wal_is_projected_only_with_history_and_never_transferred_raw() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        let folder = ".hermes";
+        retained_wal(&root, folder);
+        let installation = root.join(folder);
+        let wal = installation.join("state.db-wal");
+        let original = fs::read(&wal).expect("WAL");
+        assert_eq!(discovery(&root).await["folders"], json!([folder]));
+        assert_eq!(manifest(&root, folder, false).await, json!({"files": []}));
+        for name in ["state.db", "state.db-wal"] {
+            assert!(
+                read_bot_import_chunk(&root, folder, name, true, None, 0, 1)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                read_bytes(&root, &format!("{folder}/{name}"), 0, 1)
+                    .await
+                    .is_err()
+            );
+        }
+        for large in [false, true] {
+            if large {
+                fs::File::options()
+                    .write(true)
+                    .open(installation.join("state.db"))
+                    .expect("open")
+                    .set_len(1434 * 1024 * 1024)
+                    .expect("sparse padding");
+            }
+            let (token, size) = preview(&root, folder).await;
+            let (bytes, _) = read_bot_import_chunk(
+                &root,
+                folder,
+                "state.db",
+                true,
+                Some(&token),
+                0,
+                size as usize,
+            )
+            .await
+            .expect("projected history");
+            let path = root.join("result.db");
+            fs::write(&path, bytes).expect("transferred bytes");
+            let db = Connection::open(path).expect("preview");
+            let last: String = db
+                .query_row(
+                    "SELECT content FROM messages ORDER BY id DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("last message");
+            assert_eq!(last, "Only in WAL");
+            assert_eq!(fs::read(&wal).expect("unchanged WAL"), original);
+            assert!(!installation.join("state.db-shm").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn replacing_only_the_wal_invalidates_an_in_progress_snapshot() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        let folder = "Exports/Hermes";
+        retained_wal(&root, folder);
+        let (token, _) = preview(&root, folder).await;
+        let read = |offset| {
+            read_bot_import_chunk(&root, folder, "state.db", true, Some(&token), offset, 6)
+        };
+        assert_eq!(read(0).await.expect("first chunk").0, b"SQLite");
+        let wal = root.join(folder).join("state.db-wal");
+        let previous = root.join("previous");
+        fs::rename(&wal, &previous).expect("move WAL");
+        fs::copy(&previous, &wal).expect("replace WAL");
+        assert_eq!(read(6).await, Err("state.db has an active journal"));
+        assert_eq!(read(6).await, Err(super::EXPIRED));
+    }
+
+    #[tokio::test]
+    async fn small_databases_are_discoverable_even_when_sidecars_are_unsafe() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        let folder = ".hermes";
+        database(&root, folder);
+        for name in ["state.db-wal", "state.db-journal"] {
+            let path = root.join(folder).join(name);
+            fs::create_dir(&path).expect("directory in place of journal");
+            assert_eq!(discovery(&root).await["folders"], json!([folder]));
+            assert_eq!(manifest(&root, folder, false).await, json!({"files": []}));
+            assert_eq!(
+                list_bot_import(&root, folder, true).await,
+                Err("state.db has an active journal")
+            );
+            fs::remove_dir(&path).expect("remove directory");
+            fs::write(&path, [1; 512]).expect("malformed journal");
+            assert_eq!(
+                list_bot_import(&root, folder, true).await,
+                Err("state.db has an active journal")
+            );
+            fs::remove_file(&path).expect("remove journal");
+        }
+        fs::write(root.join(folder).join("state.db-journal"), [0; 512]).expect("inactive PERSIST");
+        let (token, _) = preview(&root, folder).await;
+        assert_eq!(
+            read_bot_import_chunk(&root, folder, "state.db", true, Some(&token), 0, 6)
+                .await
+                .expect("inactive rollback")
+                .0,
+            b"SQLite"
+        );
     }
 
     #[tokio::test]
