@@ -1,6 +1,8 @@
-//! Exercise the actual engine binary: the isolated provider worker re-execs
-//! its host, which cannot be a libtest harness.
+//! Use the actual engine binary for local readers: the isolated provider worker
+//! re-execs its host, which cannot be a libtest harness. A node reader also
+//! works with the in-process browser fixture.
 
+use super::super::{manage_tools::caused, nodes_tools::assign};
 use super::*;
 use crate::binary::EngineProcess;
 use croffle_engine::ingress::PROXY_KEY;
@@ -10,6 +12,14 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 const PROXY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const TEAM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LOGIN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub(super) const LIVE_METADATA: [&str; 6] = [
+    TEAM,
+    LOGIN,
+    "Fixture Team",
+    "Fixture Login",
+    "Fixture Code",
+    "fiXTure loG",
+];
 const OP: &str = r#"#!/bin/sh
 set -eu
 echo x >> "$0.calls"
@@ -25,6 +35,18 @@ case "$*" in
   *) echo test-only-disposable-value; exit 1 ;;
 esac
 "#;
+
+pub(super) async fn assert_unlogged(pool: &PgPool, logs: &[String]) {
+    let mut private = Vec::with_capacity(PRIVATE.len() + LIVE_METADATA.len());
+    private.extend(PRIVATE);
+    private.extend(LIVE_METADATA);
+    crate::fakes::assert_no_secret(pool, logs, &private).await;
+}
+
+pub(super) fn ingress() -> IngressPolicy {
+    IngressPolicy::from_lookup(|name| (name == PROXY_KEY).then(|| PROXY.into()))
+        .expect("trusted proxy")
+}
 
 struct Catalog {
     engine: EngineProcess,
@@ -75,9 +97,7 @@ impl Catalog {
         let (output, logs) = self.engine.stop().await;
         private_free(&String::from_utf8_lossy(&output.stderr));
         assert!(output.status.success() && output.stderr.is_empty());
-        let mut private = PRIVATE.to_vec();
-        private.extend([TEAM, LOGIN, "Fixture Team", "Fixture Login"]);
-        crate::fakes::assert_no_secret(&self.pool, &logs, &private).await;
+        assert_unlogged(&self.pool, &logs).await;
         self.pool.close().await;
         self.db.drop_database().await;
     }
@@ -107,21 +127,6 @@ impl Catalog {
 
     async fn rejected(&self, body: &Value, status: u16) {
         assert_eq!(self.request(Some(body)).await.status, status);
-    }
-
-    async fn wait_for_reader(&self, node: i64, online: bool) -> Value {
-        tokio::time::timeout(WAIT, async {
-            loop {
-                let overview = accounts::parsed(self.request(None).await, 200);
-                let available = overview["available"].as_array().expect("catalog");
-                if available.iter().any(|p| p["node"] == node) == online {
-                    return overview;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("reader availability changed")
     }
 
     async fn save(&self, kind: &str, node: Option<i64>) -> Value {
@@ -193,10 +198,7 @@ async fn paired_browsing_projects_only_metadata_and_never_imports() {
     );
     assert_eq!(
         client.post(&fields).await,
-        json!({"entries":[{
-            "id":"password","label":"password","kind":"password",
-            "reference":format!("op://{TEAM}/{LOGIN}/password")
-        }]})
+        json!({"entries":[{"id":"password","label":"password","kind":"password"}]})
     );
     let overview = accounts::parsed(client.request(None).await, 200);
     assert_eq!(overview["items"], json!([]));
@@ -229,12 +231,25 @@ async fn paired_browsing_projects_only_metadata_and_never_imports() {
     client.finish().await;
 }
 
-async fn connect(client: &Catalog) -> (i64, Node) {
-    let node = pair(&client.pool, Kind::Node, 2).await;
-    nodes::grant(&client.pool, node.id, MCP)
-        .await
-        .expect("grant MCP");
-    let mut upgrade = format!("ws://{}/node", client.engine.addr)
+async fn wait_for_reader(node: i64, online: bool, read: impl AsyncFn() -> Value) -> Value {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let overview = read().await;
+            let available = overview["available"].as_array().expect("catalog");
+            if available.iter().any(|p| p["node"] == node) == online {
+                return overview;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("reader availability changed")
+}
+
+async fn connect(pool: &PgPool, addr: SocketAddr) -> (i64, Node) {
+    let node = pair(pool, Kind::Node, 2).await;
+    nodes::grant(pool, node.id, MCP).await.expect("grant MCP");
+    let mut upgrade = format!("ws://{addr}/node")
         .into_client_request()
         .expect("upgrade");
     let headers = upgrade.headers_mut();
@@ -259,15 +274,19 @@ async fn connect(client: &Catalog) -> (i64, Node) {
         ..Frame::default()
     })
     .await;
-    client.wait_for_reader(node.id, true).await;
     (node.id, link)
 }
 
-async fn reply(link: &mut Node, listing: &Value, before_reply: impl Future<Output = ()>) {
+async fn reply(
+    link: &mut Node,
+    action: &Value,
+    listing: &Value,
+    before_reply: impl Future<Output = ()>,
+) {
     let frame = link.next().await;
     assert_eq!(frame.kind, "vault");
     let request: Value = serde_json::from_slice(&frame.data).expect("private request");
-    assert!(request == json!({"kind":"op","config":{"token":TOKEN},"browse":{"action":"vaults"}}));
+    assert!(request == json!({"kind":"op","config":{"token":TOKEN},"browse":action}));
     before_reply.await;
     link.send(Frame {
         kind: "vault_result".into(),
@@ -281,18 +300,24 @@ async fn reply(link: &mut Node, listing: &Value, before_reply: impl Future<Outpu
 #[tokio::test]
 async fn node_browsing_rejects_excess_data_and_revoked_authority() {
     let client = Catalog::start().await;
-    let (node, mut link) = connect(&client).await;
+    let (node, mut link) = connect(&client.pool, client.engine.addr).await;
+    let read = async || accounts::parsed(client.request(None).await, 200);
+    wait_for_reader(node, true, read).await;
     let provider = client.save("op", Some(node)).await;
-    let body = browse(&provider, json!({"action":"vaults"}));
+    let action = json!({"action":"vaults"});
+    let body = browse(&provider, action.clone());
     let listing = json!({"entries":[{"id":TEAM,"label":"Fixture Team"}]});
-    let (received, ()) = tokio::join!(client.post(&body), reply(&mut link, &listing, async {}));
+    let (received, ()) = tokio::join!(
+        client.post(&body),
+        reply(&mut link, &action, &listing, async {})
+    );
     assert_eq!(received, listing);
 
     let mut excess = listing.clone();
     excess["entries"][0]["value"] = json!(SAVED);
     let (response, ()) = tokio::join!(
         client.request(Some(&body)),
-        reply(&mut link, &excess, async {})
+        reply(&mut link, &action, &excess, async {})
     );
     response.assert_json(503, r#"{"error":"unavailable"}"#);
 
@@ -305,14 +330,290 @@ async fn node_browsing_rejects_excess_data_and_revoked_authority() {
     };
     let (response, ()) = tokio::join!(
         client.request(Some(&body)),
-        reply(&mut link, &listing, revoke)
+        reply(&mut link, &action, &listing, revoke)
     );
     response.assert_json(409, r#"{"error":"conflict"}"#);
     client.rejected(&body, 409).await;
     drop(link);
-    let overview = client.wait_for_reader(node, false).await;
+    let overview = wait_for_reader(node, false, read).await;
     let offline = browse(&overview["providers"][0], json!({"action":"vaults"}));
     client.rejected(&offline, 503).await;
     assert!(!client.dir.path().join("op.calls").exists());
     client.finish().await;
+}
+
+async fn reader(setup: &Setup, bots: &[i64]) -> (i64, Node, Value) {
+    let (node, link) = connect(setup.pool(), setup.harness.addr()).await;
+    wait_for_reader(node, true, async || device(setup, VAULT, None).await).await;
+    let create = json!({"op":"save_provider", "epoch":0, "provider":{
+        "id":"", "name":"Work", "kind":"op", "node":node, "bots":bots,
+        "fields":[{"id":"token", "label":"Service account token", "kind":"api_key"}]
+    }, "values":{"token":TOKEN}});
+    let overview = device(setup, VAULT, Some(&create)).await;
+    assert_eq!(overview["items"], json!([]));
+    (node, link, overview["providers"][0].clone())
+}
+
+async fn lookup(setup: &Setup, mut args: Value) -> Result<Value, Fault> {
+    args["op"] = json!("catalog");
+    let text = setup.execute(&format!("/secrets {args}")).await?;
+    private_free(&text);
+    Ok(serde_json::from_str(&text).expect("catalog page"))
+}
+
+async fn page(
+    setup: &Setup,
+    link: &mut Node,
+    args: Value,
+    action: &Value,
+    listing: &Value,
+) -> Value {
+    let (result, ()) = tokio::join!(lookup(setup, args), reply(link, action, listing, async {}));
+    result.expect("private catalog lookup")
+}
+
+#[tokio::test]
+async fn a_new_connection_serves_live_metadata_without_saved_items() {
+    isolated(
+        "catalog::a_new_connection_serves_live_metadata_without_saved_items",
+        async |setup| {
+            let (_, mut link, provider) = reader(setup, &[setup.bot]).await;
+            let id = &provider["id"];
+            let bitwarden = json!({"op":"save_provider", "epoch":0, "provider":{
+                "id":"", "name":"Other", "kind":"bws", "node":null, "bots":[setup.bot],
+                "fields":[{"id":"token", "label":"Access token", "kind":"api_key"}]
+            }, "values":{"token":TOKEN}});
+            device(setup, VAULT, Some(&bitwarden)).await;
+            assert_eq!(
+                lookup(setup, json!({})).await,
+                Ok(json!({"entries":[{"id":id,"name":"Work"}],"next":null}))
+            );
+            assert_eq!(
+                lookup(setup, json!({"query":"Other"})).await,
+                Ok(json!({"entries":[],"next":null}))
+            );
+            let vaults = json!({"entries":[{"id":TEAM,"label":"Fixture Team"}]});
+            assert_eq!(
+                page(
+                    setup,
+                    &mut link,
+                    json!({"provider_id":id}),
+                    &json!({"action":"vaults"}),
+                    &vaults
+                )
+                .await,
+                json!({"entries":vaults["entries"],"next":null})
+            );
+
+            // Match before paging. Neither the filter nor the page goes to the reader.
+            let mut items = vec![json!({"id":TEAM,"label":"Alpha"})];
+            for n in 0..20 {
+                items.push(json!({
+                    "id":format!("{n:026}"),"label":format!("Fixture Login {n:02}")
+                }));
+            }
+            items.push(json!({"id":LOGIN,"label":"Fixture Login Z"}));
+            let listing = json!({"entries":items});
+            let action = json!({"action":"items","vault":TEAM});
+            let mut args = json!({"provider_id":id,"vault":TEAM,"query":"fiXTure loG"});
+            let first = page(setup, &mut link, args.clone(), &action, &listing).await;
+            assert_eq!(first, json!({"entries":&items[1..21],"next":20}));
+            args["offset"] = first["next"].clone();
+            assert_eq!(
+                page(setup, &mut link, args, &action, &listing).await,
+                json!({"entries":[items[21]],"next":null})
+            );
+
+            let action = json!({"action":"fields","vault":TEAM,"item":LOGIN});
+            let args = json!({"provider_id":id,"vault":TEAM,"item":LOGIN});
+            let mut fields = json!({"entries":[{
+                "id":"totp","label":"Fixture Code","kind":"otp",
+                "reference":format!("op://{TEAM}/{LOGIN}/totp?attribute=otp")
+            }]});
+            assert_eq!(
+                page(setup, &mut link, args.clone(), &action, &fields).await,
+                json!({"entries":[{"label":"Fixture Code","kind":"otp"}],"next":null})
+            );
+            // A second lookup must go back to the node, not use a cached page.
+            fields["entries"][0]["value"] = json!(SAVED);
+            let (result, ()) = tokio::join!(
+                lookup(setup, args),
+                reply(&mut link, &action, &fields, async {})
+            );
+            assert_eq!(result, Err(Fault::Unavailable));
+
+            let search = format!("/secrets {}", json!({"op":"search","origin":SITE}));
+            let saved = setup.execute(&search).await.expect("saved search");
+            assert_eq!(
+                serde_json::from_str::<Value>(&saved).expect("saved metadata"),
+                json!({"items":[]})
+            );
+            let overview = device(setup, VAULT, None).await;
+            assert_eq!(overview["items"], json!([]));
+            assert_eq!(overview["activity"], json!([]));
+            assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn catalog_requires_a_valid_selection_and_a_private_turn() {
+    isolated(
+        "catalog::catalog_requires_a_valid_selection_and_a_private_turn",
+        async |setup| {
+            let (_, mut link, provider) = reader(setup, &[setup.bot]).await;
+            let id = &provider["id"];
+            for invalid in [
+                json!({"vault":TEAM}),
+                json!({"item":LOGIN}),
+                json!({"provider_id":id,"item":LOGIN}),
+                json!({"provider_id":id,"vault":"--help"}),
+                json!({"provider_id":id,"vault":TEAM,"item":"Fixture Login"}),
+                json!({"provider_id":id,"query":["Fixture"]}),
+                json!({"provider_id":id,"query":null}),
+                json!({"provider_id":id,"query":fake_credential()}),
+                json!({"provider_id":id,"offset":-1}),
+                json!({"provider_id":id,"reference":REFERENCE}),
+            ] {
+                assert_eq!(lookup(setup, invalid).await, Err(Fault::Invalid));
+            }
+
+            let args = json!({"provider_id":id});
+            let vaults = json!({"entries":[{"id":TEAM,"label":"Fixture Team"}]});
+            let action = json!({"action":"vaults"});
+            let (result, ()) = tokio::join!(
+                lookup(setup, args),
+                reply(
+                    &mut link,
+                    &action,
+                    &vaults,
+                    setup.update(setup.start, false, HOUR)
+                )
+            );
+            assert_eq!(result, Err(Fault::Conflict));
+            let root = r#"/secrets {"op":"catalog"}"#;
+            let delegated = caused(setup, setup.session, &[setup.bot], "assignment").await[0];
+            assert_eq!(
+                finished(setup.spawn(delegated, root)).await,
+                Err(Fault::Forbidden)
+            );
+            let scheduled = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
+            let allowed = finished(setup.spawn(scheduled, root))
+                .await
+                .expect("automatic lookup");
+            assert_eq!(
+                serde_json::from_str::<Value>(&allowed).expect("page"),
+                json!({"entries":[{"id":id,"name":"Work"}],"next":null})
+            );
+            setup.store_approvals(setup.bot, &["computer"]).await;
+            assert_eq!(
+                finished(setup.spawn(scheduled, root)).await,
+                Err(Fault::Forbidden)
+            );
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn catalog_cannot_borrow_another_bots_connection_or_node_grant() {
+    isolated(
+        "catalog::catalog_cannot_borrow_another_bots_connection_or_node_grant",
+        async |setup| {
+            let (other, _, _) = setup.chat_of("Other").await;
+            let (node, mut link, mut provider) = reader(setup, &[other]).await;
+            let empty = json!({"entries":[],"next":null});
+            assert_eq!(lookup(setup, json!({})).await, Ok(empty.clone()));
+            assert_eq!(
+                lookup(setup, json!({"provider_id":provider["id"]})).await,
+                Err(Fault::Forbidden)
+            );
+
+            provider["bots"] = json!([setup.bot, other]);
+            let edit = json!({"op":"save_provider","epoch":0,"provider":provider,"values":{}});
+            let changed = device(setup, VAULT, Some(&edit)).await;
+            let args = json!({"provider_id":changed["providers"][0]["id"]});
+            let action = json!({"action":"vaults"});
+            let vaults = json!({"entries":[{"id":TEAM,"label":"Fixture Team"}]});
+            // Another bot retains both permissions throughout this read.
+            let (result, ()) = tokio::join!(
+                lookup(setup, args.clone()),
+                reply(
+                    &mut link,
+                    &action,
+                    &vaults,
+                    assign(setup, node, MCP, json!([other]))
+                )
+            );
+            assert_eq!(result, Err(Fault::Forbidden));
+            assert_eq!(lookup(setup, json!({})).await, Ok(empty));
+            assert_eq!(lookup(setup, args.clone()).await, Err(Fault::Forbidden));
+
+            assign(setup, node, MCP, Value::Null).await;
+            drop(link);
+            wait_for_reader(node, false, async || device(setup, VAULT, None).await).await;
+            assert_eq!(lookup(setup, args).await, Err(Fault::Unavailable));
+            device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
+            assert_eq!(lookup(setup, json!({})).await, Err(Fault::Forbidden));
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn onepassword_submits_without_item_consent_but_rechecks_the_connection() {
+    isolated(
+        "catalog::onepassword_submits_without_item_consent_but_rechecks_the_connection",
+        async |setup| {
+            let service = setup.browser.serve();
+            let (_, mut link, mut provider) = reader(setup, &[setup.bot]).await;
+            let item = json!({"op":"save_item", "epoch":0, "item":{
+                "id":"", "name":"Login", "origin":SITE, "fields":[password()],
+                "bots":[], "approval":"ask", "expires_at":null, "provider":provider["id"]
+            }, "values":{"password":REFERENCE}});
+            let saved = device(setup, VAULT, Some(&item)).await;
+            let action = format!("/secrets {}", item_request(&saved["items"][0]["id"]));
+            for revoke in [false, true] {
+                snapshot(setup, &service, BINDING).await;
+                let call = setup.spawn(setup.turn, &action);
+                let frame = link.next().await;
+                assert_eq!(frame.kind, "vault");
+                let request: Value = serde_json::from_slice(&frame.data).expect("private request");
+                assert!(
+                    request == json!({"kind":"op","config":{"token":TOKEN},"reference":REFERENCE})
+                );
+                assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
+                if revoke {
+                    // A successful read cannot outlive its connection grant.
+                    provider["bots"] = json!([]);
+                    let edit =
+                        json!({"op":"save_provider","epoch":0,"provider":provider,"values":{}});
+                    device(setup, VAULT, Some(&edit)).await;
+                }
+                link.send(Frame {
+                    kind: "vault_result".into(),
+                    id: frame.id,
+                    data: SAVED.as_bytes().to_vec(),
+                    ..Frame::default()
+                })
+                .await;
+                if !revoke {
+                    let args = json!({"bot_id":setup.bot, "origin":SITE, "binding":BINDING,
+                        "inputs":[["password",SAVED]]});
+                    service.submission(&args, None).await;
+                }
+                let text = finished(call).await.expect("fixed status");
+                private_free(&text);
+                let status = if revoke { "failed" } else { "submitted" };
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text).expect("outcome"),
+                    json!({"status":status})
+                );
+            }
+            assert_eq!(setup.execute(&action).await, Err(Fault::Forbidden));
+            service.idle().await;
+        },
+    )
+    .await;
 }

@@ -66,8 +66,6 @@ export function providerName(kind: string) {
 
 export function referenceHelp(kind: string) {
   switch (kind) {
-    case "op":
-      return "Use op://vault/item/field. For a current code, append ?attribute=otp.";
     case "bw":
       return "Use the item UUID followed by /username, /password or /totp.";
     case "bws":

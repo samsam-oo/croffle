@@ -7,6 +7,8 @@
   sync or import. Remove Vault passkeys entirely.
 - Proposed amendment: [0242](0242-browser-action-approvals.md) replaces
   only the extra browser approval requirement retained in item 4.
+- Proposed amendment: [0243](0243-onepassword-connection-grants.md)
+  replaces 1Password field selection with live lookup and connection grants.
 
 ## Context
 

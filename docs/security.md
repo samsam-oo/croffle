@@ -618,24 +618,27 @@ rules are in the [implementation table](#implementation-boundaries).
 [Bot contract](documents.md#agent-tool-secrets) ·
 [ADR 0237](adr/0237-vault-and-secure-forms.md),
 [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md),
-[ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md) and
-[ADR 0242](adr/0242-browser-action-approvals.md) (all proposed)
+[ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md),
+[ADR 0242](adr/0242-browser-action-approvals.md) and
+[ADR 0243](adr/0243-onepassword-connection-grants.md) (all proposed)
 
 - **Device access.** Use an active paired device in the right workspace
   over HTTPS or loopback. The engine uses its [ingress](#implementation-boundaries)
   checks, not a URL supplied by the bot. No queries; responses use
   `no-store`. `GET` and `POST /api/vault` list or change items and
-  providers, never returning stored values, credentials or saved
-  references. [Browsing](#browsing-1password) can return newly constructed
-  references. `GET` and `POST /api/vault/requests` list pending forms
+  providers, never returning values, credentials or references, including
+  when [browsing](#browsing-1password).
+  `GET` and `POST /api/vault/requests` list pending forms
   and accept a decision by ID. Both POST limits are 256 KiB. None of
   these routes is a bot tool.
 - **Upgrade.** Migration `0120` drops the Vault passkey registrations
   and advances the Vault epoch for previously enrolled workspaces.
   There's no extra verification step, even for unlocking, rotating the
   key or granting automatic access. Review paired devices before upgrading.
-  Existing grants and the lock state persist. Adding a bot to a provider
-  can reactivate an automatic item.
+  The lock state persists. **Review every 1Password connection before
+  upgrading.** Its bots can look up metadata even for unlinked items
+  and can now use existing links with an origin even
+  if the item previously required approval or excluded those bots.
   The upgrade also drops reusable template definitions once, without
   changing saved fields, local values or external references.
 - **Lock.** `POST /api/vault` with `op` set to `lock` suspends secure
@@ -661,6 +664,13 @@ rules are in the [implementation table](#implementation-boundaries).
   item for this bot and origin, with approval each time and no expiry.
   `otp` fields are excluded. The engine can't recognize every secret or
   one-time code under another label.
+- **Existing 1Password links.** For an `op` link with an exact HTTPS origin,
+  the current provider bot list replaces the item's bot list. Each
+  listed bot has automatic item approval. Changes apply immediately,
+  without rewriting saved links. The Vault overview reports these
+  bots and `auto`, or an empty list and `ask` if the connection grants
+  no bots or the item has no origin. Expiry, lock and reader restrictions
+  still apply. Connecting alone never initiates a submission.
 - **Unattended use.** Requires a specific current item, matching field
   IDs and kinds, each ID equal to the site's input name, an automatic
   grant for this bot and exact origin, and Computer use on Auto. This
@@ -690,11 +700,11 @@ rules are in the [implementation table](#implementation-boundaries).
   workspace, 128 bots per grant list and 16 fields per item. Values
   together are limited to 128 KiB including Base64 (files up to 96 KiB
   before encoding). An item without an origin can't grant bot access.
-  External use needs both item and provider grants. Changing either
+  Other external providers require both item and provider grants. Changing either
   entry changes the item ID, invalidating the old revision. To change
   the origin or provider, re-enter every value or reference. Changing
   a field's ID, label or kind requires that field again. To rotate
-  provider credentials or delete a provider, [move its items first](../README.md#vault-and-secure-forms).
+  provider credentials or delete a provider, [move or delete its saved items first](../README.md#external-providers).
   Expiry doesn't erase a file; deletion doesn't erase backups.
 
 ### Protected browser profiles
@@ -882,8 +892,9 @@ required CLI yourself and restart the node after changing configuration.
 
 #### Browsing 1Password
 
-With Vault unlocked, a paired device can explicitly test or browse one
-saved `op` provider. For example, `POST /api/vault` with
+With Vault unlocked, Settings → Vault lists live items across accessible
+vaults. Each test or browse request targets one saved `op` provider.
+For example, `POST /api/vault` with
 `{"op":"browse_provider","epoch":7,"id":"<PROVIDER_ID>","browse":{"action":"test"}}`.
 Use the current overview's epoch and public provider ID. The client can't
 supply credentials, an endpoint, a program or CLI arguments in this
@@ -900,29 +911,28 @@ granted on this provider. No fallback to a different host.
 | `fields` | `vault` and `item` IDs | Supported fields of that item |
 
 The response is `{"entries":[...]}`. Each entry has `id` and `label`;
-fields also have a Vault `kind` and an `op://` `reference` built from
-IDs, not names. Use the 26-character ASCII alphanumeric vault and item
-IDs from the preceding list, not search text. Field references include
-the section ID where needed and `?attribute=otp` for a code.
+fields also have a Vault `kind`. The app shows field labels and kinds,
+not values or references. Use the 26-character ASCII alphanumeric vault
+and item IDs from the preceding list, not search text.
 `test` runs `op vault list --format=json` but discards the names in
 the worker. An exact `allow` list permits `test` but blocks **all**
-browsing, including field discovery by ID. Enter allowed references
-manually. Without that limit, any paired device in the workspace can
-see metadata within the service account's reach, even for entries
-never granted to a bot. Scope
-the account accordingly. Treat titles and labels as sensitive, untrusted
-data. Keep secrets out of them.
+browsing, including field discovery by ID.
 
-The app filters titles in memory. Selecting fields fills the item editor;
-only saving stores the chosen references, encrypted like manual ones.
+Without that restriction, any paired device in the workspace and any
+bot granted access to the connection can see metadata across the service
+account's vaults, including unlinked items. Scope the account accordingly.
+Treat titles and labels as sensitive, untrusted data. Keep secrets out of
+them. In a private direct chat, [bot `catalog` lookups](documents.md#agent-tool-secrets)
+return paged names and IDs, then only labels and kinds for fields. They
+don't create saved items or authorize form submissions. The separate
+`search` operation still filters authorized saved names at one exact origin.
 The reader disables CLI caching and filters output in its worker. Allow
 up to 15 seconds and 512 KiB of CLI output per call, with a 64 KiB limit
 on the resulting listing. Oversized lists fail rather than returning a
 partial page. **`op item get` can emit the entire selected
 item, including values**, inside that process boundary. Discovery doesn't
 request a code or reveal concealed fields. Raw CLI output and diagnostics
-stay out of responses, logs and bot tools. The [bot's search](documents.md#agent-tool-secrets)
-only filters authorized saved names at one exact origin, never this list.
+stay out of responses, logs and bot tools.
 
 #### Other reader considerations
 

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use croffle_provider::{Browse, Config, Listing, MAX_VALUE, Registry, Schema};
+use croffle_provider::{Browse, Choice, Config, Listing, MAX_VALUE, Registry, Schema};
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use zeroize::Zeroizing;
@@ -156,6 +156,11 @@ async fn granted_bot(
     .ok_or(Fault::Forbidden)
 }
 
+fn guarded(entry: &Choice) -> bool {
+    let safe = |text: &str| crate::guard::check(text).is_ok();
+    safe(&entry.id) && safe(&entry.label) && entry.reference.as_deref().is_none_or(safe)
+}
+
 fn node_listing(raw: String, config: &Config, browse: &Browse) -> Result<Listing, Fault> {
     let raw = Zeroizing::new(raw);
     if raw.len() > MAX_VALUE {
@@ -164,12 +169,9 @@ fn node_listing(raw: String, config: &Config, browse: &Browse) -> Result<Listing
     let listing: Listing = serde_json::from_str(&raw).map_err(|_| Fault::Unavailable)?;
     // Validate against the requested vault and item, not just the wire shape.
     // Check decoded strings too: a node could JSON-escape the credential.
-    let safe = |text: &str| crate::guard::check(text).is_ok();
     if !listing.valid(browse)
         || config.values().any(|secret| listing.contains(secret))
-        || !listing.entries.iter().all(|entry| {
-            safe(&entry.id) && safe(&entry.label) && entry.reference.as_deref().is_none_or(safe)
-        })
+        || !listing.entries.iter().all(guarded)
     {
         return Err(Fault::Unavailable);
     }
@@ -181,6 +183,7 @@ pub(super) async fn browse(
     nodes: &Hub,
     device: i64,
     epoch: i64,
+    requesting_bot: Option<i64>,
     id: &str,
     browse: &Browse,
 ) -> Result<Listing, Fault> {
@@ -196,6 +199,16 @@ pub(super) async fn browse(
     if provider.kind != "op" {
         return Err(Fault::Invalid);
     }
+    // A bot may not borrow another bot's node grant, even on a shared
+    // connection. Check before opening credentials or revealing availability.
+    if let Some(bot) = requesting_bot {
+        if !provider.bots.contains(&bot) {
+            return Err(Fault::Forbidden);
+        }
+        if let Some(node) = provider.node {
+            granted_bot(&mut tx, node, &[bot]).await?;
+        }
+    }
     let config = row.open(&files)?;
     drop(files);
     let link = match target(nodes, &provider, &config.0).ok_or(Fault::Unavailable)? {
@@ -206,7 +219,10 @@ pub(super) async fn browse(
             None
         }
         Target::Node { node, conn } => {
-            let bot = granted_bot(&mut tx, node, &provider.bots).await?;
+            let bot = match requesting_bot {
+                Some(bot) => bot,
+                None => granted_bot(&mut tx, node, &provider.bots).await?,
+            };
             Some((node, conn, bot))
         }
     };
@@ -226,6 +242,7 @@ pub(super) async fn browse(
         ENGINE
             .browse(&config.0, browse)
             .await
+            .filter(|listing| listing.entries.iter().all(guarded))
             .ok_or(Fault::Unavailable)
     };
     drop(config);

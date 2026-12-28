@@ -760,6 +760,14 @@ understand a screen stays unverified until people are tested with it.
   injected or isolated.
 - Integration tests that need a database use a real, isolated PostgreSQL
   instance, not a substitute ([ADR 0004](adr/0004-database.md)).
+- For [1Password connection grants](adr/0243-onepassword-connection-grants.md),
+  check live lookup across vaults without registering items. Cover
+  pagination, filtering, lock, revocation and reader restrictions.
+  Neither the app nor bots should receive values, references or CLI
+  output. Catalog IDs must not authorize submission. Check existing
+  links against changed connection grants, expiry, missing origins,
+  stale revisions, Manual versus Auto and mismatched targets. Other
+  sources keep per-item grants.
 - Security behavior is tested explicitly: missing, expired, or revoked
   credentials, insufficient scopes, tampered input, and secrets leaking into
   logs or telemetry (see [security.md](security.md)). For M2 this means

@@ -23,18 +23,27 @@ import {
   type Change,
   type ControlAction,
   type Item,
+  type Provider,
   type VaultOverview,
 } from "./api";
-import { OnePasswordActions } from "./OnePassword";
+import { OnePasswordActions, OnePasswordItems } from "./OnePassword";
 import { kinds } from "./schema";
 import { providerLabel, VaultEditor, type Subject } from "./VaultEditor";
 
-function permissions(item: Item, allowed: number[] | undefined) {
-  const count = allowed
-    ? item.bots.filter((id) => allowed.includes(id)).length
-    : item.bots.length;
+function permissions(item: Item, provider: Provider | undefined) {
+  if (!item.origin) return "No bot access";
+  const inherited = provider?.kind === "op";
+  const count = inherited
+    ? provider.bots.length
+    : provider
+      ? item.bots.filter((id) => provider.bots.includes(id)).length
+      : item.bots.length;
   if (!count) return "No bot access";
-  const policy = item.approval === "ask" ? "Ask each time" : "Automatic";
+  const policy = inherited
+    ? "Via 1Password connection"
+    : item.approval === "ask"
+      ? "Ask each time"
+      : "Automatic";
   const expiry =
     item.expires_at === null
       ? ""
@@ -87,6 +96,7 @@ export function VaultPage({
   const [data, setData] = useState<VaultOverview | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const [catalogPaused, setCatalogPaused] = useState(false);
   const [subject, setSubject] = useState<Subject | null>(null);
   const opener = useRef<HTMLElement>(null);
   const [category, setCategory] = useState("all");
@@ -161,6 +171,7 @@ export function VaultPage({
     setBusy(false);
     setSubject(null);
     setFailure(null);
+    setCatalogPaused(false);
     setData(null);
     setReload((current) => current + 1);
   };
@@ -193,7 +204,10 @@ export function VaultPage({
           signal,
         );
       }
-      if (!signal.aborted) setData(next);
+      if (!signal.aborted) {
+        setCatalogPaused(false);
+        setData(next);
+      }
     } catch {
       if (signal.aborted) return;
       setData(null);
@@ -243,7 +257,8 @@ export function VaultPage({
   const browse: BrowseProvider = async (id, request, signal) => {
     const record = (state: "ready" | "failed") => {
       setData((current) =>
-        current?.epoch === data.epoch
+        current?.providers === data.providers &&
+        current.provider_states[id] !== state
           ? {
               ...current,
               provider_states: { ...current.provider_states, [id]: state },
@@ -267,9 +282,12 @@ export function VaultPage({
         if (
           error instanceof VaultError &&
           [401, 403, 404, 409].includes(error.status)
-        )
+        ) {
+          // Recheck the lock, but don't loop if the new overview is still
+          // unlocked and the reader continues rejecting catalog requests.
           refresh();
-        else record("failed");
+          setCatalogPaused(true);
+        } else record("failed");
       }
       throw error;
     }
@@ -281,6 +299,12 @@ export function VaultPage({
     setReview(null);
     setSubject(next);
   };
+  const deleteOnly = (next: Subject) =>
+    data.locked ||
+    (next.type === "item" &&
+      data.providers.some(
+        (other) => other.kind === "op" && other.id === next.entry?.provider,
+      ));
   const edit = (next: Subject) => {
     if (
       data.locked &&
@@ -288,7 +312,7 @@ export function VaultPage({
       data.items.some((item) => item.provider === next.entry?.id)
     )
       return <span className="text-sm text-muted-foreground">In use</span>;
-    const action = data.locked ? "Delete" : "Edit";
+    const action = deleteOnly(next) ? "Delete" : "Edit";
     return (
       <Button
         variant="outline"
@@ -306,6 +330,7 @@ export function VaultPage({
   const search = query.trim().toLocaleLowerCase();
   const items = data.items.filter((item) => matches(item, category, search));
   const onePassword = data.available.findIndex(({ kind }) => kind === "op");
+  const connected = data.providers.some(({ kind }) => kind === "op");
   const security = (
     <SettingsSection
       title="Vault security"
@@ -403,12 +428,22 @@ export function VaultPage({
   return (
     <SettingsPage
       title="Vault"
-      description="Bots can fill forms with items you allow, without seeing the values."
+      description="Manage saved items and look up 1Password items without revealing values."
       action={data.locked ? null : emergency}
     >
       {data.locked && security}
+      {connected && !data.locked && (
+        <OnePasswordItems
+          key={data.epoch}
+          data={data}
+          browse={browse}
+          paused={catalogPaused}
+          disabled={busy}
+          onRefresh={refresh}
+        />
+      )}
       <SettingsSection
-        title="Items"
+        title={connected ? "Saved items" : "Items"}
         id="vault-items"
         href="/settings/vault/items/vault-items"
         action={
@@ -450,7 +485,13 @@ export function VaultPage({
         <SettingsGroup>
           {items.length === 0 && (
             <SettingsRow
-              label={data.items.length ? "No matching items" : "No items yet"}
+              label={
+                data.items.length
+                  ? "No matching items"
+                  : connected
+                    ? "No saved items"
+                    : "No items yet"
+              }
               description={
                 data.items.length
                   ? "Change the category or search."
@@ -462,7 +503,7 @@ export function VaultPage({
                 !data.locked &&
                 !data.items.length &&
                 onePassword !== -1 &&
-                !data.providers.some(({ kind }) => kind === "op") && (
+                !connected && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -485,7 +526,7 @@ export function VaultPage({
               (other) => other.id === item.provider,
             );
             const source = provider
-              ? `References only · ${provider.name}`
+              ? `${provider.kind === "op" ? "Existing link" : "References only"} · ${provider.name}`
               : "Built-in Vault";
             return (
               <SettingsRow
@@ -496,7 +537,7 @@ export function VaultPage({
                     <p>
                       {item.origin || "Storage only"} · {source}
                     </p>
-                    <p>{permissions(item, provider?.bots)}</p>
+                    <p>{permissions(item, provider)}</p>
                   </div>
                 }
                 control={edit({ type: "item", entry: item })}
@@ -511,7 +552,7 @@ export function VaultPage({
         href="/settings/vault/items/vault-providers"
         description={
           data.providers.length || data.available.length
-            ? "Link individual fields without importing or syncing values."
+            ? "Connect a provider without importing or syncing values."
             : undefined
         }
         action={
@@ -578,12 +619,6 @@ export function VaultPage({
                         state={data.provider_states[entry.id]}
                         disabled={busy || subject !== null}
                         browse={browse}
-                        onOpen={(button) => {
-                          open(
-                            { type: "item", browseProvider: entry.id },
-                            button,
-                          );
-                        }}
                       />
                     )}
                     {edit({ type: "provider", entry })}
@@ -641,7 +676,7 @@ export function VaultPage({
           )}
         </SettingsGroup>
       </SettingsSection>
-      {subject && data.locked && subject.entry && (
+      {subject && deleteOnly(subject) && subject.entry && (
         <ConnectionDialog
           title={`Delete ${subject.type}?`}
           description="Deletion is permanent."
@@ -684,10 +719,9 @@ export function VaultPage({
           </div>
         </ConnectionDialog>
       )}
-      {subject && !data.locked && (
+      {subject && !deleteOnly(subject) && (
         <VaultEditor
           subject={subject}
-          browse={browse}
           data={data}
           bots={botNames}
           nodes={nodeNames}
@@ -706,6 +740,7 @@ export function VaultPage({
                 setCategory("all");
                 setQuery("");
               }
+              setCatalogPaused(false);
               setData(next);
               setSubject(null);
             } catch (error) {

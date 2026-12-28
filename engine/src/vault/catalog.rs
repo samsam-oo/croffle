@@ -1,0 +1,132 @@
+//! Private bot discovery. Only the connection list is local; every deeper
+//! page is projected from a fresh, authorized reader response.
+
+use croffle_provider::Browse;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::{providers, require_unlocked, store};
+use crate::auth::{Auth, Kind};
+use crate::nodes::Hub;
+use crate::{Fault, guard};
+
+const PAGE: usize = 20;
+
+pub(crate) struct Catalog<'a> {
+    pub provider_id: Option<&'a str>,
+    pub vault: Option<&'a str>,
+    pub item: Option<&'a str>,
+    pub query: &'a str,
+    pub offset: usize,
+}
+
+impl Catalog<'_> {
+    fn page<T>(
+        &self,
+        rows: Vec<T>,
+        label: impl Fn(&T) -> &str,
+        project: impl Fn(T) -> Value,
+    ) -> Value {
+        let query = self.query.trim().to_lowercase();
+        let mut matches = rows
+            .into_iter()
+            .filter(|row| query.is_empty() || label(row).to_lowercase().contains(&query))
+            .skip(self.offset);
+        let entries = matches.by_ref().take(PAGE).map(project).collect();
+        let next = matches.next().map(|_| self.offset + PAGE);
+        let mut result = json!({"next":next});
+        result["entries"] = Value::Array(entries);
+        result
+    }
+}
+
+// Discover grants, not availability. Neither the sealed configuration nor a
+// live node connection is needed to list the bot's authorized connections.
+async fn connections(
+    pool: &PgPool,
+    nodes: &Hub,
+    device: i64,
+    epoch: i64,
+    bot: i64,
+) -> Result<Vec<(String, String)>, Fault> {
+    Auth::new(pool.clone()).check(device, Kind::Device).await?;
+    let mut tx = store::authorized(pool, device).await?;
+    require_unlocked(&mut tx, epoch).await?;
+    let local = nodes.engine_providers()
+        && crate::accounts::for_pool(pool).is_some_and(|account| account.is_primary());
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT i.public_id, p.name FROM croffle.vault_index i \
+         CROSS JOIN LATERAL jsonb_to_record(i.metadata::jsonb) \
+             AS p(kind text, name text, node bigint, bots bigint[]) \
+         JOIN croffle.bots b ON b.id = $1 AND b.id = ANY(p.bots) \
+         WHERE i.kind = 'provider' AND p.kind = 'op' AND ( \
+             (p.node IS NULL AND $2) OR EXISTS ( \
+                 SELECT 1 FROM croffle.devices d \
+                 JOIN croffle.node_grants g ON g.node_id = d.id \
+                 WHERE d.id = p.node AND d.kind = 'node' AND (g.scopes & $3) <> 0 \
+                 AND (g.bot_ids IS NULL OR b.id = ANY(g.bot_ids)) FOR SHARE \
+             ) \
+         ) ORDER BY i.created_at, i.id FOR SHARE OF b",
+    )
+    .bind(bot)
+    .bind(local)
+    .bind(crate::node_wire::MCP as i32)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    for (_, name) in &rows {
+        guard::check(name).map_err(|_| Fault::Unavailable)?;
+    }
+    Ok(rows)
+}
+
+pub(crate) async fn catalog(
+    pool: &PgPool,
+    nodes: &Hub,
+    device: i64,
+    epoch: i64,
+    bot: i64,
+    options: Catalog<'_>,
+) -> Result<Value, Fault> {
+    guard::check(options.query)?;
+    for selector in [options.provider_id, options.vault, options.item]
+        .into_iter()
+        .flatten()
+    {
+        guard::check(selector)?;
+    }
+    let (id, browse) = match (options.provider_id, options.vault, options.item) {
+        (None, None, None) => {
+            let rows = connections(pool, nodes, device, epoch, bot).await?;
+            return Ok(options.page(
+                rows,
+                |(_, name)| name,
+                |(id, name)| json!({"id":id,"name":name}),
+            ));
+        }
+        (Some(id), None, None) => (id, Browse::Vaults),
+        (Some(id), Some(vault), None) => (
+            id,
+            Browse::Items {
+                vault: vault.into(),
+            },
+        ),
+        (Some(id), Some(vault), Some(item)) => (
+            id,
+            Browse::Fields {
+                vault: vault.into(),
+                item: item.into(),
+            },
+        ),
+        _ => return Err(Fault::Invalid),
+    };
+    let listing = providers::browse(pool, nodes, device, epoch, Some(bot), id, &browse).await?;
+    Ok(options.page(
+        listing.entries,
+        |row| &row.label,
+        |row| match row.kind {
+            Some(kind) => json!({"label":row.label,"kind":kind}),
+            None => json!({"id":row.id,"label":row.label}),
+        },
+    ))
+}

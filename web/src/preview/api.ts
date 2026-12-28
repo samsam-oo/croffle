@@ -13,7 +13,12 @@ import {
   type Organization,
   type Profile,
 } from "../features/settings/integrations";
-import type { Browse, Change, VaultOverview } from "../features/vault/api";
+import type {
+  Browse,
+  Change,
+  Item,
+  VaultOverview,
+} from "../features/vault/api";
 import { aiState, saveBotAi } from "./ai";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
 
@@ -971,29 +976,11 @@ const workVaults = [
   },
 ];
 
-function workFields(vault: string, item: string) {
-  const base = `op://${vault}/${item}/`;
-  return [
-    {
-      id: "username",
-      label: "Username",
-      kind: "text",
-      reference: `${base}username`,
-    },
-    {
-      id: "password",
-      label: "Password",
-      kind: "password",
-      reference: `${base}password`,
-    },
-    {
-      id: "otp",
-      label: "One-time code",
-      kind: "otp",
-      reference: `${base}otp?attribute=otp`,
-    },
-  ];
-}
+const workFields = [
+  { id: "username", label: "Username", kind: "text" },
+  { id: "password", label: "Password", kind: "password" },
+  { id: "otp", label: "One-time code", kind: "otp" },
+];
 
 function browseWork(browse: Browse) {
   if (browse.action === "test") return { entries: [] };
@@ -1003,11 +990,15 @@ function browseWork(browse: Browse) {
   if (!vault) return undefined;
   if (browse.action === "items") return { entries: vault.items };
   if (vault.items.some(({ id }) => id === browse.item))
-    return { entries: workFields(vault.id, browse.item) };
+    return { entries: workFields };
   return undefined;
 }
 
-/** Save only the display metadata of links to the synthetic catalog. */
+function applyWorkAccess(item: Item, bots: number[]) {
+  item.bots = item.origin ? bots : [];
+  item.approval = item.bots.length ? "auto" : "ask";
+}
+
 function changeVault(
   vault: VaultOverview,
   body: BodyInit | null | undefined,
@@ -1028,29 +1019,29 @@ function changeVault(
     vault.epoch++;
     return vault;
   }
+  if (change.op === "delete_item") {
+    vault.items = vault.items.filter((item) => item.id !== change.id);
+    return vault;
+  }
   if (vault.locked || !("epoch" in change) || change.epoch !== vault.epoch)
     return refusal(409, "conflict");
   if (change.op === "browse_provider" && change.id === "work-provider")
     return browseWork(change.browse);
-  if (change.op !== "save_item" || change.item.provider !== "work-provider")
-    return undefined;
-  const references = new Set(
-    workVaults.flatMap((vault) =>
-      vault.items.flatMap(({ id }) =>
-        workFields(vault.id, id).map((field) => field.reference),
-      ),
-    ),
-  );
-  if (!Object.values(change.values).every((value) => references.has(value)))
-    return refusal(400, "invalid");
-  const item = change.item;
-  if (!item.id)
-    vault.items.push({ ...item, id: `preview-${String(vault.items.length)}` });
-  else
-    vault.items = vault.items.map((saved) =>
-      saved.id === item.id ? item : saved,
-    );
-  return vault;
+  const work = vault.providers.find(({ id }) => id === "work-provider");
+  if (!work) return undefined;
+  if (
+    change.op === "save_provider" &&
+    change.provider.id === work.id &&
+    Object.keys(change.values).length === 0
+  ) {
+    work.name = change.provider.name;
+    work.bots = change.provider.bots;
+    for (const item of vault.items) {
+      if (item.provider === work.id) applyWorkAccess(item, work.bots);
+    }
+    return vault;
+  }
+  return undefined;
 }
 
 /**
@@ -1076,7 +1067,7 @@ export function installFixtureApi(): void {
         origin: "https://example.com",
         fields: [...login],
         bots: [2],
-        approval: "ask",
+        approval: "auto",
         expires_at: null,
         provider: "work-provider",
       },
@@ -1146,12 +1137,16 @@ export function installFixtureApi(): void {
               target: field.id === "email" ? "username" : "password",
             })),
             allow_save: mode !== "once",
-            items:
-              mode === "match"
+            get items() {
+              return mode === "match"
                 ? vault.items.filter(
-                    (item) => item.origin === "https://example.com",
+                    (item) =>
+                      (item.id === "work" || item.id === "personal") &&
+                      item.origin === this.origin &&
+                      item.bots.includes(this.bot),
                   )
-                : [],
+                : [];
+            },
           },
         ]
       : [];

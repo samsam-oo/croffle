@@ -82,7 +82,8 @@ grant nothing; `/skill` lists only the channel guides among them.
 - `skill`: drafting, changing, enabling, or disabling reusable procedures.
 - `nodes`: `/nodes`, `/run`, `/read`, `/write`. The user's computers.
 - `computer`: `/computer`. Seeing and using a node's desktop.
-- `browser`: `/browser` and `/secrets`. Your own browser and private secure forms.
+- `browser`: `/browser` and `/secrets`. Your own browser, private 1Password
+  lookups and secure forms.
 - `ask`: `/ask` cards, choices, answers and remembered preferences.
 - `images`: `/images`. The only way to show a picture in this chat; Markdown
   images and file paths show nothing.

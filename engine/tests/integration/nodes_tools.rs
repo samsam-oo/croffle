@@ -461,7 +461,7 @@ async fn capabilities_refuse_invalid_answers_and_lost_links() {
 
 /// Lets only `bots` use `node`, or every bot with `null`, as the app saves
 /// it beside the unchanged `scopes`.
-async fn assign(setup: &Setup, node: i64, scopes: u32, bots: Value) {
+pub(super) async fn assign(setup: &Setup, node: i64, scopes: u32, bots: Value) {
     let response = request_with_body(
         setup.harness.addr(),
         "POST",

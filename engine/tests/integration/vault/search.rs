@@ -21,15 +21,15 @@ async fn linked_names_require_both_grants_and_never_read_the_provider() {
         "search::linked_names_require_both_grants_and_never_read_the_provider",
         async |setup| {
             let create = json!({"op":"save_provider", "epoch":0, "provider":{
-                "id":"", "name":"Directory", "kind":"op", "node":null, "bots":[setup.bot],
-                "fields":[{"id":"token", "label":"Service account token", "kind":"api_key"}]
+                "id":"", "name":"Directory", "kind":"bws", "node":null, "bots":[setup.bot],
+                "fields":[{"id":"token", "label":"Access token", "kind":"api_key"}]
             }, "values":{"token":TOKEN}});
             let overview = device(setup, VAULT, Some(&create)).await;
             let mut provider = overview["providers"][0].clone();
             let mut create = json!({"op":"save_item", "epoch":0, "item":{
                 "id":"", "name":"Work Büro", "origin":SITE, "fields":[password()],
                 "bots":[setup.bot], "approval":"ask", "expires_at":null, "provider":provider["id"]
-            }, "values":{"password":REFERENCE}});
+            }, "values":{"password":BWS_REFERENCE}});
             let saved = device(setup, VAULT, Some(&create)).await;
             let expected = json!({"items":[{
                 "id":saved["items"][0]["id"], "name":"Work Büro", "fields":[password()], "approval":"ask"
@@ -51,7 +51,7 @@ async fn linked_names_require_both_grants_and_never_read_the_provider() {
                 search("https://other.example.com", "Büro"),
                 search(SITE, "Directory"),
                 search(SITE, "password"),
-                search(SITE, "example-vault"),
+                search(SITE, "00000000"),
             ] {
                 assert_eq!(metadata(&setup.execute(&action).await.expect("no match")), json!({"items":[]}));
             }

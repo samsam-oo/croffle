@@ -52,32 +52,65 @@ fn only_canonical_https_origins_can_be_granted() {
     assert_eq!(validate_item(&storage), Err(Fault::Invalid));
     storage.bots.clear();
     assert!(validate_item(&storage).is_ok());
-    assert!(!access::granted(&storage, None, 3, "", 1));
+    assert!(access::granted(storage, None, 3, "", 1).is_none());
 }
 
 #[test]
 fn grant_is_the_intersection_and_expires_at_the_boundary() {
-    let mut entry = item();
-    assert!(access::granted(&entry, None, 3, ORIGIN, 99));
-    assert!(!access::granted(&entry, None, 3, ORIGIN, 100));
-    assert!(!access::granted(&entry, None, 3, "https://example.com", 99));
-    assert!(!access::granted(&entry, None, 4, ORIGIN, 99));
-    let mut provider = Provider {
+    assert!(access::granted(item(), None, 3, ORIGIN, 99).is_some());
+    assert!(access::granted(item(), None, 3, ORIGIN, 100).is_none());
+    assert!(access::granted(item(), None, 3, "https://example.com", 99).is_none());
+    assert!(access::granted(item(), None, 4, ORIGIN, 99).is_none());
+    for kind in ["bw", "bws"] {
+        let (entry, mut provider) = linked_item(kind);
+        assert!(access::granted(entry.clone(), None, 3, ORIGIN, 99).is_none());
+        assert!(access::granted(entry.clone(), Some(&provider), 3, ORIGIN, 99).is_none());
+        assert!(access::granted(entry.clone(), Some(&provider), 4, ORIGIN, 99).is_none());
+        provider.bots.push(3);
+        let grant = access::granted(entry.clone(), Some(&provider), 3, ORIGIN, 99).expect("both");
+        assert!(!permitted(&grant, &grant.fields, true));
+        provider.id = "c".repeat(32);
+        assert!(access::granted(entry, Some(&provider), 3, ORIGIN, 99).is_none());
+    }
+}
+
+fn linked_item(kind: &str) -> (Item, Provider) {
+    let provider = Provider {
         id: "b".repeat(32),
         name: "Work".into(),
-        kind: "op".into(),
+        kind: kind.into(),
         node: None,
         bots: vec![4],
         fields: vec![],
     };
+    let mut entry = item();
     entry.provider = Some(provider.id.clone());
-    assert!(!access::granted(&entry, None, 3, ORIGIN, 99));
-    assert!(!access::granted(&entry, Some(&provider), 3, ORIGIN, 99));
-    assert!(!access::granted(&entry, Some(&provider), 4, ORIGIN, 99));
-    provider.bots.push(3);
-    assert!(access::granted(&entry, Some(&provider), 3, ORIGIN, 99));
-    provider.id = "c".repeat(32);
-    assert!(!access::granted(&entry, Some(&provider), 3, ORIGIN, 99));
+    (entry, provider)
+}
+
+#[test]
+fn one_password_inherits_only_the_current_connection_grant() {
+    let (mut entry, mut provider) = linked_item("op");
+    // A pre-upgrade link asked each time and listed only bot 3.
+    assert!(access::granted(entry.clone(), Some(&provider), 3, ORIGIN, 99).is_none());
+    let grant = access::granted(entry.clone(), Some(&provider), 4, ORIGIN, 99).expect("inherited");
+    assert_eq!(grant.bots, [4]);
+    assert!(permitted(&grant, &grant.fields, true));
+    assert!(!permitted(&grant, &[field("pass", "text")], true));
+    assert!(access::granted(entry.clone(), Some(&provider), 4, ORIGIN, 100).is_none());
+    let other = "https://example.com";
+    assert!(access::granted(entry.clone(), Some(&provider), 4, other, 99).is_none());
+
+    provider.bots.clear();
+    assert!(access::granted(entry.clone(), Some(&provider), 4, ORIGIN, 99).is_none());
+    entry.inherit_grant(&provider);
+    assert!(entry.bots.is_empty() && entry.approval == "ask");
+    provider.bots.push(5);
+    assert!(access::granted(entry.clone(), Some(&provider), 5, ORIGIN, 99).is_some());
+    entry.origin.clear();
+    entry.inherit_grant(&provider);
+    assert!(entry.bots.is_empty() && entry.approval == "ask");
+    assert!(access::granted(entry, Some(&provider), 5, "", 99).is_none());
 }
 
 #[test]

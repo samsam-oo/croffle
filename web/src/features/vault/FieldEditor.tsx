@@ -13,7 +13,7 @@ import { canRetain, kinds, referenceHelp } from "./schema";
 import { SecretValueInput } from "./SecretRequestInput";
 
 /** Keep typed values attached to rows, never to editable field IDs. */
-export interface Row {
+interface Row {
   key: number;
   field: Field;
   value: string;

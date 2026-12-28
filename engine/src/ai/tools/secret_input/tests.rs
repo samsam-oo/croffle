@@ -191,6 +191,23 @@ fn search_rejects_non_string_queries_and_provider_selectors() {
 }
 
 #[test]
+fn catalog_rejects_ambiguous_selectors_invalid_pages_and_form_parameters() {
+    for body in [
+        json!({"op":"catalog","provider_id":null}),
+        json!({"op":"catalog","provider_id":"p","vault":null}),
+        json!({"op":"catalog","provider_id":"p","vault":"v","item":null}),
+        json!({"op":"catalog","query":false}),
+        json!({"op":"catalog","offset":-1}),
+        json!({"op":"catalog","offset":1.5}),
+        json!({"op":"catalog","item_id":"saved"}),
+        json!({"op":"catalog","origin":ORIGIN}),
+        json!({"op":"catalog","reference":"field"}),
+    ] {
+        assert!(serde_json::from_value::<Action>(body).is_err());
+    }
+}
+
+#[test]
 fn duplicate_value_keys_and_cancel_with_payload_are_not_decisions() {
     for body in [
         r#"{"action":"submit","id":"request","values":{"login":"first","login":"second"}}"#,

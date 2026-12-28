@@ -121,6 +121,18 @@ pub(super) async fn private_browser(
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    Catalog {
+        #[serde(default, deserialize_with = "present")]
+        provider_id: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        vault: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        item: Option<String>,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        offset: usize,
+    },
     Search {
         origin: String,
         #[serde(default)]
@@ -564,6 +576,13 @@ async fn can_auto(context: &Context<'_>) -> Result<bool, Fault> {
     Ok(context.approvals().await?.computer == ApprovalMode::Auto)
 }
 
+async fn allow_lookup(context: &Context<'_>, source: Source) -> Result<(), Fault> {
+    if source == Source::Schedule && !can_auto(context).await? {
+        return Err(Fault::Forbidden);
+    }
+    Ok(())
+}
+
 async fn search(
     context: &Context<'_>,
     caller: Caller,
@@ -572,9 +591,7 @@ async fn search(
     query: &str,
 ) -> Result<String, Fault> {
     vault::validate_origin(origin)?;
-    if source == Source::Schedule && !can_auto(context).await? {
-        return Err(Fault::Forbidden);
-    }
+    allow_lookup(context, source).await?;
     let items = vault::eligible(context.pool, caller.bot, origin, caller.epoch).await?;
     let query = query.trim().to_lowercase();
     let mut result = Vec::new();
@@ -811,6 +828,36 @@ pub(super) async fn execute(
     let caller = Caller::new(context, vault::unlocked(context.pool).await?);
     let source = caller.live(context.pool, context.device).await?;
     let form = match super::parse(value)? {
+        Action::Catalog {
+            provider_id,
+            vault,
+            item,
+            query,
+            offset,
+        } => {
+            allow_lookup(context, source).await?;
+            let page = vault::catalog(
+                context.pool,
+                context.nodes,
+                caller.device,
+                caller.epoch,
+                caller.bot,
+                vault::Catalog {
+                    provider_id: provider_id.as_deref(),
+                    vault: vault.as_deref(),
+                    item: item.as_deref(),
+                    query: &query,
+                    offset,
+                },
+            )
+            .await?;
+            // A remote read can outlive the private turn or its permission.
+            if caller.live(context.pool, context.device).await? != source {
+                return Err(Fault::Forbidden);
+            }
+            allow_lookup(context, source).await?;
+            return super::answer(page);
+        }
         Action::Search { origin, query } => {
             return search(context, caller, source, &origin, &query).await;
         }

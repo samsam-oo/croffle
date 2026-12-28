@@ -1,4 +1,4 @@
-//! Search opens no files. Resolution checks both grants and the exact
+//! Search opens no files. Resolution checks effective access and the exact
 //! revision before opening anything. No lock or DB connection is held over
 //! a provider lookup: check again before releasing the result.
 
@@ -42,21 +42,26 @@ pub(crate) async fn recheck(
 }
 
 pub(super) fn granted(
-    item: &Item,
+    mut item: Item,
     provider: Option<&Provider>,
     bot: i64,
     origin: &str,
     at: i64,
-) -> bool {
-    !origin.is_empty()
-        && item.origin == origin
-        && item.bots.contains(&bot)
-        && item.expires_at.is_none_or(|expires| at < expires)
-        && match (&item.provider, provider) {
-            (None, None) => true,
-            (Some(id), Some(provider)) => *id == provider.id && provider.bots.contains(&bot),
-            _ => false,
+) -> Option<Item> {
+    if origin.is_empty()
+        || item.origin != origin
+        || item.expires_at.is_some_and(|expires| at >= expires)
+    {
+        return None;
+    }
+    match (&item.provider, provider) {
+        (None, None) => {}
+        (Some(id), Some(provider)) if *id == provider.id && provider.bots.contains(&bot) => {
+            item.inherit_grant(provider);
         }
+        _ => return None,
+    }
+    item.bots.contains(&bot).then_some(item)
 }
 
 #[derive(sqlx::FromRow)]
@@ -86,7 +91,7 @@ pub(crate) async fn eligible(
     for row in rows {
         let item: Item = store::parse(&row.metadata)?;
         let provider = row.provider.as_deref().map(store::parse).transpose()?;
-        if granted(&item, provider.as_ref(), bot, origin, at) {
+        if let Some(item) = granted(item, provider.as_ref(), bot, origin, at) {
             items.push(item.public(row.public_id, row.provider_id)?);
         }
     }
@@ -117,7 +122,7 @@ pub(crate) async fn resolve(
     .await
 }
 
-/// Autonomous use additionally requires the item itself to grant Auto.
+/// Autonomous use additionally requires an effective automatic grant.
 pub(crate) async fn resolve_auto(
     pool: &PgPool,
     nodes: &Hub,
@@ -175,9 +180,9 @@ impl Access<'_> {
         };
         let provider: Option<Provider> = linked.as_ref().map(|(row, _)| row.parse()).transpose()?;
         let at = now()?;
-        if !granted(&item, provider.as_ref(), self.bot, self.origin, at)
-            || !permitted(&item, self.fields, automatic)
-        {
+        let item =
+            granted(item, provider.as_ref(), self.bot, self.origin, at).ok_or(Fault::Forbidden)?;
+        if !permitted(&item, self.fields, automatic) {
             return Err(Fault::Forbidden);
         }
         let mut stored = row.open(&files)?;

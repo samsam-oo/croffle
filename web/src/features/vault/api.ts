@@ -149,7 +149,6 @@ export interface CatalogEntry {
 }
 
 export interface CatalogField extends CatalogEntry {
-  reference: string;
   kind: Field["kind"];
 }
 
@@ -176,7 +175,7 @@ function isEntry(value: unknown): value is CatalogEntry {
   );
 }
 
-/** Only accept the metadata for the requested level and selected item. */
+/** Only accept the metadata for the requested level. */
 export async function browseProvider(
   engineKey: string,
   epoch: number,
@@ -204,18 +203,14 @@ export async function browseProvider(
     return { action };
   }
   if (action === "fields") {
-    const prefix = `op://${browse.vault}/${browse.item}/`;
     if (
       !entries.every(
         (entry): entry is CatalogField =>
-          Object.keys(entry).length === 4 &&
+          Object.keys(entry).length === 3 &&
           "kind" in entry &&
           typeof entry.kind === "string" &&
           Object.hasOwn(kinds, entry.kind) &&
-          "reference" in entry &&
-          /^[A-Za-z0-9._ -]+(?:\/[A-Za-z0-9._ -]+)?$/.test(entry.id) &&
-          entry.reference ===
-            prefix + entry.id + (entry.kind === "otp" ? "?attribute=otp" : ""),
+          /^[A-Za-z0-9._ -]+(?:\/[A-Za-z0-9._ -]+)?$/.test(entry.id),
       )
     )
       throw new VaultError(502);

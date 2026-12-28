@@ -17,6 +17,7 @@ use crate::http::{self, AppState};
 use crate::{Fault, guard};
 
 mod access;
+mod catalog;
 mod control;
 mod keys;
 pub(crate) mod providers;
@@ -24,6 +25,7 @@ mod store;
 mod values;
 
 pub(crate) use access::{check_expiry, eligible, permitted, recheck, resolve, resolve_auto};
+pub(crate) use catalog::{Catalog, catalog};
 pub(crate) use control::{require_unlocked, unlocked};
 pub(crate) use store::check_files;
 use store::{Entry, Writer};
@@ -144,7 +146,13 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Err(response) => return response,
     };
     match apply(&state, device, op).await {
-        Ok(Some(listing)) => respond(StatusCode::OK, &listing),
+        Ok(Some(mut listing)) => {
+            // References authenticate field choices on the private wire only.
+            for entry in &mut listing.entries {
+                entry.reference = None;
+            }
+            respond(StatusCode::OK, &listing)
+        }
         Ok(None) => answer(&state, device).await,
         Err(fault) => http::fault(fault),
     }
@@ -166,7 +174,27 @@ struct OverviewRow {
     generation: String,
 }
 
+impl Provider {
+    fn grants_items(&self) -> bool {
+        self.kind == "op"
+    }
+}
+
 impl Item {
+    // Only apply this to a view of the item, never to the metadata used to
+    // open its sealed file. Old 1Password links may have narrower grants.
+    fn inherit_grant(&mut self, provider: &Provider) {
+        if provider.grants_items() {
+            self.bots.clear();
+            if !self.origin.is_empty() {
+                self.bots.extend_from_slice(&provider.bots);
+            }
+            self.approval.clear();
+            self.approval
+                .push_str(if self.bots.is_empty() { "ask" } else { "auto" });
+        }
+    }
+
     fn public(mut self, id: String, provider_id: Option<String>) -> Result<Self, Fault> {
         if self.provider.is_some() != provider_id.is_some() {
             return Err(Fault::Unavailable);
@@ -198,6 +226,15 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
             _ => return Err(Fault::Unavailable),
         }
         referenced.insert(row.generation);
+    }
+    for item in &mut items {
+        if let Some(id) = &item.provider {
+            let provider = providers
+                .iter()
+                .find(|provider| provider.id == *id)
+                .ok_or(Fault::Unavailable)?;
+            item.inherit_grant(provider);
+        }
     }
     files.sweep(&referenced);
     let activity = sqlx::query_as(
@@ -234,7 +271,7 @@ async fn writable(pool: &PgPool, device: i64, epoch: i64) -> Result<Writer, Faul
 async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>, Fault> {
     match op {
         Op::BrowseProvider { epoch, id, browse } => {
-            return providers::browse(&state.pool, &state.nodes, device, epoch, &id, &browse)
+            return providers::browse(&state.pool, &state.nodes, device, epoch, None, &id, &browse)
                 .await
                 .map(Some);
         }
@@ -295,19 +332,27 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
             let mut writer = writable(&state.pool, device, epoch).await?;
             validate_item(&item)?;
             let (id, old) = writer.prepare("item", &item.id, MAX_ITEMS).await?;
-            writer.bots(&mut item.bots).await?;
             item.id = id;
             let provider = if let Some(id) = &item.provider {
                 let provider: Provider =
                     Entry::get(&mut writer.tx, "provider", id).await?.parse()?;
-                if item.bots.iter().any(|bot| !provider.bots.contains(bot)) {
-                    return Err(Fault::Forbidden);
-                }
                 item.provider = Some(provider.id.clone());
                 Some(provider)
             } else {
                 None
             };
+            if provider.as_ref().is_some_and(Provider::grants_items) {
+                // Don't persist client grants or a snapshot of the connection.
+                item.bots.clear();
+                "ask".clone_into(&mut item.approval);
+            } else {
+                writer.bots(&mut item.bots).await?;
+                if let Some(provider) = &provider
+                    && item.bots.iter().any(|bot| !provider.bots.contains(bot))
+                {
+                    return Err(Fault::Forbidden);
+                }
+            }
             if let Some(row) = &old
                 && !values.complete(&item.fields)
             {

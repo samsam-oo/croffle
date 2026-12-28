@@ -131,9 +131,7 @@ async fn old_snapshot_cannot_authorize_auto_after_unlock() {
     isolated("flow::old_snapshot_cannot_authorize_auto_after_unlock", async |setup| {
         let service = setup.browser.serve();
         let id = save(setup, "Automatic", &[setup.bot], "auto", false).await;
-        let prompt = json!({"op":"request", "title":"Sign in", "origin":SITE, "item_id":id,
-            "fields":[{"id":"password", "kind":"password", "label":"Password", "target":"password"}]});
-        let action = format!("/secrets {prompt}");
+        let action = format!("/secrets {}", item_request(&id));
         snapshot(setup, &service, BINDING).await;
         let locked = device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
         device(setup, VAULT, Some(&json!({"op":"unlock", "epoch":locked["epoch"]}))).await;

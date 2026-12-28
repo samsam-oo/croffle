@@ -30,7 +30,8 @@ const ONCE: &str = "test-only-disposable-value";
 const SAVED: &str = "test-only-retained-value";
 const TOKEN: &str = "test-only-provider-token";
 const REFERENCE: &str = "op://example-vault/example-login/example-password";
-const PRIVATE: [&str; 4] = [ONCE, SAVED, TOKEN, REFERENCE];
+const BWS_REFERENCE: &str = "00000000-0000-4000-8000-000000000001";
+const PRIVATE: [&str; 6] = [ONCE, SAVED, TOKEN, REFERENCE, BWS_REFERENCE, "op://"];
 
 fn private_free(text: &str) {
     assert!(
@@ -51,7 +52,8 @@ async fn isolated(test: &str, run: impl AsyncFnOnce(&Setup)) {
         tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
             .init();
-        let mut setup = Setup::start_with(ApprovalMode::Auto, Ai::new(home())).await;
+        let mut setup =
+            Setup::start_with(ApprovalMode::Auto, Ai::new(home()), catalog::ingress()).await;
         secrets::initialize(setup.pool()).await.expect("engine key");
         // Unlike ordinary browser calls, a secure request needs a turn
         // linked to this device's actual private message.
@@ -78,7 +80,7 @@ async fn isolated(test: &str, run: impl AsyncFnOnce(&Setup)) {
             .cursor;
         setup.update(setup.turn, false, HOUR).await;
         run(&setup).await;
-        crate::fakes::assert_no_secret(setup.pool(), &[], &PRIVATE).await;
+        catalog::assert_unlogged(setup.pool(), &[]).await;
         accounts::finish(setup.harness).await;
         return;
     }
@@ -96,7 +98,8 @@ async fn isolated(test: &str, run: impl AsyncFnOnce(&Setup)) {
         .env_remove(secrets::KEY_VAR)
         .env(
             "CROFFLE_VAULT_PROVIDERS",
-            json!([{"kind":"op", "program":program}]).to_string(),
+            json!([{"kind":"op", "program":program}, {"kind":"bws", "program":program}])
+                .to_string(),
         )
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(120), command.output())
@@ -107,6 +110,12 @@ async fn isolated(test: &str, run: impl AsyncFnOnce(&Setup)) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     private_free(&stdout);
     private_free(&stderr);
+    for marker in catalog::LIVE_METADATA {
+        assert!(
+            !stdout.contains(marker) && !stderr.contains(marker),
+            "catalog metadata logged"
+        );
+    }
     assert!(
         output.status.success() && stdout.contains("test result: ok. 1 passed"),
         "child test failed:\n{stdout}\n{stderr}"
@@ -154,6 +163,11 @@ async fn denied(setup: &Setup, key: &str, path: &str, body: &Value) {
 
 fn password() -> Value {
     json!({"id":"password", "kind":"password", "label":"Password"})
+}
+
+fn item_request(id: &Value) -> Value {
+    json!({"op":"request", "title":"Sign in", "origin":SITE, "item_id":id,
+        "fields":[{"id":"password", "kind":"password", "label":"Password", "target":"password"}]})
 }
 
 struct Form {
@@ -452,12 +466,26 @@ async fn explicit_provider_references_do_not_trigger_sync() {
             let provider = &overview["providers"][0]["id"];
             assert!(provider.is_string());
             assert_eq!(overview["items"], json!([]));
-            let item = json!({"op":"save_item", "epoch":0, "item":{
-            "id":"", "name":"Work login", "origin":SITE, "fields":[password()],
-            "bots":[setup.bot], "approval":"ask", "expires_at":null, "provider":provider
-        }, "values":{"password":REFERENCE}});
+            let mut item = json!({"op":"save_item", "epoch":0, "item":{
+                "id":"", "name":"Work login", "origin":"", "fields":[password()],
+                "bots":[], "approval":"ask", "expires_at":null, "provider":provider
+            }, "values":{"password":REFERENCE}});
+            let stored = device(setup, VAULT, Some(&item)).await;
+            assert_eq!(stored["items"][0]["bots"], json!([]));
+            assert_eq!(stored["items"][0]["approval"], "ask");
+            let search = format!("/secrets {}", json!({"op":"search", "origin":SITE}));
+            let hidden = setup.execute(&search).await.expect("storage only");
+            assert_eq!(
+                serde_json::from_str::<Value>(&hidden).expect("search")["items"],
+                json!([])
+            );
+
+            item["item"]["id"] = stored["items"][0]["id"].clone();
+            item["item"]["origin"] = json!(SITE);
             let saved = device(setup, VAULT, Some(&item)).await;
             assert_eq!(&saved["items"][0]["provider"], provider);
+            assert_eq!(saved["items"][0]["bots"], json!([setup.bot]));
+            assert_eq!(saved["items"][0]["approval"], "auto");
             let id = &saved["items"][0]["id"];
             assert_eq!(device(setup, VAULT, None).await["items"], saved["items"]);
             for (origin, visible) in [(SITE, true), ("https://other.example.com", false)] {
@@ -470,6 +498,7 @@ async fn explicit_provider_references_do_not_trigger_sync() {
                 let result: Value = serde_json::from_str(&found).expect("matching metadata");
                 if visible {
                     assert_eq!(&result["items"][0]["id"], id);
+                    assert_eq!(result["items"][0]["approval"], "auto");
                 } else {
                     assert_eq!(result["items"], json!([]));
                 }
@@ -504,10 +533,20 @@ async fn stale_edits_and_provider_retargeting_fail_closed() {
             let provider = &overview["providers"][0];
             let item = json!({"op":"save_item", "epoch":0, "item":{
                 "id":"", "name":"Work login", "origin":SITE, "fields":[password()],
-                "bots":[setup.bot], "approval":"auto", "expires_at":null, "provider":provider["id"]
+                "bots":[setup.bot], "approval":"ask", "expires_at":null, "provider":provider["id"]
             }, "values":{"password":REFERENCE}});
             let saved = device(setup, VAULT, Some(&item)).await;
             let item_id = &saved["items"][0]["id"];
+            let (other, session, _) = setup.chat_of("Other").await;
+            let turn = manage_tools::caused(setup, session, &[other], "scheduled").await[0];
+            let search = format!("/secrets {}", json!({"op":"search", "origin":SITE}));
+            let other_search = async || {
+                let text = finished(setup.spawn_in(other, session, turn, &search))
+                    .await
+                    .expect("scheduled search");
+                serde_json::from_str::<Value>(&text).expect("search")
+            };
+            assert_eq!(other_search().await["items"], json!([]));
             let mut edit =
                 json!({"op":"save_provider", "epoch":0, "provider":provider, "values":{}});
             let mut moved = edit.clone();
@@ -523,6 +562,8 @@ async fn stale_edits_and_provider_retargeting_fail_closed() {
             assert_ne!(revoked_id, &provider["id"]);
             assert_eq!(&revoked["items"][0]["provider"], revoked_id);
             assert_ne!(&revoked["items"][0]["id"], item_id);
+            assert_eq!(revoked["items"][0]["bots"], json!([]));
+            assert_eq!(revoked["items"][0]["approval"], "ask");
             denied(setup, key, VAULT, &edit).await;
             denied(setup, key, VAULT, &item).await;
             denied(
@@ -539,7 +580,6 @@ async fn stale_edits_and_provider_retargeting_fail_closed() {
                 &json!({"op":"delete_item", "id":item_id}),
             )
             .await;
-            let search = format!("/secrets {}", json!({"op":"search", "origin":SITE}));
             let hidden = setup.execute(&search).await.expect("search while revoked");
             assert_eq!(
                 serde_json::from_str::<Value>(&hidden).expect("search")["items"],
@@ -547,11 +587,29 @@ async fn stale_edits_and_provider_retargeting_fail_closed() {
             );
 
             edit["provider"]["id"] = revoked_id.clone();
-            edit["provider"]["bots"] = json!([setup.bot]);
+            // The other bot wasn't on the original item. Only edit the connection.
+            edit["provider"]["bots"] = json!([setup.bot, other]);
             let restored = device(setup, VAULT, Some(&edit)).await;
-            assert_ne!(&restored["items"][0]["id"], item_id);
-            let mut expire =
-                json!({"op":"save_item", "epoch":0, "item":restored["items"][0], "values":{}});
+            let current = &restored["items"][0];
+            assert_ne!(&current["id"], item_id);
+            assert_eq!(current["bots"], json!([setup.bot, other]));
+            assert_eq!(current["approval"], "auto");
+            let found = other_search().await;
+            assert_eq!(found["items"][0]["id"], current["id"]);
+            assert_eq!(found["items"][0]["approval"], "auto");
+            let scheduled = async |prompt: &Value| {
+                finished(setup.spawn_in(other, session, turn, &format!("/secrets {prompt}"))).await
+            };
+            let mut prompt = item_request(&current["id"]);
+            prompt["fields"][0]["target"] = json!("different");
+            assert_eq!(scheduled(&prompt).await, Err(Fault::Forbidden));
+            setup.store_approvals(other, &["computer"]).await;
+            assert_eq!(
+                scheduled(&item_request(&current["id"])).await,
+                Err(Fault::Forbidden)
+            );
+
+            let mut expire = json!({"op":"save_item", "epoch":0, "item":current, "values":{}});
             expire["item"]["expires_at"] = json!(1);
             let expired = device(setup, VAULT, Some(&expire)).await;
             assert_ne!(expired["items"][0]["id"], restored["items"][0]["id"]);

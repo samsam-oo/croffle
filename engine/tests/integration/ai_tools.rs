@@ -125,11 +125,12 @@ impl Setup {
         Self::start_with(
             mode,
             Ai::new(std::env::temp_dir().join("croffle-ai-unused")),
+            IngressPolicy::default(),
         )
         .await
     }
 
-    async fn start_with(mode: ApprovalMode, ai: Ai) -> Self {
+    async fn start_with(mode: ApprovalMode, ai: Ai, ingress: IngressPolicy) -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         croffle_engine::db::migrate(&pool)
@@ -141,7 +142,7 @@ impl Setup {
             AppState::with_nodes(pool.clone(), ai.clone(), hub.clone()).with_approval_mode(mode);
         // The engine's own, so that its sockets see what the calls send.
         let events = state.events().clone();
-        let server = TestServer::serve(router(state), IngressPolicy::default()).await;
+        let server = TestServer::serve(router(state), ingress).await;
         let harness = Harness { db, pool, server };
         let pool = harness.pool.clone();
         let chat =

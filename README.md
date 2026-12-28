@@ -1571,7 +1571,8 @@ details and delete entries, but not edit them. Lock doesn't recall work
 already sent or sign you out. Use the site's own controls to revoke
 sessions. Choose **Unlock** to resume; request a new form if needed.
 
-**To reuse a credential**, open Settings → Vault → **Add item**.
+**To save a credential**, open Settings → Vault → **Add item**.
+For 1Password, [connect once instead](#external-providers).
 Leave **Item type** on **Login** for a username and password. For other
 credentials, choose API key, SSH key, File, Secure note, One-time password
 or **Custom**. The type sets the starting fields for this item. Use
@@ -1583,10 +1584,11 @@ You can't read back or export saved values. Keep a separate recovery copy.
 1. Set the exact website origin, e.g. `https://login.example.com` without
    a path or trailing slash. For storage only, leave it empty and grant
    no bots access.
-2. Choose bots and an optional expiry. **One hour** or **Until midnight**
-   (local time) limits access for **all** selected bots. Keep **Ask each
-   time** to review each submission. Expiry doesn't delete the item.
-   Automatic submission is a separate opt-in. It needs field IDs equal
+2. Choose bots and approval on the item. Expiry is optional.
+   **One hour** or **Until midnight**
+   (local time) limits access for **all** authorized bots. Expiry doesn't
+   delete the item. Where available, keep **Ask each time** to review
+   each submission. Automatic submission needs field IDs equal
    to the site's input **names** and Settings → Bots → the bot → Access →
    Computer use on Auto. Scheduled prompts can submit forms only with
    these permissions. The engine and browser service can run with your
@@ -1619,10 +1621,11 @@ to recreate them.
 registration from croffle. There's no second factor for Vault actions.
 Any paired device in your workspace can unlock Vault, rotate the key,
 change grants and approve submissions. Review paired devices and revoke
-any you don't trust before upgrading. The lock state and existing grants
-don't change.
+any you don't trust before upgrading. The lock state doesn't change.
 
-**External providers.** By default, non-isolated Compose and Dokploy
+##### External providers
+
+By default, non-isolated Compose and Dokploy
 offer 1Password (`op`) and Bitwarden Secrets Manager (`bws`) when installed.
 Bitwarden Password Manager (`bw`) is downloaded too where supported, but
 needs an operator-provisioned, authenticated profile and exact allowlist.
@@ -1633,40 +1636,42 @@ choose **Add provider**, check its location, enter the required credentials
 and grant access to the intended bots. Save the provider. Engine readers
 are available only to the original workspace.
 
-**Link a 1Password item:**
+**1Password.** Use a service account limited to the vaults you want to
+share. Once connected, Settings → Vault lists items live across those
+vaults. Filter by title and open an item to see field labels and kinds.
+There's nothing to add, link or approve per item. Your authorized bots
+can also look up this metadata in private chats. Keep secrets out of
+names and labels: the AI can see them even for items you never linked.
 
-1. Use a service account token limited to the vaults you need. On the
-   saved provider, choose **Test connection**. Success doesn't guarantee
-   access to a particular field. A node reader must be online and allow
-   a bot granted access to this provider.
-2. Choose **Browse 1Password**, select a vault, search its items by title
-   and open one item. Your paired device sees names and field labels,
-   not values. The [reader host](docs/security.md#external-vault-providers)
-   may see the entire selected item while finding its fields.
-3. Pick the fields to link. In the item editor check the references,
-   give the item a nonsecret name, review the website origin, bot access
-   and approval setting, then save. Picking fields alone grants nothing.
+Lookup doesn't reveal values or references, match items to websites,
+fill forms, submit them or sign you in. The [reader host](docs/security.md#browsing-1password)
+may see the entire selected item while finding its fields. **Test
+connection** checks connectivity, not access to a particular field.
+An exact reader allowlist permits testing but blocks browsing.
 
-**To link manually**, choose the provider as the item's **Source** and
-enter one reference per field, **not the value**, for example
-`op://Work/Example/password`. Use this for other readers too, with their
-[reference formats](docs/security.md#external-vault-providers). If your
-operator set an exact 1Password allowlist, you can test the connection
-but can't browse. Enter the exact allowed references instead. Manual
-entry also works when a list is too large to browse.
+**Before upgrading, review the bots on every 1Password connection.**
+In addition to live lookup, each gets automatic permission for **every
+previously linked item with a website origin**, even those set to
+**Ask each time** or shared with fewer bots. Changing the connection's
+bots changes access immediately. Expiry still applies. Unattended
+submission still needs an explicit request for the current saved item,
+its exact HTTPS origin, matching form fields and **Computer use → Auto**.
+Choose **Manual** to require review.
 
-Both the provider and item must allow the bot. A node reader must also
-allow that bot. The bot can search eligible saved item names for the
-exact origin, not your 1Password inventory. croffle encrypts connection
-credentials and saved references. It doesn't import, sync or cache
-provider entries. It resolves references at use time with no offline
-fallback. **Ready** reflects a recent success, not a background check
-or a guarantee that a credential is still valid.
+**Other providers.** Choose the provider as the item's **Source** and
+enter one [reference](docs/security.md#external-vault-providers) per
+field, not the value. Both the provider and item must allow the bot.
 
-**To rotate provider credentials**, add a provider with the new credentials.
-Grant the intended bots access and move each linked item to it, re-entering
-all references and checking the item's bot grants. Then delete the old
-connection and revoke its credentials at the source.
+A node reader must be online and allow the bot too. croffle encrypts
+connection credentials and saved references. It doesn't import, sync
+or cache provider entries. It resolves saved references at use time
+with no offline fallback. **Ready** reflects a recent success, not a
+background check or a guarantee that a credential is still valid.
+
+**To rotate provider credentials**, add a provider with the new credentials
+and grant access to the intended bots. Before deleting the old connection,
+move its saved items or delete them. You can't recreate old 1Password
+links in the web app. Revoke the old credentials at the source.
 
 See [security limits](docs/security.md#vault-and-secure-forms) and
 [the bot's instructions](docs/documents.md#agent-tool-secrets). Live
