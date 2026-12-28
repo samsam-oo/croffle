@@ -618,7 +618,7 @@ rules are in the [implementation table](#implementation-boundaries).
 [Bot contract](documents.md#agent-tool-secrets) ·
 [ADR 0237](adr/0237-vault-and-secure-forms.md),
 [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md) and
-[ADR 0240](adr/0240-browser-action-approvals.md) (all proposed)
+[ADR 0242](adr/0242-browser-action-approvals.md) (all proposed)
 
 - **Device access.** Use an active paired device in the right workspace
   over HTTPS or loopback. The engine uses its [ingress](#implementation-boundaries)

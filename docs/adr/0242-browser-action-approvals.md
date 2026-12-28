@@ -1,4 +1,4 @@
-# 0240 — Browser action approvals
+# 0242 — Browser action approvals
 
 - Status: proposed
 - Date: 2026-12-28

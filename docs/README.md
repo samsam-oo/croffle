@@ -488,8 +488,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0237](adr/0237-vault-and-secure-forms.md) | Vault and secure forms | proposed; one-time entry without saving, optional Vault items, on-demand provider references without sync and passkey approval in croffle. Amends 0079 for same-origin HTTPS forms in the default browser |
 | [0238](adr/0238-vault-lock-and-browser-approvals.md) | Vault lock and browser approvals | proposed; workspace lock and key rotation, one-use consent, protected default browser profiles and on-demand reader processes. Extends 0237; amends 0079 and 0053 |
 | [0239](adr/0239-one-cli-installer.md) | One CLI installer | proposed; default AI and Vault CLI downloads, automatic engine readers and explicit overrides. Extends 0227 and 0228; amends 0237 item 4 |
-| [0240](adr/0240-browser-action-approvals.md) | Browser action approvals | proposed; Computer use governs ordinary actions on protected profiles too. Amends only the browser approval exception in 0238 item 3 |
 | [0241](adr/0241-approval-mode-for-all-nine-categories.md) | Approval mode for all nine categories | proposed; Auto and Manual set all nine, including MCP setup. Custom for any mix. Amends only the Auto exception in 0140 item 2; keeps the defaults in 0229 |
+| [0242](adr/0242-browser-action-approvals.md) | Browser action approvals | proposed; Computer use governs ordinary actions on protected profiles too. Amends only the browser approval exception in 0238 item 3 |
 
 ## Adding an ADR
 
