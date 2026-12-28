@@ -1,17 +1,19 @@
-//! Resolve only saved references. The device cannot choose a program or URL,
-//! and a credential for one provider must never fall back to another host.
+//! Resolve saved references or browse a saved reader's metadata. The device
+//! cannot choose a program or URL, and credentials never fall back to another host.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use croffle_provider::{Config, Registry, Schema};
+use croffle_provider::{Browse, Config, Listing, MAX_VALUE, Registry, Schema};
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use zeroize::Zeroizing;
 
 use super::Provider;
+use super::store::{self, Entry};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
+use crate::node_wire::MCP;
 use crate::nodes::Hub;
 
 static ENGINE: LazyLock<Registry> = LazyLock::new(|| Registry::load(false));
@@ -121,7 +123,131 @@ pub(super) fn validate_reference(provider: &Provider, reference: &str) -> Result
 pub(crate) struct Request<'a> {
     kind: &'a str,
     config: &'a Config,
-    reference: &'a str,
+    #[serde(flatten)]
+    operation: Operation<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Operation<'a> {
+    Resolve { reference: &'a str },
+    Browse { browse: &'a Browse },
+}
+
+// Pick one existing bot in the intersection of the two grants. On return,
+// check only that same bot; a different grant cannot authorize this reply.
+async fn granted_bot(
+    tx: &mut Transaction<'_, Postgres>,
+    node: i64,
+    bots: &[i64],
+) -> Result<i64, Fault> {
+    sqlx::query_scalar(
+        "SELECT b.id FROM croffle.devices d \
+         JOIN croffle.node_grants g ON g.node_id = d.id \
+         JOIN croffle.bots b ON g.bot_ids IS NULL OR b.id = ANY(g.bot_ids) \
+         WHERE d.id = $1 AND d.kind = 'node' AND (g.scopes & $2) <> 0 \
+         AND b.id = ANY($3) ORDER BY b.id LIMIT 1 FOR SHARE",
+    )
+    .bind(node)
+    .bind(MCP as i32)
+    .bind(bots)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(Fault::Forbidden)
+}
+
+fn node_listing(raw: String, config: &Config, browse: &Browse) -> Result<Listing, Fault> {
+    let raw = Zeroizing::new(raw);
+    if raw.len() > MAX_VALUE {
+        return Err(Fault::Unavailable);
+    }
+    let listing: Listing = serde_json::from_str(&raw).map_err(|_| Fault::Unavailable)?;
+    // Validate against the requested vault and item, not just the wire shape.
+    // Check decoded strings too: a node could JSON-escape the credential.
+    let safe = |text: &str| crate::guard::check(text).is_ok();
+    if !listing.valid(browse)
+        || config.values().any(|secret| listing.contains(secret))
+        || !listing.entries.iter().all(|entry| {
+            safe(&entry.id) && safe(&entry.label) && entry.reference.as_deref().is_none_or(safe)
+        })
+    {
+        return Err(Fault::Unavailable);
+    }
+    Ok(listing)
+}
+
+pub(super) async fn browse(
+    pool: &PgPool,
+    nodes: &Hub,
+    device: i64,
+    epoch: i64,
+    id: &str,
+    browse: &Browse,
+) -> Result<Listing, Fault> {
+    if !browse.valid() {
+        return Err(Fault::Invalid);
+    }
+    let auth = Auth::new(pool.clone());
+    auth.check(device, Kind::Device).await?;
+    let (mut tx, files) = store::reader(pool, device).await?;
+    super::require_unlocked(&mut tx, epoch).await?;
+    let row = Entry::get(&mut tx, "provider", id).await?;
+    let provider: Provider = row.parse()?;
+    if provider.kind != "op" {
+        return Err(Fault::Invalid);
+    }
+    let config = row.open(&files)?;
+    drop(files);
+    let link = match target(nodes, &provider, &config.0).ok_or(Fault::Unavailable)? {
+        Target::Engine => {
+            if !crate::accounts::for_pool(pool).is_some_and(|account| account.is_primary()) {
+                return Err(Fault::Forbidden);
+            }
+            None
+        }
+        Target::Node { node, conn } => {
+            let bot = granted_bot(&mut tx, node, &provider.bots).await?;
+            Some((node, conn, bot))
+        }
+    };
+    tx.commit().await?;
+
+    let result = if let Some((node, conn, bot)) = link {
+        let request = Request {
+            kind: &provider.kind,
+            config: &config.0,
+            operation: Operation::Browse { browse },
+        };
+        nodes
+            .provider_value(pool, (device, epoch), bot, node, conn, request)
+            .await
+            .and_then(|raw| node_listing(raw, &config.0, browse))
+    } else {
+        ENGINE
+            .browse(&config.0, browse)
+            .await
+            .ok_or(Fault::Unavailable)
+    };
+    drop(config);
+
+    // No lock or connection spans the reader call. The public revision binds
+    // both authenticated metadata (including grants) and sealed generation.
+    auth.check(device, Kind::Device).await?;
+    let mut tx = store::authorized(pool, device).await?;
+    super::require_unlocked(&mut tx, epoch).await?;
+    Entry::get(&mut tx, "provider", id).await?;
+    if let Some((node, conn, bot)) = link {
+        granted_bot(&mut tx, node, &[bot]).await?;
+        if nodes.provider_connection(node, |schema| matches_schema(&provider, schema)) != Some(conn)
+        {
+            return Err(Fault::Unavailable);
+        }
+    }
+    tx.commit().await?;
+    if matches!(result, Ok(_) | Err(Fault::Unavailable)) {
+        nodes.record_provider(id, link.map(|(_, conn, _)| conn), result.is_ok());
+    }
+    result
 }
 
 pub(super) async fn resolve(
@@ -157,7 +283,7 @@ pub(super) async fn resolve(
             let request = Request {
                 kind: &provider.kind,
                 config,
-                reference,
+                operation: Operation::Resolve { reference },
             };
             let result = nodes
                 .provider_value(pool, (device, epoch), bot, node, conn, request)

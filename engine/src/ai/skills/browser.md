@@ -93,10 +93,17 @@ there is no save option. Add `"allow_save":true` only if the user wants a
 choice to save reusable fields. Never for single-use data. OTPs are not saved.
 
 For a saved login use `/secrets {"op":"search","origin":"https://example.com"}`.
-This returns permitted item metadata only. If the user hasn't specified which
-account, omit `item_id` so they can choose a matching account for this request
-only or enter values privately. Never guess between accounts. For a specific
-saved account add `"item_id"` with its ID, match each field ID and kind and
+If the user names an account, add `"query":"work"` to match part of its
+Vault display name, ignoring case. Search returns only metadata for items
+granted to you at that exact origin. It never searches 1Password or another
+provider directly. External items must already be linked in Vault and both
+the item and provider must permit you. Never ask for credentials or references
+to find a missing item.
+
+If the user hasn't specified which account, omit `item_id` so they can
+choose a matching account for this request only or enter values privately.
+Never guess between accounts. For a specific saved account add `"item_id"`
+with its ID, match each field ID and kind and
 omit `allow_save`. A Vault lock stops searches, new forms and pending requests.
 Only an Auto item with each target identical to its field ID and automatic
 browser approval can submit unattended. Scheduled prompts can use only this

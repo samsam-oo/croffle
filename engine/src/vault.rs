@@ -1,26 +1,24 @@
 //! Workspace credentials. Only paired devices can manage the registry; the
 //! secret-input tool can search permitted metadata and use a specific revision
 //! through the browser. Neither interface reads values back to its caller.
-//! The only place an external credential is fetched is [`resolve`].
+//! Provider browsing returns only validated metadata, never resolved values.
 
 use std::collections::{BTreeMap, HashSet};
 
-use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use croffle_provider::{Browse, Listing};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::api::{device, read_json_within, respond};
 use crate::http::{self, AppState};
-use crate::ingress::ClientAddr;
 use crate::{Fault, guard};
 
 mod access;
 mod control;
 mod keys;
-pub(crate) mod passkey;
 pub(crate) mod providers;
 mod store;
 mod values;
@@ -35,7 +33,6 @@ pub(crate) const DIR: &str = "vault";
 pub(crate) const DOMAIN: &[u8] = b"croffle.vault.values.v1";
 pub(crate) const MAX_BYTES: usize = 256 * 1024;
 const MAX_ITEMS: i64 = 256;
-const MAX_TEMPLATES: i64 = 64;
 const MAX_PROVIDERS: i64 = 32;
 const MAX_FIELDS: usize = 16;
 
@@ -75,14 +72,6 @@ pub(crate) struct Provider {
     pub fields: Vec<Field>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Template {
-    pub id: String,
-    pub name: String,
-    pub fields: Vec<Field>,
-}
-
 #[derive(Clone, Deserialize, Serialize, sqlx::FromRow)]
 pub(crate) struct Activity {
     pub at: i64,
@@ -99,7 +88,6 @@ struct Overview {
     protected_bots: Vec<i64>,
     provider_states: BTreeMap<String, &'static str>,
     items: Vec<Item>,
-    templates: Vec<Template>,
     providers: Vec<Provider>,
     available: Vec<providers::Available>,
     activity: Vec<Activity>,
@@ -112,33 +100,27 @@ enum Op {
     Lock {},
     Unlock {
         epoch: i64,
-        passkey: Option<Box<passkey::Assertion>>,
     },
     RotateKey {
         epoch: i64,
-        passkey: Option<Box<passkey::Assertion>>,
     },
     SaveItem {
         epoch: i64,
         item: Item,
         values: Values,
-        passkey: Option<Box<passkey::Assertion>>,
     },
     DeleteItem {
-        id: String,
-    },
-    SaveTemplate {
-        epoch: i64,
-        template: Template,
-    },
-    DeleteTemplate {
         id: String,
     },
     SaveProvider {
         epoch: i64,
         provider: Provider,
         values: Values,
-        passkey: Option<Box<passkey::Assertion>>,
+    },
+    BrowseProvider {
+        epoch: i64,
+        id: String,
+        browse: Browse,
     },
     DeleteProvider {
         id: String,
@@ -152,22 +134,18 @@ pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Resp
     }
 }
 
-pub(crate) async fn post(
-    State(state): State<AppState>,
-    Extension(client): Extension<ClientAddr>,
-    request: Request,
-) -> Response {
+pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let rp = passkey::browser_origin(request.headers(), &client);
     let op = match read_json_within(request, MAX_BYTES).await {
         Ok(op) => op,
         Err(response) => return response,
     };
-    match apply(&state, device, rp, op).await {
-        Ok(()) => answer(&state, device).await,
+    match apply(&state, device, op).await {
+        Ok(Some(listing)) => respond(StatusCode::OK, &listing),
+        Ok(None) => answer(&state, device).await,
         Err(fault) => http::fault(fault),
     }
 }
@@ -185,7 +163,7 @@ struct OverviewRow {
     public_id: String,
     provider_id: Option<String>,
     metadata: String,
-    generation: Option<String>,
+    generation: String,
 }
 
 impl Item {
@@ -202,7 +180,6 @@ impl Item {
 async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
     let mut items = Vec::new();
     let mut providers = Vec::new();
-    let mut templates = Vec::new();
     let (mut tx, files) = store::reader(&state.pool, device).await?;
     let rows: Vec<OverviewRow> = sqlx::query_as(
         "SELECT kind, public_id, provider_id, metadata, generation FROM croffle.vault_index ORDER BY created_at, id",
@@ -213,7 +190,6 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
         match row.kind.as_str() {
             "item" => items
                 .push(store::parse::<Item>(&row.metadata)?.public(row.public_id, row.provider_id)?),
-            "template" => templates.push(store::parse(&row.metadata)?),
             "provider" => {
                 let mut provider: Provider = store::parse(&row.metadata)?;
                 provider.id = row.public_id;
@@ -221,9 +197,7 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
             }
             _ => return Err(Fault::Unavailable),
         }
-        if let Some(file) = row.generation {
-            referenced.insert(file);
-        }
+        referenced.insert(row.generation);
     }
     files.sweep(&referenced);
     let activity = sqlx::query_as(
@@ -246,7 +220,6 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
         provider_states: providers::states(&state.pool, &state.nodes, &providers),
         items,
         providers,
-        templates,
         available: providers::available(&state.nodes),
         activity,
     })
@@ -258,43 +231,24 @@ async fn writable(pool: &PgPool, device: i64, epoch: i64) -> Result<Writer, Faul
     Ok(writer)
 }
 
-async fn apply(state: &AppState, device: i64, rp: Option<url::Url>, op: Op) -> Result<(), Fault> {
+async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>, Fault> {
     match op {
-        Op::Lock {} => control::lock(state, device).await,
-        Op::Unlock { epoch, passkey } => {
-            control::change(state, device, rp, control::Action::Unlock, epoch, passkey).await
-        }
-        Op::RotateKey { epoch, passkey } => {
-            control::change(
-                state,
-                device,
-                rp,
-                control::Action::RotateKey,
-                epoch,
-                passkey,
-            )
-            .await
-        }
-        Op::SaveTemplate {
-            epoch,
-            mut template,
-        } => {
-            let mut writer = writable(&state.pool, device, epoch).await?;
-            label(&template.name)?;
-            validate_fields(&template.fields)?;
-            let (id, old) = writer
-                .prepare("template", &template.id, MAX_TEMPLATES)
-                .await?;
-            template.id = id;
-            writer
-                .save("template", &template.id, &template, None::<&()>, old)
+        Op::BrowseProvider { epoch, id, browse } => {
+            return providers::browse(&state.pool, &state.nodes, device, epoch, &id, &browse)
                 .await
+                .map(Some);
+        }
+        Op::Lock {} => control::lock(state, device).await,
+        Op::Unlock { epoch } => {
+            control::change(state, device, control::Action::Unlock, epoch).await
+        }
+        Op::RotateKey { epoch } => {
+            control::change(state, device, control::Action::RotateKey, epoch).await
         }
         Op::SaveProvider {
             epoch,
             mut provider,
             values,
-            passkey,
         } => {
             let mut writer = writable(&state.pool, device, epoch).await?;
             label(&provider.name)?;
@@ -310,21 +264,6 @@ async fn apply(state: &AppState, device: i64, rp: Option<url::Url>, op: Op) -> R
                 Some(previous) => provider_expands(previous, &provider)?,
                 None => false,
             };
-            // Re-adding a bot can reactivate a linked automatic grant.
-            // Verify the exact client revision before normalizing the IDs.
-            if expands {
-                passkey::verify_grant(
-                    &state.passkeys,
-                    &mut writer.tx,
-                    device,
-                    rp,
-                    passkey::Grant::Provider(&provider),
-                    passkey.map(|proof| *proof),
-                )
-                .await?;
-            } else if passkey.is_some() {
-                return Err(Fault::Invalid);
-            }
             writer.bots(&mut provider.bots).await?;
             provider.id = id;
             let mut config = values;
@@ -345,33 +284,17 @@ async fn apply(state: &AppState, device: i64, rp: Option<url::Url>, op: Op) -> R
                 providers::validate(&state.nodes, &provider, &config.0)?;
             }
             writer
-                .save("provider", &provider.id, &provider, Some(&config.0), old)
+                .save("provider", &provider.id, &provider, &config.0, old)
                 .await
         }
         Op::SaveItem {
             epoch,
             mut item,
             mut values,
-            passkey,
         } => {
             let mut writer = writable(&state.pool, device, epoch).await?;
             validate_item(&item)?;
             let (id, old) = writer.prepare("item", &item.id, MAX_ITEMS).await?;
-            // Also gate new Auto items: supplying a reference is not proof
-            // that the device knows the corresponding provider secret.
-            if item.approval == "auto" {
-                passkey::verify_grant(
-                    &state.passkeys,
-                    &mut writer.tx,
-                    device,
-                    rp,
-                    passkey::Grant::Item(&item),
-                    passkey.map(|proof| *proof),
-                )
-                .await?;
-            } else if passkey.is_some() {
-                return Err(Fault::Invalid);
-            }
             writer.bots(&mut item.bots).await?;
             item.id = id;
             let provider = if let Some(id) = &item.provider {
@@ -404,9 +327,7 @@ async fn apply(state: &AppState, device: i64, rp: Option<url::Url>, op: Op) -> R
                     values::validate_local(field, &values.0[&field.id])?;
                 }
             }
-            writer
-                .save("item", &item.id, &item, Some(&values.0), old)
-                .await
+            writer.save("item", &item.id, &item, &values.0, old).await
         }
         // Removing access remains possible during an emergency lock. Each
         // delete still names the exact revision seen by the device.
@@ -422,13 +343,8 @@ async fn apply(state: &AppState, device: i64, rp: Option<url::Url>, op: Op) -> R
                 .delete("item", &id)
                 .await
         }
-        Op::DeleteTemplate { id } => {
-            Writer::begin(&state.pool, device)
-                .await?
-                .delete("template", &id)
-                .await
-        }
-    }
+    }?;
+    Ok(None)
 }
 
 /// Existing credentials and references are pinned to the original host
@@ -546,7 +462,7 @@ fn input_item(
 
 pub(crate) async fn save_input(
     pool: &PgPool,
-    (device, epoch, approval): (i64, i64, &passkey::Approval),
+    (device, epoch): (i64, i64),
     bot: i64,
     origin: &str,
     title: &str,
@@ -555,16 +471,13 @@ pub(crate) async fn save_input(
 ) -> Result<(), Fault> {
     let mut item = input_item(bot, origin, title, fields, values)?;
     let mut writer = writable(pool, device, epoch).await?;
-    approval.recheck(&mut writer.tx).await?;
     writer.bots(&mut item.bots).await?;
     (item.id, _) = writer.prepare("item", &item.id, MAX_ITEMS).await?;
     let selected = values::Selected {
         fields: &item.fields,
         values,
     };
-    writer
-        .save("item", &item.id, &item, Some(&selected), None)
-        .await
+    writer.save("item", &item.id, &item, &selected, None).await
 }
 
 /// No request title, item, field, value or provider response is recorded.

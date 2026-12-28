@@ -250,7 +250,7 @@ async fn sealed(pool: &PgPool) -> Result<bool, Fault> {
          OR EXISTS (SELECT 1 FROM croffle.integration_profiles) \
          OR EXISTS (SELECT 1 FROM croffle.channel_connections) \
          OR EXISTS (SELECT 1 FROM croffle.notifications) \
-         OR EXISTS (SELECT 1 FROM croffle.vault_entries WHERE generation IS NOT NULL) \
+         OR EXISTS (SELECT 1 FROM croffle.vault_entries) \
          OR EXISTS (SELECT 1 FROM croffle.users WHERE NOT is_primary)",
     )
     .fetch_one(pool)

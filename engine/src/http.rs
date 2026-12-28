@@ -44,8 +44,8 @@
 //! `POST /api/mcp/oauth/callback` for the native app (see
 //! `mcp/oauth.rs`), `GET /api/mcp/nodes/{id}` (see `nodes/mcp.rs`),
 //! `GET`/`POST /api/integrations` (see
-//! `integrations/api.rs`), `GET`/`POST /api/vault` and `/api/vault/requests`,
-//! `POST /api/vault/passkey` (all Vault routes need HTTPS or loopback; see `vault.rs`),
+//! `integrations/api.rs`), `GET`/`POST /api/vault` and `/api/vault/requests`
+//! (both need HTTPS or loopback; see `vault.rs`),
 //! `GET`/`POST /api/asking` (see
 //! `ai/tools/asking.rs`), `GET`/`POST /api/ai/asking` (see
 //! `ai/tools/asking/preferences.rs`), `GET`/`POST /api/channels` (see
@@ -77,8 +77,7 @@
 //! [`MAX_MCP_BYTES`], `/api/mcp/oauth` and its callback, bounded by
 //! [`MAX_MCP_OAUTH_BYTES`], `/api/integrations`, bounded by
 //! [`MAX_INTEGRATIONS_BYTES`], `/api/vault` and `/api/vault/requests`, bounded
-//! by `vault::MAX_BYTES`, `/api/vault/passkey`, bounded by
-//! `vault::passkey::MAX_BYTES`, `/api/asking`, bounded by
+//! by `vault::MAX_BYTES`, `/api/asking`, bounded by
 //! `ai::tools::asking::MAX_BYTES`, `/api/channels`, bounded by
 //! [`MAX_CHANNELS_BYTES`], `/api/people` and `/api/people/exchange`, bounded
 //! by [`MAX_PEOPLE_BYTES`], `/api/federation` and `/api/federation/exchange`,
@@ -315,8 +314,6 @@ pub struct AppState {
     pub(crate) oauth: mcp::oauth::Flows,
     /// In-progress integration sign-ins, held in memory only.
     pub(crate) integrations: integrations::api::Flows,
-    /// Single-use passkey challenges, never shared across workspaces.
-    pub(crate) passkeys: vault::passkey::Challenges,
     web: Option<WebAssets>,
 }
 
@@ -396,7 +393,6 @@ impl AppState {
             telemetry: Telemetry::default(),
             oauth: mcp::oauth::Flows::default(),
             integrations: integrations::api::Flows::default(),
-            passkeys: vault::passkey::Challenges::default(),
             web: None,
             pool,
         }
@@ -756,10 +752,6 @@ pub fn router(state: AppState) -> Router {
             get(account(ai::tools::secret_input::get))
                 .post(account(ai::tools::secret_input::post))
                 .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/vault/passkey",
-            post(account(vault::passkey::post)).fallback(method_not_allowed),
         )
         .route(
             "/api/asking",
@@ -1155,8 +1147,6 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_INTEGRATIONS_BYTES)
     } else if matches!(path, "/api/vault" | "/api/vault/requests") {
         Some(vault::MAX_BYTES)
-    } else if path == "/api/vault/passkey" {
-        Some(vault::passkey::MAX_BYTES)
     } else if path == "/api/asking" {
         Some(ai::tools::asking::MAX_BYTES)
     } else if path == "/api/channels" {

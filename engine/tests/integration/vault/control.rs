@@ -1,8 +1,7 @@
-//! Emergency controls exercised through paired HTTP devices and real passkey ceremonies.
+//! Emergency controls exercised through paired HTTP devices.
 
 use super::*;
 use croffle_engine::db;
-use passkey::{PASSKEY, enroll, post, sign};
 
 #[tokio::test]
 async fn upgrade_guards_preexisting_profiles_even_without_a_success_record() {
@@ -45,18 +44,103 @@ async fn upgrade_guards_preexisting_profiles_even_without_a_success_record() {
     db.drop_database().await;
 }
 
+#[tokio::test]
+async fn upgrade_discards_enrollment_and_invalidates_pending_work_without_unlocking() {
+    let db = TestDb::create().await;
+    let pool = db.pool().await;
+    db::migrator()
+        .run_to(119, &pool)
+        .await
+        .expect("before removal");
+    sqlx::query("UPDATE croffle.vault_passkey SET credential = '{}'::jsonb")
+        .execute(&pool)
+        .await
+        .expect("previous enrollment");
+    sqlx::query("UPDATE croffle.vault_control SET locked = true, epoch = 7")
+        .execute(&pool)
+        .await
+        .expect("locked workspace");
+    db::migrate(&pool).await.expect("upgrade");
+    let state: (bool, i64, bool) = sqlx::query_as(
+        "SELECT locked, epoch, to_regclass('croffle.vault_passkey') IS NULL \
+         FROM croffle.vault_control WHERE singleton",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("upgraded control");
+    assert_eq!(state, (true, 8, true));
+    pool.close().await;
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn upgrade_removes_templates_without_changing_linked_items_or_providers() {
+    let db = TestDb::create().await;
+    let pool = db.pool().await;
+    db::migrator()
+        .run_to(120, &pool)
+        .await
+        .expect("before template removal");
+    let provider = "a".repeat(32);
+    let item = "b".repeat(32);
+    let template = "c".repeat(32);
+    let fields = json!([{"id":"account_number", "label":"Account number", "kind":"text"}]);
+    sqlx::query(
+        "INSERT INTO croffle.vault_entries (id, kind, metadata, generation) VALUES \
+         ($1, 'provider', $2, repeat('a', 64)), \
+         ($3, 'item', $4, repeat('b', 64)), \
+         ($5, 'template', $6, NULL)",
+    )
+    .bind(&provider)
+    .bind(
+        json!({"id":provider, "name":"Work", "kind":"op", "node":null, "bots":[],
+        "fields":[{"id":"token", "label":"Service account token", "kind":"api_key"}]})
+        .to_string(),
+    )
+    .bind(&item)
+    .bind(
+        json!({"id":item, "name":"Billing", "origin":SITE, "fields":fields,
+        "bots":[], "approval":"ask", "expires_at":null, "provider":provider})
+        .to_string(),
+    )
+    .bind(&template)
+    .bind(json!({"id":template, "name":"Account", "fields":fields}).to_string())
+    .execute(&pool)
+    .await
+    .expect("legacy entries");
+
+    // Metadata is authenticated byte for byte. Include the public revisions
+    // and provider link as well as the sealed file generations.
+    let entries = async || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT to_jsonb(v)::text FROM croffle.vault_index v \
+             WHERE kind <> 'template' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("sealed entries")
+    };
+    let before = entries().await;
+    db::migrate(&pool).await.expect("upgrade");
+    assert_eq!(entries().await, before);
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM croffle.vault_entries ORDER BY kind")
+            .fetch_all(&pool)
+            .await
+            .expect("remaining entries");
+    assert_eq!(kinds, ["item", "provider"]);
+    pool.close().await;
+    db.drop_database().await;
+}
+
 async fn status_after_restart(setup: &Setup) -> Value {
     let pool = setup.harness.db.pool().await;
     let server = TestServer::start(pool.clone()).await;
-    let response = support::request_with_body(
+    let response = support::request(
         server.addr(),
-        "POST",
-        PASSKEY,
-        &[
-            &format!("Authorization: Bearer {}", setup.device.key),
-            "Content-Type: application/json",
-        ],
-        r#"{"op":"status"}"#,
+        "GET",
+        VAULT,
+        &[&format!("Authorization: Bearer {}", setup.device.key)],
     )
     .await;
     server.stop().await;
@@ -82,7 +166,12 @@ async fn lock_closes_live_forms_and_unlock_does_not_restore_stale_authority() {
             let mut reply = form.manual(ONCE);
             reply["save"] = json!(true);
             let lock = json!({"op":"lock"});
-            post(setup, &setup.other.key, VAULT, &lock, 200).await;
+            assert_eq!(
+                request(setup, Some(&setup.other.key), VAULT, Some(&lock))
+                    .await
+                    .status,
+                200
+            );
             assert!(matches!(finished(form.call).await, Err(Fault::Conflict)));
             assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
             let locked = device(setup, VAULT, None).await;
@@ -102,14 +191,6 @@ async fn lock_closes_live_forms_and_unlock_does_not_restore_stale_authority() {
             current["epoch"] = locked["epoch"].clone();
             denied(setup, key, VAULT, &current).await;
             denied(setup, key, REQUESTS, &reply).await;
-            post(
-                setup,
-                key,
-                PASSKEY,
-                &json!({"op":"begin_registration"}),
-                403,
-            )
-            .await;
             denied(
                 setup,
                 key,
@@ -121,12 +202,6 @@ async fn lock_closes_live_forms_and_unlock_does_not_restore_stale_authority() {
             let revoked = device(setup, VAULT, Some(&revoke)).await;
             assert_eq!(revoked["items"], json!([]));
             assert_eq!(revoked["locked"], true);
-            let approve =
-                json!({"op":"approve_control", "action":"unlock", "epoch":locked["epoch"]});
-            assert_eq!(
-                device(setup, PASSKEY, Some(&approve)).await["required"],
-                false
-            );
             let unlock = json!({"op":"unlock", "epoch":locked["epoch"]});
             let after = device(setup, VAULT, Some(&unlock)).await;
             assert_eq!(after["locked"], false);
@@ -143,50 +218,50 @@ async fn lock_closes_live_forms_and_unlock_does_not_restore_stale_authority() {
 }
 
 #[tokio::test]
-async fn controls_require_fresh_device_and_operation_bound_assertions() {
+async fn controls_require_an_active_device_and_the_latest_epoch() {
     isolated(
-        "control::controls_require_fresh_device_and_operation_bound_assertions",
+        "control::controls_require_an_active_device_and_the_latest_epoch",
         async |setup| {
             let key = &setup.device.key;
-            let mut client = enroll(setup).await;
+            // Unknown routes reject bodies before the router can return 404.
+            let path = "/api/vault/passkey";
+            support::request(
+                setup.harness.addr(),
+                "POST",
+                path,
+                &[&format!("Authorization: Bearer {key}")],
+            )
+            .await
+            .assert_json(404, r#"{"error":"not_found"}"#);
+            let old = json!({"op":"begin_registration"});
+            request(setup, Some(key), path, Some(&old))
+                .await
+                .assert_json(413, r#"{"error":"payload_too_large"}"#);
             let lock = json!({"op":"lock"});
             let first = device(setup, VAULT, Some(&lock)).await;
-            let challenge =
-                |epoch: &Value| json!({"op":"approve_control", "action":"unlock", "epoch":epoch});
-            let stale = sign(setup, &mut client, &challenge(&first["epoch"])).await;
             let second = device(setup, VAULT, Some(&lock)).await;
-            let status = device(setup, PASSKEY, Some(&json!({"op":"status"}))).await;
-            assert_eq!(status["locked"], true);
-            assert_eq!(status["epoch"], second["epoch"]);
-            post(setup, key, PASSKEY, &challenge(&first["epoch"]), 409).await;
-            let mut unlock = json!({"op":"unlock", "epoch":second["epoch"]});
-            post(setup, key, VAULT, &unlock, 403).await;
-            unlock["passkey"] = stale;
-            post(setup, key, VAULT, &unlock, 403).await;
-            let approve = challenge(&second["epoch"]);
-            unlock["passkey"] = sign(setup, &mut client, &approve).await;
-            post(setup, &setup.other.key, VAULT, &unlock, 403).await;
-            post(setup, key, VAULT, &unlock, 403).await;
+            let stale = json!({"op":"unlock", "epoch":first["epoch"]});
+            denied(setup, key, VAULT, &stale).await;
+            let unlock = json!({"op":"unlock", "epoch":second["epoch"]});
+            let mut old_unlock = unlock.clone();
+            old_unlock["passkey"] = Value::Null;
+            denied(setup, key, VAULT, &old_unlock).await;
+            Auth::new(setup.pool().clone())
+                .revoke(setup.other.id)
+                .await
+                .expect("revoke device");
+            denied(setup, &setup.other.key, VAULT, &unlock).await;
             assert_eq!(device(setup, VAULT, None).await["locked"], true);
-            unlock["passkey"] = sign(setup, &mut client, &approve).await;
-            let opened = post(setup, key, VAULT, &unlock, 200).await;
+            let opened = device(setup, VAULT, Some(&unlock)).await;
             assert_eq!(opened["locked"], false);
-            let mut rotate = json!({"op":"rotate_key", "epoch":opened["epoch"]});
-            post(setup, key, VAULT, &rotate, 403).await;
-            // A valid proof for removing the passkey must not authorize rotation.
-            rotate["passkey"] = sign(setup, &mut client, &json!({"op":"begin_removal"})).await;
-            post(setup, key, VAULT, &rotate, 403).await;
-            let action =
-                json!({"op":"approve_control", "action":"rotate_key", "epoch":opened["epoch"]});
-            rotate["passkey"] = sign(setup, &mut client, &action).await;
-            let rotated = post(setup, key, VAULT, &rotate, 200).await;
+            let rotate = json!({"op":"rotate_key", "epoch":opened["epoch"]});
+            denied(setup, &setup.other.key, VAULT, &rotate).await;
+            let rotated = device(setup, VAULT, Some(&rotate)).await;
             assert_eq!(
                 rotated["key_version"],
                 opened["key_version"].as_i64().expect("key version") + 1
             );
-            post(setup, key, VAULT, &rotate, 409).await;
-            rotate["epoch"] = rotated["epoch"].clone();
-            post(setup, key, VAULT, &rotate, 403).await;
+            denied(setup, key, VAULT, &rotate).await;
             assert_eq!(
                 device(setup, VAULT, None).await["key_version"],
                 rotated["key_version"]

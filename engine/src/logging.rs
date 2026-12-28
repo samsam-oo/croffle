@@ -4,9 +4,8 @@
 //! are fixed at `warn`, so no setting can turn on driver statement or
 //! connection tracing, and the HTTP, TLS, and WebSocket client crates are
 //! off entirely, since their messages can quote provider URLs, which may
-//! embed tokens. WebAuthn parser errors can include credential data, so
-//! those crates are off too. The engine never logs credentials, request paths,
-//! query strings, headers, or bodies; see `http` and `db::DbFailure`.
+//! embed tokens. The engine never logs credentials, request paths, query
+//! strings, headers, or bodies; see `http` and `db::DbFailure`.
 
 use std::ffi::OsString;
 
@@ -23,14 +22,13 @@ pub const DEFAULT_LEVEL: LevelFilter = LevelFilter::INFO;
 /// Fixed level for every other crate.
 pub const DEPENDENCY_LEVEL: LevelFilter = LevelFilter::WARN;
 /// Crates whose events are never recorded.
-const SILENCED: [&str; 7] = [
+const SILENCED: [&str; 6] = [
     "hyper",
     "hyper_util",
     "reqwest",
     "rustls",
     "tokio_tungstenite",
     "tungstenite",
-    "webauthn_rs",
 ];
 
 const LEVEL_MAX_LEN: usize = 8;

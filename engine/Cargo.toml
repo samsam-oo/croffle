@@ -73,15 +73,10 @@ tokio-tungstenite = { version = "0.29.0", default-features = false, features = [
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json", "std"] }
 url = "2.5.9"
-# WebAuthn ceremonies for a paired user's approval of a secret request.
-webauthn-rs = { version = "0.6.3", default-features = false }
 # Mozilla's roots compiled in: outbound TLS never reads a system CA store.
 webpki-roots = "1.0.11"
 zeroize = "1.9.1"
 zune-jpeg = "0.5.15"
-
-[dev-dependencies]
-webauthn-authenticator-rs = { version = "0.6.3", features = ["softpasskey"] }
 
 [lints]
 workspace = true

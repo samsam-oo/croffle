@@ -11,12 +11,14 @@ use super::*;
 use crate::accounts::{self, Device};
 use crate::support::{self, BrowserService, RawResponse};
 
+#[path = "vault/catalog.rs"]
+mod catalog;
 #[path = "vault/control.rs"]
 mod control;
 #[path = "vault/flow.rs"]
 mod flow;
-#[path = "vault/passkey.rs"]
-mod passkey;
+#[path = "vault/search.rs"]
+mod search;
 #[path = "vault/session.rs"]
 mod session;
 
@@ -248,12 +250,10 @@ impl Form {
 }
 
 async fn sealed(setup: &Setup, count: usize) {
-    let files: Vec<String> = sqlx::query_scalar(
-        "SELECT generation FROM croffle.vault_entries WHERE generation IS NOT NULL",
-    )
-    .fetch_all(setup.pool())
-    .await
-    .expect("sealed generations");
+    let files: Vec<String> = sqlx::query_scalar("SELECT generation FROM croffle.vault_entries")
+        .fetch_all(setup.pool())
+        .await
+        .expect("sealed generations");
     assert_eq!(files.len(), count);
     for generation in files {
         let bytes = fs::read(home().join("vault").join(generation)).expect("sealed file");
@@ -265,13 +265,13 @@ async fn sealed(setup: &Setup, count: usize) {
     }
 }
 
-/// The three write endpoints must reject credentials in the URL, insecure
+/// Both write endpoints must reject credentials in the URL, insecure
 /// non-loopback hosts, cross-origin pages and oversized request bodies.
 #[tokio::test]
 async fn vault_writes_require_a_secure_origin_and_a_device() {
     let setup = Setup::start().await;
     let addr = setup.harness.addr();
-    for path in [VAULT, REQUESTS, "/api/vault/passkey"] {
+    for path in [VAULT, REQUESTS] {
         for (key, status) in [(None, 401), (Some(setup.node.key.as_str()), 403)] {
             assert_eq!(
                 request(&setup, key, path, Some(&json!({}))).await.status,
@@ -496,24 +496,6 @@ async fn stale_edits_and_provider_retargeting_fail_closed() {
         "stale_edits_and_provider_retargeting_fail_closed",
         async |setup| {
             let key = &setup.device.key;
-            let mut template = json!({"op":"save_template", "epoch":0, "template":{
-                "id":"", "name":"Login", "fields":[password()]
-            }});
-            let first = device(setup, VAULT, Some(&template)).await;
-            template["template"] = first["templates"][0].clone();
-            template["template"]["name"] = json!("Work login");
-            let second = device(setup, VAULT, Some(&template)).await;
-            let first_id = &first["templates"][0]["id"];
-            assert_ne!(&second["templates"][0]["id"], first_id);
-            denied(setup, key, VAULT, &template).await;
-            denied(
-                setup,
-                key,
-                VAULT,
-                &json!({"op":"delete_template", "id":first_id}),
-            )
-            .await;
-
             let create = json!({"op":"save_provider", "epoch":0, "provider":{
                 "id":"", "name":"Work", "kind":"op", "node":null, "bots":[setup.bot],
                 "fields":[{"id":"token", "label":"Service account token", "kind":"api_key"}]
@@ -574,6 +556,13 @@ async fn stale_edits_and_provider_retargeting_fail_closed() {
             let expired = device(setup, VAULT, Some(&expire)).await;
             assert_ne!(expired["items"][0]["id"], restored["items"][0]["id"]);
             denied(setup, key, VAULT, &expire).await;
+            denied(
+                setup,
+                key,
+                VAULT,
+                &json!({"op":"delete_item", "id":restored["items"][0]["id"]}),
+            )
+            .await;
             let hidden = setup.execute(&search).await.expect("search after expiry");
             assert_eq!(
                 serde_json::from_str::<Value>(&hidden).expect("search")["items"],

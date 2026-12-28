@@ -73,11 +73,7 @@ pub(crate) async fn check_files(
     let files = key.vault(Some(root), home.to_path_buf())?;
     for row in rows {
         let id = identity(&account, &row.kind, &row.id);
-        files.check(
-            &id,
-            &row.metadata,
-            row.generation.as_deref().ok_or(Fault::Unavailable)?,
-        )?;
+        files.check(&id, &row.metadata, &row.generation)?;
     }
     Ok(())
 }
@@ -85,7 +81,7 @@ pub(crate) async fn check_files(
 async fn sealed(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Entry>, Fault> {
     Ok(sqlx::query_as(
         "SELECT kind, id, metadata, generation FROM croffle.vault_entries \
-         WHERE kind <> 'template' ORDER BY id FOR NO KEY UPDATE",
+         ORDER BY id FOR NO KEY UPDATE",
     )
     .fetch_all(&mut **tx)
     .await?)
@@ -143,7 +139,7 @@ pub(super) struct Entry {
     kind: String,
     id: String,
     metadata: String,
-    generation: Option<String>,
+    generation: String,
 }
 
 impl Entry {
@@ -178,9 +174,8 @@ impl Entry {
     }
 
     pub(super) fn open(&self, files: &Files) -> Result<Values, Fault> {
-        let generation = self.generation.as_deref().ok_or(Fault::Unavailable)?;
         let id = identity(&files.workspace.account, &self.kind, &self.id);
-        match files.vault.read(&id, &self.metadata, generation)? {
+        match files.vault.read(&id, &self.metadata, &self.generation)? {
             Stored::Found(values) => Ok(values),
             Stored::Lost => Err(Fault::Unavailable),
         }
@@ -219,12 +214,7 @@ impl Writer {
     ) -> Result<(String, Option<Entry>), Fault> {
         if !id.is_empty() {
             let old = Entry::get(&mut self.tx, kind, id).await?;
-            let id = if kind == "template" {
-                random::<16>()?
-            } else {
-                old.id.clone()
-            };
-            return Ok((id, Some(old)));
+            return Ok((old.id.clone(), Some(old)));
         }
         let count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM croffle.vault_entries WHERE kind = $1")
@@ -248,25 +238,19 @@ impl Writer {
         kind: &str,
         id: &str,
         metadata: &impl Serialize,
-        values: Option<&impl Serialize>,
+        values: &impl Serialize,
         old: Option<Entry>,
     ) -> Result<(), Fault> {
         let metadata = serde_json::to_string(metadata).map_err(|_| Fault::Unavailable)?;
-        let generation = if let Some(values) = values {
-            let generation = random::<32>()?;
-            let binding = identity(&self.files.workspace.account, kind, id);
-            self.files
-                .vault
-                .write(&binding, &metadata, &generation, values)?;
-            Some(generation)
-        } else {
-            None
-        };
-        if let Some(previous) = &old {
+        let generation = random::<32>()?;
+        let binding = identity(&self.files.workspace.account, kind, id);
+        self.files
+            .vault
+            .write(&binding, &metadata, &generation, values)?;
+        if old.is_some() {
             sqlx::query(
-                "UPDATE croffle.vault_entries SET id = $2, metadata = $3, generation = $4 WHERE id = $1",
+                "UPDATE croffle.vault_entries SET metadata = $2, generation = $3 WHERE id = $1",
             )
-            .bind(&previous.id)
             .bind(id)
             .bind(metadata)
             .bind(generation)
@@ -305,8 +289,8 @@ impl Writer {
             }
         }
         self.tx.commit().await?;
-        for generation in rows.into_iter().filter_map(|entry| entry.generation) {
-            self.files.vault.delete(&generation);
+        for entry in rows {
+            self.files.vault.delete(&entry.generation);
         }
         Ok(())
     }
@@ -325,8 +309,8 @@ impl Writer {
 
     async fn commit(self, old: Option<Entry>) -> Result<(), Fault> {
         self.tx.commit().await?;
-        if let Some(generation) = old.and_then(|entry| entry.generation) {
-            self.files.vault.delete(&generation);
+        if let Some(entry) = old {
+            self.files.vault.delete(&entry.generation);
         }
         Ok(())
     }

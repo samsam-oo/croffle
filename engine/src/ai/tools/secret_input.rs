@@ -5,7 +5,6 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -22,15 +21,14 @@ use crate::auth::Auth;
 use crate::config::ApprovalMode;
 use crate::documents::Unique;
 use crate::http::{self, AppState};
-use crate::ingress::ClientAddr;
 use crate::settings::{self, present};
-use crate::vault::{self, Field, Item, Values, passkey};
+use crate::vault::{self, Field, Item, Values};
 use crate::{Fault, api, documents, guard};
 
 const WAIT: Duration = Duration::from_secs(300);
 const MAX_PENDING: usize = 32;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy)]
 struct Caller {
     session: i64,
     bot: i64,
@@ -125,6 +123,8 @@ pub(super) async fn private_browser(
 enum Action {
     Search {
         origin: String,
+        #[serde(default)]
+        query: String,
     },
     Request {
         origin: String,
@@ -146,7 +146,6 @@ struct Input {
     target: String,
 }
 
-#[derive(Serialize)]
 struct Form {
     caller: Caller,
     origin: String,
@@ -248,10 +247,7 @@ enum Decision {
 
 enum Permission {
     Automatic(Source),
-    Interactive {
-        approval: passkey::Approval,
-        deadline: Instant,
-    },
+    Interactive(Instant),
 }
 
 struct Submission {
@@ -281,34 +277,10 @@ enum Answer {
         save: bool,
         #[serde(default)]
         once: bool,
-        #[serde(default, deserialize_with = "present")]
-        passkey: Option<Box<passkey::Assertion>>,
     },
 }
 
 impl Form {
-    fn choice(&self, item: Option<&str>, save: bool, once: bool) -> Result<(), Fault> {
-        if once != item.is_some()
-            || (save && (!self.allow_save || item.is_some()))
-            || self
-                .item_id
-                .as_deref()
-                .is_some_and(|fixed| item != Some(fixed))
-        {
-            return Err(Fault::Invalid);
-        }
-        Ok(())
-    }
-
-    async fn check_item(&self, pool: &PgPool, selected: Option<&str>) -> Result<(), Fault> {
-        if let Some(id) = selected
-            && !self.items(pool).await?.iter().any(|item| item.id == id)
-        {
-            return Err(Fault::Invalid);
-        }
-        Ok(())
-    }
-
     fn decision(
         &self,
         values: Option<Values>,
@@ -316,7 +288,12 @@ impl Form {
         save: bool,
         once: bool,
     ) -> Result<Decision, Fault> {
-        self.choice(item_id.as_deref(), save, once)?;
+        if once != item_id.is_some()
+            || (save && (!self.allow_save || item_id.is_some()))
+            || (self.item_id.is_some() && self.item_id != item_id)
+        {
+            return Err(Fault::Invalid);
+        }
         match (values, item_id) {
             (Some(values), None) => {
                 values.check(&self.fields, vault::MAX_TOTAL)?;
@@ -331,14 +308,7 @@ impl Form {
 struct Card {
     id: String,
     form: Arc<Form>,
-    request: [u8; 32],
     deadline: Instant,
-}
-
-impl Card {
-    fn target(&self, item: Option<&str>, save: bool, once: bool) -> Result<[u8; 32], Fault> {
-        passkey::digest((self.request, item, save, once))
-    }
 }
 
 struct Waiting {
@@ -376,14 +346,12 @@ impl Pending {
     fn open(
         &self,
         form: Arc<Form>,
-        binding: &str,
         send: oneshot::Sender<Reply>,
     ) -> Result<Registration<'_>, Fault> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|_| Fault::Unavailable)?;
         let id = hex::encode(random);
         let card = Arc::new(Card {
-            request: passkey::digest((&id, form.as_ref(), binding))?,
             id,
             form,
             deadline: Instant::now() + WAIT,
@@ -424,12 +392,7 @@ impl Pending {
         Ok(entries.swap_remove(index).send)
     }
 
-    async fn wait(
-        &self,
-        pool: &PgPool,
-        form: Arc<Form>,
-        binding: &str,
-    ) -> Result<Option<Reply>, Fault> {
+    async fn wait(&self, pool: &PgPool, form: Arc<Form>) -> Result<Option<Reply>, Fault> {
         let (sender, mut receiver) = oneshot::channel();
         let caller = form.caller;
         // Publish under the epoch lock so a concurrent emergency lock
@@ -439,7 +402,7 @@ impl Pending {
         if caller.lock_turn(&mut tx).await? != Source::User {
             return Err(Fault::Forbidden);
         }
-        let registration = self.open(form, binding, sender)?;
+        let registration = self.open(form, sender)?;
         tx.commit().await?;
         loop {
             tokio::select! {
@@ -454,29 +417,6 @@ impl Pending {
             }
         }
     }
-}
-
-pub(crate) async fn pending_digest(
-    state: &AppState,
-    device_id: i64,
-    id: &str,
-    origin: &str,
-    item: Option<&str>,
-    save: bool,
-    once: bool,
-) -> Result<[u8; 32], Fault> {
-    let pending = state.events.secret_input();
-    let card = pending.find(id)?;
-    let form = &card.form;
-    if form.origin != origin || form.caller.live(&state.pool, device_id).await? != Source::User {
-        return Err(Fault::Forbidden);
-    }
-    form.choice(item, save, once)?;
-    form.check_item(&state.pool, item).await?;
-    if !Arc::ptr_eq(&card, &pending.find(id)?) {
-        return Err(Fault::Conflict);
-    }
-    card.target(item, save, once)
 }
 
 #[derive(Serialize)]
@@ -559,69 +499,52 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
     list(&state, device).await.unwrap_or_else(http::fault)
 }
 
-pub(crate) async fn post(
-    State(state): State<AppState>,
-    Extension(client): Extension<ClientAddr>,
-    request: Request,
-) -> Response {
+pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let rp = passkey::browser_origin(request.headers(), &client);
     let body: Answer = match api::read_json_within(request, vault::MAX_BYTES).await {
         Ok(body) => body,
         Err(response) => return response,
     };
     let claimed = async {
         let pending = state.events.secret_input();
-        let (card, submission) = match body {
-            Answer::Cancel { id } => (pending.find(&id)?, None),
+        let (card, reply) = match body {
+            Answer::Cancel { id } => (pending.find(&id)?, Reply::Cancel),
             Answer::Submit {
                 id,
                 values,
                 item_id,
                 save,
                 once,
-                passkey,
             } => {
                 let card = pending.find(&id)?;
                 let form = &card.form;
-                let target = card.target(item_id.as_deref(), save, once)?;
                 let decision = form.decision(values, item_id, save, once)?;
-                if let Decision::Use(item) = &decision {
-                    form.check_item(&state.pool, Some(item)).await?;
+                if let Decision::Use(id) = &decision
+                    && !form
+                        .items(&state.pool)
+                        .await?
+                        .iter()
+                        .any(|item| item.id == *id)
+                {
+                    return Err(Fault::Invalid);
                 }
-                (card, Some((decision, target, passkey)))
+                let reply = Reply::Submit(Submission {
+                    device,
+                    decision,
+                    permission: Permission::Interactive(card.deadline),
+                });
+                (card, reply)
             }
         };
         let mut tx = state.pool.begin().await?;
         card.form.caller.lock(&mut tx, device).await?;
-        let reply = if let Some((decision, target, proof)) = submission {
-            let approval = passkey::verify(
-                &state.passkeys,
-                &mut tx,
-                device,
-                rp,
-                target,
-                proof.map(|proof| *proof),
-            )
-            .await?;
-            Reply::Submit(Submission {
-                device,
-                decision,
-                permission: Permission::Interactive {
-                    approval,
-                    deadline: card.deadline,
-                },
-            })
-        } else {
-            Reply::Cancel
-        };
         if card.form.caller.lock_turn(&mut tx).await? != Source::User {
             return Err(Fault::Forbidden);
         }
-        // Claim while enrollment, both devices and the live session are
+        // Claim while the Vault epoch, both devices and the live session are
         // locked. A rollback releases no values, even to the waiting call.
         let sender = pending.claim(&card)?;
         tx.commit().await?;
@@ -646,15 +569,20 @@ async fn search(
     caller: Caller,
     source: Source,
     origin: &str,
+    query: &str,
 ) -> Result<String, Fault> {
     vault::validate_origin(origin)?;
     if source == Source::Schedule && !can_auto(context).await? {
         return Err(Fault::Forbidden);
     }
     let items = vault::eligible(context.pool, caller.bot, origin, caller.epoch).await?;
+    let query = query.trim().to_lowercase();
     let mut result = Vec::new();
     for item in items {
         if source == Source::Schedule && item.approval != "auto" {
+            continue;
+        }
+        if !query.is_empty() && !item.name.to_lowercase().contains(&query) {
             continue;
         }
         result.push(
@@ -681,7 +609,7 @@ async fn submit(
     let bot = context.bot;
     let expected = match &permission {
         Permission::Automatic(source) => *source,
-        Permission::Interactive { deadline, .. } => {
+        Permission::Interactive(deadline) => {
             if Instant::now() >= *deadline {
                 return Err(Fault::Conflict);
             }
@@ -757,9 +685,6 @@ async fn submit(
         None => None,
     };
     vault::require_unlocked(&mut tx, form.caller.epoch).await?;
-    if let Permission::Interactive { approval, .. } = &permission {
-        approval.recheck(&mut tx).await?;
-    }
     // Roll back the use alert if the turn ended, the grant expired or
     // the browser couldn't accept the request.
     let position = vault::dispatch(&mut tx, bot, &form.origin, automatic).await?;
@@ -767,7 +692,7 @@ async fn submit(
         return Err(Fault::Forbidden);
     }
     vault::check_expiry(expires_at)?;
-    if let Permission::Interactive { deadline, .. } = &permission
+    if let Permission::Interactive(deadline) = &permission
         && Instant::now() >= *deadline
     {
         return Err(Fault::Conflict);
@@ -793,14 +718,14 @@ async fn submit(
     .map_err(|_| Fault::Unavailable)??;
     *dispatched = Some(position);
     submitted.await?;
-    if save && let Permission::Interactive { approval, .. } = &permission {
+    if save && !automatic {
         form.caller.live(pool, device).await?;
         for (field, (_, value)) in form.fields.iter().zip(inputs.0.iter_mut()) {
             *values.0.get_mut(&field.id).ok_or(Fault::Invalid)? = std::mem::take(value);
         }
         vault::save_input(
             pool,
-            (device, form.caller.epoch, approval),
+            (device, form.caller.epoch),
             bot,
             &form.origin,
             &form.title,
@@ -843,7 +768,7 @@ async fn request(
             match context
                 .events
                 .secret_input()
-                .wait(context.pool, form.clone(), &binding)
+                .wait(context.pool, form.clone())
                 .await?
             {
                 Some(Reply::Cancel) => return Ok("cancelled"),
@@ -886,7 +811,9 @@ pub(super) async fn execute(
     let caller = Caller::new(context, vault::unlocked(context.pool).await?);
     let source = caller.live(context.pool, context.device).await?;
     let form = match super::parse(value)? {
-        Action::Search { origin } => return search(context, caller, source, &origin).await,
+        Action::Search { origin, query } => {
+            return search(context, caller, source, &origin, &query).await;
+        }
         Action::Request {
             origin,
             title,
