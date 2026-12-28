@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "other_logins.rs"]
+mod other_logins;
+
 pub(super) fn listing(version: u32) -> Value {
     json!({"entries":[{"id":format!("{TEAM}/{LOGIN}/{version}"),"label":"Fixture Login"}]})
 }
@@ -58,6 +61,11 @@ async fn resolve(
 ) {
     let action = json!({"action":"logins","origin":SITE});
     reply(link, &action, &listing(1), async {}).await;
+    read_credentials(link, credentials).await;
+    reply(link, &action, &listing(final_version), before_confirmation).await;
+}
+
+async fn read_credentials(link: &mut Node, credentials: &[(&str, &str)]) {
     let fields = json!({"entries":[
         {"id":"username","label":"Username","kind":"text",
             "reference":format!("op://{TEAM}/{LOGIN}/username")},
@@ -81,7 +89,6 @@ async fn resolve(
         )
         .await;
     }
-    reply(link, &action, &listing(final_version), before_confirmation).await;
 }
 
 #[tokio::test]

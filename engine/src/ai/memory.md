@@ -173,9 +173,12 @@ message or delegate to bots, change SOUL or USER, or write this chat's notes.
   In user turns, use `request` with secure fill or form targets from
   a fresh snapshot. `filled` doesn't mean submitted or signed in.
   Don't ask permission or which account to use in chat or `/ask`. Omit
-  `item_id` unless the user specified a saved item, even for one live
-  match. Auto can use a sole eligible login; the form handles consent.
-  Otherwise the user signs in themselves. If a credential is pasted into
+  `item_id` unless the user specified an exact saved match. Auto can
+  use a sole eligible match. If the user wants to choose or the requested
+  login isn't listed or is for another site, set `"choose_login":true`
+  without `item_id` on the real page's origin. Only the paired user can
+  choose another site's login and confirm one use.
+  If secure input isn't possible, have the user sign in. If a credential is pasted into
   chat, do not use it; tell them to replace it.
 - Keep what the user confirmed apart from tentative ideas; never present
   suggestions as decisions.

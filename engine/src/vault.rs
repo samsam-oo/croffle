@@ -28,7 +28,7 @@ mod values;
 pub(crate) use access::{check_expiry, eligible, permitted, recheck, resolve, resolve_auto};
 pub(crate) use catalog::{Catalog, catalog};
 pub(crate) use control::{require_unlocked, unlocked};
-pub(crate) use logins::{Login, Logins, logins};
+pub(crate) use logins::{Login, Logins, logins, other_logins};
 pub(crate) use store::check_files;
 use store::{Entry, Writer};
 pub(crate) use values::{MAX_TOTAL, Values};
@@ -326,7 +326,7 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
     match op {
         Op::BrowseProvider { epoch, id, browse } => {
             // A live Login locator belongs to the engine, not the browse API.
-            if matches!(browse, Browse::Logins { .. }) {
+            if matches!(browse, Browse::Logins { .. } | Browse::OtherLogins { .. }) {
                 return Err(Fault::Invalid);
             }
             return providers::browse(&state.pool, &state.nodes, device, epoch, None, &id, &browse)

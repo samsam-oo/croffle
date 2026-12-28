@@ -95,8 +95,11 @@ from one form (same-origin POST) or Secure fill targets like @fill:1 (direct inp
 scripts, no submit). Never mix them. After filled, press Enter if appropriate or take a fresh \
 snapshot before clicking or filling the next step. In user turns call request directly, without asking permission or \
 which account to use in chat or /ask. Omit item_id for live or unspecified accounts, even for one \
-match. Auto can use a sole compatible login from an authorized 1Password or Dashlane connection. \
-The request handles account choice or consent when needed. Otherwise the user can take control and sign in. \
+ match. Auto can use a sole compatible login from an authorized 1Password or Dashlane connection. \
+ If the user wants to choose or the intended login is missing or saved for another site, request \
+ with \"choose_login\":true and no item_id, even on Auto. Keep the exact HTTPS origin from the \
+ snapshot. Only the user can choose and confirm a different-site login for one use. \
+ Otherwise the request handles account choice or consent when needed. \
 A secure fill, submission or takeover protects your \
 default profile: only private user turns and eligible scheduled prompts may use it, and a \
 Vault lock blocks it. Computer use on Manual asks for every browser action. Auto lets you \

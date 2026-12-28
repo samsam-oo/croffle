@@ -312,6 +312,69 @@ fn live_choices_cannot_be_named_by_the_bot_or_replayed_on_another_card() {
 }
 
 #[test]
+fn only_the_listing_device_can_approve_the_issued_saved_revision_at_its_original_origin() {
+    let listed = OtherLogins {
+        device: 5,
+        saved: HashMap::from([("other".into(), "https://accounts.example.com".into())]),
+        live: vec![],
+    };
+    for (device, id) in [(CALLER.device, "other"), (5, "exact"), (5, "op:other-card")] {
+        assert!(matches!(
+            listed.select(device, id.into()),
+            Err(Fault::Invalid)
+        ));
+    }
+    assert!(matches!(
+        listed.select(5, "other".into()),
+        Ok(Selection::OtherSaved { id, origin })
+            if id == "other" && origin == "https://accounts.example.com"
+    ));
+}
+
+#[test]
+fn a_pinned_request_cannot_list_and_a_refresh_does_not_block_cancellation() {
+    let pending = Pending::default();
+    let mut pinned = form("password", false);
+    pinned.item_id = Some("saved".into());
+    let (send, _rx) = oneshot::channel();
+    let registration = pending
+        .open(Arc::new(pinned), vec![], vault::Logins::default(), send)
+        .expect("pending");
+    assert!(matches!(
+        registration.card.other_choices(),
+        Err(Fault::Invalid)
+    ));
+    drop(registration);
+
+    let (send, _rx) = oneshot::channel();
+    let registration = pending
+        .open(
+            Arc::new(form("password", false)),
+            vec![],
+            vault::Logins::default(),
+            send,
+        )
+        .expect("pending");
+    let card = &registration.card;
+    let _refresh = card.other_choices().expect("first lookup");
+    assert!(matches!(card.other_choices(), Err(Fault::Conflict)));
+    let _cancel = pending.claim(card).expect("cancellation");
+    assert!(matches!(pending.find(&card.id), Err(Fault::Conflict)));
+}
+
+#[test]
+fn alternate_search_and_confirmation_are_not_model_operations() {
+    for body in [
+        json!({"op":"other_logins","origin":ORIGIN}),
+        json!({"op":"search","origin":ORIGIN,"choose_login":true}),
+        json!({"op":"request","origin":ORIGIN,"title":"Login","fields":[],"other_site":ORIGIN}),
+        json!({"op":"request","origin":ORIGIN,"title":"Login","fields":[],"choose_login":null}),
+    ] {
+        assert!(serde_json::from_value::<Action>(body).is_err());
+    }
+}
+
+#[test]
 fn search_filters_live_names_without_disclosing_selectors_or_field_metadata() {
     let login = Item {
         id: "op:private".into(),
@@ -403,6 +466,11 @@ fn duplicate_value_keys_and_cancel_with_payload_are_not_decisions() {
         r#"{"action":"cancel","id":"request","direct":true}"#,
         r#"{"action":"submit","id":"request","direct":null}"#,
         r#"{"action":"submit","id":"request","direct":false,"direct":true}"#,
+        r#"{"action":"submit","id":"request","other_site":null}"#,
+        r#"{"action":"submit","id":"request","other_site":true}"#,
+        r#"{"action":"other_logins","id":"request","query":null}"#,
+        r#"{"action":"other_logins","id":"request","item_id":"other"}"#,
+        r#"{"action":"other_logins","id":"request","origin":"https://example.com"}"#,
     ] {
         assert!(serde_json::from_str::<Answer>(body).is_err());
     }
@@ -475,6 +543,7 @@ fn expired_card_cannot_be_claimed_before_waiter_wakes() {
     let card = Arc::new(Card {
         id: "old".into(),
         logins: vault::Logins::default(),
+        other: Default::default(),
         direct: vec![],
         form: Arc::new(form("text", false)),
         deadline: Instant::now(),

@@ -180,24 +180,93 @@ fn choice(item: &str, version: u64, title: &str) -> Choice {
     }
 }
 
+fn connection(kind: &str) -> catalog::Connection {
+    catalog::Connection {
+        id: "revision".into(),
+        name: "Work".into(),
+        kind: kind.into(),
+    }
+}
+
+fn exact_login(choice: Choice, kind: &str, fields: &[Field]) -> Login {
+    let mut logins = Logins::default();
+    let lookup = Arc::new(Browse::Logins {
+        origin: "https://example.com".into(),
+    });
+    logins
+        .add(choice, &connection(kind), &lookup, 7, fields, "")
+        .expect("add");
+    logins.entries.pop().expect("login")
+}
+
+#[test]
+fn other_sites_remain_interactive_and_pin_the_destination_privately() {
+    let fields = [field("pass", "password")];
+    let mut logins = Logins::default();
+    let lookup = Arc::new(Browse::OtherLogins {
+        origin: "https://example.com".into(),
+    });
+    let provider = connection("op");
+    let add = |logins: &mut Logins, row| {
+        logins
+            .add(row, &provider, &lookup, 7, &fields, "alex@")
+            .expect("add")
+    };
+    for index in 0..MAX_ITEMS {
+        assert!(add(
+            &mut logins,
+            choice(&format!("{index:026}"), 3, "Example")
+        ));
+    }
+    assert!(add(
+        &mut logins,
+        Choice {
+            username: None,
+            ..choice(ITEM, 3, "Example")
+        }
+    ));
+    assert!(!logins.unavailable);
+    assert!(!add(&mut logins, choice(ITEM, 3, "Example")));
+    assert!(logins.unavailable);
+    assert_eq!(logins.entries.len(), MAX_ITEMS as usize);
+    let login = &logins.entries[0];
+    assert!(login.item.origin.is_empty());
+    assert!(matches!(login.lookup(true), Err(Fault::Forbidden)));
+    assert!(
+        matches!(login.lookup(false), Ok(Browse::OtherLogins { origin }) if origin == "https://example.com")
+    );
+    let same = "0".repeat(26);
+    assert_eq!(
+        login.confirm(
+            Listing {
+                entries: vec![choice(&same, 3, "Example")]
+            },
+            false
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        login.confirm(
+            Listing {
+                entries: vec![choice(&same, 4, "Example")]
+            },
+            false
+        ),
+        Err(Fault::Conflict)
+    );
+}
+
 #[test]
 fn missing_username_never_substitutes_the_one_password_connection_name() {
     for (kind, expected) in [("op", "Example"), ("dcli", "Example · Work")] {
-        let login = Login::new(
+        let login = exact_login(
             Choice {
                 username: None,
                 ..choice(ITEM, 3, "Example")
             },
-            &catalog::Connection {
-                id: "revision".into(),
-                name: "Work".into(),
-                kind: kind.into(),
-            },
-            "https://example.com",
-            7,
+            kind,
             &[],
-        )
-        .expect("login");
+        );
         assert_eq!(login.item.name, expected);
     }
 }
@@ -205,18 +274,7 @@ fn missing_username_never_substitutes_the_one_password_connection_name() {
 #[test]
 fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
     let fields = [field("pass", "password")];
-    let login = Login::new(
-        choice(ITEM, 3, "Example"),
-        &catalog::Connection {
-            id: "revision".into(),
-            name: "Work".into(),
-            kind: "op".into(),
-        },
-        "https://example.com",
-        7,
-        &fields,
-    )
-    .expect("login");
+    let login = exact_login(choice(ITEM, 3, "Example"), "op", &fields);
     let public = serde_json::to_string(&login.item).expect("view");
     assert!(login.item.id.starts_with("op:"));
     assert!(!public.contains(&format!("{VAULT}/{ITEM}")));

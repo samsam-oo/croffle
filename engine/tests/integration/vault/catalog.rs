@@ -236,6 +236,7 @@ async fn paired_browsing_projects_only_metadata_and_never_imports() {
     for invalid in [
         json!({"action":"test","config":{"token":ONCE}}),
         json!({"action":"logins","origin":SITE}),
+        json!({"action":"other_logins","origin":SITE}),
         json!({"action":"items","vault":"--help"}),
         json!({"action":"fields","vault":TEAM,"item":LOGIN,"program":"op"}),
     ] {

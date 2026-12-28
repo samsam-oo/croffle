@@ -10,6 +10,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use super::store::{self, Entry};
 use super::values::{self, Values};
 use super::{Field, Item, Provider, StoredProvider, providers, validate_fields, validate_origin};
+use crate::auth::{Auth, Kind};
 use crate::{Fault, nodes::Hub};
 
 fn now() -> Result<i64, Fault> {
@@ -42,16 +43,20 @@ pub(crate) async fn recheck(
 }
 
 pub(super) fn granted(
-    mut item: Item,
+    item: Item,
     provider: Option<&Provider>,
     bot: i64,
     origin: &str,
     at: i64,
 ) -> Option<Item> {
-    if origin.is_empty()
-        || item.origin != origin
-        || item.expires_at.is_some_and(|expires| at >= expires)
-    {
+    if origin.is_empty() || item.origin != origin {
+        return None;
+    }
+    effective_grant(item, provider, bot, at)
+}
+
+fn effective_grant(mut item: Item, provider: Option<&Provider>, bot: i64, at: i64) -> Option<Item> {
+    if item.expires_at.is_some_and(|expires| at >= expires) {
         return None;
     }
     match (&item.provider, provider) {
@@ -74,6 +79,23 @@ struct Candidate {
     provider: Option<String>,
 }
 
+impl Candidate {
+    fn select(
+        self,
+        grant: impl FnOnce(Item, Option<&Provider>) -> Option<Item>,
+    ) -> Result<Option<Item>, Fault> {
+        let item = store::parse(&self.metadata)?;
+        let provider = self
+            .provider
+            .as_deref()
+            .map(store::parse::<StoredProvider>)
+            .transpose()?;
+        grant(item, provider.as_ref().map(|stored| &stored.provider))
+            .map(|item| item.public(self.public_id, self.provider_id))
+            .transpose()
+    }
+}
+
 pub(crate) async fn eligible(
     pool: &PgPool,
     bot: i64,
@@ -91,15 +113,67 @@ pub(crate) async fn eligible(
     let at = now()?;
     let mut items = Vec::new();
     for row in rows {
-        let item: Item = store::parse(&row.metadata)?;
-        let provider = row
-            .provider
-            .as_deref()
-            .map(store::parse::<StoredProvider>)
-            .transpose()?
-            .map(|stored| stored.provider);
-        if let Some(item) = granted(item, provider.as_ref(), bot, origin, at) {
-            items.push(item.public(row.public_id, row.provider_id)?);
+        if let Some(item) = row.select(|item, provider| granted(item, provider, bot, origin, at))? {
+            items.push(item);
+        }
+    }
+    Ok(items)
+}
+
+// A different site can be offered to the paired user, never to ordinary
+// search or automatic selection. Preserve the site's original grant and
+// public revision: resolution still has to pass the exact-origin check.
+pub(super) fn other_granted(
+    item: Item,
+    provider: Option<&Provider>,
+    bot: i64,
+    destination: &str,
+    fields: &[Field],
+    at: i64,
+) -> Option<Item> {
+    if item.origin == destination || validate_origin(&item.origin).is_err() {
+        return None;
+    }
+    effective_grant(item, provider, bot, at).filter(|item| permitted(item, fields, false))
+}
+
+pub(super) async fn other_items(
+    pool: &PgPool,
+    (device, epoch): (i64, i64),
+    bot: i64,
+    destination: &str,
+    fields: &[Field],
+    query: &str,
+) -> Result<Vec<Item>, Fault> {
+    Auth::new(pool.clone()).check(device, Kind::Device).await?;
+    let mut tx = store::authorized(pool, device).await?;
+    super::require_unlocked(&mut tx, epoch).await?;
+    let rows: Vec<Candidate> = sqlx::query_as(
+        "SELECT i.public_id, i.metadata, i.provider_id, i.provider_metadata AS provider \
+         FROM croffle.vault_index i JOIN croffle.bots b ON b.id = $1 \
+         WHERE i.kind = 'item' AND i.metadata::jsonb ->> 'origin' <> $2 \
+         AND (i.provider_metadata::jsonb ->> 'node' IS NULL OR EXISTS ( \
+             SELECT 1 FROM croffle.devices d \
+             JOIN croffle.node_grants g ON g.node_id = d.id \
+             WHERE d.id = (i.provider_metadata::jsonb ->> 'node')::bigint \
+             AND d.kind = 'node' AND (g.scopes & $3) <> 0 \
+             AND (g.bot_ids IS NULL OR b.id = ANY(g.bot_ids)) FOR SHARE \
+         )) ORDER BY i.created_at, i.id FOR SHARE OF b",
+    )
+    .bind(bot)
+    .bind(destination)
+    .bind(crate::node_wire::MCP as i32)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let at = now()?;
+    let mut items = Vec::new();
+    for row in rows {
+        if let Some(item) = row
+            .select(|item, provider| other_granted(item, provider, bot, destination, fields, at))?
+            && (query.is_empty() || item.name.to_lowercase().contains(query))
+        {
+            items.push(item);
         }
     }
     Ok(items)

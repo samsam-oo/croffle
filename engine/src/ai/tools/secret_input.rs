@@ -184,6 +184,8 @@ enum Action {
         fields: Vec<Input>,
         #[serde(default)]
         allow_save: bool,
+        #[serde(default)]
+        choose_login: bool,
         #[serde(default, deserialize_with = "present")]
         item_id: Option<String>,
     },
@@ -351,7 +353,18 @@ impl Drop for Inputs {
 
 enum Selection {
     Saved(String),
+    OtherSaved { id: String, origin: String },
     Login(Box<vault::Login>),
+}
+
+impl Selection {
+    fn login(logins: &[vault::Login], id: &str) -> Result<Self, Fault> {
+        let login = logins
+            .iter()
+            .find(|login| login.item.id == id)
+            .ok_or(Fault::Invalid)?;
+        Ok(Self::Login(Box::new(login.clone())))
+    }
 }
 
 enum Decision {
@@ -381,6 +394,11 @@ enum Answer {
     Cancel {
         id: String,
     },
+    OtherLogins {
+        id: String,
+        #[serde(default)]
+        query: String,
+    },
     Submit {
         id: String,
         #[serde(default, deserialize_with = "present")]
@@ -393,6 +411,8 @@ enum Answer {
         once: bool,
         #[serde(default, deserialize_with = "present")]
         direct: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        other_site: Option<String>,
     },
 }
 
@@ -416,16 +436,31 @@ impl Form {
                 values.check(&self.fields, vault::MAX_TOTAL)?;
                 Ok(Decision::Enter { values, save })
             }
-            (None, Some(id)) if live_id(&id) => {
-                let login = logins
-                    .iter()
-                    .find(|login| login.item.id == id)
-                    .ok_or(Fault::Invalid)?;
-                Ok(Decision::Use(Selection::Login(Box::new(login.clone()))))
-            }
+            (None, Some(id)) if live_id(&id) => Selection::login(logins, &id).map(Decision::Use),
             (None, Some(id)) => Ok(Decision::Use(Selection::Saved(id))),
             _ => Err(Fault::Invalid),
         }
+    }
+}
+
+/// Only the device that opened the latest list can use it. Keep the original
+/// saved origin with its immutable revision, never take it from the client.
+struct OtherLogins {
+    device: i64,
+    saved: HashMap<String, String>,
+    live: Vec<vault::Login>,
+}
+
+impl OtherLogins {
+    fn select(&self, device: i64, id: String) -> Result<Selection, Fault> {
+        if device != self.device {
+            return Err(Fault::Invalid);
+        }
+        if live_id(&id) {
+            return Selection::login(&self.live, &id);
+        }
+        let origin = self.saved.get(&id).ok_or(Fault::Invalid)?.clone();
+        Ok(Selection::OtherSaved { id, origin })
     }
 }
 
@@ -434,7 +469,19 @@ struct Card {
     form: Arc<Form>,
     direct: Vec<DirectTarget>,
     logins: vault::Logins,
+    other: tokio::sync::Mutex<Option<OtherLogins>>,
     deadline: Instant,
+}
+
+impl Card {
+    /// Reject overlapping searches or an alternate approval during refresh.
+    /// Cancellation and ordinary answers never wait on a provider.
+    fn other_choices(&self) -> Result<tokio::sync::MutexGuard<'_, Option<OtherLogins>>, Fault> {
+        if self.form.item_id.is_some() {
+            return Err(Fault::Invalid);
+        }
+        self.other.try_lock().map_err(|_| Fault::Conflict)
+    }
 }
 
 struct Waiting {
@@ -484,6 +531,7 @@ impl Pending {
             form,
             direct,
             logins,
+            other: Default::default(),
             deadline: Instant::now() + WAIT,
         });
         let mut entries = self.lock();
@@ -665,6 +713,67 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
     list(&state, device).await.unwrap_or_else(http::fault)
 }
 
+#[derive(Serialize)]
+struct OtherListing<'a> {
+    items: Items<'a>,
+    unavailable: bool,
+}
+
+async fn other_logins(
+    state: &AppState,
+    device: i64,
+    card: &Arc<Card>,
+    query: &str,
+) -> Result<Response, Fault> {
+    let mut choices = card.other_choices()?;
+    let form = &card.form;
+    let caller = form.caller;
+    if caller.live(&state.pool, device).await? != Source::User {
+        return Err(Fault::Forbidden);
+    }
+    let pending = state.events.secret_input();
+    pending.find(&card.id)?;
+    let (saved, logins) = time::timeout_at(
+        card.deadline,
+        vault::other_logins(
+            &state.pool,
+            &state.nodes,
+            (device, caller.epoch),
+            caller.bot,
+            &form.origin,
+            &form.fields,
+            query,
+        ),
+    )
+    .await
+    .map_err(|_| Fault::Conflict)??;
+    // Reader I/O may outlive the turn, either device, the Vault epoch or
+    // a connection grant. Never issue IDs for a stale or cancelled list.
+    let live = caller.visible(&state.pool, device, &logins).await?;
+    if live.len() != logins.entries.len() {
+        return Err(Fault::Conflict);
+    }
+    let listing = OtherListing {
+        items: Items { saved, live },
+        unavailable: logins.unavailable,
+    };
+    let response = api::respond(StatusCode::OK, &listing);
+    if !Arc::ptr_eq(&pending.find(&card.id)?, card) {
+        return Err(Fault::Conflict);
+    }
+    *choices = Some(OtherLogins {
+        device,
+        saved: listing
+            .items
+            .saved
+            .into_iter()
+            .map(|item| (item.id, item.origin))
+            .collect(),
+        live: logins.entries,
+    });
+    Ok(response)
+}
+
 pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
@@ -674,24 +783,44 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Ok(body) => body,
         Err(response) => return response,
     };
-    let claimed = async {
+    let result = async {
         let pending = state.events.secret_input();
-        let (card, reply) = match body {
-            Answer::Cancel { id } => (pending.find(&id)?, Reply::Cancel),
+        let card = pending.find(match &body {
+            Answer::Cancel { id } | Answer::OtherLogins { id, .. } | Answer::Submit { id, .. } => {
+                id
+            }
+        })?;
+        // Hold the device's choice set through claim so it cannot be replaced
+        // between validation and consumption.
+        let choices;
+        let reply = match body {
+            Answer::Cancel { .. } => Reply::Cancel,
+            Answer::OtherLogins { query, .. } => {
+                return other_logins(&state, device, &card, &query).await;
+            }
             Answer::Submit {
-                id,
                 values,
                 item_id,
                 save,
                 once,
                 direct,
+                other_site,
+                ..
             } => {
-                let card = pending.find(&id)?;
                 if direct != (!card.direct.is_empty()).then_some(true) {
                     return Err(Fault::Invalid);
                 }
                 let form = &card.form;
-                let decision = form.decision(&card.logins.entries, values, item_id, save, once)?;
+                let decision = if let Some(destination) = other_site {
+                    if destination != form.origin || !once || save || values.is_some() {
+                        return Err(Fault::Invalid);
+                    }
+                    choices = card.other_choices()?;
+                    let listed = choices.as_ref().ok_or(Fault::Invalid)?;
+                    Decision::Use(listed.select(device, item_id.ok_or(Fault::Invalid)?)?)
+                } else {
+                    form.decision(&card.logins.entries, values, item_id, save, once)?
+                };
                 if let Decision::Use(Selection::Saved(id)) = &decision
                     && !form
                         .items(&state.pool)
@@ -701,23 +830,28 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                 {
                     return Err(Fault::Invalid);
                 }
-                let reply = Reply::Submit(Submission {
+                Reply::Submit(Submission {
                     device,
                     decision,
                     permission: Permission::Interactive(card.deadline),
-                });
-                (card, reply)
+                })
             }
         };
         let mut tx = state.pool.begin().await?;
         let caller = card.form.caller;
         schedule::lock_devices(&mut tx, &[caller.device, device]).await?;
         if let Reply::Submit(Submission {
-            decision: Decision::Use(Selection::Login(login)),
+            decision: Decision::Use(selection),
             ..
         }) = &reply
         {
-            login.recheck(&mut tx, caller.bot).await?;
+            match selection {
+                Selection::Login(login) => login.recheck(&mut tx, caller.bot).await?,
+                Selection::OtherSaved { id, .. } => {
+                    vault::recheck(&mut tx, id).await?;
+                }
+                Selection::Saved(_) => {}
+            }
         }
         vault::require_unlocked(&mut tx, caller.epoch).await?;
         if caller.lock_turn(&mut tx).await? != Source::User {
@@ -730,13 +864,11 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         if Instant::now() >= card.deadline {
             return Err(Fault::Conflict);
         }
-        sender.send(reply).map_err(|_| Fault::Conflict)
+        sender.send(reply).map_err(|_| Fault::Conflict)?;
+        Ok(api::respond(StatusCode::OK, &json!({"ok":true})))
     }
     .await;
-    match claimed {
-        Ok(()) => api::respond(StatusCode::OK, &json!({"ok":true})),
-        Err(fault) => http::fault(fault),
-    }
+    result.unwrap_or_else(http::fault)
 }
 
 async fn can_auto(context: &Context<'_>) -> Result<bool, Fault> {
@@ -890,6 +1022,13 @@ async fn submit(
             if !context.nodes.default_browser().await {
                 return Err(Fault::Unavailable);
             }
+            // Only the approved lookup can use the saved item's own origin.
+            // Browser dispatch and activity always use the bound destination.
+            let lookup_origin = match &selection {
+                Selection::OtherSaved { .. } if automatic => return Err(Fault::Forbidden),
+                Selection::OtherSaved { origin, .. } => origin,
+                _ => &form.origin,
+            };
             let values = match &selection {
                 Selection::Saved(id) if automatic => Values(
                     vault::resolve_auto(
@@ -903,13 +1042,13 @@ async fn submit(
                     )
                     .await?,
                 ),
-                Selection::Saved(id) => Values(
+                Selection::Saved(id) | Selection::OtherSaved { id, .. } => Values(
                     vault::resolve(
                         pool,
                         context.nodes,
                         (device, form.caller.epoch),
                         bot,
-                        &form.origin,
+                        lookup_origin,
                         id,
                         &form.fields,
                     )
@@ -960,7 +1099,9 @@ async fn submit(
     }
     schedule::lock_devices(&mut tx, &[form.caller.device, device]).await?;
     let expires_at = match item {
-        Some(Selection::Saved(id)) => vault::recheck(&mut tx, &id).await?,
+        Some(Selection::Saved(id) | Selection::OtherSaved { id, .. }) => {
+            vault::recheck(&mut tx, &id).await?
+        }
         Some(Selection::Login(login)) => {
             login.recheck(&mut tx, bot).await?;
             None
@@ -1025,6 +1166,7 @@ async fn request(
     focus: &Focus,
     source: Source,
     form: Arc<Form>,
+    choose_login: bool,
     dispatched: &mut Option<i64>,
 ) -> Result<&'static str, Fault> {
     let pinned = if form.item_id.is_some() {
@@ -1066,7 +1208,9 @@ async fn request(
             &form.fields,
         )
         .await?;
-        auto = form.automatic_login(context, &mut logins, &bound).await?;
+        if !choose_login {
+            auto = form.automatic_login(context, &mut logins, &bound).await?;
+        }
     }
     let submission = match auto {
         Some(selection) => Submission {
@@ -1123,7 +1267,7 @@ pub(super) async fn execute(
     }
     let caller = Caller::new(context, vault::unlocked(context.pool).await?);
     let source = caller.live(context.pool, context.device).await?;
-    let form = match super::parse(value)? {
+    let (form, choose_login) = match super::parse(value)? {
         Action::Catalog {
             provider_id,
             vault,
@@ -1163,12 +1307,25 @@ pub(super) async fn execute(
             fields,
             allow_save,
             item_id,
-        } => Arc::new(Form::new(
-            caller, origin, title, fields, allow_save, item_id,
-        )?),
+            choose_login,
+        } => {
+            if choose_login && item_id.is_some() {
+                return Err(Fault::Invalid);
+            }
+            let form = Form::new(caller, origin, title, fields, allow_save, item_id)?;
+            (Arc::new(form), choose_login)
+        }
     };
     let mut dispatched = None;
-    let outcome = request(context, focus, source, form.clone(), &mut dispatched).await;
+    let outcome = request(
+        context,
+        focus,
+        source,
+        form.clone(),
+        choose_login,
+        &mut dispatched,
+    )
+    .await;
     let status = outcome.unwrap_or("denied");
     if let Some(position) = dispatched {
         // Activity tracks delivery to the browser, not a site's next step.

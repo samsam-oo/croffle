@@ -2,13 +2,14 @@
 //! fields and resolve values only for the selected Login.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use croffle_provider::{Browse, Choice, Listing};
 use futures_util::{StreamExt, stream};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use super::{Field, Item, MAX_ITEMS, Values, catalog, providers, store};
+use super::{Field, Item, MAX_ITEMS, Values, access, catalog, providers, store};
 use crate::{Fault, nodes::Hub};
 
 #[derive(Default)]
@@ -21,6 +22,9 @@ pub(crate) struct Logins {
 pub(crate) struct Login {
     pub item: Item,
     // Only the request-local random ID in `item` can be sent back as a choice.
+    // Pin the exact discovery operation, including the real destination
+    // even when the public choice has no matching website.
+    lookup: Arc<Browse>,
     locator: String,
     title: String,
     username: Option<String>,
@@ -104,6 +108,65 @@ pub(crate) async fn logins(
     if !fields.is_empty() {
         super::validate_fields(fields)?;
     }
+    discover(
+        pool,
+        nodes,
+        (device, epoch),
+        bot,
+        fields,
+        Browse::Logins {
+            origin: origin.into(),
+        },
+        "",
+    )
+    .await
+}
+
+/// Private, interactive discovery only. Load saved revisions after the
+/// external calls, so a slow reader cannot keep a revoked saved choice alive.
+pub(crate) async fn other_logins(
+    pool: &PgPool,
+    nodes: &Hub,
+    device_epoch: (i64, i64),
+    bot: i64,
+    origin: &str,
+    fields: &[Field],
+    query: &str,
+) -> Result<(Vec<Item>, Logins), Fault> {
+    super::validate_origin(origin)?;
+    super::validate_fields(fields)?;
+    crate::guard::check(query)?;
+    let query = query.trim().to_lowercase();
+    let mut live = discover(
+        pool,
+        nodes,
+        device_epoch,
+        bot,
+        fields,
+        Browse::OtherLogins {
+            origin: origin.into(),
+        },
+        &query,
+    )
+    .await?;
+    let saved = access::other_items(pool, device_epoch, bot, origin, fields, &query).await?;
+    let remaining = MAX_ITEMS as usize - saved.len();
+    if live.entries.len() > remaining {
+        live.unavailable = true;
+        live.entries.truncate(remaining);
+    }
+    Ok((saved, live))
+}
+
+async fn discover(
+    pool: &PgPool,
+    nodes: &Hub,
+    (device, epoch): (i64, i64),
+    bot: i64,
+    fields: &[Field],
+    browse: Browse,
+    query: &str,
+) -> Result<Logins, Fault> {
     let mut result = Logins::default();
     let Some(fields) = mapped(fields) else {
         return Ok(result);
@@ -115,15 +178,13 @@ pub(crate) async fn logins(
 
     // Share one reader deadline across all connections. Don't let a slow
     // reader hide a successful one or indefinitely delay manual entry.
-    let query = &Browse::Logins {
-        origin: origin.into(),
-    };
+    let lookup = &Arc::new(browse);
     let mut found = BTreeMap::new();
     let discover = async {
         let mut calls = stream::iter(connections)
             .map(|catalog::Connection { id, .. }| async move {
                 let listing =
-                    providers::browse(pool, nodes, device, epoch, Some(bot), &id, query).await;
+                    providers::browse(pool, nodes, device, epoch, Some(bot), &id, lookup).await;
                 (id, listing)
             })
             .buffer_unordered(4);
@@ -152,26 +213,25 @@ pub(crate) async fn logins(
             continue;
         };
         for choice in entries {
-            if !fields.is_empty() && result.entries.len() == MAX_ITEMS as usize {
-                result.unavailable = true;
+            if !result.add(choice, &connection, lookup, bot, &fields, query)? {
                 return Ok(result);
             }
-            result
-                .entries
-                .push(Login::new(choice, &connection, origin, bot, &fields)?);
         }
     }
     Ok(result)
 }
 
-impl Login {
-    fn new(
+impl Logins {
+    // Only a matching choice beyond the cap makes the result incomplete.
+    fn add(
+        &mut self,
         choice: Choice,
         connection: &catalog::Connection,
-        origin: &str,
+        lookup: &Arc<Browse>,
         bot: i64,
         fields: &[Field],
-    ) -> Result<Self, Fault> {
+        query: &str,
+    ) -> Result<bool, Fault> {
         let account = match connection.kind.as_str() {
             "op" => choice.username.as_deref(),
             _ => Some(connection.name.as_str()),
@@ -180,11 +240,24 @@ impl Login {
             Some(account) => format!("{} · {account}", choice.label),
             None => choice.label.clone(),
         };
-        Ok(Self {
+        if !query.is_empty() && !name.to_lowercase().contains(query) {
+            return Ok(true);
+        }
+        if !fields.is_empty() && self.entries.len() == MAX_ITEMS as usize {
+            self.unavailable = true;
+            return Ok(false);
+        }
+        let origin = match lookup.as_ref() {
+            Browse::Logins { origin } => origin.clone(),
+            Browse::OtherLogins { .. } => String::new(),
+            _ => return Err(Fault::Invalid),
+        };
+        self.entries.push(Login {
+            lookup: Arc::clone(lookup),
             item: Item {
                 id: format!("{}:{}", connection.kind, store::random::<16>()?),
                 name,
-                origin: origin.into(),
+                origin,
                 fields: fields.to_vec(),
                 bots: vec![bot],
                 approval: "ask".into(),
@@ -194,9 +267,12 @@ impl Login {
             locator: choice.id,
             title: choice.label,
             username: choice.username,
-        })
+        });
+        Ok(true)
     }
+}
 
+impl Login {
     fn revision(&self, bot: i64) -> Result<&str, Fault> {
         if !self.item.bots.contains(&bot) {
             return Err(Fault::Forbidden);
@@ -215,6 +291,13 @@ impl Login {
         store::shared(tx).await?;
         providers::connection(tx, revision, Some(bot)).await?;
         Ok(())
+    }
+
+    fn lookup(&self, automatic: bool) -> Result<&Browse, Fault> {
+        if automatic && matches!(self.lookup.as_ref(), Browse::OtherLogins { .. }) {
+            return Err(Fault::Forbidden);
+        }
+        Ok(&self.lookup)
     }
 
     fn confirm(&self, listing: Listing, automatic: bool) -> Result<(), Fault> {
@@ -244,10 +327,8 @@ impl Login {
         if fields.is_empty() {
             return Err(Fault::Forbidden);
         }
-        let query = Browse::Logins {
-            origin: self.item.origin.clone(),
-        };
-        let list = || providers::browse(pool, nodes, device, epoch, Some(bot), revision, &query);
+        let query = self.lookup(automatic)?;
+        let list = || providers::browse(pool, nodes, device, epoch, Some(bot), revision, query);
         self.confirm(list().await?, automatic)?;
         // The validated locator is vault ID / item ID / positive version.
         let (vault, rest) = self.locator.split_once('/').ok_or(Fault::Unavailable)?;
@@ -297,7 +378,7 @@ impl Login {
         }
         drop(config);
         // A reference names a field, not a version. Discard all values if
-        // the Login changed or ceased matching this origin during the reads.
+        // the Login changed or left the chosen site scope during the reads.
         self.confirm(list().await?, automatic)?;
         Ok(selected)
     }

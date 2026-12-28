@@ -114,6 +114,32 @@ fn one_password_inherits_only_the_current_connection_grant() {
 }
 
 #[test]
+fn other_sites_require_an_existing_compatible_grant_at_a_different_https_origin() {
+    let fields = [field("pass", "password")];
+    let destination = "https://example.com";
+    let (mut linked, mut provider) = linked_item("op");
+    let offer = |item, provider: &Provider, fields: &[Field], at| {
+        access::other_granted(item, Some(provider), 4, destination, fields, at)
+    };
+    let offered = offer(linked.clone(), &provider, &fields, 99).expect("different port");
+    assert_eq!(offered.origin, ORIGIN);
+    assert!(offer(linked.clone(), &provider, &fields, 100).is_none());
+    assert!(offer(linked.clone(), &provider, &[field("pass", "text")], 99).is_none());
+    for source in [
+        "",
+        destination,
+        "http://example.com",
+        "https://example.com/path",
+    ] {
+        linked.origin = source.into();
+        assert!(offer(linked.clone(), &provider, &fields, 99).is_none());
+    }
+    linked.origin = ORIGIN.into();
+    provider.bots.clear();
+    assert!(offer(linked, &provider, &fields, 99).is_none());
+}
+
+#[test]
 fn custom_dcli_grants_never_become_live_or_resolve_as_dashlane() {
     let (mut item, mut provider) = linked_item("dcli");
     item.approval = "auto".into();
