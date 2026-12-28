@@ -394,9 +394,10 @@ describe("private secure forms", () => {
       `${request.origin} ${account} The bot can act as you while signed in.`,
     );
     await user.click(panel.getByText("Field details"));
-    expect(panel.getByText("1Password:", { exact: false })).toHaveTextContent(
-      "1Password: Sign-in password",
-    );
+    expect(panel.getByText("Sign-in password")).toBeVisible();
+    expect(panel.getByText(field.label)).toBeVisible();
+    expect(panel.getByText(field.id)).toBeVisible();
+    expect(panel.getByText(field.target)).toBeVisible();
     expect(posts).toEqual([]);
     await user.click(submit);
     expect(posts).toEqual([
@@ -415,7 +416,7 @@ describe("private secure forms", () => {
       render(<SecretRequest {...chat} />);
       const { user, panel, submit } = await review();
       const source = panel.getByRole("combobox", { name: "Fill from" });
-      expect(source).toHaveTextContent(/Choose.*1Password/);
+      expect(source).toHaveTextContent("Choose an account");
       expect(submit).toBeDisabled();
       expect(panel.queryByLabelText(field.label)).toBeNull();
       await openOptions(user, source);
@@ -459,9 +460,8 @@ describe("private secure forms", () => {
       `${request.origin} ${account} The bot can act as you while signed in.`,
     );
     await user.click(panel.getByText("Field details"));
-    expect(panel.getByText("Dashlane:", { exact: false })).toHaveTextContent(
-      "Dashlane: Sign-in password",
-    );
+    expect(panel.getByText("Sign-in password")).toBeVisible();
+    expect(panel.getByText(field.target)).toBeVisible();
     expect(posts).toEqual([]);
     await user.click(submit);
     expect(posts).toEqual([
@@ -477,7 +477,7 @@ describe("private secure forms", () => {
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
     const source = panel.getByRole("combobox", { name: "Fill from" });
-    expect(source).toHaveTextContent(/Choose.*1Password.*Vault.*Dashlane/);
+    expect(source).toHaveTextContent("Choose an account");
     expect(submit).toBeDisabled();
     await openOptions(user, source);
     for (const provider of ["1Password", "Vault", "Dashlane"]) {

@@ -139,7 +139,10 @@ export function SecretValueInput({
         ) : textarea ? (
           <Textarea
             {...props}
-            className="pe-16"
+            className="
+              pe-12
+              pointer-coarse:pe-16
+            "
             rows={3}
             onFocus={() => {
               setShow(true);
@@ -204,18 +207,19 @@ export function SecretValueInput({
       {kind === "password" && !requested && (
         <Button
           size="sm"
-          className="self-start"
+          className="max-w-full self-start wrap-anywhere whitespace-normal"
           variant="ghost"
           disabled={disabled}
           onClick={() => {
             onChange(generatePassword());
           }}
         >
-          <RefreshCw className="size-4" aria-hidden="true" /> Generate password
+          <RefreshCw className="size-4 shrink-0" aria-hidden="true" /> Generate
+          password
         </Button>
       )}
       {kind === "file" && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs wrap-anywhere text-muted-foreground">
           {placeholder ? `${placeholder} · ` : ""}Up to 96 KB
         </p>
       )}

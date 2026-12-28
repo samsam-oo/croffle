@@ -262,20 +262,14 @@ function RequestForm({
         })),
       ];
     }
-    const names = new Set<string>();
-    const accounts = choices.map((item) => {
-      const source = sourceName(item);
-      names.add(source);
-      return { value: item.id, label: `${source} · ${item.name}` };
-    });
-    const providers = new Intl.ListFormat("en", { type: "disjunction" }).format(
-      names,
-    );
-    const prompt =
-      names.size === 1
-        ? `Choose a ${providers} account`
-        : `Choose an account from ${providers}`;
-    return [{ value: "", label: prompt, disabled: true }, ...accounts, entry];
+    return [
+      { value: "", label: "Choose an account", disabled: true },
+      ...choices.map((item) => ({
+        value: item.id,
+        label: `${sourceName(item)} · ${item.name}`,
+      })),
+      entry,
+    ];
   }, [choices, hasLive, request.item_id]);
   const manual = !request.item_id && itemId === "manual";
   const selected = manual
@@ -476,34 +470,7 @@ function RequestForm({
                   Field details
                 </summary>
                 <p id={consequence}>The bot can act as you while signed in.</p>
-                <ul className="flex flex-col gap-1 py-1">
-                  {request.fields.map(({ id, label, target }) => (
-                    <li key={id}>
-                      <bdi className="font-medium">{label}</bdi>{" "}
-                      <span aria-hidden="true">→</span>
-                      <span className="sr-only">to site field</span>{" "}
-                      <bdi dir="ltr" className="font-mono">
-                        {target}
-                      </bdi>
-                      {selected && (
-                        <p>
-                          {sourceName(selected)}:{" "}
-                          <bdi>
-                            {
-                              selected.fields.find((field) => field.id === id)
-                                ?.label
-                            }
-                          </bdi>{" "}
-                          (
-                          <bdi dir="ltr" className="font-mono">
-                            {id}
-                          </bdi>
-                          )
-                        </p>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+                <FieldMapping fields={request.fields} selected={selected} />
               </details>
             </div>
           )}
@@ -548,5 +515,58 @@ function RequestForm({
         </DialogFooter>
       </form>
     </CreationDialogContent>
+  );
+}
+
+function FieldMapping({
+  fields,
+  selected,
+}: {
+  fields: Pending["fields"];
+  selected: Item | undefined;
+}) {
+  return (
+    <ul className="flex flex-col gap-1 py-1" dir="ltr">
+      {fields.map(({ id, label, target }) => {
+        const source = selected?.fields.find((field) => field.id === id);
+        const from = source?.label ?? label;
+        const showId =
+          source && id !== target && id.toLowerCase() !== from.toLowerCase();
+        const showRequest =
+          source &&
+          label.toLowerCase() !== from.toLowerCase() &&
+          label.toLowerCase() !== target.toLowerCase();
+        return (
+          <li key={id}>
+            <bdi className="font-medium" title={source?.id}>
+              {from}
+            </bdi>
+            {showId && (
+              <span className="text-muted-foreground">
+                {" "}
+                (
+                <bdi dir="ltr" className="font-mono">
+                  {id}
+                </bdi>
+                )
+              </span>
+            )}{" "}
+            <span aria-hidden="true" className="text-muted-foreground">
+              →
+            </span>
+            <span className="sr-only">to site field</span>{" "}
+            <bdi dir="ltr" className="font-mono">
+              {target}
+            </bdi>
+            {showRequest && (
+              <span className="text-muted-foreground">
+                {" "}
+                (<bdi>{label}</bdi>)
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
