@@ -4,18 +4,27 @@
 mod bot_layout;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
 
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
-use cap_std::fs::{Dir, OpenOptions};
+use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, OpenOptionsSyncExt};
+use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use serde::Serialize;
+use tokio::time::Instant;
 
-use super::{Root, check_binary, chunk, directory, fault, single, validate};
+use super::{
+    MAX_RAW_DB, Root, check_binary, check_journals, chunk, directory, fault, hermes, regular,
+    single, validate,
+};
 use crate::managed::Home;
 use bot_layout::{Section, excluded};
 
 const MAX_ENTRIES: usize = 16_384;
 const MAX_DIRECTORIES: usize = 512;
 const MAX_FOLDERS: usize = 128;
+const MAX_HERMES_DB: u64 = 8 * 1024 * 1024 * 1024;
+const PREVIEW_IDLE: Duration = Duration::from_secs(300);
+const EXPIRED: &str = "Hermes preview expired";
 
 #[derive(Default, Serialize)]
 struct Discovery {
@@ -127,7 +136,7 @@ impl Search<'_> {
                         continue;
                     }
                     found = (self.check)(&relative(folder, &name)).is_ok()
-                        && matches!(source_size(dir, &name), Ok(Some(_)));
+                        && matches!(source(dir, &name), Ok(Some(_)));
                     if found && !candidates {
                         break;
                     }
@@ -217,15 +226,28 @@ fn allowed_folder(name: &str) -> bool {
     !excluded(name) && !name.starts_with('.')
 }
 
+fn import_folder(folder: &str) -> bool {
+    Home::BOT_FOLDERS.contains(&folder) || folder.split('/').all(allowed_folder)
+}
+
 #[derive(Serialize)]
 struct Source {
     path: String,
     size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<String>,
 }
 
 #[derive(Default, Serialize)]
 struct Manifest {
     files: Vec<Source>,
+}
+
+impl Manifest {
+    fn encode(&mut self) -> Result<(Vec<u8>, u64), &'static str> {
+        self.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        encode(self)
+    }
 }
 
 /// `folder` has passed the file tools' portable path validation, or is empty.
@@ -234,7 +256,7 @@ pub(in crate::ops) fn list(
     folder: &str,
     history: bool,
 ) -> Result<(Vec<u8>, u64), &'static str> {
-    if !Home::BOT_FOLDERS.contains(&folder) && !folder.split('/').all(allowed_folder) {
+    if !import_folder(folder) {
         return Err("invalid bot import folder");
     }
     let check = checker(root)?;
@@ -252,12 +274,155 @@ pub(in crate::ops) fn list(
         prefix: path.len(),
         visited: 0,
         manifest: Manifest::default(),
+        database: None,
     };
     scan.visit(&dir, Section::Base, &mut path)?;
-    scan.manifest
-        .files
-        .sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    encode(&scan.manifest)
+    let mut manifest = scan.manifest;
+    let Some((file, stamp)) = scan.database else {
+        return manifest.encode();
+    };
+
+    // Serialize projections as well as cache access: even concurrent loads
+    // on the same root must not accumulate databases in memory.
+    let mut slot = root.preview.blocking_lock();
+    *slot = None;
+    stamp.recheck(root, folder)?;
+    let projected = hermes::preview(file);
+    stamp.recheck(root, folder)?;
+    let bytes = projected?;
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| "file access failed")?;
+    let token = format!("{:032x}", u128::from_ne_bytes(random));
+    manifest.files.push(Source {
+        path: "state.db".to_owned(),
+        size: bytes.len() as u64,
+        snapshot: Some(token.clone()),
+    });
+    let encoded = manifest.encode()?;
+    *slot = Some(Preview::new(root, folder, token, stamp, bytes));
+    Ok(encoded)
+}
+
+#[derive(PartialEq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    modified: cap_std::time::SystemTime,
+}
+
+impl Stamp {
+    fn new(meta: &Metadata) -> Result<Self, &'static str> {
+        Ok(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            modified: meta.modified().map_err(fault)?,
+        })
+    }
+
+    // Reopen from the root, not just from the original parent: a whole
+    // installation can be moved, replaced or newly protected.
+    fn recheck(&self, root: &Root, folder: &str) -> Result<(), &'static str> {
+        let check = checker(root)?;
+        if !folder.is_empty() {
+            check(folder)?;
+        }
+        check(&relative(folder, "state.db"))?;
+        let dir = directory(root, folder)?;
+        check_journals(&dir)?;
+        regular(&dir.symlink_metadata("state.db").map_err(fault)?)?;
+        let (_, meta) = source(&dir, "state.db")?.ok_or(EXPIRED)?;
+        if *self != Self::new(&meta)? {
+            return Err(EXPIRED);
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::ops) struct Preview {
+    folder: String,
+    token: String,
+    stamp: Stamp,
+    bytes: Vec<u8>,
+    expires: Instant,
+    timer: tokio::task::JoinHandle<()>,
+}
+
+impl Preview {
+    fn new(root: &Root, folder: &str, token: String, stamp: Stamp, bytes: Vec<u8>) -> Self {
+        let expires = Instant::now() + PREVIEW_IDLE;
+        // Don't retain the root (or bytes) while sleeping. One timer per
+        // preview, rescheduled only if a chunk extended the idle deadline.
+        let weak = Arc::downgrade(&root.preview);
+        let timer = tokio::spawn(async move {
+            let mut deadline = expires;
+            loop {
+                tokio::time::sleep_until(deadline).await;
+                let Some(cache) = weak.upgrade() else { return };
+                let mut slot = cache.lock().await;
+                let Some(current) = slot.as_ref() else { return };
+                deadline = current.expires;
+                if deadline <= Instant::now() {
+                    *slot = None;
+                    return;
+                }
+            }
+        });
+        Self {
+            folder: folder.to_owned(),
+            token,
+            stamp,
+            bytes,
+            expires,
+            timer,
+        }
+    }
+
+    fn read(
+        root: &Root,
+        folder: &str,
+        token: &str,
+        offset: u64,
+        length: usize,
+    ) -> Result<(Vec<u8>, u64), &'static str> {
+        let mut slot = root.preview.blocking_lock();
+        let preview = slot
+            .as_mut()
+            .filter(|p| p.folder == folder && p.token == token)
+            .ok_or(EXPIRED)?;
+        if preview.expires <= Instant::now() {
+            *slot = None;
+            return Err(EXPIRED);
+        }
+        if let Err(error) = preview.stamp.recheck(root, folder) {
+            *slot = None;
+            return Err(error);
+        }
+        let size = preview.bytes.len() as u64;
+        if offset >= size {
+            return Err("invalid file offset");
+        }
+        let start = offset as usize;
+        let end = (start + length).min(preview.bytes.len());
+        let bytes = if start == 0 && end == preview.bytes.len() {
+            std::mem::take(&mut preview.bytes)
+        } else {
+            preview.bytes[start..end].to_vec()
+        };
+        if end as u64 == size {
+            *slot = None;
+        } else {
+            preview.expires = Instant::now() + PREVIEW_IDLE;
+        }
+        Ok((bytes, size))
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.timer.abort();
+    }
 }
 
 /// A manifest isn't an authorization token: recheck the complete layout,
@@ -267,9 +432,23 @@ pub(in crate::ops) async fn read_chunk(
     folder: &str,
     path: &str,
     history: bool,
+    snapshot: Option<&str>,
     offset: u64,
     length: usize,
 ) -> Result<(Vec<u8>, u64), &'static str> {
+    if let Some(token) = snapshot {
+        if !history || path != "state.db" || !import_folder(folder) {
+            return Err("invalid bot import snapshot");
+        }
+        validate(&relative(folder, path))?;
+        let root = root.clone();
+        let folder = folder.to_owned();
+        let token = token.to_owned();
+        return crate::ops::blocking_bytes(move || {
+            Preview::read(&root, &folder, &token, offset, length)
+        })
+        .await;
+    }
     if !Home::BOT_FOLDERS.contains(&folder) {
         return Err("invalid bot import folder");
     }
@@ -301,9 +480,9 @@ fn encode(result: &impl Serialize) -> Result<(Vec<u8>, u64), &'static str> {
     Ok((bytes, size))
 }
 
-/// Inspect an opened handle for readability, type and link count on every
-/// platform. Neither discovery nor listing reads any bytes from it.
-fn source_size(dir: &Dir, name: &str) -> Result<Option<u64>, &'static str> {
+/// Inspect the handle without reading file contents. Oversized databases
+/// are discoverable even if a load would report a size or journal error.
+fn source(dir: &Dir, name: &str) -> Result<Option<(File, Metadata)>, &'static str> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
     let file = dir.open_with(name, &options).map_err(fault)?;
@@ -311,8 +490,10 @@ fn source_size(dir: &Dir, name: &str) -> Result<Option<u64>, &'static str> {
     if single(&meta).is_err() {
         return Ok(None);
     }
-    check_binary(dir, name, meta.len())?;
-    Ok(Some(meta.len()))
+    if name != "state.db" || meta.len() <= MAX_RAW_DB {
+        check_binary(dir, name, meta.len())?;
+    }
+    Ok(Some((file, meta)))
 }
 
 struct Scan<'a> {
@@ -321,6 +502,7 @@ struct Scan<'a> {
     prefix: usize,
     visited: usize,
     manifest: Manifest,
+    database: Option<(File, Stamp)>,
 }
 
 impl Scan<'_> {
@@ -343,23 +525,31 @@ impl Scan<'_> {
                 continue;
             };
             let kind = entry.file_type().map_err(fault)?;
-            let source = matches!(next, Section::File);
-            if (source && !kind.is_file()) || (!source && !kind.is_dir()) {
+            let is_source = matches!(next, Section::File);
+            if (is_source && !kind.is_file()) || (!is_source && !kind.is_dir()) {
                 continue;
             }
             path.truncate(start);
             path.push_str(name);
             (self.check)(path)?;
-            if source {
-                let Some(size) = source_size(dir, name)? else {
+            if is_source {
+                let Some((file, meta)) = source(dir, name)? else {
                     continue;
                 };
-                if self.manifest.files.len() == 4096 {
+                if self.manifest.files.len() + usize::from(self.database.is_some()) == 4096 {
                     return Err("bot import exceeds 4096 files");
+                }
+                if name == "state.db" && meta.len() > MAX_RAW_DB {
+                    if meta.len() > MAX_HERMES_DB {
+                        return Err("state.db is larger than 8 GiB");
+                    }
+                    self.database = Some((file, Stamp::new(&meta)?));
+                    continue;
                 }
                 self.manifest.files.push(Source {
                     path: path[self.prefix..].to_owned(),
-                    size,
+                    size: meta.len(),
+                    snapshot: None,
                 });
             } else {
                 let child = dir.open_dir_nofollow(name).map_err(fault)?;
@@ -373,7 +563,10 @@ impl Scan<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::ops::{Root, discover_bot_import, list_bot_import, read_bytes};
+    use crate::ops::{
+        Root, discover_bot_import, list_bot_import, read_bot_import_chunk, read_bytes,
+    };
+    use rusqlite::Connection;
     use serde_json::{Value, json};
     use std::fs;
 
@@ -612,6 +805,195 @@ mod tests {
         );
     }
 
+    fn large_database(root: &Root, folder: &str, bytes: u64) -> std::path::PathBuf {
+        let dir = root.join(folder);
+        fs::create_dir_all(&dir).expect("installation");
+        let path = dir.join("state.db");
+        Connection::open(&path).expect("database").execute_batch(
+            "CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT);
+             CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+             CREATE TABLE unrelated(secret TEXT);
+             INSERT INTO unrelated VALUES('private data');
+             INSERT INTO sessions VALUES('a', 'Sample');
+             INSERT INTO messages VALUES (1, 'a', 'user', 'Hello', 1700000000),
+                                         (2, 'a', 'tool', 'not for review', 1700000001),
+                                         (3, 'a', 'assistant', 'Hi', 1700000002);"
+        ).expect("chat");
+        // SQLite records its page count in the header; add only sparse
+        // padding beyond those pages, without altering the database.
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_len(bytes)
+            .expect("sparse padding");
+        path
+    }
+
+    async fn preview(root: &Root, folder: &str) -> (String, u64) {
+        let result = manifest(root, folder, true).await;
+        let db = &result["files"][0];
+        let token = db["snapshot"].as_str().expect("token");
+        let size = db["size"].as_u64().expect("preview size");
+        assert_eq!(token.len(), 32);
+        assert!(
+            token
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
+        assert!((1..=super::MAX_RAW_DB).contains(&size));
+        assert_eq!(
+            result,
+            json!({"files": [{"path":"state.db", "size":size, "snapshot":token}]})
+        );
+        (token.to_owned(), size)
+    }
+
+    #[tokio::test]
+    async fn database_only_installation_transfers_a_clean_preview_and_discards_it_at_eof() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        let folder = ".hermes";
+        large_database(&root, folder, 1434 * 1024 * 1024);
+        assert_eq!(
+            discovery(&root).await,
+            json!({"folders": [".hermes"], "truncated": false})
+        );
+        assert_eq!(manifest(&root, folder, false).await, json!({"files": []}));
+        assert_eq!(
+            read_bot_import_chunk(&root, folder, "state.db", true, None, 0, 1).await,
+            Err("state.db is larger than 64 MiB")
+        );
+        let (token, size) = preview(&root, folder).await;
+        let reader = root.clone();
+        let read = |offset, length| {
+            read_bot_import_chunk(
+                &reader,
+                folder,
+                "state.db",
+                true,
+                Some(&token),
+                offset,
+                length,
+            )
+        };
+        assert_eq!(read(size + 1, 1).await, Err("invalid file offset"));
+        assert_eq!(read(0, 512 * 1024 + 1).await, Err("invalid file range"));
+        let mut data = Vec::new();
+        while (data.len() as u64) < size {
+            let (bytes, total) = read(data.len() as u64, 4093).await.expect("chunk");
+            assert_eq!(total, size);
+            assert!(!bytes.is_empty() && bytes.len() <= 4093);
+            data.extend(bytes);
+        }
+        assert_eq!(data.len() as u64, size);
+        assert_eq!(read(0, 1).await, Err(super::EXPIRED));
+
+        let path = dir.path().join("result.db");
+        fs::write(&path, data).expect("transferred bytes");
+        let db = Connection::open(path).expect("preview");
+        let chat: (String, String) = db
+            .query_row(
+                "SELECT s.title, group_concat(m.role || ':' || m.content, ',' ORDER BY m.id)
+             FROM messages m JOIN sessions s ON s.id = m.session_id GROUP BY s.id",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("chat");
+        assert_eq!(
+            chat,
+            ("Sample".to_owned(), "user:Hello,assistant:Hi".to_owned())
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name='unrelated'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .expect("table count"),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_is_bound_to_one_root_folder_history_and_listing() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        let folder = "Exports/Hermes";
+        large_database(&root, folder, super::MAX_HERMES_DB);
+        let (old, _) = preview(&root, folder).await;
+        let (token, _) = preview(&root, folder).await;
+        assert_ne!(old, token);
+        let independent = Root::new(dir.path());
+        for (target, name, path, history, key) in [
+            (&root, folder, "state.db", true, &old),
+            (&independent, folder, "state.db", true, &token),
+            (&root, ".hermes", "state.db", true, &token),
+            (&root, "Exports/.hermes", "state.db", true, &token),
+            (&root, folder, "state.db", false, &token),
+            (&root, folder, "SOUL.md", true, &token),
+        ] {
+            assert!(
+                read_bot_import_chunk(target, name, path, history, Some(key), 0, 1)
+                    .await
+                    .is_err()
+            );
+        }
+        let read = || read_bot_import_chunk(&root, folder, "state.db", true, Some(&token), 0, 6);
+        assert_eq!(read().await.expect("visible preview").0, b"SQLite");
+        root.preview
+            .lock()
+            .await
+            .as_mut()
+            .expect("active preview")
+            .expires = tokio::time::Instant::now();
+        assert_eq!(read().await, Err(super::EXPIRED));
+    }
+
+    #[tokio::test]
+    async fn preview_rechecks_journals_links_and_database_identity_on_every_chunk() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        let path = large_database(&root, "", super::MAX_RAW_DB + 4096);
+        let read = async |token: &str| {
+            read_bot_import_chunk(&root, "", "state.db", true, Some(token), 0, 1).await
+        };
+        for journal in ["state.db-wal", "state.db-journal"] {
+            let (token, _) = preview(&root, "").await;
+            put(&root, journal);
+            assert_eq!(read(&token).await, Err("state.db has an active journal"));
+            assert_eq!(
+                list_bot_import(&root, "", true).await,
+                Err("state.db has an active journal")
+            );
+            fs::remove_file(root.join(journal)).expect("remove journal");
+            assert_eq!(read(&token).await, Err(super::EXPIRED));
+        }
+        let (token, _) = preview(&root, "").await;
+        fs::hard_link(&path, root.join("linked")).expect("hard link");
+        assert!(read(&token).await.is_err());
+        fs::remove_file(root.join("linked")).expect("remove link");
+        let (token, _) = preview(&root, "").await;
+        let file = fs::File::options().write(true).open(&path).expect("open");
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .expect("change timestamp");
+        assert_eq!(read(&token).await, Err(super::EXPIRED));
+        let (token, _) = preview(&root, "").await;
+        file.set_len(super::MAX_RAW_DB + 8192).expect("change size");
+        assert_eq!(read(&token).await, Err(super::EXPIRED));
+        drop(file);
+        let (token, _) = preview(&root, "").await;
+        let meta = fs::metadata(&path).expect("original metadata");
+        fs::rename(&path, root.join("original")).expect("move database");
+        let replacement = fs::File::create(&path).expect("replace database");
+        replacement.set_len(meta.len()).expect("same size");
+        replacement
+            .set_modified(meta.modified().expect("mtime"))
+            .expect("same timestamp");
+        drop(replacement);
+        assert_eq!(read(&token).await, Err(super::EXPIRED));
+    }
+
     #[tokio::test]
     async fn only_state_db_gets_the_larger_limit_and_requires_a_checkpoint() {
         let dir = tempfile::tempdir().expect("temporary directory");
@@ -641,7 +1023,12 @@ mod tests {
         db.set_len(limit + 1).expect("resize");
         assert_eq!(
             list_bot_import(&root, "", true).await,
-            Err("state.db is larger than 64 MiB")
+            Err("invalid Hermes database")
+        );
+        db.set_len(super::MAX_HERMES_DB + 1).expect("resize");
+        assert_eq!(
+            list_bot_import(&root, "", true).await,
+            Err("state.db is larger than 8 GiB")
         );
         assert_eq!(
             read_bytes(&root, "state.db", 0, 1).await,

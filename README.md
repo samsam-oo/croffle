@@ -1136,9 +1136,17 @@ like tabs, in an order you set and your devices share (proposed
   The search sends matching folder paths through the engine, not files.
   A single match is selected automatically. If several
   bots match, choose one by name under **Detected bot**. No path is needed.
-  **Load from node** sends raw files through the engine **before** review.
-  Turn on **Include chat history** only if you're willing to transfer
-  whole session files and possibly a full database.
+  **Load from node** sends files through the engine **before** review.
+  **Include chat history** can expose whole logs and databases, even
+  chats you won't import.
+
+  **Large Hermes history?** Stop Hermes cleanly first. For `state.db`
+  over 64 MiB and up to 8 GiB, an updated, restarted node or a detected
+  **Local** bot in the updated desktop app prepares a smaller preview of
+  recent chats. Update the engine too. Chat contents can still contain
+  secrets. Databases up to 64 MiB transfer whole. Dropping or choosing
+  files manually still has a 64 MiB database limit. See
+  [Hermes history](docs/documents.md#hermes-history) for limits and recovery.
   Review the personality, memories and skills, and select the notes and
   conversations you want. Remove secrets and instructions you don't trust.
   Skills start disabled. Each imported conversation appears separately

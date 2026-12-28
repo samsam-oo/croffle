@@ -135,10 +135,11 @@ use observe::{Action, Observation};
 
 enum FileSource<'a> {
     Path(&'a str),
-    BotInstallation {
+    BotImport {
         folder: &'a str,
         path: &'a str,
         history: bool,
+        snapshot: Option<&'a str>,
     },
 }
 
@@ -723,6 +724,30 @@ struct Answer {
     data: Vec<u8>,
 }
 
+/// Only bot previews expose the distinction between these file failures.
+#[derive(Debug, PartialEq, Eq)]
+enum FileError {
+    Fault(Fault),
+    TooLarge,
+    InvalidDatabase,
+    Expired,
+}
+
+impl From<Fault> for FileError {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+impl FileError {
+    fn fault(self) -> Fault {
+        match self {
+            Self::Fault(fault) => fault,
+            Self::TooLarge | Self::InvalidDatabase | Self::Expired => Fault::Unavailable,
+        }
+    }
+}
+
 impl Answer {
     /// The text of an answer that must not carry data; `Unavailable` when
     /// it does.
@@ -736,13 +761,20 @@ impl Answer {
 
     /// The text and data of a file result; the JSON-RPC tool must have
     /// succeeded, though empty file data is valid.
-    fn file(self) -> Result<(u64, Vec<u8>, u64), Fault> {
+    fn file(self) -> Result<(u64, Vec<u8>, u64), FileError> {
         let (text, failed) = tool_text(self.id, &self.text)?;
         if failed {
-            return Err(if text == "state.db has an active journal" {
-                Fault::Conflict
-            } else {
-                Fault::Unavailable
+            return Err(match text.as_str() {
+                "state.db has an active journal" => Fault::Conflict.into(),
+                "invalid Hermes database" => FileError::InvalidDatabase,
+                "Hermes preview expired" => FileError::Expired,
+                "state.db is larger than 8 GiB"
+                | "state.db is larger than 64 MiB"
+                | "file is larger than 10 MiB"
+                | "bot import manifest exceeds 512 KiB"
+                | "bot import exceeds 16384 directory entries"
+                | "bot import exceeds 4096 files" => FileError::TooLarge,
+                _ => Fault::Unavailable.into(),
             });
         }
         let size = text.parse().map_err(|_| Fault::Unavailable)?;
@@ -994,7 +1026,8 @@ impl Hub {
         let conn = self.file_link(pool, node).await?;
         let bytes = self
             .file_chunks(node, conn, FileSource::Path(path), 10 * 1024 * 1024)
-            .await?;
+            .await
+            .map_err(FileError::fault)?;
         self.allowed(pool, node, FILES).await?;
         self.current(node, conn, FILES)?;
         Ok(bytes)
@@ -1017,7 +1050,7 @@ impl Hub {
         conn: u64,
         source: FileSource<'_>,
         limit: usize,
-    ) -> Result<Vec<u8>, Fault> {
+    ) -> Result<Vec<u8>, FileError> {
         let mut bytes = Vec::new();
         let mut file_size = None;
         loop {
@@ -1028,24 +1061,31 @@ impl Hub {
                     "name": "read_file_chunk",
                     "arguments": {"path": path, "offset": offset, "length": length},
                 }),
-                FileSource::BotInstallation {
+                FileSource::BotImport {
                     folder,
                     path,
                     history,
-                } => json!({
-                    "name": "read_bot_import_chunk",
-                    "arguments": {
-                        "folder": folder, "path": path, "history": history,
-                        "offset": offset, "length": length,
-                    },
-                }),
+                    snapshot,
+                } => {
+                    let mut params = json!({
+                        "name": "read_bot_import_chunk",
+                        "arguments": {
+                            "folder": folder, "path": path, "history": history,
+                            "offset": offset, "length": length,
+                        },
+                    });
+                    if let Some(token) = snapshot {
+                        params["arguments"]["snapshot"] = json!(token);
+                    }
+                    params
+                }
             };
             let (sent, _) = self
                 .send_on(node, Some(conn), FILES, "tools/call", Some(params))
                 .await?;
             let (_, chunk, size) = sent.answer(TASK_TIMEOUT).await?.file()?;
             if size > limit as u64 || file_size.is_some_and(|previous| previous != size) {
-                return Err(Fault::Invalid);
+                return Err(Fault::Invalid.into());
             }
             file_size = Some(size);
             let remaining = usize::try_from(size)
@@ -1053,10 +1093,10 @@ impl Hub {
                 .checked_sub(bytes.len())
                 .ok_or(Fault::Invalid)?;
             if chunk.len() > length || chunk.len() > remaining {
-                return Err(Fault::Invalid);
+                return Err(Fault::Invalid.into());
             }
             if chunk.len() != remaining.min(length) {
-                return Err(Fault::Unavailable);
+                return Err(Fault::Unavailable.into());
             }
             if bytes.is_empty() && chunk.len() == remaining {
                 return Ok(chunk);

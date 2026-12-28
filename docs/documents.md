@@ -516,7 +516,9 @@ an export or put a copy in an ordinary folder just under the node
 user's home.
 
 A `state.db` alone is a match on a node only in a folder named `.hermes`
-or `Hermes`. Turn on **Include chat history** to load the database.
+or `Hermes`. Even an oversized database can appear in search results.
+Turn on **Include chat history** to load it. Size and journal errors
+appear on load, not during discovery.
 
 **Load from node** sends matching files through the engine to your device
 for review. **Include chat history** is off by default. If you turn it on,
@@ -539,16 +541,40 @@ You can add more files or **Clear selection** to start over.
 
 For OpenClaw, choose the folder containing both `workspace/` and `agents/`
 to include both the workspace Markdown and the session logs. Selecting
-`workspace/` alone won't find its sibling `agents/`. For Hermes, stop
-the agent before copying the profile or use a session export. Use a
-standalone `state.db` with all changes written to it. A nonempty
-`state.db-wal` alongside it can prevent import; copying just the database
-from a running agent can leave recent messages out.
+`workspace/` alone won't find its sibling `agents/`.
 
 You can import individual Markdown files,
 `manus.py`, `state.db` or JSON/JSONL transcripts on this device. Choose
 only files you trust. The importer doesn't run Python, install tools or
 copy account settings, credentials or the shared USER profile.
+
+### Hermes history
+
+Stop Hermes cleanly and keep it stopped during the load. Use a
+checkpointed `state.db`: all changes must already be in the database
+itself. If there's an active journal, let Hermes finish writing or use
+a session export. Don't delete journal files or copy the database alone
+from a running agent; recent messages may be missing.
+
+- **Up to 64 MiB:** the whole database goes to the reviewing page,
+  including tables unrelated to chats. This is also the limit for files
+  you choose or drop manually, even in the desktop app.
+- **Over 64 MiB through 8 GiB:** update and restart the engine and node,
+  then choose the computer by name, turn on **Include chat history**
+  and choose **Load from node**. Alternatively, update and restart the
+  desktop app on the computer with Hermes, select the detected **Local**
+  bot, enable history and confirm **Load bot**.
+  The source computer prepares up to 64 MiB of recent conversations,
+  newest whole chats first, at most 512 chats and 50,000 messages.
+  Check for an incomplete preview warning. Titles and message content
+  can still include secrets; this isn't redaction.
+- **Missing a chat or over 8 GiB?** Use a smaller session export. If a
+  node preview expires, choose **Load from node** again. To import only
+  the profile, leave history off.
+
+The preview isn't a backup. Even if all the chats fit in review, the
+selected content for **Create bot** must fit in 32 MiB of JSON including
+encoded images. Select fewer chats or notes if needed.
 
 ### Review and continue
 
@@ -608,7 +634,7 @@ following limits apply **before** the smaller creation limits below.
 | Personality, core memory, skills and Python prompts | 512 | 128 KiB | 8 MiB |
 | Daily notes | 512 | 128 KiB | 32 MiB |
 | JSON and JSONL transcripts | 512 | 10 MiB | 64 MiB |
-| `state.db` | 1 | 64 MiB | 64 MiB |
+| `state.db` (whole file or [compact preview](#hermes-history)) | 1 | 64 MiB | 64 MiB |
 
 Review covers at most 1,024 chats and 100,000 messages. A SQLite row's
 message content can be at most 12 MiB including JSON and base64. Node
@@ -626,20 +652,51 @@ The list holds up to 128 distinct relative folder paths, `""` for the
 node user's home folder. The node scans up to 512 directories, including recognized
 sections of an export, and 16,384 entries in total (4,096 per directory).
 `truncated` means the search hit a limit. Don't include `folder`,
-`history` or `path` in a discovery request.
+`history`, `path` or `snapshot` in a discovery request.
 
 `POST /api/nodes/{id}/bot-import` with `{"folder":"BotExport","history":false}`
 lists matching files as `{"files":[{"path":"SOUL.md","size":123}]}`.
 Paths are relative to `folder` (`""` for the root); sizes are bytes.
-Set `history` to `true` to include transcripts and `state.db`. Add
+Set `history` to `true` to include transcripts and `state.db`. Listing
+with history has a 120-second budget for preparing the preview; this
+doesn't change the chunk limits. Add
 `"path":"SOUL.md"` to the same request to read one matching file as
 `application/octet-stream`. This route creates nothing.
 
 For hidden installations, `folder` must be exactly `.hermes`, `.openclaw`
 or `.openmanus`. For example, `{"folder":".hermes","history":true,"path":"state.db"}`
-requests the database, not a general read of that directory. Keep
+requests a raw database up to 64 MiB, not a general directory read. Keep
 subdirectories in `path`, never in a hidden `folder`. Both the engine
 and node enforce the [import restrictions](security.md#bot-import).
+
+For a [large Hermes database](#hermes-history) only, the node's file
+list includes an opaque `snapshot` on the `state.db` entry. `size` is
+the compact SQLite byte count, **not** the source size. For example:
+
+```json
+{"files":[{"path":"state.db","size":16384,"snapshot":"0123456789abcdef0123456789abcdef"}]}
+```
+
+Send that value unchanged to the same node with the same folder:
+
+```json
+{"folder":".hermes","history":true,"path":"state.db","snapshot":"0123456789abcdef0123456789abcdef"}
+```
+
+The token is exactly 32 lowercase hexadecimal characters. Omit it on all
+other requests; `null` isn't valid. This works in any eligible import
+folder, not just `.hermes`. The response is `application/octet-stream`
+as for a raw file. The node keeps one preview per Files root. Reading
+the final chunk, a failed source access recheck, a replacement preview
+or five minutes of inactivity removes it. List again for a new download.
+
+| HTTP | Node preview failure | What to do |
+|---|---|---|
+| `409` | `state.db has an active journal` | Stop Hermes cleanly and retry with a checkpointed database. |
+| `410` | `Hermes preview expired` | Request a fresh file list and use the new snapshot. |
+| `413` | `state.db is larger than 8 GiB`, legacy `state.db is larger than 64 MiB` or another size limit | Update and restart an older node, or use a smaller export. |
+| `422` | `invalid Hermes database` | Use a supported standalone database or session export. |
+| `503` | Generic node failure | Check the node connection and retry. |
 
 `POST /api/bots/import` accepts the selected content, not source files
 or paths. For example:

@@ -84,6 +84,15 @@ function history(db: Database, warnings: Set<string>): HermesHistory {
   const tables = db.exec(`SELECT name FROM sqlite_schema WHERE type = 'table'
     AND rootpage > 0 AND name IN ('messages', 'sessions')`)[0]?.values;
   if (tables?.length !== 2) throw new Error("Missing Hermes tables");
+  // The marker is untrusted. Inspect only its name, never its contents.
+  if (
+    db.exec(`SELECT 1 FROM sqlite_schema WHERE type = 'table'
+      AND name = 'croffle_preview_truncated' LIMIT 1`).length
+  ) {
+    warnings.add(
+      "Not all Hermes chats are included in this preview. Export missing chats separately.",
+    );
+  }
   const sessionFields = columns(db, "sessions");
   const messages = db.prepare(messageQuery(columns(db, "messages")));
   const sessions = new Map<string, Map<number, DisplayRow>>();

@@ -320,7 +320,7 @@ mod tests {
                 json!({"files": [{"path": path, "size": 6}]})
             );
             assert_eq!(
-                read_bot_import_chunk(&root, folder, path, false, 1, 2).await,
+                read_bot_import_chunk(&root, folder, path, false, None, 1, 2).await,
                 Ok((b"ec".to_vec(), 6))
             );
             refused(&root, &format!("{folder}/{path}")).await;
@@ -328,7 +328,7 @@ mod tests {
         for folder in [".ssh", ".HERMES", "Exports/.hermes", ".openclaw/workspace"] {
             assert!(list_bot_import(&root, folder, true).await.is_err());
             assert!(
-                read_bot_import_chunk(&root, folder, "SOUL.md", true, 0, 1)
+                read_bot_import_chunk(&root, folder, "SOUL.md", true, None, 0, 1)
                     .await
                     .is_err()
             );
@@ -342,13 +342,13 @@ mod tests {
             "sessions/NUL.json",
         ] {
             assert!(
-                read_bot_import_chunk(&root, ".hermes", path, true, 0, 1)
+                read_bot_import_chunk(&root, ".hermes", path, true, None, 0, 1)
                     .await
                     .is_err()
             );
         }
         assert!(
-            read_bot_import_chunk(&root, "Exports/Bot", "SOUL.md", false, 0, 1)
+            read_bot_import_chunk(&root, "Exports/Bot", "SOUL.md", false, None, 0, 1)
                 .await
                 .is_err()
         );
@@ -369,7 +369,7 @@ mod tests {
             Err(PROTECTED)
         );
         assert_eq!(
-            read_bot_import_chunk(&root, ".openclaw", "workspace/SOUL.md", false, 0, 1).await,
+            read_bot_import_chunk(&root, ".openclaw", "workspace/SOUL.md", false, None, 0, 1).await,
             Err(PROTECTED)
         );
         put(home.join(".hermes/state.db"));
@@ -380,11 +380,44 @@ mod tests {
             serde_json::from_slice::<Value>(&bytes).expect("manifest"),
             json!({"files": []})
         );
-        let read_db = |history| read_bot_import_chunk(&root, ".hermes", "state.db", history, 0, 1);
+        let read_db =
+            |history| read_bot_import_chunk(&root, ".hermes", "state.db", history, None, 0, 1);
         assert!(read_db(false).await.is_err());
         assert_eq!(read_db(true).await, Ok((vec![b's'], 6)));
         put(home.join(".hermes/state.db-wal"));
         assert_eq!(read_db(true).await, Err("state.db has an active journal"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_preview_does_not_bypass_new_home_protections() {
+        let (_around, home) = home();
+        let root = root(&home, &[]);
+        let db = home.join(".hermes/state.db");
+        fs::create_dir(home.join(".hermes")).expect("installation");
+        rusqlite::Connection::open(&db).expect("database").execute_batch(
+            "CREATE TABLE sessions(id TEXT PRIMARY KEY);
+             CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT);
+             INSERT INTO sessions VALUES('a');
+             INSERT INTO messages VALUES(1, 'a', 'user', 'example');"
+        ).expect("chat");
+        fs::File::options()
+            .write(true)
+            .open(&db)
+            .expect("open")
+            .set_len(65 * 1024 * 1024)
+            .expect("sparse padding");
+        let (bytes, _) = list_bot_import(&root, ".hermes", true)
+            .await
+            .expect("preview");
+        let manifest: Value = serde_json::from_slice(&bytes).expect("manifest");
+        let token = manifest["files"][0]["snapshot"].as_str().expect("token");
+        refused(&root, ".hermes/state.db").await;
+        std::os::unix::fs::symlink(&db, home.join(".profile")).expect("settings link");
+        assert_eq!(
+            read_bot_import_chunk(&root, ".hermes", "state.db", true, Some(token), 0, 1).await,
+            Err(PROTECTED)
+        );
     }
 
     #[cfg(unix)]
@@ -408,7 +441,7 @@ mod tests {
             (".openclaw", "SOUL.md"),
         ] {
             assert!(
-                read_bot_import_chunk(&root, folder, path, false, 0, 1)
+                read_bot_import_chunk(&root, folder, path, false, None, 0, 1)
                     .await
                     .is_err()
             );

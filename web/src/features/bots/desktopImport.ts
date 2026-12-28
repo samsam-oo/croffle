@@ -4,6 +4,7 @@ import { inAndroidApp } from "../../android";
 import { inDesktopApp } from "../../desktop";
 import { inIosApp } from "../../ios";
 import { isBotImportPath } from "./botImport";
+import { INVALID_HERMES_DATABASE } from "./hermesHistory";
 import { validPath } from "./nodeImport";
 
 export interface DesktopBot {
@@ -109,12 +110,13 @@ export function desktopImportProblem(
   if (stage === "discovery")
     return "Could not search this computer. Update and relaunch the desktop app or choose files manually.";
   if (reason === "cancelled") return null;
+  if (reason === "database") return INVALID_HERMES_DATABASE;
   if (reason === "journal")
     return "Close Hermes so it can finish saving state.db, then try again.";
   if (
     reason === "large" ||
     (reason instanceof Error && reason.message === "large")
   )
-    return "Choose a smaller export. Load up to 4,096 files and 128 MiB at once.";
+    return "Choose a smaller export or turn off chat history. Load up to 4,096 files and 128 MiB total, 10 MiB per file except state.db. For state.db over 64 MiB and up to 8 GiB, update and relaunch the desktop app.";
   return "Could not read the local bot. Try again, update and relaunch the desktop app, or choose files manually.";
 }

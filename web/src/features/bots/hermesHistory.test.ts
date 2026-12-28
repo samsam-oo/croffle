@@ -100,6 +100,33 @@ describe("Hermes SQLite history", () => {
     expect(warnings.join(" ")).not.toContain("private");
   });
 
+  it.each([
+    { marker: "", truncated: false },
+    {
+      marker: "CREATE TABLE croffle_preview_truncated(unused TEXT)",
+      truncated: true,
+    },
+    {
+      marker: "CREATE VIEW croffle_preview_truncated AS SELECT * FROM missing",
+      truncated: false,
+    },
+  ])("warns only for a marked preview (#$#)", async ({ marker, truncated }) => {
+    const file = await snapshot((db) => {
+      db.run(`
+        CREATE TABLE sessions(id TEXT PRIMARY KEY);
+        INSERT INTO sessions VALUES ('s');
+        CREATE TABLE messages(session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+        INSERT INTO messages VALUES ('s', 'user', 'Kept', 1730000002);
+        ${marker}
+      `);
+    });
+    const { chats, warnings } = await readHermesSnapshot(file);
+    expect(chats[0]?.messages[0]?.text).toBe("Kept");
+    expect(
+      warnings.some((warning) => warning.includes("Not all Hermes chats")),
+    ).toBe(truncated);
+  });
+
   it("reads the checkpoint of a WAL database and warns about possibly missing messages", async () => {
     const file = await snapshot((db) => {
       db.run(`

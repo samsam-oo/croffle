@@ -14,6 +14,8 @@
 - Amends [0206](0206-import-chat-history-and-read-from-a-node.md) item 2
   and [0213](0213-discover-bot-folders.md) for named nodes only. The
   [Local desktop flow](0215-detect-local-bots-on-desktop.md) is separate.
+- Amended by [0249](0249-large-hermes-history.md) (proposed): item 3
+  also supports a snapshot request for large Hermes databases.
 
 ## Context
 

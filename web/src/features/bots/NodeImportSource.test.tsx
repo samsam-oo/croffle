@@ -12,6 +12,7 @@ function binary(body: string) {
   });
 }
 
+const snapshot = "0123456789abcdef".repeat(2);
 const desk = { id: 3, name: "Desk", online: true, scopes: 3, effective: 2 };
 const laptop = { ...desk, id: 4, name: "Laptop" };
 const source = () => screen.getByRole("combobox", { name: "Source" });
@@ -106,9 +107,9 @@ describe("node import", () => {
     expect(screen.queryByText(/Exports\//)).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.getAllByRole("combobox")).toEqual([source()]);
-    expect(
-      await screen.findByText(/Files pass through the engine/),
-    ).toBeVisible();
+    expect(history()).toHaveAccessibleDescription(
+      /Files pass through the engine.*entire Hermes state.db.*smaller copy/u,
+    );
     expect(history()).not.toBeChecked();
     expect(load()).toBeEnabled();
     expect(onLocalChange.mock.calls).toEqual([[false]]);
@@ -171,6 +172,52 @@ describe("node import", () => {
       { folder: "Exports", history: true },
       { folder: "Exports", history: true, path },
     ]);
+  });
+
+  it.each([".hermes", "Exports/Hermes"])(
+    "sends the preview token only to read state.db from %s",
+    async (folder) => {
+      const { fetcher, user, onFiles } = await chooseNode(discovery([folder]));
+      const files = [
+        { path: "state.db", size: 3, snapshot },
+        { path: "SOUL.md", size: 1 },
+      ];
+      fetcher
+        .mockResolvedValueOnce(Response.json({ files }))
+        .mockResolvedValueOnce(binary("abc"))
+        .mockResolvedValueOnce(binary("x"));
+      await user.click(history());
+      await user.click(load());
+      await waitFor(() => {
+        expect(onFiles).toHaveBeenCalledOnce();
+      });
+      const selection = { folder, history: true };
+      const bodies = fetcher.mock.calls.slice(2).map(([, init]) => init?.body);
+      expect(bodies).toEqual([
+        JSON.stringify(selection),
+        JSON.stringify({ ...selection, path: "state.db", snapshot }),
+        JSON.stringify({ ...selection, path: "SOUL.md" }),
+      ]);
+      expect(onFiles.mock.calls[0]?.[0][0]).toMatchObject({
+        webkitRelativePath: "node/state.db",
+        size: 3,
+      });
+    },
+  );
+
+  it("still reads an ordinary state.db without a snapshot token", async () => {
+    const files = [{ path: "state.db", size: 3 }];
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ files }))
+      .mockResolvedValueOnce(binary("abc"));
+    vi.stubGlobal("fetch", fetcher);
+    const { signal } = new AbortController();
+    const [file] = await loadNodeFiles("device", 1, ".hermes", true, signal);
+    expect(await file?.text()).toBe("abc");
+    expect(fetcher.mock.calls[1]?.[1]?.body).toBe(
+      JSON.stringify({ folder: ".hermes", history: true, path: "state.db" }),
+    );
   });
 
   it("distinguishes the home folder from a missing choice and keeps history opt-in", async () => {
@@ -397,15 +444,39 @@ describe("node import", () => {
     expect(onFiles).not.toHaveBeenCalled();
   });
 
-  it("recovers from an unavailable node without showing server details", async () => {
+  it.each([
+    { status: 409, message: /Close Hermes/u },
+    { status: 413, message: /128 MiB.*64 MiB.*8 GiB.*update/u },
+    { status: 422, message: /Hermes database.*intact state.db/u },
+    { status: 503, message: /connected.*restart.*without chat history/u },
+  ])(
+    "explains a failed manifest ($status) without showing server details",
+    async ({ status, message }) => {
+      const { fetcher, user, onFiles } = await chooseNode();
+      const failure = new Response("private details", { status });
+      fetcher.mockResolvedValueOnce(failure);
+      await user.click(history());
+      await user.click(load());
+      const problem = await screen.findByRole("alert");
+      expect(problem).toHaveTextContent(message);
+      expect(problem).not.toHaveTextContent("private details");
+      expect(load()).toBeEnabled();
+      expect(onFiles).not.toHaveBeenCalled();
+    },
+  );
+
+  it("asks for a new preview on expiry without falling back to a raw read", async () => {
     const { fetcher, user, onFiles } = await chooseNode();
-    fetcher.mockResolvedValueOnce(
-      new Response("private details", { status: 503 }),
-    );
+    const files = [{ path: "state.db", size: 3, snapshot }];
+    fetcher
+      .mockResolvedValueOnce(Response.json({ files }))
+      .mockResolvedValueOnce(new Response("private details", { status: 410 }));
+    await user.click(history());
     await user.click(load());
     const problem = await screen.findByRole("alert");
-    expect(problem).toHaveTextContent("connected");
+    expect(problem).toHaveTextContent(/expired.*Load from node/u);
     expect(problem).not.toHaveTextContent("private details");
+    expect(fetcher).toHaveBeenCalledTimes(4);
     expect(load()).toBeEnabled();
     expect(onFiles).not.toHaveBeenCalled();
   });
@@ -470,6 +541,7 @@ describe("node import", () => {
     { path: "config.json" },
     { path: "agents/main/sessions/chat.jsonl" },
     { path: "state.db" },
+    { path: "state.db", snapshot },
     { path: "MEMORY.md", size: -1 },
     { path: "SOUL.md" },
     { path: "MEMORY.md", size: 10 * 1024 * 1024 + 1 },
@@ -503,6 +575,33 @@ describe("node import", () => {
     const { signal } = new AbortController();
     await expect(
       loadNodeFiles("device", 1, ".hermes", false, signal),
+    ).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { snapshot: null },
+    { snapshot: 123 },
+    { snapshot: "" },
+    { snapshot: snapshot.slice(1) },
+    { snapshot: `${snapshot}a` },
+    { snapshot: snapshot.toUpperCase() },
+    { snapshot: "g".repeat(32) },
+    { snapshot: `${snapshot}\n` },
+    { snapshot, path: "MEMORY.md" },
+    { snapshot, path: "history.json" },
+    { snapshot, size: 64 * 1024 * 1024 + 1 },
+  ])("rejects an unsafe preview before downloading (#$#)", async (entry) => {
+    const files = [
+      { path: "SOUL.md", size: 1 },
+      { path: "state.db", size: 1, ...entry },
+    ];
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ files }));
+    vi.stubGlobal("fetch", fetcher);
+    await expect(
+      loadNodeFiles("device", 1, "", true, new AbortController().signal),
     ).rejects.toThrow();
     expect(fetcher).toHaveBeenCalledOnce();
   });

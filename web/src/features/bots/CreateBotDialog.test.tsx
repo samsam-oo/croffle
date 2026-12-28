@@ -205,6 +205,9 @@ describe("CreateBotDialog", () => {
     expect(files).not.toHaveBeenCalled();
     expect(loadBot()).toBeDisabled();
     await pickOption(user, detected(), "Hermes");
+    expect(includeHistory()).toHaveAccessibleDescription(
+      /stay on this device.*entire Hermes state.db.*smaller copy/u,
+    );
     await user.click(includeHistory());
     await pickOption(user, detected(), "OpenClaw");
     expect(includeHistory()).not.toBeChecked();

@@ -2,6 +2,7 @@
 //! the picker and the node: neither can authorize a different file.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
@@ -11,10 +12,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{FILES, FileSource, Hub, TASK_TIMEOUT};
+use super::{FILES, FileError, FileSource, Hub, TASK_TIMEOUT};
 use crate::auth::Kind;
 use crate::http::{self, AppState};
-use crate::{Fault, api};
+use crate::{Fault, api, settings};
+
+// A history manifest can require building a compact database on the node.
+const HISTORY_LIST_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -27,6 +31,8 @@ enum Preview {
         #[serde(default)]
         history: bool,
         path: Option<String>,
+        #[serde(default, deserialize_with = "settings::present")]
+        snapshot: Option<String>,
     },
 }
 
@@ -44,10 +50,45 @@ struct Manifest {
 }
 
 #[derive(Deserialize, Serialize)]
+struct Entry(#[serde(deserialize_with = "api::object")] EntryFields);
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
+struct EntryFields {
     path: String,
     size: usize,
+    #[serde(
+        default,
+        deserialize_with = "settings::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    snapshot: Option<String>,
+}
+
+fn valid_snapshot(token: &str, history: bool, path: Option<&str>) -> bool {
+    history
+        && path == Some("state.db")
+        && token.len() == 32
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl FileError {
+    fn preview_response(self) -> Response {
+        match self {
+            Self::Fault(fault) => http::fault(fault),
+            Self::TooLarge => http::json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                r#"{"error":"payload_too_large"}"#,
+            ),
+            Self::InvalidDatabase => http::json(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                r#"{"error":"invalid_hermes_database"}"#,
+            ),
+            Self::Expired => http::json(StatusCode::GONE, r#"{"error":"preview_expired"}"#),
+        }
+    }
 }
 
 /// `POST /api/nodes/{id}/bot-import`. Discover candidate folders, list
@@ -81,7 +122,10 @@ impl Preview {
             Self::Discover { discover: true } => {
                 let conn = hub.file_link(&state.pool, node).await?;
                 let params = json!({"name": "discover_bot_import", "arguments": {}});
-                let discovery: Discovery = hub.import_metadata(node, conn, params).await?;
+                let discovery: Discovery = hub
+                    .import_metadata(node, conn, params, TASK_TIMEOUT)
+                    .await
+                    .map_err(FileError::fault)?;
                 if discovery.folders.len() > 128 {
                     return Err(Fault::Unavailable);
                 }
@@ -100,7 +144,13 @@ impl Preview {
                 folder,
                 history,
                 path,
+                snapshot,
             } => {
+                if let Some(token) = &snapshot
+                    && !valid_snapshot(token, history, path.as_deref())
+                {
+                    return Err(Fault::Invalid);
+                }
                 if !folder.is_empty()
                     && (folder.len() > 1024
                         || folder.matches('/').count() >= 32
@@ -110,8 +160,9 @@ impl Preview {
                 }
                 let conn = hub.file_link(&state.pool, node).await?;
                 let response = hub
-                    .import_preview(node, conn, &folder, history, path)
-                    .await?;
+                    .import_preview(node, conn, &folder, history, path, snapshot.as_deref())
+                    .await
+                    .unwrap_or_else(FileError::preview_response);
                 (conn, response)
             }
         };
@@ -128,17 +179,18 @@ impl Hub {
         node: i64,
         conn: u64,
         params: Value,
-    ) -> Result<T, Fault> {
+        timeout: Duration,
+    ) -> Result<T, FileError> {
         let (sent, _) = self
             .send_on(node, Some(conn), FILES, "tools/call", Some(params))
             .await?;
-        let (_, data, size) = sent.answer(TASK_TIMEOUT).await?.file()?;
+        let (_, data, size) = sent.answer(timeout).await?.file()?;
         if size != data.len() as u64 || !data.trim_ascii_start().starts_with(b"{") {
-            return Err(Fault::Unavailable);
+            return Err(Fault::Unavailable.into());
         }
         // The wire bounds a file_result to 512 KiB. Re-encode only the
         // checked fields, never forward the node's response verbatim.
-        serde_json::from_slice(&data).map_err(|_| Fault::Unavailable)
+        serde_json::from_slice(&data).map_err(|_| Fault::Unavailable.into())
     }
 
     async fn import_preview(
@@ -148,7 +200,8 @@ impl Hub {
         folder: &str,
         history: bool,
         path: Option<String>,
-    ) -> Result<Response, Fault> {
+        snapshot: Option<&str>,
+    ) -> Result<Response, FileError> {
         if let Some(mut path) = path {
             let limit = file_limit(folder, &path, history).ok_or(Fault::Invalid)?;
             if !self
@@ -157,13 +210,14 @@ impl Hub {
                 .get(&node)
                 .is_some_and(|link| link.conn == conn && link.import_capable)
             {
-                return Err(Fault::Unavailable);
+                return Err(Fault::Unavailable.into());
             }
-            let source = if installation(folder) {
-                FileSource::BotInstallation {
+            let source = if installation(folder) || snapshot.is_some() {
+                FileSource::BotImport {
                     folder,
                     path: &path,
                     history,
+                    snapshot,
                 }
             } else {
                 if !folder.is_empty() {
@@ -180,15 +234,26 @@ impl Hub {
             "name": "list_bot_import",
             "arguments": {"folder": folder, "history": history},
         });
-        let manifest: Manifest = self.import_metadata(node, conn, params).await?;
+        let timeout = if history {
+            HISTORY_LIST_TIMEOUT
+        } else {
+            TASK_TIMEOUT
+        };
+        let manifest: Manifest = self.import_metadata(node, conn, params, timeout).await?;
         if manifest.files.len() > 4096 {
-            return Err(Fault::Unavailable);
+            return Err(Fault::Unavailable.into());
         }
         let mut seen = HashSet::with_capacity(manifest.files.len());
-        for entry in &manifest.files {
+        for Entry(entry) in &manifest.files {
             let limit = file_limit(folder, &entry.path, history).ok_or(Fault::Unavailable)?;
-            if entry.size > limit || !seen.insert(&entry.path) {
-                return Err(Fault::Unavailable);
+            if entry.size > limit
+                || !seen.insert(&entry.path)
+                || entry
+                    .snapshot
+                    .as_deref()
+                    .is_some_and(|token| !valid_snapshot(token, history, Some(&entry.path)))
+            {
+                return Err(Fault::Unavailable.into());
             }
         }
         self.table()

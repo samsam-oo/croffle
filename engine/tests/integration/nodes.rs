@@ -176,7 +176,11 @@ impl Node {
     }
 
     async fn file_result(&mut self, id: u64, data: &[u8], error: Option<&str>) {
-        let size = data.len().to_string();
+        self.file_chunk(id, data, data.len(), error).await;
+    }
+
+    async fn file_chunk(&mut self, id: u64, data: &[u8], size: usize, error: Option<&str>) {
+        let size = size.to_string();
         self.send(Frame {
             kind: "file_result".to_owned(),
             id,
@@ -538,6 +542,180 @@ async fn bot_import_checks_both_sides_of_the_allowlist_and_refuses_active_journa
             .await;
     });
     assert_eq!(response, (409, r#"{"error":"conflict"}"#.to_owned()));
+    drop(link);
+    harness.finish().await;
+}
+
+const SNAPSHOT: &str = "0123456789abcdef0123456789abcdef";
+
+#[tokio::test]
+async fn bot_import_forwards_the_snapshot_on_every_chunk_even_for_visible_exports() {
+    const CHUNK: usize = 512 * 1024;
+    let (harness, _) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let route = format!("/api/nodes/{}/bot-import", node.id);
+    nodes::grant(&pool, node.id, FILES).await.expect("grant");
+    let (mut link, _) = Node::connect(addr, &node.key, FILES).await;
+    let data = "x".repeat(CHUNK + 1);
+    for folder in [".hermes", "", "Exports/Hermes"] {
+        let list = json!({"folder":folder,"history":true}).to_string();
+        let manifest = format!(
+            r#"{{"files":[{{"path":"state.db","size":{},"snapshot":"{SNAPSHOT}"}}]}}"#,
+            data.len()
+        );
+        let (response, ()) = tokio::join!(change(addr, &device.key, &route, &list), async {
+            let (id, name, args) = link.task().await;
+            assert_eq!(name, "list_bot_import");
+            assert_eq!(args, json!({"folder":folder,"history":true}));
+            link.file_result(id, manifest.as_bytes(), None).await;
+        });
+        assert_eq!(response, (200, manifest));
+        let read = json!({
+            "folder":folder,"history":true,"path":"state.db","snapshot":SNAPSHOT
+        })
+        .to_string();
+        let (response, ()) = tokio::join!(change(addr, &device.key, &route, &read), async {
+            for (index, chunk) in data.as_bytes().chunks(CHUNK).enumerate() {
+                let (id, name, args) = link.task().await;
+                assert_eq!(name, "read_bot_import_chunk");
+                assert_eq!(
+                    args,
+                    json!({
+                        "folder":folder, "path":"state.db", "history":true,
+                        "snapshot":SNAPSHOT, "offset":index * CHUNK, "length":CHUNK
+                    })
+                );
+                link.file_chunk(id, chunk, data.len(), None).await;
+            }
+        });
+        assert_eq!(response.0, 200);
+        assert_eq!(response.1, data);
+    }
+    drop(link);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn bot_import_rejects_invalid_snapshots_without_unlocking_reads() {
+    let (harness, _) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let route = format!("/api/nodes/{}/bot-import", node.id);
+    nodes::grant(&pool, node.id, FILES).await.expect("grant");
+    let (mut link, _) = Node::connect(addr, &node.key, FILES).await;
+    let list = r#"{"folder":"","history":true}"#;
+    let read = json!({"folder":"","history":true,"path":"state.db","snapshot":SNAPSHOT});
+    for body in [
+        json!({"discover":true,"snapshot":SNAPSHOT}),
+        json!({"folder":"","history":true,"snapshot":SNAPSHOT}),
+        json!({"folder":"","path":"state.db","snapshot":SNAPSHOT}),
+        json!({"folder":"","history":false,"path":"state.db","snapshot":SNAPSHOT}),
+        json!({"folder":"","history":true,"path":"SOUL.md","snapshot":SNAPSHOT}),
+        json!({"folder":".ssh","history":true,"path":"state.db","snapshot":SNAPSHOT}),
+    ] {
+        assert_eq!(
+            change(addr, &device.key, &route, &body.to_string()).await.0,
+            400
+        );
+    }
+    let mut entries = vec![
+        json!(["state.db", 1, SNAPSHOT]),
+        json!({"path":"SOUL.md","size":1,"snapshot":SNAPSHOT}),
+        json!({"path":"state.db","size":67108865,"snapshot":SNAPSHOT}),
+    ];
+    for token in [
+        Value::Null,
+        json!(1),
+        json!(""),
+        json!(&SNAPSHOT[..31]),
+        json!(format!("{SNAPSHOT}0")),
+        json!(SNAPSHOT.to_uppercase()),
+        json!("g".repeat(32)),
+    ] {
+        let mut body = read.clone();
+        body["snapshot"] = token.clone();
+        assert_eq!(
+            change(addr, &device.key, &route, &body.to_string()).await.0,
+            400
+        );
+        entries.push(json!({"path":"state.db","size":1,"snapshot":token}));
+    }
+    for entry in entries {
+        let manifest = json!({"files":[entry]}).to_string();
+        let (response, ()) = tokio::join!(change(addr, &device.key, &route, list), async {
+            let (id, name, _) = link.task().await;
+            assert_eq!(name, "list_bot_import");
+            link.file_result(id, manifest.as_bytes(), None).await;
+        });
+        assert_eq!(response, (503, r#"{"error":"unavailable"}"#.to_owned()));
+    }
+    assert_eq!(
+        change(addr, &device.key, &route, &read.to_string()).await.0,
+        503
+    );
+    drop(link);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn bot_import_exposes_only_fixed_preview_errors() {
+    let (harness, _) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let route = format!("/api/nodes/{}/bot-import", node.id);
+    nodes::grant(&pool, node.id, FILES).await.expect("grant");
+    let (mut link, _) = Node::connect(addr, &node.key, FILES).await;
+    let list = r#"{"folder":".hermes","history":true}"#;
+    for (message, status, code) in [
+        ("invalid Hermes database", 422, "invalid_hermes_database"),
+        ("state.db is larger than 8 GiB", 413, "payload_too_large"),
+        ("state.db is larger than 64 MiB", 413, "payload_too_large"),
+        ("file is larger than 10 MiB", 413, "payload_too_large"),
+        ("bot import exceeds 4096 files", 413, "payload_too_large"),
+        (
+            "bot import exceeds 16384 directory entries",
+            413,
+            "payload_too_large",
+        ),
+        (
+            "bot import manifest exceeds 512 KiB",
+            413,
+            "payload_too_large",
+        ),
+        ("state.db has an active journal", 409, "conflict"),
+        (
+            "invalid Hermes database: private details",
+            503,
+            "unavailable",
+        ),
+    ] {
+        let (response, ()) = tokio::join!(change(addr, &device.key, &route, list), async {
+            let (id, _, _) = link.task().await;
+            link.file_result(id, &[], Some(message)).await;
+        });
+        assert_eq!(response, (status, json!({"error":code}).to_string()));
+    }
+    let manifest = json!({"files":[{"path":"state.db","size":1,"snapshot":SNAPSHOT}]});
+    let (response, ()) = tokio::join!(change(addr, &device.key, &route, list), async {
+        let (id, _, _) = link.task().await;
+        link.file_result(id, manifest.to_string().as_bytes(), None)
+            .await;
+    });
+    assert_eq!(response.0, 200);
+    let read = json!({
+        "folder":".hermes","history":true,"path":"state.db","snapshot":SNAPSHOT
+    })
+    .to_string();
+    let (response, ()) = tokio::join!(change(addr, &device.key, &route, &read), async {
+        let (id, _, _) = link.task().await;
+        link.file_result(id, &[], Some("Hermes preview expired"))
+            .await;
+    });
+    assert_eq!(response, (410, r#"{"error":"preview_expired"}"#.to_owned()));
     drop(link);
     harness.finish().await;
 }

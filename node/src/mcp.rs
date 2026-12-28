@@ -13,7 +13,7 @@
 //! | `read_file_chunk` | `{path, offset, length}` | [`FILES`]   |
 //! | `discover_bot_import` | `{}`             | [`FILES`]      |
 //! | `list_bot_import` | `{folder, history}`   | [`FILES`]      |
-//! | `read_bot_import_chunk` | `{folder, path, history, offset, length}` | [`FILES`] |
+//! | `read_bot_import_chunk` | `{folder, path, history, snapshot?, offset, length}` | [`FILES`] |
 //! | `write_file` | `{path, content}`         | [`FILES`]       |
 //! | `computer`   | `{action}` (see below)    | [`SCREEN`]      |
 //! | `computer_observe` | `{action}` (see below) | [`SCREEN`]   |
@@ -349,11 +349,12 @@ fn tools(scopes: u32, computer_configured: bool, browser_configured: bool) -> Ve
         }));
         tools.push(json!({
             "name": "read_bot_import_chunk",
-            "description": "Read a recognized bot import file from a hidden installation.",
+            "description": "Read a recognized file from a hidden installation, or a listed Hermes preview with history enabled.",
             "inputSchema": object(json!({
-                "folder": {"type": "string", "enum": crate::managed::Home::BOT_FOLDERS},
+                "folder": text("Hidden installation, or the original import folder for a snapshot"),
                 "path": text("Path relative to the installation folder"),
                 "history": {"type": "boolean"},
+                "snapshot": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Preview token for state.db only"},
                 "offset": {"type": "integer", "minimum": 0},
                 "length": {"type": "integer", "minimum": 1, "maximum": 524288}
             }), &["folder", "path", "history", "offset", "length"]),
@@ -517,7 +518,26 @@ async fn call(
         }
         "read_file_chunk" | "read_bot_import_chunk" => {
             let import = name == "read_bot_import_chunk";
-            if arguments.len() != if import { 5 } else { 3 } {
+            let snapshot = match arguments.get("snapshot") {
+                None => None,
+                Some(Value::String(token))
+                    if import
+                        && token.len() == 32
+                        && token
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+                {
+                    Some(token.as_str())
+                }
+                _ => return Err(Fault::Params("invalid bot import snapshot")),
+            };
+            if arguments.len()
+                != if import {
+                    5 + usize::from(snapshot.is_some())
+                } else {
+                    3
+                }
+            {
                 return Err(Fault::Params("invalid file range"));
             }
             let path = arguments
@@ -543,7 +563,10 @@ async fn call(
                     .get("history")
                     .and_then(Value::as_bool)
                     .ok_or(Fault::Params("invalid bot import history option"))?;
-                crate::ops::read_bot_import_chunk(root, folder, path, history, offset, length).await
+                crate::ops::read_bot_import_chunk(
+                    root, folder, path, history, snapshot, offset, length,
+                )
+                .await
             } else {
                 crate::ops::read_bytes(root, path, offset, length).await
             };
@@ -815,6 +838,48 @@ mod tests {
         )
         .await;
         assert_eq!(ping, json!({"jsonrpc": "2.0", "id": 4, "result": {}}));
+    }
+
+    #[tokio::test]
+    async fn import_snapshot_requires_files_and_an_exact_token_and_cannot_be_a_raw_read() {
+        let request = |snapshot: Value| {
+            json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name":"read_bot_import_chunk", "arguments": {
+                    "folder": "Exports/Hermes", "history": true, "path": "state.db",
+                    "offset": 0, "length": 1, "snapshot": snapshot
+                }}
+            })
+        };
+        let token = "ab".repeat(16);
+        let call = request(json!(token));
+        let denied = ask(0, call.clone(), None).await;
+        assert_eq!(
+            denied["result"]["content"][0]["text"],
+            "files scope is not granted on this node"
+        );
+        let expired = ask(FILES, call, None).await;
+        assert_eq!(
+            expired["result"]["content"][0]["text"],
+            "Hermes preview expired"
+        );
+        for malformed in [
+            Value::Null,
+            json!(23),
+            json!("abc"),
+            json!(token.to_uppercase()),
+            json!("z".repeat(32)),
+        ] {
+            let answer = ask(FILES, request(malformed), None).await;
+            assert_eq!(answer["error"]["code"], -32602);
+        }
+        let raw = json!({
+            "jsonrpc":"2.0", "id":7, "method":"tools/call",
+            "params":{"name":"read_file_chunk", "arguments":{
+                "path":"state.db", "snapshot":token, "offset":0, "length":1
+            }}
+        });
+        assert_eq!(ask(FILES, raw, None).await["error"]["code"], -32602);
     }
 
     #[tokio::test]

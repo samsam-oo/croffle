@@ -5,6 +5,8 @@
 - Deciders: project owner (details pending)
 - [0233](0233-node-home-and-bot-import.md) (proposed) changes the
   named-node alternative below, not Local detection or confirmation.
+- Amended by [0249](0249-large-hermes-history.md) (proposed) for large
+  Hermes databases after confirmation.
 - Owner direction: show detected bots instead of requiring a folder on desktop.
 - Amends [0213](0213-discover-bot-folders.md) for Local on desktop and
   [0018](0018-m4-app-client-shell-and-device-credentials.md) item 6 for native access.

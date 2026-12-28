@@ -5,6 +5,8 @@
 - Deciders: project owner (details pending)
 - Amended by [0233](0233-node-home-and-bot-import.md) (proposed):
   item 2 also covers recognized files in specific hidden home folders.
+- Amended by [0249](0249-large-hermes-history.md) (proposed): large
+  Hermes databases get a compact preview before transfer.
 - Owner direction: include OpenClaw, bring previous conversations over
   intact and allow import from a connected node.
 - Extends [0201](0201-import-a-bot.md) to more sources and content.

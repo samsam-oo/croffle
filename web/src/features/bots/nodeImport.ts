@@ -10,6 +10,7 @@ import {
   type Json,
 } from "../connection/http";
 import { isBotImportPath } from "./botImport";
+import { INVALID_HERMES_DATABASE } from "./hermesHistory";
 
 const MIB = 1024 * 1024;
 const REQUEST_MS = 185_000;
@@ -19,12 +20,16 @@ export function nodeImportProblem(error: unknown): string {
     switch (error.status) {
       case 409:
         return "Close Hermes so it can finish saving state.db, then try again.";
+      case 410:
+        return "The Hermes preview expired. Choose Load from node again.";
       case 413:
-        return "This bot exceeds the import limit of 4,096 files or 128 MiB.";
+        return "Choose a smaller export or turn off chat history. Limits: 4,096 files, 128 MiB total, 10 MiB per file except state.db. For state.db over 64 MiB and up to 8 GiB, update and restart the node.";
+      case 422:
+        return INVALID_HERMES_DATABASE;
       case 403:
         return "Check Files access or copy the export to a visible folder in the node user’s home folder.";
       case 503:
-        return "Check that the node is connected. Update and restart older nodes.";
+        return "The node could not load this bot. Check that it’s connected, update and restart the node, or try again without chat history.";
     }
   }
   return "Could not read the node files. Check the connection and try again.";
@@ -127,6 +132,15 @@ function manifest(reply: Json, folder: string, history: boolean) {
     const entry = record(value);
     const path = text(entry["path"]);
     const size = entry["size"];
+    const snapshot = entry["snapshot"];
+    if (
+      snapshot !== undefined &&
+      (!history ||
+        path !== "state.db" ||
+        typeof snapshot !== "string" ||
+        !/^[0-9a-f]{32}$/u.test(snapshot))
+    )
+      throw invalid();
     if (
       paths.has(path) ||
       !validPath(path, prefixBytes, prefixDepth) ||
@@ -140,7 +154,7 @@ function manifest(reply: Json, folder: string, history: boolean) {
     if (size > (path === "state.db" ? 64 : 10) * MIB || total > 128 * MIB) {
       throw new RequestError(413, "payload_too_large");
     }
-    return { path, size: Number(size) };
+    return { path, size: Number(size), snapshot };
   });
 }
 
@@ -200,7 +214,7 @@ export async function loadNodeFiles(
     signal,
   );
   const files: File[] = [];
-  for (const { path, size } of manifest(reply, folder, history)) {
+  for (const { path, size, snapshot } of manifest(reply, folder, history)) {
     signal.throwIfAborted();
     const response = await fetch(endpoint, {
       method: "POST",
@@ -209,7 +223,7 @@ export async function loadNodeFiles(
         "Content-Type": "application/json",
         Authorization: `Bearer ${key}`,
       }),
-      body: JSON.stringify({ folder, history, path }),
+      body: JSON.stringify({ folder, history, path, snapshot }),
       cache: "no-store",
       credentials: "same-origin",
       redirect: "error",

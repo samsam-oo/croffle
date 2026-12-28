@@ -2,6 +2,8 @@
 //! parent module for the trust model.
 
 pub(super) mod bot_import;
+mod hermes;
+mod hermes_vfs;
 
 use std::io::{self, Read, Write};
 
@@ -14,6 +16,7 @@ use super::{MAX_OUTPUT, Root};
 const MAX_PATH: usize = 1024;
 const MAX_NAME: usize = 255;
 const MAX_DEPTH: usize = 32;
+const MAX_RAW_DB: u64 = 64 * 1024 * 1024;
 
 /// Accepts only relative paths of portable names separated by `/`: no empty,
 /// `.`, or `..` components, no drive, stream, or Windows device names, no
@@ -106,21 +109,25 @@ fn chunk(
 
 fn check_binary(dir: &Dir, name: &str, size: u64) -> Result<(), &'static str> {
     if name == "state.db" {
-        if size > 64 * 1024 * 1024 {
+        if size > MAX_RAW_DB {
             return Err("state.db is larger than 64 MiB");
         }
-        // A raw database without its uncheckpointed changes is not a snapshot.
-        // Recheck on every chunk, not just when preparing the manifest.
-        for journal in ["state.db-wal", "state.db-journal"] {
-            match dir.symlink_metadata(journal) {
-                Ok(meta) if meta.is_file() && meta.len() == 0 => {}
-                Ok(_) => return Err("state.db has an active journal"),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(fault(error)),
-            }
-        }
+        check_journals(dir)?;
     } else if size > 10 * 1024 * 1024 {
         return Err("file is larger than 10 MiB");
+    }
+    Ok(())
+}
+
+/// Neither raw reads nor a projection can include uncheckpointed changes.
+fn check_journals(dir: &Dir) -> Result<(), &'static str> {
+    for journal in ["state.db-wal", "state.db-journal"] {
+        match dir.symlink_metadata(journal) {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => {}
+            Ok(_) => return Err("state.db has an active journal"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(fault(error)),
+        }
     }
     Ok(())
 }

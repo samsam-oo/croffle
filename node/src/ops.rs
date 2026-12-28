@@ -18,9 +18,10 @@
 //! escape it even when the tree changes concurrently. Reads and writes are
 //! limited to [`MAX_OUTPUT`] bytes of UTF-8. Binary reads use bounded chunks
 //! of at most 512 KiB and reject files larger than 10 MiB (64 MiB for
-//! `state.db`). The home folder excludes hidden files, settings, keys and
-//! programs. Only bot import can read recognized sources in the supported
-//! hidden installations.
+//! `state.db`). Bot import can instead preview a larger Hermes database
+//! without transferring the original. The home folder excludes hidden files,
+//! settings, keys and programs. Only bot import can read recognized sources
+//! in the supported hidden installations.
 
 mod files;
 mod shell;
@@ -35,11 +36,18 @@ use crate::managed::Home;
 pub const MAX_OUTPUT: usize = 12 * 1024;
 
 /// The directory the shell and file tools work in, already checked.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Root {
     path: PathBuf,
     /// The rules for its files when it is the user's home folder.
     home: Option<Arc<Home>>,
+    preview: Arc<tokio::sync::Mutex<Option<files::bot_import::Preview>>>,
+}
+
+impl std::fmt::Debug for Root {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Root").finish_non_exhaustive()
+    }
 }
 
 impl Root {
@@ -47,6 +55,7 @@ impl Root {
         Self {
             path: path.into(),
             home: None,
+            preview: Arc::default(),
         }
     }
 
@@ -54,6 +63,7 @@ impl Root {
         Self {
             path: home.path().to_owned(),
             home: Some(Arc::new(home)),
+            preview: Arc::default(),
         }
     }
 }
@@ -124,13 +134,14 @@ pub(crate) async fn read_bot_import_chunk(
     folder: &str,
     path: &str,
     history: bool,
+    snapshot: Option<&str>,
     offset: u64,
     length: usize,
 ) -> Result<(Vec<u8>, u64), &'static str> {
     if !(1..=512 * 1024).contains(&length) {
         return Err("invalid file range");
     }
-    files::bot_import::read_chunk(root, folder, path, history, offset, length).await
+    files::bot_import::read_chunk(root, folder, path, history, snapshot, offset, length).await
 }
 
 async fn blocking_bytes<F>(work: F) -> Result<(Vec<u8>, u64), &'static str>

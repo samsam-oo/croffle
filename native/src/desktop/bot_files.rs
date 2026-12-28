@@ -3,6 +3,10 @@
 
 #[path = "../../../node/src/ops/files/bot_layout.rs"]
 mod bot_layout;
+#[path = "../../../node/src/ops/files/hermes.rs"]
+mod hermes;
+#[path = "../../../node/src/ops/files/hermes_vfs.rs"]
+mod hermes_vfs;
 
 use std::io::{self, Read};
 use std::path::Path;
@@ -15,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use bot_layout::Section;
 
 const MIB: usize = 1024 * 1024;
+const MAX_DATABASE: u64 = 64 * MIB as u64;
+const MAX_DATABASE_SOURCE: u64 = 8 * 1024 * MIB as u64;
 const MAX_ENTRIES: usize = 16_384;
 const MAX_DISCOVERY_DIRS: usize = 512;
 
@@ -190,25 +196,56 @@ impl Scan<'_> {
     }
 
     fn source(&mut self, dir: &Dir, name: &str, path: &str) -> Result<bool, &'static str> {
-        let mut options = OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No).nonblock(true);
-        let file = dir.open_with(name, &options).map_err(unavailable)?;
-        let meta = file.metadata().map_err(unavailable)?;
-        if !meta.is_file() || linked(&meta) || meta.nlink() != 1 {
+        let Some((file, meta)) = regular(dir, name)? else {
             return Ok(false);
-        }
+        };
         let Some(output) = self.output.as_mut() else {
             return Ok(true);
         };
-        if path == "state.db" {
-            checkpointed(dir)?;
+        if path != "state.db" {
+            output.append(file, path, meta.len())?;
+            return Ok(false);
         }
-        output.append(file, path, meta.len())?;
-        if path == "state.db" {
+
+        // Only a requested history load from the detected Hermes installation
+        // reaches this point. Discovery never opens the database with SQLite.
+        checkpointed(dir)?;
+        if meta.len() > MAX_DATABASE_SOURCE {
+            return Err("large");
+        }
+        if meta.len() > MAX_DATABASE {
+            let preview = hermes::preview(file);
+            checkpointed(dir)?;
+            // Recheck the directory entry, not just the original handle, so
+            // a replacement or new link during projection fails the load.
+            let (_, current) = regular(dir, name)?.ok_or("unavailable")?;
+            if meta.dev() != current.dev()
+                || meta.ino() != current.ino()
+                || meta.len() != current.len()
+                || meta.modified().map_err(unavailable)?
+                    != current.modified().map_err(unavailable)?
+            {
+                return Err("unavailable");
+            }
+            let bytes = preview.map_err(|_| "database")?;
+            output.append(bytes.as_slice(), path, bytes.len() as u64)?;
+        } else {
+            output.append(file, path, meta.len())?;
             checkpointed(dir)?;
         }
         Ok(false)
     }
+}
+
+fn regular(dir: &Dir, name: &str) -> Result<Option<(File, Metadata)>, &'static str> {
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+    let file = dir.open_with(name, &options).map_err(unavailable)?;
+    let meta = file.metadata().map_err(unavailable)?;
+    if !meta.is_file() || linked(&meta) || meta.nlink() != 1 {
+        return Ok(None);
+    }
+    Ok(Some((file, meta)))
 }
 
 fn checkpointed(dir: &Dir) -> Result<(), &'static str> {
@@ -233,9 +270,13 @@ struct Bundle {
 }
 
 impl Bundle {
-    fn append(&mut self, file: File, path: &str, size: u64) -> Result<(), &'static str> {
-        let limit = if path == "state.db" { 64 } else { 10 } * MIB;
-        if size > limit as u64
+    fn append(&mut self, file: impl Read, path: &str, size: u64) -> Result<(), &'static str> {
+        let limit = if path == "state.db" {
+            MAX_DATABASE
+        } else {
+            10 * MIB as u64
+        };
+        if size > limit
             || self.files == 4096
             || self.paths + path.len() > 512 * 1024
             || self.data + size as usize > 128 * MIB
@@ -413,6 +454,57 @@ mod tests {
     }
 
     #[test]
+    fn large_hermes_history_is_projected_only_on_request() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let home = dir.path();
+        fs::create_dir(home.join(".hermes")).expect("bot");
+        let path = home.join(".hermes/state.db");
+        let source = rusqlite::Connection::open(&path).expect("test database");
+        source
+            .execute_batch(
+                "CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT);
+                 INSERT INTO sessions VALUES ('chat', 'Travel');
+                 CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT,
+                                       content TEXT, timestamp REAL, reasoning TEXT);
+                 INSERT INTO messages VALUES (1, 'chat', 'user', 'Hello', 42, 'private');",
+            )
+            .expect("test conversation");
+        drop(source);
+        // Leave the SQLite page count intact and add a sparse tail.
+        let size = 1434 * MIB as u64;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("source")
+            .set_len(size)
+            .expect("resize");
+
+        assert_eq!(discover(home), Ok(vec![Bot::Hermes]));
+        assert_eq!(load(home, Bot::Hermes, false), Ok(vec![]));
+        let bundle = load(home, Bot::Hermes, true).expect("preview");
+        let files = records(&bundle);
+        assert_eq!(files.len(), 1);
+        let (name, bytes) = files[0];
+        assert_eq!(name, "state.db");
+        assert!(bytes.len() <= 64 * MIB);
+        assert!(!bytes.windows(7).any(|part| part == b"private"));
+        let mut preview = rusqlite::Connection::open_in_memory().expect("preview database");
+        preview
+            .deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), true)
+            .expect("readable SQLite");
+        let message: String = preview
+            .query_row(
+                "SELECT content FROM messages JOIN sessions ON sessions.id = messages.session_id
+                 WHERE title = 'Travel' AND role = 'user'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("reviewable conversation");
+        assert_eq!(message, "Hello");
+        assert_eq!(fs::metadata(path).expect("source").len(), size);
+    }
+
+    #[test]
     fn active_journals_and_oversize_sources_block_the_entire_requested_load() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let home = dir.path();
@@ -427,12 +519,17 @@ mod tests {
         }
         let both = load(home, Bot::Hermes, true).expect("checkpointed history");
         assert_eq!(records(&both), [("SOUL.md", DATA), ("state.db", DATA)]);
-        for (name, limit, history) in [("state.db", 64, true), ("SOUL.md", 10, false)] {
+        for (name, limit, history, error) in [
+            ("state.db", 64, true, "database"),
+            #[cfg(unix)]
+            ("state.db", 8192, true, "large"),
+            ("SOUL.md", 10, false, "large"),
+        ] {
             fs::File::create(home.join(".hermes").join(name))
                 .expect("source")
                 .set_len(limit * 1024 * 1024 + 1)
                 .expect("resize");
-            assert_eq!(load(home, Bot::Hermes, history), Err("large"));
+            assert_eq!(load(home, Bot::Hermes, history), Err(error));
         }
     }
 }

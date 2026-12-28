@@ -1,5 +1,5 @@
 import { readChatImport } from "./chatImport";
-import { readHermesHistory } from "./hermesHistory";
+import { LARGE_HERMES_HINT, readHermesHistory } from "./hermesHistory";
 import { readManusPrompts } from "./openManus";
 
 interface ImportedSkill {
@@ -166,14 +166,19 @@ function previewFiles(files: ImportFiles, warnings: string[]) {
   let largeDocuments = 0;
   let largeHistories = 0;
 
-  function budget(label: string, count: number, mib: number) {
+  function budget(
+    label: string,
+    count: number,
+    mib: number,
+    hint = "Choose fewer files.",
+  ) {
     let remaining = mib * MIB;
     let warned = false;
     return (file: File, source: string, kind: InputKind) => {
       if (count <= 0 || file.size > remaining) {
         if (!warned)
           warnings.push(
-            `Skipped files beyond the ${label} preview limit. Choose fewer files.`,
+            `Skipped files beyond the ${label} preview limit. ${hint}`,
           );
         warned = true;
         return;
@@ -187,7 +192,7 @@ function previewFiles(files: ImportFiles, warnings: string[]) {
   const documents = budget("512 document / 8 MiB", 512, 8);
   const notes = budget("512 daily note / 32 MiB", 512, 32);
   const history = budget("512 history file / 64 MiB", 512, 64);
-  const database = budget("one state.db / 64 MiB", 1, 64);
+  const database = budget("one state.db / 64 MiB", 1, 64, LARGE_HERMES_HINT);
   for (const file of files) {
     const source = sourceOf(file);
     const kind = fileKind(source, !file.webkitRelativePath);

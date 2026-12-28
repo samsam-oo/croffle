@@ -5,11 +5,17 @@ export interface HermesHistory {
   warnings: string[];
 }
 
+export const INVALID_HERMES_DATABASE =
+  "Could not read the Hermes database. Close Hermes and try again with an intact state.db, or turn off chat history.";
+
+export const LARGE_HERMES_HINT =
+  "For state.db over 64 MiB and up to 8 GiB, select a connected node by name or a detected bot under Local in the desktop app. Turn on Include chat history to preview recent chats.";
+
 /** Only the explicit history preview loads SQLite. The worker owns the database
  * and its memory, and can be stopped even while SQLite is inside a query. */
 export async function readHermesHistory(file: File): Promise<HermesHistory> {
   if (file.size > 64 * 1024 * 1024) {
-    return { chats: [], warnings: ["Skipped database over 64 MiB."] };
+    return { chats: [], warnings: [`Skipped database. ${LARGE_HERMES_HINT}`] };
   }
   try {
     const worker = new Worker(

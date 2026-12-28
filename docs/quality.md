@@ -938,6 +938,26 @@ understand a screen stays unverified until people are tested with it.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
 
+### Hermes history checks
+
+Use only synthetic SQLite databases in disposable folders, never a real
+profile or chat log ([ADR 0249](adr/0249-large-hermes-history.md), proposed).
+
+- Exercise a named node (visible export and `.hermes`) and confirmed
+  desktop Local. Discovery and history off must not prepare history.
+  Check the raw 64 MiB boundary, a larger database with unrelated bulk,
+  the 8 GiB ceiling and the unchanged manual picker limit.
+- Inspect the resulting database and review. Preserve message order,
+  known times and inline images. Exclude unrelated data, hidden rows
+  and tool results. Check whole-chat selection and warnings at the
+  session, message and byte limits, and no warning for unrelated bulk
+  alone. Enforce the separate 32 MiB selected creation request limit.
+- Reject links, active journals, malformed databases and executable
+  schema substitutes. Check manifest sizes and exact chunk assembly,
+  malformed or misplaced tokens, expiry, wrong folders and loss of
+  access between chunks. No fallback to an oversized raw read. Check
+  [HTTP errors](documents.md#import-api) without leaking source data.
+
 ### Dream checks
 
 Use isolated workspaces, synthetic conversations, a fake CLI and controlled

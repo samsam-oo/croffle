@@ -352,8 +352,11 @@ export function NodeImportSource({
                   id={`${field}-risk`}
                   className="text-xs text-muted-foreground"
                 >
-                  Files pass through the engine before review. History includes
-                  full chats and any Hermes state.db, which may contain secrets.
+                  Files pass through the engine before review. History may
+                  include secrets, full chats and the entire Hermes state.db.
+                  For larger databases (over 64 MiB, up to 8 GiB), the node
+                  sends a smaller copy with recent chats instead. Close Hermes
+                  before loading.
                 </p>
               </div>
               {loading ? (

@@ -83,8 +83,11 @@ export function DesktopImportSource({
               }}
             />
             <p id={`${field}-hint`} className="text-xs text-muted-foreground">
-              Files stay on this device until you create the bot. Chat history
-              may contain secrets. Close Hermes before loading its history.
+              Files stay on this device until you create the bot. History may
+              include secrets, full chats and the entire Hermes state.db. For
+              larger databases (over 64 MiB, up to 8 GiB), the app loads a
+              smaller copy with recent chats instead. Close Hermes before
+              loading.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1">
