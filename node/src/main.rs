@@ -130,6 +130,9 @@ fn usage(message: &str) -> ExitCode {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some(croffle_provider::WORKER) if args.next().is_none() => {
+            croffle_provider::run_worker(true)
+        }
         Some("channel") => croffle_channel::run(args),
         Some("node") => node(parse(args)),
         Some("--help") if args.next().is_none() => print_line(USAGE),

@@ -100,10 +100,17 @@ enum Command {
     Operate(Operation),
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match parse(&args) {
+    if matches!(args.as_slice(), [arg] if arg == croffle_provider::WORKER) {
+        return croffle_provider::run_worker(false);
+    }
+    start(&args)
+}
+
+#[tokio::main]
+async fn start(args: &[OsString]) -> ExitCode {
+    match parse(args) {
         Ok(Command::Run) => run().await,
         Ok(Command::Healthcheck) => run_healthcheck().await,
         Ok(Command::Operate(operation)) => operate(operation).await,

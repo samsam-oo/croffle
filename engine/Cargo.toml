@@ -34,8 +34,10 @@ base64 = "0.22.1"
 chrono = { version = "0.4.42", default-features = false }
 chrono-tz = { version = "0.10.4", default-features = false }
 croffle-channel = { path = "../node/channel" }
+croffle-provider = { path = "../node/provider" }
 croffle-proto = { path = "../proto" }
 croner = { version = "5.1.0", default-features = false, features = ["chrono"] }
+data-encoding = "2"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
@@ -54,6 +56,8 @@ regex = "1.13.2"
 # `rustls` here is reqwest's rustls backend with the AWS-LC provider; no
 # system proxy, HTTP/2, or decompression.
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "multipart", "query", "rustls", "stream"] }
+# Safe, nonblocking, no-follow opens of sealed files and the engine key.
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 # Pins the only crypto provider (AWS-LC), as in the node, so no TLS client
 # depends on an ambiguous process default.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -69,10 +73,15 @@ tokio-tungstenite = { version = "0.29.0", default-features = false, features = [
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json", "std"] }
 url = "2.5.9"
+# WebAuthn ceremonies for a paired user's approval of a secret request.
+webauthn-rs = { version = "0.6.3", default-features = false }
 # Mozilla's roots compiled in: outbound TLS never reads a system CA store.
 webpki-roots = "1.0.11"
 zeroize = "1.9.1"
 zune-jpeg = "0.5.15"
+
+[dev-dependencies]
+webauthn-authenticator-rs = { version = "0.6.3", features = ["softpasskey"] }
 
 [lints]
 workspace = true
