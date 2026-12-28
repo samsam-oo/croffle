@@ -1,4 +1,4 @@
-//! A search can narrow a bot's existing grants, never discover provider inventory.
+//! Searching saved items narrows existing grants without reading linked values.
 
 use super::super::manage_tools::caused;
 use super::*;

@@ -9,6 +9,9 @@ use croffle_engine::ingress::PROXY_KEY;
 use croffle_engine::node_wire::{MCP, VAULT_HEADER};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+#[path = "logins.rs"]
+mod logins;
+
 const PROXY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const TEAM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LOGIN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -170,6 +173,7 @@ async fn paired_browsing_projects_only_metadata_and_never_imports() {
     client.rejected(&invalid_id, 400).await;
     for invalid in [
         json!({"action":"test","config":{"token":ONCE}}),
+        json!({"action":"logins","origin":SITE}),
         json!({"action":"items","vault":"--help"}),
         json!({"action":"fields","vault":TEAM,"item":LOGIN,"program":"op"}),
     ] {
@@ -443,9 +447,29 @@ async fn a_new_connection_serves_live_metadata_without_saved_items() {
             assert_eq!(result, Err(Fault::Unavailable));
 
             let search = format!("/secrets {}", json!({"op":"search","origin":SITE}));
-            let saved = setup.execute(&search).await.expect("saved search");
+            let logins = json!({"action":"logins","origin":SITE});
+            let listing = logins::listing(1);
+            let (result, ()) = tokio::join!(
+                setup.execute(&search),
+                reply(&mut link, &logins, &listing, async {})
+            );
+            let found = result.expect("live search");
+            private_free(&found);
             assert_eq!(
-                serde_json::from_str::<Value>(&saved).expect("saved metadata"),
+                serde_json::from_str::<Value>(&found).expect("account names"),
+                json!({"items":[], "one_password":[{"name":"Fixture Login · Work"}]})
+            );
+            // A distinct HTTPS port is a different site.
+            let origin = format!("{SITE}:8443");
+            let search = format!("/secrets {}", json!({"op":"search","origin":origin}));
+            let action = json!({"action":"logins","origin":origin});
+            let empty = json!({"entries":[]});
+            let (result, ()) = tokio::join!(
+                setup.execute(&search),
+                reply(&mut link, &action, &empty, async {})
+            );
+            assert_eq!(
+                serde_json::from_str::<Value>(&result.expect("other site")).expect("metadata"),
                 json!({"items":[]})
             );
             let overview = device(setup, VAULT, None).await;
@@ -499,6 +523,15 @@ async fn catalog_requires_a_valid_selection_and_a_private_turn() {
                 Err(Fault::Forbidden)
             );
             let scheduled = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
+            // Live names are interactive choices, not scheduled grants.
+            let search = format!("/secrets {}", json!({"op":"search","origin":SITE}));
+            let found = finished(setup.spawn(scheduled, &search))
+                .await
+                .expect("scheduled search");
+            assert_eq!(
+                serde_json::from_str::<Value>(&found).expect("saved grants"),
+                json!({"items":[]})
+            );
             let allowed = finished(setup.spawn(scheduled, root))
                 .await
                 .expect("automatic lookup");
@@ -524,6 +557,13 @@ async fn catalog_cannot_borrow_another_bots_connection_or_node_grant() {
             let (other, _, _) = setup.chat_of("Other").await;
             let (node, mut link, mut provider) = reader(setup, &[other]).await;
             let empty = json!({"entries":[],"next":null});
+            let search = format!("/secrets {}", json!({"op":"search","origin":SITE}));
+            let matches = async || {
+                let text = setup.execute(&search).await.expect("site search");
+                private_free(&text);
+                serde_json::from_str::<Value>(&text).expect("site metadata")
+            };
+            assert_eq!(matches().await, json!({"items":[]}));
             assert_eq!(lookup(setup, json!({})).await, Ok(empty.clone()));
             assert_eq!(
                 lookup(setup, json!({"provider_id":provider["id"]})).await,
@@ -549,11 +589,16 @@ async fn catalog_cannot_borrow_another_bots_connection_or_node_grant() {
             assert_eq!(result, Err(Fault::Forbidden));
             assert_eq!(lookup(setup, json!({})).await, Ok(empty));
             assert_eq!(lookup(setup, args.clone()).await, Err(Fault::Forbidden));
+            assert_eq!(matches().await, json!({"items":[]}));
 
             assign(setup, node, MCP, Value::Null).await;
             drop(link);
             wait_for_reader(node, false, async || device(setup, VAULT, None).await).await;
             assert_eq!(lookup(setup, args).await, Err(Fault::Unavailable));
+            assert_eq!(
+                matches().await,
+                json!({"items":[], "one_password_unavailable":true})
+            );
             device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
             assert_eq!(lookup(setup, json!({})).await, Err(Fault::Forbidden));
         },

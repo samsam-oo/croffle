@@ -2,6 +2,7 @@
 //! call, never via the log. The workspace registry holds only form metadata and
 //! a single-use sender. Dropping the turn drops the registration and receiver.
 
+use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -103,6 +104,44 @@ impl Caller {
         tx.commit().await?;
         Ok(source)
     }
+
+    /// Each pending choice is pinned to one connection revision. Recheck its
+    /// grants once per revision, never contacting a reader during polling.
+    async fn visible<'a>(
+        &self,
+        pool: &PgPool,
+        device: i64,
+        logins: &'a vault::Logins,
+    ) -> Result<Vec<&'a Item>, Fault> {
+        Auth::new(pool.clone()).active().await?;
+        let mut tx = pool.begin().await?;
+        schedule::lock_devices(&mut tx, &[self.device, device]).await?;
+        let mut allowed = HashMap::new();
+        let mut items = Vec::new();
+        for login in &logins.entries {
+            let revision = login.item.provider.as_deref().ok_or(Fault::Unavailable)?;
+            let granted = match allowed.entry(revision) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let granted = match login.recheck(&mut tx, self.bot).await {
+                        Ok(()) => true,
+                        Err(Fault::Conflict | Fault::Forbidden | Fault::Unauthorized) => false,
+                        Err(fault) => return Err(fault),
+                    };
+                    *entry.insert(granted)
+                }
+            };
+            if granted {
+                items.push(&login.item);
+            }
+        }
+        vault::require_unlocked(&mut tx, self.epoch).await?;
+        if self.lock_turn(&mut tx).await? != Source::User {
+            return Err(Fault::Forbidden);
+        }
+        tx.commit().await?;
+        Ok(items)
+    }
 }
 
 /// A protected default profile has the same private-turn boundary as
@@ -181,7 +220,9 @@ impl Form {
             || title.is_empty()
             || title.chars().count() > 120
             || title.chars().any(char::is_control)
-            || (item_id.is_some() && allow_save)
+            || item_id
+                .as_ref()
+                .is_some_and(|id| allow_save || id.starts_with("op:"))
         {
             return Err(Fault::Invalid);
         }
@@ -252,9 +293,14 @@ impl Drop for Inputs {
     }
 }
 
+enum Selection {
+    Saved(String),
+    Login(Box<vault::Login>),
+}
+
 enum Decision {
     Enter { values: Values, save: bool },
-    Use(String),
+    Use(Selection),
 }
 
 enum Permission {
@@ -295,6 +341,7 @@ enum Answer {
 impl Form {
     fn decision(
         &self,
+        logins: &[vault::Login],
         values: Option<Values>,
         item_id: Option<String>,
         save: bool,
@@ -311,7 +358,14 @@ impl Form {
                 values.check(&self.fields, vault::MAX_TOTAL)?;
                 Ok(Decision::Enter { values, save })
             }
-            (None, Some(id)) => Ok(Decision::Use(id)),
+            (None, Some(id)) if id.starts_with("op:") => {
+                let login = logins
+                    .iter()
+                    .find(|login| login.item.id == id)
+                    .ok_or(Fault::Invalid)?;
+                Ok(Decision::Use(Selection::Login(Box::new(login.clone()))))
+            }
+            (None, Some(id)) => Ok(Decision::Use(Selection::Saved(id))),
             _ => Err(Fault::Invalid),
         }
     }
@@ -320,6 +374,7 @@ impl Form {
 struct Card {
     id: String,
     form: Arc<Form>,
+    logins: vault::Logins,
     deadline: Instant,
 }
 
@@ -358,6 +413,7 @@ impl Pending {
     fn open(
         &self,
         form: Arc<Form>,
+        logins: vault::Logins,
         send: oneshot::Sender<Reply>,
     ) -> Result<Registration<'_>, Fault> {
         let mut random = [0; 16];
@@ -366,6 +422,7 @@ impl Pending {
         let card = Arc::new(Card {
             id,
             form,
+            logins,
             deadline: Instant::now() + WAIT,
         });
         let mut entries = self.lock();
@@ -404,9 +461,15 @@ impl Pending {
         Ok(entries.swap_remove(index).send)
     }
 
-    async fn wait(&self, pool: &PgPool, form: Arc<Form>) -> Result<Option<Reply>, Fault> {
+    async fn wait(
+        &self,
+        pool: &PgPool,
+        form: Arc<Form>,
+        logins: vault::Logins,
+    ) -> Result<Option<Reply>, Fault> {
         let (sender, mut receiver) = oneshot::channel();
         let caller = form.caller;
+        Auth::new(pool.clone()).active().await?;
         // Publish under the epoch lock so a concurrent emergency lock
         // either blocks registration or sees it in cancel_all().
         let mut tx = pool.begin().await?;
@@ -414,7 +477,7 @@ impl Pending {
         if caller.lock_turn(&mut tx).await? != Source::User {
             return Err(Fault::Forbidden);
         }
-        let registration = self.open(form, sender)?;
+        let registration = self.open(form, logins, sender)?;
         tx.commit().await?;
         loop {
             tokio::select! {
@@ -438,6 +501,17 @@ struct Targeted<'a> {
     target: &'a str,
 }
 
+struct Items<'a> {
+    saved: Vec<Item>,
+    live: Vec<&'a Item>,
+}
+
+impl Serialize for Items<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.saved.iter().chain(self.live.iter().copied()))
+    }
+}
+
 #[derive(Serialize)]
 struct View<'a> {
     id: &'a str,
@@ -448,7 +522,9 @@ struct View<'a> {
     fields: Vec<Targeted<'a>>,
     allow_save: bool,
     item_id: Option<&'a str>,
-    items: Vec<Item>,
+    items: Items<'a>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    one_password_unavailable: bool,
 }
 
 #[derive(Serialize)]
@@ -466,22 +542,21 @@ async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
     let mut requests = Vec::new();
     for card in &cards {
         let form = &card.form;
-        match form.caller.live(&state.pool, device).await {
-            Ok(Source::User) => {}
-            Err(Fault::Conflict | Fault::Forbidden | Fault::Unauthorized)
-            | Ok(Source::Schedule) => continue,
-            Err(fault) => return Err(fault),
-        }
-        let mut items = match form.items(&state.pool).await {
+        let mut saved = match form.items(&state.pool).await {
             Ok(items) => items,
             Err(Fault::Conflict | Fault::Forbidden) => continue,
+            Err(fault) => return Err(fault),
+        };
+        let live = match form.caller.visible(&state.pool, device, &card.logins).await {
+            Ok(items) => items,
+            Err(Fault::Conflict | Fault::Forbidden | Fault::Unauthorized) => continue,
             Err(fault) => return Err(fault),
         };
         if pending.find(&card.id).is_err() {
             continue;
         }
         // Prefer the narrowest match, never choose an account for the user.
-        items.sort_by_key(|item| item.fields.len());
+        saved.sort_by_key(|item| item.fields.len());
         let fields: Vec<_> = form
             .fields
             .iter()
@@ -497,7 +572,8 @@ async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
             fields,
             allow_save: form.allow_save,
             item_id: form.item_id.as_deref(),
-            items,
+            items: Items { saved, live },
+            one_password_unavailable: card.logins.unavailable,
         });
     }
     Ok(api::respond(StatusCode::OK, &Listing { requests }))
@@ -533,8 +609,8 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
             } => {
                 let card = pending.find(&id)?;
                 let form = &card.form;
-                let decision = form.decision(values, item_id, save, once)?;
-                if let Decision::Use(id) = &decision
+                let decision = form.decision(&card.logins.entries, values, item_id, save, once)?;
+                if let Decision::Use(Selection::Saved(id)) = &decision
                     && !form
                         .items(&state.pool)
                         .await?
@@ -552,8 +628,17 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
             }
         };
         let mut tx = state.pool.begin().await?;
-        card.form.caller.lock(&mut tx, device).await?;
-        if card.form.caller.lock_turn(&mut tx).await? != Source::User {
+        let caller = card.form.caller;
+        schedule::lock_devices(&mut tx, &[caller.device, device]).await?;
+        if let Reply::Submit(Submission {
+            decision: Decision::Use(Selection::Login(login)),
+            ..
+        }) = &reply
+        {
+            login.recheck(&mut tx, caller.bot).await?;
+        }
+        vault::require_unlocked(&mut tx, caller.epoch).await?;
+        if caller.lock_turn(&mut tx).await? != Source::User {
             return Err(Fault::Forbidden);
         }
         // Claim while the Vault epoch, both devices and the live session are
@@ -592,21 +677,81 @@ async fn search(
 ) -> Result<String, Fault> {
     vault::validate_origin(origin)?;
     allow_lookup(context, source).await?;
+    let logins = if source == Source::User {
+        vault::logins(
+            context.pool,
+            context.nodes,
+            caller.device,
+            caller.epoch,
+            caller.bot,
+            origin,
+            &[],
+        )
+        .await?
+    } else {
+        vault::Logins::default()
+    };
     let items = vault::eligible(context.pool, caller.bot, origin, caller.epoch).await?;
+    let live = if source == Source::User {
+        caller.visible(context.pool, caller.device, &logins).await?
+    } else {
+        Vec::new()
+    };
+    super::answer(search_result(
+        source,
+        items,
+        live,
+        logins.unavailable,
+        query,
+    ))
+}
+
+fn search_result(
+    source: Source,
+    items: Vec<Item>,
+    live: Vec<&Item>,
+    mut unavailable: bool,
+    query: &str,
+) -> Value {
     let query = query.trim().to_lowercase();
+    let matches = |item: &Item| query.is_empty() || item.name.to_lowercase().contains(&query);
     let mut result = Vec::new();
     for item in items {
         if source == Source::Schedule && item.approval != "auto" {
             continue;
         }
-        if !query.is_empty() && !item.name.to_lowercase().contains(&query) {
+        if !matches(&item) {
             continue;
         }
         result.push(
             json!({"id":item.id,"name":item.name,"fields":item.fields,"approval":item.approval}),
         );
     }
-    super::answer(json!({"items":result}))
+    let mut answer = json!({"items":Value::Array(result)});
+    if live.is_empty() && !unavailable {
+        return answer;
+    }
+    // Preserve saved results. Leave room for both optional keys, array
+    // delimiters and the partial-result flag even if the last name won't fit.
+    let mut room = super::MAX_DOC_ANSWER.saturating_sub(super::size(&answer).saturating_add(64));
+    let mut names = Vec::new();
+    for item in live.into_iter().filter(|item| matches(item)) {
+        let name = json!({"name":item.name});
+        let cost = super::size(&name).saturating_add(1);
+        if cost > room {
+            unavailable = true;
+            break;
+        }
+        room -= cost;
+        names.push(name);
+    }
+    if !names.is_empty() {
+        answer["one_password"] = Value::Array(names);
+    }
+    if unavailable {
+        answer["one_password_unavailable"] = Value::Bool(true);
+    }
+    answer
 }
 
 async fn submit(
@@ -639,36 +784,44 @@ async fn submit(
     let automatic = matches!(permission, Permission::Automatic(_));
     let (mut values, save, item) = match decision {
         Decision::Enter { values, save } => (values, save, None),
-        Decision::Use(id) => {
+        Decision::Use(selection) => {
             if !context.nodes.default_browser().await {
                 return Err(Fault::Unavailable);
             }
-            let values = if automatic {
-                vault::resolve_auto(
-                    pool,
-                    context.nodes,
-                    (device, form.caller.epoch),
-                    bot,
-                    &form.origin,
-                    &id,
-                    &form.fields,
-                )
-                .await?
-            } else {
-                vault::resolve(
-                    pool,
-                    context.nodes,
-                    (device, form.caller.epoch),
-                    bot,
-                    &form.origin,
-                    &id,
-                    &form.fields,
-                )
-                .await?
+            let values = match &selection {
+                Selection::Saved(id) if automatic => Values(
+                    vault::resolve_auto(
+                        pool,
+                        context.nodes,
+                        (device, form.caller.epoch),
+                        bot,
+                        &form.origin,
+                        id,
+                        &form.fields,
+                    )
+                    .await?,
+                ),
+                Selection::Saved(id) => Values(
+                    vault::resolve(
+                        pool,
+                        context.nodes,
+                        (device, form.caller.epoch),
+                        bot,
+                        &form.origin,
+                        id,
+                        &form.fields,
+                    )
+                    .await?,
+                ),
+                Selection::Login(_) if automatic => return Err(Fault::Forbidden),
+                Selection::Login(login) => {
+                    login
+                        .resolve(pool, context.nodes, device, form.caller.epoch, bot)
+                        .await?
+                }
             };
-            let values = Values(values);
             values.check(&form.fields, vault::MAX_TOTAL)?;
-            (values, false, Some(id))
+            (values, false, Some(selection))
         }
     };
     let mut inputs = Inputs(Vec::with_capacity(form.fields.len()));
@@ -698,7 +851,11 @@ async fn submit(
     }
     schedule::lock_devices(&mut tx, &[form.caller.device, device]).await?;
     let expires_at = match item {
-        Some(id) => vault::recheck(&mut tx, &id).await?,
+        Some(Selection::Saved(id)) => vault::recheck(&mut tx, &id).await?,
+        Some(Selection::Login(login)) => {
+            login.recheck(&mut tx, bot).await?;
+            None
+        }
         None => None,
     };
     vault::require_unlocked(&mut tx, form.caller.epoch).await?;
@@ -764,7 +921,8 @@ async fn request(
     let auto = if let Some(id) = &form.item_id {
         let items = form.items(context.pool).await?;
         let item = items.first().ok_or(Fault::Forbidden)?;
-        (form.automatic(item) && can_auto(context).await?).then(|| Decision::Use(id.clone()))
+        (form.automatic(item) && can_auto(context).await?)
+            .then(|| Decision::Use(Selection::Saved(id.clone())))
     } else {
         None
     };
@@ -782,10 +940,26 @@ async fn request(
             if !context.nodes.default_browser().await {
                 return Err(Fault::Unavailable);
             }
+            // Only a bound, interactive form can offer one-use selections.
+            // Keep them on this card, never on the bot's form or in Vault.
+            let logins = if form.item_id.is_none() {
+                vault::logins(
+                    context.pool,
+                    context.nodes,
+                    form.caller.device,
+                    form.caller.epoch,
+                    form.caller.bot,
+                    &form.origin,
+                    &form.fields,
+                )
+                .await?
+            } else {
+                vault::Logins::default()
+            };
             match context
                 .events
                 .secret_input()
-                .wait(context.pool, form.clone())
+                .wait(context.pool, form.clone(), logins)
                 .await?
             {
                 Some(Reply::Cancel) => return Ok("cancelled"),

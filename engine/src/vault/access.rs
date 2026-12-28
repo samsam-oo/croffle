@@ -207,18 +207,7 @@ impl Access<'_> {
                     reference,
                 )
                 .await?;
-                selected.0.insert(field.id.clone(), value);
-                // A provider must return a live OTP code, never a seed or
-                // otpauth URI. Never submit a seed to the relying party.
-                let value = &selected.0[&field.id];
-                total += value.len();
-                if total > values::MAX_TOTAL
-                    || (field.kind == "otp"
-                        && (!(6..=8).contains(&value.len())
-                            || !value.bytes().all(|b| b.is_ascii_digit())))
-                {
-                    return Err(Fault::Unavailable);
-                }
+                selected.insert_resolved(field, value, &mut total)?;
                 // Recheck after each call, before asking for any more.
                 // Both item and provider generations contribute to the ID.
                 let mut tx = store::authorized(self.pool, self.device).await?;

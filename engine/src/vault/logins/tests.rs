@@ -1,0 +1,161 @@
+use super::*;
+
+const VAULT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ITEM: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn field(id: &str, kind: &str) -> Field {
+    Field {
+        id: id.into(),
+        kind: kind.into(),
+        label: "Bot label".into(),
+    }
+}
+
+#[test]
+fn aliases_keep_form_ids_and_kinds_but_not_bot_labels() {
+    for (id, kind) in [
+        ("login", "text"),
+        ("UserName", "text"),
+        ("user", "text"),
+        ("email", "text"),
+        ("email", "email"),
+    ] {
+        let requested = [
+            field(id, kind),
+            field("pass", "password"),
+            field("code", "otp"),
+        ];
+        let fields = mapped(&requested).expect("supported Login");
+        for (source, target) in fields.iter().zip(&requested) {
+            assert_eq!(source.id, target.id);
+            assert_eq!(source.kind, target.kind);
+        }
+        assert_eq!(fields[0].label, "Username");
+        assert_eq!(fields[1].label, "Password");
+        assert_eq!(fields[2].label, "One-time code");
+    }
+}
+
+#[test]
+fn no_partial_mappings_or_duplicate_roles() {
+    let password = field("password", "password");
+    for other in [
+        field("notes", "text"),
+        field("token", "api_key"),
+        field("login", "concealed"),
+        field("confirm", "password"),
+    ] {
+        assert!(mapped(&[password.clone(), other]).is_none());
+    }
+    assert!(mapped(&[field("login", "text"), field("email", "email")]).is_none());
+    assert!(mapped(&[field("code", "otp"), field("other", "otp")]).is_none());
+}
+
+fn source(id: &str, kind: &str, label: &str) -> Choice {
+    let suffix = if kind == "otp" { "?attribute=otp" } else { "" };
+    Choice {
+        id: id.into(),
+        label: label.into(),
+        kind: Some(kind.into()),
+        reference: Some(format!("op://{VAULT}/{ITEM}/{id}{suffix}")),
+    }
+}
+
+#[test]
+fn only_top_level_standard_fields_and_one_generated_code() {
+    let mut listing = Listing {
+        entries: vec![
+            source("section/username", "text", "Username"),
+            source("other", "password", "Password"),
+            source("password", "concealed", "Password"),
+            source("code", "text", "One-time code"),
+        ],
+    };
+    assert!(Role::Username.reference(&listing).is_none());
+    assert!(Role::Password.reference(&listing).is_none());
+    assert!(Role::Otp.reference(&listing).is_none());
+    listing.entries.truncate(2);
+    listing.entries.extend([
+        source("username", "text", "Account"),
+        source("password", "password", "Sign in"),
+        source("section/totp", "otp", "Code"),
+    ]);
+    assert!(listing.valid(&Browse::Fields {
+        vault: VAULT.into(),
+        item: ITEM.into()
+    }));
+    assert_eq!(
+        Role::Username
+            .reference(&listing)
+            .expect("standard username"),
+        format!("op://{VAULT}/{ITEM}/username")
+    );
+    assert_eq!(
+        Role::Password
+            .reference(&listing)
+            .expect("standard password"),
+        format!("op://{VAULT}/{ITEM}/password")
+    );
+    assert_eq!(
+        Role::Otp.reference(&listing).expect("generated code"),
+        format!("op://{VAULT}/{ITEM}/section/totp?attribute=otp")
+    );
+    listing.entries.push(source("another", "otp", "Backup"));
+    assert!(Role::Otp.reference(&listing).is_none());
+}
+
+#[test]
+fn provider_codes_are_not_seeds_or_uris() {
+    let code = field("code", "otp");
+    for value in ["012345", "12345678"] {
+        assert_eq!(
+            Values::default().insert_resolved(&code, value.into(), &mut 0),
+            Ok(())
+        );
+    }
+    for value in ["12345", "123456789", "ABCDEF", "otpauth://totp/Example"] {
+        assert_eq!(
+            Values::default().insert_resolved(&code, value.into(), &mut 0),
+            Err(Fault::Unavailable)
+        );
+    }
+}
+
+fn choice(item: &str, version: u64, title: &str) -> Choice {
+    Choice {
+        id: format!("{VAULT}/{item}/{version}"),
+        label: title.into(),
+        reference: None,
+        kind: None,
+    }
+}
+
+#[test]
+fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
+    let fields = [field("pass", "password")];
+    let login = Login::new(
+        choice(ITEM, 3, "Example"),
+        "revision",
+        "Work",
+        "https://example.com",
+        7,
+        &fields,
+    )
+    .expect("login");
+    let public = serde_json::to_string(&login.item).expect("view");
+    assert!(login.item.id.starts_with("op:"));
+    assert!(!public.contains(&format!("{VAULT}/{ITEM}")));
+    assert_eq!(login.item.name, "Example · Work");
+    assert!(!crate::vault::permitted(&login.item, &fields, true));
+    assert_eq!(login.revision(8), Err(Fault::Forbidden));
+    let confirm = |entries| login.confirm(Listing { entries });
+    assert_eq!(confirm(vec![choice(ITEM, 3, "Example")]), Ok(()));
+    assert_eq!(confirm(vec![]), Err(Fault::Conflict));
+    for other in [
+        choice(ITEM, 3, "Renamed"),
+        choice(ITEM, 4, "Example"),
+        choice(VAULT, 3, "Example"),
+    ] {
+        assert_eq!(confirm(vec![other]), Err(Fault::Conflict));
+    }
+}

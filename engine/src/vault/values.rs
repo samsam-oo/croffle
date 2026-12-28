@@ -57,6 +57,25 @@ impl Values {
         check(fields, &self.0, limit)
     }
 
+    /// Take ownership before checking so even a rejected value gets wiped.
+    /// A provider must return a live code, never a seed or otpauth URI.
+    pub(super) fn insert_resolved(
+        &mut self,
+        field: &Field,
+        value: String,
+        total: &mut usize,
+    ) -> Result<(), Fault> {
+        let value = self.0.entry(field.id.clone()).or_insert(value);
+        *total += value.len();
+        if *total > MAX_TOTAL
+            || (field.kind == "otp"
+                && (!(6..=8).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_digit())))
+        {
+            return Err(Fault::Unavailable);
+        }
+        Ok(())
+    }
+
     pub(super) fn complete(&self, fields: &[Field]) -> bool {
         fields.iter().all(|field| self.0.contains_key(&field.id))
     }

@@ -128,7 +128,7 @@ pub(super) fn parse<T: DeserializeOwned>(metadata: &str) -> Result<T, Fault> {
     serde_json::from_str(metadata).map_err(|_| Fault::Unavailable)
 }
 
-fn random<const N: usize>() -> Result<String, Fault> {
+pub(super) fn random<const N: usize>() -> Result<String, Fault> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|_| Fault::Unavailable)?;
     Ok(hex::encode(bytes))

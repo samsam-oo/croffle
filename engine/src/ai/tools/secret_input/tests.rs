@@ -47,32 +47,32 @@ fn save_requires_both_consents_and_never_copies_a_saved_item() {
     };
     let one_shot = form("password", allow_save);
     assert!(matches!(
-        one_shot.decision(Some(values()), None, true, false),
+        one_shot.decision(&[], Some(values()), None, true, false),
         Err(Fault::Invalid)
     ));
     assert!(matches!(
-        one_shot.decision(Some(values()), None, false, false),
+        one_shot.decision(&[], Some(values()), None, false, false),
         Ok(Decision::Enter { save: false, .. })
     ));
     let reusable = form("password", true);
     assert!(matches!(
-        reusable.decision(Some(values()), None, true, false),
+        reusable.decision(&[], Some(values()), None, true, false),
         Ok(Decision::Enter { save: true, .. })
     ));
     assert!(matches!(
-        reusable.decision(Some(values()), None, false, false),
+        reusable.decision(&[], Some(values()), None, false, false),
         Ok(Decision::Enter { save: false, .. })
     ));
     assert!(matches!(
-        reusable.decision(None, Some("saved".into()), true, true),
+        reusable.decision(&[], None, Some("saved".into()), true, true),
         Err(Fault::Invalid)
     ));
     assert!(matches!(
-        reusable.decision(Some(values()), Some("saved".into()), false, true),
+        reusable.decision(&[], Some(values()), Some("saved".into()), false, true),
         Err(Fault::Invalid)
     ));
     assert!(matches!(
-        form("otp", true).decision(Some(values()), None, true, false),
+        form("otp", true).decision(&[], Some(values()), None, true, false),
         Err(Fault::Invalid)
     ));
 }
@@ -94,11 +94,11 @@ fn automatic_use_requires_an_explicit_item_and_no_mapped_targets() {
     form.item_id = Some(item.id.clone());
     assert!(form.automatic(&item));
     assert!(matches!(
-        form.decision(None, Some("other".into()), false, true),
+        form.decision(&[], None, Some("other".into()), false, true),
         Err(Fault::Invalid)
     ));
     assert!(matches!(
-        form.decision(Some(values()), None, false, false),
+        form.decision(&[], Some(values()), None, false, false),
         Err(Fault::Invalid)
     ));
     item.approval = "ask".into();
@@ -150,7 +150,7 @@ fn model_cannot_supply_values_or_ambiguous_targets() {
     let mut extra = values();
     extra.0.insert("extra".into(), "example".into());
     assert!(matches!(
-        form("password", false).decision(Some(extra), None, false, false),
+        form("password", false).decision(&[], Some(extra), None, false, false),
         Err(Fault::Invalid)
     ));
 }
@@ -159,17 +159,64 @@ fn model_cannot_supply_values_or_ambiguous_targets() {
 fn saved_item_needs_one_use_consent_and_manual_entry_cannot_reuse_it() {
     let form = form("password", true);
     assert!(matches!(
-        form.decision(None, Some("saved".into()), false, false),
+        form.decision(&[], None, Some("saved".into()), false, false),
         Err(Fault::Invalid)
     ));
     assert!(matches!(
-        form.decision(Some(values()), None, false, true),
+        form.decision(&[], Some(values()), None, false, true),
         Err(Fault::Invalid)
     ));
     assert!(matches!(
-        form.decision(None, Some("saved".into()), false, true),
-        Ok(Decision::Use(id)) if id == "saved"
+        form.decision(&[], None, Some("saved".into()), false, true),
+        Ok(Decision::Use(Selection::Saved(id))) if id == "saved"
     ));
+}
+
+#[test]
+fn live_choices_cannot_be_named_by_the_bot_or_replayed_on_another_card() {
+    let id = "op:other-card";
+    assert!(matches!(
+        Form::new(
+            CALLER,
+            ORIGIN.into(),
+            "Sign in".into(),
+            vec![input("password")],
+            false,
+            Some(id.into())
+        ),
+        Err(Fault::Invalid)
+    ));
+    let form = form("password", true);
+    assert!(matches!(
+        form.decision(&[], None, Some(id.into()), false, true),
+        Err(Fault::Invalid)
+    ));
+}
+
+#[test]
+fn search_filters_live_names_without_disclosing_selectors_or_field_metadata() {
+    let login = Item {
+        id: "op:private".into(),
+        name: "Work · Team".into(),
+        fields: form("password", false).fields,
+        origin: ORIGIN.into(),
+        approval: "ask".into(),
+        bots: vec![CALLER.bot],
+        expires_at: None,
+        provider: Some("revision".into()),
+    };
+    assert_eq!(
+        search_result(Source::User, vec![], vec![&login], true, " wORK "),
+        json!({"items":[], "one_password":[{"name":"Work · Team"}], "one_password_unavailable":true})
+    );
+    assert_eq!(
+        search_result(Source::User, vec![], vec![&login], false, "private"),
+        json!({"items":[]})
+    );
+    let partial = search_result(Source::User, vec![], vec![&login; 2048], false, "");
+    assert_eq!(partial["one_password_unavailable"], true);
+    assert_eq!(partial["one_password"][0], json!({"name":"Work · Team"}));
+    assert!(super::super::answer(partial).is_ok());
 }
 
 #[test]
@@ -224,7 +271,9 @@ fn claim_is_single_use_workspace_local_and_bound_to_the_waiting_call() {
     let pending = Pending::default();
     let form = Arc::new(form("text", false));
     let (send, mut rx) = oneshot::channel();
-    let registration = pending.open(form.clone(), send).expect("pending");
+    let registration = pending
+        .open(form.clone(), vault::Logins::default(), send)
+        .expect("pending");
     let card = &registration.card;
     assert!(matches!(
         Pending::default().claim(card),
@@ -235,7 +284,9 @@ fn claim_is_single_use_workspace_local_and_bound_to_the_waiting_call() {
     assert!(sender.send(Reply::Cancel).is_ok());
     assert!(matches!(rx.try_recv(), Ok(Reply::Cancel)));
     let (send, mut rx) = oneshot::channel();
-    let next = pending.open(form, send).expect("next");
+    let next = pending
+        .open(form, vault::Logins::default(), send)
+        .expect("next");
     let stale = next.card.clone();
     drop(next);
     assert!(matches!(pending.claim(&stale), Err(Fault::Conflict)));
@@ -253,7 +304,12 @@ fn emergency_lock_closes_all_waiters_but_not_another_workspace() {
         let mut form = form("password", false);
         form.caller.turn = turn;
         let (send, rx) = oneshot::channel();
-        (registry.open(Arc::new(form), send).expect("form"), rx)
+        (
+            registry
+                .open(Arc::new(form), vault::Logins::default(), send)
+                .expect("form"),
+            rx,
+        )
     }
     let (first, mut a) = open(&pending, 1);
     let (second, mut b) = open(&pending, 2);
@@ -276,6 +332,7 @@ fn emergency_lock_closes_all_waiters_but_not_another_workspace() {
 fn expired_card_cannot_be_claimed_before_waiter_wakes() {
     let card = Arc::new(Card {
         id: "old".into(),
+        logins: vault::Logins::default(),
         form: Arc::new(form("text", false)),
         deadline: Instant::now(),
     });

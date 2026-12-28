@@ -42,7 +42,7 @@ impl Catalog<'_> {
 
 // Discover grants, not availability. Neither the sealed configuration nor a
 // live node connection is needed to list the bot's authorized connections.
-async fn connections(
+pub(super) async fn connections(
     pool: &PgPool,
     nodes: &Hub,
     device: i64,

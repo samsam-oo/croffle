@@ -178,6 +178,29 @@ fn node_listing(raw: String, config: &Config, browse: &Browse) -> Result<Listing
     Ok(listing)
 }
 
+/// Pin a 1Password revision under the caller's shared Vault lock. A bot may
+/// not borrow another bot's node grant, even on a shared connection.
+pub(super) async fn connection(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+    requesting_bot: Option<i64>,
+) -> Result<(Entry, Provider), Fault> {
+    let row = Entry::get(tx, "provider", id).await?;
+    let provider: Provider = row.parse()?;
+    if provider.kind != "op" {
+        return Err(Fault::Invalid);
+    }
+    if let Some(bot) = requesting_bot {
+        if !provider.bots.contains(&bot) {
+            return Err(Fault::Forbidden);
+        }
+        if let Some(node) = provider.node {
+            granted_bot(tx, node, &[bot]).await?;
+        }
+    }
+    Ok((row, provider))
+}
+
 pub(super) async fn browse(
     pool: &PgPool,
     nodes: &Hub,
@@ -194,21 +217,7 @@ pub(super) async fn browse(
     auth.check(device, Kind::Device).await?;
     let (mut tx, files) = store::reader(pool, device).await?;
     super::require_unlocked(&mut tx, epoch).await?;
-    let row = Entry::get(&mut tx, "provider", id).await?;
-    let provider: Provider = row.parse()?;
-    if provider.kind != "op" {
-        return Err(Fault::Invalid);
-    }
-    // A bot may not borrow another bot's node grant, even on a shared
-    // connection. Check before opening credentials or revealing availability.
-    if let Some(bot) = requesting_bot {
-        if !provider.bots.contains(&bot) {
-            return Err(Fault::Forbidden);
-        }
-        if let Some(node) = provider.node {
-            granted_bot(&mut tx, node, &[bot]).await?;
-        }
-    }
+    let (row, provider) = connection(&mut tx, id, requesting_bot).await?;
     let config = row.open(&files)?;
     drop(files);
     let link = match target(nodes, &provider, &config.0).ok_or(Fault::Unavailable)? {

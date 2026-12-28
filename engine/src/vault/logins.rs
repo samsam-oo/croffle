@@ -1,0 +1,295 @@
+//! Live 1Password choices for one request. List only at discovery; inspect
+//! fields and resolve values only for the Login the paired user chose.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use croffle_provider::{Browse, Choice, Listing};
+use futures_util::{StreamExt, stream};
+use sqlx::{PgPool, Postgres, Transaction};
+
+use super::{Field, Item, MAX_ITEMS, Values, catalog, providers, store};
+use crate::{Fault, nodes::Hub};
+
+#[derive(Default)]
+pub(crate) struct Logins {
+    pub entries: Vec<Login>,
+    pub unavailable: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct Login {
+    pub item: Item,
+    // Only the request-local random ID in `item` can be sent back as a choice.
+    locator: String,
+    title: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Username,
+    Password,
+    Otp,
+}
+
+impl Role {
+    fn requested(field: &Field) -> Option<Self> {
+        match field.kind.as_str() {
+            "email" => Some(Self::Username),
+            "text"
+                if ["username", "email", "user", "login"]
+                    .iter()
+                    .any(|id| field.id.eq_ignore_ascii_case(id)) =>
+            {
+                Some(Self::Username)
+            }
+            "password" => Some(Self::Password),
+            "otp" => Some(Self::Otp),
+            _ => None,
+        }
+    }
+
+    // Only standard top-level Login fields, never a custom field with the
+    // same label. OTPs can be in sections, but must be unambiguous. Fields
+    // validation binds the reference to the requested vault/item/field and
+    // requires ?attribute=otp for a code.
+    fn reference(self, listing: &Listing) -> Option<&str> {
+        let mut matches = listing.entries.iter().filter(|row| match self {
+            Self::Username => {
+                row.id == "username" && matches!(row.kind.as_deref(), Some("text" | "email"))
+            }
+            Self::Password => row.id == "password" && row.kind.as_deref() == Some("password"),
+            Self::Otp => row.kind.as_deref() == Some("otp"),
+        });
+        let reference = matches.next()?.reference.as_deref()?;
+        matches.next().is_none().then_some(reference)
+    }
+}
+
+fn mapped(fields: &[Field]) -> Option<Vec<Field>> {
+    let mut mapped = Vec::with_capacity(fields.len());
+    for (index, field) in fields.iter().enumerate() {
+        let role = Role::requested(field)?;
+        if fields[..index]
+            .iter()
+            .any(|f| Role::requested(f) == Some(role))
+        {
+            return None;
+        }
+        let label = match role {
+            Role::Username => "Username",
+            Role::Password => "Password",
+            Role::Otp => "One-time code",
+        };
+        mapped.push(Field {
+            id: field.id.clone(),
+            kind: field.kind.clone(),
+            label: label.into(),
+        });
+    }
+    Some(mapped)
+}
+
+/// Empty fields are a metadata search, never a grant to resolve an item.
+pub(crate) async fn logins(
+    pool: &PgPool,
+    nodes: &Hub,
+    device: i64,
+    epoch: i64,
+    bot: i64,
+    origin: &str,
+    fields: &[Field],
+) -> Result<Logins, Fault> {
+    super::validate_origin(origin)?;
+    if !fields.is_empty() {
+        super::validate_fields(fields)?;
+    }
+    let mut result = Logins::default();
+    let Some(fields) = mapped(fields) else {
+        return Ok(result);
+    };
+    let connections = catalog::connections(pool, nodes, device, epoch, bot).await?;
+    if connections.is_empty() {
+        return Ok(result);
+    }
+
+    // Share one reader deadline across all connections. Don't let a slow
+    // reader hide a successful one or indefinitely delay manual entry.
+    let query = &Browse::Logins {
+        origin: origin.into(),
+    };
+    let mut found = BTreeMap::new();
+    let discover = async {
+        let mut calls = stream::iter(connections)
+            .map(|(id, _)| async move {
+                let listing =
+                    providers::browse(pool, nodes, device, epoch, Some(bot), &id, query).await;
+                (id, listing)
+            })
+            .buffer_unordered(4);
+        while let Some((id, listing)) = calls.next().await {
+            match listing {
+                Ok(listing) => {
+                    found.insert(id, listing.entries);
+                }
+                Err(_) => result.unavailable = true,
+            }
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(15), discover)
+        .await
+        .is_err()
+    {
+        result.unavailable = true;
+    }
+
+    // Earlier successes may have been revoked while another reader ran.
+    // Recheck the device, epoch and all grants together in connection order.
+    for (revision, name) in catalog::connections(pool, nodes, device, epoch, bot).await? {
+        let Some(entries) = found.remove(&revision) else {
+            continue;
+        };
+        for choice in entries {
+            if !fields.is_empty() && result.entries.len() == MAX_ITEMS as usize {
+                result.unavailable = true;
+                return Ok(result);
+            }
+            result
+                .entries
+                .push(Login::new(choice, &revision, &name, origin, bot, &fields)?);
+        }
+    }
+    Ok(result)
+}
+
+impl Login {
+    fn new(
+        choice: Choice,
+        revision: &str,
+        connection: &str,
+        origin: &str,
+        bot: i64,
+        fields: &[Field],
+    ) -> Result<Self, Fault> {
+        Ok(Self {
+            item: Item {
+                id: format!("op:{}", store::random::<16>()?),
+                name: format!("{} · {connection}", choice.label),
+                origin: origin.into(),
+                fields: fields.to_vec(),
+                bots: vec![bot],
+                approval: "ask".into(),
+                expires_at: None,
+                provider: Some(revision.into()),
+            },
+            locator: choice.id,
+            title: choice.label,
+        })
+    }
+
+    fn revision(&self, bot: i64) -> Result<&str, Fault> {
+        if !self.item.bots.contains(&bot) {
+            return Err(Fault::Forbidden);
+        }
+        self.item.provider.as_deref().ok_or(Fault::Invalid)
+    }
+
+    /// Polls and dispatch pin device and epoch in the caller's transaction.
+    /// Recheck grants only, without polling the external account.
+    pub(crate) async fn recheck(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bot: i64,
+    ) -> Result<(), Fault> {
+        let revision = self.revision(bot)?;
+        store::shared(tx).await?;
+        providers::connection(tx, revision, Some(bot)).await?;
+        Ok(())
+    }
+
+    fn confirm(&self, listing: Listing) -> Result<(), Fault> {
+        if listing
+            .entries
+            .iter()
+            .any(|row| row.id == self.locator && row.label == self.title)
+        {
+            Ok(())
+        } else {
+            Err(Fault::Conflict)
+        }
+    }
+
+    pub(crate) async fn resolve(
+        &self,
+        pool: &PgPool,
+        nodes: &Hub,
+        device: i64,
+        epoch: i64,
+        bot: i64,
+    ) -> Result<Values, Fault> {
+        let revision = self.revision(bot)?;
+        let fields = &self.item.fields;
+        if fields.is_empty() {
+            return Err(Fault::Forbidden);
+        }
+        let query = Browse::Logins {
+            origin: self.item.origin.clone(),
+        };
+        let list = || providers::browse(pool, nodes, device, epoch, Some(bot), revision, &query);
+        self.confirm(list().await?)?;
+        // The validated locator is vault ID / item ID / positive version.
+        let (vault, rest) = self.locator.split_once('/').ok_or(Fault::Unavailable)?;
+        let (item, _) = rest.split_once('/').ok_or(Fault::Unavailable)?;
+        let details = Browse::Fields {
+            vault: vault.into(),
+            item: item.into(),
+        };
+        let listing =
+            providers::browse(pool, nodes, device, epoch, Some(bot), revision, &details).await?;
+        // Establish a complete mapping before requesting even one value.
+        let references = fields
+            .iter()
+            .map(|field| Role::requested(field)?.reference(&listing))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Fault::Unavailable)?;
+
+        let (mut tx, files) = store::reader(pool, device).await?;
+        super::require_unlocked(&mut tx, epoch).await?;
+        let (row, mut provider) = providers::connection(&mut tx, revision, Some(bot)).await?;
+        let config = row.open(&files)?;
+        // As for saved links, attribute reader outcomes to the public revision.
+        revision.clone_into(&mut provider.id);
+        drop(files);
+        tx.commit().await?;
+
+        let mut selected = Values::default();
+        let mut total = 0;
+        for (index, (field, reference)) in fields.iter().zip(references).enumerate() {
+            if index != 0 {
+                let mut tx = store::authorized(pool, device).await?;
+                super::require_unlocked(&mut tx, epoch).await?;
+                providers::connection(&mut tx, revision, Some(bot)).await?;
+                tx.commit().await?;
+            }
+            let value = providers::resolve(
+                pool,
+                nodes,
+                (device, epoch),
+                bot,
+                &provider,
+                &config.0,
+                reference,
+            )
+            .await?;
+            selected.insert_resolved(field, value, &mut total)?;
+        }
+        drop(config);
+        // A reference names a field, not a version. Discard all values if
+        // the Login changed or ceased matching this origin during the reads.
+        self.confirm(list().await?)?;
+        Ok(selected)
+    }
+}
+
+#[cfg(test)]
+mod tests;

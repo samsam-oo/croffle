@@ -20,6 +20,7 @@ mod access;
 mod catalog;
 mod control;
 mod keys;
+mod logins;
 pub(crate) mod providers;
 mod store;
 mod values;
@@ -27,6 +28,7 @@ mod values;
 pub(crate) use access::{check_expiry, eligible, permitted, recheck, resolve, resolve_auto};
 pub(crate) use catalog::{Catalog, catalog};
 pub(crate) use control::{require_unlocked, unlocked};
+pub(crate) use logins::{Login, Logins, logins};
 pub(crate) use store::check_files;
 use store::{Entry, Writer};
 pub(crate) use values::{MAX_TOTAL, Values};
@@ -271,6 +273,10 @@ async fn writable(pool: &PgPool, device: i64, epoch: i64) -> Result<Writer, Faul
 async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>, Fault> {
     match op {
         Op::BrowseProvider { epoch, id, browse } => {
+            // A live Login locator belongs to the engine, not the browse API.
+            if matches!(browse, Browse::Logins { .. }) {
+                return Err(Fault::Invalid);
+            }
             return providers::browse(&state.pool, &state.nodes, device, epoch, None, &id, &browse)
                 .await
                 .map(Some);
