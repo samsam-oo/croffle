@@ -507,6 +507,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0256](adr/0256-new-bot-page.md) | New bot page | proposed; separate setup from import review on one workspace page. Amends 0092 and extends 0201 |
 | [0257](adr/0257-onepassword-usernames-and-item-edits.md) | 1Password usernames and item edits | proposed; show Login usernames to paired users and authorized bots. Only paired users edit originals after checking for passkeys. Amends 0240, 0243 and 0244 |
 | [0258](adr/0258-direct-secure-fill.md) | Direct secure fill | proposed; fill visible editable fields in the top HTTPS page, including JavaScript sign-ins. Keep the separate private POST. Amends 0237 and 0248 |
+| [0259](adr/0259-one-time-login-for-another-site.md) | One-time login for another site | proposed; only a paired user can choose a nonmatching login and confirm one fill or POST. Amends 0237, 0244, 0245, 0248 and 0258 |
 
 ## Adding an ADR
 

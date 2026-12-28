@@ -33,8 +33,9 @@
   [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md),
   [ADR 0245](adr/0245-live-dashlane-logins.md),
   [ADR 0248](adr/0248-automatic-secure-login.md),
-  [ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md) and
-  [ADR 0258](adr/0258-direct-secure-fill.md),
+  [ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md),
+  [ADR 0258](adr/0258-direct-secure-fill.md) and
+  [ADR 0259](adr/0259-one-time-login-for-another-site.md),
   and for `/manage` in
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
   permission per bot in
@@ -1982,6 +1983,18 @@ references or example values. For example:
   the engine rejects saving. `true` permits opt-in for manual entries
   only. Mark codes as `otp`: those fields are excluded. Saving after
   a fill or submission creates an Ask item for this bot and origin.
+- If the user wants to choose, asks for a login saved for another site
+  or the requested login isn't listed, add `"choose_login":true` to
+  `request` and omit `item_id`. This opens the ordinary interactive form
+  even on Auto with one exact match. Only in a private direct user turn,
+  never on schedules. Keep the **actual** page's exact HTTPS origin and
+  fresh targets, not a saved or guessed website. Repeat for each new
+  sign-in step that needs a choice, not to retry a refusal.
+  In any pending form without a specified item, only the paired user
+  can [look up other logins](security.md#vault-and-secure-forms), choose
+  one and separately confirm one fill or POST. The flag doesn't perform
+  that lookup or grant access. No alternate list goes to the bot, no
+  saving, no change to exact matching for search or automatic use.
 - An explicit `item_id` locks the request to that revision; no manual
   entry or `allow_save:true`. Automatic saved use requires Auto on the
   item and the bot's Computer use approval. Each field ID must equal

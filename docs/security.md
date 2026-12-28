@@ -629,8 +629,9 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0246](adr/0246-vault-over-local-http.md),
 [ADR 0247](adr/0247-vault-readers-per-workspace.md),
 [ADR 0248](adr/0248-automatic-secure-login.md),
-[ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md) and
-[ADR 0258](adr/0258-direct-secure-fill.md) (all proposed)
+[ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md),
+[ADR 0258](adr/0258-direct-secure-fill.md) and
+[ADR 0259](adr/0259-one-time-login-for-another-site.md) (all proposed)
 
 - **Device transport.** Prefer HTTPS. HTTP is allowed only for a local
   client address under [ingress](#implementation-boundaries): loopback,
@@ -647,16 +648,16 @@ rules are in the [implementation table](#implementation-boundaries).
   entries, item replacements and provider credentials. Dashlane service
   device keys include the master password. Encryption at rest doesn't
   protect this hop.
-  Saved site origins, live login matches and secure form destinations
-  still require HTTPS and exact origin matching.
+  Website destinations must still match the current page's exact HTTPS
+  origin, even when the user chooses a login saved for another site.
 - **Device access.** Use an active paired device in the right workspace.
-  The usual `Host` and `Origin` checks apply. No queries; responses use
+  The usual `Host` and `Origin` checks apply. No URL queries; responses use
   `no-store`. `GET` and `POST /api/vault` list or change items and
   providers. They don't return provider credentials, references or field
   values except [1Password Login usernames](#browsing-1password).
   `GET` and `POST /api/vault/requests` list pending forms
-  and accept a decision by ID. Both POST limits are 256 KiB. None of
-  these routes is a bot tool.
+  and allow a separate lookup or decision by ID. Both POST limits are
+  256 KiB. None of these routes is a bot tool.
 - **Upgrade.** Migration `0120` drops the Vault passkey registrations
   and advances the Vault epoch for previously enrolled workspaces.
   There's no extra verification step, even for unlocking, rotating the
@@ -674,7 +675,9 @@ rules are in the [implementation table](#implementation-boundaries).
   If you named a custom reader `dcli`, [move it to a new kind](#browsing-dashlane)
   before upgrading. Update the engine, browser service and web client
   together, then the standalone reader nodes. Older engines can reject
-  new listing fields. Older clients can't approve direct fills.
+  new listing fields. Older clients can't approve direct fills. Older
+  reader nodes don't support `other_logins`; an incomplete list isn't
+  evidence that no other accounts exist.
   The upgrade also drops reusable template definitions once, without
   changing saved fields, local values or external references.
 - **Lock.** `POST /api/vault` with `op` set to `lock` suspends secure
@@ -705,6 +708,30 @@ rules are in the [implementation table](#implementation-boundaries).
   item for this bot and origin, with approval each time and no expiry.
   `otp` fields are excluded. The engine can't recognize every secret or
   one-time code under another label.
+- **Other logins.** `choose_login:true` on a private direct user request
+  without `item_id` forces review even on Auto. It doesn't fetch other
+  logins. For any pending request without a specified item, only a paired
+  device can `POST /api/vault/requests` with
+  `{"action":"other_logins","id":"<REQUEST_ID>","query":"work"}`.
+  Neither polling nor the bot gets this list. Optional `query` filters
+  display names (including available usernames) by case-insensitive
+  substring before the 256-choice cap. The reply is `{items,unavailable}`;
+  `unavailable:true` means results may be incomplete.
+  Only authorized, compatible saved items with a different valid HTTPS
+  origin and authorized live logins without an exact website match qualify.
+  Saved choices show that origin and use the public item revision. Live
+  choices have empty `origin` (no website disclosed) and random `op:` or
+  `dcli:` IDs scoped to the request, never catalog IDs.
+- **Confirm the destination separately.** Selecting an alternate alone
+  doesn't release anything. Approval must name a listed alternate on
+  this request with `item_id`, `once:true`, `other_site` equal to the
+  request's actual HTTPS origin, and `direct:true` only for a fill.
+  No saving, changed grant, automatic use, pinned request or schedule.
+  Recheck eligibility, grants and revisions; retain lock, expiry and
+  snapshot checks. This overrides **only** the saved website match, not
+  the browser destination. A phishing site can retain credentials sent
+  by POST; with direct fill even third-party scripts can take them
+  before submission. A site session can outlast this one decision.
 - **Existing 1Password links.** For an `op` link with an exact HTTPS origin,
   the current provider bot list replaces the item's bot list. Each
   listed bot has automatic item approval. Changes apply immediately,
@@ -722,13 +749,13 @@ rules are in the [implementation table](#implementation-boundaries).
   an eligible saved item explicitly and can't ask. Ask grants aren't
   upgraded.
 - **Automatic selection.** Only in the user's private direct turn,
-  without `item_id`, after complete discovery finds exactly one eligible
-  match across saved items and live logins. Saved items still need the
+  without `item_id` or `choose_login:true`, after complete discovery finds
+  exactly one eligible match across saved items and live logins. Saved items still need the
   checks above. For live 1Password or Dashlane logins the connection's
   bot grant permits use at the exact HTTPS origin with compatible fields
   in the bound default-browser snapshot. A password requires a password
   input, not merely a plausible label. No automatic saving. Otherwise
-  ask the user; choosing once needs no second approval. A page can
+  ask the user; an exact match needs no second approval. A page can
   steer a bot into exercising a grant. Restrict bots, sites and lifetimes.
   Revocation can't recall values already sent or end a site session.
 - **Storage.** The [engine key](#engine-secret-key) protects saved local
@@ -1035,8 +1062,9 @@ item version. Treat titles, usernames and labels as sensitive, untrusted
 data that can reach the AI provider. Keep secrets out of them.
 
 Interactive `search` and secure forms without a specified item each
-check authorized connections on demand. A Login's website must match
-the exact HTTPS origin, not just a related domain. Search gives the
+check authorized connections on demand. For search, ordinary choices
+and Auto, a Login's website must match the exact HTTPS origin, not
+just a related domain. Search gives the
 bot matching titles with usernames when available, as in the paired
 user's picker, not identifiers. The paired user or the
 [automatic selection rules](#vault-and-secure-forms) can select a
@@ -1046,6 +1074,13 @@ Vault epoch, provider revision and bot and reader access. Nothing is
 linked, imported or granted for future use. A reader failure can leave
 the list incomplete. See proposed
 [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md).
+
+For both readers the private `other_logins` operation takes the same
+canonical HTTPS `origin` as `logins` but lists only active, versioned
+logins **without** an exact match, including a missing website. Neither
+`browse_provider` nor the bot's `catalog` exposes this operation. Only
+the [paired form](#vault-and-secure-forms) can request it. The same
+reader access rules, output validation and limits apply.
 
 The 1Password reader disables CLI caching and filters output in its worker. Allow
 up to 15 seconds and 512 KiB of CLI output per call, with a 64 KiB limit
@@ -1159,8 +1194,9 @@ without braces. Private field references use `dl://<UUID>/` followed by
 only when resolving `otp`. It never submits a seed.
 Neither the app nor the bot gets those references.
 
-For a live choice the website must specify HTTPS and match the exact
-origin. A bare domain isn't enough. The reader uses the item's positive
+For search, ordinary live choices and Auto the website must specify
+HTTPS and match the exact origin. A bare domain isn't enough. The
+reader uses the item's positive
 `modificationDatetime` as its version, not a hash of the values. The
 paired form uses a request-local choice ID, not the catalog UUID.
 Neither a name nor an ID lets a bot submit a live login. An incomplete

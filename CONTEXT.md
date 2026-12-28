@@ -39,8 +39,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0246](docs/adr/0246-vault-over-local-http.md),
   [0247](docs/adr/0247-vault-readers-per-workspace.md),
   [0248](docs/adr/0248-automatic-secure-login.md),
-  [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md) and
-  [0258](docs/adr/0258-direct-secure-fill.md)):
+  [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md),
+  [0258](docs/adr/0258-direct-secure-fill.md) and
+  [0259](docs/adr/0259-one-time-login-for-another-site.md)):
   Settings → Vault manages items, provider references, grants, a persistent
   lock and Vault key rotation per workspace. Add item starts with Login;
   Item type selects the initial fields. Upgrading removes reusable templates
@@ -90,6 +91,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   this for compatible live logins. Saved items still need automatic
   approval and unambiguous input names matching the field IDs.
   Otherwise the form asks; choosing once doesn't save a login.
+  `choose_login:true` without an item forces the picker even on Auto.
+  Only a paired user can ask a pending form without a specified item
+  for other logins and confirm one fill or POST to the actual HTTPS
+  origin. This includes authorized live logins with no matching website
+  and compatible saved items for another HTTPS origin. Search, automatic
+  use, explicit item requests and schedules still require exact matches.
   Use a dedicated, limited Dashlane account:
   [service device keys](docs/security.md#browsing-dashlane) contain its
   master password. `dcli` is no longer available as a custom reader kind.
@@ -3416,6 +3423,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Automatic secure login | proposed | Owner direction, 2026-12-28: skip the permission prompt on Computer use Auto for a single matching login. [0248](docs/adr/0248-automatic-secure-login.md) proposes the private chat, grant and matching rules; schedules still require an explicit saved item. |
 | 1Password usernames and item edits | proposed | [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md): show Login usernames to paired users and authorized bots. Only paired users can edit originals, with a fresh no-passkey confirmation. Amends 0240, 0243 and 0244. |
 | Direct secure fill | proposed | [0258](docs/adr/0258-direct-secure-fill.md): allow visible editable fields on the top HTTPS page alongside private POST. Page scripts can read direct fills. Passwords to non-password fields require user review. Amends 0237 and 0248. |
+| One-time login for another site | proposed | [0259](docs/adr/0259-one-time-login-for-another-site.md): only a paired user can choose a nonmatching login and confirm one use on the actual HTTPS site. Amends 0237, 0244, 0245, 0248 and 0258. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Large Hermes history | proposed | [0249](docs/adr/0249-large-hermes-history.md) amends 0206, 0215 and 0233: prepare a compact preview on the source computer without raising transfer or creation limits. |
 | Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |

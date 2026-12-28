@@ -810,6 +810,14 @@ understand a screen stays unverified until people are tested with it.
   refusal. Check restricted observations after fill attempts and keep
   values out of tool results, activity and command arguments. Exercise
   the separate same-origin POST too.
+- For [one-time login on another site](adr/0259-one-time-login-for-another-site.md),
+  cover a different saved origin and live logins with different, missing
+  and matching websites. Keep search and Auto exact. Force a picker with
+  one Auto match. Check paired-only lookup, filtering before truncation
+  and incomplete results. For fill and POST, reject unlisted or stale
+  choices, cross-request IDs, wrong or missing destination confirmation,
+  saving, explicit item requests and schedules. Check the next request
+  still requires its own decision for a nonmatch.
 - For [automatic secure login](adr/0248-automatic-secure-login.md), cover
   each provider alone, a sole saved Auto item, mixed choices with one
   approval, incomplete discovery, Ask, Manual and incompatible targets.

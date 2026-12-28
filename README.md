@@ -44,7 +44,8 @@ to review each use.
 Existing 1Password grants also let the bot's AI see Login usernames.
 With write access, paired devices can [edit the original items](#external-providers).
 Update the engine, browser service and web client together **before**
-standalone reader nodes.
+standalone reader nodes. Update those nodes too: older readers don't
+support looking up logins for other sites from the secure form.
 
 **Upgrading with [app accounts](#integrations-composio)?** Review which
 bots have access first. They can now use every assigned account without
@@ -1619,8 +1620,8 @@ to anything but a password field **always needs your decision**, even
 for a named saved item. Nothing is saved automatically. Trust the entire
 origin, not just its login page.
 
-With Manual, an incomplete lookup, no match, multiple matches or no
-permission for automatic use, the form asks you:
+With Manual, an incomplete lookup, no match, multiple matches, no
+permission for automatic use or a request to choose, the form asks you:
 
 1. A new form opens automatically once while you're viewing that chat.
    Opening it doesn't send anything. Check the bot, exact HTTPS origin
@@ -1644,6 +1645,23 @@ permission for automatic use, the form asks you:
 The tool returns an outcome, not your entries. Neither outcome proves
 sign-in. Even a failed request may have reached the site. Don't repeat
 the request to check.
+
+**Login missing or saved for a different site?** Before sign-in, ask
+the bot, for example: “Open the secure form and let me choose my Google
+login, even if the website doesn't match.” This asks for the picker even
+on Auto with one matching account. The destination stays the actual
+HTTPS page. Don't change a saved website just to make it match.
+
+On your paired device, open the other logins list in the form and search
+by name. You can choose a 1Password or Dashlane login with a different
+or missing website, or a compatible Vault item saved for another HTTPS
+origin. The bot must already have access. Check the account and exact
+destination before confirming separately. **A lookalike site could steal
+your password.** A POST sends it to that site; a direct fill also exposes
+it to scripts immediately. Cancel if unsure. This authorizes just this
+step, not a new website, saved copy or automatic use. Ask to choose
+again for each new step. A request locked to one item or a schedule
+can't use this option.
 
 **No matching secure form fields?** This is about the current page, not
 whether you have a saved login. A snapshot can wait briefly for fields
