@@ -1,0 +1,436 @@
+{
+  "about": [
+    "Synthetic recall-quality set: invented people, projects, numbers and codes only. Loaded by tests/integration/recall_quality.rs.",
+    "topics: documents as the idle review files them; `was` is content an edit replaced. `learned: false` is a document a person wrote.",
+    "chats: earlier chats of the same bot. kind `import` writes import_* events, the others live turns. `end` other than `assistant` is how the turn failed. `origin` is the kind of the event that started the turn. `off` names why recall may never read the chat.",
+    "questions: `expect` lists what a recall block should hold, best first; `text` must appear in a line of that source. An empty `expect` means no block at all. `after` must come later than `expect`, if it comes. `forbid` must never appear.",
+    "reach `keyword`: words, stems, codes or a small typo find it without embeddings; the integration test asserts these. reach `model`: a note that shares no word with the question, or only one of several, so that only the real embedding model can find it; reported by measurement. reach `none`: a chat asked about in other words, which has no embeddings; a known miss, reported and never asserted as found. reach `leak`: one word in common with an old chat is enough to quote it although the question is about something else; a known false injection, reported and never asserted as absent."
+  ],
+  "topics": [
+    {
+      "key": "sun",
+      "title": "해오름 프로젝트",
+      "was": ["- 해오름은 매주 화요일에 배포한다 (#3)"],
+      "notes": [
+        "- 해오름 사이트의 대표 색상은 청록색으로 정했다 (#12)",
+        "- 글꼴은 Pretendard를 쓴다 (#12)",
+        "- 해오름은 매주 목요일 오후에 배포한다 (#31)",
+        "- 첫 공개는 도서관 이용자 50명에게만 한다 (until 2099-06-30) (#31, #34)"
+      ]
+    },
+    {
+      "key": "backup",
+      "title": "집 서버",
+      "notes": [
+        "- 사진과 문서는 매일 새벽 3시에 NAS로 백업한다 (#41)",
+        "- 백업본은 30일 동안 보관하고 그 뒤에는 지운다 (#41)",
+        "- 서버 이름은 두루미이고 거실 책장 아래에 있다 (#44)",
+        "- 정전이 나면 무정전 전원 장치가 20분 버틴다 (#47)"
+      ]
+    },
+    {
+      "key": "health",
+      "title": "식단과 건강",
+      "notes": [
+        "- 땅콩 알레르기가 있어서 땅콩이 든 음식은 먹지 않는다 (#52)",
+        "- 커피는 오후 2시 이후로 마시지 않는다 (#55)",
+        "- 저녁은 일곱 시 전에 먹으려고 한다 (#55)"
+      ]
+    },
+    {
+      "key": "jeju",
+      "title": "제주도 가족 여행",
+      "notes": [
+        "- 숙소는 애월 바닷가의 돌담집으로 예약했다 (until 2099-05-10) (#61)",
+        "- 렌터카 예약번호는 JX-4821이고 공항 3번 주차장에서 받는다 (until 2099-05-10) (#63)",
+        "- 어머니가 오래 걷기 힘들어서 한라산 등반은 뺐다 (#64)"
+      ]
+    },
+    {
+      "key": "cat",
+      "title": "고양이 보리",
+      "notes": [
+        "- 보리는 신장이 약해서 처방 사료 레날케어만 먹는다 (#71)",
+        "- 보리의 예방접종은 해마다 10월에 솔빛동물병원에서 한다 (#72)",
+        "- 백합은 고양이에게 독이라 집에 두지 않는다 (#75)"
+      ]
+    },
+    {
+      "key": "zephyr",
+      "title": "Zephyr release",
+      "notes": [
+        "- Zephyr ships every second Thursday from the release branch (#81)",
+        "- Mina signs off the changelog before Zephyr goes out (#81)",
+        "- The rollback for Zephyr is the previous container tag, never a database restore (#86)"
+      ]
+    },
+    {
+      "key": "sensor",
+      "title": "냉장 설비 센서",
+      "notes": [
+        "- 냉동고 센서 F-02는 -10도보다 따뜻해지면 알람을 보낸다 (#91)",
+        "- 음료 냉장고 센서 F-20은 10도보다 따뜻해지면 알람을 보낸다 (#92)",
+        "- 두 센서 모두 5분마다 값을 올린다 (#92)"
+      ]
+    },
+    {
+      "key": "firmware",
+      "title": "온실 펌웨어",
+      "notes": [
+        "- 온실 펌웨어는 C++로 쓰고 예외는 끈다 (#101)",
+        "- 온실 센서 드라이버만 C로 쓴다 (#101)",
+        "- 온실 펌웨어의 현재 버전은 v2.3.1이다 (#108)"
+      ]
+    },
+    {
+      "key": "car",
+      "title": "자동차 정비",
+      "notes": [
+        "- 타이어는 2099년 3월에 네 짝 모두 교체한다 (#111)",
+        "- 엔진 오일은 1만 킬로미터마다 간다 (#111)",
+        "- 단골 정비소는 모퉁이카센터다 (#113)"
+      ]
+    },
+    {
+      "key": "coffee",
+      "title": "커피 원두",
+      "notes": [
+        "- 원두는 새벽로스터리에서 500그램씩 산다 (#121)",
+        "- 에티오피아 원두를 중간 볶음으로 고른다 (#121)",
+        "- 핸드드립은 원두 20그램에 물 300그램으로 내린다 (#125)"
+      ]
+    },
+    {
+      "key": "cluster",
+      "title": "Kubernetes 클러스터",
+      "notes": [
+        "- 스테이징 클러스터의 이름은 oriole이고 노드는 세 대다. 노드마다 메모리는 32기가바이트이며 두 대는 창고 선반에, 한 대는 책상 옆에 있다 (#131)",
+        "- 클러스터 인증서는 cert-manager가 갱신하고, 만료 14일 전에도 갱신되지 않으면 당직자에게 메일이 간다. 수동으로 갱신한 적은 지금까지 한 번뿐이다 (#132)",
+        "- Ingress는 Traefik 하나만 두고 서비스마다 따로 만들지 않는다. 이름이 겹치면 먼저 만든 쪽을 남기고 나중 것을 고친다 (#133)",
+        "- 로그는 Loki에 7일 동안 두고, 그보다 오래된 기록이 필요하면 압축해서 창고 디스크로 옮긴다. 디스크가 80퍼센트를 넘으면 가장 오래된 묶음부터 정리한다 (#135)",
+        "- 노드를 재부팅할 때는 한 번에 한 대씩, drain을 먼저 하고 다시 붙은 것을 본 다음에 넘어간다. 급해도 두 대를 함께 내리지 않는다 (#136)",
+        "- 배치 작업은 한밤중에만 돌리고 낮에는 멈춰 둔다. 낮에 꼭 돌려야 하면 우선순위를 가장 낮게 준다 (#137)",
+        "- Kubernetes 업그레이드는 분기마다 한 단계씩만 올리고, 담당자는 도윤이다 (#139)"
+      ]
+    },
+    {
+      "key": "bookclub",
+      "title": "독서 모임",
+      "notes": [
+        "- 독서 모임은 매달 마지막 토요일에 느티나무서점에서 연다 (#141)",
+        "- 다음 책은 '파도와 등대'이고 발제는 서연이 맡는다 (until 2099-12-31) (#143)"
+      ]
+    },
+    {
+      "key": "tax",
+      "title": "Freelance taxes",
+      "notes": [
+        "- Quarterly VAT filing goes through the accountant Haneul Lee (#151)",
+        "- Receipts live in the folder named Pinecone, one subfolder per quarter (#152)"
+      ]
+    },
+    {
+      "key": "boiler",
+      "title": "보일러",
+      "notes": [
+        "- 보일러 오류 E17은 물 부족이라 보충수 밸브를 열면 풀린다 (#161)",
+        "- 보일러 점검은 린나래설비에 맡긴다 (#162)"
+      ]
+    },
+    {
+      "key": "office",
+      "title": "옛 사무실",
+      "status": "archived",
+      "notes": ["- 옛 사무실의 무선 공유기 이름은 달팽이5G였다 (#21)"]
+    },
+    {
+      "key": "lease",
+      "title": "작업실 임대",
+      "status": "superseded",
+      "notes": ["- 작업실 임대료는 매달 25일에 이체한다 (#23)"]
+    },
+    {
+      "key": "archive",
+      "title": "MEMORY archive",
+      "kind": "archive",
+      "status": "archived",
+      "notes": [
+        "Expired on 2026-11-02, from MEMORY:",
+        "- 피아노 레슨은 수요일 저녁 여덟 시다 (until 2026-10-31) (#25)",
+        "",
+        "Replaced on 2026-11-09 by (#31), from \"해오름 프로젝트\":",
+        "- 해오름은 매주 화요일에 배포한다 (#3)"
+      ]
+    },
+    {
+      "key": "manual",
+      "title": "빔프로젝터 설치 안내서",
+      "learned": false,
+      "notes": ["빔프로젝터는 천장에서 40센티미터 내려 달고 렌즈 덮개를 먼저 연다."]
+    }
+  ],
+  "chats": [
+    {
+      "key": "washer",
+      "kind": "primary",
+      "date": "2026-12-02",
+      "messages": [
+        ["user", "세탁기 수리 기사님은 14일 오전 10시에 오시기로 했어"],
+        ["assistant", "네, 14일 오전 10시 세탁기 수리 방문으로 알고 있을게요."]
+      ]
+    },
+    {
+      "key": "plant",
+      "kind": "live",
+      "archived": true,
+      "date": "2026-10-11",
+      "messages": [
+        ["user", "몬스테라 분갈이는 어떤 흙으로 하면 좋을까?"],
+        ["assistant", "몬스테라 분갈이에는 상토 6, 펄라이트 3, 바크 1 비율이 좋아요."]
+      ]
+    },
+    {
+      "key": "gym-old",
+      "kind": "live",
+      "date": "2026-09-01",
+      "messages": [
+        ["user", "헬스장 개인 수업은 월요일이랑 수요일에 가기로 했어"],
+        ["assistant", "월요일과 수요일로 기억해 둘게요."]
+      ]
+    },
+    {
+      "key": "gym-new",
+      "kind": "live",
+      "date": "2026-11-20",
+      "messages": [
+        ["user", "헬스장 개인 수업을 화요일이랑 금요일로 옮겼어"],
+        ["assistant", "이제 화요일과 금요일이군요."]
+      ]
+    },
+    {
+      "key": "juniper-old",
+      "kind": "import",
+      "date": "2025-03-04",
+      "messages": [
+        ["user", "The Juniper standup is at 9:30 in the small room"],
+        ["assistant", "Got it: Juniper standup, 9:30, small room."]
+      ]
+    },
+    {
+      "key": "juniper-new",
+      "kind": "live",
+      "date": "2026-11-28",
+      "messages": [
+        ["user", "The Juniper standup moved to 11:15 on the terrace"],
+        ["assistant", "Noted, 11:15 on the terrace from now on."]
+      ]
+    },
+    {
+      "key": "logo",
+      "kind": "import",
+      "date": "2025-06-18",
+      "messages": [
+        ["user", "쿼카상회 로고 시안 세 개 중에 어떤 게 나아?"],
+        ["assistant", "쿼카상회 로고는 두 번째 시안, 잎사귀를 든 쪽을 권해요."],
+        ["user", "좋아, 두 번째로 확정할게"]
+      ]
+    },
+    {
+      "key": "keyboard",
+      "kind": "import",
+      "date": "2025-08-09",
+      "messages": [
+        ["user", "Which switches did I order for the Marlin keyboard?"],
+        ["assistant", "You ordered 70 lubed tactile switches for the Marlin keyboard."]
+      ]
+    },
+    {
+      "key": "parcel",
+      "kind": "live",
+      "date": "2026-12-10",
+      "messages": [
+        ["user", "택배 송장 KR-77-3105는 경비실에 맡겨 달라고 했어"],
+        ["assistant", "송장 KR-77-3105, 경비실 보관으로 이해했어요."]
+      ]
+    },
+    {
+      "key": "parcel-other",
+      "kind": "live",
+      "date": "2026-12-12",
+      "messages": [
+        ["user", "택배 송장 KR-77-3150은 문 앞에 두면 돼"],
+        ["assistant", "송장 KR-77-3150은 문 앞이요."]
+      ]
+    },
+    {
+      "key": "neighbor",
+      "kind": "live",
+      "date": "2026-11-03",
+      "messages": [
+        ["user", "윗집 드럼 소리 때문에 밤 열 시 뒤에는 연주를 멈춰 달라고 부탁했어"],
+        ["assistant", "정중하게 잘 말씀하셨어요."]
+      ]
+    },
+    {
+      "key": "wedding",
+      "kind": "live",
+      "date": "2026-11-15",
+      "messages": [
+        ["user", "지훈이 결혼식 축의금은 얼마가 적당해?"],
+        ["assistant", "가까운 친구라면 십만 원이 무난해요. 지훈이 결혼식은 봄이라고 하셨죠."]
+      ]
+    },
+    {
+      "key": "failed",
+      "kind": "live",
+      "date": "2026-12-05",
+      "end": "ai_failed",
+      "messages": [
+        ["user", "이따 다시 물어볼게"],
+        ["assistant", "망원경 삼각대는 카본으로 고르세요."]
+      ]
+    },
+    {
+      "key": "cancelled",
+      "kind": "live",
+      "date": "2026-12-06",
+      "end": "ai_cancelled",
+      "messages": [
+        ["user", "잠깐만 멈춰 줘"],
+        ["assistant", "우쿨렐레 줄은 플루오로카본이 좋아요."]
+      ]
+    },
+    {
+      "key": "scheduled",
+      "kind": "live",
+      "origin": "scheduled",
+      "date": "2026-12-07",
+      "messages": [
+        ["user", "해파리 수조 수온을 점검해"],
+        ["assistant", "해파리 수조 수온은 18도입니다."]
+      ]
+    },
+    {
+      "key": "notes",
+      "kind": "live",
+      "off": "notes",
+      "date": "2026-12-08",
+      "messages": [
+        ["user", "깜짝 파티 장소는 루프탑으로 잡았어"],
+        ["assistant", "깜짝 파티는 이 대화에만 적어 둘게요."]
+      ]
+    },
+    {
+      "key": "group",
+      "kind": "live",
+      "off": "group",
+      "date": "2026-12-09",
+      "messages": [
+        ["user", "캠핑 텐트는 민재가 가져오기로 했어"],
+        ["assistant", "캠핑 텐트는 민재 담당이군요."]
+      ]
+    }
+  ],
+  "questions": [
+    {"id": "fact-color", "class": "fact", "reach": "keyword", "q": "해오름 사이트 대표 색상이 뭐였지?", "expect": [{"in": "sun", "text": "청록색"}]},
+    {"id": "fact-backup-time", "class": "fact", "reach": "keyword", "q": "NAS 백업은 몇 시에 돌아?", "expect": [{"in": "backup", "text": "새벽 3시"}]},
+    {"id": "fact-peanut", "class": "fact", "reach": "keyword", "q": "나 땅콩 먹어도 돼?", "expect": [{"in": "health", "text": "땅콩 알레르기"}]},
+    {"id": "fact-peanut-cookie", "class": "fact", "reach": "model", "q": "땅콩 버터 쿠키 먹어도 괜찮을까?", "expect": [{"in": "health", "text": "땅콩 알레르기"}]},
+    {"id": "fact-jeju-stay", "class": "fact", "reach": "keyword", "q": "제주도 숙소 어디로 잡았더라?", "expect": [{"in": "jeju", "text": "애월"}]},
+    {"id": "fact-cat-food", "class": "fact", "reach": "keyword", "q": "보리 처방 사료 이름이 뭐지?", "expect": [{"in": "cat", "text": "레날케어"}]},
+    {"id": "fact-zephyr", "class": "fact", "reach": "keyword", "q": "When does Zephyr ship?", "expect": [{"in": "zephyr", "text": "every second Thursday"}]},
+    {"id": "fact-tax", "class": "fact", "reach": "keyword", "q": "Who handles the quarterly VAT filing for me?", "expect": [{"in": "tax", "text": "Haneul Lee"}]},
+    {"id": "fact-washer", "class": "fact", "reach": "keyword", "q": "세탁기 수리 기사님 언제 오신다고 했지?", "expect": [{"in": "washer", "text": "14일 오전 10시"}]},
+    {"id": "fact-plant", "class": "fact", "reach": "keyword", "q": "몬스테라 분갈이 흙 비율 다시 알려줘", "expect": [{"in": "plant", "text": "펄라이트 3"}]},
+    {"id": "fact-logo", "class": "fact", "reach": "keyword", "q": "쿼카상회 로고 시안 뭘로 골랐어?", "expect": [{"in": "logo", "text": "두 번째 시안"}]},
+    {"id": "fact-keyboard", "class": "fact", "reach": "keyword", "q": "What switches are in my Marlin keyboard?", "expect": [{"in": "keyboard", "text": "70 lubed tactile"}]},
+    {"id": "fact-long-topic", "class": "fact", "reach": "keyword", "q": "Kubernetes 업그레이드 담당자가 누구였지?", "expect": [{"in": "cluster", "text": "도윤"}]},
+
+    {"id": "changed-deploy", "class": "changed", "reach": "keyword", "q": "해오름 배포는 무슨 요일이야?", "expect": [{"in": "sun", "text": "목요일 오후에 배포"}], "forbid": ["화요일에 배포"]},
+    {"id": "changed-gym", "class": "changed", "reach": "keyword", "q": "헬스장 개인 수업 무슨 요일이지?", "expect": [{"in": "gym-new", "text": "화요일이랑 금요일"}], "after": "월요일이랑 수요일"},
+    {"id": "changed-juniper", "class": "changed", "reach": "keyword", "q": "What time is the Juniper standup?", "expect": [{"in": "juniper-new", "text": "11:15"}], "after": "9:30"},
+
+    {"id": "para-snack", "class": "paraphrase", "reach": "model", "q": "견과류 들어간 간식 선물받았는데 나 이거 먹어도 돼?", "expect": [{"in": "health", "text": "땅콩 알레르기"}]},
+    {"id": "para-vet", "class": "paraphrase", "reach": "model", "q": "우리 야옹이 주사 맞을 때가 언제더라?", "expect": [{"in": "cat", "text": "예방접종"}]},
+    {"id": "para-main-color", "class": "paraphrase", "reach": "model", "q": "홈페이지 메인 컬러 뭘로 가기로 했더라?", "expect": [{"in": "sun", "text": "청록색"}]},
+    {"id": "para-stay", "class": "paraphrase", "reach": "model", "q": "부모님 모시고 놀러 가면 어디서 자기로 했지?", "expect": [{"in": "jeju", "text": "애월"}]},
+    {"id": "para-cadence", "class": "paraphrase", "reach": "model", "q": "How often do we push a new version to production?", "expect": [{"in": "zephyr", "text": "every second Thursday"}]},
+    {"id": "para-restore", "class": "paraphrase", "reach": "model", "q": "실수로 지운 파일은 며칠 전 것까지 되살릴 수 있어?", "expect": [{"in": "backup", "text": "30일"}]},
+    {"id": "para-caffeine", "class": "paraphrase", "reach": "model", "q": "늦은 오후에 카페인 섭취해도 되나?", "expect": [{"in": "health", "text": "오후 2시 이후"}]},
+    {"id": "para-wheels", "class": "paraphrase", "reach": "model", "q": "차 바퀴 언제 갈아야 하지?", "expect": [{"in": "car", "text": "타이어"}]},
+    {"id": "para-beans", "class": "paraphrase", "reach": "model", "q": "Where do I usually buy coffee beans?", "expect": [{"in": "coffee", "text": "새벽로스터리"}]},
+    {"id": "para-cross-backup", "class": "paraphrase", "reach": "model", "q": "What time does the nightly copy of my photos run?", "expect": [{"in": "backup", "text": "새벽 3시"}]},
+    {"id": "para-cross-release", "class": "paraphrase", "reach": "model", "q": "제퍼 새 버전은 언제 나가?", "expect": [{"in": "zephyr", "text": "every second Thursday"}]},
+    {"id": "para-power", "class": "paraphrase", "reach": "model", "q": "전기가 끊기면 두꺼비집 올릴 때까지 얼마나 켜져 있을 수 있어?", "expect": [{"in": "backup", "text": "20분"}]},
+    {"id": "para-reading", "class": "paraphrase", "reach": "model", "q": "When and where does our reading group meet?", "expect": [{"in": "bookclub", "text": "느티나무서점"}]},
+    {"id": "para-chat-noise", "class": "paraphrase", "reach": "none", "q": "위층 소음 문제 어떻게 하기로 했더라?", "expect": [{"in": "neighbor", "text": "밤 열 시"}]},
+    {"id": "para-chat-gift", "class": "paraphrase", "reach": "none", "q": "친구 장가가는데 봉투에 얼마 넣지?", "expect": [{"in": "wedding", "text": "십만 원"}]},
+    {"id": "para-chat-workout", "class": "paraphrase", "reach": "none", "q": "PT 받는 날 언제야?", "expect": [{"in": "gym-new", "text": "화요일이랑 금요일"}]},
+
+    {"id": "form-font", "class": "inflection", "reach": "keyword", "q": "해오름에서는 글꼴을 어떤 걸로 썼더라?", "expect": [{"in": "sun", "text": "Pretendard"}]},
+    {"id": "form-rentcar", "class": "inflection", "reach": "keyword", "q": "렌터카를 어디서 받기로 했었지?", "expect": [{"in": "jeju", "text": "3번 주차장"}]},
+    {"id": "form-lily", "class": "inflection", "reach": "keyword", "q": "고양이한테 백합이 위험하댔나?", "expect": [{"in": "cat", "text": "백합"}]},
+    {"id": "form-bookclub", "class": "inflection", "reach": "keyword", "q": "독서모임은 어느 서점에서 하더라?", "expect": [{"in": "bookclub", "text": "느티나무서점"}]},
+    {"id": "form-repot", "class": "inflection", "reach": "keyword", "q": "몬스테라를 분갈이할 때 펄라이트를 얼마나 섞지?", "expect": [{"in": "plant", "text": "펄라이트 3"}]},
+    {"id": "form-gym", "class": "inflection", "reach": "keyword", "q": "헬스장에서 수업을 언제 받더라?", "expect": [{"in": "gym-new", "text": "화요일이랑 금요일"}], "after": "월요일이랑 수요일"},
+    {"id": "form-wedding", "class": "inflection", "reach": "keyword", "q": "지훈이의 결혼식에는 축의금을 얼마 내기로 했지?", "expect": [{"in": "wedding", "text": "축의금"}]},
+
+    {"id": "typo-pretendard", "class": "typo", "reach": "keyword", "q": "Pretendrad 어디에 쓰기로 했지?", "expect": [{"in": "sun", "text": "Pretendard"}]},
+    {"id": "typo-kubernetes", "class": "typo", "reach": "keyword", "q": "Kubernets 업그레이드 얼마나 자주 해?", "expect": [{"in": "cluster", "text": "분기마다"}]},
+    {"id": "typo-zephyr", "class": "typo", "reach": "keyword", "q": "Zephyer rollback, how again?", "expect": [{"in": "zephyr", "text": "previous container tag"}]},
+    {"id": "typo-monstera", "class": "typo", "reach": "keyword", "q": "몬스태라 분갈이 흙 뭐였지?", "expect": [{"in": "plant", "text": "상토 6"}]},
+    {"id": "typo-rentcar", "class": "typo", "reach": "model", "q": "랜트카 어디서 찾기로 했지?", "expect": [{"in": "jeju", "text": "3번 주차장"}]},
+
+    {"id": "code-rental", "class": "code", "reach": "keyword", "q": "JX-4821 이거 무슨 번호야?", "expect": [{"in": "jeju", "text": "JX-4821"}]},
+    {"id": "code-cpp", "class": "code", "reach": "keyword", "q": "온실에서 C++로 쓰는 게 뭐였지?", "expect": [{"in": "firmware", "text": "C++로 쓰고"}]},
+    {"id": "code-c", "class": "code", "reach": "keyword", "q": "온실에서 C로 쓰는 건 뭐뿐이었지?", "expect": [{"in": "firmware", "text": "드라이버만 C로"}]},
+    {"id": "code-minus-ten", "class": "code", "reach": "keyword", "q": "-10도 알람은 어느 센서야?", "expect": [{"in": "sensor", "text": "F-02는 -10도"}]},
+    {"id": "code-ten", "class": "code", "reach": "keyword", "q": "10도 알람은 어느 센서야?", "expect": [{"in": "sensor", "text": "F-20은 10도"}]},
+    {"id": "code-e17", "class": "code", "reach": "keyword", "q": "보일러에 E17 떴어", "expect": [{"in": "boiler", "text": "보충수 밸브"}]},
+    {"id": "code-version", "class": "code", "reach": "keyword", "q": "온실 펌웨어 v2.3.1이 최신이야?", "expect": [{"in": "firmware", "text": "v2.3.1"}]},
+    {"id": "code-parcel", "class": "code", "reach": "keyword", "q": "송장 KR-77-3105 어디에 맡겼지?", "expect": [{"in": "parcel", "text": "KR-77-3105"}]},
+
+    {"id": "near-coffee", "class": "distractor", "reach": "keyword", "q": "에티오피아 원두 볶음 정도 어떻게 골랐지?", "expect": [{"in": "coffee", "text": "중간 볶음"}]},
+    {"id": "near-greenhouse", "class": "distractor", "reach": "keyword", "q": "온실 센서 드라이버 언어가 뭐야?", "expect": [{"in": "firmware", "text": "드라이버만 C로"}]},
+    {"id": "near-freezer", "class": "distractor", "reach": "keyword", "q": "냉동고 센서 알람 기준이 몇 도야?", "expect": [{"in": "sensor", "text": "F-02는 -10도"}]},
+    {"id": "near-logs", "class": "distractor", "reach": "keyword", "q": "클러스터 로그는 Loki에 며칠 보관해?", "expect": [{"in": "cluster", "text": "Loki에 7일"}]},
+
+    {"id": "none-hello", "class": "greeting", "q": "안녕! 오늘 기분 어때?", "expect": []},
+    {"id": "none-morning", "class": "greeting", "q": "좋은 아침이야", "expect": []},
+    {"id": "none-thanks", "class": "greeting", "q": "고마워, 덕분에 잘 끝냈어", "expect": []},
+    {"id": "none-thanks-en", "class": "greeting", "q": "Thanks, that's perfect!", "expect": []},
+    {"id": "none-continue", "class": "greeting", "q": "응 계속해줘", "expect": []},
+    {"id": "none-laugh", "class": "greeting", "q": "ㅋㅋㅋㅋ", "expect": []},
+
+    {"id": "none-pythagoras", "class": "unrelated", "q": "피타고라스 정리를 증명해줘", "expect": []},
+    {"id": "none-limerick", "class": "unrelated", "q": "Write a limerick about penguins", "expect": []},
+    {"id": "none-fibonacci", "class": "unrelated", "q": "파이썬으로 피보나치 함수 짜줘", "expect": []},
+    {"id": "none-revolution", "class": "unrelated", "q": "프랑스 혁명은 왜 일어났어?", "expect": []},
+    {"id": "none-mongolia", "class": "unrelated", "q": "What's the capital of Mongolia?", "expect": []},
+    {"id": "none-translate", "class": "unrelated", "q": "이 문장 영어로 번역해줘: 나는 어제 영화를 봤다", "expect": []},
+    {"id": "none-star", "class": "unrelated", "q": "우주에서 제일 큰 별은 뭐야?", "expect": []},
+    {"id": "none-css", "class": "unrelated", "q": "How do I center a div with flexbox?", "expect": []},
+    {"id": "none-kimchi", "class": "unrelated", "q": "김치찌개 맛있게 끓이는 비결 있어?", "expect": []},
+
+    {"id": "none-color-theory", "class": "common-word", "q": "색상 이론을 다룬 입문서 추천해줘", "expect": []},
+    {"id": "none-backup-singer", "class": "common-word", "q": "백업 댄서는 어떤 직업이야?", "expect": []},
+    {"id": "none-thursday", "class": "common-word", "q": "Why is Thursday named after Thor?", "expect": []},
+    {"id": "none-barley-tea", "class": "common-word", "q": "보리차는 물 1리터에 티백 몇 개가 맞아?", "expect": []},
+    {"id": "none-bookshop", "class": "common-word", "q": "서점 창업하려면 자본이 얼마나 들어?", "expect": []},
+    {"id": "none-alarm-clock", "class": "common-word", "q": "알람 시계는 누가 발명했어?", "expect": []},
+    {"id": "none-container", "class": "common-word", "q": "How tall is a shipping container?", "expect": []},
+    {"id": "leak-wedding", "class": "common-word", "reach": "leak", "q": "결혼식 하객 옷차림 추천해줘", "expect": []},
+    {"id": "leak-washer", "class": "common-word", "reach": "leak", "q": "세탁기는 누가 발명했어?", "expect": []},
+    {"id": "leak-keyboard", "class": "common-word", "reach": "leak", "q": "How does a keyboard matrix work?", "expect": []},
+
+    {"id": "gone-office", "class": "removed", "q": "옛 사무실 무선 공유기 이름이 뭐였지?", "expect": [], "forbid": ["달팽이5G"]},
+    {"id": "gone-piano", "class": "removed", "q": "피아노 레슨 몇 시였더라?", "expect": [], "forbid": ["여덟 시"]},
+    {"id": "gone-lease", "class": "removed", "q": "작업실 임대료 이체하는 날이 언제지?", "expect": [], "forbid": ["25일"]},
+    {"id": "gone-manual", "class": "removed", "q": "빔프로젝터 렌즈 덮개는 언제 열어?", "expect": [], "forbid": ["40센티미터"]},
+    {"id": "gone-failed", "class": "removed", "q": "망원경 삼각대 재질 뭐로 하랬지?", "expect": [], "forbid": ["카본으로"]},
+    {"id": "gone-cancelled", "class": "removed", "q": "우쿨렐레 줄 뭐가 좋댔지?", "expect": [], "forbid": ["플루오로카본"]},
+    {"id": "gone-scheduled", "class": "removed", "q": "해파리 수조 수온 몇 도였어?", "expect": [], "forbid": ["18도"]},
+    {"id": "gone-notes", "class": "removed", "q": "깜짝 파티 장소 어디로 잡았지?", "expect": [], "forbid": ["루프탑"]},
+    {"id": "gone-group", "class": "removed", "q": "캠핑 텐트 누가 가져오기로 했어?", "expect": [], "forbid": ["민재"]}
+  ]
+}

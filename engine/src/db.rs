@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use sqlx::{Postgres, Transaction};
 
 /// Schema-qualified migration bookkeeping table. Qualifying it keeps the
 /// table's location independent of `search_path`: with the default
@@ -64,6 +65,21 @@ pub async fn migrate(pool: &PgPool) -> Result<(), DbFailure> {
         .run(pool)
         .await
         .map_err(|err| DbFailure::from_migrate(&err))
+}
+
+/// A transaction for a short lookup nobody should wait for: the server
+/// itself cancels each of its statements after `limit`, so that giving up
+/// on one also ends its work.
+pub(crate) async fn bounded(
+    pool: &PgPool,
+    limit: Duration,
+) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(limit.as_millis().to_string())
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }
 
 /// Runs a trivial query within `timeout`. Used for readiness.

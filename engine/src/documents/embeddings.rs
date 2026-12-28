@@ -26,8 +26,9 @@ use std::time::Duration;
 use sqlx::{PgPool, Postgres, Transaction};
 use url::{Host, Url};
 
-use crate::Fault;
+use super::search::Limits;
 use crate::outbound::MAX_BODY_BYTES;
+use crate::{Fault, db};
 
 /// Base URL of the embedding sidecar, for example `http://embeddings:8080`.
 const URL_VAR: &str = "CROFFLE_EMBEDDING_URL";
@@ -47,7 +48,6 @@ const CHUNK_BYTES: usize = 1200;
 const BATCH: usize = 4;
 /// Documents [`nearest`] returns at most, closest first.
 const CANDIDATES: i64 = 100;
-const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 const PASSAGE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Pause while the queue is empty.
 const IDLE: Duration = Duration::from_secs(1);
@@ -56,6 +56,20 @@ const IDLE: Duration = Duration::from_secs(1);
 const RETRY: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 
 static CLIENT: LazyLock<Result<reqwest::Client, Fault>> = LazyLock::new(crate::outbound::client);
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Base URL of the sidecar that a test uses instead of [`URL_VAR`]'s.
+    pub(super) static TEST_SIDECAR: String;
+}
+
+fn sidecar() -> Result<String, Fault> {
+    #[cfg(test)]
+    if let Ok(url) = TEST_SIDECAR.try_with(Clone::clone) {
+        return Ok(url);
+    }
+    std::env::var(URL_VAR).map_err(|_| Fault::Unavailable)
+}
 
 /// Replaces the passages of document `id` with those of `content`.
 /// Unchanged passages (same position and text) keep their embedding; the
@@ -105,8 +119,9 @@ pub(super) async fn nearest(
     bot: i64,
     q: &str,
     topics_only: bool,
+    limits: Limits,
 ) -> Result<Vec<(i64, f64, String)>, Fault> {
-    let query = embed(&[format!("{QUERY}{q}")], QUERY_TIMEOUT)
+    let query = embed(&[format!("{QUERY}{q}")], limits.embedding)
         .await
         .map_err(|fault| {
             tracing::warn!(fault = %fault, "semantic search unavailable");
@@ -114,6 +129,10 @@ pub(super) async fn nearest(
         })?
         .pop()
         .ok_or(Fault::Unavailable)?;
+    let mut tx = match limits.statement {
+        Some(limit) => db::bounded(pool, limit).await?,
+        None => pool.begin().await?,
+    };
     let rows = sqlx::query_as(concat!(
         "WITH scored AS (
              SELECT c.document_id, c.content, c.position,
@@ -139,8 +158,9 @@ pub(super) async fn nearest(
     .bind(MODEL)
     .bind(CANDIDATES)
     .bind(topics_only)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(rows)
 }
 
@@ -224,7 +244,7 @@ async fn index_batch(pool: &PgPool, current: &mut bool) -> Result<bool, Fault> {
 /// normalized vectors for `inputs`, in order. Inputs longer than the model
 /// allows are truncated by the sidecar.
 async fn embed(inputs: &[String], timeout: Duration) -> Result<Vec<Vec<f32>>, Fault> {
-    let url = endpoint(&std::env::var(URL_VAR).map_err(|_| Fault::Unavailable)?)?;
+    let url = endpoint(&sidecar()?)?;
     let client = CLIENT.as_ref().map_err(|fault| *fault)?;
     let mut response = client
         .post(url)

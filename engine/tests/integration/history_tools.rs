@@ -273,7 +273,7 @@ async fn imported_messages_join_only_their_own_parts_and_have_no_inferred_reply_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn recall_finds_only_other_imported_chats_of_this_bot_and_logs_no_content() {
+async fn recall_finds_only_other_chats_of_this_bot_and_logs_no_content() {
     let mut setup = Setup::start().await;
     let bot = setup.bot;
     let archived = setup.direct_chat(bot, true).await;
@@ -288,19 +288,12 @@ async fn recall_finds_only_other_imported_chats_of_this_bot_and_logs_no_content(
     setup
         .add_to(bot, archived, "import_user", "Unrelated lighthouse")
         .await;
-    // Even a continuation of an imported chat is not imported history.
-    setup.add_to(bot, restored, "user", "Windmill live").await;
-    setup.add_to(bot, restored, "ai_started", "").await;
-    setup
-        .add_to(bot, restored, "assistant", "Windmill continuation")
-        .await;
-    setup.add("user", "Windmill primary").await;
     setup
         .add_to(setup.other_bot, foreign, "import_user", "Windmill foreign")
         .await;
     setup.session = setup.direct_chat(bot, false).await;
     setup.add("import_user", "Windmill current").await;
-    let current = setup.add("user", "Where did we go?").await;
+    let current = setup.add("user", "Where is the Windmill?").await;
     setup.run(&current.to_string()).await;
 
     let found = setup
@@ -309,14 +302,7 @@ async fn recall_finds_only_other_imported_chats_of_this_bot_and_logs_no_content(
     let results = found["results"].to_string();
     assert!(results.contains("copper roof"), "{results}");
     assert!(results.contains("by the orchard"), "{results}");
-    for hidden in [
-        "lighthouse",
-        "Windmill live",
-        "continuation",
-        "primary",
-        "foreign",
-        "Windmill current",
-    ] {
+    for hidden in ["lighthouse", "foreign", "Windmill current", "Where is"] {
         assert!(!results.contains(hidden), "{results}");
     }
     let log: Vec<(String, String)> =
@@ -343,6 +329,163 @@ async fn recall_finds_only_other_imported_chats_of_this_bot_and_logs_no_content(
     let results = found["results"].to_string();
     assert!(!results.contains("copper roof"), "{results}");
     assert!(results.contains("by the orchard"), "{results}");
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recall_quotes_live_messages_with_the_finished_replies_of_user_turns() {
+    let mut setup = Setup::start().await;
+    let bot = setup.bot;
+    let archived = setup.direct_chat(bot, true).await;
+    setup.add_to(bot, archived, "user", "Gristmill tour").await;
+    setup.add_to(bot, archived, "ai_started", "").await;
+    setup
+        .add_to(bot, archived, "assistant_part", "The Gristmill opens ")
+        .await;
+    setup.add_to(bot, archived, "assistant", "at nine").await;
+    // In the primary chat, a message that waited for a scheduled turn.
+    let waiting = setup.add("user", "Tickets for the gristmill?").await;
+    let routine = setup.add("scheduled", "Water the plants").await;
+    setup.add("ai_started", &routine.to_string()).await;
+    setup.add("assistant", "Watered").await;
+    setup.add("ai_started", &waiting.to_string()).await;
+    setup.add("ai_delta", "Bo").await;
+    setup.add("assistant", "Booked two").await;
+    setup.session = setup.direct_chat(bot, false).await;
+    let current = setup.add("user", "When was that?").await;
+    setup.run(&current.to_string()).await;
+
+    let mut found = setup.search(json!({"op":"recall", "q":"Gristmill"})).await;
+    for hit in found["results"].as_array_mut().expect("results") {
+        let date = hit["date"].take();
+        let date = date.as_str().expect("a live message has a date");
+        assert!(date.len() == 10 && date.starts_with("20"), "{date}");
+        hit.as_object_mut().expect("a result").remove("date");
+    }
+    assert_eq!(
+        found["results"],
+        json!([
+            {"role":"user", "snippet":"Tickets for the gristmill?", "reply":"Booked two"},
+            {"role":"assistant", "snippet":"The Gristmill opens "},
+            {"role":"user", "snippet":"Gristmill tour"},
+        ])
+    );
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recall_leaves_out_everything_but_user_turns_of_private_chats() {
+    let mut setup = Setup::start().await;
+    let bot = setup.bot;
+    // An ordinary private chat, but no message of the user and no finished
+    // reply to one.
+    let chat = setup.direct_chat(bot, false).await;
+    for cause in ["scheduled", "check_back", "bot_message", "channel"] {
+        let origin = setup.add_to(bot, chat, cause, "Bluebell origin").await;
+        setup
+            .add_to(bot, chat, "ai_started", &origin.to_string())
+            .await;
+        setup
+            .add_to(bot, chat, "assistant_part", "Bluebell automatic ")
+            .await;
+        setup
+            .add_to(bot, chat, "assistant", "Bluebell automatic")
+            .await;
+    }
+    for ending in ["ai_failed", "ai_cancelled"] {
+        setup.add_to(bot, chat, "user", "Try it").await;
+        setup.add_to(bot, chat, "ai_started", "").await;
+        for kind in ["ai_delta", "ai_tool", "result", "assistant_part"] {
+            setup.add_to(bot, chat, kind, "Bluebell unfinished").await;
+        }
+        setup.add_to(bot, chat, ending, "").await;
+    }
+    // Private chats that recall never reads.
+    let noted = setup.direct_chat(bot, false).await;
+    let granted = setup.direct_chat(bot, false).await;
+    let connected = setup.direct_chat(bot, false).await;
+    for session in [noted, granted, connected] {
+        setup.add_to(bot, session, "user", "Bluebell private").await;
+        setup.add_to(bot, session, "ai_started", "").await;
+        setup
+            .add_to(bot, session, "assistant", "Bluebell reply")
+            .await;
+    }
+    let current = setup.add("user", "Find the flower").await;
+    setup.run(&current.to_string()).await;
+    let recall = json!({"op":"recall", "q":"Bluebell"});
+    let found = setup.search(recall.clone()).await;
+    assert!(found["results"].to_string().contains("Bluebell private"));
+
+    // Cleared notes still count.
+    sqlx::query("UPDATE croffle.sessions SET notes = '', notes_version = 2 WHERE id = $1")
+        .bind(noted)
+        .execute(&setup.pool)
+        .await
+        .expect("mark cleared notes");
+    sqlx::query("UPDATE croffle.sessions SET connected_app = true WHERE id = $1")
+        .bind(connected)
+        .execute(&setup.pool)
+        .await
+        .expect("mark a connected app's chat");
+    sqlx::query(
+        "WITH client AS ( \
+             INSERT INTO croffle.connect_clients (id, name, redirect_uris, approved) \
+             VALUES (repeat('0123456789abcdef', 2), 'Example app', \
+                     ARRAY['https://app.example.com/callback'], true) RETURNING id) \
+         INSERT INTO croffle.connect_grants \
+             (bot_id, device_id, client_id, client_name, resource, scopes, allowed_scopes, \
+              expires_at, access_hash, access_expires_at, refresh_family, refresh_hash, session_id) \
+         SELECT $1, $2, id, 'Example app', 'https://engine.example.com/mcp', '{}', '{}', \
+                now() + interval '1 day', $4, now() + interval '1 hour', $4, $4, $3 FROM client",
+    )
+    .bind(bot)
+    .bind(setup.device)
+    .bind(granted)
+    .bind(vec![7_u8; 32])
+    .execute(&setup.pool)
+    .await
+    .expect("give an app access to a chat");
+    assert_eq!(setup.search(recall).await["results"], json!([]));
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recall_is_forbidden_while_the_bots_setting_is_off() {
+    let mut setup = Setup::start().await;
+    let other = setup.direct_chat(setup.bot, false).await;
+    setup
+        .add_to(setup.bot, other, "user", "Apricot picnic")
+        .await;
+    let current = setup.add("user", "Find our picnic").await;
+    setup.run(&current.to_string()).await;
+    let recall = json!({"op":"recall", "q":"Apricot"});
+    for (bot, on) in [
+        (setup.other_bot, false),
+        (setup.bot, false),
+        (setup.bot, true),
+    ] {
+        sqlx::query(
+            "INSERT INTO croffle.chat_context_settings (bot_id, recall) VALUES ($1, $2) \
+             ON CONFLICT (bot_id) DO UPDATE SET recall = EXCLUDED.recall",
+        )
+        .bind(bot)
+        .bind(on)
+        .execute(&setup.pool)
+        .await
+        .expect("switch recall");
+        let answer = setup.call(recall.clone()).await;
+        if bot == setup.bot && !on {
+            assert_eq!(answer, Err(Fault::Forbidden));
+            // The chat itself stays readable.
+            setup.search(json!({"op":"search", "q":"picnic"})).await;
+        } else {
+            assert_eq!(
+                answer.expect("recall")["results"][0]["snippet"],
+                "Apricot picnic"
+            );
+        }
+    }
     setup.finish().await;
 }
 
@@ -377,7 +520,7 @@ async fn recall_requires_a_private_user_turn_and_excludes_nonprivate_sources() {
             setup.add("import_user", &format!("Bluebell {cause}")).await;
             "user"
         };
-        let origin = setup.add(kind, "Find our picnic").await;
+        let origin = setup.add(kind, "Bluebell: find our picnic").await;
         setup.run(&origin.to_string()).await;
         assert_eq!(
             setup.call(json!({"op":"recall", "q":"Apricot"})).await,

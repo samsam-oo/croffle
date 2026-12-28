@@ -12,7 +12,7 @@ use crate::Fault;
 use crate::config::ApprovalMode;
 
 /// Same access boundary at admission, publication, foreground resume and
-/// lookup of imported messages.
+/// recall of other chats.
 /// `s` is the session row, `$1` the requested chat.
 macro_rules! private_chat {
     () => {
@@ -57,8 +57,8 @@ pub(super) mod jobs;
 pub(super) mod recall;
 
 /// The current input and continuation get first claim on this space;
-/// related imports may use what's left. Documents, skills and services
-/// are separate. Never cut the user's input.
+/// recalled notes and chats may use what's left. Documents, skills and
+/// services are separate. Never cut the user's input.
 const REPLAY_BYTES: usize = 48 * 1024;
 
 #[derive(Default, Clone, Copy)]
@@ -126,6 +126,7 @@ pub(super) struct Resume {
     pending: Option<String>,
     pub(super) app: bool,
     pub(super) keep_warm: bool,
+    recall: bool,
 }
 
 impl Resume {
@@ -138,6 +139,7 @@ impl Resume {
     ) -> Result<Self, Fault> {
         Ok(sqlx::query_as(concat!(
             "SELECT a.remote, a.context, a.pending, COALESCE(p.keep_warm, true) AS keep_warm, \
+                    COALESCE(p.recall, true) AS recall, \
                     $4 AND s.bot_id = $3 AND s.ai_turn IS NOT NULL AND ",
             private_chat!(scope),
             " AS app \
@@ -172,7 +174,7 @@ impl Resume {
         ids: (i64, i64, i64),
         context: &context::Context,
         input: &'a str,
-        query: &str,
+        query: &recall::Query<'_>,
         recovering: bool,
     ) -> Result<Cow<'a, str>, Fault> {
         let received = self.remote(recovering).map(|_| self.context.as_deref());
@@ -180,45 +182,30 @@ impl Resume {
         if !self.app || budget == 0 {
             return Ok(context.prompt(input, received));
         }
-        let (bot, session, account) = ids;
-        let continuation = if self.pending.is_none() && received.is_some() {
-            // An ordinary resume already has this chat, not related imports.
-            String::new()
-        } else if self.remote.is_none() {
-            history::initial(pool, bot, session, budget).await?
-        } else {
-            // A confirmed fork already has the compacted context. If that fork
-            // itself was lost, recover with the usual checkpoint and excerpts.
-            let (summary, through): (String, i64) =
-                if !recovering && self.pending.as_deref() == Some("fork") {
-                    (String::new(), -1)
-                } else {
-                    sqlx::query_as(
-                        "SELECT summary, through_turn FROM croffle.ai_sessions \
-                         WHERE session_id = $1 AND account_id = $2",
-                    )
-                    .bind(session)
-                    .bind(account)
-                    .fetch_one(pool)
-                    .await?
-                };
-            history::replay(pool, bot, session, account, &summary, through, budget).await?
-        };
-        let remaining = budget.saturating_sub(continuation.len()).min(4 * 1024);
-        let imports = if remaining > 0 && !query.is_empty() {
-            recall::block(pool, bot, session, query, remaining).await?
+        let (bot, session, _) = ids;
+        let (continuation, ()) = tokio::try_join!(
+            self.continuation(pool, ids, budget, received.is_some(), recovering),
+            async {
+                if self.recall {
+                    query.load(pool, bot, session).await;
+                }
+                Ok(())
+            },
+        )?;
+        let recalled = if self.recall {
+            query.block(budget.saturating_sub(continuation.len()))
         } else {
             String::new()
         };
-        if imports.is_empty() && continuation.is_empty() {
+        if recalled.is_empty() && continuation.is_empty() {
             return Ok(context.prompt(input, received));
         }
         let mut text = context.prompt("", received).into_owned();
         if text.is_empty() {
-            text = imports;
+            text = recalled;
         } else {
-            text.reserve(imports.len() + continuation.len() + input.len());
-            text.push_str(&imports);
+            text.reserve(recalled.len() + continuation.len() + input.len());
+            text.push_str(&recalled);
         }
         if text.is_empty() {
             text = continuation;
@@ -228,6 +215,40 @@ impl Resume {
         }
         text.push_str(input);
         Ok(Cow::Owned(text))
+    }
+
+    /// Earlier messages of this chat that the provider session does not
+    /// have. An ordinary resume (`resumed`) already has them all.
+    async fn continuation(
+        &self,
+        pool: &PgPool,
+        (bot, session, account): (i64, i64, i64),
+        budget: usize,
+        resumed: bool,
+        recovering: bool,
+    ) -> Result<String, Fault> {
+        if self.pending.is_none() && resumed {
+            return Ok(String::new());
+        }
+        if self.remote.is_none() {
+            return history::initial(pool, bot, session, budget).await;
+        }
+        // A confirmed fork already has the compacted context. If that fork
+        // itself was lost, recover with the usual checkpoint and excerpts.
+        let (summary, through): (String, i64) =
+            if !recovering && self.pending.as_deref() == Some("fork") {
+                (String::new(), -1)
+            } else {
+                sqlx::query_as(
+                    "SELECT summary, through_turn FROM croffle.ai_sessions \
+                     WHERE session_id = $1 AND account_id = $2",
+                )
+                .bind(session)
+                .bind(account)
+                .fetch_one(pool)
+                .await?
+            };
+        history::replay(pool, bot, session, account, &summary, through, budget).await
     }
 
     /// A retry always starts cold, so it has no `turn.resume` of its own.

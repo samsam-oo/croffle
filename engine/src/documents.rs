@@ -113,6 +113,7 @@ macro_rules! dream_topic {
 pub(crate) mod embeddings;
 pub mod idle;
 pub(crate) mod import;
+pub(crate) mod notes;
 pub(crate) mod profile;
 pub(crate) mod search;
 mod store;
@@ -796,12 +797,20 @@ mod tests {
             )
             .await;
         }
-        let found = search::topics(&db.pool, bot.id, "ships".into(), 4)
-            .await
-            .expect("hybrid search");
-        assert_eq!(found["total"], 1);
-        assert_eq!(found["results"][0]["id"], kept["id"]);
-        assert_eq!(found["results"][0]["snippet"], "- ships weekly");
+        let words = ["ships".to_owned()];
+        let found = search::topics(
+            &db.pool,
+            bot.id,
+            "ships",
+            &words,
+            4,
+            search::Limits::PATIENT,
+        )
+        .await
+        .expect("hybrid search");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, kept["id"].as_i64().expect("an ID"));
+        assert_eq!(found[0].snippet, "- ships weekly");
         db.drop().await;
     }
 

@@ -1,5 +1,11 @@
 //! Vocabulary shared by local chat and document matching.
 
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+/// Most [`terms`] of one message.
+pub(crate) const MAX_TERMS: usize = 8;
+
 /// Korean particles dropped from the end of a word, longest first.
 pub(crate) const PARTICLES: [&str; 21] = [
     "에서", "으로", "에게", "까지", "부터", "처럼", "보다", "하고", "을", "를", "이", "가", "은",
@@ -30,3 +36,149 @@ pub(crate) const FILLER: &str = "\
     요약 요청 이유 작성 작업 적용 정리 준비 질문 채팅 처리 처음 추가 추천 테스트 프로젝트 확인 \
     그제 내일 모레 어제 오늘 오전 오후 요즘 월요일 화요일 수요일 목요일 금요일 토요일 일요일 \
     작년 올해 내년";
+
+/// More words that say nothing in a message to a bot: talk about the
+/// conversation itself, and bare verbs.
+const TALK: &str = "\
+    again anything back called conversation conversations decide decided earlier else \
+    ever everything first here history import imported just know last like memory \
+    mentioned messages name named names often old past previous previously recall remind \
+    remember said say something still talk talked time told used yes \
+    그때 나중 네 이전 예전 지난번 저번 전에 저번에 과거 정한 나눈 있었던 말한 말해줘 찾아줘 해줘 줘요 \
+    거야 거지 건지 되나 되지 될까 돼요 맞나 맞아 맞지 없어 없지 이름 있나 있는 있던 있어 있어요 있지 \
+    가기 받는 있을 자주 좋아 좋은 하기 하는 하던 하더라 하지 해서";
+
+/// Korean stems of the same kind, whatever ending follows.
+const STEMS: [&str; 16] = [
+    "기억",
+    "알려",
+    "안녕",
+    "고마워",
+    "괜찮",
+    "누구",
+    "뭐",
+    "뭘",
+    "무엇",
+    "어느",
+    "어디",
+    "어때",
+    "어떤",
+    "언제",
+    "얼마",
+    "했",
+];
+
+/// What a message is about: its distinct content words in lower case, at
+/// most [`MAX_TERMS`], without filler and Korean particles. A code such as
+/// `KR-77-3105` or `v2.3.1` stays one term, punctuation included; all other
+/// terms are letters and digits only.
+pub(crate) fn terms(input: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for run in input.split(|c: char| !c.is_alphanumeric() && !joins(c)) {
+        let run = run.trim_matches(joins);
+        if let Some(code) = code(run) {
+            add(&mut terms, code.to_ascii_lowercase());
+        } else {
+            for word in run.split(joins) {
+                if let Some(word) = content(word) {
+                    add(&mut terms, word);
+                }
+            }
+        }
+        if terms.len() >= MAX_TERMS {
+            terms.truncate(MAX_TERMS);
+            break;
+        }
+    }
+    terms
+}
+
+fn add(terms: &mut Vec<String>, term: String) {
+    if !terms.contains(&term) {
+        terms.push(term);
+    }
+}
+
+fn joins(c: char) -> bool {
+    matches!(c, '-' | '.' | '_')
+}
+
+/// The code `run` starts with: ASCII letters and digits with punctuation
+/// inside. What follows is a particle or an ending.
+fn code(run: &str) -> Option<&str> {
+    let end = run.find(|c: char| !c.is_ascii()).unwrap_or(run.len());
+    let code = run[..end].trim_end_matches(joins);
+    let has = |test: fn(char) -> bool| code.contains(test);
+    (code.len() <= 48
+        && has(joins)
+        && has(|c| c.is_ascii_digit())
+        && has(|c| c.is_ascii_alphabetic()))
+    .then_some(code)
+}
+
+fn content(token: &str) -> Option<String> {
+    static SKIP: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+        FILLER
+            .split_whitespace()
+            .chain(TALK.split_whitespace())
+            .collect()
+    });
+    if token.is_empty() || token.len() > 96 || !token.contains(char::is_alphabetic) {
+        return None;
+    }
+    let mut token = token.to_lowercase();
+    if SKIP.contains(token.as_str()) || STEMS.iter().any(|stem| token.starts_with(stem)) {
+        return None;
+    }
+    // A final 도 often belongs to the name itself (e.g. 제주도).
+    let word = ["에서는", "에서도", "에는", "에도", "한테"]
+        .into_iter()
+        .chain(PARTICLES)
+        .filter(|p| *p != "도")
+        .find_map(|p| token.strip_suffix(p).filter(|w| w.chars().count() >= 2))
+        .unwrap_or(&token);
+    let length = word.chars().count();
+    if SKIP.contains(word) || !(2..=48).contains(&length) || (length == 2 && word.is_ascii()) {
+        return None;
+    }
+    let end = word.len();
+    token.truncate(end);
+    Some(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terms_drop_conversation_noise_but_keep_names_and_short_korean_stems() {
+        for noise in [
+            "안녕! 지난번에 했던 대화 기억나? 다시 알려줘",
+            "Hello, can you remember what we talked about last time?",
+            "그거 어디서 언제 하기로 했었지? 뭐였더라",
+            "%_\\ 42 a of 가 -.- _",
+        ] {
+            assert!(terms(noise).is_empty(), "{noise}");
+        }
+        assert_eq!(
+            terms("지난번 해오름 프로젝트에서 정한 색상은 뭐였어?"),
+            ["해오름", "색상"]
+        );
+        assert_eq!(terms("제주도 제주도에서 서울에는"), ["제주도", "서울"]);
+        assert_eq!(terms("ZePhYr%_ zephyr의"), ["zephyr"]);
+        assert_eq!(
+            terms("one two three four five six seven eight nine").len(),
+            8
+        );
+    }
+
+    #[test]
+    fn a_code_is_one_term_and_other_punctuation_separates() {
+        assert_eq!(terms("송장 KR-77-3105는?"), ["송장", "kr-77-3105"]);
+        assert_eq!(terms("펌웨어 v2.3.1이 최신이야?")[1], "v2.3.1");
+        assert_eq!(
+            terms("next.js well-known 끝났어.2번은 2026-12-28"),
+            ["next", "well", "known", "끝났어", "2번"]
+        );
+    }
+}

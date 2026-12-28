@@ -718,6 +718,7 @@ impl Ai {
             app_fallback,
         } = stream;
         let app_chat = app_fallback.is_some();
+        let query = compact::recall::Query::new(query);
         let mut last = Fault::Unauthorized;
         // Accounts found signed out during this turn: their later steps
         // are skipped without asking the CLI again.
@@ -781,7 +782,7 @@ impl Ai {
                                 (bot, session, profile.id),
                                 context,
                                 &prompt,
-                                query,
+                                &query,
                                 recovering,
                             )
                             .await?

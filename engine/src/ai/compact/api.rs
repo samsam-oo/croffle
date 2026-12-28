@@ -25,6 +25,9 @@ struct Settings {
     session_id: i64,
     auto_compact: bool,
     keep_warm: bool,
+    /// Absent from a client that does not know it, which keeps the setting.
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    recall: Option<bool>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -39,6 +42,7 @@ struct Context {
     can_compact: bool,
     auto_compact: bool,
     keep_warm: bool,
+    recall: bool,
     #[serde(skip)]
     busy: bool,
     #[serde(skip)]
@@ -89,7 +93,8 @@ async fn snapshot(state: &AppState, selection: Selection, start: bool) -> Result
                 a.compact_turn IS DISTINCT FROM a.last_turn AS can_compact, \
                 s.ai_turn IS NOT NULL OR (s.lease IS NOT NULL AND s.lease_expires >= now()) AS busy, \
                 coalesce(p.auto_compact, true) AS auto_compact, \
-                coalesce(p.keep_warm, true) AS keep_warm \
+                coalesce(p.keep_warm, true) AS keep_warm, \
+                coalesce(p.recall, true) AS recall \
          FROM croffle.sessions s \
          LEFT JOIN croffle.chat_context_settings p ON p.bot_id = s.bot_id \
          LEFT JOIN LATERAL ( \
@@ -144,16 +149,18 @@ pub(crate) async fn settings(State(state): State<AppState>, request: Request) ->
         Err(response) => return response,
     };
     let bot = sqlx::query_scalar::<_, i64>(concat!(
-        "INSERT INTO croffle.chat_context_settings (bot_id, auto_compact, keep_warm) \
-         SELECT s.bot_id, $2, $3 FROM croffle.sessions s WHERE ",
+        "INSERT INTO croffle.chat_context_settings AS p (bot_id, auto_compact, keep_warm, recall) \
+         SELECT s.bot_id, $2, $3, coalesce($4, true) FROM croffle.sessions s WHERE ",
         private_chat!(),
         " ON CONFLICT (bot_id) DO UPDATE SET auto_compact = EXCLUDED.auto_compact, \
-                                             keep_warm = EXCLUDED.keep_warm \
+                                             keep_warm = EXCLUDED.keep_warm, \
+                                             recall = coalesce($4, p.recall) \
           RETURNING bot_id",
     ))
     .bind(body.session_id)
     .bind(body.auto_compact)
     .bind(body.keep_warm)
+    .bind(body.recall)
     .fetch_optional(&state.pool)
     .await;
     match bot {

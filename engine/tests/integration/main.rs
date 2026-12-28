@@ -41,6 +41,7 @@ mod organize;
 mod people;
 mod profile;
 mod profile_library;
+mod recall_quality;
 mod schedules;
 mod settings;
 mod socket;

@@ -22,21 +22,15 @@ pub(super) async fn context(
     if q.is_empty() || guard::check(&q).is_err() {
         return Ok(Vec::new());
     }
-    let answer = search::topics(pool, bot, q, TOPICS).await?;
-    let hits = answer["results"].as_array().ok_or(Fault::Unavailable)?;
+    let words = search::words(&q);
+    let topics = search::topics(pool, bot, &q, &words, TOPICS, search::Limits::PATIENT).await?;
     let mut excerpts = Vec::new();
-    for hit in hits {
-        if hit["keyword"].is_null()
-            && hit["similarity"]
-                .as_f64()
-                .is_none_or(|s| s < MIN_SIMILARITY)
-        {
+    for topic in topics {
+        if topic.hits == 0 && !topic.near(MIN_SIMILARITY) {
             continue;
         }
-        let title = hit["title"].as_str().ok_or(Fault::Unavailable)?;
-        let snippet = hit["snippet"].as_str().ok_or(Fault::Unavailable)?;
-        if !snippet.is_empty() {
-            let excerpt = format!("{title}: {snippet}");
+        if !topic.snippet.is_empty() {
+            let excerpt = format!("{}: {}", topic.title, topic.snippet);
             if guard::check(&excerpt).is_ok() {
                 excerpts.push(excerpt);
             }
