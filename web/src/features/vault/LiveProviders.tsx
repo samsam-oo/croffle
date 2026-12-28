@@ -6,17 +6,26 @@ import {
   Link,
   Lock,
   Mail,
+  RefreshCw,
+  Search,
   Timer,
   Type,
   UserRound,
 } from "lucide-react";
-import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import {
   Button,
   cn,
   LiveSearchInput,
   SettingsGroup,
+  SettingsRow,
   SettingsSection,
 } from "../../ui";
 import { Problem } from "../settings/Problem";
@@ -35,13 +44,91 @@ function offline(state: ReaderState) {
   return !state || state === "offline" || state === "unavailable";
 }
 
-export function LiveProviderActions({
+export function VaultSearch({
+  label,
+  value,
+  onChange,
+  children,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  children?: ReactNode;
+}) {
+  return (
+    <div
+      className="
+        relative flex min-w-0 items-stretch rounded-lg vault-item-filters
+        bg-input
+      "
+    >
+      <LiveSearchInput
+        className="
+          flex-1 bg-transparent pr-1 pl-8
+          focus-visible:relative
+        "
+        aria-label={label}
+        placeholder="Search"
+        value={value}
+        onChange={(event) => {
+          onChange(event.target.value);
+        }}
+      />
+      <Search
+        aria-hidden="true"
+        className="
+          pointer-events-none absolute left-2 size-4 self-center
+          text-muted-foreground
+        "
+      />
+      {children}
+    </div>
+  );
+}
+
+export function VaultRefresh({
+  label,
+  disabled,
+  onRefresh,
+}: {
+  label: string;
+  disabled: boolean;
+  onRefresh: () => void;
+}) {
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      className="max-sm:min-w-12"
+      aria-label={label}
+      disabled={disabled}
+      onClick={onRefresh}
+    >
+      <RefreshCw
+        aria-hidden="true"
+        className="
+          size-4
+          sm:hidden
+        "
+      />
+      <span className="max-sm:hidden">Refresh</span>
+    </Button>
+  );
+}
+
+export function ProviderRow({
+  details,
+  edit,
+  canTest,
   provider,
   browse,
   state,
   status,
   disabled,
 }: {
+  details: string;
+  edit: ReactNode;
+  canTest: boolean;
   provider: Provider;
   browse: BrowseProvider;
   state: ReaderState;
@@ -74,51 +161,60 @@ export function LiveProviderActions({
       }
     }
   };
-  if (testing)
-    return (
-      <>
-        <span role="status" className="text-sm text-muted-foreground">
-          Testing…
-        </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            request.current?.abort();
-            request.current = null;
-            setTesting(false);
-          }}
-        >
-          Cancel test
-        </Button>
-      </>
-    );
   return (
-    <>
-      {outcome === "failed" && state === outcome ? (
-        <Problem>
-          {provider.kind === "dcli"
-            ? "Connection failed. Check the service device keys and reader."
-            : "Connection failed. Check the service account and reader."}
-        </Problem>
-      ) : (
-        <span role="status" className="text-sm text-muted-foreground">
-          {outcome === "ready" && state === outcome
-            ? "Connection successful"
-            : status}
-        </span>
-      )}
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={disabled || offline(state)}
-        onClick={() => {
-          void test();
-        }}
-      >
-        Test connection
-      </Button>
-    </>
+    <SettingsRow
+      label={provider.name}
+      description={
+        <>
+          <p className="wrap-anywhere">{details}</p>
+          {testing ? (
+            <p role="status">Testing…</p>
+          ) : outcome === "failed" && state === outcome ? (
+            <Problem>
+              {provider.kind === "dcli"
+                ? "Connection failed. Check the service device keys and reader."
+                : "Connection failed. Check the service account and reader."}
+            </Problem>
+          ) : (
+            <p role="status">
+              {outcome === "ready" && state === outcome
+                ? "Connection successful"
+                : status}
+            </p>
+          )}
+        </>
+      }
+      control={
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+          {canTest &&
+            (testing ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  request.current?.abort();
+                  request.current = null;
+                  setTesting(false);
+                }}
+              >
+                Cancel test
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={disabled || offline(state)}
+                onClick={() => {
+                  void test();
+                }}
+              >
+                Test connection
+              </Button>
+            ))}
+          {edit}
+        </div>
+      }
+    />
   );
 }
 
@@ -372,24 +468,18 @@ export function LiveProviderItems({
     <SettingsSection
       title={`${names} items`}
       action={
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={`Refresh ${names}`}
+        <VaultRefresh
+          label={`Refresh ${names}`}
           disabled={disabled}
-          onClick={onRefresh}
-        >
-          Refresh
-        </Button>
+          onRefresh={onRefresh}
+        />
       }
     >
-      <LiveSearchInput
-        className="vault-fields"
-        aria-label={`Search ${names} items`}
-        placeholder="Item, provider, vault or connection"
+      <VaultSearch
+        label={`Search ${names} items`}
         value={query}
-        onChange={(event) => {
-          setQuery(event.target.value);
+        onChange={(value) => {
+          setQuery(value);
           setExpanded(null);
           setLimit(40);
         }}

@@ -1,9 +1,8 @@
-import { Plus, Search } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
   Button,
-  LiveSearchInput,
   SettingsGroup,
   SettingsPage,
   SettingsRow,
@@ -26,13 +25,18 @@ import {
   type Provider,
   type VaultOverview,
 } from "./api";
-import { LiveProviderActions, LiveProviderItems } from "./LiveProviders";
+import {
+  LiveProviderItems,
+  ProviderRow,
+  VaultRefresh,
+  VaultSearch,
+} from "./LiveProviders";
 import { kinds, liveKinds, providerName } from "./schema";
 import { providerLabel, VaultEditor, type Subject } from "./VaultEditor";
 
 function botCount(count: number) {
   return count
-    ? `${String(count)} ${count === 1 ? "bot" : "bots"}`
+    ? `${String(count)}\u00a0${count === 1 ? "bot" : "bots"}`
     : "No bot access";
 }
 
@@ -46,15 +50,15 @@ function permissions(item: Item, provider: Provider | undefined) {
       : item.bots.length;
   if (!count) return botCount(0);
   const policy = inherited
-    ? "Automatic via 1Password"
+    ? "Automatic via\u00a01Password"
     : item.approval === "ask"
-      ? "Ask each time"
+      ? "Ask\u00a0each\u00a0time"
       : "Automatic";
   const expiry =
     item.expires_at === null
       ? ""
-      : ` · Until ${new Date(item.expires_at * 1000).toLocaleString()}`;
-  return `${botCount(count)} · ${policy}${expiry}`;
+      : `\u00a0· Until ${new Date(item.expires_at * 1000).toLocaleString()}`;
+  return `${botCount(count)}\u00a0· ${policy}${expiry}`;
 }
 
 const providerStatus = {
@@ -367,33 +371,36 @@ export function VaultPage({
       id="vault-security"
       href="/settings/vault/items/vault-security"
       action={
-        <Button variant="ghost" size="sm" disabled={busy} onClick={refresh}>
-          Refresh
-        </Button>
+        <VaultRefresh label="Refresh" disabled={busy} onRefresh={refresh} />
       }
     >
       <SettingsGroup>
         <SettingsRow
-          label={`${data.locked ? "Locked" : "Unlocked"} · Key v${String(data.key_version)}`}
+          label={
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {data.locked ? "Locked" : "Unlocked"} · Key v{data.key_version}
+              </span>
+              {!review && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setReview(data.locked ? "unlock" : "rotate_key");
+                  }}
+                >
+                  {busy ? "Updating…" : data.locked ? "Unlock" : "Rotate key"}
+                </Button>
+              )}
+            </div>
+          }
           description={
             data.locked
               ? "Secure forms, saves and protected browsers are blocked."
               : "Locking blocks secure forms, saves and protected browsers. It won’t end site sessions or undo submissions."
           }
-          control={
-            review ? null : (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => {
-                  setReview(data.locked ? "unlock" : "rotate_key");
-                }}
-              >
-                {busy ? "Updating…" : data.locked ? "Unlock" : "Rotate key"}
-              </Button>
-            )
-          }
+          control={null}
         />
         {review && (
           <SettingsRow
@@ -406,7 +413,7 @@ export function VaultPage({
                 : "Re-encrypt saved values and provider credentials. Website passwords, the engine secret and backups stay unchanged."
             }
             control={
-              <>
+              <div className="flex flex-wrap justify-end gap-2">
                 <Button
                   size="sm"
                   variant="ghost"
@@ -424,7 +431,7 @@ export function VaultPage({
                 >
                   {review === "unlock" ? "Confirm unlock" : "Confirm rotation"}
                 </Button>
-              </>
+              </div>
             }
           />
         )}
@@ -485,31 +492,7 @@ export function VaultPage({
       >
         {data.items.length > 0 && (
           <SettingsGroup layout="list">
-            <div
-              className="
-                relative flex min-w-0 items-stretch rounded-lg
-                vault-item-filters bg-input
-              "
-            >
-              <LiveSearchInput
-                className="
-                  flex-1 bg-transparent pr-1 pl-8
-                  focus-visible:relative
-                "
-                aria-label="Search Vault"
-                placeholder="Search"
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                }}
-              />
-              <Search
-                aria-hidden="true"
-                className="
-                  pointer-events-none absolute left-2 size-4 self-center
-                  text-muted-foreground
-                "
-              />
+            <VaultSearch label="Search Vault" value={query} onChange={setQuery}>
               <SettingsSelect
                 aria-label="Item category"
                 mobileField
@@ -517,7 +500,7 @@ export function VaultPage({
                 value={category}
                 onValueChange={setCategory}
               />
-            </div>
+            </VaultSearch>
           </SettingsGroup>
         )}
         <SettingsGroup>
@@ -550,10 +533,15 @@ export function VaultPage({
                 key={item.id}
                 label={item.name}
                 description={
-                  <span className="wrap-anywhere">
-                    {item.origin && <>{item.origin} · </>}
-                    {source} · <span>{permissions(item, provider)}</span>
-                  </span>
+                  <div className="wrap-anywhere">
+                    {item.origin && <p>{item.origin}</p>}
+                    <div className="flex flex-wrap gap-x-3">
+                      <span>{source}</span>
+                      <span className="text-pretty">
+                        {permissions(item, provider)}
+                      </span>
+                    </div>
+                  </div>
                 }
                 control={edit({ type: "item", entry: item })}
               />
@@ -606,34 +594,16 @@ export function VaultPage({
               const status = providerStatus[state ?? "unavailable"];
               const canTest = !data.locked && liveKinds.includes(entry.kind);
               return (
-                <SettingsRow
+                <ProviderRow
                   key={entry.id}
-                  label={entry.name}
-                  description={
-                    <span className="wrap-anywhere">
-                      {providerLabel(entry, nodeNames)} ·{" "}
-                      {botCount(entry.bots.length)}
-                      {!canTest && ` · ${status}`}
-                    </span>
-                  }
-                  control={
-                    <div
-                      className="
-                        flex min-w-0 flex-wrap items-center justify-end gap-2
-                      "
-                    >
-                      {canTest && (
-                        <LiveProviderActions
-                          provider={entry}
-                          state={state}
-                          status={status}
-                          disabled={busy || subject !== null}
-                          browse={browse}
-                        />
-                      )}
-                      {edit({ type: "provider", entry })}
-                    </div>
-                  }
+                  provider={entry}
+                  details={`${providerLabel(entry, nodeNames)} · ${botCount(entry.bots.length)}`}
+                  state={state}
+                  status={status}
+                  canTest={canTest}
+                  disabled={busy || subject !== null}
+                  browse={browse}
+                  edit={edit({ type: "provider", entry })}
                 />
               );
             })}
@@ -646,35 +616,45 @@ export function VaultPage({
         id="vault-activity"
         href="/settings/vault/items/vault-activity"
         action={
-          <Button
-            size="sm"
-            variant="ghost"
-            aria-label="Refresh activity"
+          <VaultRefresh
+            label="Refresh activity"
             disabled={busy}
-            onClick={refresh}
-          >
-            Refresh
-          </Button>
+            onRefresh={refresh}
+          />
         }
       >
         <SettingsGroup>
           {!data.activity.length && (
             <SettingsRow label="No recent activity" control={null} />
           )}
-          {data.activity.slice(0, limit).map((entry, index) => (
-            <SettingsRow
-              key={index}
-              label={
-                <span className="wrap-anywhere">{entry.origin || "Vault"}</span>
-              }
-              description={`${botNames.get(entry.bot) ?? `Bot ${String(entry.bot)}`} · ${new Date(entry.at * 1000).toLocaleString()}`}
-              control={
-                <span className="text-sm wrap-anywhere">
-                  {entry.outcome.replaceAll("_", " ")}
-                </span>
-              }
-            />
-          ))}
+          {data.activity.slice(0, limit).map((entry, index) => {
+            const at = new Date(entry.at * 1000);
+            return (
+              <SettingsRow
+                key={index}
+                label={
+                  <span className="wrap-anywhere">
+                    {entry.origin || "Vault"}
+                  </span>
+                }
+                description={
+                  <span className="wrap-anywhere">
+                    {botNames.get(entry.bot) ?? `Bot ${String(entry.bot)}`} ·{" "}
+                    {at.toLocaleDateString()}{" "}
+                    <span className="inline-block">
+                      {at.toLocaleTimeString()}
+                    </span>
+                  </span>
+                }
+                control={
+                  <span className="text-sm wrap-anywhere">
+                    {entry.outcome.charAt(0).toUpperCase() +
+                      entry.outcome.slice(1).replaceAll("_", " ")}
+                  </span>
+                }
+              />
+            );
+          })}
         </SettingsGroup>
         {limit < data.activity.length && (
           <Button
