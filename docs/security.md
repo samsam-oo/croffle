@@ -678,8 +678,9 @@ rules are in the [implementation table](#implementation-boundaries).
   before upgrading. Update the engine, browser service and web client
   together, then the standalone reader nodes. Older engines can reject
   new listing fields. Older clients can't approve direct fills. Older
-  reader nodes don't support `other_logins`; an incomplete list isn't
-  evidence that no other accounts exist.
+  reader nodes don't support `other_logins`, or refuse one with a search
+  text ([ADR 0265](adr/0265-ask-for-the-account-first.md), proposed). An
+  incomplete list isn't evidence that no other accounts exist.
   The upgrade also drops reusable template definitions once, without
   changing saved fields, local values or external references.
 - **Lock.** `POST /api/vault` with `op` set to `lock` suspends secure
@@ -710,16 +711,45 @@ rules are in the [implementation table](#implementation-boundaries).
   item for this bot and origin, with approval each time and no expiry.
   `otp` fields are excluded. The engine can't recognize every secret or
   one-time code under another label.
+- **Proposed account.** On a private direct user request without `item_id`,
+  the bot can propose an `account` (1–200 characters, no outer whitespace
+  or controls, checked for secrets).
+  The engine then opens the card without contacting any reader, and even a
+  sole exact match on Auto waits for the user. The only exception is a
+  matching [trusted login](#trusted-sites). `GET /api/vault/requests` shows the text as
+  `account`; its `items` has only saved exact matches. Schedules can't use
+  it. **The text comes from the bot, which a page can mislead**: it proves
+  neither that the account exists nor that it belongs to this site. Check
+  the destination on the card. It selects and grants nothing, and the bot
+  doesn't learn what matched.
+- **Approving the proposed account.** For a step with just a username field,
+  the app submits the approved text as entered by hand, without a lookup.
+  Otherwise it uses `other_logins` below with the account as `query`. On
+  such a card the engine looks for live logins at the exact origin first,
+  with `origin` set to it in the reply, and at other sites only if it finds
+  none. The app submits without another step only if the reply is complete
+  and has exactly one login, a live 1Password one at that exact origin with
+  that verified username. A Dashlane login always needs another press: its
+  name shows the connection, not the username.
+  To submit a listed exact login, send `item_id` and `once:true`
+  without `other_site` or `trust_site`, and `direct:true` for a fill. Only
+  the device that asked for the list can use it. A login from a different
+  site always needs the separate confirmation below.
 - **Other logins.** `choose_login:true` on a private direct user request
   without `item_id` forces review even on Auto. It doesn't fetch other
   logins. For any pending request without a specified item, only a paired
   device can `POST /api/vault/requests` with
   `{"action":"other_logins","id":"<REQUEST_ID>","query":"work"}`.
-  Neither polling nor the bot gets this list. Optional `query` filters
+  Neither polling nor the bot gets this list. The app asks only when the
+  user searches, not on opening the search box. Optional `query` filters
   display names (including available usernames) by case-insensitive
-  substring before the 256-choice cap. The reply is `{items,unavailable}`;
+  substring before the 256-choice cap. The
+  [1Password reader](#browsing-1password) uses it to look up fewer details.
+  For Dashlane the name is the title and the connection name, not the login
+  email. The reply is `{items,unavailable}`;
   `unavailable:true` means results may be incomplete.
-  Only authorized, compatible saved items with a different valid HTTPS
+  Apart from exact logins for a proposed account, only
+  authorized, compatible saved items with a different valid HTTPS
   origin and authorized live logins without an exact website match qualify.
   Saved choices show that origin and use the public item revision. Live
   choices have empty `origin` (no website disclosed) and random `op:` or
@@ -744,7 +774,12 @@ rules are in the [implementation table](#implementation-boundaries).
   authorized browser write, not on selection. A record doesn't prove the
   fill or sign-in succeeded.
 - **Use of trust.** Only ordinary private user requests without `item_id`
-  or `choose_login:true` can use it, with Computer use on Auto. The
+  or `choose_login:true` can use it, with Computer use on Auto. With a
+  proposed `account`, this bot must have exactly one trust record for the
+  origin, and its name must be the account or end with ` · ` and the
+  account, ignoring case. The engine then makes the same check before
+  showing a card and asks if it fails. In every other case with `account`
+  the card opens at once. The
   bot's current access and all field checks still apply. **Trust covers
   every later compatible field, including passwords and codes**, not just
   the fields first approved. If this bot has any trust record for the
@@ -786,7 +821,8 @@ rules are in the [implementation table](#implementation-boundaries).
 - **Automatic selection.** Only in the user's private direct turn,
   without `item_id` or `choose_login:true`, after complete discovery finds
   exactly one eligible match across saved items and live logins, including
-  [trusted ones](#trusted-sites). Saved items still need the checks above,
+  [trusted ones](#trusted-sites). With a proposed `account`, only a trusted
+  login with that name qualifies. Saved items still need the checks above,
   except that trust replaces the website match. For live 1Password or
   Dashlane logins the connection's bot grant permits use at the exact
   HTTPS origin, or a site trusted for that login, with compatible fields
@@ -1137,6 +1173,31 @@ logins **without** an exact match, including a missing website. Neither
 the [paired form](#vault-and-secure-forms) can request it, or the engine
 itself to check a [trusted site](#trusted-sites). The bot never sees the
 results. The same reader access rules, output validation and limits apply.
+
+| Field of `other_logins` | Value |
+| --- | --- |
+| `action` | `other_logins` |
+| `origin` | The page's exact HTTPS origin, up to 512 bytes |
+| `query` | Optional search text, up to 1,100 bytes: not blank, no control characters. Refused for every other action and by older readers |
+
+Without `query`, the 1Password reader looks up the username of every login
+it lists, which can run out of time on a large account. With it, the reader
+does so only for logins whose title or CLI summary, or both joined as
+`title · summary`, contain the text, ignoring case. A login without a
+summary stays a candidate. **The summary only narrows the search.** It is
+never returned, shown or treated as the username; the engine still filters
+by the verified name. The text never becomes a command argument. The
+Dashlane reader ignores it and leaves the filtering to the engine. After
+approval of a login from another site, the engine sends that login's title
+as `query`; when checking trust, it sends the trusted login's name.
+
+The reader stops waiting for usernames after 10 seconds and returns the
+titles it has. A search by email then misses logins without a username.
+If a search from the form finds nothing and left out such a 1Password
+login, the reply has `unavailable:true` and the form says that some logins
+may be missing. If it finds something, the reply isn't marked for the
+login it left out. None of this has been measured with a real 1Password
+account.
 
 The 1Password reader disables CLI caching and filters output in its worker. Allow
 up to 15 seconds and 512 KiB of CLI output per call, with a 64 KiB limit

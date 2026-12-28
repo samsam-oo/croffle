@@ -1649,6 +1649,26 @@ The tool returns an outcome, not your entries. Neither outcome proves
 sign-in. Even a failed request may have reached the site. Don't repeat
 the request to check.
 
+**“Sign in as alex@example.com?”** If the bot isn't sure which login to use
+but knows an email or username of yours, it proposes that on the form. The
+form opens right away, without waiting for 1Password. Check the address and
+the site: **the bot suggested the address and can be wrong or misled**.
+
+- **Use this account** looks for that login. If the lookup is complete and
+  finds just one, a 1Password login for this exact site with that username,
+  the form uses it. Otherwise, and always for Dashlane, you confirm or
+  choose from what was found. If the step only asks for a username or
+  email, the form uses the address as shown, without a lookup.
+- **Use another account** opens a search by name or email.
+- **Enter manually** lets you type the values yourself.
+
+Nothing is used before you answer, even with Computer use on Auto, unless
+you already [trust that login](#trusted-sites) for this site. If the form
+says some logins may be missing, search by title or enter the values.
+Dashlane logins are found by title or connection name, not by login email.
+You can also ask for an account, for example: “Sign in with
+alex@example.com.”
+
 **Login missing or saved for a different site?** Before sign-in, ask
 the bot, for example: “Open the secure form and let me choose my Google
 login, even if the website doesn't match.” This asks for the picker even
@@ -1656,10 +1676,13 @@ on Auto with one matching account or a trusted site. The destination
 stays the actual HTTPS page. Don't change a saved website just to make
 it match.
 
-On your paired device, select **Choose from other sites** and search
-by name. You can choose a 1Password or Dashlane login with a different
-or missing website, or a compatible Vault item saved for another HTTPS
-origin. The bot must already have access. Check the account and exact
+On your paired device, select **Choose from other sites**, type part of a
+name or email and search. An empty search lists everything, but can run out
+of time on a large 1Password account. If an email finds nothing, try the
+title. If a node reads your vault, update it along with the engine. You
+can choose a 1Password or Dashlane login with a different or missing
+website, or a compatible Vault item saved for another HTTPS origin. The
+bot must already have access. Check the account and exact
 destination before confirming separately. **A lookalike site could steal
 your password.** A POST sends it to that site; a direct fill also exposes
 it to scripts immediately. Cancel if unsure. **Fill once** or **Submit
@@ -1685,7 +1708,8 @@ The form still asks if:
 - the login or connection changed, or the bot lost access;
 - the page's fields don't qualify for automatic use, including a password
   going to a non-password field;
-- you ask to choose, or Computer use is on Manual.
+- you ask to choose, the bot proposes a different account, or Computer use
+  is on Manual.
 
 To review or remove trust, open **Settings → Vault → Trusted sites** and
 choose **Revoke**. This works even while Vault is locked or the provider

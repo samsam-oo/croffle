@@ -1970,7 +1970,8 @@ references or example values. For example:
   controls. `kind` is `text`, `email`, `url`, `password`, `concealed`,
   `otp`, `api_key`, `ssh_key` or `custom`, not `file`.
 - Search the exact HTTPS origin, then request the form directly. Don't
-  ask for permission or an account choice in chat or `/ask`. Omit
+  ask for permission or an account choice in chat or `/ask`. If in doubt
+  about the account, [propose one](#propose-an-account) on the form. Omit
   `item_id` for live or unspecified accounts, even with one match.
   Without `item_id` the form checks independently of search. In a private
   direct user turn, Computer use Auto can use a sole eligible match
@@ -1988,12 +1989,34 @@ references or example values. For example:
   the engine rejects saving. `true` permits opt-in for manual entries
   only. Mark codes as `otp`: those fields are excluded. Saving after
   a fill or submission creates an Ask item for this bot and origin.
-- If the user wants to choose, or `search` lists only a different account
-  than the one they asked for, add `"choose_login":true` to `request`
-  and omit `item_id`. This opens the ordinary interactive form even on
-  Auto with one exact match or a trusted site. If nothing matches, omit
-  the flag: the request can use a login trusted for this site or ask.
-  Only in a private direct user turn, never on schedules. Keep the
+- <a id="propose-an-account"></a>If the user wants a particular or
+  different account, or `search` shows none, several or was incomplete,
+  add `"account"` to `request`: the email or username already known from
+  this chat, the USER profile, MEMORY or a name in `search`. For example:
+
+  ```text
+  /secrets {"op":"request","origin":"https://example.com","title":"Sign in","account":"alex@example.com","fields":[{"id":"password","label":"Password","kind":"password","target":"@fill:1"}]}
+  ```
+
+  - The card opens at once, before any 1Password or Dashlane lookup, and
+    asks the user `Sign in as …?`. The one exception is a
+    [trusted login](security.md#trusted-sites) with that name: on Auto it
+    is checked first and can be used without asking, unless `choose_login`
+    is set. The card is the question: don't ask it in
+    chat or `/ask` too. Don't browse `catalog` or repeat `search` just to
+    find an account. If several are plausible, propose the likeliest.
+  - It is only a proposal. It selects and grants nothing. Apart from that
+    trusted login, nothing is submitted without the user's answer, not even
+    a sole exact match on Auto. The bot learns neither the match nor the list.
+  - 1–200 characters, no outer whitespace or controls. Never an invented
+    address, a password, a code or a reference. Refused with `item_id` and
+    on schedules. It can go with `choose_login` or `allow_save`.
+  - On a sign-in with several steps, send the same `account` each time.
+  - Without a known account, omit it.
+- If the user wants to choose and no account is known, add
+  `"choose_login":true` to `request` and omit `item_id`. This opens the
+  ordinary interactive form even on Auto with one exact match or a
+  trusted site. Only in a private direct user turn, never on schedules. Keep the
   **actual** page's exact HTTPS origin and fresh targets, not a saved or
   guessed website. Don't set the flag to retry a refusal.
   In any pending form without a specified item, only the paired user

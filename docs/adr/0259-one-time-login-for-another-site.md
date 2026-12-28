@@ -4,6 +4,9 @@
 - Date: 2026-12-28
 - Deciders: project owner (details pending review)
 - Owner direction: allow requesting input even when the domains differ.
+- Proposed amendment: [0265](0265-ask-for-the-account-first.md) lets the
+  bot propose an account in item 1 and narrows the lookup of item 2. The
+  separate confirmation in item 3 stands.
 
 ## Context
 

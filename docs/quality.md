@@ -831,6 +831,25 @@ understand a screen stays unverified until people are tested with it.
   items and schedules. Never fall back to an exact match when trust is
   stale. Test revocation before dispatch, while locked and with the
   provider offline. Check the UI resets consent when the choice changes.
+- For a [proposed account](adr/0265-ask-for-the-account-first.md), check
+  that the card opens without a reader request, even on Auto with a sole
+  exact match, and that opening the search box asks for nothing. On Auto a
+  sole trusted login with that name signs in without a card. A trusted login
+  with another name, two trust records, `choose_login` and Manual ask
+  without a reader request; a failed trusted check asks too.
+  Refuse a blank, overlong or secret-like account, one with control
+  characters, one with `item_id` and one on a schedule. Cover a step with
+  only a username, exact logins before other sites, and automatic
+  submission of nothing but a sole, complete, exact 1Password match with
+  that username. Several, partial, incomplete, Dashlane and other-site
+  matches need another decision, including a Dashlane connection named like
+  the account. Reject use of the list from another device. With a fake
+  `op`, check that only candidates for the search text get `op item get`,
+  including logins without a summary, and that neither the text reaches
+  arguments nor the summary the reply. Leave out a username: an empty
+  result must be marked as incomplete, one with a match not for that
+  reason. Check an older reader too. A fake
+  can't show how long a real account takes.
 - For [browser answers and steps](adr/0261-browser-answers-that-show-the-page.md),
   use a disposable page. Cover the whole page, changes and no change after an
   action, a slow page, a dialog and a text of several pages. Stop a run of

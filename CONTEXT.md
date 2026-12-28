@@ -41,8 +41,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0248](docs/adr/0248-automatic-secure-login.md),
   [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md),
   [0258](docs/adr/0258-direct-secure-fill.md),
-  [0259](docs/adr/0259-one-time-login-for-another-site.md) and
-  [0260](docs/adr/0260-trusted-sites-for-secure-input.md)):
+  [0259](docs/adr/0259-one-time-login-for-another-site.md),
+  [0260](docs/adr/0260-trusted-sites-for-secure-input.md) and
+  [0265](docs/adr/0265-ask-for-the-account-first.md)):
   Settings → Vault manages items, provider references, grants, a persistent
   lock and Vault key rotation per workspace. Add item starts with Login;
   Item type selects the initial fields. Upgrading removes reusable templates
@@ -93,6 +94,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   approval and unambiguous input names matching the field IDs.
   Otherwise the form asks; choosing once doesn't save a login.
   `choose_login:true` without an item forces the picker even on Auto.
+  If in doubt, the bot proposes an email or username it already knows as
+  `account`. The form then opens before any lookup and asks the user about
+  that account, even with a sole exact match. Only a matching login the
+  user already trusts can still be used on Auto without asking. After approval the engine looks
+  for that account at the exact site first, then at other sites. The
+  1Password reader gets details only for logins that may match the search
+  text. Not tried with a real 1Password account.
   Only a paired user can ask a pending form without a specified item
   for other logins and confirm one fill or POST to the actual HTTPS
   origin. This includes authorized live logins with no matching website

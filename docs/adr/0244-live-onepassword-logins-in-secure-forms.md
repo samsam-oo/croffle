@@ -4,6 +4,9 @@
 - Date: 2026-12-28
 - Deciders: project owner (pending review)
 - Amends item 2 of [0243](0243-onepassword-connection-grants.md).
+- Proposed amendment: [0265](0265-ask-for-the-account-first.md) lets the
+  bot propose an account. The form then asks before it looks up logins,
+  except to check one the user already trusts for the site.
 
 ## Context
 
