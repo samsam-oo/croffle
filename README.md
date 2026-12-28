@@ -290,25 +290,11 @@ Caddy stack with an isolated engine network instead.
    TLS, preserve `Host` and replace untrusted forwarding headers with
    the actual client IP, host and scheme. Don't put another proxy or CDN
    in front.
-2. Install the browser's seccomp profile once on the host **where Dokploy
-   runs Docker Compose**. Compose reads this file before creating the
-   container. These commands copy it from the browser image without
-   starting it. No checkout or second Compose file is needed. If package
-   access is restricted, run `docker login ghcr.io` once on the host
-   that pulls the image. Keep registry tokens out of Compose.
-
-   ```sh
-   (
-     set -eu
-     image=ghcr.io/samsam-oo/croffle-browser:preview-ca7fd76ed7
-     docker pull "$image"
-     tmp=$(mktemp -d)
-     trap 'if [ -n "${cid:-}" ]; then docker rm -v "$cid"; fi; rm -rf "$tmp"' EXIT
-     cid=$(docker create "$image")
-     docker cp "$cid:/usr/share/croffle/browser-seccomp.json" "$tmp/profile.json"
-     sudo install -D -m 0644 "$tmp/profile.json" /etc/croffle/browser-seccomp.json
-   )
-   ```
+2. Use the Raw file alone. No host seccomp file or extra volume is needed.
+   Keep the `browser` entrypoint and security options together: `setpriv`
+   loads the image's filter in place of Docker's default before starting
+   the service. Chromium's sandbox still needs unprivileged user namespaces
+   on the host. Don't disable it or grant extra capabilities.
 
    The [default browser](#browser-for-bots) serves only the original
    owner's workspace. It isn't a node. It publishes no port and runs
@@ -317,10 +303,20 @@ Caddy stack with an isolated engine network instead.
    sensitive host, LAN and cloud metadata endpoints.
 3. In **Environment**, set `CROFFLE_ENGINE_IMAGE` to
    `ghcr.io/samsam-oo/croffle-engine:preview-ca7fd76ed7` for both `engine`
-   and `ai-clis`. Leave `CROFFLE_BROWSER_IMAGE` unset to use the matching
-   `ghcr.io/samsam-oo/croffle-browser:preview-ca7fd76ed7` image.
-   Older previews such as `preview-7af502fffa` don't support direct
-   Traefik ingress. Set `CROFFLE_DOMAIN` to one bare
+   and `ai-clis`. Older engine previews such as `preview-7af502fffa` don't
+   support direct Traefik ingress. **Upgrading?** Replace the entire Raw
+   file and remove any `CROFFLE_BROWSER_IMAGE` override or set it to
+   `ghcr.io/samsam-oo/croffle-browser:preview-ca7fd76ed7-2` (the new default).
+   The old browser image lacks the filter and won't start. If package
+   access is restricted, run `docker login ghcr.io` once on the host
+   that pulls the images. Keep registry tokens out of Compose.
+
+   `CROFFLE_BROWSER_PLATFORM` selects the desktop HTTP `User-Agent`:
+   `windows` (Dokploy default), `macos` or `linux` (Chromium's own).
+   This is still Linux Chromium, not Windows or macOS. Sites may see
+   Linux through other signals.
+
+   Set `CROFFLE_DOMAIN` to one bare
    DNS hostname, e.g. `engine.example.com` (no scheme or port). The
    template sets `CROFFLE_TRAEFIK_HOST` from it. Run `openssl rand -hex 32`
    twice and set `POSTGRES_PASSWORD` and `CROFFLE_DB_PASSWORD` to different
@@ -344,9 +340,8 @@ Caddy stack with an isolated engine network instead.
 
 Keep the secrets and named volumes across redeploys; back up the database,
 AI profiles, browser profiles (including site sign-ins) and engine key
-before upgrades. To switch versions, set both image variables to a
-matching pair and repeat step 2 with `image` set to the new browser
-reference before redeploying.
+before upgrades. Use compatible engine and browser images when switching
+versions.
 See [Dokploy ingress](docs/security.md#dokploy-ingress).
 
 **Dokploy notifications.** Browsers use Web Push over the HTTPS address
@@ -4479,6 +4474,8 @@ signed in to without asking.
 
 `pnpm dev` starts it by itself. Dokploy's Raw template includes it;
 follow the [quick start](#quick-start) for setup and upgrades.
+Ordinary Compose and `pnpm dev` keep Chromium's native Linux user agent
+and have Docker apply `deploy/browser/seccomp.json` directly.
 For ordinary Docker Compose, add its overlay,
 from the repository root, with the stack's `.env` filled in:
 
@@ -4546,7 +4543,7 @@ Prefer the default browser: there it is apart from your own files.
 
 | What you see | What to check |
 |---|---|
-| Dokploy can't read the seccomp profile | Repeat step 2 on the Compose host. If Compose itself runs in a container, mount `/etc/croffle/browser-seccomp.json` read-only there at the same path, not in `browser`. Don't disable seccomp or Chromium's sandbox. |
+| Dokploy asks for a host seccomp file or `setpriv` can't load the filter | Replace the entire [Raw file](deploy/dokploy/compose.yaml), remove the old `CROFFLE_BROWSER_IMAGE` override and redeploy. Keep the filter and Chromium sandbox enabled. |
 | "No browser to show. The browser service is not running." | In Dokploy, check `browser` logs and that `engine` and `browser` mount the same `browser-socket` volume at `/cache/croffle-browser`. For local Compose, pass `deploy/compose.browser.yaml`, then check `dc ps browser` and `dc logs browser`; with `pnpm dev`, its output says whether the browser started. |
 | "… the node allowed to use Browser does not offer one." | Besides the service above: `CROFFLE_NODE_SCOPES` on that node lacks `browser`, or the paths it needs are not set. |
 | "… no node allowed to use Browser is online." | Besides the service above: that node is not running or not connected. |

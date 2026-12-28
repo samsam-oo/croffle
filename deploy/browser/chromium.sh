@@ -9,4 +9,25 @@ for arg do
 	shift
 	[ "$arg" = --no-sandbox ] || set -- "$@" "$arg"
 done
-exec /usr/lib/chromium/chromium "$@"
+
+chromium=/usr/lib/chromium/chromium
+case ${CROFFLE_BROWSER_PLATFORM:-linux} in
+	linux) exec "$chromium" "$@" ;;
+	windows) platform='Windows NT 10.0; Win64; x64' ;;
+	macos) platform='Macintosh; Intel Mac OS X 10_15_7' ;;
+	*)
+		echo 'CROFFLE_BROWSER_PLATFORM must be windows, macos or linux' >&2
+		exit 1
+		;;
+esac
+
+# Keep version queries native. For launches, use Chrome's reduced desktop UA.
+case ${1-} in
+	--version|--product-version) exec "$chromium" "$@" ;;
+esac
+version=$("$chromium" --product-version) || exit 1
+major=${version%%.*}
+case $major in
+	''|*[!0-9]*) exit 1 ;;
+esac
+exec "$chromium" "--user-agent=Mozilla/5.0 ($platform) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36" "$@"

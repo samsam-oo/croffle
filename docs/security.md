@@ -1331,16 +1331,24 @@ risks:
   that user has: code that escapes the sandbox can read the node key, the
   profiles, and that user's files. Prefer the default browser, or a
   dedicated user.
-- **Sandbox on the host.** The extra seccomp rules let this container
-  create user namespaces, which widens the kernel surface it can reach;
-  the alternative is Chromium without a sandbox.
-  For Dokploy, before the first deployment copy
-  `/usr/share/croffle/browser-seccomp.json` from the trusted browser
-  image and install it as `/etc/croffle/browser-seccomp.json` (root-owned,
-  mode `0644`) where Dokploy runs Compose. Compose reads this file when
-  creating the container, not from inside the running service. Keep it
-  in sync with the image; never disable seccomp or grant extra privileges
-  to work around a missing profile.
+- **Chromium sandbox.** The [browser seccomp profile](../deploy/browser/seccomp.json)
+  allows the namespace calls Chromium needs for its sandbox. This exposes
+  more of the host kernel to the browser service. Ordinary Compose and
+  `pnpm dev` still have Docker apply the profile to the container.
+- **Dokploy Raw only** ([ADR 0236](adr/0236-dokploy-browser-sandbox.md),
+  proposed). No host profile is needed. Use the template's Linux amd64
+  `ghcr.io/samsam-oo/croffle-browser:preview-ca7fd76ed7-2`. Remove or
+  update an older `CROFFLE_BROWSER_IMAGE` override: without the bundled
+  filter the service won't start.
+  Keep `seccomp:unconfined` and the fixed `setpriv` entrypoint together.
+  Docker's default filter would still block the namespace calls. Instead,
+  trusted Docker init starts `setpriv` directly, without a shell. Both
+  start outside the filter. `setpriv` installs the image's compiled
+  policy before executing `croffle-browser`. The service and its children,
+  including Chromium, inherit it; Docker init does not. Neither do
+  separate commands started with `docker exec` or by Docker health checks.
+  The browser service has no such health check. Do not bypass the
+  entrypoint or start an unfiltered browser via `docker exec`.
 - **Network.** A bot or a page can reach every address the Docker host
   can, the LAN included, and the app's published port as an unpaired
   client. Loopback and link-local addresses are refused by their address

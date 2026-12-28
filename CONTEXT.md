@@ -36,10 +36,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   workloads may reach the engine; public clients are off by default.
   The template includes the original workspace's default [browser
   service](docs/adr/0079-browser-for-bots-on-a-node.md) (proposed 0079),
-  not a node. Before deploying, install its seccomp profile on the
-  [Compose host](docs/security.md#browsers-for-bots). Only the engine
-  shares its control socket. Protect the bots' saved sign-ins and
-  restrict the browser network's LAN access with a host firewall.
+  not a node. The browser loads its seccomp filter from the image, not
+  a host file. [Upgrade the Raw file and browser image together](README.md#quick-start).
+  Chromium's sandbox requires unprivileged user namespaces. Dokploy's
+  `CROFFLE_BROWSER_PLATFORM` changes only the HTTP user agent (`windows`
+  by default, `macos` or `linux`); Chromium still runs on Linux. Only
+  the engine shares its [control socket](docs/security.md#browsers-for-bots).
+  Protect the bots' saved sign-ins and restrict the browser network's
+  LAN access with a host firewall.
 
 - **Public web research** (proposed [0199](docs/adr/0199-provider-web-search.md)):
   in direct and group chats a paired user starts with their own bots,

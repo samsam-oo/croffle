@@ -483,6 +483,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0233](adr/0233-node-home-and-bot-import.md) | Use the node user's home folder and find installed bots | proposed; home only for standalone and desktop nodes. Named nodes can import matching files from three hidden home folders. Supersedes parts of 0017, 0022, 0069, 0102 and 0146; amends 0206 and 0213 |
 | [0234](adr/0234-refresh-models-and-choose-a-custom-id.md) | Refresh models and choose a custom ID | proposed; update CLI pins, retain Claude's resolved default, and let New bot refresh the account's models or take a custom ID, including on import. Amends 0029 item 3, 0036 item 4 and 0092 item 4 |
 | [0235](adr/0235-use-assigned-app-accounts-by-id.md) | Use assigned app accounts by ID | proposed; supersedes the account picker in 0070 and related alerts and Inbox items. Extends MCP setup Auto to integration settings lookup and account renaming in the user's own app chats. Amends 0091, 0104, 0111, 0118, 0127, 0140, 0172 and 0184 |
+| [0236](adr/0236-dokploy-browser-sandbox.md) | Browser sandbox on Dokploy without a host profile | proposed; Dokploy Raw only. Load the image's seccomp filter before starting the browser service. Extends 0079 item 10 |
 
 ## Adding an ADR
 

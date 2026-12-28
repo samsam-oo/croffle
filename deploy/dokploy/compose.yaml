@@ -2,8 +2,8 @@
 # Run `openssl rand -hex 32` separately for POSTGRES_PASSWORD and CROFFLE_DB_PASSWORD.
 # Keep both across deploys. Set CROFFLE_DOMAIN to the bare DNS hostname and
 # CROFFLE_ENGINE_IMAGE to ghcr.io/samsam-oo/croffle-engine:preview-ca7fd76ed7.
-# Before first deploy, install /usr/share/croffle/browser-seccomp.json from the
-# browser image at /etc/croffle/browser-seccomp.json on the host running Compose.
+# Upgrading: unset CROFFLE_BROWSER_IMAGE or update it to preview-ca7fd76ed7-2.
+# Older images lack the required filter. No host seccomp file is needed.
 # Domains: HTTPS only → engine:3000 (HTTP). Leave isolated deployments off;
 # Dokploy should attach only engine to dokploy-network. Only trusted workloads
 # may reach engine: forwarded headers are not authenticated. Traefik must be
@@ -106,7 +106,17 @@ services:
     security_opt: [no-new-privileges:true]
 
   browser:
-    image: ${CROFFLE_BROWSER_IMAGE:-ghcr.io/samsam-oo/croffle-browser:preview-ca7fd76ed7}
+    image: ${CROFFLE_BROWSER_IMAGE:-ghcr.io/samsam-oo/croffle-browser:preview-ca7fd76ed7-2}
+    # setpriv must load the image's filter before the service or Chromium can run.
+    entrypoint:
+      - /usr/bin/setpriv
+      - --seccomp-filter
+      - /usr/share/croffle/browser-seccomp.bpf
+      - --
+      - /usr/local/bin/croffle-browser
+    environment:
+      # Desktop HTTP user agent: windows, macos, or linux (Chromium default).
+      CROFFLE_BROWSER_PLATFORM: ${CROFFLE_BROWSER_PLATFORM:-windows}
     restart: unless-stopped
     hostname: croffle-browser
     init: true
@@ -125,7 +135,9 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-      - seccomp:/etc/croffle/browser-seccomp.json
+      # Docker's default filter blocks Chromium sandbox namespaces even with
+      # the entrypoint filter installed. Replace it rather than stacking both.
+      - seccomp:unconfined
 
 configs:
   postgres-hba:

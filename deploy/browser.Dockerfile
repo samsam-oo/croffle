@@ -57,6 +57,13 @@ Copyright (c) 2015 - 2026 Deque Systems, Inc.
 Source code under MPL-2.0: https://github.com/dequelabs/axe-core/tree/v4.12.1
 EOF
 
+# Dokploy cannot supply a host-side profile. Compile the same allowlist for
+# the target ABI, without shipping Python or a policy compiler in the image.
+FROM debian:trixie-slim AS seccomp
+RUN apt-get update && apt-get install -y --no-install-recommends python3-seccomp
+COPY deploy/browser/compile-seccomp.py deploy/browser/seccomp.json /
+RUN python3 /compile-seccomp.py < /seccomp.json > /browser-seccomp.bpf
+
 # Same Debian release as the builder, so the glibc the binary links matches.
 FROM debian:trixie-slim
 
@@ -80,20 +87,26 @@ RUN set -eux; \
     install -d -o 65532 -g 65532 -m 0700 \
         /cache/croffle-browser /home/croffle /var/lib/croffle-node/profiles
 
+# COPY --chmod=0644 can create missing parents without directory search
+# permission. Let the unprivileged browser read the policy and notices.
+RUN install -d -m 0755 /etc/chromium/policies/managed /usr/share/croffle \
+        /usr/share/doc/croffle-browser /usr/share/doc/agent-browser
+
 COPY --from=build /out/croffle-browser /usr/local/bin/
 COPY --from=agent-browser --chown=0:0 --chmod=0755 /agent-browser /usr/local/bin/agent-browser
 COPY --chown=0:0 --chmod=0755 deploy/browser/chromium.sh /usr/local/bin/croffle-chromium
 # No local files, downloads, or file dialogs, whoever drives the browser.
 COPY --chown=0:0 --chmod=0644 deploy/browser/policy.json /etc/chromium/policies/managed/croffle.json
 
-# Compose reads seccomp on the host. Ship the profile for operators to
-# extract without starting a container, not for the browser to apply.
-COPY --chown=0:0 --chmod=0644 deploy/browser/seccomp.json /usr/share/croffle/browser-seccomp.json
+# Only Dokploy starts the service through setpriv. In regular Compose,
+# Docker applies deploy/browser/seccomp.json before the entrypoint runs.
+COPY --from=seccomp --chown=0:0 --chmod=0644 /browser-seccomp.bpf /usr/share/croffle/browser-seccomp.bpf
 COPY --chown=0:0 --chmod=0644 node/LICENSE /usr/share/doc/croffle-browser/LICENSE
 COPY --from=agent-browser --chown=0:0 --chmod=0644 /licenses/* /usr/share/doc/agent-browser/
 COPY <<EOF /usr/share/doc/croffle-browser/NOTICE
 croffle-browser is licensed under Apache-2.0.
-The seccomp profile is adapted from Moby's Apache-2.0 default profile
+The seccomp filter is compiled from a profile adapted from Moby's
+Apache-2.0 default profile
 (https://github.com/moby/profiles/tree/9ee3204f0d0c) with three additional
 rules marked "croffle:" for Chromium's sandbox.
 EOF
@@ -109,7 +122,8 @@ USER 65532:65532
 
 # Fails the build if a binary does not start or is not the pinned version.
 RUN set -eux; \
-    croffle-browser --version; \
+    /usr/bin/setpriv --seccomp-filter /usr/share/croffle/browser-seccomp.bpf \
+        -- /usr/local/bin/croffle-browser --version; \
     test "$(agent-browser --version)" = 'agent-browser 0.45.0'; \
     croffle-chromium --version
 

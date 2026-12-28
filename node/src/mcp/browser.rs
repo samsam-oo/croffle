@@ -49,10 +49,11 @@ const PROGRAM_ENV: &str = "CROFFLE_AGENT_BROWSER";
 /// Operator setting: absolute path of the directory holding the profiles.
 /// It must belong to this node alone.
 const PROFILES_ENV: &str = "CROFFLE_BROWSER_PROFILES";
-/// The only settings passed on: the Chrome executable, locale, time zone, and
-/// temporary directory.
-const FORWARDED: [&str; 5] = [
+/// The only settings passed on: the Chrome executable, the browser image's
+/// desktop user-agent preset, locale, time zone, and temporary directory.
+const FORWARDED: [&str; 6] = [
     "AGENT_BROWSER_EXECUTABLE_PATH",
+    "CROFFLE_BROWSER_PLATFORM",
     "LANG",
     "LC_ALL",
     "TZ",
