@@ -895,6 +895,12 @@ operator and the people you invite: separate workspaces do **not** isolate
 operating-system users or protect against a compromised engine or AI CLI.
 See [security limits](docs/security.md#local-accounts).
 
+**Imported chats on upgrade:** migration `0122` archives all previously
+imported conversations once, even ones you continued in croffle. Nothing
+is deleted. In **Settings → Other → Archived chats**, choose **Restore**
+beside a conversation to bring it back to **Chats**. Restarting the
+engine won't archive it again.
+
 **Browser change on upgrade:** every existing bot's default browser
 becomes [protected](docs/security.md#protected-browser-profiles), even
 if you never saved a password. Earlier takeovers and incomplete history
@@ -1149,10 +1155,16 @@ like tabs, in an order you set and your devices share (proposed
   drop require a standalone, checkpointed
   copy up to 64 MiB. Never delete journal files to make an import work. See
   [Hermes history](docs/documents.md#hermes-history) for limits and recovery.
+  A `state.db` backup alone brings over chats, **not** personality, core
+  memory or skills. [Add the profile files](docs/documents.md#missing-hermes-profile)
+  before creating the bot, or edit its profile if you already created it.
+
   Review the personality, memories and skills, and select the notes and
   conversations you want. Remove secrets and instructions you don't trust.
-  Skills start disabled. Each imported conversation appears separately
-  in **Chats**. Open it there to continue; **New chat** starts fresh.
+  Skills start disabled. Each selected conversation starts as a separate
+  **archived** private chat. To continue one, go to **Settings → Other →
+  Archived chats**, choose **Restore**, then open it in **Chats**.
+  **New chat** starts fresh.
   Update all clients before importing. The copy includes supported text
   and inline PNG or JPEG images, not linked files or a running agent. See
   [supported files, limits and what the AI sees](docs/documents.md#import-a-bot).

@@ -454,7 +454,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0203](adr/0203-new-chat-starts-fresh.md) | New chat starts fresh | proposed; offer the most recent exact match separately; supersedes automatic reuse in New chat in 0163 and 0190 |
 | [0204](adr/0204-mobile-conversation-details.md) | Mobile conversation details and selection review | proposed; show group members on tap, return to a filtered Inbox and review checked friends and bots |
 | [0205](adr/0205-review-sharing-without-instructions.md) | Review sharing without instructions in New chat | proposed; no instructions at creation; sharing review and grants superseded by 0208 |
-| [0206](adr/0206-import-chat-history-and-read-from-a-node.md) | Import chat history and read from a node | proposed; include OpenClaw, import selected conversations as private chats and review files from a connected node. Extends 0201 and amends 0052 and 0113 for imported times and pictures |
+| [0206](adr/0206-import-chat-history-and-read-from-a-node.md) | Import chat history and read from a node | proposed; include OpenClaw, import selected conversations as private chats and review files from a connected node. Extends 0201 and amends 0052 and 0113 for imported times and pictures. Amended by 0251 for archiving |
 | [0207](adr/0207-mobile-activity-dots.md) | Mobile activity dots | proposed; three dots instead of the top strip on mobile during startup, pairing, connection and reconnection; supersedes 0028 and 0124 in part |
 | [0208](adr/0208-bots-for-this-chat-only.md) | Bring bots for this chat only | proposed; start a local chat in one step, grant lasting access only in Friends. Supersedes sharing review and grants at creation and expansion |
 | [0209](adr/0209-mention-bots-in-shared-chats.md) | Mention bots in shared chats | proposed; leading mentions instead of a selector for each message, reply avatars to insert mentions and optional delegation from an eligible mention. Supersedes 0188 in part |
@@ -499,6 +499,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0248](adr/0248-automatic-secure-login.md) | Automatic secure login | proposed; Computer use Auto can submit a sole eligible match in private direct chat. Amends 0237, 0243, 0244 and 0245, not schedules |
 | [0249](adr/0249-large-hermes-history.md) | Preview large Hermes history | proposed; named nodes and detected desktop Local bots prepare recent chats at the source. Amends 0206, 0215 and 0233 |
 | [0250](adr/0250-hermes-write-ahead-log.md) | Read stable Hermes write-ahead logs | proposed; compact previews include committed changes even for small databases. Amends 0249 |
+| [0251](adr/0251-archive-imported-chats.md) | Archive imported chats | proposed; archive each imported conversation on creation and earlier imports once on upgrade. Amends 0206 |
 
 ## Adding an ADR
 

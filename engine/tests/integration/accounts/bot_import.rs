@@ -152,6 +152,12 @@ async fn a_members_import_keeps_notes_and_each_original_conversation_private() {
     let tree = member.get(TREE).await;
     let chats = tree["chats"].as_array().expect("chats");
     assert_eq!(chats.len(), 3);
+    let primary = chats
+        .iter()
+        .find(|chat| chat["id"] == created["session_id"])
+        .expect("primary chat");
+    assert_eq!(primary["archived"], false);
+    assert!(primary["last_message"].is_null());
     for source in request["chats"].as_array().expect("original chats") {
         let chat = chats
             .iter()
@@ -160,7 +166,9 @@ async fn a_members_import_keeps_notes_and_each_original_conversation_private() {
         assert_ne!(chat["id"], created["session_id"]);
         assert_eq!(chat["bot_id"], *bot);
         assert_eq!(chat["members"], json!([]));
-        assert_eq!(chat["archived"], false);
+        assert_eq!(chat["archived"], true);
+        let restore = json!({"op":"archive","kind":"chat","id":chat["id"],"archived":false});
+        assert_eq!(member.post(TREE, &restore).await["id"], chat["id"]);
         check_history(
             &member,
             chat,
@@ -169,6 +177,16 @@ async fn a_members_import_keeps_notes_and_each_original_conversation_private() {
         .await;
         let query = json!({"session_id":chat["id"],"after":0});
         owner.deny(HISTORY, &query).await;
+    }
+    let restored = member.get(TREE).await;
+    let restored = restored["chats"].as_array().expect("restored chats");
+    for original in chats {
+        let chat = restored
+            .iter()
+            .find(|chat| chat["id"] == original["id"])
+            .expect("same chat after restore");
+        assert_eq!(chat["archived"], false);
+        assert_eq!(chat["last_message"], original["last_message"]);
     }
     assert_eq!(owner.get(TREE).await["chats"], json!([]));
     let commands = chats

@@ -938,6 +938,21 @@ understand a screen stays unverified until people are tested with it.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
 
+### Imported chat archive checks
+
+Use synthetic transcripts and isolated workspaces
+([0251](adr/0251-archive-imported-chats.md), proposed).
+
+- Import several chats together, including Hermes history. Check the
+  returned primary session is fresh and unarchived. Each selected
+  transcript must be a separate archived private chat, absent from
+  active Chats until restored. Check the saved messages and pictures.
+- Upgrade a workspace with an older import continued after creation.
+  Preserve later activity, pins, folders and history. Leave ordinary
+  chats, primary chats and groups alone. Restore through Settings →
+  Other → Archived chats. Restart and check the restored chat stays
+  visible and can continue with the same history.
+
 ### Hermes history checks
 
 Use only synthetic SQLite databases in disposable folders, never a real

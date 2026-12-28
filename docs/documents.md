@@ -588,6 +588,45 @@ The preview isn't a backup. Even if all the chats fit in review, the
 selected content for **Create bot** must fit in 32 MiB of JSON including
 encoded images. Select fewer chats or notes if needed.
 
+### Missing Hermes profile
+
+A `state.db` backup supplies **chats only**. croffle doesn't infer a
+personality, core memory, notes or skills from the messages. Keep the
+original [Markdown files](#files-to-choose) as well as the backup.
+
+**Before creating the bot**, add the files to the same review. For
+example, if you made a database-only backup to work around a journal
+error:
+
+1. Load the original detected bot or node folder with **Include chat
+   history** off. Wait for its profile to appear.
+2. Without choosing **Clear selection**, add the standalone backup.
+   For a local copy up to 64 MiB, choose **Local** → **Choose files**
+   (on desktop, **Can't find your bot?** shows the manual options).
+   For a copy on a node, put just the backup in a separate folder
+   called `Hermes`, select that folder under **Detected bot**, turn
+   history on and load it.
+3. Check that **Profile** and **Chats** both have the items you want.
+   If you loaded the backup first, you can still add `SOUL.md`,
+   `IDENTITY.md`, `MEMORY.md` and skill files before **Create bot**.
+   Review the selected text and select the chats explicitly.
+
+**Already created the bot?** Importing again makes another bot; it
+won't fill in the first one. To keep the existing chats, open
+[the bot's profile](#bot-profile) from Settings → Bots → the bot →
+General → **Open profile**. Review the original text, remove secrets
+and merge it with any edits you want to keep:
+
+- **Edit profile → Role and personality**: paste the identity and
+  personality, then **Save changes**.
+- **Memories → Recent → Core memory → Edit**: paste the core memory
+  and **Save changes**. Don't use **About you**; that's shared by all bots.
+
+Each field holds up to 8 KiB. Skills are read-only in the profile.
+To recreate a missing note or disabled skill, you can ask the bot in
+a private chat to save the reviewed text, then check the result in
+**Memories** or **Skills**. That sends the text to the AI provider.
+
 ### Review and continue
 
 Use **Review** beside an item to check text, pictures and warnings.
@@ -601,11 +640,21 @@ and trust the selected content** and choose **Create bot**. Only the selection
 goes into the new bot. Review [skills](#checking-learned-skills) before
 asking the bot to enable them.
 
-Open an imported conversation in **Chats** to continue it. Each selected
-session is a separate private chat, **not** the empty draft for the new
-bot. Import doesn't answer old messages, execute commands or send
-notifications. It doesn't restore the old model's state. On a fresh AI
-session in that chat, up to the last 12 imported messages can go to the
+Each selected conversation starts as a separate **archived** private
+chat, not the empty draft for the new bot. To read or continue one,
+choose **Restore** beside its title in **Settings → Other → Archived chats**,
+then open it in **Chats**. **New chat** starts fresh.
+
+**Upgrading from an earlier import?** Migration `0122` archives all
+previously imported chats once, including any you continued in croffle.
+Later messages, folders and pins stay intact. If a folder is archived,
+restore it first, then restore the chat. The migration doesn't repeat
+on restart or after **Restore**. Other chats don't change.
+
+Import doesn't answer old messages, execute commands, send notifications
+or trigger automatic learning. It doesn't restore the old model's state.
+Archiving and restoring don't reset an AI session. On a fresh AI session
+in that chat, up to the last 12 imported messages can go to the
 provider as quoted history, sharing a 48 KiB budget with the new input
 and [continuation](ai-engines.md#context-in-long-chats). Long messages
 may fit only partly or not at all in that context. The agent can look
@@ -761,14 +810,17 @@ or paths. For example:
   data counts toward the 32 MiB JSON limit. Photo metadata stays.
 - The engine checks the selection for credential-shaped text and saves
   the bot, optional model, documents and chats together or not at all.
-  `201` returns the empty primary chat's `session_id`. Importing again
-  creates another bot, not a merge or sync.
+  Each `chats` entry becomes a separate non-primary direct chat with
+  `archived: true` in `GET /api/chat/tree`. This isn't an import option.
+  `201` returns the empty, unarchived primary chat's `session_id`.
+  Importing again creates another bot, not a merge or sync.
 
 See [ADR 0201](adr/0201-import-a-bot.md),
 [ADR 0206](adr/0206-import-chat-history-and-read-from-a-node.md),
 [ADR 0213](adr/0213-discover-bot-folders.md),
-[ADR 0215](adr/0215-detect-local-bots-on-desktop.md) and
-[ADR 0219](adr/0219-import-detected-node-bots.md) (proposed).
+[ADR 0215](adr/0215-detect-local-bots-on-desktop.md),
+[ADR 0219](adr/0219-import-detected-node-bots.md) and
+[ADR 0251](adr/0251-archive-imported-chats.md) (proposed).
 
 ## Bot profile API
 

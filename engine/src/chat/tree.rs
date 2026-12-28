@@ -636,9 +636,9 @@ pub(crate) fn checked(title: &str) -> Result<&str, Fault> {
     Ok(title)
 }
 
-/// A new bot gets one primary session and a separate direct session for
-/// each reviewed chat. Take the tree lock before the event lock. Allocate
-/// IDs in request order, including for repeated titles.
+/// A new bot gets one primary session and a separate archived direct
+/// session for each reviewed chat. Take the tree lock before the event
+/// lock. Allocate IDs in request order, including for repeated titles.
 pub(super) async fn bot_chats(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
@@ -656,8 +656,8 @@ pub(super) async fn bot_chats(
     }
     let ids = sqlx::query_scalar(
         "WITH added AS ( \
-             INSERT INTO croffle.sessions (bot_id, is_primary, title) \
-             SELECT $1, false, title FROM unnest($2::text[]) WITH ORDINALITY AS t(title, n) \
+             INSERT INTO croffle.sessions (bot_id, is_primary, archived, title) \
+             SELECT $1, false, true, title FROM unnest($2::text[]) WITH ORDINALITY AS t(title, n) \
              ORDER BY n RETURNING id \
          ) SELECT id FROM added ORDER BY id",
     )

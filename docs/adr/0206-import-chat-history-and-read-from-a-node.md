@@ -7,6 +7,8 @@
   item 2 also covers recognized files in specific hidden home folders.
 - Amended by [0249](0249-large-hermes-history.md) (proposed): large
   Hermes databases get a compact preview before transfer.
+- Amended by [0251](0251-archive-imported-chats.md) (proposed):
+  imported chats start archived and must be restored in the app before opening.
 - Owner direction: include OpenClaw, bring previous conversations over
   intact and allow import from a connected node.
 - Extends [0201](0201-import-a-bot.md) to more sources and content.

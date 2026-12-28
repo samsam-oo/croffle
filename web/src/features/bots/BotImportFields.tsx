@@ -103,6 +103,7 @@ function selection(entries: readonly Entry[]) {
   }
   return {
     problem,
+    hasProfile: profile.length > 0,
     selected: profileSelected + chats.length + notes.length + skills.length,
     groups: [
       {
@@ -615,10 +616,25 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
                   </p>
                 ) : null}
                 {kind === "chat" ? (
-                  <p className="text-xs text-muted-foreground">
-                    Each becomes a separate private chat. Messages selected:{" "}
-                    {picked.messages}
-                  </p>
+                  <>
+                    <p className="text-xs text-muted-foreground">
+                      Each selected chat is private and starts archived. To
+                      continue one, go to Settings → Archived chats → Restore.
+                      Chat history doesn’t fill in SOUL or MEMORY.
+                    </p>
+                    {!picked.hasProfile ? (
+                      <p className="text-xs text-muted-foreground">
+                        No profile files loaded. To add SOUL.md or MEMORY.md
+                        before creating the bot, use Local → Choose files.
+                        {local === null && hasDesktopImport()
+                          ? " If needed, select “Can’t find your bot?” first."
+                          : null}
+                      </p>
+                    ) : null}
+                    <p className="text-xs text-muted-foreground">
+                      Messages selected: {picked.messages}
+                    </p>
+                  </>
                 ) : null}
                 {kind === "skill" ? (
                   <p className="text-xs text-muted-foreground">

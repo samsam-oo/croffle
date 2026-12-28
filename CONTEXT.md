@@ -171,12 +171,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0249](docs/adr/0249-large-hermes-history.md) and
   [0250](docs/adr/0250-hermes-write-ahead-log.md)).
   `POST /api/bots/import` creates a new bot with the
-  selected personality, memory, disabled skills, notes and private chats.
+  selected personality, memory, disabled skills, notes and one archived
+  private chat per selected transcript. A Hermes `state.db` alone
+  imports chats, [not profile documents](docs/documents.md#missing-hermes-profile).
   Each imported chat keeps the order, roles, text, inline PNG or JPEG
   pictures and known times of supported messages without starting a
-  turn. Open that chat to continue with bounded recent context. Both
-  creation routes return the primary chat's `session_id`, not an
-  imported chat's. Existing bots keep their chats and history.
+  turn or learning from them. Both creation routes return the fresh,
+  unarchived primary chat's `session_id`. Migration `0122` archives
+  earlier imports once, even chats continued since import. Choose
+  **Restore** in Settings → Other → Archived chats to continue one
+  with the same bounded context. Restores persist across restarts
+  (proposed [0251](docs/adr/0251-archive-imported-chats.md)).
 - **Friends across engines** (proposed
   [0210](docs/adr/0210-friends-across-engines.md)): add a friend by exact
   `mina@chat.example.com`, with no leading `@`. Share an address, link or
@@ -3382,6 +3387,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Large Hermes history | proposed | [0249](docs/adr/0249-large-hermes-history.md) amends 0206, 0215 and 0233: prepare a compact preview on the source computer without raising transfer or creation limits. |
 | Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |
+| Archive imported chats | proposed | Owner direction, 2026-12-28: archive all imported conversations. [0251](docs/adr/0251-archive-imported-chats.md) amends 0206: start each imported chat archived and archive earlier imports once, including those continued in croffle. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |
 | Closed shared chats | proposed | [0221](docs/adr/0221-closed-shared-chats.md): read history in Archived chats without restoring access. |

@@ -37,8 +37,9 @@
 //!   documents with `title` and `content`), or `chats` (up to 512 private
 //!   chats with `title` and `messages`). The 50,000 messages allowed in
 //!   total carry `role`, `text`, `created_at_ms`, and optional `images`
-//!   with `mime` and base64 `data`. No message starts a turn. The returned
-//!   session remains the new primary chat. Nothing is imported on error.
+//!   with `mime` and base64 `data`. No message starts a turn. Imported
+//!   chats start archived. The returned session is the new, unarchived
+//!   primary chat. Nothing is imported on error.
 //! - `GET /api/devices` lists every active device and node, oldest first,
 //!   as `[{"id":n,"kind":"device"|"node","paired_at":ms,
 //!   "last_ip":"…"|null,"client":"…"|null,"last_connected_at":ms|null,

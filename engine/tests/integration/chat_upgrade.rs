@@ -1,7 +1,7 @@
 //! Upgrades of existing chats. Migration `0048` ends groups: chats that
 //! shared one become independent chats with the same bots, nothing else
 //! lost. Migration `0050` marks the chats that hold nothing but a channel
-//! conversation, and only those.
+//! conversation, and only those. Migration `0122` archives imported chats.
 
 use croffle_engine::db;
 use sqlx::PgPool;
@@ -31,6 +31,16 @@ async fn rows(pool: &PgPool, query: &'static str) -> Vec<(i64, String)> {
         .fetch_all(pool)
         .await
         .expect("read rows")
+}
+
+async fn legacy_device(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash) VALUES ('device', $1) RETURNING id",
+    )
+    .bind(vec![9_u8; 32])
+    .fetch_one(pool)
+    .await
+    .expect("insert a device")
 }
 
 async fn legacy_bot(pool: &PgPool, device: i64, name: &str) -> i64 {
@@ -93,13 +103,7 @@ async fn chats_of_one_group_become_independent_with_the_same_bots() {
         .run_to(WITH_GROUPS, &pool)
         .await
         .expect("migrate to before the end of groups");
-    let device: i64 = sqlx::query_scalar(
-        "INSERT INTO croffle.devices (kind, key_hash) VALUES ('device', $1) RETURNING id",
-    )
-    .bind(vec![9_u8; 32])
-    .fetch_one(&pool)
-    .await
-    .expect("insert a device");
+    let device = legacy_device(&pool).await;
     let lead = legacy_bot(&pool, device, "Croffle").await;
     let bea = legacy_bot(&pool, device, "Bea").await;
     let members = [lead, bea];
@@ -217,13 +221,7 @@ async fn chats_holding_only_channel_messages_are_marked_and_nothing_is_lost() {
         .run_to(ALL_LISTED, &pool)
         .await
         .expect("migrate to before the mark");
-    let device: i64 = sqlx::query_scalar(
-        "INSERT INTO croffle.devices (kind, key_hash) VALUES ('device', $1) RETURNING id",
-    )
-    .bind(vec![9_u8; 32])
-    .fetch_one(&pool)
-    .await
-    .expect("insert a device");
+    let device = legacy_device(&pool).await;
     let bot = legacy_bot(&pool, device, "Croffle").await;
     let bea = legacy_bot(&pool, device, "Bea").await;
     let chat = async |primary: bool, members: &[i64], title: &str| -> i64 {
@@ -328,6 +326,90 @@ async fn chats_holding_only_channel_messages_are_marked_and_nothing_is_lost() {
     assert_eq!(rows(&pool, UNMARKED).await, chats);
     assert_eq!(rows(&pool, HISTORY).await, history);
     assert_eq!(rows(&pool, ORDER).await, order);
+
+    pool.close().await;
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn upgrade_archives_imported_direct_chats_once_even_if_continued() {
+    const DETAILS: &str = "\
+        SELECT id, (to_jsonb(s) - 'archived')::text FROM croffle.sessions s ORDER BY id";
+    let db = TestDb::create().await;
+    let pool = db.pool().await;
+    db::migrator()
+        .run_to(121, &pool)
+        .await
+        .expect("before imported chats were archived");
+    let device = legacy_device(&pool).await;
+    let bot = legacy_bot(&pool, device, "Croffle").await;
+    let other = legacy_bot(&pool, device, "Bea").await;
+    sqlx::query(
+        "INSERT INTO croffle.sessions (bot_id, title, is_primary, members) VALUES \
+            ($1, 'General', true, '{}'), ($1, 'Crew', false, ARRAY[$1, $2]), \
+            ($1, 'Continued', false, '{}'), ($1, 'Untouched', false, '{}'), \
+            ($1, 'Ordinary', false, '{}'), ($1, 'Split', false, '{}')",
+    )
+    .bind(bot)
+    .bind(other)
+    .execute(&pool)
+    .await
+    .expect("create existing chats");
+    sqlx::query(
+        "WITH folder AS ( \
+             INSERT INTO croffle.chat_folders (title) VALUES ('Plans') RETURNING id \
+         ) UPDATE croffle.sessions SET folder_id = folder.id, pinned = true, \
+             placed_by_hand = true FROM folder WHERE sessions.title = 'Continued'",
+    )
+    .execute(&pool)
+    .await
+    .expect("file and pin the continued import");
+    for (title, kind) in [
+        ("Continued", "import_user"),
+        ("Continued", "user"),
+        ("Continued", "assistant"),
+        ("Untouched", "import_assistant"),
+        ("Split", "import_user_part"),
+        ("Split", "import_user"),
+        ("Ordinary", "user"),
+        // Even an import marker must not archive a primary or group chat.
+        ("General", "import_user"),
+        ("Crew", "import_assistant"),
+    ] {
+        sqlx::query(
+            "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
+             SELECT $1, $2, bot_id, id, 0, 'import_user' FROM croffle.sessions WHERE title = $3",
+        )
+        .bind(device)
+        .bind(kind)
+        .bind(title)
+        .execute(&pool)
+        .await
+        .expect("insert a message");
+    }
+    let details = rows(&pool, DETAILS).await;
+    let history = rows(&pool, HISTORY).await;
+    let archived = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT title FROM croffle.sessions WHERE archived ORDER BY title")
+            .fetch_all(&pool)
+            .await
+            .expect("read archived chats")
+    };
+
+    db::migrator()
+        .run_to(122, &pool)
+        .await
+        .expect("archive existing imports");
+    assert_eq!(archived().await, ["Continued", "Split", "Untouched"]);
+    assert_eq!(rows(&pool, DETAILS).await, details);
+    assert_eq!(rows(&pool, HISTORY).await, history);
+
+    sqlx::query("UPDATE croffle.sessions SET archived = false WHERE title = 'Continued'")
+        .execute(&pool)
+        .await
+        .expect("restore a chat");
+    db::migrate(&pool).await.expect("next startup");
+    assert_eq!(archived().await, ["Split", "Untouched"]);
 
     pool.close().await;
     db.drop_database().await;

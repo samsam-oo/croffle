@@ -89,7 +89,15 @@ async fn imported_chats_seed_only_their_own_new_provider_session() {
     .expect("imported chats");
     let (bot, first) = sessions[0];
     let second = sessions[1].1;
+    let restore = |id: i64| {
+        post(
+            &env,
+            "/api/chat/tree",
+            json!({"op":"archive","kind":"chat","id":id,"archived":false}),
+        )
+    };
     env.choose(bot, &[("codex", account, "")]).await;
+    restore(first).await;
     env.say_in(first, "continue this chat")
         .await
         .assert_reply("Hello from alpha\n\nBye.");
@@ -126,6 +134,7 @@ async fn imported_chats_seed_only_their_own_new_provider_session() {
     let text = prompt(&env, "codex");
     assert!(!text.contains("<croffle-continuation>") && !text.contains("마지막 답변"));
 
+    restore(second).await;
     env.say_in(second, "different topic")
         .await
         .assert_reply("Hello from alpha\n\nBye.");

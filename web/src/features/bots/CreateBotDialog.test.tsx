@@ -240,6 +240,53 @@ describe("CreateBotDialog", () => {
     });
   });
 
+  it("explains how to restore chats and add a missing profile without losing history", async () => {
+    const user = userEvent.setup();
+    const { load } = onDesktop(hermes);
+    load.mockResolvedValue([
+      folderFile(
+        "sessions/history.json",
+        JSON.stringify({
+          title: "Hello",
+          messages: [{ role: "user", content: "Hi" }],
+        }),
+      ),
+    ]);
+    show([]);
+    await startImport(user);
+    await user.click(includeHistory());
+    await user.click(loadBot());
+    const chat = await screen.findByRole("checkbox", {
+      name: "Include chat: Hello",
+    });
+    expect(screen.getByText(/starts archived/u)).toHaveTextContent(
+      "Settings → Archived chats → Restore",
+    );
+    expect(
+      screen.getByText(/Chat history doesn’t fill in SOUL or MEMORY/u),
+    ).toBeVisible();
+    expect(screen.getByText(/No profile files loaded/u)).toHaveTextContent(
+      /SOUL\.md or MEMORY\.md.*Local → Choose files.*Can’t find your bot/u,
+    );
+    await user.click(chat);
+    await user.click(
+      screen.getByRole("button", { name: "Can't find your bot?" }),
+    );
+    await user.upload(
+      screen.getByLabelText("Choose files"),
+      new File(["Listen first."], "SOUL.md"),
+    );
+    expect(
+      await screen.findByRole("checkbox", { name: "Include personality" }),
+    ).toBeChecked();
+    expect(
+      screen.queryByText(/No profile files loaded/u),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("checkbox", { name: "Include chat: Hello" }),
+    ).toBeChecked();
+  });
+
   it("offers manual picks after empty or failed search and retries without opting into history", async () => {
     const user = userEvent.setup();
     const { discover, load } = onDesktop(hermes);
