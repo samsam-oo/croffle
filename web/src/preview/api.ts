@@ -1233,6 +1233,8 @@ export function installFixtureApi(): void {
       provider: kind === "dcli" ? "team-provider" : "work-provider",
     };
   }
+  // `secret=account…` proposes an account; the suffix picks the lookup's answer.
+  const proposes = mode?.startsWith("account") ?? false;
   const requests =
     mode !== null
       ? [
@@ -1242,14 +1244,24 @@ export function installFixtureApi(): void {
             bot: 2,
             title: "Sign in",
             origin: "https://example.com",
-            fields: login.map((field) => ({
-              ...field,
-              target: field.id,
-            })),
+            ...(proposes ? { account: "alex@example.com" } : {}),
+            ...(options.has("direct") ? { direct: true } : {}),
+            fields: login
+              .filter(({ id }) => mode !== "account-name" || id === "username")
+              .map((field, index) => ({
+                ...field,
+                ...(options.has("direct")
+                  ? {
+                      target: `@fill:${String(index + 1)}`,
+                      input_type: field.kind,
+                      input_name: field.id,
+                    }
+                  : { target: field.id }),
+              })),
             allow_save: mode !== "once",
             live_logins_unavailable:
               mode === "op-unavailable" || mode === "partial" || undefined,
-            get items() {
+            get items(): Item[] {
               if (mode === "dcli" || mode === "partial")
                 return [liveLogin("team", "Example team", "dcli")];
               if (mode === "mixed")
@@ -1269,7 +1281,7 @@ export function installFixtureApi(): void {
                   ...vault.items.filter((item) => item.id === "personal"),
                   liveLogin("team", "Example team"),
                 ];
-              return mode === "match"
+              return mode === "match" || mode === "account-saved"
                 ? vault.items.filter(
                     (item) =>
                       (item.id === "work" || item.id === "personal") &&
@@ -1281,6 +1293,29 @@ export function installFixtureApi(): void {
           },
         ]
       : [];
+  /** Answers a login lookup only; the preview submits nothing. */
+  async function lookUp(body: RequestInit["body"]) {
+    if (!requests.length || typeof body !== "string")
+      return refusal(503, "unavailable");
+    const { action } = JSON.parse(body) as { action: string };
+    if (action !== "other_logins") return refusal(503, "unavailable");
+    // Long enough to see the card wait.
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    if (mode === "account-error") return refusal(503, "unavailable");
+    const exact = liveLogin("alex", "Example");
+    const elsewhere = { ...liveLogin("alex", "Example team"), origin: "" };
+    return Response.json({
+      items:
+        mode === "account-none" || mode === "account-partial"
+          ? []
+          : mode === "account-many"
+            ? [exact, liveLogin("alex.admin", "Example administrator")]
+            : mode === "account-other" || !proposes
+              ? [elsewhere]
+              : [exact],
+      unavailable: mode === "account-partial",
+    });
+  }
   window.WebSocket = new Proxy(window.WebSocket, {
     construct(
       target,
@@ -1298,6 +1333,12 @@ export function installFixtureApi(): void {
       window.location.href,
     );
     const method = init?.method ?? "GET";
+    if (
+      url.origin === window.location.origin &&
+      method === "POST" &&
+      url.pathname === "/api/vault/requests"
+    )
+      return lookUp(init?.body);
     const found =
       url.origin !== window.location.origin
         ? undefined

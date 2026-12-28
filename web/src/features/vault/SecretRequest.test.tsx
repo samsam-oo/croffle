@@ -112,7 +112,7 @@ function nextPoll() {
 async function review(action: string | RegExp = /^Submit (to site|once)$/) {
   const dialog = await screen.findByRole("dialog", { name: request.title });
   const panel = within(dialog);
-  expect(panel.getByText(chat.name)).toBeVisible();
+  expect(panel.getAllByText(chat.name)[0]).toBeVisible();
   expect(panel.getByText(request.origin)).toBeVisible();
   return {
     user: userEvent.setup(),
@@ -668,6 +668,7 @@ describe("private secure forms", () => {
       await user.click(panel.getByRole("checkbox", { name: "Save to Vault" }));
       expect(posts).toEqual([]);
       await user.click(panel.getByRole("button", { name: otherSites }));
+      await user.click(panel.getByRole("button", { name: "Search" }));
       expect(manual).toHaveValue("");
       expect(posts).toEqual([browse]);
       const picker = await panel.findByRole("combobox", {
@@ -715,6 +716,7 @@ describe("private secure forms", () => {
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
     await user.click(panel.getByRole("button", { name: otherSites }));
+    await user.click(panel.getByRole("button", { name: "Search" }));
     expect(await panel.findByRole("status")).toHaveTextContent(
       /may be missing/,
     );
@@ -783,6 +785,7 @@ describe("private secure forms", () => {
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
     await user.click(panel.getByRole("button", { name: otherSites }));
+    await user.click(panel.getByRole("button", { name: "Search" }));
     const choice = `1Password · ${login.name}`;
     await pickOption(user, await panel.findByRole("combobox"), choice);
     await user.click(panel.getByRole("checkbox", { name: useNow }));
@@ -840,6 +843,7 @@ describe("private secure forms", () => {
       );
       expect(panel.queryByRole("checkbox", { name: trustSite })).toBeNull();
       await user.click(panel.getByRole("button", { name: otherSites }));
+      await user.click(panel.getByRole("button", { name: "Search" }));
       await pickOption(user, await panel.findByRole("combobox"), source);
       const consent = panel.getByRole("checkbox", { name: useNow });
       const trust = panel.getByRole("checkbox", { name: trustSite });
@@ -894,6 +898,7 @@ describe("private secure forms", () => {
       expect(trust).toBeChecked();
     };
     await user.click(panel.getByRole("button", { name: otherSites }));
+    await user.click(panel.getByRole("button", { name: "Search" }));
     await trustLive();
     await pickOption(
       user,
@@ -910,6 +915,7 @@ describe("private secure forms", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Open form" }));
     await user.click(screen.getByRole("button", { name: otherSites }));
+    await user.click(screen.getByRole("button", { name: "Search" }));
     await trustLive();
     expect(posts).toEqual([browse, browse, browse]);
   });
@@ -924,6 +930,7 @@ describe("private secure forms", () => {
     const { user, panel, submit } = await review();
     const choose = async () => {
       await user.click(panel.getByRole("button", { name: otherSites }));
+      await user.click(panel.getByRole("button", { name: "Search" }));
       await pickOption(
         user,
         await panel.findByRole("combobox"),
@@ -957,6 +964,7 @@ describe("private secure forms", () => {
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
     await user.click(panel.getByRole("button", { name: otherSites }));
+    await user.click(panel.getByRole("button", { name: "Search" }));
     const signal = fetch.mock.lastCall?.[1].signal;
     expect(panel.getByRole("status")).toHaveTextContent(/Looking for logins/);
     expect(submit).toBeDisabled();
@@ -966,6 +974,7 @@ describe("private secure forms", () => {
     expect(signal?.aborted).toBe(true);
     expect(panel.getByLabelText(field.label)).toHaveValue("");
     await user.click(panel.getByRole("button", { name: otherSites }));
+    await user.click(panel.getByRole("button", { name: "Search" }));
     const retry = fetch.mock.lastCall?.[1].signal;
     await user.click(panel.getByRole("button", { name: "Cancel request" }));
     expect(retry?.aborted).toBe(true);
@@ -979,6 +988,395 @@ describe("private secure forms", () => {
       browse,
       { id: request.id, action: "cancel" },
     ]);
+  });
+
+  it("opens the search of other sites without searching", async () => {
+    const { posts } = serve(request, 200, () =>
+      Promise.resolve(Response.json({ items: [], unavailable: false })),
+    );
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review();
+    await user.click(panel.getByRole("button", { name: otherSites }));
+    const search = panel.getByRole("searchbox");
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("");
+    expect(search).toHaveAccessibleDescription(/Type a name or email/);
+    expect(submit).toBeDisabled();
+    expect(posts).toEqual([]);
+    await user.keyboard("{Enter}");
+    expect(posts).toEqual([browse]);
+  });
+
+  describe("with an account the bot proposes", () => {
+    const account = "alex@example.com";
+    const email = {
+      id: "login",
+      label: "Email",
+      kind: "text",
+      target: "login_email",
+    };
+    const proposed = { ...request, account, fields: [email, field] };
+    const live = {
+      ...login,
+      name: `Example · ${account}`,
+      fields: [email, field],
+    };
+    const elsewhere = { ...live, origin: "" };
+    const lookedUp = { ...browse, query: account };
+    const question = `Sign in as ${account}?`;
+
+    function answer(items: unknown[], unavailable = false) {
+      return () => Promise.resolve(Response.json({ items, unavailable }));
+    }
+
+    async function ask(pending: unknown, lookup?: () => Promise<Response>) {
+      const served = serve(pending, 200, lookup);
+      const view = render(<SecretRequest {...chat} />);
+      const { user, panel, submit } = await review("Use this account");
+      return { ...served, ...view, user, panel, approve: submit };
+    }
+
+    it("asks before any lookup and shows the destination and fill consequence", async () => {
+      const { panel, approve, posts } = await ask({
+        ...proposed,
+        direct: true,
+        fields: [
+          { ...email, target: "@fill:1", input_type: "email" },
+          directField,
+        ],
+      });
+      expect(panel.getByText(/^Sign in as/)).toHaveTextContent(question);
+      expect(panel.getByText(/^Suggested by/)).toHaveTextContent(
+        `Suggested by ${chat.name}`,
+      );
+      expect(panel.getByText(/Site scripts can read/)).toBeVisible();
+      expect(panel.getByText("#3 · password")).toBeVisible();
+      expect(approve).toHaveAccessibleDescription(
+        /accounts\.example\.com:8443 Sign in as alex@example\.com\?.*Site scripts/,
+      );
+      expect(panel.queryByRole("searchbox")).toBeNull();
+      expect(panel.queryByLabelText(field.label)).toBeNull();
+      expect(panel.queryByRole("alert")).toBeNull();
+      expect(panel.queryByRole("button", { name: otherSites })).toBeNull();
+      expect(posts).toEqual([]);
+    });
+
+    it.each([false, true])(
+      "submits the sole exact login right after approval (direct: %s)",
+      async (fill) => {
+        const { user, approve, posts } = await ask(
+          { ...proposed, ...(fill ? { direct: true } : {}) },
+          answer([{ ...live, name: "Example · Alex@Example.com" }]),
+        );
+        await user.click(approve);
+        await waitFor(() => {
+          expect(screen.queryByRole("dialog")).toBeNull();
+        });
+        expect(posts).toEqual([
+          lookedUp,
+          {
+            id: request.id,
+            action: "submit",
+            item_id: live.id,
+            once: true,
+            ...(fill ? { direct: true } : {}),
+          },
+        ]);
+      },
+    );
+
+    it("drops an approved answer when the request changed during the lookup", async () => {
+      const pending = { ...proposed };
+      const { user, approve, posts } = await ask(pending, () => {
+        pending.account = "other@example.com";
+        return answer([live])();
+      });
+      await user.click(approve);
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(posts).toEqual([lookedUp]);
+    });
+
+    it.each([
+      { why: "incomplete", items: [live], unavailable: true },
+      {
+        why: "a partial name",
+        items: [{ ...live, name: `Example · not-${account}` }],
+        unavailable: false,
+      },
+      {
+        why: "one compatible login of two",
+        items: [live, { ...live, id: "op:two", fields: [] }],
+        unavailable: false,
+      },
+      {
+        why: "a Dashlane connection named like the account",
+        items: [{ ...live, id: dashlane.id }],
+        unavailable: false,
+      },
+    ])(
+      "preselects but never submits a sole exact login for $why",
+      async ({ items, unavailable }) => {
+        const { user, panel, approve, posts } = await ask(
+          proposed,
+          answer(items, unavailable),
+        );
+        await user.click(approve);
+        const id = items[0]?.id ?? "";
+        const source = id === dashlane.id ? "Dashlane" : "1Password";
+        expect(await panel.findByRole("combobox")).toHaveTextContent(
+          `${source} · ${items[0]?.name ?? ""}`,
+        );
+        expect(panel.getByText("Logins for this site")).toBeVisible();
+        expect(panel.queryByRole("checkbox")).toBeNull();
+        expect(posts).toEqual([lookedUp]);
+        await user.click(panel.getByRole("button", { name: "Submit once" }));
+        expect(posts).toEqual([
+          lookedUp,
+          { id: request.id, action: "submit", item_id: id, once: true },
+        ]);
+      },
+    );
+
+    it("requires a choice among several logins and other-site consent only for other sites", async () => {
+      const { user, panel, approve, posts } = await ask(
+        proposed,
+        answer([live, { ...elsewhere, id: "op:else", name: "Else · alex" }]),
+      );
+      await user.click(approve);
+      const picker = await panel.findByRole("combobox");
+      const submit = panel.getByRole("button", { name: "Submit once" });
+      expect(picker).toHaveTextContent("Choose a login");
+      expect(panel.getByText("Logins for this and other sites")).toBeVisible();
+      expect(submit).toBeDisabled();
+      await pickOption(user, picker, "1Password · Else · alex");
+      expect(panel.getByText(/different site or no site/)).toBeVisible();
+      expect(submit).toBeDisabled();
+      await pickOption(
+        user,
+        picker,
+        `1Password · ${live.name} · ${request.origin}`,
+      );
+      expect(panel.queryByText(/different site or no site/)).toBeNull();
+      expect(panel.queryByRole("checkbox")).toBeNull();
+      expect(posts).toEqual([lookedUp]);
+      await user.click(submit);
+      expect(posts).toEqual([
+        lookedUp,
+        { id: request.id, action: "submit", item_id: live.id, once: true },
+      ]);
+    });
+
+    it.each([elsewhere, { ...saved, fields: [email, field] }])(
+      "never submits $id for a different site without its own consent",
+      async (found) => {
+        const { user, panel, approve, posts } = await ask(
+          proposed,
+          answer([{ ...found, name: live.name }]),
+        );
+        await user.click(approve);
+        expect(await panel.findByRole("combobox")).toHaveTextContent(live.name);
+        expect(panel.getByText("Logins from other sites")).toBeVisible();
+        const submit = panel.getByRole("button", { name: "Submit once" });
+        expect(submit).toBeDisabled();
+        expect(posts).toEqual([lookedUp]);
+        await user.click(panel.getByRole("checkbox", { name: useNow }));
+        await user.click(submit);
+        expect(posts).toEqual([
+          lookedUp,
+          {
+            id: request.id,
+            action: "submit",
+            item_id: found.id,
+            once: true,
+            other_site: request.origin,
+          },
+        ]);
+      },
+    );
+
+    it.each([
+      { kind: "text", id: "User" },
+      { kind: "email", id: "contact" },
+    ])(
+      "submits a sole $kind field $id as the account without a lookup",
+      async ({ kind, id }) => {
+        const { user, approve, posts } = await ask({
+          ...proposed,
+          allow_save: true,
+          fields: [{ ...email, kind, id }],
+        });
+        await user.click(approve);
+        await waitFor(() => {
+          expect(screen.queryByRole("dialog")).toBeNull();
+        });
+        expect(posts).toEqual([
+          { id: request.id, action: "submit", values: { [id]: account } },
+        ]);
+      },
+    );
+
+    it("looks up a sole text field that is not a username", async () => {
+      const code = { ...email, id: "code" };
+      const { user, panel, approve, posts } = await ask(
+        { ...proposed, fields: [code] },
+        answer([]),
+      );
+      await user.click(approve);
+      expect(await panel.findByRole("status")).toHaveTextContent(
+        /No login found/,
+      );
+      expect(posts).toEqual([lookedUp]);
+    });
+
+    it("suggests a name search when an empty answer may be incomplete", async () => {
+      const { user, panel, approve, posts } = await ask(
+        proposed,
+        answer([], true),
+      );
+      await user.click(approve);
+      expect(await panel.findByRole("status")).toHaveTextContent(
+        /^Some logins may be missing\. Search by name instead, or enter it manually\.$/,
+      );
+      expect(panel.getByRole("searchbox")).toHaveValue(account);
+      expect(posts).toEqual([lookedUp]);
+    });
+
+    it("says when nothing was found or the lookup failed and offers another search or manual entry", async () => {
+      const lookup = vi
+        .fn<() => Promise<Response>>()
+        .mockImplementationOnce(answer([]))
+        .mockRejectedValueOnce(new Error("sensitive reader error"))
+        .mockImplementationOnce(answer([live]));
+      const { user, panel, approve, posts } = await ask(proposed, lookup);
+      await user.click(approve);
+      expect(await panel.findByRole("status")).toHaveTextContent(
+        `No login found for ${account}.`,
+      );
+      const search = panel.getByRole("searchbox");
+      expect(search).toHaveValue(account);
+      await user.click(panel.getByRole("button", { name: "Search" }));
+      expect(await panel.findByRole("alert")).toHaveTextContent(
+        /^Couldn’t look up logins/,
+      );
+      expect(search).toHaveValue(account);
+      // A login found by searching is a new choice, even for the same account.
+      await user.click(panel.getByRole("button", { name: "Search" }));
+      expect(await panel.findByRole("combobox")).toHaveTextContent(live.name);
+      expect(posts).toEqual([lookedUp, lookedUp, lookedUp]);
+      await user.click(panel.getByRole("button", { name: "Enter manually" }));
+      expect(panel.getByLabelText(email.label)).toHaveValue(account);
+    });
+
+    it("opens an empty search for another account without searching", async () => {
+      const { user, panel, posts } = await ask(proposed, answer([live]));
+      await user.click(
+        panel.getByRole("button", { name: "Use another account" }),
+      );
+      const search = panel.getByRole("searchbox");
+      expect(search).toHaveFocus();
+      expect(search).toHaveValue("");
+      expect(posts).toEqual([]);
+      await user.keyboard("sam@example.com{Enter}");
+      expect(posts).toEqual([{ ...browse, query: "sam@example.com" }]);
+      expect(await panel.findByRole("combobox")).toHaveTextContent(live.name);
+      await user.click(
+        panel.getByRole("button", { name: "Back to suggested account" }),
+      );
+      expect(panel.getByText(/^Sign in as/)).toHaveTextContent(question);
+      expect(posts).toHaveLength(1);
+    });
+
+    it("prefills an editable username for manual entry", async () => {
+      const { user, panel, posts } = await ask(proposed);
+      await user.click(panel.getByRole("button", { name: "Enter manually" }));
+      const input = panel.getByLabelText(email.label);
+      expect(input).toHaveValue(account);
+      expect(input).toHaveAttribute("type", "text");
+      const password = panel.getByLabelText(field.label);
+      expect(password).toHaveAttribute("type", "password");
+      expect(password).toHaveValue("");
+      const submit = panel.getByRole("button", { name: "Submit to site" });
+      expect(submit).toBeDisabled();
+      await user.clear(input);
+      await user.type(input, "sam@example.com");
+      await user.type(password, "example");
+      await user.click(submit);
+      expect(posts).toEqual([
+        {
+          id: request.id,
+          action: "submit",
+          values: { login: "sam@example.com", password: "example" },
+        },
+      ]);
+    });
+
+    it("keeps saved exact logins selectable", async () => {
+      const { user, panel, posts } = await ask({
+        ...proposed,
+        items: [{ ...item, fields: [email, field] }],
+      });
+      const source = panel.getByRole("combobox", { name: "Fill from" });
+      expect(source).toHaveTextContent("Choose a saved login");
+      await pickOption(user, source, `Vault · ${item.name}`);
+      expect(
+        panel.queryByRole("button", { name: "Use this account" }),
+      ).toBeNull();
+      await user.click(panel.getByRole("button", { name: "Submit once" }));
+      expect(posts).toEqual([
+        { id: request.id, action: "submit", item_id: item.id, once: true },
+      ]);
+    });
+
+    it.each(["close", "cancel", "unmount", "back", "manual", "revision"])(
+      "aborts an approved lookup on %s and never submits its late answer",
+      async (how) => {
+        const late: ((response: Response) => void)[] = [];
+        const pending = { ...proposed };
+        const { user, panel, approve, posts, fetch, unmount } = await ask(
+          pending,
+          () =>
+            new Promise<Response>((resolve) => {
+              late.push(resolve);
+            }),
+        );
+        await user.click(approve);
+        expect(panel.getByRole("status")).toHaveTextContent(
+          /Looking for this login…/,
+        );
+        const signal = fetch.mock.lastCall?.[1].signal;
+        expect(signal?.aborted).toBe(false);
+        if (how === "close") await user.keyboard("{Escape}");
+        else if (how === "unmount") unmount();
+        else if (how === "revision") {
+          pending.origin = "https://other.example.com";
+          await waitFor(
+            () => {
+              expect(signal?.aborted).toBe(true);
+            },
+            { timeout: 4000 },
+          );
+        } else {
+          const name = {
+            cancel: "Cancel request",
+            back: "Back to suggested account",
+            manual: "Enter manually",
+          }[how];
+          await user.click(panel.getByRole("button", { name: name ?? "" }));
+        }
+        expect(signal?.aborted).toBe(true);
+        await act(async () => {
+          for (const resolve of late)
+            resolve(Response.json({ items: [live], unavailable: false }));
+          await Promise.resolve();
+        });
+        expect(posts).toEqual([
+          lookedUp,
+          ...(how === "cancel" ? [{ id: request.id, action: "cancel" }] : []),
+        ]);
+      },
+    );
   });
 
   it("does not substitute manual entry or a different item for a named item", async () => {

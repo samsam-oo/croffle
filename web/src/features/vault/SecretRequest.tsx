@@ -47,6 +47,8 @@ interface Pending {
   readonly items: readonly Item[];
   readonly live_logins_unavailable?: boolean;
   readonly item_id?: string | null;
+  /** The email or username the bot proposes, asked about before any lookup. */
+  readonly account?: string;
   /** Only literal true on the wire may enable retention. */
   readonly allow_save: unknown;
 }
@@ -69,9 +71,33 @@ function compatible(request: Pending, item: Item) {
   );
 }
 
+// The engine's rule for a field that holds the account name.
+function isUsername({ id, kind }: Field) {
+  return (
+    kind === "email" ||
+    (kind === "text" &&
+      ["username", "email", "user", "login"].includes(id.toLowerCase()))
+  );
+}
+
 interface OtherLogins {
   readonly items: readonly Item[];
   readonly unavailable: boolean;
+}
+
+/** What the user approved: typed values or one listed login. */
+interface Choice {
+  readonly values?: Readonly<Record<string, string>>;
+  readonly save?: true;
+  readonly item_id?: string;
+  readonly once?: true;
+  readonly other_site?: string;
+  readonly trust_site?: true;
+}
+
+// Only ever mounted by the user's own press on a button.
+function focusInput(input: HTMLInputElement | null) {
+  input?.focus();
 }
 
 // Keep the engine's ranking. Only the paired, request-scoped lookup can
@@ -247,14 +273,20 @@ function RequestForm({
 }: PromptProps & { readonly onDismiss: () => void }) {
   const wide = useWide();
   const destination = useId();
-  const account = useId();
+  const question = useId();
+  const hint = useId();
+  const chosen = useId();
   const lasting = useId();
   const consequence = useId();
   const warning = useId();
   const direct = request.direct === true;
+  const suggested = request.item_id ? undefined : request.account;
+  const usernames =
+    suggested === undefined ? [] : request.fields.filter(isUsername);
+  const username = usernames.length === 1 ? usernames[0] : undefined;
   const hasLive = choices.some(liveKind);
   const [itemId, setItemId] = useState(() => {
-    if (request.item_id) return "";
+    if (request.item_id || suggested !== undefined) return "";
     if (!hasLive) return "manual";
     return choices.length === 1 ? (choices[0]?.id ?? "") : "";
   });
@@ -262,8 +294,9 @@ function RequestForm({
     () => new Map<string, string>(),
   );
   const [save, setSave] = useState(false);
+  // "approved" is the lookup of the account the user just agreed to.
   const [other, setOther] = useState<
-    OtherLogins | "loading" | "search" | "error"
+    OtherLogins | "approved" | "loading" | "search" | "error"
   >();
   const [query, setQuery] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -282,6 +315,15 @@ function RequestForm({
   );
   const sources = useMemo(() => {
     const entry = { value: "manual", label: "Enter manually" };
+    if (suggested !== undefined) {
+      return [
+        { value: "", label: "Choose a saved login", disabled: true },
+        ...choices.map((item) => ({
+          value: item.id,
+          label: `${sourceName(item)} · ${item.name}`,
+        })),
+      ];
+    }
     if (!hasLive) {
       return [
         request.item_id
@@ -301,8 +343,9 @@ function RequestForm({
       })),
       entry,
     ];
-  }, [choices, hasLive, request.item_id]);
+  }, [choices, hasLive, request.item_id, suggested]);
   const browsing = other !== undefined;
+  const loading = other === "loading" || other === "approved";
   const results = typeof other === "object" ? other : undefined;
   const otherOptions = useMemo(() => {
     if (!results?.items.length) return;
@@ -314,49 +357,75 @@ function RequestForm({
       })),
     ];
   }, [results]);
+  const asking = suggested !== undefined && !browsing && itemId === "";
   const manual = !browsing && !request.item_id && itemId === "manual";
   const selected = browsing
     ? results?.items.find((item) => item.id === itemId)
     : choices.find((item) => item.id === itemId);
+  const foreign =
+    browsing && selected !== undefined && selected.origin !== request.origin;
   // Never let consent here upgrade a saved item that asks each time.
   const canTrust =
-    browsing &&
-    selected !== undefined &&
+    foreign &&
     (liveKind(selected) !== undefined || selected.approval === "auto");
   const trusting = canTrust && confirmed && trust;
   const canSave =
     manual &&
     request.allow_save === true &&
     request.fields.some(({ kind }) => kind !== "otp");
-  const showDetails = !direct && (manual || selected !== undefined);
+  const showDetails = !direct && (asking || manual || selected !== undefined);
   const complete = manual
     ? request.fields.every(({ id }) => values.get(id))
-    : selected !== undefined && (!browsing || confirmed);
+    : selected !== undefined && (!foreign || confirmed);
 
   function choose(id: string) {
     setItemId(id);
-    if (values.size) setValues(new Map<string, string>());
+    if (id === "manual" && username && suggested !== undefined)
+      setValues(new Map([[username.id, suggested]]));
+    else if (values.size) setValues(new Map<string, string>());
     setSave(false);
     setConfirmed(false);
     setTrust(false);
     setProblem("");
   }
 
-  function resetPicker() {
+  function closeSearch(id: string) {
     lookup.current?.abort();
     setOther(undefined);
     setQuery("");
-    choose(hasLive || request.item_id ? "" : "manual");
+    choose(id);
   }
 
-  async function loadOther() {
-    if (request.item_id || other === "loading") return;
+  function resetPicker() {
+    closeSearch(
+      hasLive || request.item_id || suggested !== undefined ? "" : "manual",
+    );
+  }
+
+  // Listing every login is slow, so wait for the user to type or press Search.
+  function openSearch() {
     choose("");
-    setOther("loading");
+    setQuery("");
+    setOther("search");
+  }
+
+  function approve(account: string) {
+    if (username && request.fields.length === 1) {
+      void respond({ values: { [username.id]: account } });
+    } else {
+      setQuery(account);
+      void loadOther(account, true);
+    }
+  }
+
+  async function loadOther(text: string, approved = false) {
+    if (request.item_id || loading) return;
+    choose("");
+    setOther(approved ? "approved" : "loading");
     const controller = new AbortController();
     lookup.current = controller;
     const { signal } = controller;
-    const search = query.trim();
+    const search = text.trim();
     try {
       const { items, unavailable } = await vaultRequest<OtherLogins>(
         engineKey,
@@ -369,25 +438,60 @@ function RequestForm({
         signal,
       );
       if (signal.aborted) return;
-      setOther({
-        unavailable,
-        items: items.filter(
-          (item) =>
-            compatible(request, item) &&
-            (liveKind(item)
-              ? item.origin === ""
-              : item.origin !== "" &&
-                item.origin !== request.origin &&
-                validOrigin(item.origin)),
-        ),
-      });
+      const listed = items.filter(
+        (item) =>
+          compatible(request, item) &&
+          (liveKind(item)
+            ? item.origin === "" ||
+              (suggested !== undefined && item.origin === request.origin)
+            : item.origin !== "" &&
+              item.origin !== request.origin &&
+              validOrigin(item.origin)),
+      );
+      const sole =
+        suggested !== undefined && listed.length === 1 ? listed[0] : undefined;
+      // The user approved exactly this account at exactly this site. Anything
+      // less certain stays a choice: only 1Password names end in a verified
+      // username, Dashlane's end in the connection's name.
+      if (
+        approved &&
+        !unavailable &&
+        items.length === 1 &&
+        sole &&
+        liveKind(sole) === "op" &&
+        sole.origin === request.origin &&
+        sole.name.toLowerCase().endsWith(` · ${search.toLowerCase()}`)
+      ) {
+        void respond({ item_id: sole.id, once: true });
+        return;
+      }
+      setOther({ unavailable, items: listed });
+      if (sole) setItemId(sole.id);
     } catch {
       if (!signal.aborted) setOther("error");
     }
   }
 
-  async function respond(action: "submit" | "cancel") {
-    if (active.current || (action === "submit" && !complete)) return;
+  function submit() {
+    if (!complete) return;
+    void respond(
+      manual
+        ? {
+            values: Object.fromEntries(values),
+            ...(canSave && save ? { save: true } : {}),
+          }
+        : {
+            item_id: itemId,
+            once: true,
+            ...(foreign ? { other_site: request.origin } : {}),
+            ...(trusting ? { trust_site: true } : {}),
+          },
+    );
+  }
+
+  /** Without a choice, cancels the request. */
+  async function respond(choice?: Choice) {
+    if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
     const { signal } = controller;
@@ -396,8 +500,8 @@ function RequestForm({
     resetPicker();
     try {
       const { id } = request;
-      if (action === "cancel") {
-        await vaultRequest(engineKey, PATH, { id, action }, signal);
+      if (!choice) {
+        await vaultRequest(engineKey, PATH, { id, action: "cancel" }, signal);
       } else {
         // Lock, revocation or another device's decision may have overtaken
         // the last poll. Recheck before sending any private input.
@@ -412,21 +516,15 @@ function RequestForm({
           onDismiss();
           return;
         }
-        const choice = manual
-          ? {
-              values: Object.fromEntries(values),
-              ...(canSave && save ? { save: true } : {}),
-            }
-          : {
-              item_id: itemId,
-              once: true,
-              ...(browsing ? { other_site: request.origin } : {}),
-              ...(trusting ? { trust_site: true } : {}),
-            };
         await vaultRequest(
           engineKey,
           PATH,
-          { id, action, ...choice, ...(direct ? { direct: true } : {}) },
+          {
+            id,
+            action: "submit",
+            ...choice,
+            ...(direct ? { direct: true } : {}),
+          },
           signal,
         );
       }
@@ -442,7 +540,7 @@ function RequestForm({
       }
       active.current = null;
       setBusy(false);
-      if (action === "cancel") {
+      if (!choice) {
         setProblem("Couldn’t cancel. Try again.");
         return;
       }
@@ -450,12 +548,24 @@ function RequestForm({
         ? "Fill unconfirmed. Check the page before retrying."
         : "Submission unconfirmed. Check the site before retrying.";
       setProblem(
-        trusting
+        choice.trust_site
           ? `${unconfirmed} Trust may be saved. Check Settings → Vault → Trusted sites.`
           : unconfirmed,
       );
     }
   }
+
+  const exact = results?.items.filter((item) => item.origin === request.origin);
+  const heading =
+    suggested === undefined
+      ? "Logins from other sites"
+      : !results?.items.length
+        ? "Find a login"
+        : !exact?.length
+          ? "Logins from other sites"
+          : exact.length === results.items.length
+            ? "Logins for this site"
+            : "Logins for this and other sites";
 
   return (
     <CreationDialogContent
@@ -514,24 +624,56 @@ function RequestForm({
               Couldn’t check all connected accounts.
             </p>
           )}
-          {!busy && !browsing && choices.length > 0 && (
-            <SettingsSelect
-              aria-label="Fill from"
-              mobileField
-              options={sources}
-              value={itemId}
-              onValueChange={choose}
-            />
+          {!busy && asking && (
+            <div className="wrap-anywhere">
+              <p id={question} className="text-lg font-medium">
+                Sign in as <bdi>{suggested}</bdi>?
+              </p>
+              <p className="text-sm text-muted-foreground">
+                Suggested by <bdi>{name}</bdi>
+              </p>
+            </div>
           )}
-          {!busy && !request.item_id && (
+          {!busy &&
+            !browsing &&
+            !(suggested && manual) &&
+            choices.length > 0 && (
+              <SettingsSelect
+                aria-label="Fill from"
+                mobileField
+                options={sources}
+                value={itemId}
+                onValueChange={choose}
+              />
+            )}
+          {!busy && suggested !== undefined && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={asking ? openSearch : resetPicker}
+              >
+                {asking ? "Use another account" : "Back to suggested account"}
+              </Button>
+              {!manual && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    closeSearch("manual");
+                  }}
+                >
+                  Enter manually
+                </Button>
+              )}
+            </div>
+          )}
+          {!busy && !request.item_id && suggested === undefined && (
             <Button
               className="max-w-full self-start wrap-anywhere whitespace-normal"
               size="sm"
               variant="secondary"
-              onClick={() => {
-                if (browsing) resetPicker();
-                else void loadOther();
-              }}
+              onClick={browsing ? resetPicker : openSearch}
             >
               {browsing
                 ? choices.length
@@ -542,18 +684,24 @@ function RequestForm({
           )}
           {!busy && browsing && (
             <>
-              <p className="text-sm font-medium">Logins from other sites</p>
+              <p className="text-sm font-medium">{heading}</p>
               <div className="flex items-center gap-2">
                 <Input
+                  ref={focusInput}
                   type="search"
                   enterKeyHint="search"
-                  aria-label="Search other logins"
-                  placeholder="Name or username"
+                  aria-label={
+                    suggested === undefined
+                      ? "Search other logins"
+                      : "Search logins"
+                  }
+                  aria-describedby={hint}
+                  placeholder="Name or email"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
                   value={query}
-                  disabled={other === "loading"}
+                  disabled={loading}
                   onChange={(event) => {
                     choose("");
                     setQuery(event.currentTarget.value);
@@ -562,54 +710,89 @@ function RequestForm({
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !composes(event.nativeEvent)) {
                       event.preventDefault();
-                      void loadOther();
+                      void loadOther(query);
                     }
                   }}
                 />
                 <Button
                   variant={otherOptions ? "secondary" : "default"}
-                  disabled={other === "loading"}
+                  disabled={loading}
                   onClick={() => {
-                    void loadOther();
+                    void loadOther(query);
                   }}
                 >
                   Search
                 </Button>
               </div>
-              {other === "loading" && (
+              {other === "search" && (
+                <p id={hint} className="text-sm text-muted-foreground">
+                  Type a name or email, then search.
+                </p>
+              )}
+              {loading && (
                 <p role="status" className="text-sm text-muted-foreground">
-                  Looking for logins from other sites…
+                  {other === "approved"
+                    ? "Looking for this login…"
+                    : suggested === undefined
+                      ? "Looking for logins from other sites…"
+                      : "Looking for logins…"}{" "}
+                  This can take a while.
                 </p>
               )}
               {other === "error" && (
                 <p role="alert" className="text-sm text-destructive">
-                  Couldn’t load other logins. Search again to retry.
+                  {suggested === undefined
+                    ? "Couldn’t load other logins. Search again to retry."
+                    : "Couldn’t look up logins. Search again or enter it manually."}
+                </p>
+              )}
+              {results && !otherOptions && !results.unavailable && (
+                <p
+                  role="status"
+                  className="text-sm wrap-anywhere text-muted-foreground"
+                >
+                  {suggested !== undefined && query.trim() ? (
+                    <>
+                      No login found for <bdi>{query.trim()}</bdi>.
+                    </>
+                  ) : (
+                    "No compatible logins found."
+                  )}
+                  {suggested !== undefined &&
+                    " Edit the search or enter it manually."}
+                </p>
+              )}
+              {results && otherOptions && !results.unavailable && (
+                <p role="status" className="sr-only">
+                  {results.items.length === 1
+                    ? "1 login found."
+                    : `${String(results.items.length)} logins found.`}
                 </p>
               )}
               {results?.unavailable && (
                 <p role="status" className="text-sm text-warning">
-                  Some logins may be missing. Try a more specific search.
+                  Some logins may be missing.{" "}
+                  {otherOptions
+                    ? "Try a more specific search."
+                    : "Search by name instead, or enter it manually."}
                 </p>
               )}
               {otherOptions && (
                 <SettingsSelect
-                  aria-label="Other logins"
+                  aria-label={
+                    suggested === undefined ? "Other logins" : "Found logins"
+                  }
                   mobileField
                   options={otherOptions}
                   value={itemId}
                   onValueChange={choose}
                 />
               )}
-              {results && !otherOptions && !results.unavailable && (
-                <p role="status" className="text-sm text-muted-foreground">
-                  No compatible logins found.
-                </p>
-              )}
             </>
           )}
           {!busy && selected && (
             <bdi
-              id={account}
+              id={chosen}
               hidden={!browsing}
               className="
                 text-sm font-medium wrap-anywhere
@@ -620,7 +803,7 @@ function RequestForm({
               {selected.name}
             </bdi>
           )}
-          {!busy && browsing && selected && (
+          {!busy && foreign && (
             <div id={warning} dir="ltr" className="text-sm wrap-anywhere">
               <p className="font-medium text-warning">
                 {selected.origin ? (
@@ -657,7 +840,8 @@ function RequestForm({
               <SecretValueInput
                 key={`${String(attempt)}:${field.id}`}
                 field={field}
-                requested
+                // The card already shows the suggested account in clear.
+                requested={field !== username}
                 value={values.get(field.id) ?? ""}
                 required
                 disabled={busy}
@@ -666,7 +850,7 @@ function RequestForm({
                 }}
               />
             ))
-          ) : !browsing && choices.length === 0 ? (
+          ) : !browsing && !asking && choices.length === 0 ? (
             <p role="alert" className="text-sm text-destructive">
               Vault item unavailable.
             </p>
@@ -709,14 +893,14 @@ function RequestForm({
               )}
             </div>
           )}
-          {!busy && browsing && selected && (
+          {!busy && foreign && (
             <Checkbox
               checked={confirmed}
               onCheckedChange={(checked) => {
                 setConfirmed(checked);
                 setTrust(false);
               }}
-              aria-describedby={`${account} ${warning}`}
+              aria-describedby={`${chosen} ${warning}`}
               label={`Use this login now at ${request.origin}`}
               className="wrap-anywhere"
             />
@@ -727,7 +911,7 @@ function RequestForm({
                 checked={trust}
                 disabled={!confirmed}
                 onCheckedChange={setTrust}
-                aria-describedby={`${account} ${lasting}`}
+                aria-describedby={`${chosen} ${lasting}`}
                 label="Trust this site for this login"
                 className="self-start"
               />
@@ -758,34 +942,46 @@ function RequestForm({
             disabled={busy}
             variant="ghost"
             onClick={() => {
-              void respond("cancel");
+              void respond();
             }}
           >
             Cancel request
           </Button>
-          <Button
-            aria-describedby={
-              selected
-                ? `${destination} ${account} ${consequence}${browsing ? ` ${warning}` : ""}${trusting ? ` ${lasting}` : ""}`
-                : manual && !busy
-                  ? `${destination} ${consequence}`
-                  : destination
-            }
-            disabled={!complete || busy}
-            onClick={() => {
-              void respond("submit");
-            }}
-          >
-            {trusting
-              ? direct
-                ? "Fill and trust"
-                : "Submit and trust"
-              : direct
-                ? "Fill once"
-                : manual
-                  ? "Submit to site"
-                  : "Submit once"}
-          </Button>
+          {asking && !busy ? (
+            // Its own element, so a second press can't reach the submit button.
+            <Button
+              key="ask"
+              aria-describedby={`${destination} ${question} ${consequence}`}
+              onClick={() => {
+                approve(suggested);
+              }}
+            >
+              Use this account
+            </Button>
+          ) : (
+            <Button
+              key="submit"
+              aria-describedby={
+                selected
+                  ? `${destination} ${chosen} ${consequence}${foreign ? ` ${warning}` : ""}${trusting ? ` ${lasting}` : ""}`
+                  : manual && !busy
+                    ? `${destination} ${consequence}`
+                    : destination
+              }
+              disabled={!complete || busy}
+              onClick={submit}
+            >
+              {trusting
+                ? direct
+                  ? "Fill and trust"
+                  : "Submit and trust"
+                : direct
+                  ? "Fill once"
+                  : manual
+                    ? "Submit to site"
+                    : "Submit once"}
+            </Button>
+          )}
         </DialogFooter>
       </form>
     </CreationDialogContent>
