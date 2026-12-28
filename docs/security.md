@@ -633,8 +633,9 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0248](adr/0248-automatic-secure-login.md),
 [ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md),
 [ADR 0258](adr/0258-direct-secure-fill.md),
-[ADR 0259](adr/0259-one-time-login-for-another-site.md) and
-[ADR 0260](adr/0260-trusted-sites-for-secure-input.md) (all proposed)
+[ADR 0259](adr/0259-one-time-login-for-another-site.md),
+[ADR 0260](adr/0260-trusted-sites-for-secure-input.md) and
+[ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md) (all proposed)
 
 - **Device transport.** Prefer HTTPS. HTTP is allowed only for a local
   client address under [ingress](#implementation-boundaries): loopback,
@@ -678,7 +679,10 @@ rules are in the [implementation table](#implementation-boundaries).
   If you named a custom reader `dcli`, [move it to a new kind](#browsing-dashlane)
   before upgrading. Update the engine, browser service and web client
   together, then the standalone reader nodes. Older engines can reject
-  new listing fields. Older clients can't approve direct fills. Older
+  new listing fields, and snapshots with fill targets that can be submitted
+  ([ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md), proposed).
+  Older clients can't approve direct fills, or they approve them without
+  submitting. Older
   reader nodes don't support `other_logins`, or refuse one with a search
   text ([ADR 0265](adr/0265-ask-for-the-account-first.md), proposed). An
   incomplete list isn't evidence that no other accounts exist.
@@ -705,7 +709,11 @@ rules are in the [implementation table](#implementation-boundaries).
   includes `direct:true` and each field's actual `input_type` and
   optional `input_name`. Only approval of a direct fill must include
   `direct:true`; omit it on cancellation and for POST cards. A missing
-  or mismatched fill decision can't release values.
+  or mismatched fill decision can't release values. A fill that will also
+  be [submitted](#fill-and-submit) has `submits:true`, too. The card then
+  says "This fills the fields and submits them. Site scripts can read the
+  values immediately." Approval must repeat `submits:true`; without it the
+  browser only fills. `false`, or `true` for another card, is refused.
   Unless the bot sets `allow_save` to `true`,
   the app omits the checkbox and the engine rejects saving.
   Even when offered, saving requires a separate opt-in for manual values.
@@ -823,7 +831,8 @@ rules are in the [implementation table](#implementation-boundaries).
   a password input requires an interactive decision, even for an
   explicit saved item and even for POST. Scheduled prompts must name
   an eligible saved item explicitly and can't ask. Ask grants aren't
-  upgraded.
+  upgraded. **With `login` an existing automatic grant or trusted site also
+  submits** what it fills, up to three steps in one call, each checked again.
 - **Automatic selection.** Only in the user's private direct turn,
   without `item_id` or `choose_login:true`, after complete discovery finds
   exactly one eligible match across saved items and live logins, including
@@ -1019,6 +1028,20 @@ Targets must be visible, enabled, editable `text`, `password`, `email`,
   site may advance on its own. Subsequent clicks or Enter are separate
   actions and can send data off-origin or in a GET URL. The origin
   check covers where the values are filled, not where they end up.
+- <a id="fill-and-submit"></a>**Fill and submit** (`/secrets` `login`,
+  [ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md), proposed).
+  Only in the user's private direct turn with Computer use on Auto, on fill
+  targets that the service marks as `username`, `password` or `otp`. These
+  marks are a heuristic from names, labels and addresses, in English and
+  Korean. Each is filled at most once per call, and a call ends when the
+  origin changes. The browser clicks the form's first visible submit button
+  or presses Enter once in the last filled field. Until it answers, its own
+  form handling may send only a POST over HTTPS to the same origin in the
+  same tab. **This doesn't limit page scripts**: they see the values first
+  and can send them anywhere. Nor does it cover a form that a script submits
+  later, for example after a CAPTCHA, or into another tab or frame.
+  `submitted` means a POST started, or the page took over or moved on;
+  otherwise the answer is `filled`.
 - **Secure form targets** (`submitted`). A separate HTTPS POST to the
   same origin, without putting the values into the page. One bound form
   action, URL-encoded or multipart, up to 256 controls, unique input
@@ -2230,10 +2253,20 @@ risks:
 - **Presented desktop**
   ([ADR 0262](adr/0262-one-desktop-identity-for-the-browser.md), proposed).
   `CROFFLE_BROWSER_PLATFORM` gives sites a consistent Linux, Windows or Mac
-  user agent, `navigator.platform` and client hints. It is no disguise:
-  `navigator.webdriver` stays `true`, and rendering, IP address and, with
+  user agent, `navigator.platform` and client hints. Chromium's automation
+  flag is off, so `navigator.webdriver` is `false`
+  ([ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md), proposed).
+  Nothing else is disguised: rendering, IP address and, with
   Windows or Mac, a few remaining values still tell. Sites may refuse the
   browser. It isolates nothing.
+- **Sign-in notices** ([ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md),
+  proposed). An answer that shows a Google refusal, a passkey step at Google
+  or Microsoft, or a waiting CAPTCHA ends with a fixed notice from croffle.
+  It is a heuristic and never quotes the page. A page can draw a fake check;
+  the bot then asks the user in vain. The `/ask` card for it only opens the
+  bot's default browser. It gives nobody control, and its answer is no proof
+  that a step was done. The engine refuses it outside a private direct chat,
+  because taking control [protects the profile](#protected-browser-profiles).
 - **Network.** A bot or a page can reach every address the Docker host
   can, the LAN included, and the app's published port as an unpaired
   client. Loopback and link-local addresses are refused by their address
@@ -2249,6 +2282,12 @@ risks:
 - **Not verified.** The automated tests use mocks, not a real browser,
   site, or model. The service's newer actions and presented desktops were
   tried by hand in a real Chromium, not together with the engine or a model.
+  [One-call sign-in](#fill-and-submit) was run with engine, service and
+  Chromium together, on `linux/amd64`, with a stored login on Auto at a local
+  test site. The GET form there sent nothing, and the password was in no
+  answer, URL or log. Not tested that way: one-time codes, the approval card,
+  live 1Password and Dashlane logins, real sites, Google included, a model
+  and `linux/arm64`.
 
 ## M4 app and device keys
 

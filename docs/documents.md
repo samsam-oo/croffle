@@ -1996,11 +1996,37 @@ browser is required for a fill or POST. Never supply credentials, provider
 references or example values. For example:
 
 ```text
+/secrets {"op":"login"}
 /secrets {"op":"search","origin":"https://login.example.com","query":"work"}
 /browser {"type":"snapshot"}
 /secrets {"op":"request","origin":"https://login.example.com","title":"Password step","fields":[{"id":"password","label":"Password","kind":"password","target":"@fill:1"}],"allow_save":false}
 ```
 
+- **To sign in** (proposed
+  [ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md)), open
+  the page in the default browser and call `login`. Optional fields are only
+  `account` and `choose_login`, as in `request` below, for every step. It
+  finds the fields, fills and submits them, and goes on with the next step
+  at the same origin, each of username, password and code at most once. Each
+  step is a request of its own, with the same lookup, consent and limits.
+  Only in a private direct user turn with Computer use on Auto. On Manual
+  and in scheduled prompts the answer is an error that names `request`.
+  - The answer is `{"status","next"}`, a blank line and the page as a
+    snapshot shows it, except after `cancelled`, `expired` or a step that
+    failed. `next` says what to do. No status proves sign-in.
+
+    | `status` | Meaning |
+    |---|---|
+    | `advanced` | No sign-in fields are left |
+    | `needs_user` | Google refused the browser, or a passkey, security key or CAPTCHA is in the way |
+    | `rejected` | The site asks again for what was just entered |
+    | `moved` | Another origin, as often after a sign-in that worked. Nothing was entered there |
+    | `filled` | Filled, not submitted. Also when Chromium rejects the form, such as a user name without a valid address in an email field; clicking the button then fails too |
+    | `no_fields` | No clear sign-in fields, or a browser service older than this |
+    | `cancelled`, `expired` | The user declined or didn't answer |
+    | `failed` | A step failed, its result is unknown, or the page couldn't be read |
+  - Use `search` and `request` below for other forms, or where `login`
+    can't be used.
 - For live 1Password or Dashlane lookup in a private direct chat, start with
   `/secrets {"op":"catalog"}`. It lists authorized connections as
   `{id,name}`. For 1Password, `name` is the brand, not the user's
@@ -2019,7 +2045,7 @@ references or example values. For example:
   `item_id`s and can't be used to submit forms. Bots can't edit originals;
   direct the user to [Settings → Vault](../README.md#external-providers)
   without asking for replacements in chat.
-- Before asking the user to sign in, run `search` for the site's exact
+- Before a `request`, run `search` for the site's exact
   HTTPS origin. `items` contains saved `id`, `name`, `fields` and `approval`
   for entries granted to this bot at this exact HTTPS origin (no path,
   trailing slash or default port). Optional `query` filters both saved
@@ -2048,7 +2074,8 @@ references or example values. For example:
   - **Secure fill targets**: copy the token (e.g. `@fill:1`), not the
     optional HTML `name`. Request the fields on this step together,
     including on JavaScript-only pages. Page scripts can read and send
-    the values immediately.
+    the values immediately. `role` (`username`, `password` or `otp`), where
+    the page is clear about it, is what `login` goes by.
   - **Secure form targets**: for a separate same-origin HTTPS POST, copy
     unique input names from one `form` (e.g. `password`). Names are
     1–128 bytes with no whitespace, control characters, double quotes
@@ -2259,6 +2286,7 @@ Each question:
 | `visible_when` | `{"question","equals"}`: shown only while an earlier, visible question has that answer; not for one that is a `ranking`, `date_range`, or `file` |
 | `entity` | `bot` or `node`, for `entity_select` |
 | `screen` | `true` on a `single_select` about the screen: the card shows the newest live screenshot if the page has one |
+| `take_control` | `true` on a `single_select`, not with `screen`, for a step only the user can do in the bot's default browser, never a node's: the card shows **Open browser**. It gives nobody control and answers nothing. Refused with a text that says so outside a private direct chat, where the bot couldn't use its browser after the user took control (proposed [ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md)) |
 
 | Type | Answer |
 |---|---|

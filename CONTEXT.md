@@ -58,7 +58,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   HTTPS page, including JavaScript sign-in steps, or send a separate
   same-origin POST. Neither requires saving. `filled` doesn't mean
   `submitted`: page scripts can read values immediately, but the bot
-  must act separately to continue. Neither status returns the entries
+  must act separately to continue, except with `login` (proposed 0269,
+  below). Neither status returns the entries
   or proves sign-in. Passwords to non-password fields require review
   even on Auto. Schedules need an explicit saved item eligible for Auto.
   Secure fill or POST attempts and taking control protect that bot's
@@ -151,11 +152,31 @@ tied to a single bot: one node holds separate sessions for several bots.
   AI provider, and a run that stops can't be undone.
   `CROFFLE_BROWSER_PLATFORM` (`linux`, on Dokploy `windows`, or `macos`)
   sets user agent, `navigator.platform` and client hints together. Chromium
-  still runs on Linux, automation isn't hidden and sites can tell. Update
+  still runs on Linux and sites can tell that it is automated. Update
   engine and browser service image together, and nodes that offer a browser;
   with an older service or node, bots must look after each action as before.
   The service was tried in a real Chromium, the engine only against mocks;
   not tried with a real AI model or a node's browser.
+
+- **One-call sign-in** (the owner asked in chat to hide the automation flag
+  and for sign-in behavior like OpenMausBot, 2026-12-29; details drafted in
+  proposed [0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md)):
+  `/secrets {"op":"login"}` finds the sign-in fields of the page open in the
+  default browser, fills and submits them and goes on with the next step on
+  the same origin. Each step keeps its own lookup, card or automatic use.
+  Private direct turns with Computer use on Auto only; elsewhere and for
+  unusual forms the bot uses `request` as before. The answer says what to do
+  next and never proves a sign-in. Browser answers point out a Google
+  refusal, a passkey step and a CAPTCHA, and an `/ask` card, only in a
+  private direct chat, can open the browser for the user.
+  `navigator.webdriver` is `false`; nothing else is disguised, and sites can
+  still tell. **Google sign-in isn't shown to work**: use
+  [Integrations](README.md#integrations-composio) for Gmail, Calendar and
+  Drive. Update engine, browser service image and web client
+  together; the image pinned in the Dokploy template predates this. Engine and
+  service were tested together with a stored login on a local test site. Not
+  tested that way: one-time codes, the approval card, live 1Password and
+  Dashlane logins, real sites, Google included, a real AI model and arm64.
 
 - **Public web research** (proposed [0199](docs/adr/0199-provider-web-search.md)):
   in direct and group chats a paired user starts with their own bots,
@@ -3569,7 +3590,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Approval mode for all nine categories | proposed | [0241](docs/adr/0241-approval-mode-for-all-nine-categories.md): show Custom for every mix. Choosing Auto includes MCP setup. Warn that with Manage croffle and app tools on, people the bot answers in Discord or Slack can add remote servers for it without review. |
 | Browser action approvals | proposed | [0242](docs/adr/0242-browser-action-approvals.md): use the bot's Computer use setting for ordinary actions even on protected profiles. Keep secure submissions separate. Amends 0238 item 3 and 0240 item 4. |
 | Browser answers that show the page | proposed | Owner direction, 2026-12-28: improve browsing. [0261](docs/adr/0261-browser-answers-that-show-the-page.md) drafts the page or its changes after each action on Auto, new actions, up to ten steps in one call, clicks at a pixel and long texts in pages. Amends 0079, 0086, 0238, 0240, 0242 and 0258 in part. |
-| One desktop identity for the browser | proposed | Owner direction, 2026-12-28: improve browsing. [0262](docs/adr/0262-one-desktop-identity-for-the-browser.md) drafts one consistent Linux, Windows or Mac desktop per `CROFFLE_BROWSER_PLATFORM` without hiding automation. Amends 0236 item 3. Open: correcting the first request of a tab opened without an opener. |
+| One desktop identity for the browser | proposed | Owner direction, 2026-12-28: improve browsing. [0262](docs/adr/0262-one-desktop-identity-for-the-browser.md) drafts one consistent Linux, Windows or Mac desktop per `CROFFLE_BROWSER_PLATFORM`. Amends 0236 item 3. Superseded in part by 0269 (next row). Open: correcting the first request of a tab opened without an opener. |
+| One-call sign-in and no automation flag | proposed | Owner direction, 2026-12-29: hide the automation flag and add sign-in behavior like OpenMausBot (methodology reference only). [0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md) drafts `/secrets` `login`, what submitting may send, sign-in notices and a take-control card. Consent stays per step. Supersedes 0262 item 4 in part; amends 0258 and 0261 in part; extends 0116. Open: whether Google accepts a sign-in at all, and using the user's own Chrome. |
 | Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. |
 | M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |

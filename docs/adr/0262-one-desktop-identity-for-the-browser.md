@@ -9,6 +9,8 @@
   details.
 - Amends only item 3 of [0236](0236-dokploy-browser-sandbox.md) (proposed):
   what `CROFFLE_BROWSER_PLATFORM` changes, and its value outside Dokploy.
+- Superseded in part by [0269](0269-one-call-sign-in-and-no-automation-flag.md) (proposed):
+  only that `navigator.webdriver` stays `true` in item 4.
 
 ## Context
 

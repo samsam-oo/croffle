@@ -815,6 +815,7 @@ understand a screen stays unverified until people are tested with it.
   refusal. Check restricted observations after fill attempts and keep
   values out of tool results, activity and command arguments. Exercise
   the separate same-origin POST too.
+- For [one-call sign-in](adr/0269-one-call-sign-in-and-no-automation-flag.md), check that each step is decided separately and no GET or cross-origin form is sent.
 - For [one-time login on another site](adr/0259-one-time-login-for-another-site.md),
   cover a different saved origin and live logins with different, missing
   and matching websites. Keep search and Auto exact. Force a picker with

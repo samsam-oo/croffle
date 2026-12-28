@@ -20,6 +20,8 @@
     refuses `steps`;
   - [0258](0258-direct-secure-fill.md) items 1 and 2: which snapshot offers
     targets, and what the new looks may show of a filled document.
+- Amended in part by [0269](0269-one-call-sign-in-and-no-automation-flag.md) (proposed):
+  sign-in notices at the end of answers, and targets that `login` takes itself.
 
 ## Context
 

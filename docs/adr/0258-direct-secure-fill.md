@@ -9,6 +9,8 @@
 - Proposed amendment: [0261](0261-browser-answers-that-show-the-page.md)
   offers targets only in a snapshot the bot asks for and applies the limits
   of item 2 to its new looks.
+- Amended in part by [0269](0269-one-call-sign-in-and-no-automation-flag.md) (proposed):
+  targets can carry a role, and `login` also submits a fill.
 
 ## Context
 

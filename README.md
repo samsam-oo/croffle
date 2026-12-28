@@ -1601,14 +1601,21 @@ HTTP port to the internet. This allowance is only for connecting to
 croffle. Site logins still require an exact HTTPS origin.
 
 **To sign in once, you don't need a Vault item.** In a private direct
-chat, ask the bot to open the
-site in its [default browser](#browser-for-bots) and request a secure form
-without saving. Never put secrets in chat or an ordinary question card.
+chat, ask the bot to sign in to the site in its
+[default browser](#browser-for-bots). With Computer use on Auto it can find
+the fields, fill and submit them and go on with the password or code by
+itself (proposed [ADR 0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md)).
+Every step that isn't allowed in advance asks you on a form, without
+saving. Never put secrets in chat or an ordinary question card.
 Every workspace has a Vault, but only the **original workspace** has the
 default browser needed for secure forms. A node's browser can't replace it.
 
-**Where do the values go?** The bot can request either:
+**Where do the values go?** The bot can request one of these:
 
+- **Fill and sign in.** Fills the sign-in fields on the page and presses the
+  form's button or Enter. Until croffle reports back, the browser's own form
+  handling can only send a POST to the same HTTPS site. **Scripts on the
+  page aren't limited**: they can read and send the values anywhere.
 - **Fill on the page** (`filled`). This works with visible, editable text
   fields in the main page, including JavaScript sign-ins that ask for
   one field at a time. **Scripts on the page can read and send the values
@@ -1622,9 +1629,9 @@ default browser needed for secure forms. A node's browser can't replace it.
 **When does it ask?** If the bot doesn't name a saved item, the form
 checks saved items and connected 1Password and Dashlane accounts for
 the exact HTTPS origin, even without a prior search. With Computer use
-on Auto, one eligible match across all sources can fill or submit without
-a prompt. A live login needs bot access and compatible site fields. A saved
-item needs automatic approval and matching input names. Sending a password
+on Auto, one eligible match across all sources can fill, submit or sign in
+without a prompt. A live login needs bot access and compatible site fields.
+A saved item needs automatic approval and matching input names. Sending a password
 to anything but a password field **always needs your decision**, even
 for a named saved item. Nothing is saved automatically. Trust the entire
 origin, not just its login page.
@@ -1665,6 +1672,8 @@ the site: **the bot suggested the address and can be wrong or misled**.
   the form uses it. Otherwise, and always for Dashlane, you confirm or
   choose from what was found. If the step only asks for a username or
   email, the form uses the address as shown, without a lookup.
+  When the bot signs in in one go, the form first says that this fills the
+  fields and submits them.
 - **Use another account** opens a search by name or email.
 - **Enter manually** lets you type the values yourself.
 
@@ -1691,17 +1700,17 @@ website, or a compatible Vault item saved for another HTTPS origin. The
 bot must already have access. Check the account and exact
 destination before confirming separately. **A lookalike site could steal
 your password.** A POST sends it to that site; a direct fill also exposes
-it to scripts immediately. Cancel if unsure. **Fill once** or **Submit
-once** authorizes just this step, not a new website, saved copy or
-automatic use. A request locked to one item or a schedule can't use
+it to scripts immediately. Cancel if unsure. **Fill once**, **Fill and sign
+in** or **Submit once** authorizes just this step, not a new website, saved
+copy or automatic use. A request locked to one item or a schedule can't use
 this option.
 
 <a id="trusted-sites"></a>
 **Don't want to choose again?** After selecting the login and confirming
 the destination, check **Trust this site for this login**, then **Fill
-and trust** or **Submit and trust**. It's off by default and available
-for 1Password and Dashlane logins and saved items with automatic approval,
-not items set to ask each time.
+and trust**, **Sign in and trust** or **Submit and trust**. It's off by
+default and available for 1Password and Dashlane logins and saved items
+with automatic approval, not items set to ask each time.
 
 With Computer use on Auto, this bot can then use that login on that
 exact HTTPS origin without asking in your private direct chats. **This
@@ -1732,8 +1741,15 @@ and take a fresh snapshot without reloading. A field inside an embedded
 frame or a site passkey prompt isn't supported. An unrelated frame
 doesn't prevent filling fields on the main page.
 
-If the step still has no matching fields, open **Screen** in the chat,
-choose **Browser** and **Default browser**, then **Preview** if needed.
+**Does a step need you?** For a CAPTCHA, a passkey or an approval on your
+phone the bot can show a question card with **Open browser**, only in your
+private direct chat. It opens the bot's default browser, not a node's: choose
+**Take control** there, do the step, choose **Return control**, then answer
+the card. The card itself gives nobody control.
+
+Without such a card, if the step still has no matching fields, open
+**Screen** in the chat, choose **Browser** and **Default browser**, then
+**Preview** if needed.
 Expand the live picture and choose **Take control**. Check the site,
 sign in there, never in chat, then choose **Return control**.
 
@@ -5086,10 +5102,15 @@ through. On Manual the bot sees a page only after you approve a look, and
 sends one action at a time (proposed
 [ADR 0261](docs/adr/0261-browser-answers-that-show-the-page.md)).
 
-**Signing in.** In the default browser, use a [secure form](#vault-and-secure-forms)
-for a supported site. Otherwise, over HTTPS, make the view large, take
-control and sign in yourself. Other paired devices can see the page.
-Do not send passwords or codes in chat.
+**Signing in.** In the default browser, ask the bot to sign in: it uses a
+[secure form](#vault-and-secure-forms) for supported sites. Otherwise, over
+HTTPS, make the view large, take control and sign in yourself. Other paired
+devices can see the page. Do not send passwords or codes in chat.
+**Google may refuse this browser**, also when you sign in yourself; no
+sign-in there has been shown to work. For Gmail, Calendar and Drive use
+[Integrations](#integrations-composio) instead. One-call sign-in was tested
+only on a local test site with a stored login. Real sites, one-time codes,
+the form that asks you, and live 1Password and Dashlane logins are untested.
 
 **Approvals.** Every ordinary browser action, looking included, belongs to
 the bot's "Computer use" approval: Auto by default, or one card per action
@@ -5104,8 +5125,10 @@ doesn't approve pending cards or grant access to Vault items.
 shell). The default is `linux`, on Dokploy `windows`. User agent,
 `navigator.platform` and client hints then name the same desktop (proposed
 [ADR 0262](docs/adr/0262-one-desktop-identity-for-the-browser.md)). It is
-still Chromium on Linux and doesn't hide that it is automated: sites can
-tell and may refuse it. With another value the browser doesn't start.
+still Chromium on Linux. Only its automation flag, `navigator.webdriver`, is
+off (proposed [ADR 0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md)):
+sites can still tell that it is automated and may refuse it. With another
+value the browser doesn't start.
 
 **Limits.** Only `http` and `https` pages; no uploads, downloads, local
 files or scripts from the bot; no sound, and only a few pictures per
@@ -5116,8 +5139,10 @@ not. A site can still end a sign-in on its own.
 **Update local builds.** After updating croffle, rebuild both images with
 `dc up --build -d`; the engine and the browser belong together. If only
 the engine is new, bots get no page after an action and must look
-themselves, long pages are cut, and most new actions fail. The same goes
-for a node that offers a browser. Chromium
+themselves, long pages are cut, most new actions fail, and the bot has to
+sign in field by field. If only the browser is new, snapshots of pages with
+fields to fill fail. A node that offers a browser needs the same update,
+though secure forms never use it. Chromium
 comes from Debian and is not pinned, so also rebuild it regularly for
 security updates: `dc build --no-cache --pull browser`, then `dc up -d`.
 
