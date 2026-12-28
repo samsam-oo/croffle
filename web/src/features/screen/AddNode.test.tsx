@@ -202,14 +202,18 @@ describe("Add node", () => {
     render(<AddNode engine={fakeEngine()} />);
     const dialog = await openDialog(user);
 
-    for (const [os, run] of [
-      ["Linux", "croffle run"],
-      ["macOS", "CROFFLE_CUA_DRIVER= croffle run"],
-      ["Windows", "croffle run"],
+    for (const [os, run, when] of [
+      ["Linux", "croffle run", "that computer starts, even before you sign in"],
+      [
+        "macOS",
+        "CROFFLE_CUA_DRIVER= croffle run",
+        "you sign in to that computer",
+      ],
+      ["Windows", "croffle run", "you sign in to that computer"],
     ] as const) {
       await user.click(within(dialog).getByRole("button", { name: os }));
       expect(dialog).toHaveTextContent(
-        `runs in the background and starts again when you sign in to that computer. To run it only in the terminal, use croffle pair --no-daemon, then ${run}.`,
+        `runs in the background and starts again when ${when}. To run it only in the terminal, use croffle pair --no-daemon, then ${run}.`,
       );
     }
   });

@@ -269,6 +269,8 @@ fn remove(path: &Path) -> Result<(), String> {
 pub struct Installed {
     /// Whether it was started now rather than at the next sign-in.
     pub started: bool,
+    /// Whether it starts at boot rather than when the user signs in.
+    pub at_boot: bool,
     /// What the user should know besides.
     pub notes: Vec<String>,
 }

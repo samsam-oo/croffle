@@ -258,6 +258,8 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 
 const STARTED: &str =
     "running in the background; it starts again when you sign in (croffle daemon status)";
+const STARTED_AT_BOOT: &str =
+    "running in the background; it starts again when this computer starts (croffle daemon status)";
 const STARTS_LATER: &str = "installed; it starts when you sign in (croffle daemon status)";
 
 fn pair(no_daemon: bool, computer_use: bool) -> Result<(), String> {
@@ -328,10 +330,10 @@ fn install_service(path: &Path, computer_use: bool, replace: bool) -> Result<&'s
     for note in &installed.notes {
         eprintln!("croffle node: {note}");
     }
-    Ok(if installed.started {
-        STARTED
-    } else {
-        STARTS_LATER
+    Ok(match (installed.started, installed.at_boot) {
+        (true, true) => STARTED_AT_BOOT,
+        (true, false) => STARTED,
+        (false, _) => STARTS_LATER,
     })
 }
 

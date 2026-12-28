@@ -190,6 +190,7 @@ pub(super) mod manager {
         match unload().and_then(|()| load(&path)) {
             Ok(started) => Ok(Installed {
                 started,
+                at_boot: false,
                 notes: Vec::new(),
             }),
             Err(message) => {

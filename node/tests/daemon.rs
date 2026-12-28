@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const SECRET: &str = "hush-hush";
-const RUNNING: &str =
+const RUNNING: &str = "running in the background; it starts again when this computer starts \
+                       (croffle daemon status)\n";
+const RUNNING_SIGNED_IN: &str =
     "running in the background; it starts again when you sign in (croffle daemon status)\n";
 const NOT_RUNNING: &str = "croffle node: not running yet; start it with `croffle run`, or in the \
                            background with `croffle daemon install`\n";
@@ -353,7 +355,7 @@ fn restart_keeps_the_saved_settings_and_install_takes_new_ones() {
     home.then("loginctl", "echo 'Access denied' >&2; exit 1");
     let output = home.croffle(&["daemon", "install"], &[("CROFFLE_NODE_SCOPES", "shell")]);
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(text(&output.stdout), RUNNING);
+    assert_eq!(text(&output.stdout), RUNNING_SIGNED_IN);
     assert_eq!(
         text(&output.stderr),
         "croffle node: it runs only while you are signed in, because `loginctl enable-linger` \

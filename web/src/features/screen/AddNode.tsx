@@ -547,8 +547,11 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
                 Pair only. Neither command contains the link.
               </p>
               <p className="text-sm">
-                The node then runs in the background and starts again when you
-                sign in to that computer. To run it only in the terminal, use{" "}
+                The node then runs in the background and starts again when{" "}
+                {os === "linux"
+                  ? "that computer starts, even before you sign in"
+                  : "you sign in to that computer"}
+                . To run it only in the terminal, use{" "}
                 <code>{TERMINAL_PAIR}</code>, then{" "}
                 <code>{TERMINAL_RUN[os]}</code>.
               </p>

@@ -203,6 +203,7 @@ pub(super) mod manager {
             let _ = systemctl(&["daemon-reload"]);
             return Err(message);
         }
+        let at_boot = linger.is_ok();
         let notes = linger
             .err()
             .map(|error| {
@@ -215,6 +216,7 @@ pub(super) mod manager {
             .collect();
         Ok(Installed {
             started: true,
+            at_boot,
             notes,
         })
     }

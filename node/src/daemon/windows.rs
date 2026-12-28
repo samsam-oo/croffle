@@ -198,6 +198,7 @@ pub(super) mod manager {
         }
         Ok(Installed {
             started: true,
+            at_boot: false,
             notes: Vec::new(),
         })
     }
