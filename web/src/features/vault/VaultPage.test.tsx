@@ -678,10 +678,9 @@ describe("Vault", () => {
     const second = screen.getByRole("checkbox", { name: "Second" });
     expect(second).not.toBeChecked();
     await user.click(second);
-    expect(screen.getByRole("button", { name: "Ask each time" })).toBeVisible();
-    expect(
-      screen.getByRole("checkbox", { name: /Allow automatic/ }),
-    ).not.toBeChecked();
+    const approval = screen.getByRole("combobox", { name: "Approval" });
+    expect(approval).toBeVisible();
+    expect(approval).toHaveTextContent("Ask each time");
     expect(
       screen.queryByRole("button", { name: "Browse 1Password" }),
     ).toBeNull();
@@ -726,10 +725,11 @@ describe("Vault", () => {
       );
       await user.click(screen.getByRole("checkbox", { name: "Second" }));
       await user.click(screen.getByRole("checkbox", { name: "First" }));
-      await user.click(
-        screen.getByRole("checkbox", { name: /Allow automatic/ }),
-      );
+      const approval = screen.getByRole("combobox", { name: "Approval" });
+      await pickOption(user, approval, "Allow automatic submission");
+      expect(approval).toHaveTextContent("Allow automatic submission");
       await user.click(screen.getByRole("button", { name: preset }));
+      expect(approval).toHaveTextContent("Ask each time");
       await user.click(screen.getByRole("button", { name: "Save changes" }));
       expect(changes[0]).toMatchObject({
         op: "save_item",
@@ -855,8 +855,10 @@ describe("Vault", () => {
     await user.click(
       screen.getByRole("checkbox", { name: "Replace Password in Vault only" }),
     );
-    await user.click(
-      screen.getByRole("checkbox", { name: /Allow automatic submission/ }),
+    await pickOption(
+      user,
+      screen.getByRole("combobox", { name: "Approval" }),
+      "Allow automatic submission",
     );
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     const item = { ...data.items[0], approval: "auto" };

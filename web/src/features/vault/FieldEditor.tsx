@@ -6,7 +6,7 @@ import {
   type SetStateAction,
 } from "react";
 
-import { Button, Checkbox, SettingsSelect } from "../../ui";
+import { Button, Checkbox, cn, SettingsSelect } from "../../ui";
 import { HttpNote } from "../settings/HttpNote";
 import { Field as TextField } from "../settings/McpServerForm";
 import type { Field, Item, Provider } from "./api";
@@ -118,15 +118,16 @@ export function FieldEditor({
           field.kind === "password";
         const placeholder = required ? "" : "Blank keeps saved value";
         return (
-          <div key={key} className="flex min-w-0 flex-col gap-2">
+          <div
+            key={key}
+            className={cn(
+              "flex min-w-0 flex-col gap-2",
+              customize && "rounded-xl border border-border bg-muted p-3",
+            )}
+          >
             {customize && (
-              <div className="flex flex-col gap-2 rounded-xl bg-muted p-3">
-                <div
-                  className="
-                    grid min-w-0 grid-cols-1 gap-2
-                    sm:grid-cols-2
-                  "
-                >
+              <>
+                <div className="grid min-w-0 grid-cols-2 gap-2">
                   <TextField
                     label="Label"
                     required
@@ -182,7 +183,7 @@ export function FieldEditor({
                     </Button>
                   )}
                 </FieldBar>
-              </div>
+              </>
             )}
             <SecretValueInput
               key={`${field.kind}:${field.id}:${field.label}`}

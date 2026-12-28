@@ -28,6 +28,11 @@ export type Subject =
 
 type Names = ReadonlyMap<number, string>;
 
+const approvalOptions = [
+  { value: "ask", label: "Ask each time" },
+  { value: "auto", label: "Allow automatic submission" },
+];
+
 export function providerLabel(
   provider: Pick<Provider, "kind" | "node">,
   nodes: Names,
@@ -408,8 +413,8 @@ export function VaultEditor({
           {type === "provider" ? (
             <>
               {connection ? (
-                <p className="text-sm font-medium">
-                  {providerLabel(connection, nodes)}
+                <p className="text-sm font-medium wrap-anywhere">
+                  <bdi>{providerLabel(connection, nodes)}</bdi>
                 </p>
               ) : (
                 <Choice
@@ -430,22 +435,6 @@ export function VaultEditor({
                   }}
                 />
               )}
-              {replace && rows.length > 0 && (
-                <p className="text-sm text-muted-foreground">
-                  The selected engine or node receives these credentials.{" "}
-                  {schema?.kind === "dcli"
-                    ? "Use a dedicated Dashlane account with only the logins you need. The keys contain the encoded master password."
-                    : schema?.kind === "op"
-                      ? "Limit which vaults this account can access."
-                      : "Use a restricted account."}
-                </p>
-              )}
-              {replace && schema?.kind === "dcli" && (
-                <p className="text-sm">
-                  Run <code>dcli devices register croffle</code>. Paste only the{" "}
-                  <code>dls_</code> value, not your master password.
-                </p>
-              )}
               {inUse ? (
                 <p className="text-sm text-muted-foreground">
                   {schema?.kind === "op"
@@ -464,6 +453,22 @@ export function VaultEditor({
                     }}
                   />
                 )
+              )}
+              {replace && rows.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  The selected engine or node receives these credentials.{" "}
+                  {schema?.kind === "dcli"
+                    ? "Use a dedicated Dashlane account with only the logins you need. The keys contain the encoded master password."
+                    : schema?.kind === "op"
+                      ? "Limit which vaults this account can access."
+                      : "Use a restricted account."}
+                </p>
+              )}
+              {replace && schema?.kind === "dcli" && (
+                <p className="text-sm wrap-anywhere">
+                  Run <code>dcli devices register croffle</code>. Paste only the{" "}
+                  <code>dls_</code> value, not your master password.
+                </p>
               )}
               {replace && rows.length > 0 && <HttpNote />}
               {replace &&
@@ -526,18 +531,49 @@ export function VaultEditor({
           {type === "item" && origin !== "" && (
             <>
               {access.length > 0 && (
-                <>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      aria-pressed={!auto}
-                      onClick={() => {
-                        setAuto(false);
-                      }}
-                    >
-                      Ask each time
-                    </Button>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <Choice
+                    label="Approval"
+                    value={auto ? "auto" : "ask"}
+                    options={approvalOptions}
+                    onChange={(value) => {
+                      setAuto(value === "auto");
+                    }}
+                  />
+                  {auto && (
+                    <p className="text-sm text-warning">
+                      With Computer use on Auto, selected bots can submit to{" "}
+                      <bdi dir="ltr" className="font-mono wrap-anywhere">
+                        {origin}
+                      </bdi>{" "}
+                      without asking.
+                    </p>
+                  )}
+                </div>
+              )}
+              <div className="flex min-w-0 flex-col gap-2">
+                <TextField
+                  label="Access expires"
+                  type="datetime-local"
+                  step="1"
+                  min="1970-01-02T00:00"
+                  max="9999-12-30T23:59:59"
+                  help={
+                    expiry === null
+                      ? "Local time. Blank means no expiry."
+                      : "Local time for all selected bots. Expiry doesn’t sign them out."
+                  }
+                  problem={null}
+                  value={
+                    typeof expiry === "string" ? expiry : localTime(expiry)
+                  }
+                  onChange={(event) => {
+                    setAuto(false);
+                    setExpiry(event.target.value || null);
+                  }}
+                />
+                {access.length > 0 && (
+                  <div className="grid grid-cols-2 gap-2">
                     <Button
                       size="sm"
                       variant="outline"
@@ -559,40 +595,8 @@ export function VaultEditor({
                       Until midnight
                     </Button>
                   </div>
-                  <Checkbox
-                    label="Allow automatic submission"
-                    checked={auto}
-                    onCheckedChange={setAuto}
-                  />
-                </>
-              )}
-              {auto && access.length > 0 && (
-                <p className="text-sm text-warning">
-                  With Computer use on Auto, selected bots can submit to{" "}
-                  <bdi dir="ltr" className="font-mono wrap-anywhere">
-                    {origin}
-                  </bdi>{" "}
-                  without asking.
-                </p>
-              )}
-              <TextField
-                label="Access expires"
-                type="datetime-local"
-                step="1"
-                min="1970-01-02T00:00"
-                max="9999-12-30T23:59:59"
-                help={
-                  expiry === null
-                    ? "Local time. Blank means no expiry."
-                    : "Local time for all selected bots. Expiry doesn’t sign them out."
-                }
-                problem={null}
-                value={typeof expiry === "string" ? expiry : localTime(expiry)}
-                onChange={(event) => {
-                  setAuto(false);
-                  setExpiry(event.target.value || null);
-                }}
-              />
+                )}
+              </div>
             </>
           )}
         </fieldset>
@@ -682,7 +686,12 @@ function Choice({
   onChange: (value: string) => void;
 }) {
   return (
-    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+    <div
+      className="
+        flex min-w-0 flex-wrap items-center justify-between gap-2
+        phone-stage:flex-col phone-stage:items-start phone-stage:gap-1
+      "
+    >
       <span className="text-sm font-medium">{label}</span>
       <SettingsSelect
         mobileField
