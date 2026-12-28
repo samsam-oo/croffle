@@ -51,6 +51,11 @@
   [0114](0114-choose-the-server-in-the-iphone-and-mac-app.md) (proposed):
   the Connections group of item 1 gains "Server", in the iPhone and Mac app
   only. The rest of this ADR stands.
+- Amended in part by:
+  [0268](0268-smooth-following-pane-slides-and-exits.md) (proposed): in
+  item 3 the window also has an exit, except on pages with secrets; in
+  item 4 a search result also waits for sections that load above it; in
+  item 5 a phone page slides over the list. The rest of this ADR stands.
 - Note: on 2026-12-20 the project owner directed (summarized;
   owner-directed, not drafted defaults):
   - a more refined, more detailed Settings: a larger dialog laid out like

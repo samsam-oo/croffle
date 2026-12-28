@@ -85,6 +85,10 @@
 - Note (2026-12-27): [0214](0214-device-pairing-qr.md) (proposed)
   extends item 3 with QR pairing and amends item 6 only for camera
   prompts in native server setup and on Android's fixed HTTPS engine.
+- Note (2026-12-29): [0267](0267-show-sent-messages-at-once.md)
+  (proposed) amends "Actions are shown when the engine confirms them" in
+  item 3 for one case: a chat message shows as soon as it is sent. For
+  approvals, deletes, renames and everything else the sentence stands.
 
 ## Context
 

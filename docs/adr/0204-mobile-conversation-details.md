@@ -5,6 +5,11 @@
   (proposed): open a separate page.
 - Item 3 superseded in part by [0208](0208-bots-for-this-chat-only.md)
   (proposed): keep sharing confirmation only in Friends.
+- Item 4 amended in part by
+  [0268](0268-smooth-following-pane-slides-and-exits.md) (proposed): phone
+  panes slide over their full width, and sheets have an exit. In the
+  implementation note, a sent message moves into place as soon as it is
+  sent, per [0267](0267-show-sent-messages-at-once.md) (proposed).
 - Date: 2026-12-27
 - Deciders: project owner (pending)
 - Extends [0200](0200-mobile-messenger-navigation.md) and

@@ -57,6 +57,9 @@
 - Amended in part by [0173](0173-focus-when-switching-chats.md)
   (proposed): in item 3, switching chats with a mouse focuses the message
   box instead of the back arrow when the user can write.
+- Amended in part by
+  [0268](0268-smooth-following-pane-slides-and-exits.md) (proposed): in
+  item 3, two panes show while one slides over the other.
 
 ## Context
 

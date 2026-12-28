@@ -79,7 +79,7 @@ prints a summary of the gates that passed. Gates, in order:
 | 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
 | 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, the AI's screenshots for the open chat, images in chat in both directions, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, notification delivery, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
-| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, and attaching, sending, and showing images in chat, plus design rule tests) | `pnpm --dir web run test` |
+| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, sent messages before and after the engine confirms them, following a reply, which entries an event renders, phone pane slides and dialog exits, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, and attaching, sending, and showing images in chat, plus design rule tests) | `pnpm --dir web run test` |
 | 12 | Tests, image scripts and CLI installer (offline) | `bash image/tests/run.sh`, then `sh deploy/test-install-cli.sh` |
 | 13 | Build, Rust release | `cargo build --workspace --release --locked` |
 | 14 | Build, web | `pnpm --dir web run build` |
@@ -720,6 +720,34 @@ explicit delegation (owner-delegated, 2026-12-19):
 Enforcement details and what is still unverified are listed in
 [ADR 0013](adr/0013-design-system.md#m1-implementation-status).
 
+### Motion (proposed)
+
+Defined in [ADR 0268](adr/0268-smooth-following-pane-slides-and-exits.md).
+No lint rule checks these:
+
+- **Exits.** Wrap a dialog in `DialogExit` if its caller stops rendering it.
+  Menus have no exit.
+- **Secrets.** A dialog that shows or takes a secret must use `instant`, also
+  through `ConnectionDialog` or `DetailSheet`: keys, tokens, passwords, Vault
+  values, one-time links and the camera for scanning them. A Settings page
+  that does so outside a dialog belongs in `SECRET_PAGES` in
+  `SettingsDialog.tsx`, so that the window closes at once there. Test that
+  the content is gone right after closing, with `stubExits` on. Without it
+  jsdom removes every dialog at once and the test proves nothing.
+- **Chat entries.** Pass them only values that keep their identity between
+  events. `ConversationRenders.test.tsx` counts what an event renders.
+- **Covered panes.** Hide a phone pane at rest with `pane-asleep`, not with
+  `inert`, `invisible` or `pointer-events-none`. Every element inherits
+  those, so each change restyles the whole chat.
+- **Selectors.** Don't write `[data-slot="…"] ~ *` in `tokens.css`: Chromium
+  then restyles the whole page each time a dialog closes. For the same reason
+  don't space the rows of a chat with a sibling selector.
+- **Tests.** jsdom runs no animations. Use `stubSlides` and `stubExits` in
+  `web/src/test/`, and cover interruption, reopening and reduced motion.
+- **By hand.** Look at motion in a real browser and do the
+  [phone motion checks](#phone-motion-checks). Automated tests can't show
+  how it feels or how it runs on a phone.
+
 ## First-view review
 
 Proposed in [ADR 0032](adr/0032-at-a-glance-ui-and-first-view-review.md);
@@ -1317,6 +1345,25 @@ data. Report the device, Android version and which steps actually ran.
    renewal without a prompt, turning off and revoking the device. A late
    data message after local opt-out or expiry must not show an alert.
    Inspect test payloads for the [data-only contract](security.md#android-push).
+
+### Phone motion checks
+
+For proposed [ADR 0268](adr/0268-smooth-following-pane-slides-and-exits.md),
+use a real iPhone, in Safari and in the app, and a real Android phone, with
+a long synthetic chat. None of this has been done yet; only headless
+Chromium was checked. Report the device, system and browser versions.
+
+1. **Scroll position.** Scroll up in the chat, go back to the list and open
+   the chat again. It must be where it was left. Repeat with the system's
+   back gesture and after opening Settings. WebKit may treat a pane with
+   `content-visibility: hidden` differently from Chromium.
+2. **Covered panes.** After Back and during the slide, the list must react at
+   once. Taps, the keyboard and VoiceOver or TalkBack must not reach the
+   covered chat.
+3. **Slides.** Turn a slide around halfway and catch it with a finger. The
+   system's own back gesture must not play a second slide.
+4. **Following.** While a reply grows, the thread glides. Scroll up with
+   momentum: it stops and doesn't pull back.
 
 ### Shared room checks
 

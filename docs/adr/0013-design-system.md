@@ -24,6 +24,11 @@
   [0026](0026-settings-window-and-autosave.md) adds named utilities for
   the Settings window, rail, and rows, and a lint rule for Settings
   pages. The scales and rules here are unchanged.
+- Note (2026-12-29): the proposed
+  [0268](0268-smooth-following-pane-slides-and-exits.md) amends only the
+  motion row of the token table: following a reply and phone pane slides
+  run from scripts with constants of their own. The duration and easing
+  tokens and reduced motion stand.
 
 ## Context
 

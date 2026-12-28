@@ -49,6 +49,15 @@
   (proposed; user direction, 2026-12-24): in item 1, Stop takes the place of
   Send while nothing is entered instead of sitting beside it, and in item 5
   Escape stops the reply too. The text below is unchanged.
+- Amended in part by: [0267](0267-show-sent-messages-at-once.md)
+  (proposed), only item 3 on the sending device: a message shows there as
+  soon as it is sent, before its `user` event. When the engine stores it
+  is unchanged.
+- Amended in part by:
+  [0268](0268-smooth-following-pane-slides-and-exits.md) (proposed), only
+  item 9: a chat opens on its latest loaded rows and the earlier loaded
+  ones join in steps. The window, its pages and their requests are
+  unchanged.
 
 ## Context
 

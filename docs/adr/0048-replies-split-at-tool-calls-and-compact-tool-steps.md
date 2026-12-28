@@ -102,6 +102,10 @@
   amended by 0067 and 0073: every run of tool steps, also of one or two,
   stands below a line with its count and is listed from the start, and
   memory steps show and split the reply like any other.
+- Amended in part by:
+  [0268](0268-smooth-following-pane-slides-and-exits.md) (proposed), only
+  item 6: while the reader is at the end, the view glides after the
+  growing reply. The pace of the text and the steady composer stand.
 
 ## Context
 
