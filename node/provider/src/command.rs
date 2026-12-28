@@ -108,7 +108,8 @@ pub(super) async fn run(
             // This file is constant, contains no credential, and disables
             // session state even if the CLI would otherwise cache it.
             let settings = dir.join("config");
-            tokio::fs::write(&settings, b"[profiles.default]\nserver_api='https://api.bitwarden.com'\nserver_identity='https://identity.bitwarden.com'\nstate_opt_out=true\n").await.ok()?;
+            // bws parses state_opt_out as a string, not a TOML boolean.
+            tokio::fs::write(&settings, b"[profiles.default]\nserver_api='https://api.bitwarden.com'\nserver_identity='https://identity.bitwarden.com'\nstate_opt_out='true'\n").await.ok()?;
             command
                 .args(["secret", "get", reference, "--output", "json"])
                 .env("BWS_CONFIG_FILE", settings)

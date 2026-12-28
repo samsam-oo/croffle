@@ -7,7 +7,15 @@ fn main() -> ExitCode {
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some(croffle_provider::WORKER) => {
             // Check the worker itself, not only the inner CLI environment.
-            for name in ["CROFFLE_VAULT_PROVIDERS", "HOST_ONLY", "DATABASE_URL"] {
+            for name in [
+                "CROFFLE_VAULT_PROVIDERS",
+                "CROFFLE_MANAGED_VAULT_CLI",
+                "OP_SERVICE_ACCOUNT_TOKEN",
+                "BWS_ACCESS_TOKEN",
+                "BW_SESSION",
+                "HOST_ONLY",
+                "DATABASE_URL",
+            ] {
                 assert!(std::env::var_os(name).is_none());
             }
             croffle_provider::run_worker(false)
@@ -80,6 +88,10 @@ esac
             .arg(path.with_extension("socket"))
             .env_clear()
             .env("CROFFLE_VAULT_PROVIDERS", settings.to_string())
+            .env("CROFFLE_MANAGED_VAULT_CLI", "1")
+            .env("OP_SERVICE_ACCOUNT_TOKEN", "ambient-op")
+            .env("BWS_ACCESS_TOKEN", "ambient-bws")
+            .env("BW_SESSION", "ambient-bw")
             .env("HOST_ONLY", "test-env")
             .env("DATABASE_URL", "test-database")
             .output()

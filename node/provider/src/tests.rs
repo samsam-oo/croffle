@@ -92,6 +92,92 @@ fn reject_mixed_operator_settings_and_untrusted_discovery() {
 
 #[cfg(unix)]
 #[test]
+fn managed_readers_are_engine_only_and_never_supplement_operator_settings() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().expect("volume");
+    let root = dir.path().canonicalize().expect("root");
+    let bin = root.join("vault/bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    for kind in ["op", "bws", "bw"] {
+        let path = bin.join(kind);
+        std::fs::write(&path, b"#!/bin/sh\nexit 1\n").expect("program");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let enabled = Some(OsStr::new("1"));
+    let readers = |node, providers, flag| Registry::configured(node, providers, flag, &root);
+    let automatic = readers(false, None, enabled);
+    assert!(automatic.schemas().map(|s| &*s.kind).eq(["op", "bws"]));
+    assert_eq!(readers(true, None, enabled).schemas().len(), 0);
+    for flag in [None, Some(OsStr::new("0")), Some(OsStr::new("true"))] {
+        assert_eq!(readers(false, None, flag).schemas().len(), 0);
+    }
+    for raw in [
+        OsStr::new(""),
+        OsStr::new("[]"),
+        OsStr::new("invalid"),
+        OsStr::from_bytes(b"\xff"),
+    ] {
+        assert_eq!(readers(false, Some(raw), enabled).schemas().len(), 0);
+    }
+    let raw = serde_json::json!([{
+        "kind":"op", "program":bin.join("op"), "allow":["op://v/i/f"]
+    }])
+    .to_string();
+    let explicit = readers(false, Some(OsStr::new(&raw)), enabled);
+    assert!(explicit.schemas().map(|s| &*s.kind).eq(["op"]));
+    let token = Config::from([("token".into(), "test".into())]);
+    assert!(explicit.authorized("op", &token, "op://v/i/f").is_some());
+    assert!(explicit.authorized("op", &token, "op://v/i/g").is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn managed_discovery_skips_missing_unusable_and_misdirected_programs_independently() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let dir = tempfile::tempdir().expect("volume");
+    let root = dir.path().canonicalize().expect("root");
+    let bin = root.join("vault/bin");
+    let package = root.join("op/package");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&package).expect("package");
+    let path = package.join("op");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = inject ] && [ "$OP_SERVICE_ACCOUNT_TOKEN" = test ] || exit 1
+[ -z "${BW_SESSION+x}${BWS_ACCESS_TOKEN+x}" ] && [ "$(cat)" = '[{{ op://v/i/f }}]' ] || exit 1
+printf '[result]'
+"#,
+    )
+    .expect("program");
+    symlink("../../op/package/op", bin.join("op")).expect("installed link");
+    let discover = || Registry::configured(false, None, Some(OsStr::new("1")), &root);
+    assert_eq!(discover().schemas().len(), 0);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    assert!(discover().schemas().map(|s| &*s.kind).eq(["op"]));
+    symlink(&path, bin.join("bws")).expect("misdirected link");
+    let registry = discover();
+    assert!(registry.schemas().map(|s| &*s.kind).eq(["op"]));
+    let mut config = Config::from([("token".into(), "test".into())]);
+    assert_eq!(
+        registry
+            .execute("op", &config, "op://v/i/f")
+            .await
+            .as_deref(),
+        Some("result")
+    );
+    config.insert("session".into(), "unexpected".into());
+    assert!(
+        registry
+            .execute("op", &config, "op://v/i/f")
+            .await
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_non_executable_file_is_not_advertised_as_a_reader() {
     let file = tempfile::NamedTempFile::new().expect("non-executable");
     let raw = serde_json::json!([{"kind":"op","program":file.path()}]);
@@ -164,7 +250,7 @@ case "$*" in
     ;;
 "secret get $id --output json")
     [ "$BWS_ACCESS_TOKEN" = token-value ] && [ "$BWS_CONFIG_FILE" -ef ./config ] || exit 1
-    grep -qx 'state_opt_out=true' ./config && ! grep -q 'token-value' ./config || exit 1
+    grep -qx "state_opt_out='true'" ./config && ! grep -q 'token-value' ./config || exit 1
     printf '{"id":"%s","value":"private-value","note":"not selected"}' "$id"
     ;;
 *) exit 1 ;;
@@ -179,6 +265,9 @@ esac
     ]);
     assert!(Registry::parse(&settings.to_string(), false).is_none());
     settings[0]["allow"] = serde_json::json!([reference]);
+    settings[0]["data_dir"] = serde_json::Value::Null;
+    assert!(Registry::parse(&settings.to_string(), false).is_none());
+    settings[0]["data_dir"] = serde_json::json!(dir.path());
     let registry = Registry::parse(&settings.to_string(), false).expect("configured");
     let session = Config::from([("session".into(), "session-key".into())]);
     let token = Config::from([("token".into(), "token-value".into())]);

@@ -8,7 +8,8 @@ mod worker;
 pub use worker::{WORKER, run_worker, smoke};
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -251,10 +252,54 @@ impl Registry {
     /// A malformed or ambiguous operator list disables the readers; never
     /// fall back to an executable on PATH or expose an error with its content.
     pub fn load(node: bool) -> Self {
-        std::env::var("CROFFLE_VAULT_PROVIDERS")
-            .ok()
-            .and_then(|raw| Self::parse(&raw, node))
-            .unwrap_or_default()
+        Self::configured(
+            node,
+            std::env::var_os("CROFFLE_VAULT_PROVIDERS").as_deref(),
+            std::env::var_os("CROFFLE_MANAGED_VAULT_CLI").as_deref(),
+            Path::new("/opt/croffle/cli"),
+        )
+    }
+
+    fn configured(node: bool, raw: Option<&OsStr>, managed: Option<&OsStr>, root: &Path) -> Self {
+        // Presence alone overrides discovery, even for empty or non-UTF-8 input.
+        if let Some(raw) = raw {
+            return raw
+                .to_str()
+                .and_then(|raw| Self::parse(raw, node))
+                .unwrap_or_default();
+        }
+        if node || managed != Some(OsStr::new("1")) {
+            return Self::default();
+        }
+
+        // Only readers whose entire authority comes from the supplied token.
+        // In particular, bw requires an operator-owned profile and allowlist.
+        let bin = root.join("vault/bin");
+        Self(
+            ["op", "bws"]
+                .into_iter()
+                .filter_map(|kind| {
+                    let entry = Setting {
+                        kind: kind.into(),
+                        program: Some(bin.join(kind)),
+                        data_dir: None,
+                        address: None,
+                        allow: None,
+                        fields: None,
+                    }
+                    .open(false)?;
+                    // The installer publishes symlinks. Never send credentials
+                    // through an alias to another tool or outside the volume.
+                    let Reader::Program { path, .. } = &entry.reader else {
+                        return None;
+                    };
+                    let relative = path.strip_prefix(root).ok()?;
+                    (relative.iter().eq(["vault", "bin", kind])
+                        || relative.iter().eq([kind, "package", kind]))
+                    .then_some(entry)
+                })
+                .collect(),
+        )
     }
 
     fn parse(raw: &str, node: bool) -> Option<Self> {
