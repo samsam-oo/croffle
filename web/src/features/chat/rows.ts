@@ -1,3 +1,5 @@
+import type { PendingSend } from "../connection";
+import { sameElements } from "./kept";
 import type { Item } from "./timeline";
 
 export type Tool = Extract<Item, { type: "tool" }>;
@@ -66,4 +68,93 @@ export function rowsOf(
     grouped = end;
   });
   return rows;
+}
+
+/** A row with what it takes from the rows around it. */
+export interface RowView extends Pick<Row, "item" | "tools"> {
+  /** Stays the same as a message sent from here becomes its event. */
+  readonly key: string;
+  /** The time of the first entry of a new day, whose date shows above it. */
+  readonly day: number | undefined;
+  /** First of its author's consecutive messages, or a card of its own. */
+  readonly start: boolean;
+  /** Last of its author's consecutive messages, or a card of its own. */
+  readonly end: boolean;
+  /** Answers the automation note right above it, so it sits close to it. */
+  readonly prompted: boolean;
+  /** What `item` is of while it waits for its event, or was not sent. */
+  readonly pending: PendingSend | undefined;
+}
+
+/** Neighbouring rows that render together. */
+export interface RowGroup {
+  readonly id: number;
+  readonly rows: readonly RowView[];
+}
+
+/** How many rows a group takes in. */
+const GROUP = 20;
+
+function sameView(a: RowView, b: RowView): boolean {
+  return (
+    a.item === b.item &&
+    a.day === b.day &&
+    a.start === b.start &&
+    a.end === b.end &&
+    a.prompted === b.prompted &&
+    a.pending === b.pending &&
+    sameElements(a.tools, b.tools)
+  );
+}
+
+/**
+ * The rows of a log in groups, so that a change renders the group it is in
+ * and not the whole log. A row stays in its group for as long as it is shown,
+ * since moving to another would make a new element of it: rows that come at
+ * either end fill the last group there or start one.
+ */
+export class RowGroups {
+  #known: ReadonlyMap<string, readonly [RowView, number]> = new Map();
+  #groups: ReadonlyMap<number, RowGroup> = new Map();
+  #next = 0;
+
+  /** The `rows` in groups; a row or group as before is the same object. */
+  of(rows: readonly RowView[]): readonly RowGroup[] {
+    const known = new Map<string, readonly [RowView, number]>();
+    const groups = new Map<number, RowView[]>();
+    let id = -1;
+    let group: RowView[] = [];
+    for (const row of rows) {
+      const [last, home] = this.#known.get(row.key) ?? [];
+      // One that moved past others goes on with its new neighbours.
+      const opens = home !== undefined && !groups.has(home);
+      if (
+        groups.size === 0 ||
+        opens ||
+        (home === undefined && group.length >= GROUP)
+      ) {
+        id = opens ? home : this.#next;
+        this.#next = Math.max(this.#next, id + 1);
+        group = [];
+        groups.set(id, group);
+      }
+      const view = last !== undefined && sameView(last, row) ? last : row;
+      known.set(row.key, [view, id]);
+      group.push(view);
+    }
+    const before = this.#groups;
+    this.#known = known;
+    this.#groups = new Map(
+      Array.from(groups, ([at, own]) => {
+        const last = before.get(at);
+        return [
+          at,
+          last !== undefined && sameElements(last.rows, own)
+            ? last
+            : { id: at, rows: own },
+        ];
+      }),
+    );
+    return Array.from(this.#groups.values());
+  }
 }

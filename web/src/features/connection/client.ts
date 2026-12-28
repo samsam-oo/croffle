@@ -21,6 +21,8 @@ import type {
   LinkRetry,
   ModelOverride,
   NodeInfo,
+  PendingSend,
+  SentImage,
   TreeChange,
 } from "./types";
 
@@ -37,6 +39,7 @@ import { clearKey, loadKey, saveKey } from "../storage";
 import { PairingStore } from "../storage/pairing";
 import { compactTurn } from "./compact";
 import * as api from "./http";
+import { Outbox, type Refusal } from "./outbox";
 import {
   PROTOCOL,
   type Payload,
@@ -98,6 +101,13 @@ const TERMINAL: Readonly<Record<string, true>> = {
   assistant: true,
   ai_cancelled: true,
   ai_failed: true,
+};
+/** Event kinds that say what became of a node action. */
+const ACTED: Readonly<Record<string, true>> = {
+  approval_requested: true,
+  approval_denied: true,
+  result: true,
+  error: true,
 };
 /** Event kinds that carry an open AI turn's reply. */
 const PIECES: Readonly<Record<string, true>> = {
@@ -177,6 +187,8 @@ export const MESSAGES = {
   unanswered: "The engine did not answer. Trying again…",
   requestFailed: "Cannot reach the engine. Check the connection and try again.",
   notConnected: "Not connected to the engine. Try again once it is online.",
+  unconfirmed: "The connection was lost before the engine confirmed it.",
+  imagesNotSent: "Its images could not be sent.",
   forbidden: "This device may not do that.",
   conflict: "Another device already handled this.",
   limited: "Too many requests. Wait a moment and try again.",
@@ -205,6 +217,8 @@ export interface Snapshot {
   defaultBrowser: boolean;
   devices: readonly Device[];
   events: readonly Event[];
+  pending: readonly PendingSend[];
+  confirmed: ReadonlyMap<string, string>;
   tail: bigint | null;
   log: number;
   /** Whether the engine, as last connected, takes images with a message. */
@@ -353,6 +367,10 @@ export class EngineClient {
   #internalCause: string | null = null;
   /** Published copy of `#events`, replaced by the next `#emit` after Ready. */
   #published: readonly Event[] = [];
+  /** Messages sent that `#published` does not hold yet. */
+  readonly #outbox = new Outbox();
+  /** The refusal `#error` tells of under `errorId`, while it does. */
+  #refusal: { readonly of: Refusal; readonly errorId: number } | null = null;
   /** Whether live events were appended since `#published` was copied. */
   #unpublished = false;
   /** Alerts of those events, told once they are published. */
@@ -482,7 +500,23 @@ export class EngineClient {
     text: string,
     modelOverride?: ModelOverride,
     imageIds: readonly string[] = [],
+    images: readonly SentImage[] = [],
   ): boolean => {
+    if (!this.#sendChat(sessionId, text, modelOverride, imageIds)) {
+      return false;
+    }
+    this.#outbox.add(sessionId, text, modelOverride, images, imageIds.length);
+    this.#emit();
+    return true;
+  };
+
+  /** Hands a message to the connection, unless it cannot take it. */
+  #sendChat(
+    sessionId: bigint,
+    text: string,
+    modelOverride: ModelOverride | undefined,
+    imageIds: readonly string[],
+  ): boolean {
     const images = imageIds.length > 0;
     const socket = this.#socket;
     if (
@@ -500,6 +534,56 @@ export class EngineClient {
     }
     socket.send(sendChatFrame(sessionId, text, modelOverride, imageIds));
     return true;
+  }
+
+  readonly retrySend = async (id: bigint): Promise<boolean> => {
+    const sent = this.#outbox.resume(id);
+    if (sent === null) {
+      return false;
+    }
+    let imageIds: readonly string[] = [];
+    if (sent.imageCount > 0) {
+      this.#emit();
+      try {
+        // Uploads serve one message each, for a few minutes only.
+        const uploaded: string[] = [];
+        for (const { image } of sent.images) {
+          uploaded.push(await this.uploadImage(image));
+        }
+        imageIds = uploaded;
+      } catch {
+        if (this.#outbox.waits(sent)) {
+          this.#outbox.fail(sent, MESSAGES.imagesNotSent);
+          this.#emit();
+        }
+        return false;
+      }
+      // The first try can still have turned up in the log meanwhile.
+      if (!this.#outbox.waits(sent)) {
+        return false;
+      }
+    }
+    const taken = this.#sendChat(
+      sent.sessionId,
+      sent.text,
+      sent.override,
+      imageIds,
+    );
+    if (taken) {
+      this.#outbox.resent(sent);
+    } else {
+      this.#outbox.fail(
+        sent,
+        this.#ready ? MESSAGES.invalid : MESSAGES.notConnected,
+      );
+    }
+    this.#emit();
+    return taken;
+  };
+
+  readonly discardSend = (id: bigint): void => {
+    this.#outbox.discard(id);
+    this.#emit();
   };
 
   readonly uploadImage = async (image: Blob): Promise<string> => {
@@ -533,6 +617,7 @@ export class EngineClient {
       return;
     }
     if (approvalId > 0n) {
+      this.#outbox.decided(approvalId);
       socket.send(decideFrame(approvalId, approve));
     }
   };
@@ -969,6 +1054,8 @@ export class EngineClient {
       defaultBrowser: this.#defaultBrowser,
       devices: this.#devices,
       events: this.#published,
+      pending: this.#outbox.shown,
+      confirmed: this.#outbox.confirmed,
       // Without the bots that own its chats a tree would look empty.
       tree: this.#botsRead ? this.#shownTree() : null,
       tail:
@@ -1004,11 +1091,19 @@ export class EngineClient {
   #emit(): void {
     window.clearTimeout(this.#trailing);
     this.#trailing = undefined;
+    if (this.#refusal?.of.told === true) {
+      const { of, errorId } = this.#refusal;
+      this.#refusal = null;
+      if (errorId === this.#errorId && of.problem === this.#error) {
+        this.#error = null;
+      }
+    }
     const publishing = this.#unpublished;
     let alerts: readonly bigint[] = [];
     if (publishing) {
       this.#unpublished = false;
       this.#published = this.#events.slice();
+      this.#outbox.publish();
       alerts = this.#alerts;
       this.#alerts = [];
       this.#publishedAt = performance.now();
@@ -1424,6 +1519,7 @@ export class EngineClient {
     this.#events = [];
     this.#open.clear();
     this.#published = [];
+    this.#outbox.clear();
     this.#restart();
     this.#failures = 0;
     this.#reset = false;
@@ -1533,6 +1629,7 @@ export class EngineClient {
     this.#ready = false;
     this.#toolTraffic = false;
     this.#accountOverride = false;
+    this.#outbox.closed();
     window.clearTimeout(this.#retry);
     window.clearInterval(this.#watchdog);
     window.clearInterval(this.#poll);
@@ -1623,6 +1720,10 @@ export class EngineClient {
             this.#replay.length < RECENT_EVENTS ? 0n : (this.#replay[0] ?? 0n);
           this.#replay = [];
         }
+        this.#outbox.replayed(
+          (session) => this.#replying(session),
+          MESSAGES.unconfirmed,
+        );
         this.#poll = window.setInterval(() => {
           for (const resource of new Set<Resource>([
             "nodes",
@@ -1650,6 +1751,14 @@ export class EngineClient {
       return;
     }
     this.#cursor = event.cursor;
+    // A replay from zero only holds what was sent before.
+    if (
+      event.kind === "user" &&
+      this.#start !== null &&
+      event.actorId === this.#deviceId
+    ) {
+      this.#outbox.store(event);
+    }
     if (
       this.#start === null &&
       this.#replay.push(event.cursor) > RECENT_EVENTS
@@ -1709,6 +1818,9 @@ export class EngineClient {
    */
   #trackTurn(event: Event): boolean {
     const { kind } = event;
+    if (ACTED[kind] === true) {
+      this.#outbox.acted(event, event.actorId === this.#deviceId);
+    }
     if (kind === "approval_requested") {
       return this.#ready && event.botId !== 0n;
     }
@@ -1728,6 +1840,9 @@ export class EngineClient {
       const turn = this.#open.get(key);
       if (kind !== "ask_requested") {
         this.#open.delete(key);
+        if (turn !== undefined && !this.#replying(event.sessionId)) {
+          this.#outbox.answered(event.sessionId, turn.cursor);
+        }
       }
       if (
         !this.#ready ||
@@ -1742,6 +1857,15 @@ export class EngineClient {
         (kind === "assistant" &&
           (turn?.images === true || /\S/u.test(event.text)))
       );
+    }
+    return false;
+  }
+
+  /** Whether a turn is open in session `room`. */
+  #replying(room: bigint): boolean {
+    const session = `${String(room)}:`;
+    for (const key of this.#open.keys()) {
+      if (key.startsWith(session)) return true;
     }
     return false;
   }
@@ -2009,6 +2133,7 @@ export class EngineClient {
         this.#events = [];
         this.#open.clear();
         this.#published = [];
+        this.#outbox.restart();
         this.#restart();
         // The tree stays until the next read, without the old log's messages.
         if (this.#tree !== null) {
@@ -2023,7 +2148,14 @@ export class EngineClient {
       }
       return;
     }
-    this.#report(codeMessage(code));
+    const refusal = this.#outbox.refused(code, codeMessage(code));
+    if (refusal.told) {
+      // The message it is about says so itself.
+      this.#emit();
+      return;
+    }
+    this.#report(refusal.problem);
+    this.#refusal = { of: refusal, errorId: this.#errorId };
   }
 
   /**

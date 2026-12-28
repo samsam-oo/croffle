@@ -8,6 +8,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -29,6 +30,7 @@ import {
   SettingsDialogContent,
 } from "./dialog";
 import { Input } from "./input";
+import { browserMoved, clearSlide, paneSlide, startSlide } from "./paneSlide";
 import { SettingsJumpContext, type SettingsTarget } from "./settings-target";
 import { matchesShortcut, shortcutAria, shortcutLabel } from "./shortcuts";
 import { useEdgeBack } from "./useEdgeBack";
@@ -138,7 +140,7 @@ interface View {
   readonly target: SettingsTarget | null;
   /** Whether another page came from outside, such as with Back or Forward. */
   readonly moved: boolean;
-  /** Whether a finger moved the page off the list, which then stays put. */
+  /** Whether a finger moved the page off the list, so nothing slides. */
   readonly swiped?: boolean;
 }
 
@@ -218,19 +220,6 @@ function useWide(): boolean {
 /** Whether Settings and what it opens use their phone layout, below `md`. */
 export function usePhoneLayout(): boolean {
   return !useWide();
-}
-
-/**
- * Whether `value` was ever other than at first, so that what shows from the
- * start does not animate on its own beside what holds it.
- */
-function useChanged(value: boolean): boolean {
-  const [first] = useState(value);
-  const [changed, setChanged] = useState(false);
-  if (!changed && value !== first) {
-    setChanged(true);
-  }
-  return changed;
 }
 
 /** Whether both are the same page, whatever setting they show on it. */
@@ -761,7 +750,13 @@ export function SettingsShell({
           }}
           onCloseAutoFocus={(event) => {
             // The panel became a tab; focus belongs there, not on the trigger.
-            if (host?.isConnected === true) event.preventDefault();
+            const panel = event.currentTarget;
+            if (
+              host?.isConnected === true &&
+              !(panel instanceof Node && panel.contains(host))
+            ) {
+              event.preventDefault();
+            }
           }}
           onPointerDownOutside={(event) => {
             // The body is inside the panel in the DOM, but not in React's tree.
@@ -849,6 +844,7 @@ function SettingsBody({
   const [scrolled, setScrolled] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -859,13 +855,14 @@ function SettingsBody({
   const settledPlace = useRef(place);
   /** Back or Forward took the focus out of the page it was in. */
   const leftPage = useRef(false);
+  /** The browser itself moved the pages on the last Back or Forward. */
+  const travelShown = useRef(false);
   const searchHintId = useId();
 
   /** Below md: the page is open instead of the list. */
   const detailOpen = view.place !== null;
-  /** Below md: the list and a page have traded places in this opening. */
-  const traded = useChanged(detailOpen);
-  const listArrives = !detailOpen && traded && view.swiped !== true;
+  const covered = !wide && detailOpen;
+  const closed = !wide && !detailOpen;
   const { entryKey, target } = view;
   const shown =
     sections.find(({ id }) => id === view.page.section) ?? sections[0];
@@ -950,7 +947,8 @@ function SettingsBody({
   // Back and Forward leave a page without a click that would take the focus
   // out of its field and commit it. Capturing runs before the place changes.
   useEffect(() => {
-    const leave = () => {
+    const leave = (event: PopStateEvent) => {
+      travelShown.current = browserMoved(event);
       const focused = document.activeElement;
       if (
         focused instanceof HTMLElement &&
@@ -1049,17 +1047,58 @@ function SettingsBody({
   };
 
   // One swipe goes one step: from a page to the list, from there out.
-  useEdgeBack(detailRef, !wide && detailOpen, () => {
-    flushSync(() => {
-      back(true);
-    });
-  });
+  // The workspace tabs belong to the list, and go with it under a page.
+  const beneath = () =>
+    [
+      listRef.current,
+      inline
+        ? document.querySelector<HTMLElement>('[data-slot="workspace-tabs"]')
+        : null,
+    ].filter((pane) => pane !== null);
+  useEdgeBack(
+    detailRef,
+    covered,
+    () => {
+      flushSync(() => {
+        back(true);
+      });
+    },
+    beneath,
+  );
   useEdgeBack(panelRef, wide ? inline : !detailOpen, () => {
     flushSync(() => {
       if (inline) onExit?.();
       else closeRef.current?.click();
     });
   });
+
+  // Both panes are mounted anyway, so the slide needs no render of its own;
+  // `pane-leaves` keeps the room of a page until it is gone.
+  const slide = useEffectEvent((opens: boolean) => {
+    const page = detailRef.current;
+    if (page === null) return;
+    const still = view.swiped === true || (view.moved && travelShown.current);
+    if (still || paneSlide(!opens) === null) clearSlide(page);
+    else {
+      startSlide(page, beneath(), !opens, () => {
+        clearSlide(page);
+      });
+    }
+  });
+  const before = useRef({ wide, detailOpen });
+  useLayoutEffect(() => {
+    const last = before.current;
+    before.current = { wide, detailOpen };
+    if (last.wide !== wide) {
+      if (detailRef.current !== null) clearSlide(detailRef.current);
+    } else if (!wide && last.detailOpen !== detailOpen) slide(detailOpen);
+  }, [wide, detailOpen]);
+  useLayoutEffect(() => {
+    const page = detailRef.current;
+    return () => {
+      if (page !== null) clearSlide(page);
+    };
+  }, []);
 
   const focusSearch = () => {
     if (pageShown && !wide) {
@@ -1165,10 +1204,11 @@ function SettingsBody({
     }
   }, [shownId, pageShown]);
 
-  // A jump: find the setting (now or once it renders and is no longer busy
-  // loading), then reveal it. A setting that never appears (a failed load)
-  // stops the wait, which starts only once its page is there. One the user
-  // opened on the page is in view already, with the focus.
+  // A jump: find the setting (now or once it renders and neither it nor a
+  // section above it, which would push it away, is busy loading), then
+  // reveal it. A setting that never appears (a failed load) stops the wait,
+  // which starts only once its page is there. One the user opened on the
+  // page is in view already, with the focus.
   useEffect(() => {
     const scroller = scrollRef.current;
     if (
@@ -1186,7 +1226,7 @@ function SettingsBody({
       if (
         element === null ||
         !scroller.contains(element) ||
-        element.getAttribute("aria-busy") === "true"
+        element.matches('[aria-busy="true"], [aria-busy="true"] ~ *')
       ) {
         return false;
       }
@@ -1348,12 +1388,18 @@ function SettingsBody({
           focus:outline-none
           md:flex-row
         `,
-        inline && "min-w-0 overflow-hidden",
+        // Clip, not hidden: a field focused in a page still off to the side
+        // would scroll the panes there.
+        inline ? "min-w-0 overflow-clip" : "max-md:overflow-clip",
         inline && (pageShown ? "bg-background" : "bg-sidebar"),
-        // The returning list and the next edge swipe move the same surface.
-        inline && listArrives && "max-md:animate-pane-back",
-        // On phones a detail covers both workspace rows. Only the list
-        // stops above the bar; uncover both together under an edge drag.
+        // On phones a detail covers both workspace rows, also on its way out.
+        // Only the list stops above the bar; uncover both together.
+        inline &&
+          `
+            max-md:pane-leaves:pointer-events-none max-md:pane-leaves:row-span-2
+            max-md:pane-leaves:grid max-md:pane-leaves:grid-rows-subgrid
+            max-md:pane-leaves:bg-transparent
+          `,
         inline &&
           detailOpen &&
           `
@@ -1365,8 +1411,9 @@ function SettingsBody({
       {/* Below md the list and the page share one place, the hidden one kept
           laid out: the list keeps its scroll and shows under a swipe back. */}
       <div
+        ref={listRef}
         data-slot="settings-rail"
-        inert={!wide && detailOpen}
+        aria-hidden={covered || undefined}
         className={cn(
           `
             edge-back-under flex min-h-0 w-full flex-1 flex-col bg-sidebar
@@ -1377,14 +1424,14 @@ function SettingsBody({
           inline
             ? `
               edge-top edge-left
-              max-md:row-start-1 max-md:row-end-2 max-md:edge-right
+              max-md:pointer-events-auto max-md:row-start-1 max-md:row-end-2
+              max-md:edge-right
             `
             : `
               max-md:edge-top max-md:edge-right max-md:edge-bottom
               max-md:edge-left
             `,
-          detailOpen && "max-md:invisible",
-          !inline && listArrives && "max-md:animate-pane-back",
+          covered && "pane-asleep",
         )}
       >
         {inline ? (
@@ -1590,15 +1637,16 @@ function SettingsBody({
       <div
         ref={detailRef}
         data-slot="settings-detail"
+        aria-hidden={closed || undefined}
         className={cn(
           `
-            flex min-h-0 min-w-0 flex-1 flex-col
+            edge-back-over flex min-h-0 min-w-0 flex-1 flex-col
             data-edge-back:shadow-md
             max-md:absolute max-md:inset-0 max-md:edge-top max-md:edge-right
             max-md:edge-bottom max-md:edge-left max-md:bg-background
           `,
           inline && "md:edge-top md:edge-right",
-          detailOpen ? traded && "max-md:animate-pane-in" : "max-md:invisible",
+          closed && "pane-asleep pane-away",
         )}
       >
         <div

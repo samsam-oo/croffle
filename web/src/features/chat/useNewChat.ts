@@ -2,7 +2,12 @@ import { useRef, useState } from "react";
 
 import { haptic } from "../../ios";
 import type { ChatModels } from "../ai/ChatAiModel";
-import { NEW_CHAT_TITLE, type Engine, type ModelOverride } from "../connection";
+import {
+  NEW_CHAT_TITLE,
+  type Engine,
+  type ModelOverride,
+  type SentImage,
+} from "../connection";
 import { RequestError } from "../connection/http";
 import { attachmentsOf, uploadImages, uploadProblem } from "./attachments";
 import type { Recipients } from "./recipients";
@@ -25,12 +30,21 @@ function createProblem(error: unknown): string {
   return "Not sent. Check the connection and try again.";
 }
 
+/** The first message, shown while its chat is being created. */
+export interface FirstMessage {
+  readonly text: string;
+  readonly images: readonly SentImage[];
+  readonly sentAtMs: number;
+}
+
 /** The unsent private chat. A shared chat never takes over this draft. */
 export interface NewChatDraft {
   /** Who it is to, or was last; null before it was first opened. */
   readonly to: Recipients | null;
   /** The chat is being created for the message. */
   readonly sending: boolean;
+  /** That message, whose draft is kept until then; null while there is none. */
+  readonly message: FirstMessage | null;
   /** Why the last try created nothing. */
   readonly problem: string | null;
   /** Changes who it is to; several bots drop every model pick made for it. */
@@ -49,11 +63,11 @@ export interface NewChatDraft {
 interface State {
   readonly key: string;
   readonly to: Recipients | null;
-  readonly sending: boolean;
+  readonly message: FirstMessage | null;
   readonly problem: string | null;
 }
 
-const BLANK = { to: null, sending: false, problem: null };
+const BLANK = { to: null, message: null, problem: null };
 
 /**
  * The new chat before its first message: who it is to, kept in memory with
@@ -103,7 +117,8 @@ export function useNewChat({
 
   return {
     to: held.to,
-    sending: held.sending,
+    sending: held.message !== null,
+    message: held.message,
     problem: held.problem,
     choose,
     send(to, text, override) {
@@ -121,7 +136,11 @@ export function useNewChat({
         return;
       }
       running.current = true;
-      change({ to, sending: true, problem: null });
+      change({
+        to,
+        message: { text, images, sentAtMs: Date.now() },
+        problem: null,
+      });
       // Always a chat of its own, also to bots another chat is with.
       const create = () =>
         changeTree({
@@ -150,7 +169,7 @@ export function useNewChat({
           running.current = false;
           const sessionId = BigInt(id);
           const sent = attached
-            ? engine.send(sessionId, text, override, imageIds)
+            ? engine.send(sessionId, text, override, imageIds, images)
             : override === undefined
               ? engine.send(sessionId, text)
               : engine.send(sessionId, text, override);
@@ -170,12 +189,12 @@ export function useNewChat({
             if (sent) attachments.clear(NEW_SESSION);
             else attachments.move(NEW_SESSION, sessionId);
           }
-          change({ to: null, sending: false });
+          change({ to: null, message: null });
           onCreated(id, sent);
         },
         (error: unknown) => {
           running.current = false;
-          change({ sending: false, problem: describe(error) });
+          change({ message: null, problem: describe(error) });
         },
       );
     },

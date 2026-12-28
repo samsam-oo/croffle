@@ -10,7 +10,6 @@ import {
   type SubmitEvent,
 } from "react";
 
-import type { Engine } from "../connection";
 import { inviteLink, isLoopback, PAIR_COMMAND } from "../screen/invite";
 import { secretsProblem, type SecretsProblem } from "../settings/channels";
 import { blankSecrets, CopyText, SecretFields } from "../settings/ChannelForms";
@@ -25,6 +24,7 @@ import {
   buttonVariants,
   cn,
   DetailSheet,
+  DialogExit,
   usePhoneLayout,
   type ButtonProps,
 } from "../../ui";
@@ -33,6 +33,7 @@ import {
   ApprovalFrame,
   Caution,
   HIDDEN_CHARACTERS,
+  type ApprovalEngine,
   type ApprovalTone,
 } from "./ApprovalFrame";
 import { Disclosure } from "./Disclosure";
@@ -176,7 +177,7 @@ function RequestSheetButton({
   ...props
 }: {
   readonly review: Review;
-  readonly engine: Engine;
+  readonly engine: ApprovalEngine;
   /** Takes the focus if the sheet goes away together with this button. */
   readonly card: RefObject<HTMLElement | null>;
   /** Also tells the settings in words, where the card does not. */
@@ -197,36 +198,38 @@ function RequestSheetButton({
           setShown(true);
         }}
       />
-      {shown ? (
-        <DetailSheet
-          title="Request details"
-          description="The request exactly as the engine got it."
-          returnFocus={returnFocus}
-          onClose={() => {
-            setShown(false);
-          }}
-        >
-          {mcpServer === null ? null : (
-            <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
-              <p className="text-sm font-medium text-foreground">
-                <ServerName>{mcpServer.name}</ServerName>
-              </p>
-              <ServerAddress>{mcpServer.url}</ServerAddress>
-            </div>
-          )}
-          {settings ? (
-            <SummaryRows
-              rows={
-                (mcpServer === null
-                  ? manageSummary(request, engine)
-                  : signInSummary(request, engine)
-                ).rows
-              }
-            />
-          ) : null}
-          <ExactRequest exact={prettyJson(exact)} whole />
-        </DetailSheet>
-      ) : null}
+      <DialogExit>
+        {shown ? (
+          <DetailSheet
+            title="Request details"
+            description="The request exactly as the engine got it."
+            returnFocus={returnFocus}
+            onClose={() => {
+              setShown(false);
+            }}
+          >
+            {mcpServer === null ? null : (
+              <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
+                <p className="text-sm font-medium text-foreground">
+                  <ServerName>{mcpServer.name}</ServerName>
+                </p>
+                <ServerAddress>{mcpServer.url}</ServerAddress>
+              </div>
+            )}
+            {settings ? (
+              <SummaryRows
+                rows={
+                  (mcpServer === null
+                    ? manageSummary(request, engine)
+                    : signInSummary(request, engine)
+                  ).rows
+                }
+              />
+            ) : null}
+            <ExactRequest exact={prettyJson(exact)} whole />
+          </DetailSheet>
+        ) : null}
+      </DialogExit>
     </>
   );
 }
@@ -248,7 +251,7 @@ function RequestDetails({
   attribution,
 }: {
   readonly review: Review;
-  readonly engine: Engine;
+  readonly engine: ApprovalEngine;
   readonly card: RefObject<HTMLElement | null>;
   readonly deciding: boolean;
   readonly attribution?: string | undefined;
@@ -533,7 +536,7 @@ function ServerAddress({ children }: { readonly children: string }) {
 }
 
 /** A sign-in's own settings; its server is told by name and address. */
-function signInSummary(request: Review["request"], engine: Engine) {
+function signInSummary(request: Review["request"], engine: ApprovalEngine) {
   const { id, ...body } = request.body ?? {};
   return { id, ...manageSummary({ ...request, body }, engine) };
 }
@@ -557,7 +560,7 @@ function SignInTarget({
   origin,
 }: {
   readonly review: Review;
-  readonly engine: Engine;
+  readonly engine: ApprovalEngine;
   /** Who asked, when it was not this device's own chat. */
   readonly origin: string | null;
 }) {
@@ -905,7 +908,7 @@ function FollowPanel({
 }: {
   readonly follow: Follow;
   readonly flow: ManageFlow;
-  readonly engine: Engine;
+  readonly engine: ApprovalEngine;
 }) {
   const waiting = follow.state === "waiting";
   const mcp = follow.kind === "mcp";
@@ -1035,7 +1038,7 @@ export function ManageCard({
 }: {
   readonly approval: Approval;
   readonly op: ManageOp;
-  readonly engine: Engine;
+  readonly engine: ApprovalEngine;
   /** The request came from an external chat channel, not this device. */
   readonly channelRequest?: boolean;
   /** Its decision may lie past the loaded messages: it offers none. */

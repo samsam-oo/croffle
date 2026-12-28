@@ -19,10 +19,12 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogExit,
   DialogHeader,
   DialogTitle,
   SettingsGroup,
   SettingsSection,
+  useHeld,
   usePhoneLayout,
 } from "../../ui";
 import type { Bot } from "../connection";
@@ -41,6 +43,7 @@ import {
   ReplaceKey,
 } from "./IntegrationForms";
 import * as api from "./integrations";
+import { LoadingRows } from "./LoadingRows";
 import {
   AccessButton,
   Announcer,
@@ -499,73 +502,75 @@ function AccountRow({
             {failure}
           </p>
         )}
-        {sheet ? (
-          <DetailSheet
-            title={name}
-            description="Which bots can use this app account, its label, and its sign-in."
-            onClose={onClose}
-            returnFocus={returnFocus}
-            action={
-              view === "disconnect" ? null : (
-                <ConnectionActions
-                  ref={removeButton}
-                  actions={[
-                    {
-                      label: removeWord,
-                      name: `${removeWord} ${name}`,
-                      icon: Trash2,
-                      disabled: busy,
-                      onSelect: () => {
-                        show("disconnect");
+        <DialogExit>
+          {sheet ? (
+            <DetailSheet
+              title={name}
+              description="Which bots can use this app account, its label, and its sign-in."
+              onClose={onClose}
+              returnFocus={returnFocus}
+              action={
+                view === "disconnect" ? null : (
+                  <ConnectionActions
+                    ref={removeButton}
+                    actions={[
+                      {
+                        label: removeWord,
+                        name: `${removeWord} ${name}`,
+                        icon: Trash2,
+                        disabled: busy,
+                        onSelect: () => {
+                          show("disconnect");
+                        },
                       },
-                    },
-                  ]}
-                />
-              )
-            }
-          >
-            <Announcer note={note} />
-            <p className="text-sm wrap-break-word text-muted-foreground">
-              {identity}
-            </p>
-            {trouble === null ? null : (
-              <div className="flex flex-col items-start gap-2">
-                <p className="text-sm wrap-break-word text-warning">
-                  {trouble}
-                </p>
-                {view === "disconnect"
-                  ? null
-                  : held
-                    ? retryButton
-                    : reconnectButton}
-              </div>
-            )}
-            {failure === null ? null : (
-              <p
-                role="alert"
-                className="text-sm wrap-break-word text-destructive"
-              >
-                {failure}
+                    ]}
+                  />
+                )
+              }
+            >
+              <Announcer note={note} />
+              <p className="text-sm wrap-break-word text-muted-foreground">
+                {identity}
               </p>
-            )}
-            {view === "disconnect" ? (
-              disconnectQuestion
-            ) : held ? null : (
-              <>
-                <ConnectionSections
-                  active={view === "edit" ? "edit" : "access"}
-                  second="edit"
-                  onChange={(next) => {
-                    show(next);
-                  }}
-                />
-                <div className="flex flex-col gap-2">
-                  {view === "edit" ? editFields : accessFields}
+              {trouble === null ? null : (
+                <div className="flex flex-col items-start gap-2">
+                  <p className="text-sm wrap-break-word text-warning">
+                    {trouble}
+                  </p>
+                  {view === "disconnect"
+                    ? null
+                    : held
+                      ? retryButton
+                      : reconnectButton}
                 </div>
-              </>
-            )}
-          </DetailSheet>
-        ) : null}
+              )}
+              {failure === null ? null : (
+                <p
+                  role="alert"
+                  className="text-sm wrap-break-word text-destructive"
+                >
+                  {failure}
+                </p>
+              )}
+              {view === "disconnect" ? (
+                disconnectQuestion
+              ) : held ? null : (
+                <>
+                  <ConnectionSections
+                    active={view === "edit" ? "edit" : "access"}
+                    second="edit"
+                    onChange={(next) => {
+                      show(next);
+                    }}
+                  />
+                  <div className="flex flex-col gap-2">
+                    {view === "edit" ? editFields : accessFields}
+                  </div>
+                </>
+              )}
+            </DetailSheet>
+          ) : null}
+        </DialogExit>
       </div>
     );
   }
@@ -872,6 +877,8 @@ export function IntegrationsPage({
   /** What a change left behind at the provider, for the user to finish. */
   const [leftover, setLeftover] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Open | null>(null);
+  /** Also of the one that has just closed. */
+  const dialogKind = useHeld(dialog?.kind, dialog === null);
   /** A request of the dialog runs, so it must not close. */
   const [held, setHeld] = useState(false);
   const labels = useMemo(() => botLabels(bots), [bots]);
@@ -1146,7 +1153,15 @@ export function IntegrationsPage({
         title="Apps"
         busy={loading}
         action={
-          !hasProfiles ? undefined : (
+          loading ? (
+            // As tall as the button, so the list below it stays in place.
+            <div
+              className="
+                min-h-8
+                pointer-coarse:min-h-11
+              "
+            />
+          ) : !hasProfiles ? undefined : (
             <Button
               ref={connectButton}
               size="sm"
@@ -1183,11 +1198,13 @@ export function IntegrationsPage({
         <Announcer note={note} />
         <SettingsGroup>
           {state === null ? (
-            <p className="px-3 py-2 text-sm text-muted-foreground">
-              {loading
-                ? "Loading the integrations…"
-                : "Could not load the integrations."}
-            </p>
+            loading ? (
+              <LoadingRows>Loading the integrations…</LoadingRows>
+            ) : (
+              <p className="px-3 py-2 text-sm text-muted-foreground">
+                Could not load the integrations.
+              </p>
+            )
           ) : !hasProfiles && connectable ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">
               Set up Composio under App provider below to connect apps.
@@ -1375,6 +1392,8 @@ export function IntegrationsPage({
         </SettingsGroup>
       </SettingsSection>
       <Dialog
+        // The other two take a key.
+        instant={dialogKind !== "connect"}
         open={dialog !== null}
         onOpenChange={(next) => {
           // A request that runs keeps its form until it is answered.

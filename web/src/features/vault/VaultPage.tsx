@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
   Button,
+  DialogExit,
   SettingsGroup,
   SettingsPage,
   SettingsRow,
@@ -823,48 +824,52 @@ export function VaultPage({
         )}
       </SettingsSection>
       {subject && deleteOnly(subject) && subject.entry && (
-        <ConnectionDialog
-          title={`Delete ${subject.type}?`}
-          description="Deletion is permanent."
-          action={null}
-          onEscape={undefined}
-          returnFocus={opener}
-          onClose={() => {
-            if (!busy) setSubject(null);
-          }}
-        >
-          <p className="text-sm wrap-anywhere">
-            Permanently remove “{subject.entry.name}” from Vault. Site sessions
-            and provider data stay intact.
-          </p>
-          <div className="flex justify-end gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy}
-              onClick={() => {
-                setSubject(null);
-              }}
-            >
-              Keep
-            </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={busy}
-              onClick={() => {
-                if (subject.entry)
-                  void apply({
-                    op: `delete_${subject.type}`,
-                    id: subject.entry.id,
-                  });
-              }}
-            >
-              Delete {subject.type}
-            </Button>
-          </div>
-        </ConnectionDialog>
-      )}
+      <DialogExit>
+        {subject && data.locked && subject.entry ? (
+          <ConnectionDialog
+            title={`Delete ${subject.type}?`}
+            description="Deletion is permanent."
+            action={null}
+            onEscape={undefined}
+            returnFocus={opener}
+            onClose={() => {
+              if (!busy) setSubject(null);
+            }}
+          >
+            <p className="text-sm wrap-anywhere">
+              Permanently remove “{subject.entry.name}” from Vault. Site
+              sessions and provider data stay intact.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => {
+                  setSubject(null);
+                }}
+              >
+                Keep
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={busy}
+                onClick={() => {
+                  if (subject.entry)
+                    void apply({
+                      op: `delete_${subject.type}`,
+                      id: subject.entry.id,
+                    });
+                }}
+              >
+                Delete {subject.type}
+              </Button>
+            </div>
+          </ConnectionDialog>
+        ) : null}
+      </DialogExit>
+      {subject && !data.locked && (
       {subject && !deleteOnly(subject) && (
         <VaultEditor
           subject={subject}

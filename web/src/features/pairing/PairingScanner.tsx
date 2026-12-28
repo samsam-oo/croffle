@@ -96,6 +96,7 @@ export function PairingScanner({
 
   return (
     <Dialog
+      instant
       open={scan !== null}
       onOpenChange={(open) => {
         setScan(open ? { step: "camera" } : null);

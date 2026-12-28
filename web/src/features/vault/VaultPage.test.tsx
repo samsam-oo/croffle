@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { stubExits } from "../../test/exits";
 import { openOverHttp, openSecurely, SECURE_ORIGINS } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
 import {
@@ -308,6 +309,25 @@ describe("Vault", () => {
     await user.click(screen.getByRole("button", { name: "Confirm unlock" }));
     expect(await screen.findByText(/^Unlocked\b/u)).toBeVisible();
     expect(changes[1]).toEqual({ op: "unlock", epoch: 8 });
+  });
+
+  it("leaves no value in the page once locked, without an exit", async () => {
+    stubExits();
+    const { user } = openVault();
+    await screen.findByText("First · Bot 9");
+    await user.click(screen.getByRole("button", { name: "Edit Account" }));
+    const password = screen.getByLabelText("Password");
+    await user.type(password, "discard");
+
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Lock now",
+      }),
+    );
+
+    expect(password).not.toBeInTheDocument();
+    expect(password).toHaveValue("");
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull();
   });
 
   it("drops drafts after another device locks and unlocks between checks", async () => {

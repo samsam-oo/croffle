@@ -23,6 +23,7 @@ export function ConnectionDialog({
   onClose,
   onEscape,
   returnFocus,
+  instant,
   children,
 }: {
   readonly title: string;
@@ -34,6 +35,8 @@ export function ConnectionDialog({
   /** Takes Escape instead while set, such as to take back a question. */
   readonly onEscape: (() => void) | undefined;
   readonly returnFocus: RefObject<HTMLElement | null>;
+  /** Without an exit, for what shows or takes a secret; see `Dialog`. */
+  readonly instant?: boolean | undefined;
   readonly children: ReactNode;
 }) {
   const phone = usePhoneLayout();
@@ -46,6 +49,7 @@ export function ConnectionDialog({
         onClose={onClose}
         onEscape={onEscape}
         returnFocus={returnFocus}
+        instant={instant}
       >
         {children}
       </DetailSheet>
@@ -54,6 +58,7 @@ export function ConnectionDialog({
   return (
     <Dialog
       open
+      instant={instant}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}

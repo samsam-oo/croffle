@@ -4,7 +4,12 @@
  * uploaded when their message is sent, not before.
  */
 import { picture } from "../browser/session";
-import { MAX_IMAGE_BYTES, MAX_IMAGES, MAX_IMAGES_BYTES } from "../connection";
+import {
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES,
+  MAX_IMAGES_BYTES,
+  type SentImage,
+} from "../connection";
 import { RequestError } from "../connection/http";
 import { dataUrl } from "./images";
 
@@ -22,12 +27,12 @@ const TOO_LARGE = "An image can be up to 4 MiB.";
 const TOO_MANY = "A message can hold up to 6 images, 8 MiB in total.";
 const NOT_SENT = "Not sent. Check the connection and try again.";
 
-export interface Attachment {
+/**
+ * Its bytes are under their real type, without the file's name, and shown by
+ * a `data:` URL: the app's policy allows no `blob:` picture.
+ */
+export interface Attachment extends SentImage {
   readonly id: number;
-  /** The file's bytes under their real type, without its name. */
-  readonly image: Blob;
-  /** A `data:` URL; the app's policy allows no `blob:` picture. */
-  readonly url: string;
 }
 
 /** The images of one chat's unsent message. */
@@ -195,6 +200,21 @@ class Attachments {
         problem: null,
       });
     }
+  }
+
+  /** Attaches again the images of a message that was not sent, first. */
+  restore(chat: bigint, returned: readonly SentImage[]): void {
+    let { images } = this.get(chat);
+    let problem: string | null = null;
+    for (const { image, url } of returned.toReversed()) {
+      if (fits(images, image.size)) {
+        this.#lastId += 1;
+        images = [{ id: this.#lastId, image, url }, ...images];
+      } else {
+        problem = TOO_MANY;
+      }
+    }
+    this.#change(chat, { images, problem });
   }
 
   /** The draft was edited, so what was wrong before no longer shows. */

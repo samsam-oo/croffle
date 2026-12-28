@@ -104,11 +104,16 @@ describe("useNewChat", () => {
       expect(chat.result.current.problem).toMatch(/refused an image/u);
       expect(chat.attachments.get(NEW_SESSION).images).toHaveLength(1);
 
+      const { images } = chat.attachments.get(NEW_SESSION);
       await chat.send();
       expect(changeTree).toHaveBeenCalledOnce();
-      expect(send).toHaveBeenCalledExactlyOnceWith(40n, "", undefined, [
-        "a".repeat(32),
-      ]);
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        40n,
+        "",
+        undefined,
+        ["a".repeat(32)],
+        images,
+      );
       expect(chat.onCreated).toHaveBeenCalledExactlyOnceWith(40, true);
       expect(chat.attachments.get(NEW_SESSION).images).toEqual([]);
       expect(chat.drafts.size).toBe(0);
@@ -126,6 +131,43 @@ describe("useNewChat", () => {
       expect(chat.attachments.get(40n).images).toHaveLength(1);
       expect([...chat.drafts]).toEqual([[40n, ""]]);
     });
+  });
+
+  it("shows the message until its chat is there or could not be created", async () => {
+    const answers: ((id: number | Error) => void)[] = [];
+    const changeTree = () =>
+      new Promise<number>((resolve, reject) => {
+        answers.push((id) => {
+          if (id instanceof Error) reject(id);
+          else resolve(id);
+        });
+      });
+    const drafts = new Map([[NEW_SESSION, "hello"]]);
+    const { result } = renderHook(() =>
+      useNewChat({
+        engine: { ...engine, changeTree },
+        drafts,
+        models: { get: () => undefined, set: () => undefined },
+        onCreated: vi.fn(),
+      }),
+    );
+    expect(result.current.message).toBeNull();
+    for (const answer of [new Error("offline"), 40]) {
+      act(() => {
+        result.current.send([1], "hello", undefined);
+      });
+      expect(result.current.message).toMatchObject({
+        text: "hello",
+        images: [],
+      });
+      expect(drafts.get(NEW_SESSION)).toBe("hello");
+      await act(async () => {
+        answers.shift()?.(answer);
+        await Promise.resolve();
+      });
+      expect(result.current.message).toBeNull();
+      expect(drafts.has(NEW_SESSION)).toBe(answer !== 40);
+    }
   });
 
   it("moves the recipient's model pick to the created chat and forgets the rest", async () => {

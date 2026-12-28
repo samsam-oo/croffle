@@ -9,6 +9,8 @@ import {
   TextSelect,
 } from "lucide-react";
 import {
+  Fragment,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -23,7 +25,14 @@ import {
 
 import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
-import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
+import {
+  isPendingId,
+  type Bot,
+  type ChatEvent,
+  type ChatRoom,
+  type Engine,
+  type PendingSend,
+} from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Item as InboxItem } from "../inbox/api";
 import { botLabels, displayLabels } from "../labels";
@@ -41,9 +50,15 @@ import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
 import { Button, cn, useQuickActions } from "../../ui";
 import { actorName } from "./actors";
-import { captureAnchors, restoreAnchors, type Anchor } from "./anchor";
+import {
+  anchorShift,
+  captureAnchors,
+  restoreAnchors,
+  type Anchor,
+} from "./anchor";
 import { settleArchive } from "./archive";
 import { ApprovalCard } from "./ApprovalCard";
+import type { ApprovalEngine } from "./ApprovalFrame";
 import { Arrival } from "./Arrival";
 import { AskEntry } from "./asking/AskEntry";
 import { AskSummary } from "./asking/AskSummary";
@@ -59,6 +74,7 @@ import {
 import { Composer, type ComposerHandle } from "./Composer";
 import { DayDivider } from "./DayDivider";
 import { dayBreaks, dayKey } from "./days";
+import { Kept, KeptList } from "./kept";
 import { messageAt } from "./linked";
 import {
   participantsOf,
@@ -74,20 +90,25 @@ import { ReceiptTime } from "./ReceiptTime";
 import { Receipts } from "./receipts";
 import { Reply } from "./Reply";
 import type { ChatHistories } from "./histories";
+import { EndFollower } from "./followEnd";
 import { ImageGallery } from "./ImageGallery";
-import { GroupLeads, rowsOf, type Tool } from "./rows";
+import { GroupLeads, RowGroups, rowsOf, type RowView } from "./rows";
+import { NotSent, Sending } from "./SendState";
+import { sentEvents } from "./sentEvents";
 import { glideThread } from "./threadGlide";
 import {
   activityOf,
-  buildTimeline,
   openReplies,
+  Timeline,
   type Activity,
   type Item,
 } from "./timeline";
 import { ToolCallGroup } from "./ToolCall";
 import { handoffText, providerNames, reveal } from "./text";
 import { useChatHistory } from "./useChatHistory";
+import { useLatestRows } from "./useLatestRows";
 import { useMessageLink } from "./useMessageLink";
+import { UserMessage } from "./UserMessage";
 
 /**
  * The header's status line while the bot is busy: a quiet label beside a dot
@@ -112,10 +133,18 @@ const FOLLOW_SLACK = 48;
 /** Distance from an end of the log for filling, paging down and short logs. */
 const EDGE = 160;
 
+/**
+ * How long after a reply ends its last words may still be flowing in, with
+ * what shows below them, in milliseconds.
+ */
+const TRAIL = 1000;
+
 /** How long the message a link opened stays marked once in sight, in milliseconds. */
 const LINK_MARKED = 4000;
 
 const NONE_CLIPPED: ReadonlySet<string> = new Set();
+const NO_SHOTS: ReadonlyMap<string, Shot> = new Map();
+const NONE_SENT: readonly PendingSend[] = [];
 
 /** The key of an open question among those of the log's entries. */
 const askKey = ({ request_id: id }: AskRequest) => `ask:${id}`;
@@ -259,22 +288,32 @@ function LoadFailed({
 }
 
 /**
- * Who an item speaks for; consecutive messages of one author form a group.
- * A device's messages to another bot of a group start a group of their own.
+ * Whether two items speak for one author; consecutive messages of one form a
+ * group. A device's messages to another bot of a group start a group of their
+ * own. A card speaks for no one.
  */
-function authorOf(item: Item): string | null {
+function sameAuthor(item: Item, other: Item | undefined): boolean {
   switch (item.type) {
     case "import_user":
     case "import_assistant":
-      return item.type;
+      return other?.type === item.type;
     case "user":
-      return `user:${item.actorId.toString()}:${item.botId.toString()}`;
+      return (
+        other?.type === "user" &&
+        other.actorId === item.actorId &&
+        other.botId === item.botId
+      );
     case "reply":
     case "tool":
     case "images":
-      return `bot:${item.botId.toString()}`;
+      return (
+        (other?.type === "reply" ||
+          other?.type === "tool" ||
+          other?.type === "images") &&
+        other.botId === item.botId
+      );
     default:
-      return null;
+      return false;
   }
 }
 
@@ -395,32 +434,17 @@ function GroupParticipants({
   );
 }
 
-function Entry({
-  item,
-  tools,
-  bot,
-  speaker,
-  nameOf,
-  labels,
-  group,
-  participants,
-  accounts,
-  engine,
-  start,
-  end,
-  prompted,
-  cutoff,
-  arrivals,
-  onSendMount,
-  receipts,
-  clipped,
-  shots,
-  linked,
-  onQuickActions,
-}: {
-  readonly item: Item;
-  /** The tool calls shown as one group, `item` the first; else empty. */
-  readonly tools: readonly Tool[];
+/** What the user can do about a message that was not sent. */
+interface Resending {
+  readonly online: boolean;
+  readonly retry: (sent: PendingSend) => void;
+  /** Puts it back in the message field. */
+  readonly edit: (sent: PendingSend) => void;
+  readonly discard: (sent: PendingSend) => void;
+}
+
+/** What every row of the log gets, one object while none of it changes. */
+interface LogProps {
   readonly bot: Bot;
   /** The bot of the chat with this ID: the one asked or answering. */
   readonly speaker: (botId: bigint) => Bot;
@@ -434,13 +458,7 @@ function Entry({
   readonly participants: readonly Participant[] | undefined;
   /** What each AI account is called, by its ID; without those not known. */
   readonly accounts: ReadonlyMap<number, string>;
-  readonly engine: Engine;
-  /** First of its author's consecutive messages, or a card of its own. */
-  readonly start: boolean;
-  /** Last of its author's consecutive messages, or a card of its own. */
-  readonly end: boolean;
-  /** Answers the automation note right above it, so it sits close to it. */
-  readonly prompted: boolean;
+  readonly engine: Pick<Engine, "deviceId" | "key" | "log">;
   /** Entries after this cursor arrived live; null while not online. */
   readonly cutoff: bigint | null;
   /** Entries after this cursor arrive in sight; null while none can. */
@@ -454,17 +472,55 @@ function Entry({
    * progress, no decision.
    */
   readonly clipped: ReadonlySet<string>;
-  /** The screenshots this page has, by the key of their call or approval. */
-  readonly shots: ReadonlyMap<string, Shot>;
-  /** The message a link just opened. */
-  readonly linked: boolean;
   /** Opens the Quick actions of the text of the message with that key. */
   readonly onQuickActions: (
     event: MessageMenuEvent,
     text: string,
     key: string,
   ) => void;
-}) {
+}
+
+interface EntryProps extends LogProps, Omit<RowView, "key" | "day"> {
+  /** What an approval needs besides; null for any other item. */
+  readonly approving: ApprovalEngine | null;
+  /** The ways out for a message that was not sent; null for any other item. */
+  readonly resending: Resending | null;
+  /**
+   * The screenshots this page has, by the key of their call or approval;
+   * none for any other item.
+   */
+  readonly shots: ReadonlyMap<string, Shot>;
+  /** The message a link just opened. */
+  readonly linked: boolean;
+}
+
+/** One row of the log. */
+const Entry = memo(function Entry({
+  item,
+  tools,
+  bot,
+  speaker,
+  nameOf,
+  labels,
+  group,
+  participants,
+  accounts,
+  engine,
+  approving,
+  pending,
+  resending,
+  start,
+  end,
+  prompted,
+  cutoff,
+  arrivals,
+  onSendMount,
+  receipts,
+  clipped,
+  shots,
+  linked,
+  onQuickActions,
+}: EntryProps) {
   const openActions = (event: MessageMenuEvent, text: string) => {
     onQuickActions(event, text, item.key);
   };
@@ -482,13 +538,23 @@ function Entry({
   const arriving = fresh && arrivals !== null;
   // An import did not arrive live. Keep each source time, even for two
   // consecutive messages of one speaker, and never guess a missing time.
-  const [time] = useState(() =>
+  const [time, setTime] = useState(() =>
     original
       ? item.createdAtMs === 0
         ? undefined
         : item.createdAtMs
       : receipts.at(item.key, cutoff !== null && BigInt(item.key) > cutoff),
   );
+  // A message sent from here keeps the time it was sent at, last retry
+  // included, and is no news once it has its event.
+  if (pending !== undefined && time !== pending.sentAtMs) {
+    setTime(pending.sentAtMs);
+  }
+  useLayoutEffect(() => {
+    if (!original && time !== undefined) {
+      receipts.at(item.key, true, time);
+    }
+  }, [receipts, original, item.key, time]);
   switch (item.type) {
     case "import_user":
     case "user": {
@@ -506,86 +572,45 @@ function Entry({
               ?.map((participant) => participant.label)
               .join(", ") ?? nameOf(item.botId));
       return (
-        <li
+        <UserMessage
           ref={arriving && actor === "you" ? onSendMount : undefined}
-          className={cn(
-            `
-              pl-8
-              sm:pl-24
-            `,
-            start && "mt-4",
-            start && "sm:mt-6",
-          )}
+          engine={engine}
+          cursor={BigInt(item.key)}
+          text={caption ? item.text : null}
+          images={item.images}
+          previews={pending?.images}
+          from={actor === "you" ? null : actor}
+          to={to}
+          start={start}
+          end={end}
+          arriving={arriving}
+          literal={original || command}
+          command={command}
+          participants={participants}
+          linked={linked}
+          onQuickActions={openActions}
         >
-          <Arrival
-            arriving={arriving}
-            effect={actor === "you" ? "send" : "rise"}
-            className="flex flex-col items-end gap-1"
-          >
-            {/* This device's own messages need no visible name; other devices
-                do. */}
-            {start ? (
-              actor === "you" ? (
-                <>
-                  <span className="sr-only">You</span>
-                  {to === null ? null : (
-                    <span
-                      className="
-                        px-3 text-xs text-muted-foreground
-                        lg:px-4
-                      "
-                    >
-                      To {to}
-                    </span>
-                  )}
-                </>
-              ) : (
-                <span
-                  className="
-                    px-3 text-xs text-muted-foreground
-                    lg:px-4
-                  "
-                >
-                  From {actor}
-                  {to === null ? null : ` to ${to}`}
-                </span>
-              )
-            ) : null}
-            {item.images === 0 ? null : (
-              <ImageGallery
-                engine={engine}
-                cursor={BigInt(item.key)}
-                count={item.images}
-                linked={linked && !caption}
-              />
-            )}
-            {!caption ? null : (
-              <MessageText
-                text={item.text}
-                literal={original || command}
-                participants={participants}
-                linked={linked}
-                onQuickActions={openActions}
-                className={cn(
-                  `
-                    max-w-full rounded-2xl bg-bubble-self px-3 py-2 text-lg
-                    leading-normal wrap-break-word whitespace-pre-wrap
-                    text-bubble-self-foreground
-                    sm:text-base
-                    lg:px-4
-                  `,
-                  // Bubbles of one group meet with tighter corners.
-                  start ? "max-lg:rounded-tr-md" : "rounded-tr-md",
-                  end ? null : "rounded-br-md",
-                  command ? "font-mono" : null,
-                )}
-              />
-            )}
-            {(original || end) && time !== undefined ? (
-              <ReceiptTime time={time} original={original} />
-            ) : null}
-          </Arrival>
-        </li>
+          {pending?.state === "failed" && resending !== null ? (
+            <NotSent
+              problem={pending.problem}
+              online={resending.online}
+              onRetry={() => {
+                resending.retry(pending);
+              }}
+              onEdit={() => {
+                resending.edit(pending);
+              }}
+              onDiscard={() => {
+                resending.discard(pending);
+              }}
+            />
+          ) : (!original && !end) || time === undefined ? null : pending ===
+            undefined ? (
+            <ReceiptTime time={time} original={original} />
+          ) : (
+            <Sending since={pending.sentAtMs} />
+          )}
+        </UserMessage>
       );
     }
     case "reply":
@@ -738,7 +763,7 @@ function Entry({
       );
     }
     case "approval":
-      return (
+      return approving === null ? null : (
         <li
           className="
             mt-4 flex gap-2
@@ -749,7 +774,7 @@ function Entry({
           <Arrival arriving={arriving} className="flex min-w-0 flex-1 flex-col">
             <ApprovalCard
               approval={item}
-              engine={engine}
+              engine={approving}
               clipped={clipped.has(item.key)}
               shot={shots.get(item.key)}
             />
@@ -809,8 +834,7 @@ function Entry({
       return (
         <li
           className="
-            mt-4 self-center px-4 text-center text-xs wrap-break-word
-            text-muted-foreground
+            mt-4 px-4 text-center text-xs wrap-break-word text-muted-foreground
             sm:mt-6
           "
         >
@@ -824,7 +848,52 @@ function Entry({
         </li>
       );
   }
-}
+});
+
+/**
+ * Some rows of the log with their dates. An event of the chat renders only the
+ * rows it changes, and what it costs does not grow with the log.
+ */
+const Entries = memo(function Entries({
+  rows,
+  shared,
+  approving,
+  resending,
+  shots,
+  linkedKey,
+  lastSent,
+}: Pick<EntryProps, "approving" | "resending" | "shots"> & {
+  readonly rows: readonly RowView[];
+  readonly shared: LogProps;
+  /** The key of the message a link just opened. */
+  readonly linkedKey: string | null;
+  /** Stands for `arrivals` among the messages that wait for their events. */
+  readonly lastSent: bigint;
+}) {
+  return rows.map(({ key, day, ...row }) => {
+    const { item, pending } = row;
+    return (
+      <Fragment key={key}>
+        {day === undefined ? null : <DayDivider time={day} />}
+        <Entry
+          {...shared}
+          {...row}
+          approving={item.type === "approval" ? approving : null}
+          resending={pending?.state === "failed" ? resending : null}
+          arrivals={
+            pending === undefined || shared.arrivals === null
+              ? shared.arrivals
+              : lastSent
+          }
+          shots={
+            item.type === "tool" || item.type === "approval" ? shots : NO_SHOTS
+          }
+          linked={item.key === linkedKey}
+        />
+      </Fragment>
+    );
+  });
+});
 
 /**
  * The conversation of one chat's session: the shared event log as messages,
@@ -901,6 +970,11 @@ export function Conversation({
   }, []);
   const glide = useRef<Animation | undefined>(undefined);
   const following = useRef(true);
+  const [follower] = useState(() => new EndFollower());
+  // Until when the end moves away line by line, as a reply is written; and
+  // whether this chat's end was reached before, so nothing moves on opening.
+  const flowing = useRef(0);
+  const settled = useRef(false);
   // The entries at the top of the view, kept in place when others come or go.
   const anchors = useRef<readonly Anchor[]>([]);
   const shownKeys = useRef<readonly string[]>([]);
@@ -935,16 +1009,36 @@ export function Conversation({
   const armed = useRef({ older: true, newer: true });
   const [receipts] = useState(() => new Receipts());
   const [leads] = useState(() => new GroupLeads());
+  // What each event makes anew goes through these, for the rows' sake.
+  const [kept] = useState(() => ({
+    bots: new Kept<readonly Bot[]>(),
+    participants: new Kept<readonly Participant[] | undefined>(),
+    accounts: new Kept<ReadonlyMap<number, string>>(),
+    live: new Timeline(),
+    loaded: new Timeline(),
+    settled: new KeptList<Item>(),
+    sent: new Timeline(),
+    clipped: new Kept<ReadonlySet<string>>(),
+    breaks: new Kept<ReadonlyMap<string, number>>(),
+    keys: new Kept<readonly string[]>(),
+    groups: new RowGroups(),
+  }));
   const [awayFrom, setAwayFrom] = useState<bigint | null>(null);
   const away = awayFrom === bot.sessionId;
   const title = room?.title ?? bot.name;
-  // The group's bots by name, the lead first; none in a direct chat.
+  const bots = useMemo(() => kept.bots.of(engine.bots), [kept, engine.bots]);
+  // The group's bots by name, the lead first; none in a direct chat. Not
+  // from the whole room, which is another with each activity in it: every
+  // row shows again for other participants.
+  const members = room?.members;
   const participants = useMemo(
     () =>
-      room === undefined
-        ? undefined
-        : participantsOf(bot.id, room.members, engine.bots),
-    [room, bot.id, engine.bots],
+      kept.participants.of(
+        members === undefined
+          ? undefined
+          : participantsOf(bot.id, members, bots),
+      ),
+    [kept, members, bot.id, bots],
   );
   const group = participants !== undefined;
   const groupAvatar = useMemo(
@@ -958,37 +1052,71 @@ export function Conversation({
       ),
     [participants],
   );
-  const labels = useMemo(() => botLabels(engine.bots), [engine.bots]);
+  const labels = useMemo(() => botLabels(bots), [bots]);
   const accounts = ai?.state?.accounts;
   const accountLabels = useMemo(
     () =>
-      displayLabels(
-        accounts ?? [],
-        ({ provider, label }) => `${providerNames[provider]} account ${label}`,
+      kept.accounts.of(
+        displayLabels(
+          accounts ?? [],
+          ({ provider, label }) =>
+            `${providerNames[provider]} account ${label}`,
+        ),
       ),
-    [accounts],
+    [kept, accounts],
   );
   // The bot a group message is to or from; in a direct chat, always its bot.
-  const speaker = (botId: bigint): Bot => {
-    const id = Number(botId);
-    if (participants === undefined || id === bot.id) {
-      return bot;
-    }
-    const name =
-      engine.bots.find((entry) => entry.id === id)?.name ?? "Unknown bot";
-    return { id, name, sessionId: bot.sessionId };
-  };
-  const nameOf = (botId: bigint): string => {
-    if (participants === undefined) {
-      return bot.name;
-    }
-    const id = Number(botId);
-    return (
-      participants.find((participant) => participant.id === id)?.label ??
-      labels.get(id) ??
-      "Unknown bot"
-    );
-  };
+  const speaker = useCallback(
+    (botId: bigint): Bot => {
+      const id = Number(botId);
+      if (participants === undefined || id === bot.id) {
+        return bot;
+      }
+      const name = bots.find((entry) => entry.id === id)?.name ?? "Unknown bot";
+      return { id, name, sessionId: bot.sessionId };
+    },
+    [participants, bot, bots],
+  );
+  const nameOf = useCallback(
+    (botId: bigint): string => {
+      if (participants === undefined) {
+        return bot.name;
+      }
+      const id = Number(botId);
+      return (
+        participants.find((participant) => participant.id === id)?.label ??
+        labels.get(id) ??
+        "Unknown bot"
+      );
+    },
+    [participants, bot.name, labels],
+  );
+  // The parts of the engine its rows show: the engine itself is another with
+  // each event, and only an approval needs more than what never changes.
+  const { deviceId, key, log: generation, status: connection } = engine;
+  const source = useMemo(
+    () => ({
+      deviceId,
+      key,
+      ...(generation === undefined ? {} : { log: generation }),
+    }),
+    [deviceId, key, generation],
+  );
+  const { nodes, devices, tree, decide, refresh } = engine;
+  const approving = useMemo<ApprovalEngine>(
+    () => ({
+      status: connection,
+      deviceId,
+      key,
+      bots,
+      nodes,
+      devices,
+      ...(tree === undefined ? {} : { tree }),
+      decide,
+      refresh,
+    }),
+    [connection, deviceId, key, bots, nodes, devices, tree, decide, refresh],
+  );
 
   // Where this session's current online stretch began. Updated during render,
   // so entries already there (and the replay on connecting) never count as
@@ -1012,36 +1140,66 @@ export function Conversation({
   // Entries arrive in sight only while the latest ones show; those that came
   // in meanwhile are just there once they do.
   const watching = online && visible && !details.open && !history.newer;
+  const lastSent = engine.pending?.at(-1)?.id ?? 0n;
   const [watch, setWatch] = useState(() => ({
     watching,
     sessionId: bot.sessionId,
     cutoff: engine.events.at(-1)?.cursor ?? 0n,
+    lastSent,
   }));
   if (watch.watching !== watching || watch.sessionId !== bot.sessionId) {
     setWatch({
       watching,
       sessionId: bot.sessionId,
       cutoff: engine.events.at(-1)?.cursor ?? 0n,
+      lastSent,
     });
   }
   const arrivals = watch.watching ? watch.cutoff : null;
   // The latest events say what is under way now, even while older messages
   // show: the status, Stop, and which approvals still take a decision.
   const live = useMemo(
-    () => buildTimeline(engine.events, bot.sessionId, participants),
-    [engine.events, bot.sessionId, participants],
+    () => kept.live.of(engine.events, bot.sessionId, participants),
+    [kept, engine.events, bot.sessionId, participants],
   );
   const loaded = useMemo(
-    () => buildTimeline(history.events, bot.sessionId, participants),
-    [history.events, bot.sessionId, participants],
+    () => kept.loaded.of(history.events, bot.sessionId, participants),
+    [kept, history.events, bot.sessionId, participants],
   );
-  const { items, clipped } = useMemo(
+  const { items: logged, clipped } = useMemo(() => {
+    if (!history.newer) {
+      return { items: loaded, clipped: NONE_CLIPPED };
+    }
+    const archive = settleArchive(loaded, live);
+    return {
+      items: kept.settled.of(archive.items),
+      clipped: kept.clipped.of(archive.clipped),
+    };
+  }, [kept, history.newer, loaded, live]);
+  // What was sent from here and has no event yet comes after the latest
+  // messages, as the event it is to become; its row then goes on as that
+  // event's. The engine drops it here with the update that brings the event.
+  const pending = engine.pending ?? NONE_SENT;
+  const refused = pending.some(
+    ({ sessionId, state }) => state === "failed" && sessionId === bot.sessionId,
+  );
+  const sent = useMemo(
     () =>
       history.newer
-        ? settleArchive(loaded, live)
-        : { items: loaded, clipped: NONE_CLIPPED },
-    [history.newer, loaded, live],
+        ? NONE_SENT
+        : pending.filter(({ sessionId }) => sessionId === bot.sessionId),
+    [history.newer, pending, bot.sessionId],
   );
+  const { items, dated } = useMemo(() => {
+    if (sent.length === 0) {
+      return { items: logged, dated: history.events };
+    }
+    const events = sentEvents(sent, deviceId, bot, participants);
+    return {
+      items: [...logged, ...kept.sent.of(events, bot.sessionId, participants)],
+      dated: [...history.events, ...events],
+    };
+  }, [kept, logged, history.events, sent, deviceId, bot, participants]);
   // Each opening of a link goes to its message and marks it once, updated
   // during render like the stretch above.
   const [visit, setVisit] = useState<Visit>(() => ({
@@ -1094,13 +1252,20 @@ export function Conversation({
   const goal = linkCursor ?? question;
   // Where a new local day starts, dated by each entry's event.
   const breaks = useMemo(
-    () => dayBreaks(items, history.events),
-    [items, history.events],
+    () => kept.breaks.of(dayBreaks(items, dated)),
+    [kept, items, dated],
   );
-  const rows = useMemo(
+  const loadedRows = useMemo(
     () => rowsOf(items, breaks, leads),
     [items, breaks, leads],
   );
+  // The latest first, so the pane never waits for a long log; not where a
+  // link goes, which may be anywhere in it.
+  const {
+    shown: rows,
+    earlier: joining,
+    showEarlier,
+  } = useLatestRows(loadedRows, bot.sessionId, goal !== null || history.newer);
   // Each names the exact call or approval it came from, whose cursor is its
   // key here; one without its message shows nowhere. Out of sight, the chat
   // names no session, so it gets none and drops those it had.
@@ -1135,14 +1300,15 @@ export function Conversation({
   // group goes by its first call here: one that grows upward is no anchor,
   // so the entries below it stay put. Hidden questions, at the end, have none.
   const keys = useMemo(
-    () => [
-      ...rows.flatMap(({ item: { key } }) => [
-        ...(breaks.has(key) ? [dayKey(key)] : []),
-        key,
+    () =>
+      kept.keys.of([
+        ...rows.flatMap(({ item: { key } }) => [
+          ...(breaks.has(key) ? [dayKey(key)] : []),
+          key,
+        ]),
+        ...(asksShown ? asks.map(askKey) : []),
       ]),
-      ...(asksShown ? asks.map(askKey) : []),
-    ],
-    [rows, breaks, asks, asksShown],
+    [kept, rows, breaks, asks, asksShown],
   );
   // The session whose first message is on its way: it waits for that instead
   // of saying it is empty, until something shows or the message may be lost.
@@ -1198,62 +1364,156 @@ export function Conversation({
     models: group ? undefined : models,
   });
   const composer = useRef<ComposerHandle>(null);
-  const quickActions = useQuickActions();
-  const messageLink = useMessageLink();
-  const openMessageActions = (
-    event: MessageMenuEvent,
-    source: string,
-    key: string,
-  ) => {
-    // A long press takes the place of the browser's own, which selects text.
-    const held = "touches" in event ? event.currentTarget : null;
-    quickActions.open(event, () => {
-      // The Markdown as written, with leading mentions named and hidden
-      // characters spelled out as code points the way the bubble shows them.
-      const text = reveal(shownMentions(source, participants))
-        .map((segment) => (segment.hidden ? segment.code : segment.text))
-        .join("");
-      // Of two parts of a cut reply that read as the same cursor, the link
-      // would open the later one: the other has none.
-      const cursor = BigInt(key);
-      const own = messageAt(items, history.events, cursor)?.key === key;
-      return [
-        { label: "Copy message", icon: Copy, copy: text },
-        ...(own
-          ? [
-              {
-                label: "Copy message link",
-                icon: Link2,
-                onSelect: () => {
-                  messageLink.copyLink(messageUrl(bot.sessionId, cursor));
+  const { open: openActions, menu: actionsMenu } = useQuickActions();
+  const { copyLink, feedback: linkFeedback } = useMessageLink();
+  // The log as shown, for what a row asks of it only once it is pressed.
+  const pressed = useRef({ items, events: history.events });
+  useLayoutEffect(() => {
+    pressed.current = { items, events: history.events };
+  }, [items, history.events]);
+  const openMessageActions = useCallback(
+    (event: MessageMenuEvent, written: string, entry: string) => {
+      // A long press takes the place of the browser's own, which selects text.
+      const held = "touches" in event ? event.currentTarget : null;
+      openActions(event, () => {
+        // The Markdown as written, with leading mentions named and hidden
+        // characters spelled out as code points the way the bubble shows them.
+        const text = reveal(shownMentions(written, participants))
+          .map((segment) => (segment.hidden ? segment.code : segment.text))
+          .join("");
+        // Of two parts of a cut reply that read as the same cursor, the link
+        // would open the later one: the other has none.
+        const cursor = BigInt(entry);
+        const { items: all, events } = pressed.current;
+        const own =
+          !isPendingId(cursor) && messageAt(all, events, cursor)?.key === entry;
+        return [
+          { label: "Copy message", icon: Copy, copy: text },
+          ...(own
+            ? [
+                {
+                  label: "Copy message link",
+                  icon: Link2,
+                  onSelect: () => {
+                    copyLink(messageUrl(bot.sessionId, cursor));
+                  },
                 },
-              },
-            ]
-          : []),
-        ...(held === null
-          ? []
-          : [
-              {
-                label: "Select text",
-                icon: TextSelect,
-                onSelect: () => {
-                  // Out of the message field first: while it has the focus,
-                  // the browser may not treat the selection as the page's.
-                  held.focus({ preventScroll: true });
-                  document.getSelection()?.selectAllChildren(held);
+              ]
+            : []),
+          ...(held === null
+            ? []
+            : [
+                {
+                  label: "Select text",
+                  icon: TextSelect,
+                  onSelect: () => {
+                    // Out of the message field first: while it has the focus,
+                    // the browser may not treat the selection as the page's.
+                    held.focus({ preventScroll: true });
+                    document.getSelection()?.selectAllChildren(held);
+                  },
                 },
-              },
-            ]),
-        {
-          label: "Quote reply",
-          icon: MessageSquareQuote,
-          onSelect: () => {
-            composer.current?.quote(text);
+              ]),
+          {
+            label: "Quote reply",
+            icon: MessageSquareQuote,
+            onSelect: () => {
+              composer.current?.quote(text);
+            },
           },
-        },
-      ];
-    });
-  };
+        ];
+      });
+    },
+    [openActions, copyLink, participants, bot.sessionId],
+  );
+
+  const { retrySend, discardSend } = engine;
+  const resending = useMemo<Resending>(() => {
+    // The button goes away; the log keeps the keyboard's place.
+    const leave = () => {
+      scroller.current?.focus({ preventScroll: true });
+    };
+    return {
+      online,
+      retry: ({ id }) => {
+        void retrySend?.(id);
+        leave();
+      },
+      edit: (message) => {
+        if (composer.current?.restore(message) === true) {
+          discardSend?.(message.id);
+        }
+      },
+      discard: ({ id }) => {
+        discardSend?.(id);
+        leave();
+      },
+    };
+  }, [online, retrySend, discardSend]);
+
+  const { confirmed } = engine;
+  const groups = useMemo(
+    () =>
+      kept.groups.of(
+        rows.map(({ item, index, tools, id }) => {
+          const before = items[index - 1];
+          const after = items[index + 1];
+          const day = breaks.get(item.key);
+          return {
+            key: confirmed?.get(id) ?? id,
+            item,
+            tools,
+            day,
+            // A new day starts a new group.
+            start: day !== undefined || !sameAuthor(item, before),
+            end:
+              after === undefined ||
+              breaks.has(after.key) ||
+              !sameAuthor(item, after),
+            // A plain reminder only notifies; the others start the turn that
+            // follows them.
+            prompted:
+              before?.type === "automation" && before.kind !== "reminder",
+            pending: sent.find((message) => String(message.id) === item.key),
+          };
+        }),
+      ),
+    [kept, rows, items, breaks, confirmed, sent],
+  );
+  const shared = useMemo<LogProps>(
+    () => ({
+      bot,
+      speaker,
+      nameOf,
+      labels,
+      group,
+      participants,
+      accounts: accountLabels,
+      engine: source,
+      cutoff,
+      arrivals,
+      onSendMount,
+      receipts,
+      clipped,
+      onQuickActions: openMessageActions,
+    }),
+    [
+      bot,
+      speaker,
+      nameOf,
+      labels,
+      group,
+      participants,
+      accountLabels,
+      source,
+      cutoff,
+      arrivals,
+      onSendMount,
+      receipts,
+      clipped,
+      openMessageActions,
+    ],
+  );
 
   const lastAsk = asks.at(-1);
   const submitAsk = async (submission: Submission) => {
@@ -1296,6 +1556,46 @@ export function Conversation({
     pinned.current = pinBottom;
   }, [pinBottom]);
 
+  /** Our own scrolling is not the reader's; where it ends, others go by. */
+  const onFollow = useCallback(() => {
+    const element = scroller.current;
+    if (element === null) {
+      return;
+    }
+    lastTop.current = element.scrollTop;
+    if (!follower.running && list.current !== null) {
+      anchors.current = captureAnchors(
+        element,
+        list.current.children,
+        shownKeys.current,
+      );
+    }
+  }, [follower]);
+
+  // Behind a reply being written, the view moves to its end over a few
+  // frames instead of jumping a line in one. What was read stays put first,
+  // so rows that came or went above never add to the way there, and rows that
+  // a thread shorter than the view pushed up do. Returns how far it was.
+  const followEnd = useCallback(
+    (element: HTMLElement, shown: readonly string[], smooth = true) => {
+      const view = fitted.current;
+      const soft =
+        smooth &&
+        settled.current &&
+        (follower.running || performance.now() < flowing.current) &&
+        view?.width === element.clientWidth &&
+        view.height === element.clientHeight;
+      const rows = list.current;
+      const shift =
+        rows !== null && (soft || follower.running)
+          ? anchorShift(element, rows.children, shown, anchors.current)
+          : 0;
+      settled.current = true;
+      return follower.follow(element, soft, onFollow, rows, shift);
+    },
+    [follower, onFollow],
+  );
+
   const step = (direction: "older" | "newer") => {
     centered.current = null;
     heading.current = null;
@@ -1322,8 +1622,9 @@ export function Conversation({
       history.jumpToLatest();
     } else if (element !== null) {
       following.current = true;
-      element.scrollTop = element.scrollHeight;
-      lastTop.current = element.scrollTop;
+      settled.current = true;
+      follower.follow(element, true, onFollow);
+      onFollow();
     }
   };
 
@@ -1386,7 +1687,23 @@ export function Conversation({
     asked.current = null;
     jumping.current = false;
     armed.current = { older: true, newer: true };
-  }, [bot.sessionId]);
+    flowing.current = 0;
+    settled.current = false;
+    return () => {
+      follower.reset();
+    };
+  }, [bot.sessionId, follower]);
+
+  const writing = watching && reply !== null;
+  useLayoutEffect(() => {
+    if (!writing) {
+      return;
+    }
+    flowing.current = Infinity;
+    return () => {
+      flowing.current = performance.now() + TRAIL;
+    };
+  }, [bot.sessionId, writing]);
 
   // Another message named in the address is gone to once it shows; the chat
   // named without one, as when picked in the list or on Back, opens at its
@@ -1421,6 +1738,7 @@ export function Conversation({
     if (landing.current && linkedKey !== null && entries !== undefined) {
       const entry = entries.item(keys.indexOf(linkedKey));
       if (entry !== null) {
+        follower.reset();
         landing.current = false;
         jumping.current = false;
         following.current = false;
@@ -1460,24 +1778,34 @@ export function Conversation({
         return;
       }
     }
-    let pending = pendingScroll(element, lastTop.current);
+    let pending = follower.holds(element)
+      ? 0
+      : pendingScroll(element, lastTop.current);
+    follower.giveWay(pending);
     if (history.newer || centered.current !== null) {
       following.current = false;
     } else if (jumping.current) {
       jumping.current = false;
       heading.current = "fill";
       following.current = true;
-    } else if (pending < 0 && !nearEnd(element)) {
+      settled.current = false;
+    } else if (pending < 0 && (follower.turned || !nearEnd(element))) {
       following.current = false;
     }
+    // How far a send moves what shows, if it finds it on its way to the end.
+    const chasing = follower.running;
+    let distance: number | undefined;
     if (following.current && pinBottom) {
       pending = 0;
-      element.scrollTop = element.scrollHeight;
       // A question taller than the view just came: it reads from its start.
       const at = keys.findIndex(
         (key) => key.startsWith("ask:") && !shownKeys.current.includes(key),
       );
       const card = at === -1 ? null : (entries?.item(at) ?? null);
+      const left = followEnd(element, keys, card === null && !followSend);
+      if (chasing) {
+        distance = left;
+      }
       if (card !== null) {
         const above =
           card.getBoundingClientRect().top -
@@ -1488,10 +1816,11 @@ export function Conversation({
         }
       }
     } else if (entries !== undefined) {
+      follower.stop();
       glide.current?.cancel();
       restoreAnchors(element, entries, keys, anchors.current);
       // Paged back to the latest message while at the end: follow again.
-      if (!history.newer && nearEnd(element)) {
+      if (!history.newer && !follower.turned && nearEnd(element)) {
         following.current = true;
       }
     }
@@ -1502,12 +1831,8 @@ export function Conversation({
     lastTop.current = element.scrollTop - pending;
     const previous = shownKeys.current.at(-1);
     shownKeys.current = keys;
-    // Anchors are layout positions. Never record the temporary translation
-    // of a send, including when another arrives before it has settled.
-    if (glide.current?.playState !== "running") {
-      anchors.current =
-        entries === undefined ? [] : captureAnchors(element, entries, keys);
-    }
+    anchors.current =
+      entries === undefined ? [] : captureAnchors(element, entries, keys);
     if (
       followSend &&
       following.current &&
@@ -1527,10 +1852,12 @@ export function Conversation({
           first.compareDocumentPosition(sent) ===
             Node.DOCUMENT_POSITION_FOLLOWING)
       ) {
-        glide.current = glideThread(list.current, first);
+        glide.current = glideThread(list.current, first, distance);
       }
     }
   }, [
+    follower,
+    followEnd,
     keys,
     canGlide,
     pinBottom,
@@ -1548,6 +1875,7 @@ export function Conversation({
   const pageAtEdge = useCallback(
     (element: HTMLElement) => {
       if (
+        joining ||
         seeking === "loading" ||
         history.loading !== null ||
         asked.current === history.events
@@ -1594,7 +1922,7 @@ export function Conversation({
         }
       }
     },
-    [history, seeking],
+    [history, joining, seeking],
   );
 
   useLayoutEffect(() => {
@@ -1603,11 +1931,19 @@ export function Conversation({
       // With both edges in reach, changing direction to make room for
       // another scroll could just load the page the reader came from.
       const height = runwayHeight(runway.current);
-      setShort(scrollRange(element, height) < EDGE);
-      setStalled(history.loading === null && element.scrollTop < height);
+      const reach = scrollRange(element, height);
+      // What is loaded fills the view before it shows, and before any page.
+      if (joining && reach < EDGE) {
+        showEarlier();
+        return;
+      }
+      setShort(reach < EDGE);
+      setStalled(
+        !joining && history.loading === null && element.scrollTop < height,
+      );
       pageAtEdge(element);
     }
-  }, [history.loading, pageAtEdge]);
+  }, [history.loading, joining, pageAtEdge, showEarlier]);
 
   // Keeps the latest message, or the one a link just opened, in view when the
   // pane appears or changes size, such as when the message field grows.
@@ -1639,6 +1975,7 @@ export function Conversation({
       ) {
         toggled = true;
         centered.current = null;
+        follower.stop();
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(() => {
           frame = requestAnimationFrame(() => {
@@ -1649,10 +1986,13 @@ export function Conversation({
     };
     const observer = new ResizeObserver(() => {
       const entries = list.current?.children;
-      let pending = pendingScroll(element, lastTop.current);
+      let pending = follower.holds(element)
+        ? 0
+        : pendingScroll(element, lastTop.current);
       if (pending !== 0) {
         centered.current = null;
-        if (pending < 0 && !nearEnd(element)) {
+        follower.giveWay(pending);
+        if (pending < 0 && (follower.turned || !nearEnd(element))) {
           following.current = false;
         }
       }
@@ -1671,14 +2011,15 @@ export function Conversation({
         following.current = false;
       } else if (following.current && pinned.current && !toggled) {
         pending = 0;
-        element.scrollTop = element.scrollHeight;
+        followEnd(element, shownKeys.current);
       } else if (entries !== undefined) {
+        follower.stop();
         glide.current?.cancel();
         restoreAnchors(element, entries, shownKeys.current, anchors.current);
       }
       // The end may have moved without a scroll.
       const atEnd = nearEnd(element);
-      if (toggled || (kept === null && atEnd)) {
+      if (toggled || (kept === null && atEnd && !follower.turned)) {
         following.current = atEnd && !history.newer;
       }
       setShort(scrollRange(element, runwayHeight(runway.current)) < EDGE);
@@ -1690,19 +2031,23 @@ export function Conversation({
         width: element.clientWidth,
         height: element.clientHeight,
       };
-      if (entries !== undefined && glide.current?.playState !== "running") {
+      if (entries !== undefined) {
         anchors.current = captureAnchors(element, entries, shownKeys.current);
       }
     });
     content.addEventListener("click", onToggle);
     observer.observe(element);
     observer.observe(content);
+    // In a thread shorter than the view, only the list itself grows.
+    if (!blank && list.current !== null) {
+      observer.observe(list.current);
+    }
     return () => {
       content.removeEventListener("click", onToggle);
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [bot.sessionId, history.newer]);
+  }, [bot.sessionId, blank, history.newer, follower, followEnd]);
 
   const earlier =
     history.older &&
@@ -1914,7 +2259,9 @@ export function Conversation({
                 return;
               }
               const gap = bottomGap(element);
-              const moved = element.scrollTop - lastTop.current;
+              const moved = follower.holds(element)
+                ? 0
+                : element.scrollTop - lastTop.current;
               lastTop.current = element.scrollTop;
               // Without a move the event is of a position set here, not the
               // reader's: the log may have grown since, which the observer
@@ -1930,7 +2277,9 @@ export function Conversation({
                 ) {
                   centered.current = null;
                 }
-                following.current = nearEnd(element, gap) && !history.newer;
+                follower.giveWay(moved);
+                following.current =
+                  !follower.turned && nearEnd(element, gap) && !history.newer;
                 const entries = list.current?.children;
                 if (entries !== undefined) {
                   anchors.current = captureAnchors(element, entries, keys);
@@ -1953,6 +2302,13 @@ export function Conversation({
               }
               if (gap >= EDGE || moved < 0) {
                 armed.current.newer = true;
+              }
+              // The reader is ahead of the rows still joining: no page yet.
+              if (joining) {
+                if (moved < 0 && nearStart(element, runway.current, true)) {
+                  showEarlier();
+                }
+                return;
               }
               // Remember a reversal even during a request. Its result may
               // leave both ends in reach, without another scroll event.
@@ -1989,7 +2345,7 @@ export function Conversation({
           >
             {/* A fast scroll can move past the first loaded message before
                 its page arrives, without ever losing the whole thread. */}
-            {history.older && !short ? (
+            {(history.older || joining) && !short ? (
               <div
                 ref={runway}
                 data-slot="history-runway"
@@ -2013,8 +2369,8 @@ export function Conversation({
             <div
               ref={log}
               className="
-                mx-auto flex w-full thread-width flex-1 flex-col py-3
-                max-lg:overflow-y-clip
+                mx-auto flex w-full thread-width flex-1 flex-col overflow-y-clip
+                py-3
                 lg:py-6
                 sm:max-lg:pointer-coarse:pb-1
                 sm:pointer-fine:py-6
@@ -2095,65 +2451,24 @@ export function Conversation({
               ) : (
                 <ol
                   ref={list}
-                  className={cn(
-                    "mt-auto flex flex-col gap-1",
-                    veiled && "invisible",
-                  )}
+                  className={cn("mt-auto log-rows", veiled && "invisible")}
                 >
-                  {rows.flatMap(({ item, index, tools, id }) => {
-                    const author = authorOf(item);
-                    const before = items[index - 1];
-                    const after = items[index + 1];
-                    const day = breaks.get(item.key);
-                    const entry = (
-                      <Entry
-                        key={id}
-                        item={item}
-                        tools={tools}
-                        bot={bot}
-                        speaker={speaker}
-                        nameOf={nameOf}
-                        labels={labels}
-                        group={group}
-                        participants={participants}
-                        accounts={accountLabels}
-                        engine={engine}
-                        // A new day starts a new group.
-                        start={
-                          author === null ||
-                          before === undefined ||
-                          authorOf(before) !== author ||
-                          day !== undefined
-                        }
-                        end={
-                          author === null ||
-                          after === undefined ||
-                          authorOf(after) !== author ||
-                          breaks.has(after.key)
-                        }
-                        // A plain reminder only notifies; the others start the
-                        // turn that follows them.
-                        prompted={
-                          before?.type === "automation" &&
-                          before.kind !== "reminder"
-                        }
-                        cutoff={cutoff}
-                        arrivals={arrivals}
-                        onSendMount={onSendMount}
-                        receipts={receipts}
-                        clipped={clipped}
-                        shots={shots}
-                        linked={item.key === linkedKey}
-                        onQuickActions={openMessageActions}
-                      />
-                    );
-                    return [
-                      day === undefined ? null : (
-                        <DayDivider key={dayKey(item.key)} time={day} />
-                      ),
-                      entry,
-                    ];
-                  })}
+                  {groups.map(({ id, rows: own }) => (
+                    <Entries
+                      key={id}
+                      rows={own}
+                      shared={shared}
+                      approving={
+                        own.some(({ item }) => item.type === "approval")
+                          ? approving
+                          : null
+                      }
+                      resending={resending}
+                      shots={shots}
+                      linkedKey={linkedKey}
+                      lastSent={watch.lastSent}
+                    />
+                  ))}
                   {asks.map((request) => (
                     <AskEntry
                       key={askKey(request)}
@@ -2314,6 +2629,10 @@ export function Conversation({
                     Load newer messages
                   </Button>
                 ) : null}
+                {/* Its own bubble says so, but that is out of view. */}
+                {refused && (history.newer || away) ? (
+                  <LogNotice text="A message was not sent">{null}</LogNotice>
+                ) : null}
                 {history.newer || away ? (
                   <Arrival arriving={visible} className="flex">
                     <Button
@@ -2421,16 +2740,17 @@ export function Conversation({
           log={scroller}
         />
       </div>
-      {quickActions.menu}
-      {messageLink.feedback}
+      {actionsMenu}
+      {linkFeedback}
     </section>
   );
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {chat}
-      {details.open && participants !== undefined ? (
+      {participants !== undefined ? (
         <ChatDetails
+          open={details.open}
           title={title}
           avatar={groupAvatar}
           summary={<>{participants.length} bots</>}

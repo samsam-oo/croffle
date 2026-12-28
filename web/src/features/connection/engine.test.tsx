@@ -1758,6 +1758,288 @@ describe("event stream", () => {
   });
 });
 
+describe("pending messages", () => {
+  const pending = (state: () => Snapshot) =>
+    state().pending.map(({ text, state: now }) => [text, now]);
+  const said = (state: () => Snapshot) =>
+    state().events.flatMap(({ kind, text }) => (kind === "user" ? [text] : []));
+  const mine = (cursor: bigint, text: string, sessionId = 1n) =>
+    event(cursor, "user", { actorId: 2n, sessionId, text });
+
+  /** The connection breaks and comes back, replaying `replay`. */
+  async function reconnect(socket: FakeSocket, replay: Payload[], end: bigint) {
+    socket.end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    const next = latest();
+    expect(next).not.toBe(socket);
+    next.open();
+    for (const payload of replay) next.receive(payload);
+    next.receive(ready(2n, end));
+    await settle();
+    return next;
+  }
+
+  it("shows a message at once and swaps it for its event in one update", async () => {
+    const { engine, state, socket } = await online();
+    expect(engine.send(1n, " hello\n")).toBe(true);
+    expect(pending(state)).toEqual([[" hello\n", "sending"]]);
+    const [sent] = state().pending;
+
+    // Every update holds the message exactly once, also those in between.
+    const shown: number[] = [];
+    engine.subscribe(() => {
+      shown.push(state().pending.length + said(state).length);
+    });
+    published();
+    socket.receive(event(1n, "ai_delta", { text: "x" }));
+    socket.receive(mine(2n, " hello\n"));
+    socket.receive(event(3n, "ai_started"));
+    published();
+    expect(new Set(shown)).toEqual(new Set([1]));
+    expect(said(state)).toEqual([" hello\n"]);
+    expect(state().confirmed.get("2")).toBe(String(sent?.id));
+  });
+
+  it("matches the same text twice, and never another device's or chat's", async () => {
+    const { engine, state, socket } = await online();
+    engine.send(1n, "hi");
+    engine.send(1n, "hi");
+    const [first, second] = state().pending;
+    socket.receive(event(1n, "user", { actorId: 9n, text: "hi" }));
+    socket.receive(mine(2n, "hi", 5n));
+    published();
+    expect(state().pending).toHaveLength(2);
+
+    socket.receive(mine(3n, "hi"));
+    published();
+    expect(state().pending).toEqual([second]);
+    socket.receive(mine(4n, "hi"));
+    published();
+    expect(state().pending).toEqual([]);
+    expect(state().confirmed).toEqual(
+      new Map([
+        ["3", String(first?.id)],
+        ["4", String(second?.id)],
+      ]),
+    );
+  });
+
+  it("matches a message stored after a later one, as a command waiting for a reply is", async () => {
+    const { engine, state, socket } = await online();
+    engine.send(1n, "/run uptime");
+    engine.send(1n, "and then?");
+    socket.receive(mine(1n, "and then?"));
+    published();
+    expect(pending(state)).toEqual([["/run uptime", "sending"]]);
+    socket.receive(mine(2n, "/run uptime"));
+    published();
+    expect(pending(state)).toEqual([]);
+  });
+
+  it("keeps a message through a lost connection, and finds it in the replay", async () => {
+    const { engine, state, socket } = await online();
+    engine.send(1n, "got through");
+    engine.send(1n, "got lost");
+    socket.end();
+    expect(pending(state)).toEqual([
+      ["got through", "sending"],
+      ["got lost", "sending"],
+    ]);
+    const next = await reconnect(socket, [mine(1n, "got through")], 1n);
+    expect(said(state)).toEqual(["got through"]);
+    expect(state().pending).toMatchObject([
+      { text: "got lost", state: "failed", problem: MESSAGES.unconfirmed },
+    ]);
+    // Never on its own.
+    expect(next.sent.filter(({ case: kind }) => kind === "sendChat")).toEqual(
+      [],
+    );
+    // It was only late.
+    next.receive(mine(2n, "got lost"));
+    published();
+    expect(pending(state)).toEqual([]);
+    expect(said(state)).toEqual(["got through", "got lost"]);
+  });
+
+  it("does not call a command lost while the reply it waits for goes on", async () => {
+    const { engine, state, socket } = await online([event(1n, "ai_started")]);
+    engine.send(1n, "/run uptime");
+    const next = await reconnect(socket, [], 1n);
+    expect(pending(state)).toEqual([["/run uptime", "sending"]]);
+    await reconnect(next, [event(2n, "assistant")], 2n);
+    expect(pending(state)).toEqual([["/run uptime", "failed"]]);
+  });
+
+  it("sends a failed message again only when asked, as the newest", async () => {
+    const { engine, state, socket } = await online();
+    const override = { provider: "codex", model: "" } as const;
+    engine.send(1n, "again", override);
+    socket.end();
+    const [lost] = state().pending;
+    const next = await reconnect(socket, [], 0n);
+    engine.send(1n, "newer");
+    await expect(engine.retrySend(lost?.id ?? 0n)).resolves.toBe(true);
+    expect(next.sent.at(-1)).toMatchObject({
+      case: "sendChat",
+      value: { text: "again", modelOverride: { provider: "codex" } },
+    });
+    expect(pending(state)).toEqual([
+      ["newer", "sending"],
+      ["again", "sending"],
+    ]);
+    // Neither one on its way nor one that is gone.
+    const { length } = next.sent;
+    await expect(engine.retrySend(lost?.id ?? 0n)).resolves.toBe(false);
+    engine.discardSend(lost?.id ?? 0n);
+    expect(next.sent).toHaveLength(length);
+    expect(state().pending).toHaveLength(2);
+  });
+
+  it("uploads the images of a retry again, unless its event comes first", async () => {
+    route("POST", "/api/chat/images", 200, `{"id":"${"b".repeat(32)}"}`);
+    const { engine, state, socket } = await online();
+    let next = socket;
+    const back = async () => {
+      next.end();
+      await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+      next = latest();
+      next.open();
+      next.receive(ready(2n, 0n, false, true));
+      await settle();
+    };
+    await back();
+    const image = {
+      image: new Blob(["png"], { type: "image/png" }),
+      url: "data:image/png;base64,YQ==",
+    };
+    engine.send(1n, "", undefined, ["a".repeat(32)], [image]);
+    await back();
+    expect(state().pending).toMatchObject([
+      { state: "failed", images: [image], imageCount: 1 },
+    ]);
+    const id = state().pending[0]?.id ?? 0n;
+    const retried = engine.retrySend(id);
+    expect(pending(state)).toEqual([["", "sending"]]);
+    await settle();
+    await expect(retried).resolves.toBe(true);
+    expect(next.sent.at(-1)).toMatchObject({
+      case: "sendChat",
+      value: { imageIds: ["b".repeat(32)] },
+    });
+
+    await back();
+    const late = engine.retrySend(id);
+    next.receive(event(1n, "user", { actorId: 2n, imageCount: 1 }));
+    await settle();
+    await expect(late).resolves.toBe(false);
+    expect(next.sent.some(({ case: kind }) => kind === "sendChat")).toBe(false);
+    published();
+    expect(state().pending).toEqual([]);
+  });
+
+  it("fails the one message a refusal can be about, and says why", async () => {
+    const { engine, state, socket } = await online();
+    engine.send(1n, "refused");
+    socket.receive(failure("invalid"));
+    expect(state().pending).toMatchObject([
+      { text: "refused", state: "failed", problem: MESSAGES.invalid },
+    ]);
+    // Told there, and only there.
+    expect(state().error).toBeNull();
+    engine.discardSend(state().pending[0]?.id ?? 0n);
+    expect(state().pending).toEqual([]);
+  });
+
+  it("waits to blame a message until the others went through", async () => {
+    const { engine, state, socket } = await online();
+    engine.send(1n, "one");
+    engine.send(5n, "two");
+    socket.receive(failure("limited"));
+    expect(state().error).toBe(MESSAGES.limited);
+    expect(pending(state)).toEqual([
+      ["one", "sending"],
+      ["two", "sending"],
+    ]);
+    socket.receive(mine(1n, "one"));
+    published();
+    expect(pending(state)).toEqual([["two", "failed"]]);
+    expect(state().error).toBeNull();
+  });
+
+  it.each(["a later message got through", "a failed one is sent again"])(
+    "stops telling of a refusal that may be a message's once %s",
+    async (how) => {
+      const { engine, state, socket } = await online();
+      engine.send(1n, "failed");
+      socket.receive(failure("invalid"));
+      const failed = state().pending[0]?.id ?? 0n;
+      engine.decide(7n, true);
+      engine.send(1n, "unsure");
+      socket.receive(failure("conflict"));
+      expect(state().error).toBe(MESSAGES.conflict);
+
+      if (how === "a failed one is sent again") {
+        await engine.retrySend(failed);
+      } else {
+        engine.send(1n, "later");
+        expect(state().error).toBe(MESSAGES.conflict);
+        socket.receive(mine(1n, "later"));
+        published();
+      }
+      expect(state().error).toBeNull();
+    },
+  );
+
+  it("keeps telling of a refused decision, and of another problem since, whatever is sent", async () => {
+    const { engine, state, socket } = await online();
+    engine.decide(7n, true);
+    engine.send(1n, "with it");
+    socket.receive(failure("conflict"));
+    socket.receive(mine(1n, "with it"));
+    engine.send(1n, "later");
+    socket.receive(mine(2n, "later"));
+    published();
+    expect(state().error).toBe(MESSAGES.conflict);
+
+    engine.decide(8n, true);
+    engine.send(1n, "unsure");
+    socket.receive(failure("conflict"));
+    await engine.renameNode(3, "");
+    engine.send(1n, "latest");
+    socket.receive(mine(3n, "latest"));
+    published();
+    expect(state().error).toBe(MESSAGES.nodeName);
+  });
+
+  it("does not blame a message for a decision, or for a stored one that failed", async () => {
+    const { engine, state, socket } = await online();
+    engine.decide(7n, true);
+    engine.send(1n, "after a decision");
+    socket.receive(failure("conflict"));
+    expect(pending(state)).toEqual([["after a decision", "sending"]]);
+    socket.receive(mine(1n, "after a decision"));
+    published();
+
+    const next = await reconnect(socket, [], 1n);
+    engine.send(1n, "stored");
+    next.receive(mine(2n, "stored"));
+    engine.send(1n, "on its way");
+    next.receive(failure("unavailable"));
+    expect(pending(state)).toEqual([["on its way", "sending"]]);
+    // A refusal of the input itself is never about a stored one.
+    next.receive(failure("invalid"));
+    expect(pending(state)).toEqual([["on its way", "failed"]]);
+  });
+
+  it("forgets them with the pairing", async () => {
+    const { engine, state } = await online();
+    engine.send(1n, "private");
+    engine.disconnect();
+    expect(state().pending).toEqual([]);
+    expect(state().confirmed.size).toBe(0);
+  });
+});
+
 describe("publishing live events", () => {
   const cursorsOf = ({ events }: Snapshot) => events.map((item) => item.cursor);
 

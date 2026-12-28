@@ -8,13 +8,12 @@ const KEPT = 1000;
 export class Receipts {
   readonly #times = new Map<string, number>();
 
-  /** When entry `key` came in; on first sight now, if it arrived `live`. */
-  at(key: string, live: boolean): number | undefined {
+  /** When entry `key` came in; on first sight `now`, if it arrived `live`. */
+  at(key: string, live: boolean, now = Date.now()): number | undefined {
     const time = this.#times.get(key);
     if (time !== undefined || !live) {
       return time;
     }
-    const now = Date.now();
     this.#times.set(key, now);
     if (this.#times.size > KEPT) {
       for (const oldest of this.#times.keys()) {

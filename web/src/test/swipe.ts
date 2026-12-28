@@ -1,4 +1,6 @@
-import { act, createEvent, fireEvent } from "@testing-library/react";
+import { createEvent, fireEvent } from "@testing-library/react";
+
+import { stubSlides } from "./slides";
 
 /** The width of the phone swiped on, in CSS px. */
 const WIDTH = 390;
@@ -20,37 +22,27 @@ function touch(
  * Drags `surface` from the left edge of a phone through each `x`, runs
  * `held` with the finger still down, lifts it, and lets the slide after it
  * end. jsdom lays nothing out and has no Web Animations, so the surface gets
- * a width and animations that end only here.
+ * a width, and for as long as this runs there are animations that end only
+ * here.
  */
 export function swipeFromEdge(
   surface: HTMLElement,
   xs: readonly number[],
   held?: () => void,
 ) {
-  const slides: { onfinish: (() => void) | null }[] = [];
-  Object.defineProperties(surface, {
-    offsetWidth: { configurable: true, value: WIDTH },
-    animate: {
-      configurable: true,
-      value: () => {
-        const slide = {
-          onfinish: null,
-          cancel: () => undefined,
-        };
-        slides.push(slide);
-        return slide;
-      },
-    },
+  Object.defineProperty(surface, "offsetWidth", {
+    configurable: true,
+    value: WIDTH,
   });
+  const slides = stubSlides();
   touch("touchStart", surface, 5);
   for (const x of xs) {
     touch("touchMove", surface, x);
   }
   held?.();
   touch("touchEnd", surface);
-  act(() => {
-    slides.at(-1)?.onfinish?.();
-  });
+  slides.finish();
+  slides.restore();
 }
 
 /** The moves of a swipe that goes back. */

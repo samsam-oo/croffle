@@ -1,5 +1,6 @@
 import type { ChatEvent } from "../connection";
 import { parseResolved, type Resolved } from "./asking/resolved";
+import { Kept, KeptList } from "./kept";
 import { recipientsOf, unmentioned, type Participant } from "./mention";
 import { parseAction, parseChannelCommand } from "./text";
 import { quiet, toolKind, type ToolKind } from "./tool";
@@ -288,6 +289,13 @@ interface Turn {
   quiet: Tool | null;
 }
 
+/** A log being read: takes its events in order, and tells what they made. */
+interface Reader {
+  readonly take: (event: ChatEvent) => void;
+  /** The conversation so far; more events may still follow. */
+  readonly items: () => readonly Item[];
+}
+
 /**
  * Turns the shared event log into the conversation of one session, in log
  * order. Decisions and action outcomes that carry an approval ID are folded
@@ -325,15 +333,17 @@ interface Turn {
  * One logged before the turn started, while it still waited in line, moves
  * down to that place, as do the messages waiting behind it.
  */
-export function buildTimeline(
-  events: readonly ChatEvent[],
+function readLog(
   sessionId: bigint,
-  participants?: readonly Participant[],
-): readonly Item[] {
+  participants: readonly Participant[] | undefined,
+): Reader {
   // Null marks a place kept right after a tool call or approval for the
   // words that follow it, or for a question until its end is known; places
   // never used are dropped at the end.
-  const items: (Item | null)[] = [];
+  let items: (Item | null)[] = [];
+  // The keys of quiet steps logged outside any turn, which show only when
+  // they failed.
+  const silent = new Set<string>();
   // The place and key of each question asked, by its request ID.
   const asked = new Map<
     string,
@@ -843,7 +853,7 @@ export function buildTimeline(
   };
   const failed: Partial<Reply> = { state: "failed", code: "" };
 
-  for (const event of events) {
+  const take = (event: ChatEvent) => {
     // "bot" and "session" events are roster bookkeeping, "ai_screen" tells
     // the floating screen what to show, and "channel" messages stay on their
     // platform; none is conversation here.
@@ -854,7 +864,7 @@ export function buildTimeline(
       event.kind === "ai_screen" ||
       event.kind === "channel"
     ) {
-      continue;
+      return;
     }
     const key = event.cursor.toString();
     const { kind, text, actorId, approvalId, botId } = event;
@@ -1088,6 +1098,9 @@ export function buildTimeline(
           items.push(call);
           index = items.length - 1;
           tools.set(botId, index);
+          if (quiet(action)) {
+            silent.add(key);
+          }
         } else if (quiet(action)) {
           // A quiet step splits nothing while it runs or once it answers:
           // the words go on in the same message.
@@ -1246,25 +1259,100 @@ export function buildTimeline(
       default:
         items.push({ type: "note", key, kind, text, actorId });
     }
-  }
-  for (const current of turns.values()) {
-    // The reply waits below its latest step until words follow it.
-    if (current.split?.separated === true) {
-      showSplit(current);
+  };
+
+  return {
+    take,
+    items: () => {
+      // The open turns show as they stand, on a copy: the next event goes on
+      // from the log alone.
+      const read = items;
+      items = read.slice();
+      for (const turn of turns.values()) {
+        const segments = turn.segments.map((segment) => ({ ...segment }));
+        const last = segments[turn.segments.indexOf(turn.last)] ?? turn.last;
+        const current: Turn = { ...turn, segments, last };
+        // The reply waits below its latest step until words follow it.
+        if (current.split?.separated === true) {
+          showSplit(current);
+        }
+        write(current, current.streamed, current.base, {}, false);
+      }
+      const shown = items.filter(
+        (item): item is Item =>
+          item !== null &&
+          !(
+            item.type === "tool" &&
+            silent.has(item.key) &&
+            item.outcome?.kind !== "error" &&
+            item.interrupted === null
+          ),
+      );
+      items = read;
+      return shown;
+    },
+  };
+}
+
+/** The conversation of `events`; see `readLog`. */
+export function buildTimeline(
+  events: readonly ChatEvent[],
+  sessionId: bigint,
+  participants?: readonly Participant[],
+): readonly Item[] {
+  const log = readLog(sessionId, participants);
+  events.forEach(log.take);
+  return log.items();
+}
+
+/**
+ * The timeline of a chat as its log grows, always what `buildTimeline` makes
+ * of it. Only the events added since the last time are read, so a piece of a
+ * reply costs the same however long the chat; a log that changed in any other
+ * way, such as one compacted as a reply ends, is read again. An item that
+ * came out as before stays the same object, and a log with nothing new for
+ * the chat gives the same list.
+ */
+export class Timeline {
+  #sessionId: bigint | null = null;
+  #members: readonly Participant[] | undefined;
+  #events: readonly ChatEvent[] = [];
+  #log: Reader | null = null;
+  #items: readonly Item[] = [];
+  readonly #participants = new Kept<readonly Participant[] | undefined>();
+  readonly #kept = new KeptList<Item>();
+
+  of(
+    events: readonly ChatEvent[],
+    sessionId: bigint,
+    participants?: readonly Participant[],
+  ): readonly Item[] {
+    const own = events.filter((event) => event.sessionId === sessionId);
+    const members = this.#participants.of(participants);
+    const known = this.#events;
+    let log = this.#log;
+    let from = known.length;
+    if (
+      log === null ||
+      this.#sessionId !== sessionId ||
+      this.#members !== members ||
+      !known.every((event, at) => event === own[at])
+    ) {
+      log = readLog(sessionId, members);
+      from = 0;
+    } else if (own.length === from) {
+      return this.#items;
     }
-    write(current, current.streamed, current.base, {}, false);
+    for (const event of own.slice(from)) {
+      log.take(event);
+    }
+    this.#sessionId = sessionId;
+    this.#members = members;
+    this.#events = own;
+    this.#log = log;
+    this.#items = this.#kept.of(log.items());
+    return this.#items;
   }
-  // A quiet step logged outside any turn shows, too, only when it failed.
-  return items.filter(
-    (item): item is Item =>
-      item !== null &&
-      !(
-        item.type === "tool" &&
-        quiet(item.action) &&
-        item.outcome?.kind !== "error" &&
-        item.interrupted === null
-      ),
-  );
 }
 
 /**

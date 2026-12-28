@@ -7,6 +7,15 @@ export interface Anchor {
 /** Entries remembered from the top of the view, in case the first is replaced. */
 const COUNT = 4;
 
+/** How far down a motion draws the entries from where they are laid out. */
+function drawnBy(entries: HTMLCollection): number {
+  const list = entries.item(0)?.parentElement ?? null;
+  const transform = list === null ? "none" : getComputedStyle(list).transform;
+  return transform.startsWith("matrix")
+    ? new DOMMatrixReadOnly(transform).m42
+    : 0;
+}
+
 /**
  * The entries at the top of the scroller's view. `entries` holds one element
  * per key of `keys`, stacked top to bottom.
@@ -30,7 +39,7 @@ export function captureAnchors(
       high = middle;
     }
   }
-  const origin = top - scroller.scrollTop;
+  const origin = top + drawnBy(entries) - scroller.scrollTop;
   const anchors: Anchor[] = [];
   for (let index = low; index < Math.min(count, low + COUNT); index += 1) {
     const entry = entries.item(index);
@@ -40,6 +49,28 @@ export function captureAnchors(
     }
   }
   return anchors;
+}
+
+/** How far down in the content the first anchor still there moved. */
+export function anchorShift(
+  scroller: HTMLElement,
+  entries: HTMLCollection,
+  keys: readonly string[],
+  anchors: readonly Anchor[],
+): number {
+  for (const anchor of anchors) {
+    const index = keys.indexOf(anchor.key);
+    const entry = index === -1 ? null : entries.item(index);
+    if (entry !== null) {
+      const origin =
+        scroller.getBoundingClientRect().top +
+        drawnBy(entries) -
+        scroller.scrollTop;
+      const shift = entry.getBoundingClientRect().top - origin - anchor.offset;
+      return Math.abs(shift) >= 0.5 ? shift : 0;
+    }
+  }
+  return 0;
 }
 
 /**
@@ -53,16 +84,8 @@ export function restoreAnchors(
   keys: readonly string[],
   anchors: readonly Anchor[],
 ): void {
-  for (const anchor of anchors) {
-    const index = keys.indexOf(anchor.key);
-    const entry = index === -1 ? null : entries.item(index);
-    if (entry !== null) {
-      const origin = scroller.getBoundingClientRect().top - scroller.scrollTop;
-      const shift = entry.getBoundingClientRect().top - origin - anchor.offset;
-      if (Math.abs(shift) >= 0.5) {
-        scroller.scrollTop += shift;
-      }
-      return;
-    }
+  const shift = anchorShift(scroller, entries, keys, anchors);
+  if (shift !== 0) {
+    scroller.scrollTop += shift;
   }
 }

@@ -260,6 +260,7 @@ export function ChannelsPage({
       title="Channels"
       action={
         <Dialog
+          instant
           open={adding}
           onOpenChange={(next) => {
             if (held) return;

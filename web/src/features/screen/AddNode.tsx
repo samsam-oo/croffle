@@ -681,7 +681,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
 export function AddNode({ engine }: { readonly engine: AddNodeEngine }) {
   const [open, setOpen] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog instant open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button size="sm" disabled={engine.status !== "online"}>
           <Plus aria-hidden="true" className="size-4" />

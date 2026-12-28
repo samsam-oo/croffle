@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { stubExits } from "../../test/exits";
 import { openOverHttp, openSecurely, SECURE_ORIGINS } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
 import { Conversation } from "../chat/Conversation";
@@ -297,6 +298,38 @@ describe("private secure forms", () => {
       "not-a-real-password",
     );
   });
+
+  it.each(["submitted", "dismissed"])(
+    "leaves no value in the page once %s, without an exit",
+    async (how) => {
+      openOverHttp();
+      stubExits();
+      serve(request);
+      render(<SecretRequest {...chat} />);
+      const { user, panel, submit } = await review();
+      const input = panel.getByLabelText(field.label);
+      await user.type(input, "not-a-real-password");
+      const layer = document.querySelector('[data-slot="dialog-overlay"]');
+      // What is there in the commit that closes it, not a moment later.
+      const closing: boolean[] = [];
+      const observer = new MutationObserver(() => {
+        if (!document.contains(layer)) return;
+        closing.push(layer?.getAttribute("data-state") === "closed");
+      });
+      observer.observe(document.body, { attributes: true, subtree: true });
+
+      if (how === "submitted") await user.click(submit);
+      else await user.keyboard("{Escape}");
+
+      await waitFor(() => {
+        expect(input).not.toBeInTheDocument();
+      });
+      observer.disconnect();
+      expect(closing).not.toContain(true);
+      expect(input).toHaveValue("");
+      expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull();
+    },
+  );
 
   it("warns before filling a password into a visible text area, even if the site calls it password", async () => {
     const { posts } = serve({

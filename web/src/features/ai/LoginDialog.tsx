@@ -549,6 +549,7 @@ export function LoginDialog({
     (view.step === "verifying" && !view.connected);
   return (
     <Dialog
+      instant
       open
       onOpenChange={(isOpen) => {
         if (!isOpen) flow.dismiss();

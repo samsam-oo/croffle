@@ -18,6 +18,7 @@ import {
   buttonVariants,
   cn,
   Dialog,
+  DialogExit,
   DialogTrigger,
   Input,
   SettingsGroup,
@@ -34,6 +35,7 @@ import {
 } from "./ConnectionRow";
 import { useSettingsSheet } from "./detailRoute";
 import { HttpNote } from "./HttpNote";
+import { LoadingRows } from "./LoadingRows";
 import * as api from "./mcp";
 import { MISSING_NODE, nodeTrouble, shellTrouble } from "./mcpNodes";
 import { AccessFields, AddServer } from "./McpServerForm";
@@ -983,146 +985,147 @@ function ServerRow({
           );
         }}
       />
-      {detail === null ? (
-        failure === null ? null : (
-          <p
-            role="alert"
-            className="px-3 pb-2 text-sm wrap-break-word text-destructive"
-          >
-            {failure}
-          </p>
-        )
-      ) : (
-        <ConnectionDialog
-          title={name}
-          description={
-            canSignIn
-              ? "Which bots can use this server, and its sign-in."
-              : "Which bots can use this server."
-          }
-          onClose={onClose}
-          onEscape={question === null ? undefined : keep}
-          returnFocus={returnFocus}
-          action={
-            <ConnectionActions
-              ref={menuButton}
-              actions={[
-                {
-                  label: "Remove",
-                  name: `Remove ${name}`,
-                  icon: Trash2,
-                  disabled: locked || question === "remove",
-                  onSelect: () => {
-                    ask("remove");
-                  },
-                },
-              ]}
-            />
-          }
+      {detail !== null || failure === null ? null : (
+        <p
+          role="alert"
+          className="px-3 pb-2 text-sm wrap-break-word text-destructive"
         >
-          <p
-            className="
-              text-xs break-all whitespace-pre-wrap text-muted-foreground
-            "
-          >
-            <span className="text-foreground">{caller}</span>
-            {" · "}
-            <span>{target}</span>
-          </p>
-          {canSignIn ? (
-            <div ref={sections} className="flex flex-col">
-              <ConnectionSections
-                active={detail}
-                second="signin"
-                onChange={showSection}
-              />
-            </div>
-          ) : null}
-          {/* The sign-in says itself what is wrong with it. */}
-          {problem === null || signingIn ? null : (
-            <p className="text-sm wrap-break-word text-warning">{problem}</p>
-          )}
-          {signingIn ? (
-            <SignInPanel
-              name={name}
-              shared={sharedText(access, bots)}
-              draft={draft}
-              onDraft={(change) => {
-                setDraft((current) => ({ ...current, ...change }));
-              }}
-              oauth={oauth}
-              loadFailed={oauthFailed}
-              entry={signIn}
-              link={link}
-              busy={signInBusy}
-              locked={signInLocked}
-              asking={question === "disconnect"}
-              disconnectButton={disconnectButton}
-              onAsk={() => {
-                ask("disconnect");
-              }}
-              onKeep={keep}
-              onReload={onReloadSignIn}
-              onStart={onStart}
-              onCancel={onCancelSignIn}
-              onDisconnect={() => {
-                answering.current = "disconnect";
-                onDisconnect();
-              }}
-            />
-          ) : (
-            <div className="flex flex-col gap-2">
-              <AccessFields
-                selectLabel={`Access for ${name}`}
-                listLabel={`Bots for ${name}`}
-                access={access}
-                bots={bots}
-                labels={labels}
-                disabled={false}
-                onChange={onAssign}
-              />
-              <p
-                role="status"
-                className="
-                  text-xs text-muted-foreground
-                  empty:-mt-2
-                "
-              >
-                {status}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {server.stdio === undefined
-                  ? "Tool calls follow each bot’s “MCP tools” approval."
-                  : "Tool calls follow each bot’s “MCP tools” approval. So does listing its tools, since that runs the command."}
-              </p>
-            </div>
-          )}
-          {failure === null ? null : (
-            <p
-              role="alert"
-              className="text-sm wrap-break-word text-destructive"
-            >
-              {failure}
-            </p>
-          )}
-          {removing ? (
-            <p role="status" className="text-xs text-muted-foreground">
-              Removing…
-            </p>
-          ) : null}
-          {question === "remove" ? (
-            <Confirm
-              question={`Remove ${name}? Bots can no longer call its tools.`}
-              confirm="Remove server"
-              keep="Keep"
-              destructive
-              busy={locked}
-              onConfirm={onRemove}
-              onKeep={keep}
-            />
-          ) : null}
-        </ConnectionDialog>
+          {failure}
+        </p>
       )}
+      <DialogExit>
+        {detail === null ? null : (
+          <ConnectionDialog
+            title={name}
+            description={
+              canSignIn
+                ? "Which bots can use this server, and its sign-in."
+                : "Which bots can use this server."
+            }
+            onClose={onClose}
+            onEscape={question === null ? undefined : keep}
+            returnFocus={returnFocus}
+            action={
+              <ConnectionActions
+                ref={menuButton}
+                actions={[
+                  {
+                    label: "Remove",
+                    name: `Remove ${name}`,
+                    icon: Trash2,
+                    disabled: locked || question === "remove",
+                    onSelect: () => {
+                      ask("remove");
+                    },
+                  },
+                ]}
+              />
+            }
+          >
+            <p
+              className="
+                text-xs break-all whitespace-pre-wrap text-muted-foreground
+              "
+            >
+              <span className="text-foreground">{caller}</span>
+              {" · "}
+              <span>{target}</span>
+            </p>
+            {canSignIn ? (
+              <div ref={sections} className="flex flex-col">
+                <ConnectionSections
+                  active={detail}
+                  second="signin"
+                  onChange={showSection}
+                />
+              </div>
+            ) : null}
+            {/* The sign-in says itself what is wrong with it. */}
+            {problem === null || signingIn ? null : (
+              <p className="text-sm wrap-break-word text-warning">{problem}</p>
+            )}
+            {signingIn ? (
+              <SignInPanel
+                name={name}
+                shared={sharedText(access, bots)}
+                draft={draft}
+                onDraft={(change) => {
+                  setDraft((current) => ({ ...current, ...change }));
+                }}
+                oauth={oauth}
+                loadFailed={oauthFailed}
+                entry={signIn}
+                link={link}
+                busy={signInBusy}
+                locked={signInLocked}
+                asking={question === "disconnect"}
+                disconnectButton={disconnectButton}
+                onAsk={() => {
+                  ask("disconnect");
+                }}
+                onKeep={keep}
+                onReload={onReloadSignIn}
+                onStart={onStart}
+                onCancel={onCancelSignIn}
+                onDisconnect={() => {
+                  answering.current = "disconnect";
+                  onDisconnect();
+                }}
+              />
+            ) : (
+              <div className="flex flex-col gap-2">
+                <AccessFields
+                  selectLabel={`Access for ${name}`}
+                  listLabel={`Bots for ${name}`}
+                  access={access}
+                  bots={bots}
+                  labels={labels}
+                  disabled={false}
+                  onChange={onAssign}
+                />
+                <p
+                  role="status"
+                  className="
+                    text-xs text-muted-foreground
+                    empty:-mt-2
+                  "
+                >
+                  {status}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {server.stdio === undefined
+                    ? "Tool calls follow each bot’s “MCP tools” approval."
+                    : "Tool calls follow each bot’s “MCP tools” approval. So does listing its tools, since that runs the command."}
+                </p>
+              </div>
+            )}
+            {failure === null ? null : (
+              <p
+                role="alert"
+                className="text-sm wrap-break-word text-destructive"
+              >
+                {failure}
+              </p>
+            )}
+            {removing ? (
+              <p role="status" className="text-xs text-muted-foreground">
+                Removing…
+              </p>
+            ) : null}
+            {question === "remove" ? (
+              <Confirm
+                question={`Remove ${name}? Bots can no longer call its tools.`}
+                confirm="Remove server"
+                keep="Keep"
+                destructive
+                busy={locked}
+                onConfirm={onRemove}
+                onKeep={keep}
+              />
+            ) : null}
+          </ConnectionDialog>
+        )}
+      </DialogExit>
     </div>
   );
 }
@@ -1693,11 +1696,13 @@ export function McpPage({
       <Problem>{!adding && failure?.id === "" ? failure.text : null}</Problem>
       <SettingsGroup>
         {servers === null ? (
-          <p className="px-3 py-2 text-sm text-muted-foreground">
-            {loadFailed
-              ? "Could not load the MCP servers."
-              : "Loading the MCP servers…"}
-          </p>
+          loadFailed ? (
+            <p className="px-3 py-2 text-sm text-muted-foreground">
+              Could not load the MCP servers.
+            </p>
+          ) : (
+            <LoadingRows>Loading the MCP servers…</LoadingRows>
+          )
         ) : servers.length === 0 ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">
             No MCP servers yet.

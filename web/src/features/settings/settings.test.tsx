@@ -1169,6 +1169,39 @@ describe("settings pages", () => {
     );
   });
 
+  it("reveals a setting once the sections above it have loaded too", async () => {
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string, init: RequestInit) => {
+        if (path === "/api/mcp") await held;
+        return handle(path, init);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Harness />);
+    const dialog = await openSettings(user);
+    await user.type(
+      within(dialog).getByRole("searchbox", { name: "Search settings" }),
+      "composio",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Apps" }));
+
+    const apps = await within(dialog).findByRole("region", { name: "Apps" });
+    await waitFor(() => {
+      expect(apps).not.toHaveAttribute("aria-busy");
+    });
+    expect(apps).not.toHaveAttribute("data-settings-highlight");
+
+    answer();
+    await waitFor(() => {
+      expect(apps).toHaveAttribute("data-settings-highlight");
+    });
+  });
+
   it("finds settings by their other names", async () => {
     const user = userEvent.setup();
     render(<Harness />);

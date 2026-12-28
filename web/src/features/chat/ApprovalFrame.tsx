@@ -2,7 +2,22 @@ import { ShieldAlert, ShieldCheck, ShieldX, TriangleAlert } from "lucide-react";
 import { useId, type ReactNode, type Ref } from "react";
 
 import { cn } from "../../ui";
+import type { Engine } from "../connection";
 import { PlainText } from "./PlainText";
+
+/** What an approval needs of the engine, which its log's events leave as is. */
+export type ApprovalEngine = Pick<
+  Engine,
+  | "status"
+  | "deviceId"
+  | "key"
+  | "bots"
+  | "nodes"
+  | "devices"
+  | "tree"
+  | "decide"
+  | "refresh"
+>;
 
 /**
  * Where an approval stands: `waiting` for this user, `quiet` with nothing to

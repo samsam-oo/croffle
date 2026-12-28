@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Bot, ChatRoom } from "../connection";
 import {
@@ -7,7 +7,13 @@ import {
   type Event,
 } from "../../generated/croffle/v1/envelope_pb";
 import { actionLabels } from "../chat/text";
-import { summarize } from "./summary";
+import { activityOf } from "../chat/timeline";
+import { summarize, Summaries } from "./summary";
+
+vi.mock(import("../chat/timeline"), async (importOriginal) => {
+  const original = await importOriginal();
+  return { ...original, activityOf: vi.fn(original.activityOf) };
+});
 
 const DEVICE = 3n;
 const bots: readonly Bot[] = [
@@ -41,6 +47,54 @@ function event(cursor: number, kind: string, text = "", botId = 2n): Event {
 
 const summary = (events: readonly Event[], among = bots, chat = room) =>
   summarize(events, [chat], among, { deviceId: DEVICE }).get(chat.id);
+
+describe("summarize again as the log grows", () => {
+  it("reads only the chat an event is of, and every chat for other names", () => {
+    const direct: ChatRoom = { ...room, id: 21, members: [] };
+    const last = new Summaries();
+    const log = [
+      event(1, "user", "Hello"),
+      { ...event(2, "user", "Hi"), sessionId: 21n },
+      event(3, "assistant", "Hello to you"),
+    ];
+    const read = (events: readonly Event[], among = bots) => {
+      vi.mocked(activityOf).mockClear();
+      const summaries = summarize(
+        events,
+        // The client replaces a chat's object with each activity in it.
+        [{ ...room, activity: events.length }, direct],
+        among,
+        { deviceId: DEVICE },
+        last,
+      );
+      return {
+        summaries,
+        made: vi.mocked(activityOf).mock.calls.length,
+      };
+    };
+    const first = read(log);
+    expect(first.made).toBe(2);
+
+    const more = [...log, event(4, "user", "@Bo And now?")];
+    const next = read(more);
+    expect(next.made).toBe(1);
+    expect(next.summaries.get(20)?.preview).toBe("You: @Bo And now?");
+    expect(next.summaries.get(21)).toBe(first.summaries.get(21));
+
+    // Nothing of the list changed, so none of it has to be drawn again.
+    const other = { ...event(5, "user", "Elsewhere"), sessionId: 22n };
+    const elsewhere = read([...more, other]);
+    expect(elsewhere.made).toBe(0);
+    expect(elsewhere.summaries).toBe(next.summaries);
+
+    const renamed = read(
+      log,
+      bots.map((bot) => ({ ...bot, name: bot.id === 2 ? "Bea" : bot.name })),
+    );
+    expect(renamed.made).toBe(2);
+    expect(renamed.summaries.get(20)?.preview).toBe("Bea: Hello to you");
+  });
+});
 
 describe("summarize imported messages", () => {
   it("previews the original message and time, even when replay starts inside it", () => {

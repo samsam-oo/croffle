@@ -9,9 +9,14 @@ import {
   DialogTitle,
   SideSheetContent,
   Tooltip,
+  cn,
   detailContentProps,
   useEdgeBack,
+  useHeld,
+  usePaneSlide,
+  usePaneStep,
   usePhoneLayout,
+  type PaneSlide,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { useBotPhotoSaved } from "../bots/BotPhotos";
@@ -25,6 +30,7 @@ import { Overview, ProfileHero, recentMemories } from "./Overview";
 import { ProfileEditor } from "./ProfileEditor";
 import { ActivityList, Skills, useSkills } from "./ProfileLists";
 import { useProfileRead } from "./useProfileRead";
+import { travelShown, usePageShown } from "../shell/navigation";
 
 const TABS = [
   { id: "about", label: "About" },
@@ -33,7 +39,13 @@ const TABS = [
   { id: "activity", label: "Activity" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
-type Props = PanelProps & { readonly canStart?: boolean };
+type Props = PanelProps & {
+  readonly canStart?: boolean;
+  /** The page under the sheet, which moves with it on a phone. */
+  readonly under?: React.RefObject<HTMLElement | null>;
+  /** Called before `onClose` once a finger has moved the sheet off. */
+  readonly onSwiped?: () => void;
+};
 
 /** Workspace is keyed by pairing. Switching bots also drops every loaded
  * document, navigation entry and draft before the next profile can appear. */
@@ -43,6 +55,10 @@ export function BotProfile(props: Props) {
 
 function ProfileSheet(props: Props) {
   const { bot, engine, onClose, onSettings, canStart = true } = props;
+  const { under, onSwiped } = props;
+  const phone = usePhoneLayout();
+  // The browser has moved the sheet in already, on its way forward.
+  const [still] = useState(usePageShown());
   const photoSaved = useBotPhotoSaved();
   const [tab, setTab] = useState<Tab>("about");
   const {
@@ -59,6 +75,16 @@ function ProfileSheet(props: Props) {
     back,
     dismiss,
   } = useProfileNavigation(onClose);
+  const home = useRef<HTMLDivElement>(null);
+  const page = useRef<HTMLDivElement>(null);
+  /** The document a finger has just moved off, which then does not slide. */
+  const [swiped, setSwiped] = useState<number | null>(null);
+  if (swiped !== null && swiped !== id) setSwiped(null);
+  const { slide, leaving, end } = usePaneStep(
+    id !== undefined,
+    phone && swiped === null,
+  );
+  const shownId = useHeld(id, leaving);
   const revision = useMemo(() => {
     const target = BigInt(bot.id);
     const learning = `bot.${String(bot.id)}.learning`;
@@ -101,6 +127,7 @@ function ProfileSheet(props: Props) {
       <SideSheetContent
         ref={panel}
         {...content}
+        data-still={still ? "" : undefined}
         onOpenAutoFocus={(event) => {
           rememberTrigger();
           content.onOpenAutoFocus(event);
@@ -166,25 +193,31 @@ function ProfileSheet(props: Props) {
           )
         ) : (
           <>
-            <ProfileHome
-              browse={browse}
-              visible={browsing}
-              canStart={canStart}
-              tab={tab}
-              setTab={setTab}
-            />
-            {id !== undefined && (
-              <div
-                key={id}
-                className="
-                  min-h-0 flex-1 scroll-bottom overflow-y-auto
-                  overscroll-contain px-5 pt-4
-                  motion-safe:animate-pane-in
-                "
-              >
-                <MemoryDetail {...browse} id={id} onBack={back} />
-              </div>
-            )}
+            <div
+              hidden={editing}
+              className="relative flex min-h-0 flex-1 flex-col"
+            >
+              <ProfileHome
+                ref={home}
+                browse={browse}
+                covered={id !== undefined}
+                canStart={canStart}
+                tab={tab}
+                setTab={setTab}
+              />
+              {shownId !== undefined && (
+                <DocumentPage
+                  key={shownId}
+                  ref={page}
+                  under={home}
+                  slide={slide}
+                  leaving={leaving}
+                  onSlideEnd={end}
+                >
+                  <MemoryDetail {...browse} id={shownId} onBack={back} />
+                </DocumentPage>
+              )}
+            </div>
             {editing && (
               <ProfileEditor
                 ref={cancelEdit}
@@ -204,7 +237,31 @@ function ProfileSheet(props: Props) {
             )}
           </>
         )}
-        <SheetSwipe panel={panel} onBack={escape} enabled={!editing} />
+        {id === undefined ? (
+          <SheetSwipe
+            key="sheet"
+            surface={panel}
+            under={under}
+            enabled={phone && !editing}
+            onBack={() => {
+              if (panel.current !== null) putAway(panel.current);
+              onSwiped?.();
+              dismiss();
+            }}
+          />
+        ) : (
+          <SheetSwipe
+            key={id}
+            surface={page}
+            under={home}
+            enabled={phone && !editing}
+            onBack={() => {
+              setSwiped(id);
+              back();
+            }}
+          />
+        )}
+        <SheetTravel panel={panel} />
       </SideSheetContent>
     </Dialog>
   );
@@ -263,41 +320,121 @@ function useProfileNavigation(onClose: () => void) {
   };
 }
 
+/**
+ * After a finger moved the sheet off the browser goes back a little later.
+ * Until then the sheet stays away, and then it has no exit.
+ */
+function putAway(panel: HTMLElement) {
+  panel.hidden = true;
+  panel.dataset["swiped"] = "";
+}
+
 /** Mounted with the portaled content so the sheet ref is ready. */
 function SheetSwipe({
-  panel,
+  surface,
+  under,
   onBack,
   enabled,
 }: {
-  readonly panel: React.RefObject<HTMLDivElement | null>;
+  readonly surface: React.RefObject<HTMLElement | null>;
+  readonly under: React.RefObject<HTMLElement | null> | undefined;
   readonly onBack: () => void;
   readonly enabled: boolean;
 }) {
-  const phone = usePhoneLayout();
-  useEdgeBack(panel, phone && enabled, () => {
-    flushSync(onBack);
-  });
+  useEdgeBack(
+    surface,
+    enabled,
+    () => {
+      flushSync(onBack);
+    },
+    () => (under?.current ? [under.current] : []),
+  );
   return null;
+}
+
+/** A sheet that a gesture of the browser has already moved off has no exit. */
+function SheetTravel({
+  panel,
+}: {
+  readonly panel: React.RefObject<HTMLDivElement | null>;
+}) {
+  useLayoutEffect(() => {
+    const onTravel = (event: PopStateEvent) => {
+      if (travelShown(event) && panel.current !== null) {
+        panel.current.dataset["swiped"] = "";
+      }
+    };
+    // Capturing runs before the page changes.
+    window.addEventListener("popstate", onTravel, true);
+    return () => {
+      window.removeEventListener("popstate", onTravel, true);
+    };
+  }, [panel]);
+  return null;
+}
+
+/** A document over the profile. It slides on a phone and fades in elsewhere. */
+function DocumentPage({
+  ref,
+  under,
+  slide,
+  leaving,
+  onSlideEnd,
+  children,
+}: {
+  readonly ref: React.RefObject<HTMLDivElement | null>;
+  readonly under: React.RefObject<HTMLDivElement | null>;
+  readonly slide: PaneSlide | null;
+  readonly leaving: boolean;
+  readonly onSlideEnd: () => void;
+  readonly children: React.ReactNode;
+}) {
+  const [fades] = useState(!usePhoneLayout());
+  usePaneSlide(
+    ref,
+    () => (under.current ? [under.current] : []),
+    slide,
+    onSlideEnd,
+  );
+  return (
+    <div
+      ref={ref}
+      inert={leaving}
+      aria-hidden={leaving || undefined}
+      className={cn(
+        `
+          absolute inset-0 scroll-bottom overflow-y-auto overscroll-contain
+          bg-background px-5 pt-4
+          data-edge-back:shadow-md
+        `,
+        fades && "motion-safe:animate-fade-in",
+      )}
+    >
+      {children}
+    </div>
+  );
 }
 
 /** Keep the page itself mounted under a document: going back restores both
  * the search/map state and the scroll position where the user left it. */
 function ProfileHome({
+  ref: scroll,
   browse,
-  visible,
+  covered,
   canStart,
   tab,
   setTab,
 }: {
+  readonly ref: React.RefObject<HTMLDivElement | null>;
   readonly browse: BrowseProps;
-  readonly visible: boolean;
+  /** A document is open over it. */
+  readonly covered: boolean;
   readonly canStart: boolean;
   readonly tab: Tab;
   readonly setTab: (tab: Tab) => void;
 }) {
   const { engine, bot, profile, onOpen, onNewChat } = browse;
   const base = useId();
-  const scroll = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState<ReadonlySet<Tab>>(
     () => new Set<Tab>(["about"]),
   );
@@ -306,11 +443,15 @@ function ProfileHome({
   return (
     <div
       ref={scroll}
-      hidden={!visible}
-      className="
-        min-h-0 flex-1 scroll-pt-16 scroll-bottom overflow-y-auto
-        overscroll-contain
-      "
+      inert={covered}
+      aria-hidden={covered || undefined}
+      className={cn(
+        `
+          edge-back-under min-h-0 flex-1 scroll-pt-16 scroll-bottom
+          overflow-y-auto overscroll-contain bg-background
+        `,
+        covered && "invisible",
+      )}
     >
       {tab === "about" ? (
         <ProfileHero

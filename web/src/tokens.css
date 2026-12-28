@@ -127,23 +127,44 @@
   --default-transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
 
   --animate-fade-in: fade-in 150ms cubic-bezier(0, 0, 0.2, 1);
-  --animate-fade-out: fade-out 100ms cubic-bezier(0.4, 0, 1, 1);
   --animate-dialog-in: dialog-in 200ms cubic-bezier(0, 0, 0.2, 1);
-  --animate-dialog-out: dialog-out 150ms cubic-bezier(0.4, 0, 1, 1);
+
+  /*
+   * How a dialog's layers leave. They stay as they end, since React takes
+   * them away a moment after that, and start where an entrance cut short
+   * had brought them (`--leave-*`, see dialog.tsx).
+   */
+  --animate-fade-out: fade-out 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  --animate-dialog-out: dialog-out 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
 
   /*
    * Arrivals: a floating menu (from its `origin-*`), new content or a toast,
-   * and a narrow screen's pane going deeper or back. Stacked panes must
-   * stay opaque: fading one shows two screens of text at once. Keep no
-   * transform once done (no fill), so what is fixed inside stays put.
+   * and a side sheet, which comes and goes over its full width. The panes of
+   * a narrow screen move the same way from ui/paneSlide.ts, which can turn
+   * them around halfway. Stacked panes must stay opaque: fading one shows two
+   * screens of text at once. Keep no transform once arrived (no fill), so
+   * what is fixed inside stays put.
    * While one runs, getBoundingClientRect() includes its transform;
    * offsetWidth and offsetHeight do not.
    */
   --animate-pop-in: pop-in 150ms cubic-bezier(0, 0, 0.2, 1);
   --animate-rise-in: rise-in 200ms cubic-bezier(0, 0, 0.2, 1);
-  --animate-pane-in: pane-in 200ms cubic-bezier(0.2, 0.7, 0.3, 1);
-  --animate-pane-back: pane-back 200ms cubic-bezier(0.2, 0.7, 0.3, 1);
-  --animate-sheet-in: sheet-in 200ms cubic-bezier(0.2, 0.7, 0.3, 1);
+  --animate-pane-in: pane-in 300ms cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-pane-out: pane-out 300ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+
+  /*
+   * A bottom sheet comes from below the screen and goes back there, over a
+   * scrim that fades by itself so that the sheet stays opaque. The layer
+   * around both only waits (`hold`) as long as they take to leave; a side
+   * sheet moves as a pane does.
+   */
+  --animate-sheet-in: sheet-in 300ms cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-sheet-out: sheet-out 200ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  --animate-sheet-fade-out: fade-out 200ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  --animate-sheet-hold: hold 200ms;
+  --animate-sheet-side-fade-out: fade-out 300ms cubic-bezier(0.32, 0.72, 0, 1)
+    forwards;
+  --animate-sheet-side-hold: hold 300ms;
 
   @keyframes fade-in {
     from {
@@ -152,6 +173,10 @@
   }
 
   @keyframes fade-out {
+    from {
+      opacity: var(--leave-opacity, 1);
+    }
+
     to {
       opacity: 0;
     }
@@ -165,6 +190,11 @@
   }
 
   @keyframes dialog-out {
+    from {
+      opacity: var(--leave-opacity, 1);
+      transform: var(--leave-transform, none);
+    }
+
     to {
       opacity: 0;
       transform: translateY(0.25rem) scale(0.98);
@@ -187,19 +217,40 @@
 
   @keyframes pane-in {
     from {
-      transform: translateX(1rem);
+      transform: translateX(100%);
     }
   }
 
-  @keyframes pane-back {
+  /* From where the entrance was, if the sheet closes during it. */
+  @keyframes pane-out {
     from {
-      transform: translateX(-0.75rem);
+      transform: var(--leave-transform, none);
+    }
+
+    to {
+      transform: translateX(100%);
     }
   }
 
   @keyframes sheet-in {
     from {
-      transform: translateY(1.5rem);
+      transform: translateY(100%);
+    }
+  }
+
+  @keyframes sheet-out {
+    from {
+      transform: var(--leave-transform, none);
+    }
+
+    to {
+      transform: translateY(100%);
+    }
+  }
+
+  @keyframes hold {
+    to {
+      opacity: 1;
     }
   }
 }
@@ -254,27 +305,100 @@
   --shadow-md: var(--elevation-md);
 }
 
+/* Where a page inside is sliding off (`data-edge-back`, ui/paneSlide.ts). */
+@custom-variant pane-leaves (&:has([data-edge-back="out"]));
+
 /*
- * The pane under one that a finger drags back (`data-edge-back`, which
- * useEdgeBack sets on that pane): hidden else, it shows while the other
- * moves off it, and stays below it whatever it stacks inside. It comes
- * earlier among the same children, in the same place.
+ * A pane at rest under or beside the one shown: its content keeps its state,
+ * scroll and layout but takes no part in anything, focus and assistive
+ * technology included. `visibility`, `pointer-events` and `inert` would do so
+ * too, but every element inherits them: each change restyles a whole chat.
+ * Browsers without it get `visibility` all the same.
+ */
+@utility pane-asleep {
+  content-visibility: hidden;
+
+  @supports not (content-visibility: hidden) {
+    visibility: hidden;
+  }
+}
+
+/*
+ * The rows of a log, stacked with a gap. Each line of a reply being written
+ * makes the log taller, and only that row is to be laid out for it: the others
+ * are contained, and a flex column would measure all of them again. The first
+ * has the gap too: by a rule about siblings, rows that come above would have
+ * the browser style all of them anew.
+ */
+@utility log-rows {
+  & > * {
+    contain: layout style;
+    border-top: --spacing(1) solid transparent;
+  }
+}
+
+/* An upper pane at rest is where its slide left it: its own box still shows. */
+@utility pane-away {
+  transform: translateX(100%);
+}
+
+/*
+ * The pane that moves over another (`data-edge-back`, which useEdgeBack and
+ * paneSlide.ts set on it). A layer of its own takes the touches meant for the
+ * pane that isn't in use meanwhile: what it uncovers, or itself on the way
+ * out after a Back button.
+ */
+@utility edge-back-over {
+  &[data-edge-back] {
+    content-visibility: visible;
+    visibility: visible;
+  }
+
+  &[data-edge-back]::before {
+    content: "";
+    position: absolute;
+    inset: 0 100% 0 -100%;
+    z-index: 60;
+  }
+
+  &[data-edge-back="out"]::before {
+    inset: 0;
+  }
+}
+
+/*
+ * The pane under it: asleep else, it shows while the other moves over or off
+ * it, and stays below it whatever it stacks inside. It comes earlier among
+ * the same children, in the same place, or in the workspace's list.
  */
 @utility edge-back-under {
-  &:has(~ [data-edge-back]) {
+  &:has(~ [data-edge-back]),
+  [data-slot="workspace-list"]:has(~ [data-edge-back]) > & {
+    content-visibility: visible;
     visibility: visible;
     isolation: isolate;
   }
+}
 
-  /* A revealed row or tab isn't a target until the drag lands. Settings
-   * moves inside its grid slot; only its own rail should become visible. */
-  &:has(~ [data-edge-back], ~ * [data-edge-back]) {
+/* The pane under Settings, while a finger moves its whole tab. */
+@utility settings-under {
+  &:has(~ * [data-slot="settings-body"][data-edge-back]),
+  [data-slot="workspace-list"]:has(
+      ~ * [data-slot="settings-body"][data-edge-back]
+    )
+    > & {
+    content-visibility: visible;
+    visibility: visible;
     pointer-events: none;
   }
+}
 
+@layer utilities {
   /* A shortcut may have put Settings above a full-height chat. Its tabs
    * belong to the Settings list, not the conversation being uncovered. */
-  &[data-full-height]:has(~ * [data-slot="settings-body"][data-edge-back])
+  [data-slot="workspace-list"][data-full-height]:has(
+      ~ * [data-slot="settings-body"][data-edge-back]
+    )
     .workspace-tabs {
     visibility: hidden;
   }
@@ -1388,6 +1512,12 @@
   --screen-rest: 0px;
   container: screen-float / inline-size;
   position: fixed;
+
+  /* It floats outside the chat, so it can't slide off with it. */
+  body:has([data-edge-back="out"]) & {
+    visibility: hidden;
+  }
+
   width: var(--screen-width);
   min-width: var(--screen-min);
   max-width: var(--screen-max);
@@ -1790,6 +1920,22 @@
 
 @utility settings-row {
   min-height: 3rem;
+}
+
+/* Sections below one that still loads would move once it has. */
+@utility settings-in-order {
+  & > [aria-busy="true"] ~ * {
+    display: none;
+  }
+}
+
+/*
+ * What stands in for content while it loads: a load that ends soon never
+ * shows it. The delay starts again when a hidden parent shows. It is a timer
+ * and not motion, so reduced motion keeps it (see the end of this file).
+ */
+@utility loading-late {
+  animation: fade-in 150ms var(--ease-enter) 200ms backwards;
 }
 
 /*
@@ -2293,8 +2439,13 @@
     --safe-top: var(--titlebar-height);
   }
 
-  /* Only the in-flow title bar has already cleared the top edge. */
-  [data-slot="workspace-titlebar"] ~ * {
+  /*
+   * Only the in-flow title bar has already cleared the top edge, for the
+   * panes and the approvals after it. Named, since with `~ *` Chromium
+   * restyles the whole parent whenever anything with a `data-slot` leaves
+   * from before a sibling: the page, each time a dialog has closed.
+   */
+  [data-slot="workspace-titlebar"] ~ :is(.grid, aside) {
     --titlebar-height: 0px;
     --edge-top: 0px;
   }
@@ -2314,13 +2465,22 @@
     right: 0;
     left: 0;
     height: calc(var(--viewport-height) + var(--keyboard-inset));
+
+    /*
+     * An open modal dialog sets `pointer-events: none` on the body (Radix),
+     * which every element of the page would inherit, so opening one would
+     * restyle them all. Nothing here can be reached behind a dialog anyway:
+     * its scrim, also in the body, is above all of this and covers it.
+     */
+    pointer-events: auto;
   }
 
   /*
    * A dialog scrim, fixed in its portal, covers the same: the height and the
    * pan outweigh its `inset-0` bottom edge.
    */
-  [data-slot="dialog-overlay"] {
+  [data-slot="dialog-overlay"],
+  [data-slot="dialog-scrim"] {
     height: calc(var(--viewport-height) + var(--keyboard-inset));
     margin-top: var(--viewport-top);
   }
@@ -2343,8 +2503,8 @@
     caret-color: transparent;
   }
 
-  /* An open dialog locks page scrolling. */
-  html:has([data-slot="dialog-overlay"]) {
+  /* An open dialog locks page scrolling, but not one on its way out. */
+  html:has([data-slot="dialog-overlay"][data-state="open"]) {
     overflow: hidden;
   }
 
@@ -2527,7 +2687,8 @@
    * Reduced motion: every change is immediate. Durations are 0, not merely
    * short: `transition-property` starts out as `all`, so any other duration
    * would give every element a transition. The loading screen's late advice
-   * (boot.css) keeps its delay, which is a timer and not motion.
+   * (boot.css) and `loading-late` keep their delay, which is a timer and not
+   * motion.
    */
   @media (prefers-reduced-motion: reduce) {
     *,
@@ -2540,7 +2701,7 @@
       scroll-behavior: auto !important;
     }
 
-    :not(.boot-slow),
+    :not(.boot-slow, .loading-late),
     ::before,
     ::after {
       animation-delay: 0s !important;
@@ -2557,6 +2718,11 @@
 @utility organized-notice-progress {
   animation: organized-notice-countdown 6s linear forwards;
   transform-origin: left;
+}
+
+/* A side sheet the browser has already moved in, on its way forward. */
+[data-variant="side-sheet"][data-still][data-state="open"] {
+  animation: none;
 }
 
 .organized-notice-progress[data-paused="true"] {

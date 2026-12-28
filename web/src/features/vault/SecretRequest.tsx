@@ -243,7 +243,7 @@ function RequestNotice({
       <p className="sr-only" role="status">
         {props.request.direct ? "Page fill requested" : "Secure form requested"}
       </p>
-      <Dialog open={review} onOpenChange={setReview}>
+      <Dialog instant open={review} onOpenChange={setReview}>
         <DialogTrigger asChild>
           <Button size="sm">
             <LockKeyhole className="size-4" aria-hidden="true" />

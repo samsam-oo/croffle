@@ -7,10 +7,15 @@ import {
 } from "react";
 
 import { inIosApp } from "../ios";
-
-const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
-/** On the surface while a swipe moves it, for the styles of what it uncovers. */
-const MOVING = "data-edge-back";
+import {
+  beneathAt,
+  MOVING,
+  px,
+  REDUCED_MOTION,
+  SLIDE_MIN_MS,
+  SLIDE_MS,
+  takeSlide,
+} from "./paneSlide";
 
 /** How far in from the screen's left edge, in CSS px, a swipe may begin. */
 const EDGE_PX = 28;
@@ -28,27 +33,19 @@ const FLICK_PX = 24;
 /** Without a move for this long, the finger lifts from rest. */
 const REST_MS = 80;
 
-/** The longest and the shortest slide after the finger lifts. */
-const SETTLE_MS = 300;
-const SETTLE_MIN_MS = 120;
-
 /** What makes its own use of a sideways finger. */
 const KEEPS_TOUCH =
   "input,textarea,select,canvas,video,audio,iframe,[contenteditable],[role=slider]";
 /** While one is open, a finger beside it only closes it. */
 const POPUP = "[role=menu],[role=listbox],[aria-modal=true]";
 
-function px(value: number): string {
-  return `translate3d(${String(value)}px, 0px, 0px)`;
-}
-
 /** Continue the finger's motion toward the destination, landing at rest. */
 function settle(distance: number, width: number, speed: number) {
   // From rest, keep acceleration similar for short and long trips. A flick
   // can get there sooner, slowing from its release speed to zero.
-  const fromRest = SETTLE_MS * Math.sqrt(distance / width);
+  const fromRest = SLIDE_MS * Math.sqrt(distance / width);
   const duration = Math.max(
-    SETTLE_MIN_MS,
+    SLIDE_MIN_MS,
     speed > 0 ? Math.min(fromRest, (2 * distance) / speed) : fromRest,
   );
   // The initial slope of a cubic is y1 / x1. Keep the control point inside
@@ -139,9 +136,14 @@ interface EdgeSwipes {
 
 /**
  * Follows swipes from the left edge on `surface` and calls `back` once one
- * has moved it away. Cancelling also stops a slide already in progress.
+ * has moved it away. Cancelling also stops a slide already in progress. The
+ * panes `beneath` drift along from the side.
  */
-function trackEdgeSwipes(surface: HTMLElement, back: () => void): EdgeSwipes {
+function trackEdgeSwipes(
+  surface: HTMLElement,
+  beneath: () => readonly HTMLElement[],
+  back: () => void,
+): EdgeSwipes {
   // The exposed strip hits the nearest box, not a display:contents portal
   // wrapper (the Settings panel can have more than one).
   let host = surface.parentElement ?? surface;
@@ -153,12 +155,19 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): EdgeSwipes {
   }
   let letGo: (() => void) | null = null;
   let base: { transform: string; transitionProperty: string } | null = null;
-  let settling: { slide: Animation; leaves: boolean } | null = null;
+  let under: readonly HTMLElement[] = [];
+  let settling: {
+    slide: Animation;
+    drifts: readonly Animation[];
+    leaves: boolean;
+  } | null = null;
 
   const stopSlide = () => {
     const current = settling;
     settling = null;
-    current?.slide.cancel();
+    if (current === null) return;
+    current.slide.cancel();
+    for (const drift of current.drifts) drift.cancel();
   };
 
   const clear = () => {
@@ -167,6 +176,8 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): EdgeSwipes {
     surface.style.transform = base.transform;
     surface.style.transitionProperty = base.transitionProperty;
     base = null;
+    for (const pane of under) pane.style.transform = "";
+    under = [];
     surface.removeAttribute(MOVING);
   };
 
@@ -235,19 +246,31 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): EdgeSwipes {
       };
       const to = leaves ? width : 0;
       if (to === offset || window.matchMedia(REDUCED_MOTION).matches) {
-        if (leaves) surface.style.transform = px(to);
+        if (leaves) {
+          surface.style.transform = px(to);
+          for (const pane of under) pane.style.transform = "";
+        }
         land();
         return;
       }
 
       const toward = Math.max(0, to > offset ? pace : -pace);
+      const timing = settle(Math.abs(to - offset), width, toward);
       const slide = surface.animate(
         { transform: [px(offset), px(to)] },
-        settle(Math.abs(to - offset), width, toward),
+        timing,
+      );
+      const drifts = under.map((pane) =>
+        pane.animate(
+          { transform: [beneathAt(offset, width), beneathAt(to, width)] },
+          timing,
+        ),
       );
       // Don't spend a frame waiting at the finger's release position.
-      slide.startTime = performance.now();
-      settling = { slide, leaves };
+      const now = performance.now();
+      slide.startTime = now;
+      for (const drift of drifts) drift.startTime = now;
+      settling = { slide, drifts, leaves };
       slide.onfinish = () => {
         if (settling?.slide === slide) land();
       };
@@ -290,6 +313,8 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): EdgeSwipes {
         // Read geometry only on takeover, before changing any styles. A
         // returning slide runs until this finger actually claims the drag.
         width = surface.offsetWidth;
+        const sliding = takeSlide(surface);
+        // A sheet has its entrance from the style sheet.
         const arrival =
           typeof surface.getAnimations === "function"
             ? surface
@@ -297,11 +322,12 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): EdgeSwipes {
                 .find(
                   (animation) =>
                     "animationName" in animation &&
-                    (animation.animationName === "pane-in" ||
-                      animation.animationName === "pane-back"),
+                    animation.animationName === "pane-in",
                 )
             : undefined;
-        if (settling !== null || arrival !== undefined) {
+        if (sliding !== null) {
+          origin = sliding;
+        } else if (settling !== null || arrival !== undefined) {
           origin = surface.getBoundingClientRect().left;
           stopSlide();
           arrival?.finish();
@@ -312,6 +338,13 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): EdgeSwipes {
           base = { transform, transitionProperty };
           surface.style.transitionProperty = "none";
           surface.setAttribute(MOVING, "");
+          under = beneath();
+          if (arrival !== undefined) {
+            // What moves aside for the sheet would outweigh the finger.
+            for (const pane of under) {
+              for (const animation of pane.getAnimations()) animation.finish();
+            }
+          }
         }
       }
       event.preventDefault();
@@ -319,6 +352,9 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): EdgeSwipes {
       // the compositor immediately rather than queueing one more frame.
       sample(touch, event.timeStamp);
       surface.style.transform = px(offset);
+      for (const pane of under) {
+        pane.style.transform = beneathAt(offset, width);
+      }
     };
     const onEnd = (event: TouchEvent) => {
       const rested = event.timeStamp - at > REST_MS;
@@ -394,17 +430,21 @@ function trackEdgeSwipes(surface: HTMLElement, back: () => void): EdgeSwipes {
  * While it is away from its place the surface has `data-edge-back`, for the
  * styles that show what lies behind it, including on the slide home.
  * It follows the finger directly; only the slide after release uses a Web
- * Animation, and with reduced motion there is no slide.
+ * Animation, and with reduced motion there is no slide. The panes `beneath`
+ * come in from the side with it, as they do when a button leads back.
  */
 export function useEdgeBack(
   surface: RefObject<HTMLElement | null>,
   enabled: boolean,
   onBack: () => void,
+  beneath?: () => readonly HTMLElement[],
 ): void {
   const back = useEffectEvent(() => {
     // The effect below ends a little after the render that disables it.
     if (enabled) onBack();
   });
+
+  const uncovered = useEffectEvent(() => beneath?.() ?? []);
 
   // The next page can reuse the surface, even after the component tracking
   // it unmounts. Restore the element before the next page paints.
@@ -416,9 +456,13 @@ export function useEdgeBack(
 
   const listen = useEffectEvent((element: HTMLElement) => {
     if (swipes.current !== null || !inIosApp()) return;
-    swipes.current = trackEdgeSwipes(element, () => {
-      back();
-    });
+    swipes.current = trackEdgeSwipes(
+      element,
+      () => uncovered(),
+      () => {
+        back();
+      },
+    );
   });
 
   // The very first frame of an entrance must already accept a swipe.

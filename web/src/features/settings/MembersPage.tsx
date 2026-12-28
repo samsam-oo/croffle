@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 
 import {
   Button,
+  DialogExit,
   SettingsGroup,
   SettingsPage,
   SettingsRow,
@@ -107,41 +108,44 @@ export function MembersPage({
             ))
           )}
         </SettingsGroup>
-        {detail !== null ? (
-          <ConnectionDialog
-            title={inviting ? "Invite member" : "Member access"}
-            description={
-              inviting
-                ? "Share a one-use link to join this server."
-                : "Review this member’s role and access."
-            }
-            action={null}
-            onClose={close}
-            onEscape={undefined}
-            returnFocus={returnFocus}
-          >
-            {notice}
-            {inviting ? (
-              <PairingLink
-                token={detail.token}
-                username={null}
-                expire={() => {
-                  setDetail({ token: null });
-                }}
-                close={close}
-              />
-            ) : member === undefined || !canManage(me, member) ? (
-              <p>This member is no longer available.</p>
-            ) : (
-              <MemberAccess
-                key={`${api.accounts.me.role}:${member.username}:${member.role}:${String(member.suspended)}`}
-                member={member}
-                api={api}
-                done={close}
-              />
-            )}
-          </ConnectionDialog>
-        ) : null}
+        <DialogExit>
+          {detail !== null ? (
+            <ConnectionDialog
+              instant={inviting}
+              title={inviting ? "Invite member" : "Member access"}
+              description={
+                inviting
+                  ? "Share a one-use link to join this server."
+                  : "Review this member’s role and access."
+              }
+              action={null}
+              onClose={close}
+              onEscape={undefined}
+              returnFocus={returnFocus}
+            >
+              {notice}
+              {inviting ? (
+                <PairingLink
+                  token={detail.token}
+                  username={null}
+                  expire={() => {
+                    setDetail({ token: null });
+                  }}
+                  close={close}
+                />
+              ) : member === undefined || !canManage(me, member) ? (
+                <p>This member is no longer available.</p>
+              ) : (
+                <MemberAccess
+                  key={`${api.accounts.me.role}:${member.username}:${member.role}:${String(member.suspended)}`}
+                  member={member}
+                  api={api}
+                  done={close}
+                />
+              )}
+            </ConnectionDialog>
+          ) : null}
+        </DialogExit>
       </SettingsSection>
     </SettingsPage>
   );

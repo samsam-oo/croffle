@@ -106,10 +106,12 @@ function setup() {
 
 function delayedResult() {
   let complete!: (value: Result) => void;
-  const promise = new Promise<Result>((resolve) => {
+  let fail!: (reason: Error) => void;
+  const promise = new Promise<Result>((resolve, reject) => {
     complete = resolve;
+    fail = reject;
   });
-  return { promise, complete };
+  return { promise, complete, fail };
 }
 
 function phoneChat(room: Local) {
@@ -204,7 +206,8 @@ describe("Direct bot conversation", () => {
   it("glides one @all bubble into view, without replaying it on the next poll", async () => {
     const { user, log, poll } = phoneChat(multiple);
     await user.type(screen.getByRole("textbox"), "@all Friday?{Enter}");
-    expect(log.queryByText("Friday?")).not.toBeInTheDocument();
+    const bubble = log.getByText("Friday?");
+    expect(bubble).toHaveClass("max-lg:animate-send-in");
 
     const messages = [2, 3, 4].map((id) => ({
       ...question,
@@ -215,7 +218,8 @@ describe("Direct bot conversation", () => {
       text: "Friday?",
     }));
     poll(messages);
-    const bubble = log.getByText("Friday?");
+    expect(log.getByText("Friday?")).toBe(bubble);
+    expect(log.getAllByRole("article")).toHaveLength(1);
     expect(bubble).toHaveClass("max-lg:animate-send-in");
     poll([...messages]);
     expect(bubble).toHaveClass("max-lg:animate-send-in");
@@ -1026,48 +1030,64 @@ describe("Shared conversation", () => {
     ).toHaveValue("");
   });
 
-  it("glides a send past an intervening bot post even when its reply arrives together", async () => {
+  it("keeps a send in place past an intervening bot post, also when its reply arrives together", async () => {
     const { user, run, log, poll } = phoneChat(local);
     const { promise, complete } = delayedResult();
     run.mockReturnValueOnce(promise);
     const field = screen.getByRole("textbox");
     await user.type(field, `@Scout ${question.text}{Enter}`);
+    expect(field).toHaveValue("");
+    const sent = log.getByRole("article", { name: "You" });
+    const bubble = within(sent).getByText(question.text);
+    expect(bubble).toHaveClass("max-lg:animate-send-in");
+    fireEvent(bubble, new Event("animationcancel", { bubbles: true }));
+    expect(bubble).not.toHaveClass("max-lg:animate-send-in");
+
+    // My bot's own post of the same text is not the one sent.
     const botPost = { ...question, id: "delegated" };
     poll([botPost]);
-    expect(log.getByText(question.text)).not.toHaveClass(
-      "max-lg:animate-send-in",
-    );
+    expect(log.getAllByText(question.text)).toHaveLength(2);
+    expect(log.getAllByRole("article").at(-1)).toBe(sent);
     poll([
       botPost,
       { ...question, via_bot: false },
       { ...offer, kind: "reply", text: "Friday!" },
     ]);
-    const mine = within(log.getByRole("article", { name: "You" }));
-    const bubble = mine.getByText(question.text);
-    expect(bubble).toHaveClass("max-lg:animate-send-in");
-    expect(log.getByText("Friday!")).not.toHaveClass("max-lg:animate-send-in");
-    fireEvent(bubble, new Event("animationcancel", { bubbles: true }));
+    expect(log.getByRole("article", { name: "You" })).toBe(sent);
+    expect(sent).toContainElement(bubble);
     expect(bubble).not.toHaveClass("max-lg:animate-send-in");
+    expect(log.getByText("Friday!")).not.toHaveClass("max-lg:animate-send-in");
     await act(async () => {
       complete({});
       await promise;
     });
+    expect(log.getByRole("article", { name: "You" })).toBe(sent);
   });
 
-  it("keeps failed text for retry and glides only the retry, not another device's copy", async () => {
+  it("takes a failed post back into the field, and shows only the retry, not another device's copy, as sent", async () => {
     const { user, run, log, poll } = phoneChat(local);
     const field = screen.getByRole("textbox");
-    run.mockRejectedValueOnce(new Error("offline"));
+    const { promise, fail } = delayedResult();
+    run.mockReturnValueOnce(promise);
     await user.type(field, "Hello{Enter}");
+    expect(log.getByText("Hello")).toBeInTheDocument();
+    expect(field).toHaveValue("");
+    await act(async () => {
+      fail(new Error("offline"));
+      await promise.catch(() => undefined);
+    });
     expect(field).toHaveValue("Hello");
+    expect(log.queryByText("Hello")).not.toBeInTheDocument();
+
     const post = { ...question, via_bot: false, target: null, text: "Hello" };
     poll([post]);
     expect(log.getByText("Hello")).not.toHaveClass("max-lg:animate-send-in");
     await user.click(screen.getByRole("button", { name: "Send message" }));
-    poll([post, { ...post, id: "retry" }]);
     const [earlier, sent] = log.getAllByText("Hello");
     expect(earlier).not.toHaveClass("max-lg:animate-send-in");
     expect(sent).toHaveClass("max-lg:animate-send-in");
+    poll([post, { ...post, id: "retry" }]);
+    expect(log.getAllByText("Hello")).toEqual([earlier, sent]);
   });
 
   it("labels a run once but identifies the sender of each post, including a targeted question", () => {

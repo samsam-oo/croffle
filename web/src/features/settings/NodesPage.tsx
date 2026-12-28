@@ -24,6 +24,7 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
+  DialogExit,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -777,7 +778,7 @@ function NodeDialogs({
   const locked = disabled || saving;
   const accessChanged = !sameAccess(draftAccess, access);
 
-  if (open === null) return null;
+  if (open === null) return <DialogExit>{null}</DialogExit>;
 
   const absence =
     absent === "" ? null : (
@@ -955,35 +956,39 @@ function NodeDialogs({
       </DialogFooter>
     </div>
   );
-  return open === "details" ? (
-    <NodeDialog
-      key="details"
-      phone={phone}
-      title={<NodeTitle action="Details" label={label} />}
-      description="Its name and connection, and removing what it may do."
-      returnFocus={returnFocus}
-      onClose={closeDetails}
-    >
-      {details}
-    </NodeDialog>
-  ) : (
-    <NodeDialog
-      key="scopes"
-      phone={phone}
-      roomy
-      title={
-        <NodeTitle
-          action={pending ? "Review access" : "Edit access"}
-          label={label}
-        />
-      }
-      description="What bots may do on this node, and which bots may use it."
-      returnFocus={returnFocus}
-      footer={footer}
-      onClose={closeAccess}
-    >
-      {form}
-    </NodeDialog>
+  return (
+    <DialogExit>
+      {open === "details" ? (
+        <NodeDialog
+          key="details"
+          phone={phone}
+          title={<NodeTitle action="Details" label={label} />}
+          description="Its name and connection, and removing what it may do."
+          returnFocus={returnFocus}
+          onClose={closeDetails}
+        >
+          {details}
+        </NodeDialog>
+      ) : (
+        <NodeDialog
+          key="scopes"
+          phone={phone}
+          roomy
+          title={
+            <NodeTitle
+              action={pending ? "Review access" : "Edit access"}
+              label={label}
+            />
+          }
+          description="What bots may do on this node, and which bots may use it."
+          returnFocus={returnFocus}
+          footer={footer}
+          onClose={closeAccess}
+        >
+          {form}
+        </NodeDialog>
+      )}
+    </DialogExit>
   );
 }
 

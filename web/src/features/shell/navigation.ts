@@ -25,6 +25,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { browserMoved } from "../../ui";
 import { MAX_MEMBERS } from "../connection/tree";
 import type { Bot } from "../connection/types";
 import type { Item } from "../inbox/api";
@@ -256,6 +257,10 @@ const listeners = new Set<RouteListener>();
 /** Browser history and uncovering the page under Settings need no entrance. */
 let revealed = false;
 
+/** The page is already where it belongs: a gesture of the browser or a finger
+ * moved it there, or it lay under Settings. */
+let shown = false;
+
 /** A second Back press before popstate must not skip the underlying chat. */
 let moving = false;
 
@@ -263,6 +268,14 @@ function travel(distance: number): void {
   if (moving) return;
   moving = true;
   window.history.go(distance);
+}
+
+/**
+ * Whether the page `event` leads to has already moved into place. Our own
+ * buttons go back through `travel`, which moves nothing by itself.
+ */
+export function travelShown(event: PopStateEvent): boolean {
+  return !moving && browserMoved(event);
 }
 
 function subscribe(onChange: RouteListener): () => void {
@@ -276,6 +289,7 @@ function subscribe(onChange: RouteListener): () => void {
 
 /** `pushState` and `replaceState` fire no event, so `writePage` calls this. */
 function changed(event?: PopStateEvent, uncover = false): void {
+  shown = event === undefined ? uncover : travelShown(event);
   moving = false;
   revealed = event !== undefined || uncover;
   for (const notify of listeners) {
@@ -563,7 +577,7 @@ export function useProfileNavigation(
       close() {
         const profile = (window.history.state as EntryState | null)?.botProfile;
         if (profile?.mount === mount && profile.id === active?.id) {
-          window.history.back();
+          travel(-1);
         }
       },
     }),
@@ -574,6 +588,11 @@ export function useProfileNavigation(
 /** Don't replay a pane entrance on history travel or a swipe out of Settings. */
 export function usePageRevealed(): boolean {
   return useSyncExternalStore(subscribe, () => revealed);
+}
+
+/** Whether a narrow screen shows the page at once instead of sliding to it. */
+export function usePageShown(): boolean {
+  return useSyncExternalStore(subscribe, () => shown);
 }
 
 /**

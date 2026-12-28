@@ -10,7 +10,7 @@ import {
 
 import type { Bot, ModelOverride } from "../connection";
 import { navigate } from "../shell/navigation";
-import { Button } from "../../ui";
+import { Button, DialogExit } from "../../ui";
 import * as api from "./api";
 import {
   ChatModelPicker,
@@ -305,37 +305,43 @@ export function useChatAi({
     );
   };
 
-  const dialogs =
-    setup !== null ? (
-      <SelectModelDialog
-        key={`${setup.engineKey} ${String(setup.botId)}`}
-        engineKey={engineKey}
-        bot={bot}
-        ai={ai}
-        onClose={() => {
-          // A save that ends late closes only its own dialog.
-          setSetup((now) => (now === setup ? null : now));
-        }}
-      />
-    ) : login === null ? null : (
-      <LoginDialog
-        engineKey={engineKey}
-        botId={bot.id}
-        provider={login.provider}
-        label={login.label}
-        accountId={login.accountId}
-        onChanged={() => {
-          void reload();
-        }}
-        onConnected={() => {
-          void reload();
-        }}
-        onClose={() => {
-          setLogin(null);
-          void reload();
-        }}
-      />
-    );
+  const dialogs = (
+    <>
+      <DialogExit>
+        {setup !== null ? (
+          <SelectModelDialog
+            key={`${setup.engineKey} ${String(setup.botId)}`}
+            engineKey={engineKey}
+            bot={bot}
+            ai={ai}
+            onClose={() => {
+              // A save that ends late closes only its own dialog.
+              setSetup((now) => (now === setup ? null : now));
+            }}
+          />
+        ) : null}
+      </DialogExit>
+      {setup !== null || login === null ? null : (
+        <LoginDialog
+          engineKey={engineKey}
+          botId={bot.id}
+          provider={login.provider}
+          label={login.label}
+          accountId={login.accountId}
+          onChanged={() => {
+            void reload();
+          }}
+          onConnected={() => {
+            void reload();
+          }}
+          onClose={() => {
+            setLogin(null);
+            void reload();
+          }}
+        />
+      )}
+    </>
+  );
 
   if (base === null) {
     return {

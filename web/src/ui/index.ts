@@ -24,16 +24,29 @@ export {
   DialogClose,
   DialogContent,
   DialogDescription,
+  DialogExit,
   DialogFooter,
   DialogHeader,
   ImageDialogContent,
   SideSheetContent,
   DialogTitle,
   DialogTrigger,
+  useDialogLeaving,
   type BottomSheetContentProps,
   type DialogContentProps,
 } from "./dialog";
+export { Hold } from "./hold";
 export { Input, LiveSearchInput, type InputProps } from "./input";
+export {
+  MOVING,
+  browserMoved,
+  driftBeneath,
+  paneSlide,
+  useHeld,
+  usePaneSlide,
+  usePaneStep,
+  type PaneSlide,
+} from "./paneSlide";
 export { place, type Anchor } from "./place";
 export {
   useLongPress,

@@ -16,6 +16,8 @@ export type {
   LinkRetry,
   ModelOverride,
   NodeInfo,
+  PendingSend,
+  SentImage,
   TreeChange,
 } from "./types";
 export { compactTurn } from "./compact";
@@ -36,4 +38,5 @@ export {
   PRIMARY_TITLE,
   primaryTree,
 } from "./tree";
+export { isPendingId } from "./outbox";
 export { useEngine } from "./useEngine";

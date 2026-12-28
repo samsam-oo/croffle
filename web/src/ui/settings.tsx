@@ -18,6 +18,7 @@ export function SettingsPage({
   action,
   scope,
   tabs,
+  inOrder = false,
   children,
 }: {
   readonly title: string;
@@ -34,6 +35,12 @@ export function SettingsPage({
    * in view while it scrolls.
    */
   readonly tabs?: ReactNode;
+  /**
+   * Its sections load by themselves, and how tall each gets is not known
+   * before: each shows once those above it are not `busy`, so that none
+   * moves while the page loads.
+   */
+  readonly inOrder?: boolean;
   readonly children: ReactNode;
 }) {
   const titleId = useId();
@@ -104,7 +111,11 @@ export function SettingsPage({
           {tabs}
         </div>
       )}
-      <div className="flex flex-col gap-4">{children}</div>
+      <div
+        className={cn("flex flex-col gap-4", inOrder && "settings-in-order")}
+      >
+        {children}
+      </div>
     </section>
   );
 }

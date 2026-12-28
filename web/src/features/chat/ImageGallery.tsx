@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { Button, cn } from "../../ui";
-import type { Engine } from "../connection";
+import { isPendingId, type Engine, type SentImage } from "../connection";
 import { useMessageImages } from "./images";
 import { ImageViewer, Missing } from "./ImageViewer";
 import { imagesLabel } from "./text";
 
-/** Whether `target` is in the log's view or within one view of it. */
-function useNear(target: RefObject<HTMLElement | null>): boolean {
-  const [near, setNear] = useState(
-    () => typeof IntersectionObserver === "undefined",
+/**
+ * Whether `target` is in the log's view or within one view of it; null while
+ * that is not known yet.
+ */
+function useNear(target: RefObject<HTMLElement | null>): boolean | null {
+  const [near, setNear] = useState<boolean | null>(() =>
+    typeof IntersectionObserver === "undefined" ? true : null,
   );
   useEffect(() => {
     const element = target.current;
@@ -34,19 +37,24 @@ function useNear(target: RefObject<HTMLElement | null>): boolean {
  * The images of one chat message, in order: one alone keeps its shape, more
  * make a grid of square tiles. Each opens over the dimmed page, with the way
  * to the others. Their room is taken before they load, so the log never moves
- * as they come in, and those far out of view are not kept in memory.
+ * as they come in, and those far out of view are not kept in memory. A
+ * message sent from this page shows its own copies (`previews`), also once it
+ * has an event, instead of loading what is already in sight.
  */
 export function ImageGallery({
   engine,
   cursor,
   count,
+  previews,
   linked = false,
 }: {
   readonly engine: Pick<Engine, "key" | "log">;
-  /** The event the images were logged with. */
+  /** The event the images were logged with, or the pending message's ID. */
   readonly cursor: bigint;
   /** How many there are, at least one. */
   readonly count: number;
+  /** Read as it first shows only. */
+  readonly previews?: readonly SentImage[] | undefined;
   /** Marks the message a link just opened. */
   readonly linked?: boolean;
 }) {
@@ -55,7 +63,19 @@ export function ImageGallery({
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(0);
   const near = useNear(group);
-  const { urls, retry } = useMessageImages(engine, cursor, count, near || open);
+  const [own, setOwn] = useState(previews);
+  if (own !== undefined && near === false && !open && !isPendingId(cursor)) {
+    setOwn(undefined);
+  }
+  const loaded = useMessageImages(
+    engine,
+    cursor,
+    count,
+    own === undefined && (near === true || open),
+  );
+  const { retry } = loaded;
+  const urlOf = (index: number) =>
+    own === undefined ? loaded.urls.get(index) : own[index]?.url;
   const alone = count === 1;
 
   return (
@@ -82,7 +102,7 @@ export function ImageGallery({
         )}
       >
         {Array.from({ length: count }, (_, index) => {
-          const image = urls.get(index);
+          const image = urlOf(index);
           const label = String(index + 1);
           return (
             <Button
@@ -141,7 +161,7 @@ export function ImageGallery({
         index={shown}
         count={count}
         onIndexChange={setShown}
-        url={urls.get(shown)}
+        url={urlOf(shown)}
         onRetry={() => {
           retry(shown);
         }}

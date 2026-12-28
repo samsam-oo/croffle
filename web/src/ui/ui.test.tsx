@@ -1,11 +1,18 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, {
   PointerEventsCheckLevel,
 } from "@testing-library/user-event";
 import { CopyIcon, QuoteIcon } from "lucide-react";
 import { useRef, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { stubExits } from "../test/exits";
 import {
   Badge,
   BottomSheetContent,
@@ -16,10 +23,12 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
+  DialogExit,
   DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
+  Input,
   Textarea,
   useQuickActions,
   type QuickAction,
@@ -388,31 +397,311 @@ describe("Bottom sheet swipe", () => {
     expect(panel.style.translate).toBe("");
   });
 
-  it("never closes a busy or reopened sheet on a previous swipe's completion", () => {
+  it("doesn’t close a busy sheet", () => {
     const dismiss = vi.fn();
     const { rerender } = render(sheet(dismiss));
     const panel = screen.getByRole("dialog");
-    // jsdom has no CSS transitions. Drive the end of this one explicitly.
-    const slide = {
-      transitionProperty: "translate",
-      onfinish: null as (() => void) | null,
-    };
-    Object.defineProperty(panel, "getAnimations", { value: () => [slide] });
 
-    fireEvent.pointerUp(pull(80), at(80));
+    const handle = pull(80);
     rerender(sheet(dismiss, true, true));
-    slide.onfinish?.();
+    fireEvent.pointerUp(handle, at(80));
+
     expect(panel.style.translate).toBe("");
     expect(dismiss).not.toHaveBeenCalled();
+  });
+});
 
-    rerender(sheet(dismiss));
-    fireEvent.pointerUp(pull(80), at(80));
-    rerender(sheet(dismiss, false));
-    rerender(sheet(dismiss));
-    slide.onfinish?.();
-    expect(dismiss).not.toHaveBeenCalled();
-    fireEvent.pointerUp(pull(80), at(80));
-    expect(dismiss).toHaveBeenCalledOnce();
+describe("Leaving dialogs", () => {
+  function endExit(layer: Element) {
+    const event = new Event("animationend", { bubbles: true });
+    Object.defineProperty(event, "animationName", { value: "exit" });
+    fireEvent(layer, event);
+  }
+
+  const layers = () =>
+    Array.from(document.querySelectorAll('[data-slot="dialog-overlay"]'));
+  const states = () =>
+    layers().map((layer) => layer.getAttribute("data-state"));
+
+  function Form({ onEscape }: { readonly onEscape?: () => void }) {
+    return (
+      <DialogContent onEscapeKeyDown={onEscape}>
+        <DialogTitle>Folder</DialogTitle>
+        <DialogDescription>A new one.</DialogDescription>
+        <Input aria-label="Name" />
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button>More</Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogTitle>More</DialogTitle>
+            <DialogDescription>Inside.</DialogDescription>
+          </DialogContent>
+        </Dialog>
+      </DialogContent>
+    );
+  }
+
+  function Page({ onEscape }: { readonly onEscape?: () => void }) {
+    const [name, setName] = useState<string | null>(null);
+    return (
+      <>
+        <Dialog
+          open={name !== null}
+          onOpenChange={(open) => {
+            setName(open ? "Reports" : null);
+          }}
+        >
+          <DialogTrigger asChild>
+            <Button>{name === null ? "New folder" : "Opened"}</Button>
+          </DialogTrigger>
+          {name === null ? null : (
+            <Form {...(onEscape === undefined ? {} : { onEscape })} />
+          )}
+        </Dialog>
+      </>
+    );
+  }
+
+  /** The app's place in the page, which a modal dialog hides. */
+  function atRoot() {
+    const container = document.createElement("div");
+    container.id = "root";
+    document.body.append(container);
+    onTestFinished(() => {
+      container.remove();
+    });
+    return container;
+  }
+
+  const opener = () =>
+    screen.getByRole("button", { name: /New folder|Opened/, hidden: true });
+
+  it("frees the page at once and keeps its content until the exit ends", async () => {
+    stubExits();
+    const user = userEvent.setup();
+    const root = atRoot();
+    render(<Page />, { container: root });
+    await user.click(opener());
+    expect(root).toHaveAttribute("aria-hidden", "true");
+    await user.type(screen.getByLabelText("Name"), "Draft");
+
+    await user.keyboard("{Escape}");
+
+    const [layer] = layers();
+    if (layer === undefined) throw new Error("the dialog has no exit");
+    expect(layer).toHaveAttribute("inert");
+    expect(layer).toHaveAttribute("data-state", "closed");
+    // The caller cleared what it shows; it leaves as it was.
+    expect(within(layer as HTMLElement).getByLabelText("Name")).toHaveValue(
+      "Draft",
+    );
+    expect(root).not.toHaveAttribute("aria-hidden");
+    await waitFor(() => {
+      expect(opener()).toHaveFocus();
+    });
+    expect(document.body.style.pointerEvents).not.toBe("none");
+
+    endExit(layer);
+    expect(layers()).toHaveLength(0);
+    expect(opener()).toHaveTextContent("New folder");
+    expect(opener()).toHaveFocus();
+  });
+
+  it("opens afresh in the middle of its exit", async () => {
+    stubExits();
+    const user = userEvent.setup();
+    render(<Page />);
+    await user.click(opener());
+    await user.type(screen.getByLabelText("Name"), "Draft");
+    await user.keyboard("{Escape}");
+    expect(states()).toEqual(["closed"]);
+
+    await user.click(opener());
+
+    expect(states()).toEqual(["open"]);
+    expect(screen.getByLabelText("Name")).toHaveValue("");
+    expect(screen.getByRole("dialog")).toContainElement(
+      document.activeElement as HTMLElement,
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(opener()).toHaveFocus();
+    });
+  });
+
+  it("gives each Escape one layer, also while the upper one leaves", async () => {
+    stubExits();
+    const onEscape = vi.fn();
+    const user = userEvent.setup();
+    const root = atRoot();
+    render(<Page onEscape={onEscape} />, { container: root });
+    await user.click(opener());
+    await user.click(screen.getByRole("button", { name: "More" }));
+    expect(states()).toEqual(["open", "open"]);
+
+    await user.keyboard("{Escape}");
+    expect(states()).toEqual(["open", "closed"]);
+    expect(onEscape).not.toHaveBeenCalled();
+    // Still over the page: only the layer below is back.
+    expect(layers()[0]?.closest('[aria-hidden="true"]')).toBeNull();
+    expect(root).toHaveAttribute("aria-hidden", "true");
+
+    await user.keyboard("{Escape}");
+    expect(onEscape).toHaveBeenCalledOnce();
+    expect(states()).toEqual(["closed", "closed"]);
+
+    // Nothing is left to close.
+    await user.keyboard("{Escape}");
+    expect(onEscape).toHaveBeenCalledOnce();
+  });
+
+  it("closes on a press on the scrim without a press on the page", async () => {
+    stubExits();
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    const onPage = vi.fn();
+    render(
+      <>
+        <Button onClick={onPage}>Under</Button>
+        <Page />
+      </>,
+    );
+    await user.click(opener());
+    const [layer] = layers();
+    if (layer === undefined) throw new Error("no layer");
+
+    await user.click(layer);
+
+    expect(states()).toEqual(["closed"]);
+    expect(onPage).not.toHaveBeenCalled();
+  });
+
+  it("doesn’t tell a focused field that its dialog closed", async () => {
+    stubExits();
+    const onBlur = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <Dialog defaultOpen>
+        <DialogContent>
+          <DialogTitle>Rename</DialogTitle>
+          <DialogDescription>Saves when left.</DialogDescription>
+          <Input aria-label="Name" onBlur={onBlur} />
+        </DialogContent>
+      </Dialog>,
+    );
+    await user.click(screen.getByLabelText("Name"));
+
+    await user.keyboard("{Escape}");
+
+    expect(document.body).toHaveFocus();
+    expect(onBlur).not.toHaveBeenCalled();
+  });
+
+  it("keeps a dialog its caller stopped rendering, and drops it with the exit", async () => {
+    stubExits();
+    const user = userEvent.setup();
+    function Row() {
+      const [title, setTitle] = useState<string | null>("Server");
+      return (
+        <DialogExit>
+          {title === null ? null : (
+            <Dialog
+              open
+              onOpenChange={() => {
+                setTitle(null);
+              }}
+            >
+              <DialogContent>
+                <DialogTitle>{title}</DialogTitle>
+                <DialogDescription>Its access.</DialogDescription>
+              </DialogContent>
+            </Dialog>
+          )}
+        </DialogExit>
+      );
+    }
+    render(<Row />);
+
+    await user.keyboard("{Escape}");
+
+    const [layer] = layers();
+    if (layer === undefined) throw new Error("the dialog has no exit");
+    expect(layer).toHaveAttribute("data-state", "closed");
+    expect(layer).toHaveTextContent("Server");
+    endExit(layer);
+    expect(layers()).toHaveLength(0);
+  });
+
+  it("leaves nothing of an instant dialog, also when the one around it leaves", () => {
+    stubExits();
+    render(
+      <Dialog defaultOpen>
+        <DialogContent>
+          <DialogTitle>Settings</DialogTitle>
+          <DialogDescription>Accounts.</DialogDescription>
+          <Dialog defaultOpen instant>
+            <DialogContent>
+              <DialogTitle>Key</DialogTitle>
+              <DialogDescription>A secret.</DialogDescription>
+              <Input aria-label="Key" defaultValue="secret" />
+            </DialogContent>
+          </Dialog>
+        </DialogContent>
+      </Dialog>,
+    );
+    expect(layers()).toHaveLength(2);
+    const around = screen.getByRole("dialog", {
+      name: "Settings",
+      hidden: true,
+    });
+
+    fireEvent.click(
+      within(around).getByRole("button", { name: "Close", hidden: true }),
+    );
+
+    expect(states()).toEqual(["closed"]);
+    expect(screen.queryByLabelText("Key")).toBeNull();
+  });
+
+  it("closes a sheet once, however its swipe ends", () => {
+    stubExits();
+    const onClose = vi.fn();
+    function Sheet() {
+      const [open, setOpen] = useState(true);
+      const close = () => {
+        onClose();
+        setOpen(false);
+      };
+      return (
+        <Dialog open={open} onOpenChange={close}>
+          <BottomSheetContent onDismiss={close}>
+            <DialogTitle>Recipients</DialogTitle>
+            <DialogDescription>Choose friends.</DialogDescription>
+          </BottomSheetContent>
+        </Dialog>
+      );
+    }
+    render(<Sheet />);
+    const handle = screen.getByRole("dialog").firstElementChild;
+    if (!handle) throw new Error("no sheet handle");
+    const at = (clientY: number) => ({
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      clientY,
+    });
+
+    // Escape in the middle of a swipe, which then still ends.
+    fireEvent.pointerDown(handle, at(0));
+    fireEvent.pointerMove(handle, at(90));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(states()).toEqual(["closed"]);
+    fireEvent.pointerUp(handle, at(90));
+    fireEvent.lostPointerCapture(handle, at(90));
+
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });
 

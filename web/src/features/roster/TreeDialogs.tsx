@@ -48,7 +48,7 @@ type Done = (id: number) => void;
  * until the engine applied the change; a failure is announced and the
  * fields stay as they were. A dialog closed meanwhile ignores the outcome.
  */
-function useChange(engine: Engine) {
+function useChange(engine: Pick<Engine, "changeTree">) {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const open = useRef(true);
@@ -222,7 +222,7 @@ function FolderForm({
   engine,
   onClose,
 }: {
-  readonly engine: Engine;
+  readonly engine: Pick<Engine, "changeTree">;
   readonly onClose: () => void;
 }) {
   const wide = useWide();
@@ -287,7 +287,7 @@ function RenameForm({
   current,
   onDone,
 }: {
-  readonly engine: Engine;
+  readonly engine: Pick<Engine, "changeTree">;
   readonly kind: "chat" | "folder";
   readonly id: number;
   readonly current: string;
@@ -339,7 +339,7 @@ function RenameBody({
   onClose,
 }: {
   readonly dialog: Extract<TreeDialog, { op: "rename" }>;
-  readonly engine: Engine;
+  readonly engine: Pick<Engine, "changeTree">;
   readonly tree: ChatTree;
   readonly onClose: () => void;
 }) {
@@ -372,7 +372,7 @@ function RenameBody({
  */
 export function TreeDialogs(props: {
   readonly dialog: TreeDialog;
-  readonly engine: Engine;
+  readonly engine: Pick<Engine, "changeTree">;
   readonly tree: ChatTree;
   readonly onClose: () => void;
 }) {

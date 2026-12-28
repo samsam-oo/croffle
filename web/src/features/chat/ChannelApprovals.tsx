@@ -71,6 +71,8 @@ export function ChannelApprovals({
     );
     return (
       <Dialog
+        // A request can ask for a channel's token.
+        instant
         open
         onOpenChange={(open) => {
           if (!open) window.history.back();

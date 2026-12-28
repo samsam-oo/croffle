@@ -85,7 +85,9 @@ function readAttention(): Attention {
     return "hidden";
   }
   return document.hasFocus() &&
-    document.querySelector('[data-slot="dialog-overlay"]') === null
+    document.querySelector(
+      '[data-slot="dialog-overlay"]:not([data-state="closed"])',
+    ) === null
     ? "active"
     : "inactive";
 }

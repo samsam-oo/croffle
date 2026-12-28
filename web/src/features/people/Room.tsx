@@ -486,34 +486,33 @@ export function Room({
           </>
         )}
       </div>
-      {details.open ? (
-        <ChatDetails
-          title={thread.title}
-          avatar={<ThreadAvatar thread={thread} large />}
-          summary={summary}
-          onBack={details.close}
-          returnFocus={title}
-        >
-          <Members
-            local={local}
-            {...profiles}
-            action={
-              local.local && owner && !isDirectReview(local) && api ? (
-                <ExpandPicker
-                  key={room.id}
-                  api={api}
-                  local={local}
-                  bots={available}
-                  blocked={(busy || api.busy) && !posting}
-                  onExpanded={details.close}
-                />
-              ) : null
-            }
-          />
-          {notice}
-          {owner ? <CloseRoom {...controls} group={people > 2} /> : null}
-        </ChatDetails>
-      ) : null}
+      <ChatDetails
+        open={details.open}
+        title={thread.title}
+        avatar={<ThreadAvatar thread={thread} large />}
+        summary={summary}
+        onBack={details.close}
+        returnFocus={title}
+      >
+        <Members
+          local={local}
+          {...profiles}
+          action={
+            local.local && owner && !isDirectReview(local) && api ? (
+              <ExpandPicker
+                key={room.id}
+                api={api}
+                local={local}
+                bots={available}
+                blocked={(busy || api.busy) && !posting}
+                onExpanded={details.close}
+              />
+            ) : null
+          }
+        />
+        {notice}
+        {owner ? <CloseRoom {...controls} group={people > 2} /> : null}
+      </ChatDetails>
     </div>
   );
 }

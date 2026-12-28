@@ -463,7 +463,7 @@ describe("SettingsShell", () => {
       render(<Harness />);
       const dialog = screen.getByRole("dialog", { name: "Settings" });
       const entry = screen.getByRole("button", { name: "AI Accounts" });
-      const list = entry.closest('[data-slot="settings-rail"]');
+      const list = entry.closest<HTMLElement>('[data-slot="settings-rail"]');
       await user.click(entry);
       const page = screen
         .getByRole("heading", { name: "AI Accounts" })
@@ -475,14 +475,8 @@ describe("SettingsShell", () => {
       swipeFromEdge(page, ACROSS);
       expect(entry).not.toHaveAttribute("aria-current");
       expect(entry).toHaveFocus();
-      expect(page).toHaveClass("max-md:invisible");
-      // The finger brought the list; the back button moves it in.
-      expect(list).not.toHaveClass("max-md:animate-pane-back");
-      await user.click(entry);
-      await user.click(
-        screen.getByRole("button", { name: "Back to settings" }),
-      );
-      expect(list).toHaveClass("max-md:animate-pane-back");
+      expect(page).toHaveClass("pane-asleep", "pane-away");
+      expect(list?.style.transform).toBe("");
 
       swipeFromEdge(dialog, RETURNED);
       expect(dialog).toBeInTheDocument();

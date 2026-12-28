@@ -250,6 +250,31 @@ export interface ChatHistory {
   readonly more: boolean;
 }
 
+/** An image of a message being sent, as this page has it. */
+export interface SentImage {
+  readonly image: Blob;
+  /** Its `data:` URL. */
+  readonly url: string;
+}
+
+/**
+ * A chat message this device sent that `events` do not hold yet. It is in
+ * the memory of this page only and goes with the pairing.
+ */
+export interface PendingSend {
+  /** Stands in for the cursor of its event, after every real one. */
+  readonly id: bigint;
+  readonly sessionId: bigint;
+  readonly text: string;
+  readonly images: readonly SentImage[];
+  readonly imageCount: number;
+  readonly sentAtMs: number;
+  /** `failed` until the user sends it again or lets it go. */
+  readonly state: "sending" | "failed";
+  /** Why it failed. */
+  readonly problem: string | null;
+}
+
 export type EngineStatus =
   | "unpaired"
   | "pairing"
@@ -291,6 +316,11 @@ export interface LinkRetry {
 /** Everything the app reads from and does with the engine. */
 export interface Engine {
   status: EngineStatus;
+  /**
+   * What went wrong last. A refusal known to be about a message is not here
+   * but in its `pending`; one that may be goes once a message sent later got
+   * through or one is sent again.
+   */
   error: string | null;
   /** Distinguishes consecutive request failures with identical text. */
   errorId?: number;
@@ -339,16 +369,37 @@ export interface Engine {
    * that step's provider matches it; with one, to that account alone.
    * `imageIds` are what `uploadImage` answered, in order, each for one
    * message only; with any, `text` may be empty.
+   * `images` are the same ones, to show and to send again.
    * False when not connected, the input is invalid, or `accountId` or
    * images are given and the connected engine's `Ready` did not announce
-   * support for them.
+   * support for them. Otherwise the message is in `pending` at once.
    */
   send: (
     sessionId: bigint,
     text: string,
     modelOverride?: ModelOverride,
     imageIds?: readonly string[],
+    images?: readonly SentImage[],
   ) => boolean;
+  /**
+   * The messages sent from this page that wait for their event, or failed,
+   * oldest first. One leaves as `events` get its event, never sooner or
+   * later, so it shows exactly once. Absent (fixtures): none.
+   */
+  pending?: readonly PendingSend[];
+  /**
+   * The `id` in `pending` that a message of `events` had before, by its
+   * cursor, both in decimal. Absent (fixtures): none.
+   */
+  confirmed?: ReadonlyMap<string, string>;
+  /**
+   * Sends a failed message of `pending` again, as its newest one; only ever
+   * at the user's word, since the engine may have it after all. Resolves to
+   * false when it could not be sent, and says why in the message.
+   */
+  retrySend?: (id: bigint) => Promise<boolean>;
+  /** Drops a failed message of `pending`. */
+  discardSend?: (id: bigint) => void;
   /**
    * Uploads one JPEG or PNG, its type set, for a message sent soon after;
    * resolves to its ID. Rejects with a `RequestError` when refused, with

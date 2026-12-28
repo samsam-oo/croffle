@@ -67,8 +67,9 @@ export function detailContentProps(
  * On a phone, what a wide window opens inside a list or a message, in a
  * sheet from the bottom. Open for as long as it is rendered: `onClose` runs
  * on Close, Escape, a press on the scrim, and a swipe down on the handle,
- * and the caller then stops rendering it. The handle, title, Close, and
- * `footer` stay while the rest scrolls; a very long title scrolls by itself.
+ * and the caller then stops rendering it, in a `DialogExit`, which lets it
+ * leave. The handle, title, Close, and `footer` stay while the rest scrolls;
+ * a very long title scrolls by itself.
  * For its keys and its focus see `detailContentProps`.
  */
 export function DetailSheet({
@@ -78,6 +79,7 @@ export function DetailSheet({
   onClose,
   onEscape,
   returnFocus,
+  instant,
   footer,
   children,
 }: {
@@ -90,6 +92,8 @@ export function DetailSheet({
   /** Takes Escape instead, such as to take back a question. */
   readonly onEscape?: (() => void) | undefined;
   readonly returnFocus: RefObject<HTMLElement | null>;
+  /** Without an exit, for what shows or takes a secret; see `Dialog`. */
+  readonly instant?: boolean | undefined;
   /** What stays in reach below, such as the buttons of a long form. */
   readonly footer?: ReactNode;
   readonly children: ReactNode;
@@ -97,6 +101,7 @@ export function DetailSheet({
   return (
     <Dialog
       open
+      instant={instant}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}

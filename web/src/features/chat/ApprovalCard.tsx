@@ -1,13 +1,14 @@
 import { Image as ImageIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
-import type { Engine, NodeInfo } from "../connection";
+import type { NodeInfo } from "../connection";
 import { displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
 import type { Shot } from "../screen/shots";
 import { Button } from "../../ui";
 import { actorName } from "./actors";
 import {
+  type ApprovalEngine,
   ApprovalFrame,
   Caution,
   ExactText,
@@ -139,7 +140,7 @@ function ActionShot({ shot }: { readonly shot: Shot }) {
 
 interface Props {
   readonly approval: Approval;
-  readonly engine: Engine;
+  readonly engine: ApprovalEngine;
   /** The request came from an external chat channel, not this device. */
   readonly channelRequest?: boolean;
   /**

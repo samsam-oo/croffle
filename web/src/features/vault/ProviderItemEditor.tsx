@@ -216,6 +216,7 @@ function EditDialog({
   };
   return (
     <ConnectionDialog
+      instant
       title="Edit item"
       description="Changes apply to the original item in 1Password."
       action={

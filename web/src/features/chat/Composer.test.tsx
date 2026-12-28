@@ -686,6 +686,15 @@ describe("Composer to several participants", () => {
 });
 
 describe("Composer images", () => {
+  /** This page's own copies of `count` images, sent along to show at once. */
+  const previews = (count: number): unknown =>
+    Array<unknown>(count).fill(
+      expect.objectContaining({
+        image: expect.any(Blob) as unknown,
+        url: expect.stringMatching(/^data:image\/png;/u) as unknown,
+      }),
+    );
+
   const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
   /** A file that is a PNG by its content; `last` tells it from others. */
@@ -764,10 +773,13 @@ describe("Composer images", () => {
     await waitFor(() => {
       expect(removers()).toEqual([]);
     });
-    expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "", undefined, [
-      idOf(1),
-      idOf(3),
-    ]);
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      10n,
+      "",
+      undefined,
+      [idOf(1), idOf(3)],
+      previews(2),
+    );
     expect(drafts.has(10n)).toBe(false);
     expect(sendButton()).toBeDisabled();
   });
@@ -800,6 +812,7 @@ describe("Composer images", () => {
       "look",
       undefined,
       [idOf(1), idOf(2)],
+      previews(2),
     );
     expect(uploadImage).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -859,6 +872,7 @@ describe("Composer images", () => {
       "mine",
       undefined,
       [idOf(1)],
+      previews(1),
     );
     expect([...drafts]).toEqual([[11n, "other"]]);
   });
@@ -1022,6 +1036,7 @@ describe("Composer images", () => {
         "keep this draft",
         undefined,
         [idOf(1), idOf(2), idOf(3)],
+        previews(3),
       );
     });
   });
@@ -1131,9 +1146,13 @@ describe("Composer images", () => {
     });
     await user.click(sendButton());
     await waitFor(() => {
-      expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "", undefined, [
-        idOf(2),
-      ]);
+      expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+        10n,
+        "",
+        undefined,
+        [idOf(2)],
+        previews(1),
+      );
     });
     expect(engine.cancel).not.toHaveBeenCalled();
   });

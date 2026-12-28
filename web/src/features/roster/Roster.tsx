@@ -15,6 +15,9 @@ import {
   X,
 } from "lucide-react";
 import {
+  createContext,
+  memo,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -26,6 +29,7 @@ import {
   type Ref,
 } from "react";
 
+import { Kept } from "../chat/kept";
 import { useLocalAction } from "../chat/manageLocal";
 import { namesOf, type Recipients } from "../chat/recipients";
 import {
@@ -44,6 +48,7 @@ import { newChatPage } from "../shell/navigation";
 import {
   Button,
   cn,
+  DialogExit,
   LiveSearchInput,
   shortcutAria,
   shortcutLabel,
@@ -68,7 +73,7 @@ import {
   type RowKey,
   type Section,
 } from "./explorer";
-import { summarize } from "./summary";
+import { summarize, Summaries, type ChatSummary } from "./summary";
 import {
   changeProblem,
   organizeProblem,
@@ -96,7 +101,7 @@ const NO_THREADS: readonly SharedThread[] = [];
  * engine may never supply IDs, even as the threads and tree keep updating.
  */
 function useRosterRooms(
-  engine: Engine,
+  engine: ListEngine,
   threads: readonly SharedThread[],
   mappings: ChatTree["rooms"],
   rooms: ReadonlyMap<number, SharedThread>,
@@ -122,7 +127,7 @@ function useRosterRooms(
     return { visible, missing: missing.size === 0 ? undefined : missing };
   }, [threads, rooms, byThread]);
   const requested = useRef<typeof missing>(undefined);
-  const ready = engine.status === "online" && engine.tree !== undefined;
+  const ready = engine.status === "online" && engine.hasTree;
   const { refresh } = engine;
   useEffect(() => {
     if (!ready) return;
@@ -211,6 +216,78 @@ function treeKeys(
   next?.focus();
 }
 
+interface RosterRooms {
+  readonly threads: readonly SharedThread[];
+  readonly selected: string | null;
+  readonly hasFriends: boolean;
+  readonly admin: boolean;
+  readonly open: (id: string, focusComposer?: boolean) => void;
+}
+
+interface RosterProps {
+  readonly engine: Engine;
+  readonly tree: ChatTree;
+  /** The open chat. */
+  readonly selectedId: number | null;
+  /** Rooms open by their shared IDs and reorder by their private tree IDs. */
+  readonly shared?: RosterRooms | undefined;
+  /** The chat whose messages are on screen, by default the open one. */
+  readonly readingId?: number | null | undefined;
+  readonly appBadge?: boolean | undefined;
+  /** The chats where a bot's question waits for an answer. */
+  readonly asking?: ReadonlySet<number> | undefined;
+  /** Receives the open chat's row, to return focus to it. */
+  readonly selectedRef: Ref<HTMLButtonElement>;
+  /** Receives the search field, for the shortcut that focuses it. */
+  readonly searchRef: Ref<HTMLInputElement>;
+  /** Absent on narrow screens; null until the desktop bar has mounted. */
+  readonly navigationBar?: HTMLDivElement | null | undefined;
+  /** Read at search time, without exposing unsent messages to the list. */
+  readonly drafts?: {
+    readonly has: (id: number) => boolean;
+    readonly newChat: () => Recipients | null;
+  };
+  readonly onSelect: (id: number, focusComposer?: boolean) => void;
+  /** Opens the draft of a new chat. */
+  readonly onNewChat: () => void;
+  /** Opens the New bot page. */
+  readonly onCreateBot: () => void;
+  /** Brings the list into view for a change a bot was allowed to make in it. */
+  readonly onReveal?: (() => void) | undefined;
+  /** Scrolls in above the list, under the header. */
+  readonly above?: ReactNode;
+  /** One pending decision above the chats, outside search results. */
+  readonly critical?: ReactNode;
+  /** Scrolls in below the list, at the bottom when the list is short. */
+  readonly below?: ReactNode;
+}
+
+/** The parts of the engine the list shows, none of which an event changes. */
+type ListEngine = Pick<Engine, "status" | "bots" | "changeTree" | "refresh"> & {
+  /** The chat tree has loaded. */
+  readonly hasTree: boolean;
+};
+
+/** What the list shows of the log, and nothing else that comes with it. */
+interface ListProps extends Omit<
+  RosterProps,
+  "engine" | "readingId" | "asking" | "above" | "critical" | "below"
+> {
+  readonly engine: ListEngine;
+  readonly unread: ReadonlyMap<number, number>;
+  readonly summaries: ReadonlyMap<number, ChatSummary>;
+  readonly states: ReadonlyMap<number, ChatState>;
+}
+
+/** What the caller scrolls along with the list, new with each event. */
+type Slots = Pick<RosterProps, "above" | "critical" | "below">;
+
+const SlotsContext = createContext<Slots>({});
+
+function Slot({ name }: { readonly name: keyof Slots }) {
+  return useContext(SlotsContext)[name];
+}
+
 /**
  * The chat list, shared by every device and used like vertical browser
  * tabs: chats with any bots side by side, pinned ones first, the rest in
@@ -250,11 +327,7 @@ export function Roster({
   selectedId,
   shared,
   readingId = selectedId,
-  appBadge,
   asking = NO_CHATS,
-  selectedRef,
-  searchRef,
-  navigationBar,
   drafts,
   onSelect,
   onNewChat,
@@ -263,61 +336,133 @@ export function Roster({
   above,
   critical,
   below,
-}: {
-  readonly engine: Engine;
-  readonly tree: ChatTree;
-  /** The open chat. */
-  readonly selectedId: number | null;
-  /** Rooms open by their shared IDs and reorder by their private tree IDs. */
-  readonly shared?: {
-    readonly threads: readonly SharedThread[];
-    readonly selected: string | null;
-    readonly hasFriends: boolean;
-    readonly admin: boolean;
-    readonly open: (id: string, focusComposer?: boolean) => void;
-  };
-  /** The chat whose messages are on screen, by default the open one. */
-  readonly readingId?: number | null | undefined;
-  readonly appBadge?: boolean | undefined;
-  /** The chats where a bot's question waits for an answer. */
-  readonly asking?: ReadonlySet<number> | undefined;
-  /** Receives the open chat's row, to return focus to it. */
-  readonly selectedRef: Ref<HTMLButtonElement>;
-  /** Receives the search field, for the shortcut that focuses it. */
-  readonly searchRef: Ref<HTMLInputElement>;
-  /** Absent on narrow screens; null until the desktop bar has mounted. */
-  readonly navigationBar?: HTMLDivElement | null | undefined;
-  /** Read at search time, without exposing unsent messages to the list. */
-  readonly drafts?: {
-    readonly has: (id: number) => boolean;
-    readonly newChat: () => Recipients | null;
-  };
-  readonly onSelect: (id: number, focusComposer?: boolean) => void;
-  /** Opens the draft of a new chat. */
-  readonly onNewChat: () => void;
-  /** Opens the New bot page. */
-  readonly onCreateBot: () => void;
-  /** Brings the list into view for a change a bot was allowed to make in it. */
-  readonly onReveal?: (() => void) | undefined;
-  /** Scrolls in above the list, under the header. */
-  readonly above?: ReactNode;
-  /** One pending decision above the chats, outside search results. */
-  readonly critical?: ReactNode;
-  /** Scrolls in below the list, at the bottom when the list is short. */
-  readonly below?: ReactNode;
-}) {
-  const { bots, events, deviceId, changeTree } = engine;
+  ...rest
+}: RosterProps) {
+  const { status, bots, events, deviceId, changeTree, refresh } = engine;
+  const hasTree = engine.tree !== undefined;
+  const unread = useUnread(engine, readingId);
+  const [last] = useState(() => ({
+    summaries: new Summaries(),
+    states: new Kept<ReadonlyMap<number, ChatState>>(),
+  }));
+  const summaries = useMemo(
+    () => summarize(events, tree.chats, bots, { deviceId }, last.summaries),
+    [events, tree.chats, bots, deviceId, last],
+  );
+  const states = useMemo(() => {
+    const shown = new Map<number, ChatState>();
+    for (const [id, { state }] of summaries) {
+      shown.set(id, asking.has(id) && state !== "waiting" ? "asking" : state);
+    }
+    return last.states.of(shown);
+  }, [summaries, asking, last]);
+
+  // The caller renders with each event and makes these anew. They act as it
+  // last rendered, without the list having to render for that.
+  const latest = useRef({
+    drafts,
+    open: shared?.open,
+    onSelect,
+    onNewChat,
+    onCreateBot,
+    onReveal,
+  });
+  useLayoutEffect(() => {
+    latest.current = {
+      drafts,
+      open: shared?.open,
+      onSelect,
+      onNewChat,
+      onCreateBot,
+      onReveal,
+    };
+  });
+  const [handlers] = useState(() => ({
+    drafts: {
+      has: (id: number) => latest.current.drafts?.has(id) ?? false,
+      newChat: () => latest.current.drafts?.newChat() ?? null,
+    },
+    // As many arguments as were given: the second is not merely optional.
+    open: (...to: Parameters<RosterRooms["open"]>) =>
+      latest.current.open?.(...to),
+    onSelect: (...to: Parameters<RosterProps["onSelect"]>) => {
+      latest.current.onSelect(...to);
+    },
+    onNewChat: () => {
+      latest.current.onNewChat();
+    },
+    onCreateBot: () => {
+      latest.current.onCreateBot();
+    },
+    onReveal: () => latest.current.onReveal?.(),
+  }));
+  const { open, ...actions } = handlers;
+  const known = shared !== undefined;
+  const threads = shared?.threads ?? NO_THREADS;
+  const selected = shared?.selected ?? null;
+  const hasFriends = shared?.hasFriends === true;
+  const admin = shared?.admin === true;
+  const rooms = useMemo(
+    () => (known ? { threads, selected, hasFriends, admin, open } : undefined),
+    [known, threads, selected, hasFriends, admin, open],
+  );
+  const source = useMemo<ListEngine>(
+    () => ({
+      status,
+      bots,
+      refresh,
+      hasTree,
+      ...(changeTree === undefined ? {} : { changeTree }),
+    }),
+    [status, bots, refresh, hasTree, changeTree],
+  );
+  return (
+    <SlotsContext value={{ above, critical, below }}>
+      <RosterList
+        {...rest}
+        {...actions}
+        engine={source}
+        tree={tree}
+        selectedId={selectedId}
+        shared={rooms}
+        unread={unread}
+        summaries={summaries}
+        states={states}
+      />
+    </SlotsContext>
+  );
+}
+
+/** The list itself, apart from what each piece of a reply renders. */
+const RosterList = memo(function RosterList({
+  engine,
+  tree,
+  selectedId,
+  shared,
+  unread,
+  summaries,
+  states,
+  appBadge,
+  selectedRef,
+  searchRef,
+  navigationBar,
+  drafts,
+  onSelect,
+  onNewChat,
+  onCreateBot,
+  onReveal,
+}: ListProps) {
+  const { bots, changeTree } = engine;
   const online = engine.status === "online";
   const canChange = online && changeTree !== undefined;
   const canStart =
     canChange && (bots.length > 0 || shared?.hasFriends === true);
   useWorkspaceShortcut("newChat", canStart ? onNewChat : null);
   /** Without a tree yet, an empty list says nothing. */
-  const loaded = engine.tree !== undefined || changeTree === undefined;
+  const loaded = engine.hasTree || changeTree === undefined;
   const quick = useQuickActions();
   const wide = navigationBar !== undefined;
   const { compact, setCompact } = useCompactChats(wide);
-  const unread = useUnread(engine, readingId);
   const [query, setQuery] = useState("");
   const [request, setRequest] = useState<{ readonly query: string }>();
   // The two search surfaces do not inherit one another's query on resize.
@@ -374,17 +519,6 @@ export function Roster({
     };
   }, [outcome, noticePaused]);
 
-  const summaries = useMemo(
-    () => summarize(events, tree.chats, bots, { deviceId }),
-    [events, tree.chats, bots, deviceId],
-  );
-  const states = useMemo(() => {
-    const shown = new Map<number, ChatState>();
-    for (const [id, { state }] of summaries) {
-      shown.set(id, asking.has(id) && state !== "waiting" ? "asking" : state);
-    }
-    return shown;
-  }, [summaries, asking]);
   const explorer = useMemo(
     () => explore(tree, bots, states, shared?.threads),
     [tree, bots, states, shared?.threads],
@@ -1307,8 +1441,8 @@ export function Roster({
               : "scroll-pb-16 pb-16",
         )}
       >
-        {above}
-        {results === null && critical}
+        <Slot name="above" />
+        {results === null && <Slot name="critical" />}
         <div
           className={cn(
             "flex flex-1 flex-col px-2 pt-1",
@@ -1412,7 +1546,7 @@ export function Roster({
             </>
           )}
         </div>
-        {below}
+        <Slot name="below" />
       </div>
       {/* Always mounted so its next text is announced. Only the desktop
           notice floats over rows; a dragged row passes through it. */}
@@ -1519,16 +1653,18 @@ export function Roster({
       />
       {drag.lifted === null ? null : liftedRow(drag.lifted)}
       {quick.menu}
-      {dialog === null ? null : (
-        <TreeDialogs
-          dialog={dialog}
-          engine={engine}
-          tree={tree}
-          onClose={() => {
-            setDialog(null);
-          }}
-        />
-      )}
+      <DialogExit>
+        {dialog === null ? null : (
+          <TreeDialogs
+            dialog={dialog}
+            engine={engine}
+            tree={tree}
+            onClose={() => {
+              setDialog(null);
+            }}
+          />
+        )}
+      </DialogExit>
     </nav>
   );
-}
+});

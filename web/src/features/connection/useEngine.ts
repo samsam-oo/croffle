@@ -23,6 +23,11 @@ function forPairing(client: EngineClient, key: string): Actions {
       if (current()) client.disconnect();
     },
     send: (...args) => current() && client.send(...args),
+    retrySend: (id) =>
+      current() ? client.retrySend(id) : Promise.resolve(false),
+    discardSend: (id) => {
+      if (current()) client.discardSend(id);
+    },
     decide: (...args) => {
       if (current()) client.decide(...args);
     },

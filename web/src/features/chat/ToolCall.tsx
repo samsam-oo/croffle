@@ -478,70 +478,24 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
   );
 }
 
-function sameSources(
-  a: readonly string[] | undefined,
-  b: readonly string[] | undefined,
-): boolean {
-  if (a === undefined || b === undefined) {
-    return a === b;
-  }
-  return a.length === b.length && a.every((host, i) => host === b[i]);
-}
-
-/** The timeline rebuilds calls, including their outcome and facts, on every event. */
-function sameCall(a: Tool, b: Tool): boolean {
+const ToolRow = memo(function ToolRow({
+  arriving,
+  tool,
+  clipped,
+  shot,
+}: CallProps & { readonly arriving: boolean }) {
   return (
-    a === b ||
-    (a.key === b.key &&
-      a.botId === b.botId &&
-      a.action === b.action &&
-      a.settled === b.settled &&
-      a.interrupted === b.interrupted &&
-      a.unclear === b.unclear &&
-      a.elapsedMs === b.elapsedMs &&
-      a.outcome?.kind === b.outcome?.kind &&
-      a.outcome?.text === b.outcome?.text &&
-      a.outcome?.channel === b.outcome?.channel &&
-      a.outcome?.actorId === b.outcome?.actorId &&
-      (a.detail === b.detail ||
-        (a.detail !== undefined &&
-          b.detail !== undefined &&
-          a.detail.service === b.detail.service &&
-          a.detail.tool === b.detail.tool &&
-          a.detail.scope === b.detail.scope &&
-          a.detail.host === b.detail.host &&
-          a.detail.query === b.detail.query &&
-          sameSources(a.detail.sources, b.detail.sources) &&
-          a.detail.page === b.detail.page &&
-          a.detail.continued === b.detail.continued)))
+    <li className="max-w-full min-w-0">
+      <Arrival
+        arriving={arriving}
+        effect="fade"
+        className="flex min-w-0 flex-col items-start"
+      >
+        <ToolCall tool={tool} clipped={clipped} shot={shot} />
+      </Arrival>
+    </li>
   );
-}
-
-const ToolRow = memo(
-  function ToolRow({
-    arriving,
-    tool,
-    clipped,
-    shot,
-  }: CallProps & { readonly arriving: boolean }) {
-    return (
-      <li className="max-w-full min-w-0">
-        <Arrival
-          arriving={arriving}
-          effect="fade"
-          className="flex min-w-0 flex-col items-start"
-        >
-          <ToolCall tool={tool} clipped={clipped} shot={shot} />
-        </Arrival>
-      </li>
-    );
-  },
-  (a, b) =>
-    a.arriving === b.arriving &&
-    a.clipped === b.clipped &&
-    a.shot === b.shot &&
-    sameCall(a.tool, b.tool),
-);
+});
 
 interface GroupProps {
   readonly tools: readonly Tool[];

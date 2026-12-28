@@ -108,7 +108,14 @@ function setup(
     <ProfileContext value={profiles}>
       <NewChat
         engine={engine}
-        draft={{ to, sending: false, problem: null, send, choose: vi.fn() }}
+        draft={{
+          to,
+          sending: false,
+          message: null,
+          problem: null,
+          send,
+          choose: vi.fn(),
+        }}
         to={to}
         lead={bots.find(({ id }) => id === to[0])}
         drafts={drafts}

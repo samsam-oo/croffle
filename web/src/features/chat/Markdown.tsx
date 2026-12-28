@@ -9,11 +9,13 @@ import {
   Fragment,
   memo,
   useMemo,
+  useState,
   type ReactElement,
   type ReactNode,
 } from "react";
 
 import { cn } from "../../ui";
+import { sameElements } from "./kept";
 import { PlainText } from "./PlainText";
 import { reveal } from "./text";
 
@@ -366,28 +368,47 @@ const OPTIONS = {
   mdastExtensions: [gfmFromMarkdown()],
 };
 
-/** A message parsed: its top-level blocks and what rendering them needs. */
-interface Document {
-  readonly blocks: readonly RootContent[];
-  readonly context: Context;
+/** A top-level block as React, and where it stands in the message. */
+interface Block {
+  readonly start: number;
+  readonly end: number;
+  readonly element: ReactElement;
 }
 
 /**
- * `source` parsed with its leading `mentions` read as plain text: the
- * engine reads each as a name, whatever Markdown its characters spell.
+ * The top-level blocks of `source` from offset `from` on, keyed from `first`
+ * by their position. The leading `mentions` read as plain text: the engine
+ * reads each as a name, whatever Markdown its characters spell. `defines`
+ * tells whether a definition is among them, which any other block may use.
  */
-function parse(source: string, mentions: readonly Mention[]): Document {
+function parse(
+  source: string,
+  mentions: readonly Mention[],
+  from = 0,
+  first = 0,
+): { readonly blocks: readonly Block[]; readonly defines: boolean } {
+  const text = source.slice(from);
+  const own = mentions
+    .filter((mention) => mention.start >= from)
+    .map(({ start, end, label }) => ({
+      start: start - from,
+      end: end - from,
+      label,
+    }));
   let masked = "";
-  let from = 0;
-  for (const mention of mentions) {
+  let at = 0;
+  for (const mention of own) {
     masked +=
-      source.slice(from, mention.start) +
+      text.slice(at, mention.start) +
       PLACEHOLDER.repeat(mention.end - mention.start);
-    from = mention.end;
+    at = mention.end;
   }
-  const tree = fromMarkdown(masked + source.slice(from), OPTIONS);
+  const tree = fromMarkdown(masked + text.slice(at), OPTIONS);
   const definitions = new Map<string, Definition>();
+  let defines = false;
   const collect = (node: Nodes) => {
+    defines ||=
+      node.type === "definition" || node.type === "footnoteDefinition";
     if (node.type === "definition" && !definitions.has(node.identifier)) {
       definitions.set(node.identifier, node);
     }
@@ -398,18 +419,60 @@ function parse(source: string, mentions: readonly Mention[]): Document {
     }
   };
   collect(tree);
-  return { blocks: tree.children, context: { source, definitions, mentions } };
+  const context = { source: text, definitions, mentions: own };
+  const blocks = tree.children.map((node, index) => ({
+    start: from + (node.position?.start.offset ?? 0),
+    end: from + (node.position?.end.offset ?? text.length),
+    element: (
+      <Fragment key={first + index}>{render(node, context, false)}</Fragment>
+    ),
+  }));
+  return { blocks, defines };
 }
 
-/** Top-level blocks as React, keyed from `first` by their position. */
-function blocks(
-  nodes: readonly RootContent[],
-  context: Context,
-  first = 0,
-): ReactElement[] {
-  return nodes.map((node, index) => (
-    <Fragment key={first + index}>{render(node, context, false)}</Fragment>
-  ));
+/**
+ * A message as it is written. Text that only grew is parsed from its last
+ * blocks on, so another piece of a long reply costs no more than of a short
+ * one, and always reads as the whole text parsed at once.
+ */
+class Reading {
+  #source = "";
+  #mentions: readonly Mention[] = NO_MENTIONS;
+  #blocks: readonly Block[] = [];
+  #defines = false;
+
+  of(source: string, mentions: readonly Mention[]): readonly Block[] {
+    const grew =
+      !this.#defines &&
+      sameElements(this.#mentions, mentions) &&
+      source.startsWith(this.#source);
+    if (grew && source.length === this.#source.length) {
+      return this.#blocks;
+    }
+    const done = grew ? this.#blocks.slice(0, this.#closed()) : [];
+    let next = parse(source, mentions, done.at(-1)?.end ?? 0, done.length);
+    if (next.defines && done.length > 0) {
+      // Earlier text may refer to what is defined only now.
+      done.length = 0;
+      next = parse(source, mentions);
+    }
+    this.#source = source;
+    this.#mentions = mentions;
+    this.#blocks = [...done, ...next.blocks];
+    this.#defines = next.defines;
+    return this.#blocks;
+  }
+
+  /**
+   * How many of the blocks no further text can change: those followed by a
+   * block whose first line is complete. More characters on that line could
+   * still make it go on with the block before, as `#` does once it is `#tag`.
+   */
+  #closed(): number {
+    const line = this.#source.lastIndexOf("\n");
+    const open = this.#blocks.findLastIndex(({ start }) => start <= line);
+    return Math.max(0, open);
+  }
 }
 
 /**
@@ -419,13 +482,11 @@ function blocks(
  * other links stay visible as the text that was written. Hidden characters
  * show as code points. Line breaks inside a paragraph stay visible where the
  * container keeps white space (`whitespace-pre-wrap`). Memoized on the text,
- * so a message is parsed again only when its text changes.
+ * so a message is parsed again only when its text changes, and then only from
+ * the block that grows (see `Reading`).
  *
  * `length` shows only the start of the text, as far as a reply has been
- * revealed: the blocks of the whole text that end by then render once and
- * stay as they are, and only the block being revealed is parsed again, from
- * its own source, so revealing a long reply never parses all of it per step.
- * At the full length it renders exactly as the whole text.
+ * revealed, as if it ended there; what is still to show is not parsed.
  *
  * `mentions`, a group message's leading mentions in order, each show their
  * label, never as Markdown, on a highlight once all of it is revealed;
@@ -443,40 +504,22 @@ export const Markdown = memo(function Markdown({
   /** The text's leading mentions, in order; none when left out. */
   readonly mentions?: readonly Mention[] | undefined;
 }) {
+  const [reading] = useState(() => new Reading());
   const length =
     mentions.find(
       ({ start, end, label }) =>
         start < revealed && revealed < end && label !== text.slice(start, end),
     )?.end ?? revealed;
-  const whole = useMemo(() => parse(text, mentions), [text, mentions]);
-  let settled = 0;
-  while (
-    settled < whole.blocks.length &&
-    (whole.blocks[settled]?.position?.end.offset ?? Infinity) <= length
-  ) {
-    settled += 1;
-  }
-  const done = useMemo(
-    () => blocks(whole.blocks.slice(0, settled), whole.context),
-    [whole, settled],
-  );
-  if (settled === whole.blocks.length) {
-    return done;
-  }
-  // From the end of the last settled block, so the next keeps its indent.
-  const from =
-    settled === 0 ? 0 : (whole.blocks[settled - 1]?.position?.end.offset ?? 0);
-  const rest = parse(
-    text.slice(from, length),
-    mentions
-      .filter((mention) => mention.start >= from && mention.end <= length)
-      .map((mention) => ({
-        label: mention.label,
-        start: mention.start - from,
-        end: mention.end - from,
-      })),
-  );
-  // One flat list keyed by position, so a block that settles keeps its
+  // One flat list keyed by position, so a block that closes keeps its
   // elements in the page instead of being built again.
-  return done.concat(blocks(rest.blocks, rest.context, settled));
+  return useMemo(
+    () =>
+      reading
+        .of(
+          text.slice(0, length),
+          mentions.filter(({ end }) => end <= length),
+        )
+        .map(({ element }) => element),
+    [reading, text, length, mentions],
+  );
 });

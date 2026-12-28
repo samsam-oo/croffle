@@ -1,13 +1,20 @@
 import {
   useMemo,
+  useState,
   type KeyboardEvent,
   type MouseEvent,
   type TouchEvent,
 } from "react";
 
 import { cn } from "../../ui";
+import { Kept } from "./kept";
 import { Markdown } from "./Markdown";
-import { mentionRanges, shownMentions, type Participant } from "./mention";
+import {
+  mentionRanges,
+  shownMentions,
+  type Mention,
+  type Participant,
+} from "./mention";
 import { PlainText } from "./PlainText";
 
 /** What may ask a message for its Quick actions, or press it ahead of them. */
@@ -54,13 +61,15 @@ export function MessageText({
   const open = (event: MessageMenuEvent) => {
     onQuickActions(event, text);
   };
-  // Kept while the text stays, so revealing more never parses it again.
+  // Kept while they read the same, so neither revealing more nor a bot
+  // renamed that the text does not mention parses it again.
+  const [kept] = useState(() => new Kept<readonly Mention[]>());
   const mentions = useMemo(
     () =>
       literal || participants === undefined
         ? undefined
-        : mentionRanges(text, participants),
-    [literal, participants, text],
+        : kept.of(mentionRanges(text, participants)),
+    [kept, literal, participants, text],
   );
   const revealing = length !== undefined && length < text.length;
   return (

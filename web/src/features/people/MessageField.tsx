@@ -243,6 +243,8 @@ export function MessageField({
       return;
     }
     setSending(true);
+    // A chat shows the message at once; its draft comes back if it fails.
+    if (chatComposer && confirmation === undefined) setText("");
     try {
       await send(
         body,
@@ -252,6 +254,7 @@ export function MessageField({
       setReview(false);
     } catch {
       // The shell reports failures. Keep the draft for editing or retry.
+      setText(text);
       setReview(false);
     } finally {
       setSending(false);

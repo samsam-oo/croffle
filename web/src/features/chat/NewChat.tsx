@@ -16,13 +16,25 @@ import type { Bot, Engine } from "../connection";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
 import { ProfileContext } from "../shell/navigation";
-import { Button, Dialog } from "../../ui";
+import { Button, cn, Dialog } from "../../ui";
 import { Composer } from "./Composer";
-import { participantsOf } from "./mention";
+import {
+  participantsOf,
+  recipientsOf,
+  unmentioned,
+  type Participant,
+} from "./mention";
 import { PlainText } from "./PlainText";
 import { RecipientPicker } from "./RecipientPicker";
 import { namesOf, sameRecipients, type Recipients } from "./recipients";
-import { NEW_SESSION, type NewChatDraft } from "./useNewChat";
+import { Sending } from "./SendState";
+import { parseAction } from "./text";
+import {
+  NEW_SESSION,
+  type FirstMessage,
+  type NewChatDraft,
+} from "./useNewChat";
+import { UserMessage } from "./UserMessage";
 
 interface BotDraft {
   readonly engine: Engine;
@@ -77,6 +89,13 @@ function BotComposer({
           {draft.problem}
         </p>
       )}
+      {draft.message === null ? null : (
+        <FirstThread
+          message={draft.message}
+          engine={engine}
+          participants={participants}
+        />
+      )}
       <Composer
         engine={engine}
         bot={bot}
@@ -89,7 +108,7 @@ function BotComposer({
         override={chatAi.override}
         onRecipient={setAddressed}
         autoFocus={autoFocus}
-        large
+        large={!draft.sending}
         onSend={(text, override) => {
           draft.send(to, text, override);
         }}
@@ -105,6 +124,75 @@ function BotComposer({
 interface Picker {
   readonly original: Recipients;
   readonly initial: Recipients;
+}
+
+/** No event has this cursor; the page shows one such message at most. */
+const FIRST = 2n ** 63n;
+
+const ignore = () => undefined;
+
+/**
+ * The first message at the end of an otherwise empty thread, where the chat
+ * being created will show it.
+ */
+function FirstThread({
+  message: { text, images, sentAtMs },
+  engine,
+  participants,
+}: {
+  readonly message: FirstMessage;
+  readonly engine: Engine;
+  readonly participants: readonly Participant[] | undefined;
+}) {
+  const command = parseAction(unmentioned(text, participants)) !== null;
+  return (
+    <div
+      role="log"
+      aria-label="New conversation"
+      tabIndex={0}
+      className="
+        relative mb-2 flex min-h-0 flex-1 flex-col overflow-y-auto
+        overscroll-contain
+        focus-visible:inset-ring-2 focus-visible:inset-ring-ring
+        focus-visible:outline-none
+      "
+    >
+      <ol
+        className="
+          mt-auto flex flex-col py-3
+          max-lg:overflow-y-clip
+          lg:py-6
+          sm:max-lg:pointer-coarse:pb-1
+          sm:pointer-fine:py-6
+        "
+      >
+        <UserMessage
+          engine={engine}
+          cursor={FIRST}
+          text={text === "" ? null : text}
+          images={images.length}
+          previews={images}
+          from={null}
+          to={
+            participants === undefined
+              ? null
+              : (recipientsOf(text, participants)
+                  ?.map(({ label }) => label)
+                  .join(", ") ?? null)
+          }
+          start
+          end
+          arriving
+          literal={command}
+          command={command}
+          participants={participants}
+          onQuickActions={ignore}
+        >
+          <Sending since={sentAtMs} />
+        </UserMessage>
+      </ol>
+    </div>
+  );
 }
 
 /**
@@ -192,19 +280,31 @@ export function NewChat({
         {navigation}
       </div>
       <div
-        className="
-          flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3
-          new-chat-offset
-          max-lg:flex-col-reverse
-          sm:px-6
-        "
+        // While its message is sent it is laid out as the chat to come, so
+        // nothing jumps as that takes its place.
+        className={cn(
+          `
+            flex min-h-0 flex-1 flex-col px-3
+            sm:px-6
+          `,
+          !draft.sending &&
+            `
+              overflow-y-auto overscroll-contain new-chat-offset
+              max-lg:flex-col-reverse
+            `,
+        )}
       >
         <div
-          className="
-            mx-auto flex w-full recipient-width flex-1 flex-col justify-end
-            gap-3 pt-3 safe-bottom
-            new-chat-short:gap-2 new-chat-short:pt-1
-          "
+          className={cn(
+            "mx-auto flex w-full flex-1 flex-col pt-3 safe-bottom",
+            draft.sending
+              ? "min-h-0 thread-width"
+              : `
+                recipient-width justify-end gap-3
+                new-chat-short:gap-2
+              `,
+            "new-chat-short:pt-1",
+          )}
         >
           <h2
             id={headingId}

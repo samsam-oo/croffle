@@ -27,6 +27,7 @@ import type {
   ChatRoom,
   ChatTree,
   Engine,
+  PendingSend,
   TreeChange,
 } from "./features/connection";
 import { RequestError } from "./features/connection/http";
@@ -43,6 +44,7 @@ import { EventSchema } from "./generated/croffle/v1/envelope_pb";
 import { notifyLive } from "./liveNotifications";
 import { useFixtureEngine } from "./preview/fixtures";
 import { pickOption } from "./test/select";
+import { stubSlides } from "./test/slides";
 import { stubScreenshots } from "./test/socket";
 import { ACROSS, RETURNED, swipeFromEdge } from "./test/swipe";
 
@@ -855,6 +857,72 @@ describe("connection state", () => {
 
     update({ error: MESSAGES.limited, errorId: 2 });
     expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.limited);
+  });
+
+  /** A message to chat `sessionId` that was not sent, tried at `sentAtMs`. */
+  const failedIn = (sessionId: bigint, sentAtMs = 1): PendingSend => ({
+    id: 2n ** 62n + sessionId,
+    sessionId,
+    text: "lunch?",
+    images: [],
+    imageCount: 0,
+    sentAtMs,
+    state: "failed",
+    problem: MESSAGES.unconfirmed,
+  });
+
+  it("tells of a message not sent once, at the message while its chat shows", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(chatRow("Research", "Plans"));
+    update({ pending: [failedIn(21n)] });
+    expect(
+      within(screen.getByRole("log")).getByRole("alert"),
+    ).toHaveTextContent(`Not sent. ${MESSAGES.unconfirmed}`);
+    expect(screen.queryByRole("button", { name: "Dismiss banner" })).toBeNull();
+
+    // Seen there, it is no news elsewhere.
+    await user.click(chatRow("Inbox", "General"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("names the chat of a message not sent while another shows, until the user opens it", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(chatRow("Inbox", "General"));
+    update({ pending: [failedIn(21n)] });
+    const told = "A message to Research in “Plans” was not sent.";
+    expect(screen.getByRole("alert")).toHaveTextContent(told);
+
+    await user.click(chatRow("Research", "Plans"));
+    expect(screen.queryByText(told)).toBeNull();
+    await user.click(chatRow("Inbox", "General"));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Another try that fails is news again; dismissed, it is not.
+    update({ pending: [failedIn(21n, 2)] });
+    expect(screen.getByRole("alert")).toHaveTextContent(told);
+    await user.click(screen.getByRole("button", { name: "Dismiss banner" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    update({ pending: [failedIn(21n, 3)] });
+    expect(screen.getByRole("alert")).toHaveTextContent(told);
+    update({ pending: [] });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("tells of a message not sent on the chat list that covers its chat", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    fake.set(makeEngine({ tree: TEAM_TREE }));
+    render(<App />);
+    await user.click(chatRow("Inbox, Research", "Planning"));
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    update({ pending: [failedIn(31n)] });
+    const told = "A message in “Planning” was not sent.";
+    expect(screen.getByText(told)).toBeVisible();
+    await user.click(chatRow("Inbox, Research", "Planning"));
+    expect(screen.queryByText(told)).toBeNull();
+    expect(within(screen.getByRole("log")).getByRole("alert")).toBeVisible();
   });
 
   it("uncovers chat search when Ctrl+K moves focus there", async () => {
@@ -1691,10 +1759,11 @@ describe("Friends", () => {
     ).toBeVisible();
     swipeFromEdge(pane, ACROSS);
     expectCurrentTab("Friends");
+    expect(screen.getByRole("heading", { name: "Friends" })).toHaveFocus();
     expect(
       screen.getByRole("searchbox", { name: "Search friends" }),
     ).toHaveValue("@bo");
-    swipeFromEdge(pane, ACROSS);
+    swipeFromEdge(screen.getByRole("main"), ACROSS);
     expectCurrentTab("Chats");
   });
 
@@ -3459,7 +3528,9 @@ describe("new chat", () => {
       folder_id: null,
     });
     expect(engine.send).not.toHaveBeenCalled();
-    expect(messageField()).toHaveValue("hello");
+    // On its way it shows as a message already, not in the field.
+    expect(within(screen.getByRole("log")).getByText("hello")).toBeVisible();
+    expect(messageField()).toHaveValue("");
 
     await finish(
       { ...UNUSED_TREE, chats: [...UNUSED_TREE.chats, room(40, 1, "hello")] },
@@ -3486,6 +3557,7 @@ describe("new chat", () => {
     await user.type(messageField(), "hello{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent(/^Not sent\./);
     expect(messageField()).toHaveValue("hello");
+    expect(screen.queryByRole("log")).not.toBeInTheDocument();
     expect(recipients("Inbox")).toBeEnabled();
     expect(window.location.pathname).toBe("/chats/new");
     expect(window.location.search).toBe("?bots=2");
@@ -4853,7 +4925,10 @@ describe("screen of a conversation", () => {
     });
     expect(previewButton()).not.toBeInTheDocument();
     expect(
-      screen.getByRole("log", { name: "Conversation with Research" }),
+      screen.getByRole("log", {
+        name: "Conversation with Research",
+        hidden: true,
+      }),
     ).toBeInTheDocument();
     expect(chatRow("Research", "General")).toHaveAttribute(
       "aria-current",
@@ -4916,9 +4991,6 @@ describe("a swipe back in the iOS app", () => {
     delete document.documentElement.dataset["croffleIos"];
   });
 
-  /** The class that moves the list in after the back button. */
-  const ARRIVES = "motion-safe:animate-pane-back";
-
   it("leaves a chat for the list, which does not move in again, the draft kept", async () => {
     stubViewport(false);
     const user = userEvent.setup();
@@ -4934,16 +5006,16 @@ describe("a swipe back in the iOS app", () => {
     });
     expect(window.location.pathname).toBe("/chats");
     expect(chat).not.toHaveAttribute("data-edge-back");
-    expect(chat).toHaveClass("invisible");
-    const listPane = explorer().closest('.edge-back-under > [tabindex="-1"]');
-    expect(explorer().closest(".edge-back-under")).not.toHaveClass("invisible");
-    expect(listPane).not.toHaveClass(ARRIVES);
+    expect(chat).toHaveClass("pane-asleep", "pane-away");
+    const listPane = explorer().closest<HTMLElement>(
+      '[data-slot="workspace-list"] > [tabindex="-1"]',
+    );
+    expect(listPane).not.toHaveClass("pane-asleep");
+    expect(listPane?.style.transform).toBe("");
     expect(research).toHaveFocus();
 
     await user.click(research);
     expect(messageField()).toHaveValue("half a thought");
-    await user.click(screen.getByRole("button", { name: "Back to chats" }));
-    expect(listPane).toHaveClass(ARRIVES);
   });
 
   it("leaves a new chat only when the finger does not return", async () => {
@@ -4984,7 +5056,7 @@ describe("a swipe back in the iOS app", () => {
         : Promise.reject(new TypeError("offline")),
     );
     render(<App />);
-    const chat = screen.getByRole("main");
+    const chat = screen.getByRole("main", { hidden: true });
     await user.click(
       await screen.findByRole("button", {
         name: /Question waiting Pick a time/u,
@@ -5005,7 +5077,10 @@ describe("a swipe back in the iOS app", () => {
     const back = screen.getByRole("button", { name: "Back to Inbox" });
     swipeFromEdge(chat, RETURNED, () => {
       expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
-      expect(inbox.closest("[inert]")).toHaveAttribute("aria-hidden", "true");
+      expect(inbox.closest(".pane-asleep")).toHaveAttribute(
+        "aria-hidden",
+        "true",
+      );
       expect(inbox.scrollTop).toBe(120);
     });
     expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
@@ -5014,7 +5089,6 @@ describe("a swipe back in the iOS app", () => {
     expectCurrentTab("Open Inbox");
     expect(screen.getByRole("region", { name: "Inbox" })).toBe(inbox);
     expect(inbox.scrollTop).toBe(120);
-    expect(screen.getByRole("main")).not.toHaveClass(ARRIVES);
     expect(
       screen.getByRole("button", { name: /^Needs attention/u }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -5056,6 +5130,349 @@ describe("a swipe back in the iOS app", () => {
 
     swipeFromEdge(screen.getByRole("main"), ACROSS);
     expect(window.location.pathname).toBe("/chats/21");
+  });
+});
+
+it.each(["Open Inbox", "Friends"])(
+  "keeps the focus on %s as the layout changes",
+  async (tab) => {
+    const resize = stubViewport(false);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(phoneButton(tab));
+    screen.getByRole("main").focus();
+    for (const wide of [true, false]) {
+      resize(wide);
+      expect(screen.getByRole("main")).toHaveFocus();
+    }
+  },
+);
+
+describe("the slide between panes on a phone", () => {
+  let slides: ReturnType<typeof stubSlides>;
+
+  beforeEach(() => {
+    slides = stubSlides();
+  });
+
+  afterEach(() => {
+    slides.restore();
+  });
+
+  function setUp() {
+    stubViewport(false);
+    render(<App />);
+    return {
+      user: userEvent.setup(),
+      research: chatRow("Research", "General"),
+    };
+  }
+
+  /** With the keyboard: a mouse puts the focus in the message field. */
+  async function openChat(user: UserEvent, row: HTMLElement) {
+    row.focus();
+    await user.keyboard("{Enter}");
+  }
+
+  function listPane() {
+    const pane = document.querySelector<HTMLElement>(
+      '[data-slot="workspace-list"] > [tabindex="-1"]',
+    );
+    if (pane === null) throw new Error("the list has no pane");
+    return pane;
+  }
+
+  /** Neither pane is off its place, hidden wrongly, or left marked. */
+  function expectAtRest(shown: "list" | "chat") {
+    expect(slides.playing()).toEqual([]);
+    expect(document.querySelector("[data-edge-back]")).toBeNull();
+    const chat = document.querySelector("main");
+    expect(chat?.classList.contains("pane-asleep")).toBe(shown === "list");
+    expect(listPane().classList.contains("pane-asleep")).toBe(shown === "chat");
+  }
+
+  /** A step of the browser's history, which says whether it was animated. */
+  async function travel(delta: 1 | -1, animated: boolean | undefined) {
+    const tell = (event: PopStateEvent) => {
+      if (animated === undefined) return;
+      Object.defineProperty(event, "hasUAVisualTransition", {
+        value: animated,
+      });
+    };
+    window.addEventListener("popstate", tell, { capture: true, once: true });
+    await act(async () => {
+      const arrived = new Promise((resolve) => {
+        window.addEventListener("popstate", resolve, { once: true });
+      });
+      window.history.go(delta);
+      await arrived;
+    });
+  }
+
+  it("brings a chat over the list and takes it off again with Back", async () => {
+    const { user, research } = setUp();
+    await openChat(user, research);
+    const chat = screen.getByRole("main");
+    expect(slides.of(chat)).toMatchObject({
+      from: "translate3d(100%, 0px, 0px)",
+      to: "translate3d(0%, 0px, 0px)",
+      duration: 300,
+    });
+    expect(slides.of(listPane())).toMatchObject({
+      from: "translate3d(0%, 0px, 0px)",
+      to: "translate3d(-25%, 0px, 0px)",
+    });
+    expect(listPane()).toHaveAttribute("aria-hidden", "true");
+    slides.finish();
+    expectAtRest("chat");
+    const back = screen.getByRole("button", { name: "Back to chats" });
+    expect(back).toHaveFocus();
+
+    await user.click(back);
+    expect(slides.of(chat)).toMatchObject({
+      from: "translate3d(0%, 0px, 0px)",
+      to: "translate3d(100%, 0px, 0px)",
+    });
+    // Still to be seen as it was, but gone for everything else.
+    expect(chat).not.toHaveClass("pane-asleep");
+    expect(chat).toContainElement(back);
+    expect(chat).toHaveAttribute("aria-hidden", "true");
+    expect(research).toHaveFocus();
+    back.focus();
+    expect(research).toHaveFocus();
+    expectCurrentTab("Chats");
+    slides.finish();
+    expectAtRest("list");
+  });
+
+  it("turns around where it is when the user changes their mind", async () => {
+    const { user, research } = setUp();
+    await openChat(user, research);
+    const chat = screen.getByRole("main");
+    const at = (left: number) => {
+      vi.spyOn(chat, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(left, 0, 400, 800),
+      );
+    };
+    at(100);
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    expect(slides.of(chat)).toMatchObject({
+      from: "translate3d(25%, 0px, 0px)",
+      to: "translate3d(100%, 0px, 0px)",
+    });
+    at(300);
+    await openChat(user, research);
+    expect(slides.of(chat)).toMatchObject({
+      from: "translate3d(75%, 0px, 0px)",
+      to: "translate3d(0%, 0px, 0px)",
+    });
+    // One each for the chat, the list, and its tabs.
+    expect(slides.playing()).toHaveLength(3);
+    slides.finish();
+    expectAtRest("chat");
+    expect(screen.getByRole("button", { name: "Back to chats" })).toHaveFocus();
+  });
+
+  it("lets another tab end it at once", async () => {
+    const { user, research } = setUp();
+    await openChat(user, research);
+    slides.finish();
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    await user.click(phoneButton("Open Inbox"));
+    expect(slides.playing()).toEqual([]);
+    expect(document.querySelector("[data-edge-back]")).toBeNull();
+    expect(screen.getByRole("main")).toContainElement(
+      screen.getByRole("region", { name: "Inbox" }),
+    );
+    await user.click(phoneButton("Chats"));
+    expect(slides.playing()).toEqual([]);
+  });
+
+  it("keeps the Inbox under a chat only while that slides over it", async () => {
+    vi.stubGlobal("fetch", (path: string) =>
+      path === "/api/inbox"
+        ? Promise.resolve(
+            Response.json({
+              items: [
+                {
+                  id: "reply:21",
+                  kind: "reply",
+                  title: "Travel plans",
+                  body: "A reservation",
+                  at: 1000,
+                  count: 1,
+                  read: true,
+                  pending: false,
+                  session: "21",
+                  cursor: null,
+                  room: null,
+                  target: null,
+                },
+              ],
+            }),
+          )
+        : Promise.reject(new TypeError("offline")),
+    );
+    const { user } = setUp();
+    await user.click(phoneButton("Open Inbox"));
+    const list = screen.getByRole("region", { name: "Inbox" });
+    await user.click(
+      await screen.findByRole("button", { name: /Travel plans/u }),
+    );
+    const pane = list.closest('[tabindex="-1"]');
+    if (pane === null) throw new Error("the Inbox has no pane");
+    expect(slides.of(pane)?.to).toBe("translate3d(-25%, 0px, 0px)");
+    expect(pane).toHaveAttribute("aria-hidden", "true");
+    slides.finish();
+    expect(list).not.toBeInTheDocument();
+
+    const chat = screen.getByRole("main");
+    await user.click(screen.getByRole("button", { name: "Back to Inbox" }));
+    // The chat slides off, and only then unmounts.
+    expect(chat).toBeVisible();
+    expect(chat.querySelector('[role="log"]')).not.toBeNull();
+    expect(screen.getByRole("main")).toHaveFocus();
+    expect(screen.getByRole("region", { name: "Inbox" })).toBeVisible();
+    slides.finish();
+    expect(chat).toBeEmptyDOMElement();
+    expect(slides.playing()).toEqual([]);
+  });
+
+  it("slides for Back and Forward unless the browser moved the page itself", async () => {
+    const { user, research } = setUp();
+    await openChat(user, research);
+    slides.finish();
+    const chat = screen.getByRole("main");
+
+    await travel(-1, false);
+    expect(slides.of(chat)?.to).toBe("translate3d(100%, 0px, 0px)");
+    slides.finish();
+    expectAtRest("list");
+    await travel(1, false);
+    expect(slides.of(chat)?.to).toBe("translate3d(0%, 0px, 0px)");
+    // A gesture of the browser during a slide ends that too.
+    await travel(-1, true);
+    expectAtRest("list");
+    await travel(1, true);
+    expectAtRest("chat");
+    // A browser that cannot tell may have.
+    await travel(-1, undefined);
+    expectAtRest("list");
+  });
+
+  it("goes on from the finger without a slide of its own", async () => {
+    document.documentElement.dataset["croffleIos"] = "true";
+    onTestFinished(() => {
+      delete document.documentElement.dataset["croffleIos"];
+    });
+    const { user, research } = setUp();
+    await openChat(user, research);
+    const chat = screen.getByRole("main");
+    // The finger may catch the chat on its way in.
+    swipeFromEdge(chat, ACROSS, () => {
+      expect(slides.playing()).toEqual([]);
+      expect(listPane()).toHaveStyle({
+        transform: "translate3d(-8.75px, 0px, 0px)",
+      });
+    });
+    expect(window.location.pathname).toBe("/chats");
+    expectAtRest("list");
+    expect(listPane().style.transform).toBe("");
+    expect(research).toHaveFocus();
+  });
+
+  it("changes panes at once with reduced motion", async () => {
+    const { user, research } = setUp();
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: media.includes("reduced-motion"),
+      media,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    await openChat(user, research);
+    expectAtRest("chat");
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    expectAtRest("list");
+    expect(research).toHaveFocus();
+  });
+
+  it("mounts a chat opened by touch after the first frame, with the focus kept", async () => {
+    document.documentElement.toggleAttribute("data-touch-focus", true);
+    onTestFinished(() => {
+      document.documentElement.removeAttribute("data-touch-focus");
+    });
+    const { research } = setUp();
+    const other = chatRow("Research", "Plans");
+    fireEvent.click(other);
+    expect(screen.queryByRole("log")).toBeNull();
+    expect(screen.getByRole("button", { name: "Back to chats" })).toHaveFocus();
+    await screen.findByRole("log", { name: "Conversation with Research" });
+    expect(screen.getByRole("button", { name: "Back to chats" })).toHaveFocus();
+    slides.finish();
+    expectAtRest("chat");
+    expect(research).not.toHaveAttribute("aria-current");
+  });
+
+  it("slides the details off a chat that is back in use at once", async () => {
+    fake.set(
+      makeEngine({
+        tree: {
+          folders: [],
+          chats: [room(15, 1, "Launch crew", { members: [1, 2] })],
+        },
+      }),
+    );
+    stubViewport(false);
+    render(<App />);
+    const user = userEvent.setup();
+    await openChat(
+      user,
+      within(explorer()).getByRole("button", { name: /^Launch crew/ }),
+    );
+    slides.finish();
+    const trigger = screen.getByRole("button", { name: /Chat details/u });
+    await user.click(trigger);
+    const page = screen.getByRole("region", { name: "Chat details" });
+    expect(slides.of(page)?.from).toBe("translate3d(100%, 0px, 0px)");
+    slides.finish();
+
+    await user.click(
+      within(page).getByRole("button", { name: "Back to chat" }),
+    );
+    await waitFor(() => {
+      expect(slides.of(page)?.to).toBe("translate3d(100%, 0px, 0px)");
+    });
+    expect(page).toHaveAttribute("inert");
+    expect(page).toHaveAttribute("aria-hidden", "true");
+    expect(trigger).toHaveFocus();
+    slides.finish();
+    expect(page).not.toBeInTheDocument();
+    expectAtRest("chat");
+  });
+
+  it("slides a Settings page over the list and off it", async () => {
+    const { user } = setUp();
+    await user.click(phoneButton("Settings"));
+    const settings = await phoneSettings();
+    expect(slides.playing()).toEqual([]);
+    const entry = within(settings).getByRole("button", { name: "Devices" });
+    await user.click(entry);
+    const back = within(settings).getByRole("button", {
+      name: "Back to settings",
+    });
+    const page = back.closest('[data-slot="settings-detail"]');
+    if (page === null) throw new Error("the page has no pane");
+    expect(slides.of(page)?.from).toBe("translate3d(100%, 0px, 0px)");
+    slides.finish();
+    expect(slides.playing()).toEqual([]);
+
+    await user.click(back);
+    expect(slides.of(page)?.to).toBe("translate3d(100%, 0px, 0px)");
+    expect(page).toHaveAttribute("aria-hidden", "true");
+    expect(entry).toHaveFocus();
+    slides.finish();
+    expect(slides.playing()).toEqual([]);
+    expect(page).not.toHaveAttribute("data-edge-back");
   });
 });
 

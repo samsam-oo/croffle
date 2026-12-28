@@ -25,7 +25,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import type { Bot, Engine, ModelOverride } from "../connection";
+import type { Bot, Engine, ModelOverride, PendingSend } from "../connection";
 import { haptic } from "../../ios";
 import {
   Button,
@@ -151,6 +151,12 @@ export interface ComposerHandle {
    * size limit. Does nothing while the draft's images are being sent.
    */
   quote(text: string): void;
+  /**
+   * Puts a message that was not sent back before the draft, its images too,
+   * and focuses the field after its text. False, with nothing changed, while
+   * the draft's images are being sent.
+   */
+  restore(message: Pick<PendingSend, "text" | "images">): boolean;
 }
 
 /**
@@ -201,7 +207,8 @@ export interface ComposerHandle {
  * another chat; meanwhile the draft is fixed, and a failure keeps all of it.
  * A node command takes none.
  * With `onSend`, the draft of a chat that does not exist yet goes there
- * instead of to the engine, and stays in the field, fixed while `sending`.
+ * instead of to the engine. While `sending` the field is empty and fixed; the
+ * draft is back in it afterwards, unless it was sent.
  * `large` gives the field a row of its own and room to write, and problems a
  * line of their own above it, clear of what stands above the form.
  */
@@ -320,6 +327,9 @@ export function Composer({
   const hasImages = images.length > 0;
   const takesImages = engine.uploadImage !== undefined;
   const busy = sending || attached.sending;
+  // The message shows above already, but its draft is kept until it is sent.
+  const handed = sending && onSend !== undefined;
+  const showsImages = hasImages && !handed;
   const [draft, setDraft] = useState<Draft>(() => ({
     sessionId: bot.sessionId,
     // Design preview only: the first bot starts with a multi-line draft.
@@ -512,35 +522,52 @@ export function Composer({
   // connection strip at the top already shows, stay for assistive technology.
   const quiet = !invalid && !failed && !command && !refusedImages && !alerting;
 
-  // Quoted first, so a quote never becomes part of a command in the draft.
-  useImperativeHandle(
-    ref,
-    () => ({
-      quote(quoted) {
-        const { sending: fixed, sent: now } = attachments.get(bot.sessionId);
-        if (fixed) {
-          return;
-        }
-        const prefix = blockquote(quoted);
-        // Committed now, so the caret can be placed in the new text.
-        flushSync(() => {
-          setDraft((current) => ({
+  useImperativeHandle(ref, () => {
+    /** Puts text before the draft and the caret after it, unless fixed. */
+    const prepend = (textBefore: (draft: string) => string): boolean => {
+      const { sending: fixed, sent: now } = attachments.get(bot.sessionId);
+      if (fixed) {
+        return false;
+      }
+      let caret = 0;
+      // Committed now, so the caret can be placed in the new text.
+      flushSync(() => {
+        setDraft((current) => {
+          const old = textOf(current, bot.sessionId, now, participants, drafts);
+          const prefix = textBefore(old);
+          caret = prefix.length;
+          return {
             sessionId: bot.sessionId,
-            text:
-              prefix +
-              textOf(current, bot.sessionId, now, participants, drafts),
+            text: prefix + old,
             participants,
             sent: now,
-          }));
-          clearProblem();
-          setTools(null);
+          };
         });
-        field.current?.focus();
-        field.current?.setSelectionRange(prefix.length, prefix.length);
+        clearProblem();
+        setTools(null);
+      });
+      field.current?.focus();
+      field.current?.setSelectionRange(caret, caret);
+      return true;
+    };
+    return {
+      // Quoted first, so a quote never becomes part of a command in the draft.
+      quote(quoted) {
+        prepend(() => blockquote(quoted));
       },
-    }),
-    [attachments, bot.sessionId, clearProblem, drafts, participants],
-  );
+      restore({ text: returned, images: pictures }) {
+        const restored = prepend(
+          (old) =>
+            shownMentions(returned, participants) +
+            (returned === "" || old === "" ? "" : "\n\n"),
+        );
+        if (restored && pictures.length > 0) {
+          attachments.restore(bot.sessionId, pictures);
+        }
+        return restored;
+      },
+    };
+  }, [attachments, bot.sessionId, clearProblem, drafts, participants]);
 
   // A completion edits the draft and places the caret without submitting.
   const complete = (next: string, caret: number) => {
@@ -632,7 +659,7 @@ export function Composer({
       setFailed(false);
       setTools(null);
       void attachments.send(sessionId, uploadImage, (ids) => {
-        const taken = engine.send(sessionId, body, override, ids);
+        const taken = engine.send(sessionId, body, override, ids, images);
         if (taken) {
           haptic("impact");
         }
@@ -866,7 +893,7 @@ export function Composer({
           relative mx-auto flex w-full thread-width flex-col gap-2
           chat-flat:flex-row chat-flat:flex-wrap chat-flat:items-end
         `,
-        hasImages && "composer-images",
+        showsImages && "composer-images",
         stacked && modelShown && "pointer-coarse:max-sm:composer-stacked",
         direct && "composer-narrow:composer-stacked",
       )}
@@ -902,7 +929,7 @@ export function Composer({
               "pointer-coarse:max-sm:gap-y-1 pointer-coarse:max-sm:pt-1",
           )}
         >
-          {hasImages ? (
+          {showsImages ? (
             <>
               <AttachmentStrip
                 images={images}
@@ -939,17 +966,17 @@ export function Composer({
                   new-chat-row:basis-0
                 `
                 : stacked
-                  ? hasImages
+                  ? showsImages
                     ? "pointer-coarse:max-sm:composer-strip-field"
                     : "pointer-coarse:max-sm:basis-full"
-                  : hasImages
+                  : showsImages
                     ? "composer-narrow:composer-strip-field"
                     : "composer-narrow:basis-full",
             )}
           >
             {participants === undefined ? null : (
               <MentionBackdrop
-                text={text}
+                text={handed ? "" : text}
                 participants={participants}
                 field={field}
               />
@@ -986,7 +1013,7 @@ export function Composer({
               rows={large ? 3 : 1}
               maxLength={MAX_MESSAGE_BYTES + text.length - message.length}
               enterKeyHint="send"
-              value={text}
+              value={handed ? "" : text}
               onCompositionStart={() => {
                 setComposing(true);
                 const ime = composition.current;

@@ -77,6 +77,7 @@ export function DevicesPage({
       <DevicesList {...deviceProps} id="devices" />
       {typeof pairing === "object" && pairing !== null && me !== undefined ? (
         <ConnectionDialog
+          instant
           title="Private QR code and link"
           description="Sign in to your account on another device."
           action={null}

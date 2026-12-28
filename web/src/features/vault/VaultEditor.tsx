@@ -303,6 +303,7 @@ export function VaultEditor({
   };
   return (
     <ConnectionDialog
+      instant
       title={title}
       description="Changes apply when saved."
       action={

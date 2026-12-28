@@ -25,7 +25,13 @@ import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { BotAvatar } from "../bots/BotAvatar";
 import { PNG } from "../../test/socket";
 import { Input } from "../../ui";
-import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
+import type {
+  Bot,
+  ChatEvent,
+  ChatRoom,
+  Engine,
+  PendingSend,
+} from "../connection";
 import { navigate } from "../shell/navigation";
 import { Conversation } from "./Conversation";
 
@@ -4776,5 +4782,156 @@ describe("Long press on a message", () => {
     expect(selected).toEqual([linkTo(10n, question.cursor)]);
     expect(screen.getByText("Copied.")).toBeInTheDocument();
     expect(menu()).toBeNull();
+  });
+});
+
+describe("Conversation with messages on their way", () => {
+  const FIRST = 2n ** 62n;
+
+  function message(id: bigint, fields: Partial<PendingSend> = {}): PendingSend {
+    return {
+      id: FIRST + id,
+      sessionId: bot.sessionId,
+      text: "hello",
+      images: [],
+      imageCount: 0,
+      sentAtMs: Date.now(),
+      state: "sending",
+      problem: null,
+      ...fields,
+    };
+  }
+
+  /** A chat whose engine then changes as `next` says. */
+  function chat(overrides: Partial<Engine> = {}) {
+    let engine = engineWith({
+      events: [event("user", { text: "before" })],
+      retrySend: vi.fn(() => Promise.resolve(true)),
+      discardSend: vi.fn(),
+      ...overrides,
+    });
+    let shown = bot;
+    const view = () => <Conversation engine={engine} bot={shown} />;
+    const { rerender } = render(view());
+    return {
+      engine,
+      next: (patch: Partial<Engine>, to: Bot = shown) => {
+        engine = { ...engine, ...patch };
+        shown = to;
+        rerender(view());
+      },
+      events: () => engine.events,
+    };
+  }
+
+  /** The box of the message `text` that moves as it arrives. */
+  const moving = (text: string) => bubble(text).parentElement;
+
+  it("shows one at once and goes on with the same bubble once it is confirmed", () => {
+    const { next, events } = chat();
+    const sent = message(1n);
+    next({ pending: [sent] });
+    const before = bubble("hello");
+    const box = moving("hello");
+    expect(box).toHaveClass("lg:animate-rise-in");
+    expect(entries()).toHaveLength(2);
+    const { className } = before;
+    const motion = box?.className ?? "";
+    document.getSelection()?.selectAllChildren(before);
+
+    const stored = event("user", { text: "hello" });
+    next({
+      events: [...events(), stored],
+      pending: [],
+      confirmed: new Map([[String(stored.cursor), String(sent.id)]]),
+    });
+    expect(bubble("hello")).toBe(before);
+    expect(before).toHaveClass(className, { exact: true });
+    expect(entries()).toHaveLength(2);
+    // An animation starts over only with a new element or class.
+    expect(moving("hello")).toBe(box);
+    expect(box).toHaveClass(motion, { exact: true });
+    expect(document.getSelection()?.toString()).toBe("hello");
+  });
+
+  it("looks sent until it takes long, then says so quietly", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { next } = chat();
+    next({ pending: [message(1n)] });
+    expect(within(log()).queryByText("Sending…")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(within(log()).getByText("Sending…")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers to send a failed one again, to edit it after all, or to drop it", async () => {
+    const user = userEvent.setup();
+    const { engine, next } = chat();
+    const failed = message(1n, { state: "failed", problem: "It broke." });
+    next({ pending: [failed] });
+    expect(within(log()).getByRole("alert")).toHaveTextContent(
+      "Not sent. It broke.",
+    );
+    const press = (name: string) =>
+      user.click(within(log()).getByRole("button", { name }));
+    await press("Retry");
+    expect(engine.retrySend).toHaveBeenCalledExactlyOnceWith(failed.id);
+    expect(log()).toHaveFocus();
+    await press("Discard");
+    expect(engine.discardSend).toHaveBeenCalledExactlyOnceWith(failed.id);
+
+    const field = screen.getByRole("textbox", { name: "Message" });
+    await user.type(field, "newer");
+    await press("Edit in the message field");
+    expect(field).toHaveValue("hello\n\nnewer");
+    expect(field).toHaveFocus();
+    expect(engine.discardSend).toHaveBeenCalledTimes(2);
+    expect(engine.send).not.toHaveBeenCalled();
+
+    next({ status: "offline" });
+    expect(within(log()).getByRole("button", { name: "Retry" })).toBeDisabled();
+  });
+
+  it("stays with its chat, and does not arrive again on the way back", () => {
+    const { next } = chat();
+    next({ pending: [message(1n)] });
+    next({}, { ...bot, sessionId: 77n });
+    expect(within(log()).queryByText("hello")).toBeNull();
+    next({}, bot);
+    expect(moving("hello")).not.toHaveClass("lg:animate-rise-in");
+  });
+
+  it("shows its own images and loads none of them once it is confirmed", () => {
+    const load = vi.fn(() => new Promise<Response>(() => undefined));
+    vi.stubGlobal("fetch", load);
+    const url = "data:image/png;base64,YQ==";
+    const { next, events } = chat({ key: "ab" });
+    const sent = message(1n, {
+      text: "",
+      images: [{ image: new Blob(["a"]), url }],
+      imageCount: 1,
+    });
+    const picture = () => log().querySelector("img");
+    next({ pending: [sent] });
+    const shown = picture();
+    expect(shown).toHaveAttribute("src", url);
+    const stored = event("user", { imageCount: 1 });
+    next({
+      events: [...events(), stored],
+      pending: [],
+      confirmed: new Map([[String(stored.cursor), String(sent.id)]]),
+    });
+    expect(picture()).toBe(shown);
+    expect(shown).toHaveAttribute("src", url);
+    expect(
+      load.mock.calls.filter(([path]: unknown[]) =>
+        String(path).startsWith("/api/chat/images"),
+      ),
+    ).toEqual([]);
   });
 });

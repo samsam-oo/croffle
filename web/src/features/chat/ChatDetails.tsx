@@ -9,8 +9,22 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { Badge, Button, cn, composes, modalOpen, useEdgeBack } from "../../ui";
-import { useChatDetailsHistory, usePageRevealed } from "../shell/navigation";
+import {
+  Badge,
+  Button,
+  cn,
+  composes,
+  modalOpen,
+  useEdgeBack,
+  usePaneSlide,
+  usePaneStep,
+  type PaneSlide,
+} from "../../ui";
+import {
+  useChatDetailsHistory,
+  usePageRevealed,
+  usePageShown,
+} from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { PlainText } from "./PlainText";
 
@@ -96,61 +110,116 @@ export function DetailMember({
   );
 }
 
-/** A page over the still-mounted conversation, not a dialog over the workspace. */
-export function ChatDetails({
-  title,
-  avatar,
-  summary,
-  children,
-  onBack,
-  returnFocus,
-}: {
+interface DetailsProps {
   readonly title: string;
   readonly avatar: ReactNode;
   readonly summary: ReactNode;
   readonly children: ReactNode;
   readonly onBack: () => void;
   readonly returnFocus: RefObject<HTMLButtonElement | null>;
+}
+
+/**
+ * A page over the still-mounted conversation, not a dialog over the
+ * workspace. That is what comes right before it, a box or `contents`. On a
+ * narrow screen it stays mounted, inert, until it has slid off.
+ */
+export function ChatDetails({
+  open,
+  ...props
+}: DetailsProps & { readonly open: boolean }) {
+  const wide = useWide();
+  const shown = usePageShown();
+  // The browser goes back a little after a finger has moved the page off.
+  const [swiped, setSwiped] = useState(false);
+  if (swiped && !open) setSwiped(false);
+  const { slide, leaving, end } = usePaneStep(open, !wide && !shown && !swiped);
+  if (!open && !leaving) return null;
+  return (
+    <DetailsPage
+      {...props}
+      wide={wide}
+      slide={slide}
+      leaving={leaving}
+      swiped={swiped}
+      onSwiped={() => {
+        setSwiped(true);
+      }}
+      onSlideEnd={end}
+    />
+  );
+}
+
+/** The boxes of the conversation, under the page. */
+function boxesUnder(page: HTMLElement | null): HTMLElement[] {
+  const under = page?.previousElementSibling;
+  if (!(under instanceof HTMLElement)) return [];
+  return getComputedStyle(under).display === "contents"
+    ? [...under.children].filter((child) => child instanceof HTMLElement)
+    : [under];
+}
+
+function DetailsPage({
+  title,
+  avatar,
+  summary,
+  children,
+  onBack,
+  returnFocus,
+  wide,
+  slide,
+  leaving,
+  swiped,
+  onSwiped,
+  onSlideEnd,
+}: DetailsProps & {
+  readonly wide: boolean;
+  readonly slide: PaneSlide | null;
+  readonly leaving: boolean;
+  readonly swiped: boolean;
+  readonly onSwiped: () => void;
+  readonly onSlideEnd: () => void;
 }) {
   const page = useRef<HTMLElement>(null);
   const back = useRef<HTMLButtonElement>(null);
-  const wide = useWide();
   const revealed = usePageRevealed();
-  const [entrance] = useState(
-    revealed
-      ? null
-      : wide
-        ? "motion-safe:animate-fade-in"
-        : "motion-safe:animate-pane-in",
+  const [fades] = useState(wide && !revealed);
+  const beneath = () => boxesUnder(page.current);
+  usePaneSlide(page, beneath, slide, onSlideEnd);
+  useEdgeBack(
+    page,
+    !wide && !leaving && !swiped,
+    () => {
+      // Don't snap back into view while waiting for the browser to go back.
+      flushSync(onSwiped);
+      onBack();
+    },
+    beneath,
   );
-  const [leaving, setLeaving] = useState(false);
-  useEdgeBack(page, !wide && !leaving, () => {
-    // Don't snap back into view while waiting for the browser to go back.
-    flushSync(() => {
-      setLeaving(true);
-    });
-    onBack();
-  });
 
   useLayoutEffect(() => {
     back.current?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
+    if (leaving) return;
     const trigger = returnFocus.current;
     const address = window.location.href;
+    const section = page.current;
     return () => {
       // The conversation is no longer inert. Never take focus from a new page.
+      const focused = document.activeElement;
       if (
         window.location.href === address &&
-        document.activeElement === document.body
+        (focused === document.body || section?.contains(focused) === true)
       ) {
         trigger?.focus({ preventScroll: true });
       }
     };
-  }, [returnFocus]);
+  }, [returnFocus, leaving]);
 
   // Handle Escape before it can stop a reply in the underlying composer.
   useEffect(() => {
+    if (leaving) return;
     const keyDown = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
@@ -174,12 +243,14 @@ export function ChatDetails({
     return () => {
       document.removeEventListener("keydown", keyDown);
     };
-  }, [onBack]);
+  }, [onBack, leaving]);
 
   return (
     <section
       ref={page}
-      hidden={leaving}
+      hidden={swiped}
+      inert={leaving}
+      aria-hidden={leaving || undefined}
       aria-label="Chat details"
       className={cn(
         `
@@ -188,7 +259,7 @@ export function ChatDetails({
           data-edge-back:shadow-md
           max-lg:detail-edges max-lg:edge-top max-lg:edge-right max-lg:edge-left
         `,
-        entrance,
+        fades && "motion-safe:animate-fade-in",
       )}
     >
       <header

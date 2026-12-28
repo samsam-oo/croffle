@@ -2420,6 +2420,32 @@ describe("connected accounts", () => {
     expect(sent("replace_key")).toHaveLength(2);
   });
 
+  it("says that the accounts load until they are there", async () => {
+    engine.accounts = [account(1, "Work")];
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    vi.mocked(fetch).mockImplementationOnce(async (path, init) => {
+      await held;
+      return handle(path as string, init ?? {});
+    });
+    render(<Page />);
+    const apps = screen.getByRole("region", { name: "Apps" });
+    expect(apps).toHaveAttribute("aria-busy", "true");
+    expect(within(apps).getByText("Loading the integrations…")).toHaveAttribute(
+      "role",
+      "status",
+    );
+
+    answer();
+    expect(await row("Gmail · Work")).toBeInTheDocument();
+    expect(apps).not.toHaveAttribute("aria-busy");
+    expect(
+      within(apps).queryByText("Loading the integrations…"),
+    ).not.toBeInTheDocument();
+  });
+
   it("follows another device and keeps the last list through an outage", async () => {
     const user = setup();
     const { rerender } = render(<Page />);

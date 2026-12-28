@@ -40,6 +40,7 @@ import {
   shortcutAria,
   shortcutLabel,
   Tooltip,
+  useHeld,
   usePhoneLayout,
   useWorkspaceShortcut,
   type SettingsShellItem,
@@ -417,6 +418,8 @@ const BOT_ITEMS: readonly SettingsShellItem[] = [
 const LIST = "list";
 /** Comes before the ID of a setting in the address of a page's setting. */
 const ITEMS = "items";
+/** The pages that take or show secrets themselves, not in a dialog. */
+const SECRET_PAGES: readonly string[] = ["vault", "integrations", CHANNELS_ID];
 const NO_BOT_ENTRIES = [] as const;
 
 /** Each former standalone page had exactly one searchable setting. */
@@ -696,6 +699,8 @@ export function SettingsDialog({
   // Keep this opening's stores and route but never stack two modal focus traps.
   const profiles = useContext(ProfileContext);
   const visible = open && (profiles === null || profiles.active === null);
+  /** The page shown, also of the window that has just closed. */
+  const shownSection = useHeld(place?.section, !visible);
   const [wasOpen, setWasOpen] = useState(open);
   /**
    * What the AI pages of this opening loaded, so moving between pages does
@@ -971,7 +976,7 @@ export function SettingsDialog({
         );
       case "integrations":
         return (
-          <SettingsPage title="Integrations">
+          <SettingsPage title="Integrations" inOrder>
             <McpPage
               engineKey={engineKey}
               nodes={nodesEngine.nodes}
@@ -1015,6 +1020,9 @@ export function SettingsDialog({
   return (
     <Dialog
       open={!mobile && visible}
+      // Narrower, the same Settings go on in a tab at once. A page with
+      // secrets clears them at once.
+      instant={mobile || SECRET_PAGES.includes(shownSection ?? "")}
       onOpenChange={(next) => {
         navigate("settings", next ? LIST : null);
       }}

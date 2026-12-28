@@ -327,31 +327,29 @@ export function ProfileEditor({
           </Button>
         </div>
       </div>
-      {discard && (
-        <Dialog open onOpenChange={setDiscard}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Discard changes?</DialogTitle>
-              <DialogDescription>
-                Changes to this bot’s profile haven’t been saved.
-              </DialogDescription>
-            </DialogHeader>
-            <DialogFooter>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setDiscard(false);
-                }}
-              >
-                Keep editing
-              </Button>
-              <Button variant="destructive" onClick={onCancel}>
-                Discard changes
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
+      <Dialog open={discard} onOpenChange={setDiscard}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Discard changes?</DialogTitle>
+            <DialogDescription>
+              Changes to this bot’s profile haven’t been saved.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setDiscard(false);
+              }}
+            >
+              Keep editing
+            </Button>
+            <Button variant="destructive" onClick={onCancel}>
+              Discard changes
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </form>
   );
 }

@@ -12,6 +12,7 @@ import {
   buildTimeline,
   openReplies,
   openReply,
+  Timeline,
   type Item,
 } from "./timeline";
 
@@ -60,7 +61,16 @@ function shown(items: readonly Item[]) {
   });
 }
 
-const timeline = (events: readonly Event[]) => buildTimeline(events, SESSION);
+/** The timeline of `events`, the same read one by one as all at once. */
+const timeline = (events: readonly Event[]) => {
+  const items = buildTimeline(events, SESSION);
+  const grown = new Timeline();
+  for (let end = 1; end < events.length; end += 1) {
+    grown.of(events.slice(0, end), SESSION);
+  }
+  expect(grown.of(events, SESSION)).toStrictEqual(items);
+  return items;
+};
 
 /** The log as the client keeps it once `ending` completes the turn. */
 const compacted = (events: readonly Event[], ending: Event) => {

@@ -12,6 +12,7 @@ import { flushSync } from "react-dom";
 
 import { Badge, Button, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { EndFollower } from "../chat/followEnd";
 import { PlainText } from "../chat/PlainText";
 import { reveal } from "../chat/text";
 import { glideThread } from "../chat/threadGlide";
@@ -257,10 +258,83 @@ type MessagesProps = Controls & {
 
 const SEND_IN = "max-lg:animate-send-in";
 
-interface Outgoing {
-  index: number;
-  readonly text: string;
-  complete: boolean;
+type SendAction = Extract<Action, { op: "send" }>;
+
+/** A post of mine shown before the room has it. */
+interface Sent {
+  /** Names it in the list, also once it has an ID. */
+  readonly key: string;
+  readonly action: SendAction;
+  /** How many posts the room had: its own comes after them. */
+  readonly after: number;
+}
+
+/** Whether `message` is a post I wrote as `text`, not a reply or my bot's. */
+function isMine(message: Message, me: string, text: string) {
+  return (
+    message.author === me &&
+    !message.via_bot &&
+    message.kind === "message" &&
+    message.reply_to === null &&
+    message.text === text
+  );
+}
+
+/** What the room will hold for `sent`: a post, or a question to each target. */
+function provisional({ key, action }: Sent, me: string): Message[] {
+  const post = {
+    id: key,
+    author: me,
+    kind: "message" as const,
+    target: action.target,
+    ...(action.target_bot === undefined
+      ? {}
+      : { target_bot: action.target_bot }),
+    reply_to: null,
+    text: action.text,
+    via_bot: false,
+  };
+  return (
+    action.targets?.map(({ user, bot_id: bot }, index) => ({
+      ...post,
+      id: index === 0 ? key : `${key}:${String(index)}`,
+      batch: key,
+      target: user,
+      ...(bot === undefined ? {} : { target_bot: bot }),
+    })) ?? [post]
+  );
+}
+
+/**
+ * The room's posts with those `sent` it does not have yet at the end. The
+ * first post of mine with the same text after it was sent takes its place,
+ * and its key, so it shows once and stays the same element.
+ */
+function withSent(
+  messages: readonly Message[],
+  sent: readonly Sent[],
+  me: string,
+) {
+  const keys = new Map<string, string>();
+  const shown = [...messages];
+  for (const entry of sent) {
+    const post = messages.find(
+      (message, index) =>
+        index >= entry.after &&
+        !keys.has(message.id) &&
+        isMine(message, me, entry.action.text),
+    );
+    if (post === undefined) {
+      shown.push(...provisional(entry, me));
+      continue;
+    }
+    keys.set(post.id, entry.key);
+    // The rest of a question to several is part of the same post.
+    if (post.batch !== undefined)
+      for (const { id, batch } of messages)
+        if (batch === post.batch && id !== post.id) keys.set(id, id);
+  }
+  return { messages: shown, keys };
 }
 
 // Clip the moving stack, not the scrollport: its translation must never add
@@ -291,18 +365,24 @@ function Timeline({
   busy,
   target,
   peers,
+  sent: outbox,
   outgoingRef,
   mentionRef,
 }: MessagesProps & {
-  readonly outgoingRef: RefObject<Outgoing | null>;
+  readonly sent: readonly Sent[];
+  readonly outgoingRef: RefObject<string | null>;
   readonly mentionRef: RefObject<MentionHandle | null> | null;
 }) {
-  const { messages, members, status, direct } = local.room;
+  const { members, status, direct } = local.room;
+  const { messages, keys } = withSent(local.room.messages, outbox, local.me);
   const participants = chatParticipants(local);
   const multiple = direct && participants.length > 1;
   const oneToOne = direct && !multiple;
   const log = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const [follower] = useState(() => new EndFollower());
+  const lastTop = useRef(0);
+  const opened = useRef(false);
   const post = useRef<HTMLElement>(null);
   const reached = useRef<string | null>(null);
   const pushed = useRef(0);
@@ -333,6 +413,13 @@ function Timeline({
     };
   }, [outgoingRef, visible]);
 
+  useLayoutEffect(
+    () => () => {
+      follower.reset();
+    },
+    [follower],
+  );
+
   useLayoutEffect(() => {
     const list = log.current;
     if (list === null) return;
@@ -341,71 +428,64 @@ function Timeline({
     if (target !== reached.current && post.current !== null) {
       reached.current = target;
       following.current = false;
+      follower.reset();
       post.current.focus({ preventScroll: true });
       if (typeof post.current.scrollIntoView === "function")
         post.current.scrollIntoView({ block: "center" });
     } else if (following.current) {
       const sending = outgoingRef.current !== null;
       const before = sending ? list.scrollTop : 0;
-      list.scrollTop = list.scrollHeight;
+      // A post that comes in moves the thread up to it. The first ones are
+      // just there, and what was sent has a motion of its own.
+      follower.follow(list, opened.current && !sending, () => {
+        lastTop.current = list.scrollTop;
+      });
+      lastTop.current = list.scrollTop;
       if (sending) pushed.current = list.scrollTop - before;
     }
-  }, [messages.length, target, outgoingRef]);
+    opened.current = true;
+  }, [messages.length, target, outgoingRef, follower]);
 
-  // The send refresh can include other posts before the question or replies
-  // after it. Look only at new rows while the write is live, including its
-  // final commit, even when that refresh found no change.
+  // Only as it first shows: neither its confirmation nor a later poll moves
+  // it again.
   useLayoutEffect(() => {
     const sent = outgoingRef.current;
-    if (!sent) return;
-    if (sent.complete) outgoingRef.current = null;
-    for (let index = sent.index; index < messages.length; index++) {
-      const message = messages[index];
-      if (
-        message?.author !== local.me ||
-        message.via_bot ||
-        message.kind !== "message" ||
-        message.reply_to !== null ||
-        message.text !== sent.text
-      )
-        continue;
-
-      outgoingRef.current = null;
-      if (
-        !visible ||
-        document.hidden ||
-        !following.current ||
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      )
-        return;
-
-      const bubble = log.current?.querySelector<HTMLParagraphElement>(
-        `[data-post="${String(index)}"]`,
-      );
-      const article = bubble?.closest("article");
-      if (!bubble || !article?.parentElement) return;
-      // A resize or a change in motion preference can cancel the animation
-      // without an animationend. Neither should leave it armed for replay.
-      const finish = (event?: Event) => {
-        if (event && event.target !== bubble) return;
-        bubble.removeEventListener("animationend", finish);
-        bubble.removeEventListener("animationcancel", finish);
-        bubble.classList.remove(SEND_IN);
-        if (finishSend.current === finish) finishSend.current = null;
-      };
-      finishSend.current = finish;
-      bubble.addEventListener("animationend", finish);
-      bubble.addEventListener("animationcancel", finish);
-      bubble.classList.add(SEND_IN);
-      if (pushed.current > 0)
-        glide.current = glideThread(
-          article.parentElement,
-          article,
-          pushed.current,
-        );
+    if (sent === null) return;
+    outgoingRef.current = null;
+    const index = messages.findIndex(({ id }) => id === sent);
+    if (
+      index === -1 ||
+      !visible ||
+      document.hidden ||
+      !following.current ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
       return;
-    }
-    sent.index = messages.length;
+
+    const bubble = log.current?.querySelector<HTMLParagraphElement>(
+      `[data-post="${String(index)}"]`,
+    );
+    const article = bubble?.closest("article");
+    if (!bubble || !article?.parentElement) return;
+    // A resize or a change in motion preference can cancel the animation
+    // without an animationend. Neither should leave it armed for replay.
+    const finish = (event?: Event) => {
+      if (event && event.target !== bubble) return;
+      bubble.removeEventListener("animationend", finish);
+      bubble.removeEventListener("animationcancel", finish);
+      bubble.classList.remove(SEND_IN);
+      if (finishSend.current === finish) finishSend.current = null;
+    };
+    finishSend.current = finish;
+    bubble.addEventListener("animationend", finish);
+    bubble.addEventListener("animationcancel", finish);
+    bubble.classList.add(SEND_IN);
+    if (pushed.current > 0)
+      glide.current = glideThread(
+        article.parentElement,
+        article,
+        pushed.current,
+      );
   });
 
   const { questions, answered } = threads(messages);
@@ -422,11 +502,15 @@ function Timeline({
         sm:px-6
       "
       onScroll={({ currentTarget }) => {
+        // On its way to a new post, the thread is still at its end.
+        if (follower.holds(currentTarget)) return;
+        const { scrollTop } = currentTarget;
+        follower.giveWay(scrollTop - lastTop.current);
+        lastTop.current = scrollTop;
         following.current =
-          currentTarget.scrollHeight -
-            currentTarget.scrollTop -
-            currentTarget.clientHeight <
-          24;
+          !follower.turned &&
+          currentTarget.scrollHeight - scrollTop - currentTarget.clientHeight <
+            24;
       }}
     >
       <Thread>
@@ -488,7 +572,7 @@ function Timeline({
               : label(name);
           return (
             <article
-              key={message.id}
+              key={keys.get(message.id) ?? message.id}
               ref={linked ? post : undefined}
               tabIndex={linked ? -1 : undefined}
               aria-label={sender}
@@ -623,6 +707,9 @@ function Timeline({
                 >
                   <PostText text={message.text} />
                 </p>
+                {outbox.some(({ key }) => key === message.id) ? (
+                  <span className="sr-only">Sending</span>
+                ) : null}
                 {status === "active" && question !== undefined
                   ? group.map((item) =>
                       answered.has(item.id) ? null : (
@@ -781,19 +868,19 @@ function Messages({ local, run, busy, target, peers }: MessagesProps) {
   const mentionRef = useRef<MentionHandle>(null);
   const [brief, setBrief] = useState<Brief | null>(null);
   const [draftKey, setDraftKey] = useState(0);
-  const outgoingRef = useRef<Outgoing | null>(null);
-  async function publish(action: Extract<Action, { op: "send" }>) {
-    const sent = {
-      index: local.room.messages.length,
-      text: action.text,
-      complete: false,
-    };
-    outgoingRef.current = sent;
+  const outgoingRef = useRef<string | null>(null);
+  const posted = useRef(0);
+  const [outbox, setOutbox] = useState<readonly Sent[]>([]);
+  async function publish(action: SendAction) {
+    posted.current += 1;
+    const key = `sent:${String(posted.current)}`;
+    const entry = { key, action, after: local.room.messages.length };
+    outgoingRef.current = key;
+    setOutbox((current) => [...current, entry]);
     try {
       await run(action);
-      sent.complete = true;
     } catch (error) {
-      outgoingRef.current = null;
+      setOutbox((current) => current.filter((other) => other !== entry));
       throw error;
     }
   }
@@ -804,6 +891,7 @@ function Messages({ local, run, busy, target, peers }: MessagesProps) {
       busy={busy}
       run={run}
       target={target}
+      sent={outbox}
       outgoingRef={outgoingRef}
       mentionRef={status === "active" && !soleBot && !brief ? mentionRef : null}
     />

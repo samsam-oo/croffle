@@ -6,6 +6,7 @@
  */
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
+import { useDialogLeaving, useHeld } from "../../ui";
 import {
   currentRoute,
   navigate,
@@ -127,9 +128,14 @@ export interface SettingsDetail {
   ) => void;
 }
 
+/** The settings page open. One in a window on its way out keeps the last. */
+function useSettingsRoute(): string | null {
+  return useHeld(useRouteParam("settings"), useDialogLeaving());
+}
+
 /** What the address opens on the page of `section`, also after Back. */
 export function useSettingsDetail(section: string): SettingsDetail {
-  const route = useRouteParam("settings");
+  const route = useSettingsRoute();
   const parsed = route === null ? null : parseSettingsDetail(route);
   const detail = parsed?.section === section ? parsed : null;
   const show = useCallback<SettingsDetail["show"]>(
@@ -189,7 +195,7 @@ export interface SettingsSheet extends SettingsDetail {
 
 /** `useSettingsDetail` for a page that shows its details in dialogs. */
 export function useSettingsSheet(section: string): SettingsSheet {
-  const route = useRouteParam("settings");
+  const route = useSettingsRoute();
   const { id, view, show: showDetail } = useSettingsDetail(section);
   /** Tells this mount from others, also from one before a reload. */
   const [mount] = useState(() =>

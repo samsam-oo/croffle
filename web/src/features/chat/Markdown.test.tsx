@@ -50,6 +50,40 @@ describe("Markdown while revealed", () => {
     },
   );
 
+  it.each([
+    ["a line that goes on with the paragraph after all", "one\n#tag\n#2 two"],
+    ["a heading made by the line below it", "one\n\ntwo\n---\nthree"],
+    ["a rule that turns into strong text", "one\n***two***\n\nthree"],
+    ["a list that goes on after a blank line", "- one\n\n  two\n\n- three"],
+    ["a table under a paragraph", "one\n\n| a |\n| - |\n| 1 |\n\ntwo"],
+    ["a fence that is never closed", "one\n\n```\ntwo\n\n# three"],
+    [
+      "a definition of what came before",
+      "[a] and [b]\n\ntwo\nthree\n\n[a]: http://a.b/\n\nc",
+    ],
+    ["indented code after a list", "- one\n\ntwo\n\n    three\n\n    four"],
+  ])("grows into what it is at once with %s", (_name, text) => {
+    // By characters, then again by whole blocks, as a late piece may bring.
+    const whole = Array.from(text.matchAll(/\n\n|$/gu), ({ index }) => index);
+    const { container, rerender } = render(<div />);
+    const lengths = Array.from(text, (_, index) => index + 1).concat(whole);
+    for (const [step, length] of lengths.entries()) {
+      const start = text.slice(0, length);
+      rerender(
+        <>
+          <div>
+            <Markdown text={start} />
+          </div>
+          <div>
+            <Markdown key={step} text={start} />
+          </div>
+        </>,
+      );
+      const [grown, alone] = container.children;
+      expect(grown?.innerHTML).toBe(alone?.innerHTML);
+    }
+  });
+
   it("keeps revealed blocks in place while the rest comes in", () => {
     // Up to the end of "- one", then into "- two".
     const { rerender } = render(<Markdown text={TEXT} length={27} />);

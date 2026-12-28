@@ -1,6 +1,7 @@
 import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
 import { replyHead } from "../connection/replyHead";
 import { actorName } from "../chat/actors";
+import { Kept, sameElements } from "../chat/kept";
 import {
   participantsOf,
   shownMentions,
@@ -17,8 +18,8 @@ import {
 } from "../chat/text";
 import {
   activityOf,
-  buildTimeline,
   openReplies,
+  Timeline,
   type Activity,
   type Item,
 } from "../chat/timeline";
@@ -356,18 +357,87 @@ function latestOf(
   return null;
 }
 
+/** All that the summary of one chat is made from. */
+interface Source {
+  readonly events: readonly ChatEvent[];
+  readonly botId: number;
+  readonly members: readonly number[];
+  readonly lastMessage: ChatRoom["lastMessage"];
+  readonly bots: readonly Bot[];
+  readonly deviceId: bigint;
+}
+
+function sameSource(a: Source, b: Source): boolean {
+  return (
+    a.botId === b.botId &&
+    a.members === b.members &&
+    a.lastMessage === b.lastMessage &&
+    a.bots === b.bots &&
+    a.deviceId === b.deviceId &&
+    sameElements(a.events, b.events)
+  );
+}
+
+interface Made {
+  readonly source: Source;
+  readonly timeline: Timeline;
+  readonly summary: ChatSummary;
+  readonly kept: Kept<ChatSummary>;
+}
+
+/**
+ * The summaries last made. An event makes only its own chat's again, and
+ * while none reads otherwise, as when a long reply goes on past its preview,
+ * all of them stay the same map.
+ */
+export class Summaries {
+  #made: ReadonlyMap<number, Made> = new Map();
+  #shown: ReadonlyMap<number, ChatSummary> = new Map();
+
+  of(
+    sources: ReadonlyMap<number, Source>,
+    make: (id: number, source: Source, timeline: Timeline) => ChatSummary,
+  ): ReadonlyMap<number, ChatSummary> {
+    const made = new Map<number, Made>();
+    const shown = new Map<number, ChatSummary>();
+    let changed = sources.size !== this.#shown.size;
+    for (const [id, source] of sources) {
+      const last = this.#made.get(id);
+      let next = last;
+      if (next === undefined || !sameSource(next.source, source)) {
+        const { timeline, kept } = last ?? {
+          timeline: new Timeline(),
+          kept: new Kept<ChatSummary>(),
+        };
+        const summary = kept.of(make(id, source, timeline));
+        next = { source, timeline, summary, kept };
+      }
+      made.set(id, next);
+      shown.set(id, next.summary);
+      changed ||= next.summary !== last?.summary;
+    }
+    this.#made = made;
+    if (changed) {
+      this.#shown = shown;
+    }
+    return this.#shown;
+  }
+}
+
 /**
  * Summaries of every chat, keyed by chat (session) ID, from one pass over
  * the shared log: events are grouped by session first, so each chat's
  * timeline, state, and preview come from its own events only, never from
  * another chat of the same bot. A chat whose messages are not in the log
- * previews the one the engine lists with it.
+ * previews the one the engine lists with it. With the `last` summaries, only
+ * those whose chat changed are made again.
  */
 export function summarize(
   events: readonly ChatEvent[],
   chats: readonly ChatRoom[],
   bots: readonly Bot[],
   who: Pick<Engine, "deviceId">,
+  last = new Summaries(),
 ): ReadonlyMap<number, ChatSummary> {
   const sessions = new Map<bigint, ChatEvent[]>();
   for (const chat of chats) {
@@ -376,23 +446,35 @@ export function summarize(
   for (const event of events) {
     sessions.get(event.sessionId)?.push(event);
   }
-  const names = botLabels(bots);
-  return new Map(
-    chats.map((chat) => {
-      const sessionId = BigInt(chat.id);
-      const own = sessions.get(sessionId) ?? [];
-      const participants = participantsOf(chat.botId, chat.members, bots);
-      const items = buildTimeline(own, sessionId, participants);
+  const { deviceId } = who;
+  const sources = new Map(
+    chats.map(({ id, botId, members, lastMessage }) => [
+      id,
+      {
+        events: sessions.get(BigInt(id)) ?? [],
+        botId,
+        members,
+        lastMessage,
+        bots,
+        deviceId,
+      },
+    ]),
+  );
+  return last.of(
+    sources,
+    (id, { events: own, botId, members, lastMessage }, timeline) => {
+      const participants = participantsOf(botId, members, bots);
+      const items = timeline.of(own, BigInt(id), participants);
       const speakers: Speakers = {
         who,
         // In a group several bots answer; a reply names the one that spoke.
-        names: participants === undefined ? null : names,
+        names: participants === undefined ? null : botLabels(bots),
         participants,
       };
       const { preview, createdAtMs } =
-        latestOf(own, items, chat.lastMessage, speakers) ??
-        listed(chat.lastMessage, speakers);
-      return [chat.id, { state: stateOf(items), preview, createdAtMs }];
-    }),
+        latestOf(own, items, lastMessage, speakers) ??
+        listed(lastMessage, speakers);
+      return { state: stateOf(items), preview, createdAtMs };
+    },
   );
 }
