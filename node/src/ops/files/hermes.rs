@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use cap_std::fs::File;
 use rusqlite::{
     Connection, Error, ErrorCode, MAIN_DB, Row, Statement, config::DbConfig, limits::Limit,
-    types::ToSqlOutput::Borrowed,
+    serialize::Data, types::ToSqlOutput::Borrowed,
 };
 
 const MAX_CHATS: usize = 512;
@@ -383,10 +383,19 @@ fn compact(source: &Connection, pages: usize, deadline: Instant) -> rusqlite::Re
             "PRAGMA max_page_count = {pages}; CREATE TABLE croffle_preview_truncated(omitted);"
         ))?;
     }
+    // Cached source pages can keep the allocator from returning the memory
+    // of `output` once it is dropped below.
+    source.execute_batch("PRAGMA shrink_memory")?;
     let image = output.serialize(MAIN_DB)?;
     if image.len() > MAX_BYTES {
         return Err(Error::InvalidQuery);
     }
+    let image = match image {
+        Data::Owned(image) => image,
+        Data::Shared(image) => return Ok(image.to_vec()),
+    };
+    // The image is already a full copy; free the database before the next one.
+    drop(output);
     Ok(image.to_vec())
 }
 
