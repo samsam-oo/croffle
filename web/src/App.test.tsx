@@ -5544,6 +5544,24 @@ describe("the page in the address", () => {
     expect(pushed).toHaveBeenCalledTimes(2);
   });
 
+  it("leaves a deleted bot's open group without opening another conversation", async () => {
+    const user = userEvent.setup();
+    fake.set(makeEngine({ tree: TEAM_TREE }));
+    openAt("/chats/12");
+    await user.type(messageField(), "kept");
+    await user.click(chatRow("Inbox, Research", "Planning"));
+    await user.type(messageField(), "only for the group");
+    update({
+      bots: [{ id: 2, name: "Inbox", sessionId: 12n }],
+      tree: { folders: [], chats: [room(12, 2, "General", { activity: 1 })] },
+    });
+    expect(address()).toBe("/chats");
+    expect(openRows()).toEqual([]);
+    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+    await user.click(chatRow("Inbox", "General"));
+    expect(messageField()).toHaveValue("kept");
+  });
+
   it("opens the new chat over a used one, then names the chat it creates", async () => {
     const user = userEvent.setup();
     const pushed = vi.spyOn(window.history, "pushState");
@@ -5950,6 +5968,41 @@ describe("the page in the address", () => {
       expect(recipients("Inbox")).toBeEnabled();
       expect(address()).toBe("/chats/new?bots=2");
       expect(pushed).not.toHaveBeenCalled();
+    });
+
+    it("keeps a group draft off a different audience after deleting a recipient", async () => {
+      const user = userEvent.setup();
+      openAt("/chats/new?bots=1,2");
+      await user.type(messageField(), "for both");
+      await user.click(chatRow("Research", "Plans"));
+      update({
+        bots: [{ id: 1, name: "Research", sessionId: 11n }],
+        tree: {
+          folders: [],
+          chats: TREE.chats.filter(({ botId }) => botId === 1),
+        },
+      });
+      await startNew(user);
+      expect(unavailable()).toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+      await user.click(
+        screen.getByRole("button", { name: "Choose another bot" }),
+      );
+      expect(recipients("Research")).toBeEnabled();
+      expect(messageField()).toHaveValue("for both");
+    });
+
+    it("does not give the deleted last bot's draft to a later first bot", async () => {
+      const user = userEvent.setup();
+      openAt("/chats/new?bots=1");
+      await user.type(messageField(), "only for Research");
+      update({ bots: [], tree: { chats: [], folders: [] } });
+      expect(
+        screen.getByRole("heading", { name: "No bots yet" }),
+      ).toBeInTheDocument();
+      listBots({ id: 3, name: "Scout", sessionId: 13n });
+      expect(recipients("Scout")).toBeEnabled();
+      expect(messageField()).toHaveValue("");
     });
 
     it("never hands the text to another bot by itself once its bot is gone", async () => {

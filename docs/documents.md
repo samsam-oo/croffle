@@ -78,6 +78,10 @@ In **New chat**, choose **Profile** with just that bot selected, even
 before sending your first message. In Settings → Bots → the bot →
 General, find Profile and choose **Open profile**.
 
+**Delete bot** in General is permanent. It removes all the bot's private
+chats, including archived chats and whole private groups, not the shared
+USER profile. See [scope and retention](security.md#deleting-a-bot).
+
 All three open the same profile, not a copy for that chat. Go back to
 return to where you started, choose **New chat** to open a draft with
 this bot, or go to its settings. Sharing a bot with a

@@ -1641,7 +1641,7 @@ async fn guarded_grants_require_complete_reviews_and_only_one_writer_wins() {
     let node = pair(&pool, Kind::Node, 2).await;
     let target = format!("/api/nodes/{}/scopes", node.id);
     let post = async |body: &str| change(addr, &device.key, &target, body).await.0;
-    sqlx::query("ALTER TABLE croffle.bots ALTER COLUMN id RESTART WITH 1000000000000000000")
+    sqlx::query("ALTER TABLE croffle.bot_records ALTER COLUMN id RESTART WITH 1000000000000000000")
         .execute(&pool)
         .await
         .expect("use full-width bot IDs");

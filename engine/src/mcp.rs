@@ -428,8 +428,8 @@ async fn granted(tx: &mut Transaction<'_, Postgres>, node: i64, needed: u32) -> 
 }
 
 /// `bot_ids` in ascending order, when `null` or at most
-/// [`MAX_MCP_BOTS`](settings::MAX_MCP_BOTS) distinct IDs of existing bots
-/// (bots are never deleted); `Invalid` otherwise.
+/// [`MAX_MCP_BOTS`](settings::MAX_MCP_BOTS) distinct IDs of existing bots;
+/// `Invalid` otherwise. Hold their membership until the grant commits.
 pub(crate) async fn bots(
     tx: &mut Transaction<'_, Postgres>,
     bot_ids: Option<Vec<i64>>,
@@ -444,10 +444,12 @@ pub(crate) async fn bots(
     {
         return Err(Fault::Invalid);
     }
-    let found: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.bots WHERE id = ANY($1)")
-        .bind(&ids[..])
-        .fetch_one(&mut **tx)
-        .await?;
+    let found: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT id FROM croffle.bots WHERE id = ANY($1) FOR KEY SHARE) b",
+    )
+    .bind(&ids[..])
+    .fetch_one(&mut **tx)
+    .await?;
     if usize::try_from(found).ok() != Some(ids.len()) {
         return Err(Fault::Invalid);
     }

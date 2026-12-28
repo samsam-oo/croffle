@@ -258,6 +258,49 @@ async fn requests_need_acceptance_and_never_make_the_peer_a_member() {
 }
 
 #[tokio::test]
+async fn deleting_a_bot_withdraws_remote_shares_and_undelivered_room_access() {
+    let (a, b) = connected().await;
+    let (alice, bob) = (&a.owner, &b.owner);
+    let [guide, maps] = bots(bob, ["Guide", "Maps"]).await;
+    bob.post(SOCIAL, &grant(alice, &[&guide, &maps])).await;
+    let room_only = &alice.post(SOCIAL, &fresh(bob)).await["room"];
+    exchange(&b, &a).await;
+    let mut chat = fresh(bob);
+    chat["members"][0]["bot_id"] = guide.clone();
+    let shared = &alice.post(SOCIAL, &chat).await["room"];
+    exchange(&a, &b).await;
+    let post = send(shared, None, "Earlier post", false);
+    alice.post(PEOPLE, &post).await;
+    exchange(&a, &b).await;
+
+    // Bob is a guest: his expansion is still waiting for the host.
+    let seat = json!({"user":alice.user,"bot_ids":[]});
+    let expand = json!({"op":"expand","room":room_only,"history":true,
+        "known":[seat,{"user":bob.user,"bot_ids":[]}],
+        "members":[seat,{"user":bob.user,"bot_ids":[guide]}]});
+    bob.post(SOCIAL, &expand).await;
+    bob.post("/api/bots/delete", &json!({"bot_id":guide})).await;
+    exchange(&b, &a).await;
+    assert_eq!(
+        contact(&alice.get(SOCIAL).await, bob)["bots"],
+        json!([{"id":maps,"name":"Maps"}])
+    );
+    alice.deny(SOCIAL, &chat).await;
+    alice.deny(PEOPLE, &post).await;
+    for viewer in [alice, bob] {
+        let view = viewer.get(PEOPLE).await;
+        let history = room(&view, shared);
+        assert_eq!(history["status"], "closed");
+        assert_eq!(history["messages"][0]["text"], post["text"]);
+        let active = room(&view, room_only);
+        assert_eq!(active["status"], "active");
+        assert!(member(active, bob)["bot"].is_null());
+    }
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test]
 async fn fresh_chats_expand_with_history_and_stop_delivery_to_a_departed_peer() {
     let (a, b) = connected().await;
     let (alice, bob) = (&a.owner, &b.owner);

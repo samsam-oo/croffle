@@ -49,9 +49,9 @@
 macro_rules! direct {
     ($event:literal) => {
         concat!(
-            "NOT EXISTS (SELECT 1 FROM croffle.sessions g WHERE g.id = ",
+            "EXISTS (SELECT 1 FROM croffle.sessions g WHERE g.id = ",
             $event,
-            ".session_id AND (g.members <> '{}' OR g.channel_only OR g.notes_version > 0))"
+            ".session_id AND g.members = '{}' AND NOT g.channel_only AND g.notes_version = 0)"
         )
     };
 }
@@ -592,7 +592,7 @@ async fn authorize(
     Auth::new(pool.clone())
         .check(actor.device(), Kind::Device)
         .await?;
-    sqlx::query_scalar::<_, i32>("SELECT 1 FROM croffle.bots WHERE id = $1")
+    sqlx::query_scalar::<_, i32>("SELECT 1 FROM croffle.bots WHERE id = $1 FOR KEY SHARE")
         .bind(bot)
         .fetch_optional(&mut **tx)
         .await?

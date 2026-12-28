@@ -88,6 +88,91 @@ async fn profile_grants_are_atomic_and_only_open_a_chat_when_the_friend_asks() {
 }
 
 #[tokio::test]
+async fn deleting_a_members_bot_ends_only_its_shares_and_rooms_and_keeps_history() {
+    let (harness, _home) = start().await;
+    let (alice, bob, carol) = trio(&harness).await;
+    let [maps, guide] = bots(&bob, ["Maps", "Guide"]).await;
+    let [_, scout] = bots(&alice, ["Journal", "Scout"]).await;
+    assert_eq!(guide, scout, "bot numbers repeat across workspaces");
+    bob.post(SOCIAL, &grant(&alice, &[&maps, &guide])).await;
+    alice.post(SOCIAL, &grant(&bob, &[&scout])).await;
+    let ask = direct(&bob, &guide);
+    let private = &alice.post(SOCIAL, &ask).await["room"];
+    let question = send(private, Some(&bob), "A private question", false);
+    alice.post(PEOPLE, &question).await;
+    let unrelated = &bob.post(SOCIAL, &direct(&alice, &scout)).await["room"];
+
+    // No standing grant to Carol. Guide isn't even the worker marker.
+    let mut fresh = dm(&carol);
+    fresh["fresh"] = json!(true);
+    fresh["bot_ids"] = json!([maps, guide]);
+    let shared = &bob.post(SOCIAL, &fresh).await["room"];
+    let post = send(shared, None, "Keep this post", false);
+    carol.post(PEOPLE, &post).await;
+    let lobby = json!({"op":"create","title":"Visitors","bot_id":guide,"allow_bots":true});
+    let invitation = &bob.post(PEOPLE, &lobby).await["room"];
+
+    // A refused deletion must not close chats or withdraw access.
+    let mut busy = harness.pool.begin().await.expect("hold Scout");
+    sqlx::query("SELECT FROM croffle.bots WHERE id = $1 FOR SHARE")
+        .bind(scout.as_i64().expect("Scout ID"))
+        .execute(&mut *busy)
+        .await
+        .expect("lock Scout");
+    assert_eq!(
+        alice
+            .write("/api/bots/delete", &json!({"bot_id":scout}))
+            .await
+            .status,
+        409
+    );
+    busy.rollback().await.expect("release Scout");
+
+    bob.post("/api/bots/delete", &json!({"bot_id":guide})).await;
+    let contacts = bob.get(SOCIAL).await;
+    assert_eq!(
+        contact(&contacts, &alice)["sharing"],
+        json!([{"bot_id":maps}])
+    );
+    assert_eq!(
+        contact(&contacts, &alice)["bots"],
+        json!([{"id":scout,"name":"Scout"}])
+    );
+    assert_eq!(contact(&contacts, &carol)["sharing"], json!([]));
+    assert_eq!(
+        contact(&alice.get(SOCIAL).await, &bob)["bots"],
+        json!([{"id":maps,"name":"Maps"}])
+    );
+
+    let history = alice.get(PEOPLE).await;
+    assert_eq!(room(&history, private)["status"], "closed");
+    assert_eq!(
+        room(&history, private)["messages"][0]["text"],
+        question["text"]
+    );
+    let owner = bob.get(PEOPLE).await;
+    assert!(!owner.to_string().contains("A private question"));
+    assert_eq!(room(&owner, unrelated)["status"], "active");
+    assert_eq!(room(&owner, invitation)["status"], "closed");
+    for viewer in [&bob, &carol] {
+        let view = viewer.get(PEOPLE).await;
+        let timeline = room(&view, shared);
+        assert_eq!(timeline["status"], "closed");
+        assert_eq!(timeline["messages"][0]["text"], post["text"]);
+    }
+    alice.deny(PEOPLE, &question).await;
+    alice.deny(SOCIAL, &ask).await;
+    carol.deny(PEOPLE, &post).await;
+    bob.deny(SOCIAL, &fresh).await;
+    bob.deny(SOCIAL, &grant(&alice, &[&guide])).await;
+    bob.deny(PEOPLE, &lobby).await;
+    alice.post(SOCIAL, &direct(&bob, &maps)).await;
+    bob.post(PEOPLE, &send(unrelated, Some(&alice), "Still here?", false))
+        .await;
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn room_order_is_private_and_excludes_bot_owner_and_closed_replicas() {
     const TREE: &str = "/api/chat/tree";
     let (harness, _home) = start().await;

@@ -195,12 +195,14 @@ async fn execute(
     };
     let mut tx = state.pool.begin().await?;
     lock_devices(&mut tx, &[device]).await?;
-    let soul: i64 =
-        sqlx::query_scalar("SELECT soul_document_id FROM croffle.bot_contexts WHERE bot_id = $1")
-            .bind(bot)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(Fault::Invalid)?;
+    let soul: i64 = sqlx::query_scalar(
+        "SELECT c.soul_document_id FROM croffle.bot_contexts c \
+         JOIN croffle.bots b ON b.id = c.bot_id WHERE b.id = $1 FOR KEY SHARE OF b",
+    )
+    .bind(bot)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Fault::Invalid)?;
     let (answer, notify) = match request {
         Request::Get => (get(&mut tx, bot, device).await?, false),
         Request::Photo => {

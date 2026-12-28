@@ -500,6 +500,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0249](adr/0249-large-hermes-history.md) | Preview large Hermes history | proposed; named nodes and detected desktop Local bots prepare recent chats at the source. Amends 0206, 0215 and 0233 |
 | [0250](adr/0250-hermes-write-ahead-log.md) | Read stable Hermes write-ahead logs | proposed; compact previews include committed changes even for small databases. Amends 0249 |
 | [0251](adr/0251-archive-imported-chats.md) | Archive imported chats | proposed; archive each imported conversation on creation and earlier imports once on upgrade. Amends 0206 |
+| [0252](adr/0252-bot-access-defaults.md) | Bot access defaults | proposed; all nine approvals Auto and Manage croffle on unless saved otherwise. Amends 0118, 0140, 0229 and 0241 |
+| [0253](adr/0253-delete-a-bot.md) | Delete a bot | proposed; retire all affected private chats, close affected shared rooms and retain history |
 
 ## Adding an ADR
 

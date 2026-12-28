@@ -1812,6 +1812,20 @@ Choose a bot under **Bots** to open its four tabs:
   ([details](docs/channels.md#per-bot-tool-permissions)).
 - **Apps:** "Connected accounts", "Connected apps", and "App inbox".
 
+**Delete a bot:** In Settings → Bots → the bot → **General**, choose
+**Delete bot** and confirm the name shown. There is **no undo**. This
+removes every private chat containing that bot, including archived chats
+and entire private groups, even if another bot led them. Other bots,
+unrelated chats and your USER profile stay. Sharing ends and affected
+chats with friends close, keeping their history. This is
+[not data erasure](docs/security.md#deleting-a-bot).
+
+Stop or finish pending work and resolve approvals first. For each channel
+still assigned to the bot, even a disabled one,
+[change the answering bot](docs/channels.md#change-the-answering-bot)
+or remove the connection. Deletion cancels affected schedules and open
+handoffs and revokes connected app access.
+
 MCP servers are short rows with their address, bots, and status. Choose one
 to open its bots and its sign-in in a window over the list; "More actions"
 (⋯) at the top removes it. "Close" or Back returns to the list. On a phone,

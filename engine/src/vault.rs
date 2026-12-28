@@ -245,6 +245,11 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
         "SELECT kind, public_id, provider_id, metadata, generation FROM croffle.vault_index ORDER BY created_at, id",
     )
     .fetch_all(&mut *tx).await?;
+    // Grants are part of the authenticated metadata. Filter only the
+    // public view; never rewrite a sealed entry to retire a bot.
+    let bots: Vec<i64> = sqlx::query_scalar("SELECT id FROM croffle.bots ORDER BY id")
+        .fetch_all(&mut *tx)
+        .await?;
     let mut referenced = HashSet::with_capacity(rows.len());
     for row in rows {
         match row.kind.as_str() {
@@ -253,6 +258,10 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
             "provider" => {
                 let mut stored: StoredProvider = store::parse(&row.metadata)?;
                 stored.provider.id = row.public_id;
+                stored
+                    .provider
+                    .bots
+                    .retain(|id| bots.binary_search(id).is_ok());
                 let status = readers.state(&stored);
                 provider_states.insert(stored.provider.id.clone(), status);
                 providers.push(stored.provider);
@@ -262,6 +271,10 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
         referenced.insert(row.generation);
     }
     for item in &mut items {
+        item.bots.retain(|id| bots.binary_search(id).is_ok());
+        if item.bots.is_empty() && item.approval == "auto" {
+            "ask".clone_into(&mut item.approval);
+        }
         if let Some(id) = &item.provider {
             let provider = providers
                 .iter()
@@ -274,10 +287,12 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
     let activity = sqlx::query_as(
         "SELECT at, bot, origin, outcome FROM croffle.vault_activity ORDER BY position DESC LIMIT 100",
     ).fetch_all(&mut *tx).await?;
-    let protected_bots =
-        sqlx::query_scalar("SELECT bot FROM croffle.vault_protected_browsers ORDER BY bot")
-            .fetch_all(&mut *tx)
-            .await?;
+    let protected_bots = sqlx::query_scalar(
+        "SELECT bot FROM croffle.vault_protected_browsers p \
+             JOIN croffle.bots b ON b.id = p.bot ORDER BY bot",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
     let (locked, epoch) =
         sqlx::query_as("SELECT locked, epoch FROM croffle.vault_control WHERE singleton")
             .fetch_one(&mut *tx)

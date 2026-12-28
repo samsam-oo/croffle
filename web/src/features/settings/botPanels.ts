@@ -9,6 +9,7 @@ export const APPROVALS_ID = "approvals";
 export const PERMISSIONS_ID = "permissions";
 export const ASKING_ID = "asking";
 export const LEARNING_ID = "learning";
+export const DELETE_BOT_ID = "delete-bot";
 export const CHANNEL_PERMISSIONS_ID = "channel-permissions";
 export const CONNECTED_APPS_ID = "connected-apps";
 export const APP_INBOX_ID = "app-inbox";
@@ -22,6 +23,7 @@ export const BOT_PANELS: ReadonlyMap<string, string> = new Map([
   ["permissions", PERMISSIONS_ID],
   ["asking", ASKING_ID],
   ["learning", LEARNING_ID],
+  ["delete-bot", DELETE_BOT_ID],
   ["channels", CHANNEL_PERMISSIONS_ID],
   ["connected-apps", CONNECTED_APPS_ID],
   ["app-inbox", APP_INBOX_ID],

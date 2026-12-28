@@ -185,12 +185,13 @@ function PanelClose({
 export function DialogContent({
   children,
   closeLabel = "Close",
+  closeDisabled = false,
   ...props
-}: DialogContentProps) {
+}: DialogContentProps & { closeDisabled?: boolean }) {
   return (
     <DialogPanel {...props}>
       {children}
-      <PanelClose label={closeLabel} />
+      <PanelClose label={closeLabel} disabled={closeDisabled} />
     </DialogPanel>
   );
 }

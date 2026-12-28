@@ -529,7 +529,7 @@ async fn allow(
         "SELECT (SELECT count(*) FROM croffle.connect_grants WHERE bot_id = b.id) \
               + (SELECT count(*) FROM croffle.connect_codes \
                  WHERE bot_id = b.id AND grant_id IS NULL) \
-         FROM croffle.bots b WHERE b.id = $1",
+         FROM croffle.bots b WHERE b.id = $1 FOR KEY SHARE OF b",
     )
     .bind(bot)
     .fetch_optional(&mut *tx)
@@ -767,12 +767,14 @@ async fn exchange(
     };
 
     let mut tx = state.pool.begin().await?;
-    let device: i64 =
-        sqlx::query_scalar("SELECT device_id FROM croffle.connect_codes WHERE hash = $1")
-            .bind(hash.as_slice())
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| refuse("invalid_grant"))?;
+    let device: i64 = sqlx::query_scalar(
+        "SELECT c.device_id FROM croffle.connect_codes c JOIN croffle.bots b ON b.id = c.bot_id \
+         WHERE c.hash = $1 FOR KEY SHARE OF b",
+    )
+    .bind(hash.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| refuse("invalid_grant"))?;
     // The device row before the code, in the order of a device revocation.
     active(&mut tx, device).await.map_err(|fault| match fault {
         Fault::Unavailable => Refusal::Fault(fault),

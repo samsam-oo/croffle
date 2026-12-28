@@ -495,6 +495,11 @@ pub(crate) async fn release(
     approval_id: i64,
 ) -> Result<Result<String, Fault>, Fault> {
     state.auth.check(device, Kind::Device).await?;
+    // A direct command releases its chat lease before dispatch, as does
+    // an approval waiting for its device. The chat may since have retired.
+    if !state.events.shows(action.session_id).await? {
+        return Err(Fault::Invalid);
+    }
     let outcome = state
         .nodes
         .execute(&state.pool, device, action.bot_id, &action.text)

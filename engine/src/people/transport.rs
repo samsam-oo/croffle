@@ -115,11 +115,12 @@ async fn admission(
     }
     let bot = match bot_id {
         Some(bot) => {
-            let label: String = sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1")
-                .bind(bot)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(Fault::Invalid)?;
+            let label: String =
+                sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1 FOR SHARE")
+                    .bind(bot)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or(Fault::Invalid)?;
             policy::label(&label, 64 * 4)?;
             Some(label)
         }
@@ -160,7 +161,35 @@ async fn insert(
     .bind(digest)
     .execute(&mut *tx)
     .await?;
+    // Guest redemption releases admission locks during the network call.
+    // If deletion won, preserve the credential only to close the remote seat.
+    if let (Some(_), Some(bot)) = (origin, bot_id)
+        && sqlx::query("SELECT FROM croffle.bots WHERE id = $1 FOR SHARE")
+            .bind(bot)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+    {
+        close_invitations(&mut tx, bot).await?;
+        tx.commit().await?;
+        return Err(Fault::Conflict);
+    }
     tx.commit().await?;
+    Ok(())
+}
+
+/// Invitation rosters are fixed. End hosted rooms and leave guest rooms
+/// locally now; the existing guest worker retries closure at the host.
+pub(crate) async fn close_invitations(db: &mut PgConnection, bot: i64) -> Result<(), Fault> {
+    sqlx::query(
+        "WITH closed AS (UPDATE croffle.people_rooms \
+         SET timeline = jsonb_set(timeline, '{status}', '\"closed\"'), close_pending = origin IS NOT NULL \
+         WHERE local_version IS NULL AND bot_id = $1 AND status <> 'closed' RETURNING id) \
+         DELETE FROM croffle.people_invites WHERE room IN (SELECT id FROM closed)",
+    )
+    .bind(bot)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

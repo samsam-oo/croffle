@@ -2,6 +2,7 @@
 //!
 //! Routes: `/healthz` (readiness), `GET /api/app-versions` (mobile minimums),
 //! `POST /api/pair`, `GET`/`POST /api/bots`, `POST /api/bots/import`,
+//! `POST /api/bots/delete`,
 //! `GET`/`POST /api/accounts` and `GET`/`POST /api/social`,
 //! `GET`/`POST /api/federation` and machine-only `POST /api/federation/exchange`,
 //! `POST /api/nodes/pair` and `GET`/`POST /api/nodes/linked` (see
@@ -262,6 +263,7 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
 const JSON_ROUTES: &[&str] = &[
     "/api/pair",
     "/api/bots",
+    "/api/bots/delete",
     "/api/nodes/pair",
     "/api/nodes/linked",
     "/api/telemetry",
@@ -502,6 +504,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/bots/import",
             post(account(api::import_bot)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/bots/delete",
+            post(account(api::delete_bot)).fallback(method_not_allowed),
         )
         .route(
             "/api/bots/profile",
@@ -1413,6 +1419,16 @@ mod tests {
             Some("2")
         )));
         assert!(accepts_body(&req(Method::POST, "/api/bots", None)));
+        assert!(accepts_body(&req(
+            Method::POST,
+            "/api/bots/delete",
+            Some("1024")
+        )));
+        assert!(!accepts_body(&req(
+            Method::POST,
+            "/api/bots/delete",
+            Some("1025")
+        )));
         assert!(!accepts_body(&req(Method::POST, "/api/pair", Some("1025"))));
         assert!(!accepts_body(&req(Method::POST, "/api/pair", Some("+1"))));
         assert!(!accepts_body(&req(Method::GET, "/api/bots", Some("1"))));

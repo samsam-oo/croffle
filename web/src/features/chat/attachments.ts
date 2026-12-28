@@ -152,7 +152,7 @@ class Attachments {
 
   /** Attaches the images among `files` that fit, in order. */
   async add(chat: bigint, files: readonly File[]): Promise<void> {
-    const { reading, sending } = this.get(chat);
+    const { reading, sending, sent } = this.get(chat);
     if (files.length === 0 || sending) {
       return;
     }
@@ -164,6 +164,8 @@ class Attachments {
         break;
       }
       const found = await read(file);
+      // The last bot can disappear while the draft is still reading a file.
+      if (this.get(chat).sent !== sent) return;
       if (typeof found === "string") {
         problem ??= found;
         continue;

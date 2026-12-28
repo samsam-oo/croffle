@@ -518,6 +518,13 @@ impl Sink for Store {
             .await?;
         }
         if let Some(message) = &stored {
+            // An environment-configured adapter may outlive its target.
+            // Roll back intake and reconnect rather than advance its cursor.
+            sqlx::query("SELECT 1 FROM croffle.sessions WHERE id = $1 FOR KEY SHARE")
+                .bind(self.session_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Fault::Conflict)?;
             let event = v1::Event {
                 kind: "channel".to_owned(),
                 bot_id: self.bot_id,

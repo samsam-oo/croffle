@@ -29,11 +29,11 @@ use crate::settings::present;
 use crate::{Fault, api, guard};
 
 pub(crate) use policy::label;
-pub(crate) use transport::refresh;
 pub(crate) use transport::{
     ChatMode, chat, chat_bots, closures, deliverable, exchange, expand, normalize_roster,
     post_question, receive, rejected, roster,
 };
+pub(crate) use transport::{close_invitations, refresh};
 
 pub(crate) const AI_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const MAX_TEXT: usize = 4096;

@@ -40,6 +40,7 @@ import {
   shortcutAria,
   shortcutLabel,
   Tooltip,
+  usePhoneLayout,
   useWorkspaceShortcut,
   type SettingsShellItem,
   type SettingsShellPlace,
@@ -80,6 +81,7 @@ import {
   botPanelRoute,
   CHANNEL_PERMISSIONS_ID,
   CONNECTED_APPS_ID,
+  DELETE_BOT_ID,
   LEARNING_ID,
   MODEL_ORDER_ID,
   PERMISSIONS_ID,
@@ -89,6 +91,7 @@ import { isChat } from "./channels";
 import { ChannelsPage } from "./ChannelsPage";
 import { ChannelStore } from "./channelStore";
 import { ConnectedApps } from "./ConnectedApps";
+import { DeleteBot } from "./DeleteBot";
 import { parseSettingsDetail, settingsDetailPage } from "./detailRoute";
 import { DevicesPage } from "./DevicesPage";
 import { FEDERATION_ID, FederationPage } from "./FederationPage";
@@ -375,6 +378,11 @@ const BOT_ITEMS: readonly SettingsShellItem[] = [
       "permission manage croffle allow access app settings chats bots admin control",
   },
   {
+    id: DELETE_BOT_ID,
+    title: "Delete bot",
+    keywords: "remove bot private chats",
+  },
+  {
     id: CHANNEL_PERMISSIONS_ID,
     title: "Channel permissions",
     keywords:
@@ -518,6 +526,13 @@ function showPlace(
   mode: "push" | "replace",
 ): void {
   navigate("settings", place === null ? LIST : placeRoute(place), mode);
+}
+
+/** Never let a late reply replace a page the user opened in the meantime. */
+function leaveBotPage(route: string | null, phone: boolean) {
+  if (currentRoute().settings === route) {
+    navigate("settings", phone ? LIST : GENERAL, "replace");
+  }
 }
 
 function LocalNodeStatus() {
@@ -766,6 +781,18 @@ export function SettingsDialog({
       icon: <BotAvatar name={bot.name} botId={bot.id} size="sm" />,
     }));
   }, [bots, events, open, tree]);
+
+  // The roster can change before the delete reply, or on another device.
+  // A stale link must never put a different bot under the same controls.
+  const phone = usePhoneLayout();
+  const pageBot = place?.section === BOT_SETTINGS ? place.subpage : null;
+  const activeBot =
+    pageBot === null ? undefined : botEntries.find(({ id }) => id === pageBot);
+  const botGone = open && !loading && pageBot !== null && !activeBot;
+  useEffect(() => {
+    if (botGone) leaveBotPage(route, phone);
+  }, [botGone, route, phone]);
+
   const checking = mobile && waiting ? place.section : null;
   const sections = useMemo<readonly SettingsShellSection[]>(
     () =>
@@ -841,6 +868,20 @@ export function SettingsDialog({
             learningRevision={learningRevision}
             botId={subpageId}
             onAccountsChanged={onAccountsChanged}
+            deletion={
+              activeBot === undefined || activeBot.id !== subpageId ? null : (
+                <DeleteBot
+                  key={route}
+                  engineKey={engineKey}
+                  botId={activeBot.id}
+                  label={activeBot.title}
+                  online={online}
+                  onDeleted={() => {
+                    leaveBotPage(route, phone);
+                  }}
+                />
+              )
+            }
             channelPermissions={
               bot === undefined ? undefined : (
                 <BotChannelPermissions

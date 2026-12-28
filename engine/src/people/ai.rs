@@ -247,13 +247,15 @@ async fn run(
             "SELECT s.id AS soul_id, m.id AS memory_id, s.content AS soul, \
                     u.content AS \"user\", m.content AS memory \
              FROM croffle.bot_contexts c \
+             JOIN croffle.bots b ON b.id = c.bot_id \
              JOIN croffle.documents s ON s.bot_id = c.bot_id AND s.id = c.soul_document_id \
              JOIN croffle.documents m ON m.bot_id = c.bot_id AND m.id = c.memory_document_id \
              CROSS JOIN croffle.documents u WHERE c.bot_id = $1 AND u.bot_id IS NULL",
         )
         .bind(bot)
-        .fetch_one(&state.pool)
-        .await?;
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(Fault::Conflict)?;
         for text in [&notes.soul, &notes.user, &notes.memory] {
             guard::check(text)?;
         }

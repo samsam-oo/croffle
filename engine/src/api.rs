@@ -31,6 +31,11 @@
 //!   the account's provider. An unknown account or a malformed model is
 //!   `invalid` and an account not signed in is `conflict`; neither adds a
 //!   bot.
+//! - `POST /api/bots/delete` `{"bot_id":n}` permanently retires the bot
+//!   and every private chat containing it, including archived and group
+//!   chats. History stays in storage. Answers `200 {"ok":true}`, `invalid`
+//!   for an unknown or already deleted bot, or `conflict` for a bot still
+//!   in use or assigned to a channel.
 //! - `POST /api/bots/import` adds a new bot as above with at least one of
 //!   `soul`, `memory` (Markdown), `skills` (up to 64 disabled drafts
 //!   with `title`, `summary`, and `content`), `notes` (up to 512 plain
@@ -132,6 +137,12 @@ struct CreateBot {
     name: String,
     #[serde(default, deserialize_with = "optional_object")]
     ai: Option<BotModel>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteBot {
+    bot_id: i64,
 }
 
 #[derive(Deserialize)]
@@ -412,6 +423,22 @@ pub(crate) async fn create_bot(State(state): State<AppState>, request: Request) 
     };
     match state.chat.create_with(device, &body.name, body.ai).await {
         Ok(session_id) => respond(StatusCode::CREATED, &Created { session_id }),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `POST /api/bots/delete`.
+pub(crate) async fn delete_bot(State(state): State<AppState>, request: Request) -> Response {
+    let device = match device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    let DeleteBot { bot_id } = match read_json(request).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    match crate::chat::delete_bot(&state, device, bot_id).await {
+        Ok(()) => http::json(StatusCode::OK, r#"{"ok":true}"#),
         Err(fault) => http::fault(fault),
     }
 }

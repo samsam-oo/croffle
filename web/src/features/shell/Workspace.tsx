@@ -21,6 +21,7 @@ import {
 } from "../connection";
 import { MESSAGES } from "../connection/client";
 import { useAsking } from "../chat/asking/useAsking";
+import { attachmentsOf } from "../chat/attachments";
 import { ChannelApprovals } from "../chat/ChannelApprovals";
 import { Conversation } from "../chat/Conversation";
 import { ChatHistories } from "../chat/histories";
@@ -335,6 +336,7 @@ function pickRoom(
     const bot = byId.get(chat.botId);
     if (
       bot === undefined ||
+      chat.members.some((id) => !byId.has(id)) ||
       hiddenChat(chat) ||
       (editable && chat.id !== selectedId && isUnusedPrimary(chat, bots))
     ) {
@@ -384,6 +386,8 @@ export interface OpenChat {
   readonly tree: ChatTree | null;
   /** The chat shown, with the bot whose settings go with it. */
   readonly active: ActiveRoom | null;
+  /** A recipient of the selected chat was deleted while it was open. */
+  readonly deleted: boolean;
 }
 
 /**
@@ -401,7 +405,8 @@ export function useOpenChat(
   const [last, setLast] = useState<{
     readonly key: string;
     readonly id: number | null;
-  }>({ key, id: null });
+    readonly members: Recipients | null;
+  }>({ key, id: null, members: null });
   const selectedId =
     parseRouteId(route) ??
     (route === null || last.key !== key ? null : last.id);
@@ -409,15 +414,34 @@ export function useOpenChat(
     () => shownTree(engine.tree, editable, bots),
     [engine.tree, editable, bots],
   );
+  // A never-valid address still gets the usual default. Losing an open
+  // chat must not silently put another conversation under the user's hands.
+  const deleted = useMemo(
+    () =>
+      last.key === key &&
+      last.id === selectedId &&
+      last.members !== null &&
+      present(last.members, bots) !== last.members,
+    [key, last, bots, selectedId],
+  );
   const active = useMemo(
-    () => pickRoom(tree, editable, bots, selectedId),
-    [tree, editable, bots, selectedId],
+    () => (deleted ? null : pickRoom(tree, editable, bots, selectedId)),
+    [tree, editable, bots, selectedId, deleted],
   );
   const id = active?.room.id ?? selectedId;
-  if (last.key !== key || last.id !== id) {
-    setLast({ key, id });
+  if (
+    last.key !== key ||
+    last.id !== id ||
+    (active !== null && last.members === null)
+  ) {
+    setLast({
+      key,
+      id,
+      members:
+        active === null ? null : leadFirst(active.bot.id, active.room.members),
+    });
   }
-  return { tree, active };
+  return { tree, active, deleted };
 }
 
 /**
@@ -576,7 +600,7 @@ export function Workspace({
   // A root screen and a conversation can occupy the same pane.
   const viewed = useRef<Surface | null>(null);
   const { status, bots } = engine;
-  const { tree, active } = chat;
+  const { tree, active, deleted } = chat;
   const route = useRouteParam("chat");
   const inInbox = route === "inbox";
   const { destination, open } = useInboxNavigation();
@@ -675,6 +699,21 @@ export function Workspace({
       }
     },
   });
+  // A future first bot must not inherit the previous last bot's draft.
+  const empty = tree !== null && bots.length === 0;
+  useLayoutEffect(() => {
+    if (empty && !newChat.sending && newChat.to !== null) {
+      attachmentsOf(drafts.texts).clear(NEW_SESSION);
+    }
+  }, [empty, drafts, newChat.sending, newChat.to]);
+  // An image can still be loading, or have finished after the composer
+  // unmounted, before the text map records its draft.
+  function hasNewDraft() {
+    if (drafts.texts.has(NEW_SESSION)) return true;
+    if (newChat.to === null) return false;
+    const { reading, images } = attachmentsOf(drafts.texts).get(NEW_SESSION);
+    return reading > 0 || images.length > 0;
+  }
   // Who the unsent new chat is to now, for a choice of its model that had to
   // wait; null while there is none or its message is on its way.
   const unsentTo = useRef<Recipients | null>(null);
@@ -708,27 +747,36 @@ export function Workspace({
     : missing
       ? archiveExplanation(tree, bots, linked)
       : null;
+  const leftChat = deleted && (routeId !== null || route === "list");
   const page =
     tree === null || missing || people.active || inInbox
       ? route
       : wide && people.room !== null
         ? `shared/${people.room}`
-        : pageFor(route, active, canStart || hasFriends, wide);
+        : leftChat
+          ? "list"
+          : pageFor(route, active, canStart || hasFriends, wide);
   if (created !== null && page !== String(created)) {
     setCreated(null);
   }
   // Without a chat to show, the new chat also waits behind the list.
   const fresh =
     canStart &&
+    !leftChat &&
     !missing &&
     !peoplePane &&
     !inInbox &&
     (page === "new" || active === null);
   // A message on its way keeps who it is to, whatever page is opened then.
   const fixed = newChat.sending ? newChat.to : named;
-  const left = present(fixed ?? newChat.to, bots);
-  // Nobody else takes the place of the bots a page names.
-  const nobody = page === "new" && fresh && fixed !== null && left === null;
+  const requested = fixed ?? newChat.to;
+  const left = present(requested, bots);
+  // A partial link can still open the remaining bots, but never silently
+  // change the recipients of an unsent message, even behind another chat.
+  const nobody =
+    fresh &&
+    ((fixed !== null && left === null) ||
+      (left !== requested && (newChat.sending || hasNewDraft())));
   const to = fresh && !nobody ? (left ?? [last.id]) : null;
   if (to !== null && !newChat.sending && !sameRecipients(to, newChat.to)) {
     // As the address says. Opened without a name, it stays to this bot,
@@ -893,6 +941,8 @@ export function Workspace({
   let settled = page === route ? here : page;
   if (page === "new" && to !== null) {
     settled = newChatPage(to);
+  } else if (page === "new" && empty) {
+    settled = "new";
   }
   useLayoutEffect(() => {
     if (settled !== here) {
@@ -1019,8 +1069,8 @@ export function Workspace({
     setAsked((count) => count + 1);
     // The one on its way, shown, or whose text waits stays to the same bots.
     let kept = newChat.sending ? newChat.to : to;
-    if (kept === null && drafts.texts.has(NEW_SESSION)) {
-      kept = present(newChat.to, bots);
+    if (kept === null && !nobody && hasNewDraft()) {
+      kept = newChat.to;
     }
     const everyone = kept ?? usual();
     if (everyone !== null) {
@@ -1217,7 +1267,7 @@ export function Workspace({
     }
     const kept = newChat.sending ? null : present(newChat.to, bots);
     const answering = bots.find((entry) => entry.id === kept?.[0]);
-    if (kept === null || answering === undefined) {
+    if (kept === null || kept !== newChat.to || answering === undefined) {
       throw new Error("There is no new chat to choose a model for.");
     }
     if (kept.length > 1) {
@@ -1442,8 +1492,11 @@ export function Workspace({
               drafts={{
                 has: (id) => drafts.texts.has(BigInt(id)),
                 newChat: () =>
-                  canStart && !newChat.sending && drafts.texts.has(NEW_SESSION)
-                    ? present(newChat.to, bots)
+                  canStart &&
+                  !newChat.sending &&
+                  hasNewDraft() &&
+                  present(newChat.to, bots) === newChat.to
+                    ? newChat.to
                     : null,
               }}
               onSelect={openChat}
@@ -1686,10 +1739,17 @@ export function Workspace({
                     </Button>
                   )}
                 </Unavailable>
+              ) : leftChat && !empty ? (
+                <Unavailable title="Chat unavailable">
+                  <p className="text-center text-sm text-muted-foreground">
+                    A bot in this chat was deleted. Choose another chat or start
+                    a new one.
+                  </p>
+                </Unavailable>
               ) : nobody ? (
                 <Unavailable title="Bot unavailable">
                   <p className="text-center text-sm text-muted-foreground">
-                    No bot this new chat is to exists anymore.
+                    A bot in this draft is no longer available.
                   </p>
                   <Button disabled={newChat.sending} onClick={startNew}>
                     Choose another bot

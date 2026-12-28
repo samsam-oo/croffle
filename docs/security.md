@@ -3577,6 +3577,33 @@ Chat notes) and in [documents.md](documents.md).
   (MEMORY updated, SOUL unchanged), and a fresh Codex session; no Codex
   review, fresh sign-in, prompt-injection test, or production use.
 
+## Deleting a bot
+
+`POST /api/bots/delete` requires an active paired device in the bot's
+workspace and the usual JSON and origin checks. Send exactly `{"bot_id":1}`
+with a positive integer ID. Success is `200` `{"ok":true}`. Missing,
+invalid, unknown and already deleted IDs give `400` `invalid`. A `409`
+`conflict` means stop or finish work, resolve pending approvals, wait for
+active learning or concurrent changes, or [change the answering bot](channels.md#change-the-answering-bot).
+Even disabled connections count. Remove outgoing webhooks instead.
+
+Deletion retires the bot and every private session containing it, including
+archived sessions and whole fixed groups. Other bots, unrelated sessions
+and USER stay. Affected schedules and open handoffs are cancelled. Work
+already started elsewhere is not undone. Connected app codes and grants
+are revoked. Friends shares end and affected active rooms, including private
+Ask and room-only access, close under the existing history rules. Rooms
+the owner already left are unaffected. Remote closure may lag. With separate
+member databases, revocation can succeed before a failed workspace commit.
+
+**Upgrade every engine instance before deleting bots.** Older readers may
+still expose history or grants. Migration `0123` keeps historical records
+and foreign keys in `croffle.bot_records` and `croffle.session_records`;
+`croffle.bots` and `croffle.sessions` show active rows. `bot_profile_changed`
+and `chat_tree` notify clients. There is no restore, but deletion does not
+purge storage, backups or copies already delivered
+([ADR 0253](adr/0253-delete-a-bot.md), proposed).
+
 ## Chat explorer and group chats
 
 [ADR 0047](adr/0047-chat-explorer-and-group-chats.md) (proposed) lets a

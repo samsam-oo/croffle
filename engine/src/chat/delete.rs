@@ -1,0 +1,108 @@
+//! Retire a bot and its fixed-membership chats, never the event log.
+
+use futures_util::TryStreamExt;
+use sqlx::{Postgres, Transaction};
+
+use super::{Chat, event, lifecycle, tree};
+use crate::accounts::social;
+use crate::http::AppState;
+use crate::{Fault, events, settings};
+
+pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Result<(), Fault> {
+    if bot <= 0 {
+        return Err(Fault::Invalid);
+    }
+    let mut deletion = social::deletion(state).await?;
+    let tx = deletion.workspace();
+    Chat::lock_roster(tx).await?;
+    lifecycle::lock(tx, bot).await?;
+    settings::lock_writer(tx, device).await?;
+    tree::lock(tx).await?;
+
+    // A new chat takes a key-share lock on each participant on insert.
+    // Lock the bot first so the next statement sees all its sessions.
+    sqlx::query("SELECT id FROM croffle.bots WHERE id = $1 FOR UPDATE NOWAIT")
+        .bind(bot)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(lock_error)?
+        .ok_or(Fault::Invalid)?;
+    let sessions = lock_sessions(tx, &state.chat, bot).await?;
+    lifecycle::retire(tx, bot, &sessions).await?;
+    remove_chats(tx, &sessions).await?;
+    sqlx::query("UPDATE croffle.bot_records SET deleted_at = now() WHERE id = $1")
+        .bind(bot)
+        .execute(&mut **tx)
+        .await?;
+
+    // Registry updates can emit settings_changed and take the event lock.
+    lifecycle::grants(tx, device, bot).await?;
+    events::append_in(tx, device, event("bot_profile_changed", bot, 0, 0, "")).await?;
+    events::append_in(tx, device, tree::notice()).await?;
+    deletion.commit(bot).await?;
+    state.events.notify();
+    Ok(())
+}
+
+/// Keep a lease from being acquired between checking for work and retiring
+/// the chats. A group's first live turn always occupies `ai_turn`.
+async fn lock_sessions(
+    tx: &mut Transaction<'_, Postgres>,
+    chat: &Chat,
+    bot: i64,
+) -> Result<Vec<i64>, Fault> {
+    let mut rows = sqlx::query_as::<_, (i64, bool)>(
+        "SELECT id, ai_turn IS NOT NULL OR (lease IS NOT NULL AND lease_expires >= now()) \
+         FROM croffle.sessions WHERE bot_id = $1 OR $1 = ANY (members) \
+         ORDER BY id FOR UPDATE NOWAIT",
+    )
+    .bind(bot)
+    .fetch(&mut **tx);
+    let mut sessions = Vec::new();
+    while let Some((id, busy)) = rows.try_next().await.map_err(lock_error)? {
+        if busy || chat.queued_or_running(id) {
+            return Err(Fault::Conflict);
+        }
+        sessions.push(id);
+    }
+    Ok(sessions)
+}
+
+/// A friend request can hold workspace rows while waiting for the account
+/// directory. We already hold the directory lock, so never wait in reverse.
+fn lock_error(error: sqlx::Error) -> Fault {
+    if error
+        .as_database_error()
+        .is_some_and(|e| e.code().as_deref() == Some("55P03"))
+    {
+        Fault::Conflict
+    } else {
+        Fault::from(error)
+    }
+}
+
+/// Unfile removed chats so a folder can still be undone. Invalidate only
+/// undo records mentioning those chats; other moves retain their usual
+/// parent and position checks. Room and folder IDs can equal chat IDs.
+async fn remove_chats(tx: &mut Transaction<'_, Postgres>, sessions: &[i64]) -> Result<(), Fault> {
+    sqlx::query(
+        "DELETE FROM croffle.chat_organized WHERE chats && $1 OR EXISTS ( \
+             SELECT 1 FROM jsonb_array_elements(placements) p \
+             WHERE p->>'kind' = 'chat' AND (p->>'id')::bigint = ANY ($1))",
+    )
+    .bind(sessions)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("DELETE FROM croffle.chat_order WHERE chat_id = ANY ($1)")
+        .bind(sessions)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "UPDATE croffle.session_records SET deleted_at = now(), folder_id = NULL \
+         WHERE id = ANY ($1)",
+    )
+    .bind(sessions)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}

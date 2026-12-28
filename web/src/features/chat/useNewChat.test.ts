@@ -77,6 +77,19 @@ describe("useNewChat", () => {
       return { drafts, attachments, onCreated, result, send };
     }
 
+    it("doesn't attach a late image to a new draft after its bot was deleted", async () => {
+      const attachments = attachmentsOf(new Map());
+      const pending = attachments.add(NEW_SESSION, [
+        new File([new Uint8Array(PNG)], "private.png"),
+      ]);
+      attachments.clear(NEW_SESSION);
+      await pending;
+      expect(attachments.get(NEW_SESSION)).toMatchObject({
+        images: [],
+        reading: 0,
+      });
+    });
+
     it("creates no chat for an image that cannot be uploaded, and keeps it", async () => {
       const changeTree = vi.fn(() => Promise.resolve(40));
       const send = vi.fn(() => true);

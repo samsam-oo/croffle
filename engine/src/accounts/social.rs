@@ -1,9 +1,11 @@
 //! A paired device acts only for its routed account. The control database
 //! holds relationships and grants; only the grantor's workspace supplies bots.
 
+mod deletion;
 mod peer;
 mod snapshot;
 
+pub(crate) use deletion::deletion;
 pub(crate) use peer::{deliverable, profiles, receive};
 
 use std::marker::PhantomData;

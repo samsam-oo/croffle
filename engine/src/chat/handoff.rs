@@ -203,7 +203,7 @@ pub(crate) async fn enqueue(
             "INSERT INTO croffle.handoff_jobs (handoff_id, position, bot_id, session_id, brief) \
              SELECT $1, $2, b.id, s.id, $4 FROM croffle.bots b \
              JOIN croffle.sessions s ON s.bot_id = b.id AND s.is_primary \
-             WHERE b.id = $3 AND b.id <> $5 AND b.name = $6",
+             WHERE b.id = $3 AND b.id <> $5 AND b.name = $6 FOR KEY SHARE OF b, s",
         )
         .bind(id)
         .bind(position)

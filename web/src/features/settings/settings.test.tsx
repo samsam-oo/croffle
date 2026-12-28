@@ -61,6 +61,8 @@ const server = {
   learning: { bots: [] as unknown[] },
   /** What GET /api/ai/permissions answers: what each bot may do in the app. */
   permissions: { bots: [] as unknown[] },
+  /** A deletion can be held or refused before a retry. */
+  deletion: null as Promise<Response> | null,
   /** The apps POST /api/connect answers, by bot. */
   grants: new Map<number, unknown[]>(),
   /** What GET /api/channels answers; a save replaces a config. */
@@ -139,6 +141,8 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
         activity: [],
         available: [],
       });
+    case "POST /api/bots/delete":
+      return server.deletion ?? json(200, { ok: true });
     case "GET /api/ai":
       return json(200, server.ai);
     case "GET /api/ai/approvals":
@@ -454,6 +458,7 @@ beforeEach(() => {
   server.approvals = { bots: [] };
   server.learning = { bots: [] };
   server.permissions = { bots: [] };
+  server.deletion = null;
   server.grants.clear();
   server.channels = [];
   server.refuseChannels = false;
@@ -1514,7 +1519,10 @@ describe("settings pages", () => {
       ["Access", ["Approvals", "Permissions"]],
       ["Channels", ["Channel permissions"]],
       ["Apps", ["Connected apps"]],
-      ["General", ["Model order", "Asking", "Automatic learning"]],
+      [
+        "General",
+        ["Model order", "Asking", "Automatic learning", "Delete bot"],
+      ],
     ];
     for (const [name, parts] of shown) {
       const panel = await openTab(user, dialog, name);
@@ -1577,11 +1585,12 @@ describe("settings pages", () => {
       "learning",
       "manage croffle",
       "channel permissions",
+      "delete bot",
     ]) {
       await searchFor(user, dialog, words);
       expect(
         within(dialog).queryByRole("button", {
-          name: /^(?:Model order|Approvals|Permissions|Channel permissions|Asking|Automatic learning)$/u,
+          name: /^(?:Model order|Approvals|Permissions|Channel permissions|Asking|Automatic learning|Delete bot)$/u,
         }),
       ).not.toBeInTheDocument();
     }
@@ -1979,6 +1988,118 @@ describe("settings pages", () => {
     expect(
       within(dialog).queryByRole("region", { name: "Nodes" }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("deleting a bot", () => {
+  it("names the selected twin, focuses Cancel, and writes only after confirmation", async () => {
+    const user = userEvent.setup();
+    const twins = BOTS.map((bot) => ({ ...bot, name: "Helper" }));
+    render(<Harness bots={twins} botId={1} />);
+    const settings = await openBot(user, "Helper (2)");
+    const trigger = within(settings).getByRole("button", {
+      name: "Delete bot",
+    });
+    await user.click(trigger);
+    const confirmation = await screen.findByRole("dialog", {
+      name: "Delete Helper (2)?",
+    });
+    expect(confirmation).toHaveAccessibleDescription(
+      /private chats.*archived chats.*multiple bots.*Chats with friends.*earlier messages.*keeps bot and chat records.*can’t undo/u,
+    );
+    const cancel = within(confirmation).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    await user.click(cancel);
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
+    expect(writes()).toEqual([]);
+
+    await user.click(trigger);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Delete Helper (2)?",
+    });
+    const entries = window.history.length;
+    await user.click(
+      within(dialog).getByRole("button", { name: "Delete bot" }),
+    );
+    expect(
+      await within(settings).findByRole("region", { name: "Appearance" }),
+    ).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/general");
+    expect(window.history.length).toBe(entries);
+    expect(writes()).toEqual([
+      { method: "POST", path: "/api/bots/delete", body: { bot_id: 2 } },
+    ]);
+  });
+
+  it("holds the confirmation through a pending request and explains conflicts before retry", async () => {
+    const user = userEvent.setup();
+    let finish: (response: Response) => void = () => undefined;
+    server.deletion = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    render(<Harness bots={BOTS} />);
+    const settings = await openBot(user, "Second");
+    await user.click(
+      within(settings).getByRole("button", { name: "Delete bot" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Delete Second?",
+    });
+    const confirm = within(dialog).getByRole("button", { name: "Delete bot" });
+    await user.click(confirm);
+    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveTextContent("Deleting…");
+    expect(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Close" }),
+    ).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(dialog).toBeVisible();
+    finish(json(409, { error: "conflict" }));
+    const problem = await within(dialog).findByRole("alert");
+    expect(problem).toHaveTextContent(
+      /work.*approvals.*Channels.*answering bot.*webhooks/u,
+    );
+    expect(window.location.pathname).toBe("/settings/bot-settings/2");
+    expect(confirm).toBeEnabled();
+    expect(writes()).toHaveLength(1);
+
+    server.deletion = null;
+    await user.click(confirm);
+    expect(
+      await within(settings).findByRole("region", { name: "Appearance" }),
+    ).toBeVisible();
+    expect(writes()).toHaveLength(2);
+  });
+
+  it("closes a stale confirmation when another device deletes the last bot on a phone", async () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: false,
+      media,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const user = userEvent.setup();
+    const tree = { folders: [], chats: [] };
+    const view = render(<Harness bots={BOTS.slice(0, 1)} tree={tree} />);
+    const settings = await openBot(user, "Helper");
+    await user.click(
+      within(settings).getByRole("button", { name: "Delete bot" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Delete Helper?",
+    });
+    view.rerender(<Harness bots={[]} tree={tree} />);
+    expect(dialog).not.toBeInTheDocument();
+    expect(
+      await within(sections(settings)).findByText("No bots yet."),
+    ).toBeVisible();
+    expect(window.location.pathname).toBe("/settings");
+    expect(writes()).toEqual([]);
   });
 });
 
@@ -2526,12 +2647,19 @@ describe("settings links", () => {
     expect(window.location.pathname).toBe("/settings/bot-settings/2");
   });
 
-  it("never shows another bot for a link to a removed one", async () => {
-    window.history.replaceState(null, "", "/settings/bot-settings/9");
+  it("returns to General instead of opening another bot for a removed bot’s link", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/settings/bot-settings/9/delete-bot",
+    );
+    const entries = window.history.length;
     render(<Harness bots={BOTS} />);
-    expect(
-      await screen.findByText("This page is no longer available."),
-    ).toBeVisible();
+    expect(await shownRegion("Appearance")).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/general");
+    expect(window.history.length).toBe(entries);
+    expect(screen.queryByRole("button", { name: "Delete bot" })).toBeNull();
+    expect(writes()).toEqual([]);
   });
 
   it.each([
@@ -2666,6 +2794,7 @@ describe("settings links", () => {
     ["model-order", "order", "General"],
     ["asking", "asking", "General"],
     ["learning", "learning", "General"],
+    ["delete-bot", "delete-bot", "General"],
     ["approvals", "approvals", "Access"],
     ["permissions", "permissions", "Access"],
     ["channels", "channel-permissions", "Channels"],
@@ -2838,6 +2967,7 @@ describe("settings links", () => {
     ["model order", "model-order", "General"],
     ["how often questions", "asking", "General"],
     ["automatic learning", "learning", "General"],
+    ["delete bot", "delete-bot", "General"],
     ["approval mode", "approvals", "Access"],
     ["mcp setup", "approvals", "Access"],
     ["manage croffle", "permissions", "Access"],

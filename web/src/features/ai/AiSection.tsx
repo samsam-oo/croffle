@@ -35,6 +35,7 @@ export function AiSection({
   botId,
   onAccountsChanged,
   page,
+  deletion,
   channelPermissions,
   channelsUnsaved = false,
   children,
@@ -60,6 +61,8 @@ export function AiSection({
   /** Called after the accounts changed here, so other views reload. */
   readonly onAccountsChanged?: (() => void) | undefined;
   readonly page: "bot-settings" | "ai-accounts" | "helper-model";
+  /** On Bot settings, removal of this bot from the workspace. */
+  readonly deletion?: ReactNode;
   /** On Bot settings, the bot's channel permissions, a tab of their own. */
   readonly channelPermissions?: ReactNode;
   /** Whether a change to channel permissions was not saved. */
@@ -91,6 +94,7 @@ export function AiSection({
         askingRevision={askingRevision}
         learningRevision={learningRevision}
         botId={botId}
+        deletion={deletion}
         channelPermissions={channelPermissions}
         channelsUnsaved={channelsUnsaved}
       >

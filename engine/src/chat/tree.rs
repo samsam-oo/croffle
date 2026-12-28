@@ -574,7 +574,7 @@ fn connected_title(app: &str) -> String {
 }
 
 /// Makes `tx` the only one changing the tree until it ends.
-async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+pub(super) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(TREE_LOCK)
         .execute(&mut **tx)

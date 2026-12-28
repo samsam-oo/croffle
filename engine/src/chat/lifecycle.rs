@@ -1,0 +1,145 @@
+//! Retire a bot's work and access in the transaction that hides its chats.
+//! The roster, sessions, and event log keep their historical identities.
+
+use sqlx::{Postgres, Transaction};
+
+use crate::{Fault, channels, events, integrations, mcp, settings};
+
+/// Take the same locks, in order, as learning, automatic MCP setup and
+/// registry writers. A memory sweep takes its review row before sessions.
+pub(super) async fn lock(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<(), Fault> {
+    settings::lock_learning(tx, bot).await?;
+    settings::lock_mcp(tx).await?;
+    integrations::registry::lock(tx).await?;
+    channels::registry::lock(tx).await?;
+    sqlx::query("SELECT 1 FROM croffle.idle_reviews WHERE bot_id = $1 FOR UPDATE")
+        .bind(bot)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// The caller holds the bot and every affected session for update, with
+/// no running or queued turns. Never silently decide an outstanding request
+/// or transfer a channel (even a disabled one) to a different bot.
+pub(super) async fn retire(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    sessions: &[i64],
+) -> Result<(), Fault> {
+    let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.channel_connections \
+                        WHERE config->'owner' = to_jsonb($1::bigint)) \
+             OR EXISTS (SELECT 1 FROM croffle.approvals \
+                        WHERE session_id = ANY($2) AND state = 'pending') \
+             OR EXISTS (SELECT 1 FROM croffle.asking \
+                        WHERE session_id = ANY($2) AND status = 'pending' AND expires_at > now())",
+    )
+    .bind(bot)
+    .bind(sessions)
+    .fetch_one(&mut **tx)
+    .await?;
+    if blocked {
+        return Err(Fault::Conflict);
+    }
+
+    // Removing the work queues also invalidates claims from a stale pass.
+    // Check the actual rows removed, not a snapshot before taking the locks.
+    let reviewing: bool = sqlx::query_scalar(
+        "WITH idle AS (DELETE FROM croffle.idle_reviews WHERE bot_id = $1 RETURNING claim_expires), \
+              dream AS (DELETE FROM croffle.dream_reviews WHERE bot_id = $1 RETURNING claim_expires), \
+              skill AS (DELETE FROM croffle.skill_reviews WHERE session_id = ANY($2) RETURNING claim_expires) \
+         SELECT EXISTS (SELECT 1 FROM idle WHERE claim_expires > now()) \
+             OR EXISTS (SELECT 1 FROM dream WHERE claim_expires > now()) \
+             OR EXISTS (SELECT 1 FROM skill WHERE claim_expires > now())",
+    )
+    .bind(bot)
+    .bind(sessions)
+    .fetch_one(&mut **tx)
+    .await?;
+    if reviewing {
+        return Err(Fault::Conflict);
+    }
+
+    sqlx::query("DELETE FROM croffle.schedules WHERE session_id = ANY($1)")
+        .bind(sessions)
+        .execute(&mut **tx)
+        .await?;
+    // As with /bots cancel, stop the whole handoff, not a partial report.
+    // Jobs already running in other chats keep their own endings.
+    sqlx::query(
+        "WITH stopped AS (UPDATE croffle.handoffs h SET state = 'cancelled' \
+             WHERE state = 'open' AND (session_id = ANY($1) OR EXISTS ( \
+                 SELECT 1 FROM croffle.handoff_jobs j \
+                 WHERE j.handoff_id = h.id AND j.session_id = ANY($1))) RETURNING id) \
+         UPDATE croffle.handoff_jobs SET state = 'cancelled', ended_at = now() \
+         WHERE state = 'pending' AND handoff_id IN (SELECT id FROM stopped)",
+    )
+    .bind(sessions)
+    .execute(&mut **tx)
+    .await?;
+
+    // Unredeemed authorization codes have no grant to cascade from.
+    for statement in [
+        "DELETE FROM croffle.connect_codes WHERE bot_id = $1",
+        "DELETE FROM croffle.connect_grants WHERE bot_id = $1",
+    ] {
+        sqlx::query(statement).bind(bot).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+/// Remove only explicit assignments. Empty still means none; never turn it
+/// into NULL (all bots, including future ones). Announce changes last.
+pub(super) async fn grants(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    bot: i64,
+) -> Result<(), Fault> {
+    sqlx::query(
+        "UPDATE croffle.node_grants SET bot_ids = array_remove(bot_ids, $1) WHERE $1 = ANY(bot_ids)",
+    )
+    .bind(bot)
+    .execute(&mut **tx)
+    .await?;
+    let channels = channels::registry::remove_bot(tx, bot).await?;
+    let accounts: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM croffle.integration_accounts WHERE $1 = ANY(bot_ids)")
+            .bind(bot)
+            .fetch_all(&mut **tx)
+            .await?;
+    for id in &accounts {
+        sqlx::query(
+            "UPDATE croffle.integration_accounts SET bot_ids = array_remove(bot_ids, $2), \
+                 generation = $3 WHERE id = $1",
+        )
+        .bind(id)
+        .bind(bot)
+        .bind(integrations::registry::new_generation()?)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let mut registry = mcp::registered(tx).await?;
+    let mut changed = false;
+    for server in &mut registry.servers {
+        if let Some(ids) = &mut server.bot_ids
+            && let Ok(index) = ids.binary_search(&bot)
+        {
+            ids.remove(index);
+            changed = true;
+        }
+    }
+    if changed {
+        let value = serde_json::to_value(&registry).map_err(|_| Fault::Unavailable)?;
+        settings::put(tx, device, "mcp", &value, false).await?;
+    }
+    for (changed, key) in [
+        (channels, "channel_connections"),
+        (!accounts.is_empty(), "integrations"),
+    ] {
+        if changed {
+            events::append_in(tx, device, super::event(settings::EVENT_KIND, 0, 0, 0, key)).await?;
+        }
+    }
+    Ok(())
+}

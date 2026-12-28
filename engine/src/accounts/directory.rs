@@ -10,7 +10,7 @@ use crate::{Fault, guard};
 // Includes the original workspace. Each additional workspace has its own pool.
 const MAX_USERS: i64 = 16;
 
-type Tx = Transaction<'static, Postgres>;
+pub(super) type Tx = Transaction<'static, Postgres>;
 
 pub(crate) fn username(input: &str) -> Result<String, Fault> {
     let input = input.trim();
@@ -55,12 +55,17 @@ pub(crate) async fn writer(state: &AppState, device: i64) -> Result<Writer, Faul
         .fetch_optional(&mut *local)
         .await?
         .ok_or(Fault::Unauthorized)?;
-    let (control, member) = if state.accounts.is_primary() {
-        (local, None)
-    } else {
-        (state.accounts.control().begin().await?, Some(local))
-    };
+    let (control, member) = transactions(state, local).await?;
     Ok(Writer { control, member })
+}
+
+/// The original account's workspace and directory share one transaction.
+pub(super) async fn transactions(state: &AppState, local: Tx) -> Result<(Tx, Option<Tx>), Fault> {
+    if state.accounts.is_primary() {
+        Ok((local, None))
+    } else {
+        Ok((state.accounts.control().begin().await?, Some(local)))
+    }
 }
 
 impl Writer {

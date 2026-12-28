@@ -265,8 +265,10 @@ use crate::settings;
 
 pub(crate) mod channel;
 mod connected;
+mod delete;
 mod drain;
 pub(crate) mod handoff;
+mod lifecycle;
 mod queue;
 pub(crate) mod room;
 pub(crate) mod runaway;
@@ -276,6 +278,7 @@ pub(crate) mod tree;
 
 use connected::Connection;
 pub(crate) use connected::connected;
+pub(crate) use delete::delete_bot;
 pub use drain::{Drain, Pass};
 pub use queue::{MAX_QUEUED, Ticket};
 use queue::{Mark, Open, Queue, Slot, Target, Want};
@@ -469,7 +472,8 @@ impl Chat {
         let name = bot_name(name)?;
         guard::check(name)?;
         self.active(device).await?;
-        let mut tx = self.roster().await?;
+        let mut tx = self.pool.begin().await?;
+        Self::lock_roster(&mut tx).await?;
         let bots: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.bots")
             .fetch_one(&mut *tx)
             .await?;
@@ -695,6 +699,13 @@ impl Chat {
         let asked = if behind && request.is_none() {
             self.permitted(device, connection).await?;
             let mut tx = self.pool.begin().await?;
+            // This early write has no lease yet. Keep the session active
+            // until the message commits, just as a lease would.
+            sqlx::query("SELECT id FROM croffle.sessions WHERE id = $1 FOR KEY SHARE")
+                .bind(session)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Fault::Invalid)?;
             let user = ask(&mut tx, device, bots[0], session, text, uploads).await?;
             self.commit(tx).await?;
             if unnamed {
@@ -1700,14 +1711,13 @@ impl Chat {
         }
     }
 
-    /// A transaction that holds the roster lock: roster changes run one at
-    /// a time, while reads go on.
-    async fn roster(&self) -> Result<Transaction<'static, Postgres>, Fault> {
-        let mut tx = self.pool.begin().await?;
+    /// Roster changes run one at a time, while reads go on. Locking the
+    /// updatable view also locks its underlying table.
+    async fn lock_roster(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
         sqlx::query("LOCK TABLE croffle.bots IN SHARE ROW EXCLUSIVE MODE")
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-        Ok(tx)
+        Ok(())
     }
 
     async fn commit(&self, tx: Transaction<'_, Postgres>) -> Result<(), Fault> {

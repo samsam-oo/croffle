@@ -87,8 +87,8 @@ const RECENT: &str = "\
             e.created_at_ms, e.image_count \
         FROM croffle.events e \
         LEFT JOIN croffle.sessions s ON s.id = e.session_id \
-        WHERE e.kind <> 'channel' AND (NOT COALESCE(s.channel_only, false) \
-            OR e.kind IN ('approval_requested', 'approval_approved', 'approval_denied')) \
+        WHERE e.kind <> 'channel' AND (e.session_id = 0 OR NOT s.channel_only \
+            OR (s.channel_only AND e.kind IN ('approval_requested', 'approval_approved', 'approval_denied'))) \
         ORDER BY e.cursor DESC LIMIT $1 \
     ), edge AS ( \
         SELECT min(cursor) AS cursor FROM tail \
@@ -146,8 +146,8 @@ const VISIBLE: &str = "\
     FROM croffle.events e \
     LEFT JOIN croffle.sessions s ON s.id = e.session_id \
     WHERE e.cursor > $1 AND e.kind <> 'channel' \
-        AND (NOT COALESCE(s.channel_only, false) \
-            OR e.kind IN ('approval_requested', 'approval_approved', 'approval_denied')) \
+        AND (e.session_id = 0 OR NOT s.channel_only \
+            OR (s.channel_only AND e.kind IN ('approval_requested', 'approval_approved', 'approval_denied'))) \
     ORDER BY e.cursor LIMIT $2";
 
 /// One session's visible events before `$2`, newest first, by
@@ -156,8 +156,8 @@ const OLDER: &str = "\
     SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
         image_count \
     FROM croffle.events \
-    WHERE session_id = $1 AND cursor < $2 AND kind <> 'channel' AND NOT EXISTS ( \
-        SELECT 1 FROM croffle.sessions WHERE id = $1 AND channel_only \
+    WHERE session_id = $1 AND cursor < $2 AND kind <> 'channel' AND EXISTS ( \
+        SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only \
     ) \
     ORDER BY cursor DESC LIMIT $3";
 
@@ -167,8 +167,8 @@ const NEWER: &str = "\
     SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
         image_count \
     FROM croffle.events \
-    WHERE session_id = $1 AND cursor > $2 AND kind <> 'channel' AND NOT EXISTS ( \
-        SELECT 1 FROM croffle.sessions WHERE id = $1 AND channel_only \
+    WHERE session_id = $1 AND cursor > $2 AND kind <> 'channel' AND EXISTS ( \
+        SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only \
     ) \
     ORDER BY cursor LIMIT $3";
 

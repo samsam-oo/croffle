@@ -375,6 +375,14 @@ pub(crate) async fn deliverable(
              AND r.federation_epoch = a.epoch AND NOT m.departed AND (a.policy IS NULL OR a.policy = m.policy))",
         ).bind(room).bind(token).bind(body["action"]["messages"][0]["id"].as_str().ok_or(Fault::Invalid)?)
         .bind(domain).fetch_one(db).await?),
+        // Before the host seats a guest's newly selected bot, the owner
+        // can delete it. Don't forward a withdrawn expansion to the host.
+        Some("expand") => Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM croffle.room_approvals a JOIN croffle.local_rooms r ON r.id = a.room \
+             WHERE a.room = $1 AND a.epoch = $2 AND a.author = $3 AND a.item = 'expand' AND a.owned = $4 \
+             AND r.origin = $5 AND r.status = 'active' AND r.federation_epoch = a.epoch)",
+        ).bind(room).bind(token).bind(body["action"]["actor"].as_str().ok_or(Fault::Invalid)?)
+        .bind(&body["action"]["owned"]).bind(domain).fetch_one(db).await?),
         Some("ready" | "more") => Ok(sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM croffle.room_offers o WHERE o.room = $1 AND o.origin = $2 AND o.epoch = $3 \
              AND NOT EXISTS (SELECT FROM croffle.local_rooms WHERE id = o.room AND status = 'closed'))",

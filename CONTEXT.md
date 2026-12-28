@@ -153,6 +153,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   database. Unless stated otherwise, shared history, settings, USER,
   approvals, device management, bots and computers below are shared
   **only by the devices of one account**. See [upgrade and operation](README.md#local-accounts).
+- **Delete bot** (proposed [0253](docs/adr/0253-delete-a-bot.md)).
+  A paired device can retire a bot from General settings once work and
+  assigned channels are clear. All private chats containing it, even
+  archived groups, leave use permanently. Other bots and USER stay.
+  Affected rooms with friends close without erasing shared history.
+  [Deletion](docs/security.md#deleting-a-bot) retains records.
 - **Bots are optional** (proposed [0186](docs/adr/0186-explicit-bot-creation.md)).
   New owner and member workspaces start with no bots or private chats.
   Pairing, `GET /api/bots`, `GET /api/chat/tree` and connecting to `/ws`
@@ -3406,6 +3412,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Context compaction in direct chats | proposed | Owner direction, 2026-12-27: manage long chats using OpenMausBot as a methodology reference, keeping about six recent turns verbatim. [0191](docs/adr/0191-context-compaction-in-direct-chats.md) drafts the scope, controls, idle timing, fallback and recovery rules. Open: tuning for real account costs and latency. |
 | Node and channel CLI | proposed | User-directed 2026-12-27 ([0189](docs/adr/0189-one-cli-for-node-and-channel.md)): combine only `croffle node` and `croffle channel`; leave `croffle-engine` separate. Drafted: share the Apache-2.0 channel client in `node/channel/` and build a channel-only `croffle-channel` helper for the engine. |
 | Native app updates | proposed | [0174](docs/adr/0174-native-app-updates.md) and [0212](docs/adr/0212-windows-desktop-and-screen.md): advisory phone checks, Google Play Immediate and signed desktop updates (manual check on Mac, startup and tray checks on configured Windows x64 NSIS installs). Installation stays with the person at the device. |
+| Delete a bot | proposed | [0253](docs/adr/0253-delete-a-bot.md): owner requested deletion. Logical retirement, private group scope and shared room closure proposed. |
 | Explicit bot creation | proposed | Owner-directed 2026-12-27: do not automatically create a default bot. [0186](docs/adr/0186-explicit-bot-creation.md) proposes the empty workspace contract and how to route environment-linked rooms without a default bot. |
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
 | Friends and asking a shared bot | proposed | [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md): separate invitations from friendship, choose people or bots in New chat and confirm a question to a friend's shared bot from a private chat. |

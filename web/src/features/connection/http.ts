@@ -42,6 +42,8 @@ const MAX_BOT_ARCHIVE_BYTES = 32 * 1024 * 1024;
 /** Leave time for the engine's two-minute upload and import deadline. */
 const BOT_IMPORT_LIMIT_MS = 125_000;
 const BOT_IMPORT_PATH = "/api/bots/import";
+/** Don't leave a deletion confirmation locked on an unanswered request. */
+const DELETE_BOT_LIMIT_MS = 15_000;
 /**
  * Largest chat history reply: a full page whose texts are escaped at worst
  * (`\u0000` is 6 bytes per text byte) still fits.
@@ -689,6 +691,22 @@ export async function redeem(
 
 export async function listBots(key: string): Promise<Bot[]> {
   return list(await request("GET", "/api/bots", key)).map(bot);
+}
+
+/** Removes the bot and every private chat it belongs to. */
+export async function deleteBot(key: string, botId: number): Promise<void> {
+  if (!Number.isSafeInteger(botId) || botId <= 0) throw invalid();
+  const fields = record(
+    await request(
+      "POST",
+      "/api/bots/delete",
+      key,
+      { bot_id: botId },
+      undefined,
+      DELETE_BOT_LIMIT_MS,
+    ),
+  );
+  if (fields["ok"] !== true) throw invalid();
 }
 
 /**

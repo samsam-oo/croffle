@@ -222,7 +222,7 @@ pub async fn pass(
          WHERE NOT EXISTS (SELECT 1 FROM croffle.skill_reviews r WHERE r.session_id = s.id) \
            AND ",
         learnable!("s"),
-        " ORDER BY s.id ON CONFLICT (session_id) DO NOTHING",
+        " ORDER BY s.id FOR KEY SHARE OF s ON CONFLICT (session_id) DO NOTHING",
     ))
     .execute(pool)
     .await?;

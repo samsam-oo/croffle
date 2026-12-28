@@ -136,16 +136,7 @@ async fn open(
     bot: i64,
 ) -> Result<Session, Stop> {
     let device = viewer::authenticate(socket, &mut state).await?;
-    // Bots are never deleted, so this holds for the whole connection.
-    let known: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.bots WHERE id = $1)")
-            .bind(bot)
-            .fetch_one(&state.pool)
-            .await
-            .map_err(Fault::from)?;
-    if !known {
-        return Err(Fault::Invalid.into());
-    }
+    active_bot(&state, bot).await?;
     let access = state.nodes.check_browser(&state.pool, target, bot).await?;
     viewer::send(socket, Message::Binary(READY.into())).await?;
     Ok(Session {
@@ -155,6 +146,15 @@ async fn open(
         bot,
         access,
     })
+}
+
+async fn active_bot(state: &AppState, bot: i64) -> Result<(), Fault> {
+    sqlx::query("SELECT 1 FROM croffle.bots WHERE id = $1")
+        .bind(bot)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(Fault::Invalid)?;
+    Ok(())
 }
 
 /// One request of a viewer.
@@ -202,6 +202,7 @@ impl Session {
     /// lock also ends existing views of protected profiles.
     async fn check(&self) -> Result<(), Fault> {
         self.state.auth.check(self.device, Kind::Device).await?;
+        active_bot(&self.state, self.bot).await?;
         self.access
             .viewer_granted(&self.state.nodes, &self.state.pool)
             .await

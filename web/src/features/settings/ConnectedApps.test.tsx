@@ -717,6 +717,7 @@ describe("a link to a part of the connected apps", () => {
       "asking",
       "channels",
       "connected-apps",
+      "delete-bot",
       "learning",
       "model-order",
       "permissions",

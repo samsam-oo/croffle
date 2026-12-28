@@ -187,8 +187,11 @@ async fn index_batch(pool: &PgPool, current: &mut bool) -> Result<bool, Fault> {
         *current = true;
     }
     let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, content FROM croffle.document_chunks
-         WHERE embedding IS NULL ORDER BY id LIMIT $1",
+        "SELECT c.id, c.content FROM croffle.document_chunks c
+         JOIN croffle.documents d ON d.id = c.document_id
+         WHERE c.embedding IS NULL AND (d.bot_id IS NULL OR EXISTS (
+             SELECT 1 FROM croffle.bots b WHERE b.id = d.bot_id))
+         ORDER BY c.id LIMIT $1",
     )
     .bind(BATCH as i64)
     .fetch_all(pool)

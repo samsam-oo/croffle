@@ -814,14 +814,46 @@ fn permission_name(name: &str) -> bool {
     })
 }
 
+pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(LOCK)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Remove a retiring bot's grants under the registry lock. The caller has
+/// ruled out channel ownership and announces any change before commit.
+pub(crate) async fn remove_bot(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+) -> Result<bool, Fault> {
+    let mut changed = false;
+    for mut connection in rows(&mut **tx).await? {
+        let config = &mut connection.config;
+        let count = config.grants.len();
+        config.grants.retain(|grant| grant.bot != bot);
+        if config.permissions.remove(&bot).is_none() && count == config.grants.len() {
+            continue;
+        }
+        sqlx::query(
+            "UPDATE croffle.channel_connections \
+             SET revision = revision + 1, config = $2, updated_at = now() WHERE id = $1",
+        )
+        .bind(connection.id)
+        .bind(Json(config))
+        .execute(&mut **tx)
+        .await?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
 /// A transaction holding the registry lock, for the active `device`. End it
 /// with [`commit`].
 async fn begin(pool: &PgPool, device: i64) -> Result<Transaction<'static, Postgres>, Fault> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(LOCK)
-        .execute(&mut *tx)
-        .await?;
+    lock(&mut tx).await?;
     mcp::oauth::active(&mut tx, device).await?;
     Ok(tx)
 }

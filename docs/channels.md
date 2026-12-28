@@ -953,6 +953,10 @@ On the **Setup** tab, choose another bot under **Answering bot**, then
 **Switch bot**. This works for Discord, Slack, and incoming webhooks,
 without entering a token again. An outgoing webhook keeps its bot.
 
+Before [deleting the bot](security.md#deleting-a-bot), switch or remove
+each connection assigned to it, even if disabled. Remove an outgoing
+webhook instead of switching it.
+
 | Stays | Changes |
 |---|---|
 | The platform bot, its name there, and its token; the address and signing secret of a webhook | Whose AI account is used, and whose "Channel messages" approval applies |

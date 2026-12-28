@@ -310,8 +310,9 @@ pub async fn pass(
     quiet: Duration,
 ) -> Result<usize, Fault> {
     sqlx::query(
-        "INSERT INTO croffle.idle_reviews (bot_id) SELECT id FROM croffle.bots \
-         ON CONFLICT (bot_id) DO NOTHING",
+        "INSERT INTO croffle.idle_reviews (bot_id) SELECT b.id FROM croffle.bots b \
+         WHERE NOT EXISTS (SELECT 1 FROM croffle.idle_reviews r WHERE r.bot_id = b.id) \
+         FOR KEY SHARE OF b ON CONFLICT (bot_id) DO NOTHING",
     )
     .execute(pool)
     .await?;

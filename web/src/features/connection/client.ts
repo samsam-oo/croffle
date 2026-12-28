@@ -747,8 +747,22 @@ export class EngineClient {
       throw new api.RequestError(0, "stale");
     }
     const last = steps.at(-1);
-    if (!read && last?.op === "chat") {
-      this.#addChat(changed, last);
+    if (last?.op === "chat") {
+      // Another device can delete a recipient between creation and the
+      // first send. Never reopen a vanished chat or send its draft.
+      if (read) {
+        if (!this.#tree?.chats.some(({ id }) => id === changed)) {
+          throw api.invalid();
+        }
+      } else {
+        const recipients = last.members.length ? last.members : [last.bot_id];
+        if (
+          !recipients.every((id) => this.#bots.some((bot) => bot.id === id))
+        ) {
+          throw api.invalid();
+        }
+        this.#addChat(changed, last);
+      }
     }
     return changed;
   };
@@ -1812,10 +1826,66 @@ export class EngineClient {
   }
 
   /**
+   * The bot and tree reads triggered by a deletion can finish in either
+   * order or fail independently. Drop the deleted bots' private chats now,
+   * including groups where they weren't the lead. A bot we haven't seen
+   * yet might just have been created; its chats stay.
+   */
+  #applyBots(bots: readonly Bot[]): void {
+    const tree = this.#tree;
+    const previous = this.#bots;
+    this.#bots = bots;
+    this.#botsRead = true;
+    if (tree === null || previous.length === 0) return;
+
+    const removed = new Set(previous.map(({ id }) => id));
+    for (const bot of bots) removed.delete(bot.id);
+    if (removed.size === 0) return;
+
+    const gone = new Set<number>();
+    for (const chat of tree.chats) {
+      if (
+        removed.has(chat.botId) ||
+        chat.members.some((id) => removed.has(id))
+      ) {
+        gone.add(chat.id);
+      }
+    }
+    if (gone.size === 0) return;
+    this.#tree = {
+      ...tree,
+      chats: tree.chats.filter(({ id }) => !gone.has(id)),
+      ...(tree.order === undefined
+        ? {}
+        : {
+            order: tree.order.filter(
+              ({ kind, id }) => kind !== "chat" || !gone.has(id),
+            ),
+          }),
+    };
+  }
+
+  /**
    * Applies the tree `request` loaded with what was seen since it was read.
    * Moves settled before that request are now as the engine has them.
    */
   #applyTree(tree: ChatTree, request: number): void {
+    // Conversely a primary chat, even archived, only disappears with
+    // its bot. Don't remove a new bot whose primary hasn't appeared yet.
+    if (this.#tree !== null && this.#bots.length > 0) {
+      const missing = new Set(
+        this.#bots.map(({ sessionId }) => Number(sessionId)),
+      );
+      for (const chat of tree.chats) missing.delete(chat.id);
+      if (missing.size > 0) {
+        const gone = new Set<number>();
+        for (const chat of this.#tree.chats) {
+          if (missing.has(chat.id)) gone.add(chat.botId);
+        }
+        if (gone.size > 0)
+          this.#bots = this.#bots.filter(({ id }) => !gone.has(id));
+      }
+    }
     this.#moves = this.#moves.filter(
       ({ settled }) => settled === null || settled >= request,
     );
@@ -2043,8 +2113,7 @@ export class EngineClient {
         api.listBots(key).then((bots) => {
           if (fresh()) {
             succeeded();
-            this.#bots = bots;
-            this.#botsRead = true;
+            this.#applyBots(bots);
             this.#emit();
           }
         }, failed);

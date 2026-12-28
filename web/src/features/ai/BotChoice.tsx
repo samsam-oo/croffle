@@ -227,8 +227,8 @@ function ModelOrder({
 /**
  * One bot's settings in four tabs. General: the models that answer it (its
  * model order, each step an account and the model it asks for, tried top to
- * bottom), how often it asks the user questions, and what it learns by
- * itself. Access: its approvals and permissions. Channels:
+ * bottom), how often it asks the user questions, what it learns by itself,
+ * and deleting the bot. Access: its approvals and permissions. Channels:
  * `channelPermissions`. Apps: `children`, its connected accounts and apps.
  * A tab mounts, and so loads, what only it needs when it is first shown.
  *
@@ -248,6 +248,7 @@ export function BotChoice({
   askingRevision,
   learningRevision,
   botId,
+  deletion,
   channelPermissions,
   channelsUnsaved,
   children,
@@ -269,6 +270,8 @@ export function BotChoice({
   readonly learningRevision: bigint;
   /** The bot shown; the first bot when undefined or not among `bots`. */
   readonly botId?: number | undefined;
+  /** The section for deleting this bot, only while its page is open. */
+  readonly deletion?: ReactNode;
   /** The section with the bot's channel permissions. */
   readonly channelPermissions?: ReactNode;
   /** Whether a change to channel permissions was not saved. */
@@ -466,6 +469,7 @@ export function BotChoice({
                 approvals.snapshot.stored?.get(bot.id)?.skills ?? null
               }
             />
+            {tab === "general" ? deletion : null}
           </>
         ) : null}
       </ChannelPanel>

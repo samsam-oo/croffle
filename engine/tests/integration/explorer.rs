@@ -42,6 +42,7 @@ use tokio::task::JoinHandle;
 use crate::fakes::{self, CLAUDE_ALPHA, CLAUDE_BRAVO, Fakes, TOKEN_A, TOKEN_B};
 use crate::support::{self, RawResponse, TestDb, TestServer};
 
+mod bot_delete;
 mod last_message;
 mod room_call;
 

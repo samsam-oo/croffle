@@ -485,6 +485,28 @@ fn quotes(prompt: &str, request: &str) -> bool {
     prompt.contains(&format!("\n{}", quoted.join("\n")))
 }
 
+#[tokio::test]
+async fn bot_delete_cancels_due_and_future_schedules_before_delivery() {
+    let env = Env::start().await;
+    let (due, _) = env.add("reminder", "Standup", -1, "daily", None).await;
+    let (future, _) = env
+        .add("prompt", "Write a report", 3600, "once", None)
+        .await;
+    env.post("/api/bots/delete", &json!({"bot_id": env.bot}))
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+
+    assert_eq!(env.due(due).await, None);
+    assert_eq!(env.due(future).await, None);
+    let after = env.latest().await;
+    assert_eq!(
+        schedule::pass(&env.engine(), &Channels::default()).await,
+        Ok(0)
+    );
+    assert_eq!(env.latest().await, after);
+    env.finish().await;
+}
+
 /// A due reminder is posted once as plain text with no AI, while a future
 /// one waits. Neither a second pass, a restarted engine, nor two engines
 /// passing at once deliver anything twice. A revoked sponsor's schedules

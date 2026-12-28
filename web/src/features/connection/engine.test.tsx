@@ -34,7 +34,13 @@ import { clearKey, loadKey, saveKey } from "../storage";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
 import { useCreateBot } from "../bots/useCreateBot";
 import { Roster } from "../roster/Roster";
-import { RequestError, listDevices, loadTree, revokeDevice } from "./http";
+import {
+  RequestError,
+  deleteBot,
+  listDevices,
+  loadTree,
+  revokeDevice,
+} from "./http";
 import {
   EngineClient,
   MAX_EVENTS,
@@ -1646,6 +1652,31 @@ describe("event stream", () => {
     });
   });
 
+  it("requires a positive exact bot ID and a confirmed deletion", async () => {
+    const path = "/api/bots/delete";
+    for (const id of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(deleteBot(KEY, id)).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
+    expect(calls).toEqual([]);
+    route("POST", path, 200, `{"ok":false}`);
+    await expect(deleteBot(KEY, 8)).rejects.toMatchObject({ code: "invalid" });
+    route("POST", path, 409, `{"error":"conflict"}`);
+    await expect(deleteBot(KEY, 8)).rejects.toMatchObject({
+      status: 409,
+      code: "conflict",
+    });
+    route("POST", path, 200, `{"ok":true}`);
+    await deleteBot(KEY, 8);
+    expect(calls.at(-1)).toEqual({
+      method: "POST",
+      url: path,
+      authorization: `Bearer ${KEY}`,
+      body: `{"bot_id":8}`,
+    });
+  });
+
   it("shows a renamed bot after a profile change without changing its chat", async () => {
     const { state, socket } = await online();
     const chat = state().tree?.chats[0];
@@ -3144,6 +3175,62 @@ describe("chat tree", () => {
     expect(state().tree?.chats).toMatchObject([{ id: 1, botId: 1 }]);
   });
 
+  it.each(["bot_profile_changed", "chat_tree"])(
+    "drops deleted bots and their fixed groups even when only %s refreshes first",
+    async (first) => {
+      route(
+        "GET",
+        "/api/bots",
+        200,
+        `[{"id":1,"name":"A","session_id":1},{"id":2,"name":"B","session_id":2}]`,
+      );
+      const remaining = chatRow(1);
+      const order = [
+        { kind: "chat", id: 1 },
+        { kind: "folder", id: 2 },
+      ];
+      const folders = [{ id: 2, title: "Projects", archived: false }];
+      route(
+        "GET",
+        TREE,
+        200,
+        JSON.stringify({
+          chats: [
+            remaining,
+            chatRow(2, { bot_id: 2, archived: true }),
+            chatRow(3, { members: [1, 2] }),
+          ],
+          folders,
+          order: [...order, { kind: "chat", id: 2 }, { kind: "chat", id: 3 }],
+        }),
+      );
+      const { state, socket } = await online();
+      route("GET", "/api/bots", 200, `[{"id":1,"name":"A","session_id":1}]`);
+      route(
+        "GET",
+        TREE,
+        200,
+        JSON.stringify({ chats: [remaining], folders, order }),
+      );
+      const fields = { sessionId: 0n, botId: 2n, actorId: 8n };
+      socket.receive(event(1n, first, fields));
+      await settle();
+      expect(state().bots.map(({ id }) => id)).toEqual([1]);
+      expect(state().tree?.chats.map(({ id }) => id)).toEqual([1]);
+      expect(state().tree?.order).toEqual(order);
+      socket.receive(
+        event(
+          2n,
+          first === "chat_tree" ? "bot_profile_changed" : "chat_tree",
+          fields,
+        ),
+      );
+      await settle();
+      expect(state().bots.map(({ id }) => id)).toEqual([1]);
+      expect(state().tree?.chats.map(({ id }) => id)).toEqual([1]);
+    },
+  );
+
   it("holds the first tree back until the bots are read, also after a failed read", async () => {
     const bots = routes.get("GET /api/bots");
     if (bots === undefined) {
@@ -3628,6 +3715,12 @@ describe("chat tree", () => {
 
   it("sends chats, folders, names, and reorders as the engine reads them", async () => {
     route("POST", TREE, 200, `{"id":4}`);
+    route(
+      "GET",
+      TREE,
+      200,
+      treeReply([chatRow(1), chatRow(4, { members: [2, 1] })]),
+    );
     const { engine } = await online();
     const before = calls.length;
     for (const change of [
@@ -3749,6 +3842,23 @@ describe("chat tree", () => {
       ],
       ["GET", TREE, null],
     ]);
+  });
+
+  it("does not hand out a new chat for sending after its bot has been deleted", async () => {
+    const { engine, state } = await online();
+    route("POST", TREE, 200, `{"id":7}`);
+    route("GET", TREE, 200, treeReply([]));
+    await expect(
+      engine.changeTree({
+        op: "chat",
+        bot_id: 1,
+        members: [],
+        title: "Plans",
+        folder_id: null,
+      }),
+    ).rejects.toMatchObject({ code: "invalid" });
+    expect(state().bots).toEqual([]);
+    expect(state().tree?.chats).toEqual([]);
   });
 
   it("holds a created chat as asked while its tree reload fails, until the engine's tree says otherwise", async () => {
