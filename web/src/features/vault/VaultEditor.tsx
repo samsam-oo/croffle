@@ -46,13 +46,15 @@ function BotAccess({
   return (
     <fieldset className="flex min-w-0 flex-col gap-1">
       <legend className="text-sm font-medium">Bot access</legend>
-      <p className="text-xs text-muted-foreground">
-        No selection means no bot access.
-        {allowed && " Only bots allowed by the provider can be selected."}
-      </p>
+      {allowed && bots.size > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Bots need provider access first.
+        </p>
+      )}
       <div
         className="
-          flex bot-access-list flex-col overflow-y-auto rounded-lg bg-input p-1
+          flex flex-col rounded-lg bg-input p-1
+          desktop-stage:bot-access-list desktop-stage:overflow-y-auto
         "
       >
         {bots.size === 0 && (
@@ -88,13 +90,12 @@ function BotAccess({
 function message(error: unknown) {
   if (error instanceof VaultError) {
     if (error.status === 409 || error.status === 404)
-      return "This entry changed or is still in use. Close the editor and refresh Vault.";
-    if (error.status === 413)
-      return "Too much data. Reduce the size of the values or file.";
+      return "Entry changed or in use. Close the editor and refresh Vault.";
+    if (error.status === 413) return "Use smaller values or a smaller file.";
     if (error.status === 400 || error.status === 422)
-      return "Check the fields, access and size limits. Use only non-secret names and labels.";
+      return "Check fields, bot access and size limits.";
   }
-  return "Could not update Vault. Check your connection and try again.";
+  return "Check your connection and try again.";
 }
 
 export function VaultEditor({
@@ -202,9 +203,7 @@ export function VaultEditor({
       ) ||
       new Set(fields.map((field) => field.id)).size !== fields.length
     ) {
-      setProblem(
-        "Enter a name and check that each field has a label and a unique, valid ID.",
-      );
+      setProblem("Check the name, field labels and unique field IDs.");
       return;
     }
     const base = { id: entry?.id ?? "", name: name.trim(), fields };
@@ -212,7 +211,7 @@ export function VaultEditor({
     if (type === "provider") {
       if (!schema) return;
       if (new Blob(Object.values(values)).size > 16 * 1024) {
-        setProblem("Provider credentials must total 16 KB or less.");
+        setProblem("Limit credentials to 16 KB total.");
         return;
       }
       void change({
@@ -230,19 +229,19 @@ export function VaultEditor({
     }
     if (!validOrigin(origin)) {
       setProblem(
-        "Enter the exact HTTPS origin, such as https://example.com, with no path or trailing slash.",
+        "Use the exact HTTPS origin without a path or trailing slash.",
       );
       return;
     }
     if (new Blob(Object.values(values)).size > 128 * 1024) {
-      setProblem("Values must total 128 KB or less, including encoded files.");
+      setProblem("Limit values to 128 KB total, including encoded files.");
       return;
     }
     if (
       source &&
       Object.values(values).some((value) => new Blob([value]).size > 2048)
     ) {
-      setProblem("Each reference must be 2 KB or less.");
+      setProblem("Limit each reference to 2 KB.");
       return;
     }
     if (
@@ -253,7 +252,7 @@ export function VaultEditor({
           field.kind === "password" && value !== "" && !confirmed,
       )
     ) {
-      setProblem("Confirm each new password before replacing it in Vault.");
+      setProblem("Confirm each new password.");
       return;
     }
     const expires =
@@ -264,7 +263,7 @@ export function VaultEditor({
       typeof expiry === "string" &&
       (!Number.isFinite(expires) || !localTime(expires).startsWith(expiry))
     ) {
-      setProblem("Choose a valid local expiry time.");
+      setProblem("Choose a valid local time.");
       return;
     }
     void change({
@@ -284,7 +283,7 @@ export function VaultEditor({
   return (
     <ConnectionDialog
       title={title}
-      description="Changes apply only when submitted."
+      description="Changes apply when saved."
       action={
         <Button size="sm" variant="ghost" onClick={onLock}>
           Lock now
@@ -311,11 +310,14 @@ export function VaultEditor({
       >
         <fieldset
           disabled={busy || deleting}
-          className="flex min-w-0 flex-col gap-3"
+          className="
+            flex min-w-0 flex-col gap-3
+            phone-stage:**:scroll-mb-16
+          "
         >
           <TextField
             label="Name"
-            help="Use a descriptive name, never a secret."
+            help="Keep secrets out of names."
             problem={null}
             required
             maxLength={120}
@@ -365,7 +367,11 @@ export function VaultEditor({
               )}
               <TextField
                 label="Website origin"
-                help="Exact HTTPS origin only. Leave blank for storage without bot access."
+                help={
+                  item
+                    ? "Leave blank to block bot access. Re-enter all fields if you change the site or source."
+                    : "Leave blank to block bot access."
+                }
                 problem={null}
                 placeholder="https://example.com"
                 type="url"
@@ -381,12 +387,6 @@ export function VaultEditor({
                   setAuto(false);
                 }}
               />
-              {item && (
-                <p className="text-xs text-muted-foreground">
-                  Re-enter changed fields, or all fields if you change the
-                  website or source.
-                </p>
-              )}
             </>
           )}
           {type === "provider" ? (
@@ -413,18 +413,19 @@ export function VaultEditor({
                   }}
                 />
               )}
-              <p className="text-sm text-muted-foreground">
-                Use a dedicated account with minimal access. The selected engine
-                or node receives its credentials.
-                {schema?.kind === "op" &&
-                  " Save to see items from every vault this account can access."}
-              </p>
+              {replace && rows.length > 0 && (
+                <p className="text-sm text-muted-foreground">
+                  The selected engine or node receives these credentials.{" "}
+                  {schema?.kind === "op"
+                    ? "Limit which vaults this account can access."
+                    : "Use a restricted account."}
+                </p>
+              )}
               {inUse ? (
                 <p className="text-sm text-muted-foreground">
-                  Linked credentials cannot be replaced here.{" "}
                   {schema?.kind === "op"
-                    ? "Delete existing links from Vault before replacing credentials."
-                    : "Add a new provider, move linked items and re-enter their references. Check bot access before deleting this connection."}
+                    ? "Delete existing Vault links before replacing credentials."
+                    : "To replace credentials, move linked items to a new provider. Re-enter references and review bot access."}
                 </p>
               ) : (
                 connection &&
@@ -475,18 +476,19 @@ export function VaultEditor({
               }}
             />
           )}
-          {type === "provider" && schema?.kind === "op" ? (
+          {type === "provider" && schema?.kind === "op" && access.length > 0 ? (
             <p className="text-sm text-warning">
-              Selected bots can look up names and field labels across all
-              accessible 1Password vaults without asking.
+              Selected bots can see names and field labels across all accessible
+              1Password vaults without asking.
               {inUse &&
-                " For existing links with a website origin, Computer use on Auto allows submission without asking. Manual still asks."}
+                " Computer use on Auto also lets them submit linked items to saved sites without approval."}
             </p>
           ) : (
             connection &&
+            inUse &&
             access.some((id) => !connection.bots.includes(id)) && (
               <p className="text-sm text-warning">
-                Adding bots may reactivate automatic access to linked items.
+                Adding bots may restore automatic submission for linked items.
               </p>
             )
           )}
@@ -526,13 +528,8 @@ export function VaultEditor({
                       Until midnight
                     </Button>
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    Each approval allows one submission. The time limit applies
-                    to all allowed bots. Expiry does not sign out an existing
-                    browser session.
-                  </p>
                   <Checkbox
-                    label="Allow automatic submission without asking"
+                    label="Allow automatic submission"
                     checked={auto}
                     onCheckedChange={setAuto}
                   />
@@ -540,8 +537,7 @@ export function VaultEditor({
               )}
               {auto && access.length > 0 && (
                 <p className="text-sm text-warning">
-                  Selected bots with Computer use on Auto can submit these
-                  fields to{" "}
+                  With Computer use on Auto, selected bots can submit to{" "}
                   <bdi dir="ltr" className="font-mono wrap-anywhere">
                     {origin}
                   </bdi>{" "}
@@ -554,7 +550,11 @@ export function VaultEditor({
                 step="1"
                 min="1970-01-02T00:00"
                 max="9999-12-30T23:59:59"
-                help="Local time. Leave blank for no expiry."
+                help={
+                  expiry === null
+                    ? "Local time. Blank means no expiry."
+                    : "Local time for all selected bots. Expiry doesn’t sign them out."
+                }
                 problem={null}
                 value={typeof expiry === "string" ? expiry : localTime(expiry)}
                 onChange={(event) => {
@@ -565,18 +565,20 @@ export function VaultEditor({
             </>
           )}
         </fieldset>
+        {/* The sheet scroller reserves its bottom inset below sticky content. */}
         <div
           className="
             sticky bottom-0 z-sticky flex flex-col gap-2 bg-surface-raised py-2
+            phone-stage:sheet-footer-inset
           "
         >
           <Problem>{problem}</Problem>
           {deleting && entry ? (
             <>
               <p role="alert" className="text-sm wrap-anywhere">
-                Delete “{entry.name}”? This cannot be undone.
+                Permanently delete “{entry.name}” from Vault?
                 {(type === "provider" || item?.provider) &&
-                  " Nothing will be deleted at the provider."}
+                  " Provider data stays intact."}
               </p>
               <div className="flex justify-end gap-2">
                 <Button

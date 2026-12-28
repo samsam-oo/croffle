@@ -537,7 +537,7 @@ describe("Vault", () => {
     expect(browse).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Edit Work" }));
     expect(
-      screen.getByText(/Linked credentials cannot be replaced/),
+      screen.getByText(/Delete .*links before replacing credentials/u),
     ).toBeVisible();
     expect(
       screen.queryByRole("checkbox", { name: "Replace all credentials" }),
