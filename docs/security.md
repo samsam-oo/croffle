@@ -275,7 +275,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Agent screen observations | [ADR 0058](adr/0058-ai-screen-observation-through-cua-driver.md) (proposed). Only the agent's `croffle` tool can observe: `/computer[@<node>]` with `{"type":"screenshot"}` (also `{"type":"get_desktop_state"}` or exactly `{"action":"screenshot"}`, both normalized), `{"type":"list_windows"}`, `{"type":"get_window_state",…}`, or `{"type":"zoom",…}` goes to the node's `computer_observe` with `{"action":<normalized object>}`; every other `type` stays a `computer` input. The same text typed in chat is refused `invalid` inside the node hub before any node is contacted. Observations count as the `computer` approval category, including the approval card with the exact action text in Manual; device, grant, scope, and whether the bot may use the node are checked before dispatch, and before the result is released the device, the node's `screen` grant for that bot, and the answering link are checked again. The engine re-checks the image (PNG or JPEG by its bytes, 1 byte to 4 MiB); a missing image on a successful capture that asked for one, an image on any other answer, or a changed link fails `unavailable`. Events hold the action (`ai_tool` or its approval) and then only `result` `Screen observed` (also for `list_windows`) or `Screen observation failed` (the node tool's error); engine faults stay bare fault codes. Neither the image, the tree, nor window text is written to events or logs; the image also goes live to the open chat (see AI screenshots in chat). The tool text passes the secret guard before the model sees it; the image is not inspected. Claude Code gets the text plus an MCP `image` block through the engine's in-process `croffle` tool; Codex gets an `inputImage` data URL in the dynamic tool result (in code mode the model passes it to `image(…)` to look). The `croffle` command-line helper stays text-only. Each CLI keeps the image in its own session transcript in the account's profile directory. |
 | Node browser | [ADR 0079](adr/0079-browser-for-bots-on-a-node.md) (proposed). On Linux and macOS, off unless `CROFFLE_AGENT_BROWSER` and `CROFFLE_BROWSER_PROFILES` are absolute paths. One profile directory and one agent-browser session per bot ID, actions of a bot one at a time, 25 s each; the browser closes after 10 minutes without one. Actions are parsed onto fixed agent-browser commands passed on stdin; its environment is cleared except for the browser's path, locale, time zone, and temporary directory, stderr is discarded, and errors are fixed texts. URLs: `http` or `https` without credentials, at most 4096 bytes; loopback, link-local, and unspecified addresses are refused, in Chromium too, so redirects and links are covered. Action contents are never logged. |
 | Default browser | [ADR 0079](adr/0079-browser-for-bots-on-a-node.md) (proposed). The Compose service `browser` runs `croffle-browser`, which has the browser part of the node and nothing else: no node link, key, scope, shell, files, or screen; it is not a node or device. It listens only on the Unix socket `/cache/croffle-browser/control.sock`, without authentication: access to its volume or directory decides. One request per connection. Ordinary JSON-RPC `tools/call` of `browser` with the engine's bot ID and its answer are each at most 131072 bytes, plus at most one image under the node link's limit. Only a [secure form](#vault-and-secure-forms) request can use up to 800 KiB for JSON escaping. The engine finds out whether the service is there by connecting and closing, which starts no browser. Profiles, commands, URLs, and time limits are those of the Node browser row. |
-| Vault | Paired-device `GET` and `POST` on `/api/vault` and `/api/vault/requests` (256 KiB POST limit). HTTPS or loopback. See [Vault and secure forms](#vault-and-secure-forms). |
+| Vault | Paired-device `GET` and `POST` on `/api/vault` and `/api/vault/requests` (256 KiB POST limit). HTTPS or HTTP from a local client address under the default ingress policy. See [Vault and secure forms](#vault-and-secure-forms). |
 | Browser actions of the agent | `/browser` (the default browser) and `/browser@<node>` (that node's) only through the `croffle` tool; typed in chat it is plain text. Neither falls back to the other. The engine sets the bot ID, checks the browser or node before asking, and refuses unknown fields, the viewer's `frame`, `pointer`, and `type`, and `resume`, which only the engine sends: the AI's `open` becomes `resume`, which shows a tab of that bot already at exactly that URL without loading it and else loads the URL ([ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md), proposed). All actions are in the `computer` approval category. `ai_tool` holds only the type, the node if given, and for `open` and `new_tab` the host name of some public addresses ([Tool details in the shared log](#tool-details-in-the-shared-log)); an approval leaves out typed text, URL queries and fragments, and path parts that look secret; the `result` is `Browser action done` or `Browser action failed`. Page text passes the secret guard line by line, images do not; a screenshot also goes live to the open chat (see AI screenshots in chat). Device, grant, and link are checked again before the answer is released. An action written to the browser service or the node's link also writes `ai_screen` with the turn, the node if there is one, and `:browser`, nothing of the action ([ADR 0082](adr/0082-one-screen-for-computer-and-browser.md), proposed). |
 | AI screenshots in chat | [ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md) item 10 (proposed). `GET /api/sessions/{id}/screenshots` follows the screen relay's rules (`croffle.v1`, no query, same origin, binary `Authenticate` with an active device key and cursor `0` within 10 s, binary `ready`), for an existing chat that is not `channel_only` (else `invalid`, close 1007). It only sends: one binary message per image the AI got, the 8-byte big-endian cursor of the call's `ai_tool` or `approval_requested` event, one byte (`0` computer, `1` browser), and the unchanged PNG or JPEG of at most 4 MiB. Any text or binary message from the client after `ready` closes with 1007. Before each image the engine checks that the event is of that kind and chat, that the chat is not `channel_only`, and that the device is active (else close 1008, not sent). There is no database check while idle, so a revoked device's idle socket can stay open but receives nothing; a ping goes out every 10 s, and 20 s of silence drop the socket. At most 8 images wait in the engine's memory for all sockets together, none while no socket is open; a client that lags skips the oldest. No replay, event, history, database row, file, or log line holds an image, except a database row for one the AI then sends with `/images` (see Images in chat). The app connects only while the page is visible, tries at most 3 times in a row, closes on a message with another shape, source, or image signature or over 4 MiB, and shows the images as `data:` URLs, each only once its tool step or its line in the approval card is opened ([ADR 0154](adr/0154-ai-screenshots-inside-their-tool-call.md), proposed). |
 | Images in chat | [ADR 0113](adr/0113-images-in-chat-in-both-directions.md) (proposed; risks in [Images in chat](#images-in-chat)). `POST /api/chat/images` (active device key, the usual `Origin` rules) takes one raw PNG or JPEG of at most 4 MiB (else `413`; another or no `Content-Type` `415`) and answers `{"id"}`, 32 lowercase hex characters, valid for that device, one message, and 10 minutes. The engine decodes the whole image: bytes of another type, an image that does not decode (a JPEG with damaged scan data may pass, as in browsers), a side over 8000 pixels, or more than 40 000 000 pixels are `400`, a 25th waiting upload of a device `429`. An upload may take 60 s. Expired uploads are refused at once and deleted at the next upload of any device, a revoked device's waiting ones with it. `SendChat.image_ids` takes over 1 to 6 of them, together at most 8 MiB, in order, in the transaction that stores the `user` event, or none: an unknown, expired, used, or other device's ID, or a node action with images, is `invalid` with the connection kept open, and nothing is stored. `GET /api/chat/images/{cursor}/{index}` (active device key, no query) answers one stored image unchanged with its checked type, `nosniff`, and `no-store`; an unknown one, or one of a `channel_only` chat, is `400`. Images are rows of `croffle.chat_images` (migration `0064`). The agent's `/images` ([documents.md](documents.md#agent-tool-images)) stores 1 to 6 images as an `assistant_images` event: small `data:` URLs, public `https` addresses, which the engine fetches with the address checked and pinned as for outgoing webhooks, without redirects, proxy, or credentials, and with a bounded read, or the last picture the AI got in the same reply as `{"screenshot":<number>}`, from the engine's memory and unchanged; another number is `conflict` and shows nothing ([ADR 0157](adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md), proposed). |
@@ -621,12 +621,28 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md),
 [ADR 0242](adr/0242-browser-action-approvals.md),
 [ADR 0243](adr/0243-onepassword-connection-grants.md),
-[ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md) and
-[ADR 0245](adr/0245-live-dashlane-logins.md) (all proposed)
+[ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md),
+[ADR 0245](adr/0245-live-dashlane-logins.md) and
+[ADR 0246](adr/0246-vault-over-local-http.md) (all proposed)
 
-- **Device access.** Use an active paired device in the right workspace
-  over HTTPS or loopback. The engine uses its [ingress](#implementation-boundaries)
-  checks, not a URL supplied by the bot. No queries; responses use
+- **Device transport.** Prefer HTTPS. HTTP is allowed only for a local
+  client address under [ingress](#implementation-boundaries): loopback,
+  private IPv4, IPv6 unique local or link-local. Public clients still
+  require HTTPS even with `CROFFLE_ALLOW_PUBLIC=1`. The engine uses the
+  direct client address or the client address and scheme established by
+  a trusted proxy. A private proxy address or a `localhost` Host header
+  doesn't make a forwarded public client local. A proxy, NAT or tunnel
+  that hides the true source can defeat this check. Restrict the HTTP
+  port to a [trusted network](#local-network-transport).
+- **Plaintext.** On insecure HTTP pages the app warns at credential
+  entry without blocking it. Anyone on the network path can read or
+  change the page and traffic, including device keys, one-time form
+  entries and provider credentials. Dashlane service device keys include
+  the master password. Encryption at rest doesn't protect this hop.
+  Saved site origins, live login matches and secure form destinations
+  still require HTTPS and exact origin matching.
+- **Device access.** Use an active paired device in the right workspace.
+  The usual `Host` and `Origin` checks apply. No queries; responses use
   `no-store`. `GET` and `POST /api/vault` list or change items and
   providers, never returning values, credentials or references, including
   when browsing [1Password](#browsing-1password) or [Dashlane](#browsing-dashlane).
@@ -4495,10 +4511,10 @@ environment, which stay separate secrets.
   kind of file (HKDF-SHA256) and never encrypts with the secret key
   itself.
 - **It does not protect the way to the engine.** It encrypts stored files
-  only. An API key or channel secret entered over plain HTTP crosses the
-  network in clear (see
-  [Local network transport](#local-network-transport)). Vault and MCP
-  sign-in need the app over `https`, or on `localhost` or a loopback
+  only. API keys, channel secrets and [Vault credentials](#vault-and-secure-forms)
+  entered over plain HTTP cross the network in clear (see
+  [Local network transport](#local-network-transport)). MCP
+  sign-in needs the app over `https`, or on `localhost` or a loopback
   address. For MCP sign-in use a web browser instead of the desktop app,
   and for the `https` profile one that trusts Caddy's local CA.
 
@@ -5504,8 +5520,9 @@ trades transport security for easy local access. Known risks:
 
 - **Plaintext.** HTTP and `ws://` on the LAN can be read and changed by
   anyone on the same network or Wi-Fi, or by ARP or DNS spoofing. Pairing
-  tokens, device keys, chat, and approvals travel in clear; a captured key
-  sees the whole shared conversation and can approve actions.
+  tokens, device keys, chat, approvals and [Vault entries sent from
+  the app](#vault-and-secure-forms) travel in clear. A captured key
+  can read the conversation, approve actions and manage Vault.
   Use it only on a trusted network; it is not safe on a hostile, shared,
   guest, or public LAN. The HTTPS profile covers only `localhost` on the
   host.
@@ -5520,7 +5537,7 @@ trades transport security for easy local access. Known risks:
   note there but does not block. Prefer HTTPS with a certificate your
   devices trust, or enter them on the engine's own computer at
   `localhost`. A deployment reachable from the internet must use HTTPS;
-  the engine does not enforce this when a credential is entered.
+  the engine does not enforce this for integration or channel credentials.
 - **Not authentication.** The address policy keeps public addresses out;
   every device on the LAN still passes it. `/healthz`, `GET /api/app-versions`
   and `POST /api/pair` need no device key. Device routes check their own

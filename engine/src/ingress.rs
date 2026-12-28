@@ -449,6 +449,11 @@ impl ClientAddr {
         self.ip
     }
 
+    /// Whether the client meets the default local-network address policy.
+    pub(crate) fn is_local(&self) -> bool {
+        is_private(self.ip)
+    }
+
     /// Whether the address came from the trusted proxy.
     pub fn via_proxy(&self) -> bool {
         self.via_proxy

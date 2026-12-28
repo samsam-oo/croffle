@@ -14,7 +14,7 @@ mod dashlane;
 #[path = "logins.rs"]
 mod logins;
 
-const PROXY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+pub(super) const PROXY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const TEAM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LOGIN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 pub(super) const LIVE_METADATA: [&str; 8] = [

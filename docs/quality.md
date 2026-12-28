@@ -760,6 +760,14 @@ understand a screen stays unverified until people are tested with it.
   injected or isolated.
 - Integration tests that need a database use a real, isolated PostgreSQL
   instance, not a substitute ([ADR 0004](adr/0004-database.md)).
+- For [Vault over local HTTP](adr/0246-vault-over-local-http.md), exercise
+  `GET` and `POST` on both `/api/vault` and `/api/vault/requests` with
+  disposable credentials. Cover direct and trusted-proxy client addresses.
+  With public access enabled, reject public HTTP even behind a local proxy
+  or with a loopback `Host`; allow trusted HTTPS. Keep authentication,
+  `Host` and `Origin` checks. Check that the HTTP warning doesn't block
+  entry of item values, provider credentials or one-time form answers.
+  Reject HTTP website origins for saved items, login lookup and submission.
 - For [1Password connection grants](adr/0243-onepassword-connection-grants.md),
   check live lookup across vaults without registering items. Cover
   pagination, filtering, lock, revocation and reader restrictions.

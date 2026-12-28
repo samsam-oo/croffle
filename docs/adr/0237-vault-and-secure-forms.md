@@ -7,6 +7,8 @@
   import from external providers, and let the AI request a secure form
   with no save option at all or offer saving by consent. The protocol,
   approval rules and limits below are draft choices.
+- Proposed amendment: [0246](0246-vault-over-local-http.md) supersedes
+  only the device transport restriction in item 1.
 
 ## Context
 

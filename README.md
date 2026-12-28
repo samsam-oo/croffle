@@ -1517,8 +1517,21 @@ None of this has been tried with a real AI CLI. All fields and limits:
 
 #### Vault and secure forms
 
-**To sign in once, you don't need a Vault item.** Use a paired device over
-HTTPS or on localhost. In a private direct chat, ask the bot to open the
+**Use a paired device and prefer HTTPS.** Vault and secure forms also work
+over HTTP on the engine computer or a **trusted local network**. On
+insecure HTTP pages the app warns at credential entry but doesn't block
+you. Anyone on the network path can read or change the traffic, including
+your device key, passwords and provider credentials. Dashlane service
+device keys include the master password.
+
+Public client addresses still require HTTPS, even with `CROFFLE_ALLOW_PUBLIC=1`.
+The engine uses the client address it sees through [ingress](docs/security.md#vault-and-secure-forms).
+A proxy or tunnel can make outside traffic look local. Never expose the
+HTTP port to the internet. This allowance is only for connecting to
+croffle. Site logins still require an exact HTTPS origin.
+
+**To sign in once, you don't need a Vault item.** In a private direct
+chat, ask the bot to open the
 site in its [default browser](#browser-for-bots) and request a secure form
 without saving. Never put secrets in chat or an ordinary question card.
 Every workspace has a Vault, but only the **original workspace** has the

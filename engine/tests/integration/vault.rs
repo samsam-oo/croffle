@@ -156,8 +156,34 @@ async fn request(
     response
 }
 
+/// Exercise the isolated harness's trusted proxy with a LAN client and an
+/// HTTP page on a non-loopback host. The form destination remains HTTPS.
+async fn lan_device(setup: &Setup, path: &str, body: Option<&Value>) -> Value {
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: engine.example.com:8080\r\n\
+         Origin: http://engine.example.com:8080\r\nConnection: close\r\n\
+         X-Croffle-Proxy-Key: {}\r\nX-Forwarded-For: {}\r\n\
+         Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        catalog::PROXY,
+        std::net::Ipv4Addr::new(10, 0, 1, 42),
+        setup.device.key,
+        body.len()
+    );
+    let response = support::send_raw(setup.harness.addr(), request.as_bytes()).await;
+    private_free(&response.body);
+    response.assert_security_headers();
+    device_json(path, &response)
+}
+
 async fn device(setup: &Setup, path: &str, body: Option<&Value>) -> Value {
     let response = request(setup, Some(&setup.device.key), path, body).await;
+    device_json(path, &response)
+}
+
+fn device_json(path: &str, response: &RawResponse) -> Value {
     assert_eq!(response.status, 200, "{path}: {}", response.body);
     serde_json::from_str(&response.body).expect("JSON response")
 }
@@ -259,7 +285,7 @@ impl Form {
     async fn submit(self, setup: &Setup, service: &BrowserService, body: &Value, expected: &str) {
         let args = json!({"bot_id":setup.bot, "origin":SITE, "binding":BINDING, "inputs":[["password",expected]]});
         let (response, ()) = tokio::join!(
-            device(setup, REQUESTS, Some(body)),
+            lan_device(setup, REQUESTS, Some(body)),
             service.submission(&args, None)
         );
         assert_eq!(response, json!({"ok":true}));
@@ -269,7 +295,10 @@ impl Form {
             serde_json::from_str::<Value>(&text).expect("outcome"),
             json!({"status":"submitted"})
         );
-        assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
+        assert_eq!(
+            lan_device(setup, REQUESTS, None).await["requests"],
+            json!([])
+        );
     }
 }
 
@@ -289,10 +318,10 @@ async fn sealed(setup: &Setup, count: usize) {
     }
 }
 
-/// Both write endpoints must reject credentials in the URL, insecure
-/// non-loopback hosts, cross-origin pages and oversized request bodies.
+/// Both write endpoints must reject credentials in the URL, cross-origin
+/// pages and oversized request bodies, even on a local connection.
 #[tokio::test]
-async fn vault_writes_require_a_secure_origin_and_a_device() {
+async fn vault_writes_require_a_device_and_reject_cross_origin_requests() {
     let setup = Setup::start().await;
     let addr = setup.harness.addr();
     for path in [VAULT, REQUESTS] {
@@ -303,12 +332,6 @@ async fn vault_writes_require_a_secure_origin_and_a_device() {
             );
         }
         let bearer = format!("Authorization: Bearer {}", setup.device.key);
-        let insecure = format!(
-            "POST {path} HTTP/1.1\r\nHost: engine.example.com\r\nConnection: close\r\n{bearer}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
-        );
-        support::send_raw(addr, insecure.as_bytes())
-            .await
-            .assert_json(403, r#"{"error":"forbidden"}"#);
         let json = "Content-Type: application/json";
         for (target, extra, status) in [
             (format!("{path}?token=x"), "Content-Length: 0", 400),
@@ -427,7 +450,7 @@ async fn saving_needs_consent_and_edited_items_fill_without_revealing_values() {
             let mut body = form.manual(SAVED);
             body["save"] = json!(true);
             form.submit(setup, &service, &body, SAVED).await;
-            let overview = device(setup, VAULT, None).await;
+            let overview = lan_device(setup, VAULT, None).await;
             let mut item = overview["items"][0].clone();
             assert_eq!(item["origin"], SITE);
             assert_eq!(item["approval"], "ask");
@@ -444,7 +467,7 @@ async fn saving_needs_consent_and_edited_items_fill_without_revealing_values() {
             sealed(setup, 1).await;
             item["name"] = json!("Work sign-in");
             let edit = json!({"op":"save_item", "epoch":overview["epoch"], "item":item, "values":{}});
-            let edited = device(setup, VAULT, Some(&edit)).await;
+            let edited = lan_device(setup, VAULT, Some(&edit)).await;
             let id = &edited["items"][0]["id"];
             assert_ne!(id, &item["id"]);
             assert_eq!(edited["items"][0]["name"], "Work sign-in");

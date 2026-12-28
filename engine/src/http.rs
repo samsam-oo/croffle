@@ -45,7 +45,7 @@
 //! `mcp/oauth.rs`), `GET /api/mcp/nodes/{id}` (see `nodes/mcp.rs`),
 //! `GET`/`POST /api/integrations` (see
 //! `integrations/api.rs`), `GET`/`POST /api/vault` and `/api/vault/requests`
-//! (both need HTTPS or loopback; see `vault.rs`),
+//! (both require HTTPS for public clients; see `vault.rs`),
 //! `GET`/`POST /api/asking` (see
 //! `ai/tools/asking.rs`), `GET`/`POST /api/ai/asking` (see
 //! `ai/tools/asking/preferences.rs`), `GET`/`POST /api/channels` (see
@@ -846,10 +846,10 @@ async fn guard(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// A loopback Host alone cannot turn a remote HTTP connection into a
-/// local one. Both the client and the destination must be loopback.
+/// Only the admitted client address can qualify for plain HTTP, never
+/// the Host. Require a valid Host even when the client omits Origin.
 fn vault_transport(headers: &HeaderMap, client: &ClientAddr) -> bool {
-    (client.https() || client.ip().is_loopback()) && own_origin(headers, client).is_some()
+    (client.https() || client.is_local()) && requested(headers, client).is_some()
 }
 
 /// Node links, machine exchanges and webhook deliveries: no query string and
@@ -1252,15 +1252,21 @@ mod tests {
     }
 
     fn client(https: bool) -> ClientAddr {
+        forwarded_client("127.0.0.1", https)
+    }
+
+    fn forwarded_client(ip: &str, https: bool) -> ClientAddr {
         let key = "ab".repeat(32);
-        let policy = crate::ingress::IngressPolicy::from_lookup(|name| {
-            (name == crate::ingress::PROXY_KEY).then(|| key.clone().into())
+        let policy = crate::ingress::IngressPolicy::from_lookup(|name| match name {
+            crate::ingress::PROXY_KEY => Some(key.clone().into()),
+            crate::ingress::ALLOW_PUBLIC => Some("1".into()),
+            _ => None,
         })
         .expect("valid proxy key");
         let mut headers = HeaderMap::new();
         for (name, value) in [
             (crate::ingress::PROXY_KEY_HEADER, key.as_str()),
-            (crate::ingress::FORWARDED_FOR_HEADER, "127.0.0.1"),
+            (crate::ingress::FORWARDED_FOR_HEADER, ip),
             (
                 HeaderName::from_static("x-forwarded-proto"),
                 if https { "https" } else { "http" },
@@ -1342,9 +1348,9 @@ mod tests {
     }
 
     #[test]
-    fn vault_http_requires_loopback_on_both_sides() {
+    fn vault_http_uses_the_admitted_client_not_the_host_or_proxy_peer() {
         let mut headers = HeaderMap::new();
-        let remote = crate::ingress::IngressPolicy::default()
+        let lan = crate::ingress::IngressPolicy::default()
             .admit(
                 [192, 168, 1, 2].into(),
                 &Method::POST,
@@ -1352,12 +1358,31 @@ mod tests {
                 &mut headers,
             )
             .expect("admitted client");
-        headers.insert(header::HOST, HeaderValue::from_static("localhost:8080"));
-        assert!(!vault_transport(&headers, &remote));
-        assert!(vault_transport(&headers, &client(false)));
         headers.insert(header::HOST, HeaderValue::from_static("engine.example.com"));
-        assert!(!vault_transport(&headers, &client(false)));
-        assert!(vault_transport(&headers, &client(true)));
+        assert!(vault_transport(&headers, &lan));
+        assert!(vault_transport(&headers, &client(false)));
+        for ip in ["::ffff:192.168.1.2", "169.254.1.2", "fd00::2", "fe80::2"] {
+            assert!(vault_transport(&headers, &forwarded_client(ip, false)));
+        }
+        let public = forwarded_client("203.0.113.2", false);
+        let secure = forwarded_client("203.0.113.2", true);
+        assert!(!vault_transport(&headers, &public));
+        assert!(vault_transport(&headers, &secure));
+        headers.insert(header::HOST, HeaderValue::from_static("localhost:8080"));
+        assert!(!vault_transport(&headers, &public));
+    }
+
+    #[test]
+    fn vault_requires_one_valid_host_even_without_origin() {
+        for client in [client(false), client(true)] {
+            let mut headers = HeaderMap::new();
+            assert!(!vault_transport(&headers, &client));
+            headers.insert(header::HOST, HeaderValue::from_static("bad/host"));
+            assert!(!vault_transport(&headers, &client));
+            headers.insert(header::HOST, HeaderValue::from_static("localhost"));
+            headers.append(header::HOST, HeaderValue::from_static("localhost"));
+            assert!(!vault_transport(&headers, &client));
+        }
     }
 
     #[test]

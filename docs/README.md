@@ -494,6 +494,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0243](adr/0243-onepassword-connection-grants.md) | 1Password connection grants | proposed; live lookup in Vault and by authorized bots replaces linking items. Existing links with an origin inherit automatic connection grants. Amends 0237 and 0240 |
 | [0244](adr/0244-live-onepassword-logins-in-secure-forms.md) | Live 1Password Logins in secure forms | proposed; search by exact HTTPS origin and let the user submit a matching Login once. Amends 0243 |
 | [0245](adr/0245-live-dashlane-logins.md) | Live Dashlane logins | proposed; dedicated non-interactive account, live catalog and one-use secure forms only. Extends 0239, 0243 and 0244 |
+| [0246](adr/0246-vault-over-local-http.md) | Vault over local HTTP | proposed; allow paired devices on trusted local networks to use HTTP for Vault and secure forms. Amends only device transport in 0237 item 1 |
 
 ## Adding an ADR
 
