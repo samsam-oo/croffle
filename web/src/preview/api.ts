@@ -1123,6 +1123,18 @@ export function installFixtureApi(): void {
     ],
   };
   const mode = new URLSearchParams(window.location.search).get("secret");
+  function liveLogin(id: string, name: string): Item {
+    return {
+      id: `op:${id}`,
+      name: `${name} · Work`,
+      origin: "https://example.com",
+      fields: [{ ...login[0], label: "Username" }, login[1]],
+      bots: [2],
+      approval: "ask",
+      expires_at: null,
+      provider: "work-provider",
+    };
+  }
   const requests =
     mode !== null
       ? [
@@ -1137,7 +1149,19 @@ export function installFixtureApi(): void {
               target: field.id === "email" ? "username" : "password",
             })),
             allow_save: mode !== "once",
+            one_password_unavailable: mode === "op-unavailable" || undefined,
             get items() {
+              if (mode === "op" || mode === "op-many") {
+                const account = liveLogin("team", "Example team");
+                return mode === "op"
+                  ? [account]
+                  : [account, liveLogin("admin", "Example administrator")];
+              }
+              if (mode === "op-mixed")
+                return [
+                  ...vault.items.filter((item) => item.id === "personal"),
+                  liveLogin("team", "Example team"),
+                ];
               return mode === "match"
                 ? vault.items.filter(
                     (item) =>

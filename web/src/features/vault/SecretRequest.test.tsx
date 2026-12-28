@@ -44,6 +44,14 @@ const item = {
   fields: [{ ...field, label: "Work password" }],
 };
 
+const login = {
+  ...item,
+  id: "op:one",
+  provider: "connection",
+  name: "Example · Work",
+  fields: [{ ...field, label: "Sign-in password" }],
+};
+
 function serve(pending: unknown, status = 200) {
   const posts: unknown[] = [];
   const fetch = vi.fn((path: string, init: RequestInit) => {
@@ -264,7 +272,7 @@ describe("private secure forms", () => {
   it.each([true, false])(
     "sends a save flag only on explicit opt-in (%s)",
     async (optIn) => {
-      const login = {
+      const emailField = {
         id: "email",
         label: "Email",
         kind: "email",
@@ -273,7 +281,7 @@ describe("private secure forms", () => {
       const { posts } = serve({
         ...request,
         allow_save: true,
-        fields: [login, field],
+        fields: [emailField, field],
       });
       render(<SecretRequest {...chat} />);
       const { user, panel, submit } = await review();
@@ -283,7 +291,7 @@ describe("private secure forms", () => {
       const save = panel.getByRole("checkbox", { name: "Save to Vault" });
       expect(save).not.toBeChecked();
       if (optIn) await user.click(save);
-      const email = panel.getByLabelText(login.label);
+      const email = panel.getByLabelText(emailField.label);
       expect(email).toHaveAttribute("type", "password");
       await user.type(email, "test@example.com");
       expect(submit).toBeDisabled();
@@ -360,11 +368,83 @@ describe("private secure forms", () => {
     ]);
   });
 
+  it("offers a sole 1Password login without typing or submitting until Use once", async () => {
+    const { posts } = serve({ ...request, items: [login], allow_save: true });
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review();
+    const source = panel.getByRole("combobox", { name: "Fill from" });
+    const account = `1Password · ${login.name}`;
+    expect(source).toHaveTextContent(account);
+    expect(panel.queryByLabelText(field.label)).toBeNull();
+    expect(panel.queryByRole("checkbox")).toBeNull();
+    expect(submit).toHaveAccessibleName("Use once");
+    expect(submit).toHaveAccessibleDescription(
+      `${request.origin} ${account} The bot can act as you while signed in.`,
+    );
+    await user.click(panel.getByText("Field details"));
+    expect(panel.getByText("1Password:", { exact: false })).toHaveTextContent(
+      "1Password: Sign-in password",
+    );
+    expect(posts).toEqual([]);
+    await user.click(submit);
+    expect(posts).toEqual([
+      { id: request.id, action: "submit", item_id: login.id, once: true },
+    ]);
+  });
+
+  it.each([{ ...login, id: "op:two", name: "Example · Personal" }, item])(
+    "requires a choice when 1Password competes with $name",
+    async (other) => {
+      const { posts } = serve({
+        ...request,
+        items: [other, login],
+        allow_save: true,
+      });
+      render(<SecretRequest {...chat} />);
+      const { user, panel, submit } = await review();
+      const source = panel.getByRole("combobox", { name: "Fill from" });
+      expect(source).toHaveTextContent(/Choose.*1Password/);
+      expect(submit).toBeDisabled();
+      expect(panel.queryByLabelText(field.label)).toBeNull();
+      await openOptions(user, source);
+      expect(panel.queryByText(/Recommended/)).toBeNull();
+      expect(panel.getByText(other.name, { exact: false })).toBeVisible();
+      await pickOption(user, source, "Enter manually");
+      await user.type(panel.getByLabelText(field.label), "discard");
+      await user.click(panel.getByRole("checkbox"));
+      const account = `1Password · ${login.name}`;
+      await pickOption(user, source, account);
+      expect(source).toHaveTextContent(account);
+      expect(panel.queryByLabelText(field.label)).toBeNull();
+      expect(panel.queryByRole("checkbox")).toBeNull();
+      expect(posts).toEqual([]);
+      await user.click(submit);
+      expect(posts).toEqual([
+        { id: request.id, action: "submit", item_id: login.id, once: true },
+      ]);
+    },
+  );
+
+  it("allows manual entry when 1Password lookup fails", async () => {
+    const { posts } = serve({ ...request, one_password_unavailable: true });
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review();
+    expect(panel.getByRole("status")).toHaveTextContent(
+      "Couldn’t check 1Password",
+    );
+    expect(panel.queryByRole("combobox")).toBeNull();
+    await user.type(panel.getByLabelText(field.label), "manual");
+    await user.click(submit);
+    expect(posts).toEqual([
+      { id: request.id, action: "submit", values: { password: "manual" } },
+    ]);
+  });
+
   it("does not substitute manual entry or a different item for a named item", async () => {
     const { posts } = serve({
       ...request,
       item_id: item.id,
-      items: [item, { ...item, id: "other", name: "Unrelated" }],
+      items: [item, login, { ...item, id: "other", name: "Unrelated" }],
     });
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
@@ -374,7 +454,9 @@ describe("private secure forms", () => {
     const source = panel.getByRole("combobox", { name: "Fill from" });
     await openOptions(user, source);
     expect(screen.queryByRole("option", { name: "Enter manually" })).toBeNull();
-    expect(screen.queryByRole("option", { name: /Unrelated/ })).toBeNull();
+    expect(
+      screen.queryByRole("option", { name: /Unrelated|1Password/ }),
+    ).toBeNull();
     await pickOption(user, source, `${item.name} (Recommended)`);
     expect(submit).toBeEnabled();
     expect(posts).toEqual([]);

@@ -35,9 +35,18 @@ interface Pending {
   readonly title: string;
   readonly fields: readonly (Field & { target: string })[];
   readonly items: readonly Item[];
+  readonly one_password_unavailable?: boolean;
   readonly item_id?: string | null;
   /** Only literal true on the wire may enable retention. */
   readonly allow_save: unknown;
+}
+
+function isLive(item: Item) {
+  return item.id.startsWith("op:");
+}
+
+function accountName(item: Item) {
+  return isLive(item) ? `1Password · ${item.name}` : item.name;
 }
 
 // Keep the engine's ranking (fewest extra fields first). Never offer
@@ -47,7 +56,7 @@ function matchingItems(request: Pending) {
     (item) =>
       item.origin === request.origin &&
       item.bots.includes(request.bot) &&
-      (!request.item_id || request.item_id === item.id) &&
+      (!request.item_id || (!isLive(item) && request.item_id === item.id)) &&
       request.fields.every(({ id, kind }) =>
         item.fields.some((field) => field.id === id && field.kind === kind),
       ),
@@ -218,7 +227,12 @@ function RequestForm({
   const destination = useId();
   const account = useId();
   const consequence = useId();
-  const [itemId, setItemId] = useState("");
+  const hasLive = choices.some(isLive);
+  const [itemId, setItemId] = useState(() => {
+    if (request.item_id) return "";
+    if (!hasLive) return "manual";
+    return choices.length === 1 ? (choices[0]?.id ?? "") : "";
+  });
   const [values, setValues] = useState<ReadonlyMap<string, string>>(
     () => new Map<string, string>(),
   );
@@ -233,20 +247,32 @@ function RequestForm({
     },
     [],
   );
-  const sources = useMemo(
-    () => [
-      request.item_id
-        ? { value: "", label: "Fill from", disabled: true }
-        : { value: "", label: "Enter manually" },
-      ...choices.map((item, index) => ({
-        value: item.id,
-        label: index === 0 ? `${item.name} (Recommended)` : item.name,
-      })),
-    ],
-    [choices, request.item_id],
-  );
-  const manual = !request.item_id && itemId === "";
-  const selected = choices.find((item) => item.id === itemId);
+  const sources = useMemo(() => {
+    const accounts = choices.map((item, index) => ({
+      value: item.id,
+      label:
+        !hasLive && index === 0
+          ? `${item.name} (Recommended)`
+          : accountName(item),
+    }));
+    const entry = { value: "manual", label: "Enter manually" };
+    if (!hasLive) {
+      return [
+        request.item_id
+          ? { value: "", label: "Fill from", disabled: true }
+          : entry,
+        ...accounts,
+      ];
+    }
+    const prompt = choices.every(isLive)
+      ? "Choose a 1Password account"
+      : "Choose an account from 1Password or Vault";
+    return [{ value: "", label: prompt, disabled: true }, ...accounts, entry];
+  }, [choices, hasLive, request.item_id]);
+  const manual = !request.item_id && itemId === "manual";
+  const selected = manual
+    ? undefined
+    : choices.find((item) => item.id === itemId);
   const canSave =
     manual &&
     request.allow_save === true &&
@@ -269,7 +295,7 @@ function RequestForm({
     const { signal } = controller;
     setBusy(true);
     setAttempt((current) => current + 1);
-    choose("");
+    choose(hasLive || request.item_id ? "" : "manual");
     try {
       const { id } = request;
       if (action === "cancel") {
@@ -368,6 +394,11 @@ function RequestForm({
             phone-stage:**:scroll-mb-16
           "
         >
+          {!busy && request.one_password_unavailable === true && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Couldn’t check 1Password for accounts.
+            </p>
+          )}
           {!busy && choices.length > 0 && (
             <SettingsSelect
               aria-label="Fill from"
@@ -379,7 +410,7 @@ function RequestForm({
           )}
           {!busy && selected && (
             <bdi id={account} hidden>
-              {selected.name}
+              {accountName(selected)}
             </bdi>
           )}
           {busy ? (
@@ -446,7 +477,7 @@ function RequestForm({
                       </bdi>
                       {selected && (
                         <p>
-                          Vault:{" "}
+                          {isLive(selected) ? "1Password" : "Vault"}:{" "}
                           <bdi>
                             {
                               selected.fields.find((field) => field.id === id)
@@ -502,7 +533,7 @@ function RequestForm({
               void respond("submit");
             }}
           >
-            {selected || request.item_id ? "Use once" : "Submit to site"}
+            {manual ? "Submit to site" : "Use once"}
           </Button>
         </DialogFooter>
       </form>
