@@ -1,6 +1,6 @@
 // Called only in the isolated world. Arguments are CDP values, never source.
-// Only discovery may wait for rendering. Submission stays synchronous from
-// the origin check through construction and dispatch of the POST.
+// Only discovery may wait for rendering. Dispatch stays synchronous through
+// the last DOM write or the start of the detached POST.
 async function privateForm(expected, href, reviewed, inputs) {
   "use strict";
   const types = new Set([
@@ -14,8 +14,10 @@ async function privateForm(expected, href, reviewed, inputs) {
   ]);
   function editable(input) {
     if (
-      input.matches(":disabled, :read-only, [hidden]") ||
-      input.closest("[inert], [aria-hidden=true]") ||
+      input.matches(":disabled, :read-only") ||
+      input.closest(
+        "[hidden], [inert], [aria-hidden=true i], [aria-disabled=true i], [aria-readonly=true i]",
+      ) ||
       !input.checkVisibility({
         opacityProperty: true,
         visibilityProperty: true,
@@ -36,8 +38,7 @@ async function privateForm(expected, href, reviewed, inputs) {
       document.querySelector('[aria-busy="true"]')
     )
       return 750;
-    if (!document.querySelector("form[method=post i]"))
-      return document.querySelector("input") ? 0 : 150;
+    if (!document.querySelector("form[method=post i]")) return 150;
 
     let found = false;
     const fields = document.querySelectorAll("form[method=post i] input[name]");
@@ -50,32 +51,26 @@ async function privateForm(expected, href, reviewed, inputs) {
     return found ? 150 : 750;
   }
 
+  const page = new URL(href);
+  function samePage() {
+    return (
+      window === window.top &&
+      document.visibilityState === "visible" &&
+      window.isSecureContext &&
+      page.protocol === "https:" &&
+      location.href === href &&
+      page.origin === expected &&
+      window.origin === expected &&
+      !page.username &&
+      !page.password
+    );
+  }
+
   // One budget inside the service's two-second snapshot timeout. Recheck
   // the document after every yield; build the binding only on the final DOM.
   const start = inputs === null ? performance.now() : 0;
-  let named;
   for (;;) {
-    const page = new URL(location.href);
-    if (
-      window !== window.top ||
-      window.length !== 0 ||
-      document.querySelector(
-        "frame, iframe, fencedframe, object, embed, base, input[type=image]",
-      ) ||
-      document.visibilityState !== "visible" ||
-      !window.isSecureContext ||
-      page.protocol !== "https:" ||
-      page.href !== href ||
-      page.origin !== expected ||
-      window.origin !== expected ||
-      page.username ||
-      page.password ||
-      navigator.serviceWorker?.controller !== null
-    )
-      return false;
-
-    named = document.querySelectorAll("[id], [name]");
-    if (named.length > 8192) return false;
+    if (!samePage()) return false;
     if (inputs !== null) break;
     const remaining = start + settleTime() - performance.now();
     if (remaining <= 0) break;
@@ -83,21 +78,137 @@ async function privateForm(expected, href, reviewed, inputs) {
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
 
-  const names = new Map();
-  for (const element of named) {
-    for (const attr of ["id", "name"]) {
-      const key = Element.prototype.getAttribute.call(element, attr);
-      if (key && names.get(key) !== element)
-        names.set(key, names.has(key) ? null : element);
+  function uniqueNames() {
+    const named = document.querySelectorAll("[id], [name]");
+    if (named.length > 8192) return null;
+    const names = new Map();
+    for (const element of named) {
+      for (const attr of ["id", "name"]) {
+        const key = Element.prototype.getAttribute.call(element, attr);
+        if (key && names.get(key) !== element)
+          names.set(key, names.has(key) ? null : element);
+      }
+    }
+    return names;
+  }
+
+  // Only the top document's own controls, in document order. Never use
+  // caller text as a selector, a property name or a script.
+  function* visibleFields() {
+    let ordinal = 0;
+    for (const input of document.querySelectorAll("input, textarea")) {
+      if (
+        (input instanceof HTMLTextAreaElement ||
+          (input instanceof HTMLInputElement && types.has(input.type))) &&
+        editable(input)
+      ) {
+        yield [`@fill:${++ordinal}`, input];
+        if (ordinal === 32) break;
+      }
     }
   }
 
-  const forms = new Map();
+  function formContext(form) {
+    if (!form) return null;
+    return JSON.stringify([
+      document.baseURI,
+      Element.prototype.getAttribute.call(form, "action"),
+      Element.prototype.getAttribute.call(form, "method"),
+      Element.prototype.getAttribute.call(form, "target"),
+    ]);
+  }
+
+  // Chrome keeps the named isolated world across debugger connections.
+  // Keep references there, not markers in the site's DOM. A new world,
+  // even at an identical URL, cannot satisfy the one-shot binding.
+  const slot = Symbol.for("croffle.privateForm");
+  if (inputs?.some(([target]) => target.startsWith("@fill:"))) {
+    const state = globalThis[slot];
+    delete globalThis[slot];
+    if (!state || state.binding !== reviewed || state.href !== href)
+      return false;
+
+    const writes = new Map();
+    let checkNames = false;
+    for (const [target, value] of inputs) {
+      const field = state.fields.get(target);
+      if (!field || writes.has(target)) return false;
+      // Chromium reports invalid number assignments, including the value,
+      // to the console. Reject before any field sees a value.
+      if (
+        field.type === "number" &&
+        (!/^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/.test(value) ||
+          !Number.isFinite(Number(value)))
+      )
+        return false;
+      checkNames ||= field.named;
+      writes.set(target, { field, value, written: false });
+    }
+
+    // Focus, input and change all let the site run synchronously. Recheck
+    // the whole selection before releasing anything else. Earlier writes
+    // are already visible to the site and cannot be rolled back.
+    function current() {
+      if (!samePage()) return false;
+      const names = checkNames ? uniqueNames() : null;
+      if (checkNames && !names) return false;
+      let matched = 0;
+      for (const [target, input] of visibleFields()) {
+        const write = writes.get(target);
+        if (!write) continue;
+        const { field } = write;
+        if (
+          input !== field.input ||
+          input.type !== field.type ||
+          input.id !== field.id ||
+          input.name !== field.name ||
+          (field.named && names.get(input.name) !== input) ||
+          input.form !== field.form ||
+          formContext(input.form) !== field.context ||
+          (write.written && input.value !== write.value)
+        )
+          return false;
+        if (++matched === writes.size) return true;
+      }
+      return false;
+    }
+
+    if (!current()) return false;
+    for (const write of writes.values()) {
+      const { input } = write.field;
+      input.focus();
+      if (document.activeElement !== input || !current()) return false;
+      // The isolated world's native setter also works with page-world
+      // value trackers. Don't put the value into the event payload.
+      input.value = write.value;
+      if (input.value !== write.value) return false;
+      write.written = true;
+      input.dispatchEvent(
+        new InputEvent("input", { bubbles: true, composed: true }),
+      );
+      if (document.activeElement !== input || !current()) return false;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      if (document.activeElement !== input || !current()) return false;
+    }
+    return true;
+  }
+
+  const names = uniqueNames();
+  if (!names) return false;
+  // Only the detached POST needs a page without frames, base URLs or a
+  // controlling service worker. Direct fill never sends a request itself.
+  const allowPost =
+    window.length === 0 &&
+    !document.querySelector(
+      "frame, iframe, fencedframe, object, embed, base, input[type=image]",
+    ) &&
+    navigator.serviceWorker?.controller === null;
   const encoder = new TextEncoder();
   const validName = (key) =>
     key &&
     !/[\s"\\\x00-\x1f\x7f-\x9f]/u.test(key) &&
     encoder.encode(key).length <= 128;
+  const forms = new Map();
   function checkForm(form) {
     // Named controls can shadow the form's DOM properties. Refuse a
     // shadowed property rather than guessing what it meant.
@@ -145,6 +256,7 @@ async function privateForm(expected, href, reviewed, inputs) {
       !types.has(input.type) ||
       !input.form ||
       !input.name ||
+      input.name.startsWith("@fill:") ||
       names.get(input.name) !== input ||
       !editable(input)
     )
@@ -158,7 +270,8 @@ async function privateForm(expected, href, reviewed, inputs) {
   const targets = [];
   const available = new Map();
   const layout = [];
-  for (const input of document.querySelectorAll("input[name]")) {
+  const candidates = allowPost ? document.querySelectorAll("input[name]") : [];
+  for (const input of candidates) {
     const form = eligible(input);
     if (!form) continue;
     if (!layout[form.index]) {
@@ -181,11 +294,30 @@ async function privateForm(expected, href, reviewed, inputs) {
   // shown to the model, or any control values in this descriptor.
   const signature = JSON.stringify([href, layout, targets]);
   if (inputs === null) {
-    return {
-      binding: crypto.randomUUID().replaceAll("-", ""),
-      targets,
-      signature,
-    };
+    const binding = crypto.randomUUID().replaceAll("-", "");
+    const fields = new Map();
+    const direct = [];
+    for (const [target, input] of visibleFields()) {
+      const { type, id, name, form } = input;
+      // An ID or duplicate name is never evidence for automatic use.
+      const named =
+        names.get(name) === input &&
+        validName(name) &&
+        /^[\p{L}\p{M}\p{N}_.:$\[\]-]+$/u.test(name) &&
+        name !== input.value;
+      fields.set(target, {
+        input,
+        type,
+        id,
+        name,
+        named,
+        form,
+        context: formContext(form),
+      });
+      direct.push(named ? { target, type, name } : { target, type });
+    }
+    globalThis[slot] = { binding, href, fields };
+    return { binding, targets, direct, signature };
   }
   if (reviewed !== signature) return false;
 

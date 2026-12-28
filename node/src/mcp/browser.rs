@@ -31,9 +31,12 @@
 //! Only the default browser supports private forms. [`forms`] uses a fixed
 //! function in an isolated world on Chrome's existing local connection, not
 //! `agent-browser eval`, which shares the page's JavaScript environment and
-//! broadcasts the command. The values never enter a CLI command or the DOM.
+//! broadcasts the command. Values never enter a CLI command. Private POST
+//! keeps them out of the DOM; direct fill deliberately exposes them to the
+//! page and live viewer. [`guard`] limits subsequent AI observations.
 
 mod forms;
+mod guard;
 
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -147,6 +150,7 @@ const NO_TAB: &str = "there is no tab with that index";
 const LAST_TAB: &str = "the last tab cannot be closed";
 const TOO_LARGE: &str = "the page is too large";
 const FAILED: &str = "the browser could not do that";
+const PRIVATE: &str = "page hidden after secure fill; take a snapshot for controls";
 
 /// Only the latest default-browser snapshot can authorize one private
 /// operation. No form entries are retained between calls.
@@ -154,6 +158,7 @@ const FAILED: &str = "the browser could not do that";
 struct State {
     pointed: bool,
     review: Option<forms::Review>,
+    guard: guard::Guard,
 }
 
 type Turn = Arc<tokio::sync::Mutex<State>>;
@@ -186,6 +191,11 @@ pub(super) async fn submit_secrets(arguments: &Map<String, Value>) -> Result<(),
         let turn = turn(bot);
         let mut state = turn.lock().await;
         let review = forms::Review::claim(&mut state.review, binding)?;
+        // Mark before dispatch: a timeout, a lost reply or a partial fill
+        // doesn't mean the page never received any values.
+        if review.direct(inputs) {
+            state.guard.protect(&review);
+        }
         browser.submit(bot, origin, inputs, review).await
     })
     .await
@@ -220,8 +230,9 @@ pub(super) async fn close_all() {
 /// One validated action.
 #[derive(Debug, PartialEq)]
 enum Action<'a> {
-    /// `frame` and `screenshot`.
-    Capture,
+    /// Only a paired viewer can request a live frame, not the AI.
+    Frame,
+    Screenshot,
     Snapshot {
         forms: bool,
     },
@@ -265,7 +276,8 @@ impl<'a> Action<'a> {
             return Err("unknown field in action");
         }
         Ok(match kind {
-            "frame" | "screenshot" => Self::Capture,
+            "frame" => Self::Frame,
+            "screenshot" => Self::Screenshot,
             "snapshot" => Self::Snapshot {
                 forms: default_browser,
             },
@@ -409,6 +421,8 @@ struct Answer {
 struct Tab {
     #[serde(rename = "tabId")]
     id: String,
+    #[serde(default, rename = "targetId")]
+    target: String,
     #[serde(default)]
     title: String,
     #[serde(default)]
@@ -464,8 +478,38 @@ impl Browser {
         let turn = turn(bot);
         timeout(limit, async {
             let mut state = turn.lock().await;
-            if !matches!(action, Action::Capture | Action::Read | Action::Tabs) {
+            if !matches!(
+                action,
+                Action::Frame | Action::Screenshot | Action::Read | Action::Tabs
+            ) {
                 state.review = None;
+            }
+            // The turn lock excludes other callers, not page-driven tab
+            // changes or history traversals. Check both ends of an ordinary
+            // observation. On unknown identity only the limited snapshot is
+            // safe, and can still refresh refs for the next step.
+            if state.guard.active()
+                && matches!(
+                    action,
+                    Action::Snapshot { .. } | Action::Read | Action::Screenshot
+                )
+            {
+                let document = self.active_loader(bot).await;
+                let Some(document) = document.ok().filter(|id| !state.guard.protected(id)) else {
+                    let Action::Snapshot { forms } = action else {
+                        return Err(PRIVATE);
+                    };
+                    let page = self
+                        .snapshot(bot, *forms, &mut state.review, Some(true))
+                        .await?;
+                    return Ok((page, Vec::new()));
+                };
+                let result = self.perform(bot, action, &mut state).await?;
+                if self.active_loader(bot).await != Ok(document) {
+                    state.review = None;
+                    return Err(PRIVATE);
+                }
+                return Ok(result);
             }
             self.perform(bot, action, &mut state).await
         })
@@ -480,19 +524,30 @@ impl Browser {
         state: &mut State,
     ) -> Result<(String, Vec<u8>), &'static str> {
         let commands = match action {
-            Action::Capture => return self.capture(bot).await,
+            Action::Frame => return self.capture(bot, None).await,
+            Action::Screenshot => return self.capture(bot, Some(&state.guard)).await,
             Action::Snapshot { forms } => {
-                let page = self.snapshot(bot, *forms, &mut state.review).await?;
+                let page = self
+                    .snapshot(
+                        bot,
+                        *forms,
+                        &mut state.review,
+                        state.guard.active().then_some(false),
+                    )
+                    .await?;
                 return Ok((page, Vec::new()));
             }
             Action::Read => {
                 // `read` alone does not start the browser; `tab list` does.
                 let commands = [json!(["tab", "list"]), json!(["read"])];
                 let answers = self.batch(bot, &commands, 2).await?;
-                return Ok((page_text(&answers[1], "finalUrl", "content"), Vec::new()));
+                let text = page_text(&answers[1], "finalUrl", "content", state.guard.active());
+                return Ok((text, Vec::new()));
             }
             Action::Tabs => {
-                return Ok((lines(&self.tabs(bot).await?), Vec::new()));
+                let mut tabs = self.tabs(bot).await?;
+                state.guard.redact(&mut tabs);
+                return Ok((lines(&tabs), Vec::new()));
             }
             Action::Tab(index) => {
                 let tabs = self.tabs(bot).await?;
@@ -500,7 +555,8 @@ impl Browser {
                 vec![json!(["tab", tab.id])]
             }
             Action::Resume(url) => {
-                return Ok((self.resume(bot, url).await?.to_string(), Vec::new()));
+                let answer = self.resume(bot, url, &state.guard).await?;
+                return Ok((answer.to_string(), Vec::new()));
             }
             Action::CloseTab => vec![json!(["tab", "close"])],
             Action::Open(url) => vec![json!(["open", url.as_str()])],
@@ -530,12 +586,14 @@ impl Browser {
                 }
             }
         };
-        let (_, answer) = match (self.act(bot, commands).await, action) {
+        let (_, answer) = match (self.act(bot, commands, &state.guard).await, action) {
             (Err(DIALOG), Action::Press(key)) if key == "Enter" => {
-                self.act(bot, vec![json!(["dialog", "accept"])]).await?
+                self.act(bot, vec![json!(["dialog", "accept"])], &state.guard)
+                    .await?
             }
             (Err(DIALOG), Action::Press(key)) if key == "Escape" => {
-                self.act(bot, vec![json!(["dialog", "dismiss"])]).await?
+                self.act(bot, vec![json!(["dialog", "dismiss"])], &state.guard)
+                    .await?
             }
             (done, _) => done?,
         };
@@ -551,13 +609,18 @@ impl Browser {
     /// Shows a tab that is at `url` without loading it again, the active one
     /// first, or else opens `url` in the active tab. `resumed` in the answer
     /// tells which.
-    async fn resume(&self, bot: i64, url: &Url) -> Result<Value, &'static str> {
+    async fn resume(
+        &self,
+        bot: i64,
+        url: &Url,
+        guard: &guard::Guard,
+    ) -> Result<Value, &'static str> {
         let shows = |shown: &str| Url::parse(shown).is_ok_and(|shown| shown == *url);
         let tabs = self.tabs(bot).await?;
         let (active, others): (Vec<&Tab>, Vec<&Tab>) = tabs.iter().partition(|tab| tab.active);
         let mut left = false;
         for tab in active.iter().chain(&others).filter(|tab| shows(&tab.url)) {
-            match self.act(bot, vec![json!(["tab", tab.id])]).await {
+            match self.act(bot, vec![json!(["tab", tab.id])], guard).await {
                 Ok((switched, mut state)) => {
                     // The list also names the URL of a page that failed to
                     // load; the switch answers with what the tab really shows.
@@ -578,7 +641,7 @@ impl Browser {
             commands.push(json!(["tab", tab.id]));
         }
         commands.push(json!(["open", url.as_str()]));
-        let (_, mut state) = self.act(bot, commands).await?;
+        let (_, mut state) = self.act(bot, commands, guard).await?;
         state["resumed"] = false.into();
         Ok(state)
     }
@@ -603,6 +666,7 @@ impl Browser {
         &self,
         bot: i64,
         mut commands: Vec<Value>,
+        guard: &guard::Guard,
     ) -> Result<(Vec<Value>, Value), &'static str> {
         let required = commands.len();
         commands.push(json!(["tab", "list"]));
@@ -610,26 +674,29 @@ impl Browser {
         let mut results = self.batch(bot, &commands, required).await?;
         let mut answers = results.split_off(required);
         let mut state = json!({"ok": true});
-        if let Some((index, tab)) = answers.first_mut().and_then(|list| {
-            tabs(list)
-                .into_iter()
-                .enumerate()
-                .find(|(_, tab)| tab.active)
-        }) {
+        let mut tabs = answers.first_mut().map(tabs).unwrap_or_default();
+        let private = guard.redact(&mut tabs);
+        if let Some((index, tab)) = tabs.into_iter().enumerate().find(|(_, tab)| tab.active) {
             state["url"] = cut(&tab.url, MAX_ACTIVE_URL).into();
             state["title"] = cut(&tab.title, MAX_TITLE).into();
             state["tab"] = tab.id.into();
             state["index"] = index.into();
         }
         if let Some(message) = answers.get(1).and_then(dialog) {
-            state["dialog"] = cut(message, MAX_TITLE).into();
+            if !private {
+                state["dialog"] = cut(message, MAX_TITLE).into();
+            }
             state["note"] = DIALOG.into();
         }
         Ok((results, state))
     }
 
     /// The visible page as a JPEG in viewport pixels, with its URL and tabs.
-    async fn capture(&self, bot: i64) -> Result<(String, Vec<u8>), &'static str> {
+    async fn capture(
+        &self,
+        bot: i64,
+        guard: Option<&guard::Guard>,
+    ) -> Result<(String, Vec<u8>), &'static str> {
         let path = self.run_dir.join(format!("{}.jpg", session(bot)));
         let file = path.to_str().ok_or(UNAVAILABLE)?;
         let commands = [
@@ -642,14 +709,15 @@ impl Browser {
         // Only spares a picture of the page from staying around; the next
         // capture replaces it anyway.
         let _removed = tokio::fs::remove_file(&path).await;
-        let tabs = tabs(&mut answers[1]);
+        let mut tabs = tabs(&mut answers[1]);
+        let private = guard.is_some_and(|guard| guard.redact(&mut tabs));
         let url = tabs
             .iter()
             .find(|tab| tab.active)
             .map(|tab| cut(&tab.url, MAX_ACTIVE_URL))
             .unwrap_or_default();
         // Captures do not show dialogs, so the active tab's title does.
-        let list = listing(&tabs, answers.get(2).and_then(dialog));
+        let list = listing(&tabs, answers.get(2).and_then(dialog).filter(|_| !private));
         Ok((json!({"url": url, "tabs": list}).to_string(), image))
     }
 
@@ -815,9 +883,11 @@ fn explain(error: &str) -> &'static str {
 }
 
 /// The text of a page below its URL.
-fn page_text(page: &Value, url: &str, body: &str) -> String {
+fn page_text(page: &Value, url: &str, body: &str, redact: bool) -> String {
     let part = |name: &str| page[name].as_str().unwrap_or_default();
-    format!("url: {}\n\n{}", cut(part(url), MAX_ACTIVE_URL), part(body))
+    let url = part(url);
+    let url = if redact { guard::public_url(url) } else { url };
+    format!("url: {}\n\n{}", cut(url, MAX_ACTIVE_URL), part(body))
 }
 
 /// The tabs in the answer to `tab list`.
@@ -984,6 +1054,7 @@ mod tests {
         let tabs: Vec<Tab> = (0..100)
             .map(|index| Tab {
                 id: format!("t{index}"),
+                target: String::new(),
                 title: "\"".repeat(1_000),
                 url: String::new(),
                 active: index == 70,
@@ -1164,6 +1235,113 @@ mod tests {
             for path in ["args", "env"] {
                 assert!(!fake.read(path).contains("private-example"));
             }
+        }
+
+        #[tokio::test]
+        async fn missing_identity_hides_observations_not_the_viewer_or_next_step() {
+            let page =
+                ok(r#"{"snapshot":"private","refs":{"e2":{"role":"button","name":"Next"}}}"#);
+            let list = ok(
+                r#"{"tabs":[{"active":true,"tabId":"t2","title":"private","url":"https://example.com/?private"}]}"#,
+            );
+            let dialog = ok(r#"{"hasDialog":true,"message":"private"}"#);
+            let acted = format!("[{},{list},{dialog}]", ok("{}"));
+            let fake = Fake::new(
+                "printf 'jpeg' > \"$AGENT_BROWSER_SESSION.jpg\"",
+                &[
+                    failed("missing CDP"),
+                    failed("missing CDP"),
+                    failed("missing CDP"),
+                    format!("[{page}]"),
+                    acted.clone(),
+                    acted,
+                ],
+            );
+            turn(113)
+                .lock()
+                .await
+                .guard
+                .protect(&forms::Review::fixture());
+            for kind in ["read", "screenshot"] {
+                assert_eq!(fake.run(113, json!({"type":kind})).await, Err(PRIVATE));
+            }
+            let (text, _) = fake
+                .run(113, json!({"type":"snapshot"}))
+                .await
+                .expect("limited");
+            assert!(!text.contains("private") && text.contains("Next") && text.contains("e2"));
+            let (text, image) = fake
+                .run(113, json!({"type":"frame"}))
+                .await
+                .expect("viewer");
+            assert!(text.contains("private"));
+            assert_eq!(image, b"jpeg");
+            let (text, _) = fake
+                .run(113, json!({"type":"press","key":"Enter"}))
+                .await
+                .expect("pressed");
+            assert!(!text.contains("private") && text.contains(DIALOG));
+        }
+
+        #[tokio::test]
+        async fn navigation_restores_observation_but_a_history_return_even_mid_read_blocks_it() {
+            use futures_util::{SinkExt, StreamExt};
+            use tokio::net::TcpListener;
+            use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+            let review = forms::Review::fixture();
+            turn(114).lock().await.guard.protect(&review);
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+            let address = listener.local_addr().expect("local address");
+            let page = json!({"tabs": [{
+                "targetId": review.target(), "active": true, "type": "page",
+                "url": "https://example.com/"
+            }]});
+            let endpoint = json!({"cdpUrl": format!("ws://{address}/devtools/browser/test")});
+            let identity = format!("[{},{}]", ok(&page.to_string()), ok(&endpoint.to_string()));
+            let read = |text| {
+                let data = json!({"finalUrl": "https://example.com/?private", "content": text});
+                format!("[{TABS},{}]", ok(&data.to_string()))
+            };
+            let fake = Fake::new(
+                "",
+                &[
+                    identity.clone(),
+                    read("Welcome"),
+                    identity.clone(),
+                    identity.clone(),
+                    read("private"),
+                    identity.clone(),
+                    identity,
+                ],
+            );
+            let serve = tokio::spawn(async move {
+                let old = review.loader();
+                for loader in ["new", "new", "new", old, old] {
+                    let (stream, _) = listener.accept().await.expect("connection");
+                    let mut socket = accept_async(stream).await.expect("handshake");
+                    let request = socket.next().await.expect("command").expect("frame tree");
+                    let request: Value =
+                        serde_json::from_slice(&request.into_data()).expect("json");
+                    let result = json!({"id": request["id"], "result": {"frameTree": {"frame": {
+                        "id": review.target(), "loaderId": loader, "url": "https://example.com/",
+                        "securityOrigin": "https://example.com"
+                    }}}});
+                    socket
+                        .send(Message::Text(result.to_string().into()))
+                        .await
+                        .expect("reply");
+                }
+            });
+            let action = json!({"type":"read"});
+            let (text, _) = fake.run(114, action.clone()).await.expect("new page");
+            assert_eq!(text, "url: https://example.com/\n\nWelcome");
+            assert_eq!(fake.run(114, action.clone()).await, Err(PRIVATE));
+            assert_eq!(fake.run(114, action).await, Err(PRIVATE));
+            timeout(Duration::from_secs(2), serve)
+                .await
+                .expect("all identities checked")
+                .expect("served");
         }
 
         #[tokio::test]

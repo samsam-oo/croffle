@@ -50,7 +50,7 @@ function tls() {
   return { key: pem.subarray(0, cert), cert: pem.subarray(cert) };
 }
 
-test("a private form sends one POST without a DOM value, page event, debugger event body or rendered response", async (t) => {
+async function fixture(t) {
   const posts = [];
   const replayed = [];
   const credentials = tls();
@@ -111,8 +111,9 @@ test("a private form sends one POST without a DOM value, page event, debugger ev
   observer.on("Network.requestWillBeSent", (event) => events.push(event));
   await observer.send("Network.enable");
 
-  let signature = null;
-  async function invoke(inputs, expected = origin, change) {
+  // Like the service, reconnect for each operation. A direct binding
+  // belongs to a particular named isolated world, not this CDP session.
+  async function invoke(inputs, expected = origin, change, reviewed = null) {
     const client = await page.context().newCDPSession(page);
     try {
       const {
@@ -132,7 +133,7 @@ test("a private form sends one POST without a DOM value, page event, debugger ev
       assert.equal(context.auxData.isDefault, false);
       assert.equal(context.auxData.frameId, frame.id);
       assert.equal(context.name, "croffle-private-form");
-      if (inputs !== null) {
+      if (inputs && !inputs.some(([target]) => target.startsWith("@fill:"))) {
         await client.send("Network.setBypassServiceWorker", { bypass: true });
       }
       const pending = client.send("Runtime.callFunctionOn", {
@@ -140,8 +141,8 @@ test("a private form sends one POST without a DOM value, page event, debugger ev
         functionDeclaration: script,
         arguments: [
           { value: expected },
-          { value: `${origin}/` },
-          { value: signature },
+          { value: page.url() },
+          { value: reviewed },
           { value: inputs },
         ],
         awaitPromise: true,
@@ -167,6 +168,34 @@ test("a private form sends one POST without a DOM value, page event, debugger ev
     }
   }
 
+  return {
+    page,
+    origin,
+    crossOrigin,
+    posts,
+    replayed,
+    observer,
+    events,
+    invoke,
+    fill: (review, inputs, expected) =>
+      invoke(inputs, expected, null, review.binding),
+  };
+}
+
+test("a private form sends one POST without a DOM value, page event, debugger event body or rendered response", async (t) => {
+  const {
+    page,
+    origin,
+    crossOrigin,
+    posts,
+    replayed,
+    observer,
+    events,
+    invoke: call,
+  } = await fixture(t);
+  let signature = null;
+  const invoke = (inputs, expected, change) =>
+    call(inputs, expected, change, signature);
   const account = "test@example.com";
   const value = 'test-only-"& + ${window.touched = true}';
   const fields = [
@@ -401,7 +430,9 @@ test("a private form sends one POST without a DOM value, page event, debugger ev
     true,
   );
   signature = discovery.signature;
-  assert.equal(await invoke(null), false);
+  const controlled = await invoke(null);
+  assert.deepEqual(controlled.targets, []);
+  assert.deepEqual(controlled.direct, discovery.direct);
   assert.equal(await invoke(fields), false);
   assert.equal(posts.length, 2);
   assert.equal(replayed.length, 0);
@@ -438,5 +469,261 @@ test("a private form sends one POST without a DOM value, page event, debugger ev
     assert.ok(
       event.request.url === `${index === 0 ? origin : crossOrigin}/replayed`,
     );
+  }
+});
+
+test("direct fill reaches JS across fresh steps but never clicks, submits or fills a child frame", async (t) => {
+  const { page, origin, crossOrigin, posts, replayed, invoke, fill } =
+    await fixture(t);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register("/worker.js");
+    await navigator.serviceWorker.ready;
+  });
+  await page.reload();
+  await page.setContent(`
+    <base href="${crossOrigin}/">
+    <iframe src="${origin}/"></iframe>
+    <main>
+      <input id="user" type="email" value="old@example.org">
+      <button disabled>Continue</button>
+    </main>
+    <script>
+      window.seen = [];
+      for (const type of ["input", "change", "submit", "click"]) {
+        document.addEventListener(type, event => {
+          window.seen.push(type);
+          if (type === "submit") event.preventDefault();
+        });
+      }
+      const main = document.querySelector("main");
+      const button = main.querySelector("button");
+      main.addEventListener("input", event => {
+        if (event.target.value === "fixture@example.org") button.disabled = false;
+      });
+      button.onclick = () => {
+        main.innerHTML = '<form action="/login"><input name="pwd" type="password"><button>Go</button></form>';
+      };
+    </script>`);
+  assert.equal(
+    await page.evaluate(() => !!navigator.serviceWorker.controller),
+    true,
+  );
+  const first = await invoke(null);
+  assert.deepEqual(first.targets, []);
+  assert.deepEqual(first.direct, [{ target: "@fill:1", type: "email" }]);
+  assert.ok(!JSON.stringify(first).includes("old@example.org"));
+  const account = [["@fill:1", "fixture@example.org"]];
+  assert.equal(await fill(first, account), true);
+  assert.equal(await fill(first, account), false);
+  assert.deepEqual(await page.evaluate(() => window.seen), ["input", "change"]);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "user");
+  await page.getByRole("button", { name: "Continue" }).click();
+  const second = await invoke(null);
+  assert.deepEqual(second.targets, []);
+  assert.deepEqual(second.direct, [
+    { target: "@fill:1", type: "password", name: "pwd" },
+  ]);
+  const password = 'fixture-only-"& + ${window.seen = []}';
+  assert.equal(await fill(second, [["@fill:1", password]]), true);
+  assert.equal(
+    await page.evaluate(
+      (expected) =>
+        document.activeElement.type === "password" &&
+        document.activeElement.value === expected,
+      password,
+    ),
+    true,
+  );
+  assert.deepEqual(await page.evaluate(() => window.seen), [
+    "input",
+    "change",
+    "click",
+    "input",
+    "change",
+  ]);
+  const child = page.frames().find((frame) => frame.parentFrame());
+  assert.equal(
+    await child.evaluate(
+      () =>
+        !window.touched &&
+        !document.querySelector("[name=account]").value &&
+        !document.querySelector("[name=pwd]").value,
+    ),
+    true,
+  );
+  const after = await invoke(null);
+  assert.ok(!JSON.stringify(after).includes("fixture-only-"));
+  assert.equal(posts.length, 0);
+  assert.equal(replayed.length, 0);
+});
+
+test("direct fields use visible ordinals and only unambiguous real names, separate from POST", async (t) => {
+  const { page, invoke, fill, posts } = await fixture(t);
+  await page.setContent(`
+    <input type="hidden"><input hidden><input readonly><textarea disabled></textarea>
+    <input type="checkbox"><input type="radio"><input type="submit"><input type="file">
+    <input type="date"><input style="opacity:0"><input style="visibility:hidden">
+    <input style="display:none"><div inert><input></div>
+    <div aria-hidden="true"><input></div><fieldset disabled><input></fieldset>
+    <form method="post" action="/post">
+      <input name="account" type="email">
+      <input name="pwd" type="password">
+      <input name="@fill:1">
+    </form>
+    <input name="dup"><input name="dup" type="search">
+    <input name="code" type="tel"><span id="code"></span>
+    <input type="number" id="not-a-name"><input type="url" name="unsafe name">
+    <textarea name="description"></textarea>`);
+  const review = await invoke(null);
+  assert.deepEqual(review.targets, [
+    { form: 0, target: "account", type: "email" },
+    { form: 0, target: "pwd", type: "password" },
+  ]);
+  assert.deepEqual(review.direct, [
+    { target: "@fill:1", type: "email", name: "account" },
+    { target: "@fill:2", type: "password", name: "pwd" },
+    { target: "@fill:3", type: "text" },
+    { target: "@fill:4", type: "text" },
+    { target: "@fill:5", type: "search" },
+    { target: "@fill:6", type: "tel" },
+    { target: "@fill:7", type: "number" },
+    { target: "@fill:8", type: "url" },
+    { target: "@fill:9", type: "textarea", name: "description" },
+  ]);
+  for (const invalid of ["pwd", "@fill:1", "@fill:01", "@fill:10", "#pwd"]) {
+    assert.equal(
+      await fill(await invoke(null), [
+        ["@fill:1", "fixture@example.org"],
+        [invalid, "fixture-only"],
+      ]),
+      false,
+    );
+  }
+  assert.equal(
+    await fill(await invoke(null), [
+      ["@fill:1", "fixture@example.org"],
+      ["@fill:7", "invalid-number"],
+    ]),
+    false,
+  );
+  assert.equal(await page.locator("[name=account]").inputValue(), "");
+  assert.equal(
+    await fill(await invoke(null), [
+      ["@fill:2", "private-password"],
+      ["@fill:4", "private-text"],
+      ["@fill:9", "private\nnote"],
+    ]),
+    true,
+  );
+  assert.equal(
+    await page.evaluate(
+      () =>
+        document.querySelector("[name=pwd]").value === "private-password" &&
+        document.querySelector("[name=dup]").value === "private-text" &&
+        !document.querySelector("[type=search]").value &&
+        document.activeElement.value === "private\nnote",
+    ),
+    true,
+  );
+  assert.ok(!JSON.stringify(await invoke(null)).includes("private"));
+  assert.equal(posts.length, 0);
+  await page.setContent("<input>".repeat(33));
+  const bounded = await invoke(null);
+  assert.equal(bounded.direct.length, 32);
+  assert.equal(await fill(bounded, [["@fill:33", "outside"]]), false);
+});
+
+test("direct reviews cannot follow a replacement, new document, URL or changed field", async (t) => {
+  const { page, invoke, fill, crossOrigin } = await fixture(t);
+  const inputs = [
+    ["@fill:1", "fixture@example.org"],
+    ["@fill:2", "private-password"],
+  ];
+  const initial = await invoke(null);
+  assert.equal(await fill(initial, inputs, crossOrigin), false);
+  await page.reload();
+  assert.equal(await fill(initial, inputs), false);
+  for (const change of [
+    () => {
+      const field = document.querySelector("[name=pwd]");
+      field.replaceWith(field.cloneNode());
+    },
+    () => {
+      document.querySelector("[name=pwd]").type = "text";
+    },
+    () => {
+      document.querySelector("[name=pwd]").hidden = true;
+    },
+    () => {
+      document.querySelector("[name=pwd]").readOnly = true;
+    },
+    () => {
+      document.querySelector("[name=pwd]").name = "other";
+    },
+    () => {
+      document.querySelector("[name=pwd]").disabled = true;
+    },
+    () => {
+      document.querySelector("#account-id").id = "other";
+    },
+    () => {
+      document.forms[0].action = "/another";
+    },
+    () => {
+      document.forms[0].inert = true;
+    },
+    () => {
+      document.body.insertAdjacentHTML("beforeend", "<input name=pwd>");
+    },
+    () => {
+      history.replaceState(null, "", "/changed");
+    },
+  ]) {
+    const review = await invoke(null);
+    await page.evaluate(change);
+    assert.equal(await fill(review, inputs), false);
+    assert.equal(await page.evaluate(() => window.touched), false);
+    await page.reload();
+  }
+});
+
+test("synchronous handlers cannot redirect the next direct value or fake success", async (t) => {
+  const { page, invoke, fill } = await fixture(t);
+  const inputs = [
+    ["@fill:1", "fixture-account"],
+    ["@fill:2", "private-password"],
+  ];
+  for (const listener of [
+    () => {
+      document.querySelector("input").onfocus = (event) => {
+        event.target.readOnly = true;
+      };
+    },
+    () => {
+      document.querySelector("input").oninput = () => {
+        const password = document.querySelector("[type=password]");
+        password.replaceWith(password.cloneNode());
+      };
+    },
+    () => {
+      document.querySelector("input").onchange = () => {
+        history.replaceState(null, "", "#changed");
+      };
+    },
+    () => {
+      document.querySelector("[type=password]").onfocus = (event) => {
+        event.target.type = "text";
+      };
+    },
+    () => {
+      document.querySelector("input").onchange = (event) => {
+        event.target.value = "";
+      };
+    },
+  ]) {
+    await page.setContent("<input><input type=password>");
+    await page.evaluate(listener);
+    assert.equal(await fill(await invoke(null), inputs), false);
+    assert.equal(await page.locator("input").last().inputValue(), "");
   }
 });

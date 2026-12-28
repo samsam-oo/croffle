@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 use url::Url;
 
-use super::{Browser, FAILED, page_text, web_url};
+use super::{Browser, FAILED, web_url};
 
 const FORM: &str = include_str!("form.js");
 const WORLD: &str = "croffle-private-form";
@@ -73,6 +73,24 @@ pub(super) struct Review {
 }
 
 impl Review {
+    pub(super) fn direct(&self, inputs: &Value) -> bool {
+        inputs.as_array().is_some_and(|pairs| {
+            pairs.iter().any(|pair| {
+                pair[0]
+                    .as_str()
+                    .is_some_and(|target| target.starts_with("@fill:"))
+            })
+        })
+    }
+
+    pub(super) fn loader(&self) -> &str {
+        &self.loader
+    }
+
+    pub(super) fn target(&self) -> &str {
+        &self.target
+    }
+
     pub(super) fn claim(slot: &mut Option<Self>, binding: &str) -> Result<Self, &'static str> {
         // A delayed submission must not consume a newer review.
         if slot.as_ref().is_none_or(|review| review.binding != binding) {
@@ -101,13 +119,15 @@ impl Browser {
         bot: i64,
         forms: bool,
         review: &mut Option<Review>,
+        guarded: Option<bool>,
     ) -> Result<String, &'static str> {
         let mut commands = vec![json!(["snapshot", "-i"])];
         if forms {
             commands.extend([json!(["tab", "list"]), json!(["get", "cdp-url"])]);
         }
         let answers = self.batch(bot, &commands, 1).await?;
-        let page = page_text(&answers[0], "origin", "snapshot");
+        let page = super::guard::snapshot(&answers[0], guarded);
+        let nonempty = |value: &Value| value.as_array().is_some_and(|fields| !fields.is_empty());
         // An unsupported page or a missing debugger never prevents an
         // ordinary snapshot. Include only metadata from this very URL.
         if let [snapshot, tabs, endpoint] = answers.as_slice()
@@ -115,9 +135,7 @@ impl Browser {
             && snapshot["origin"] == active.url.as_str()
             && let Ok(Ok((mut result, loader))) =
                 timeout(Duration::from_secs(2), active.invoke(None)).await
-            && result["targets"]
-                .as_array()
-                .is_some_and(|fields| !fields.is_empty())
+            && (nonempty(&result["targets"]) || nonempty(&result["direct"]))
             && let Value::String(signature) = result["signature"].take()
             && let Value::String(binding) = result["binding"].take()
         {
@@ -126,11 +144,14 @@ impl Browser {
                 origin: String,
                 binding: &'a str,
                 targets: &'a Value,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                direct: Option<&'a Value>,
             }
             let header = serde_json::to_string(&Header {
                 origin: active.url.origin().ascii_serialization(),
                 binding: &binding,
                 targets: &result["targets"],
+                direct: result.get("direct").filter(|fields| nonempty(fields)),
             })
             .map_err(|_| FAILED)?;
             let snapshot = format!("Croffle-private-form/1 {header}\n{page}");
@@ -146,6 +167,20 @@ impl Browser {
         Ok(page)
     }
 
+    /// Identify the current top-level document without running a script,
+    /// including after navigation to a page ineligible for private forms.
+    pub(super) async fn active_loader(&self, bot: i64) -> Result<(String, String), &'static str> {
+        let answers = self.active_tab(bot).await?;
+        let active = Active::from_cli(&answers[0], &answers[1]).ok_or(FAILED)?;
+        let (_, _, loader) = active.connect().await?;
+        Ok((active.target.to_owned(), loader))
+    }
+
+    async fn active_tab(&self, bot: i64) -> Result<Vec<Value>, &'static str> {
+        let commands = [json!(["tab", "list"]), json!(["get", "cdp-url"])];
+        self.batch(bot, &commands, 2).await
+    }
+
     pub(super) async fn submit(
         &self,
         bot: i64,
@@ -153,8 +188,7 @@ impl Browser {
         inputs: &Value,
         review: Review,
     ) -> Result<(), &'static str> {
-        let commands = [json!(["tab", "list"]), json!(["get", "cdp-url"])];
-        let answers = self.batch(bot, &commands, 2).await?;
+        let answers = self.active_tab(bot).await?;
         let active = Active::from_cli(&answers[0], &answers[1]).ok_or(FAILED)?;
         if active.url.origin().ascii_serialization() != origin
             || active.target != review.target
@@ -188,7 +222,6 @@ impl<'a> Active<'a> {
             || tab["type"] != "page"
             || target.len() != 32
             || !target.bytes().all(|byte| byte.is_ascii_hexdigit())
-            || url.scheme() != "https"
             || endpoint.scheme() != "ws"
             || endpoint.host_str() != Some("127.0.0.1")
             || !endpoint.username().is_empty()
@@ -204,10 +237,7 @@ impl<'a> Active<'a> {
         })
     }
 
-    async fn invoke(
-        &self,
-        submission: Option<(&Review, &Value)>,
-    ) -> Result<(Value, String), &'static str> {
+    async fn connect(&self) -> Result<(Page, String, String), &'static str> {
         // Directly address the active page on Chrome's *existing* ephemeral
         // loopback listener. No redirects, name resolution or port forwarding.
         let address = format!("ws://127.0.0.1:{}/devtools/page/{}", self.port, self.target);
@@ -229,17 +259,33 @@ impl<'a> Active<'a> {
         let Value::String(loader) = frame["loaderId"].take() else {
             return Err(FAILED);
         };
-        let frame_id = frame["id"].as_str().ok_or(FAILED)?;
-        let origin = self.url.origin().ascii_serialization();
+        let Value::String(frame_id) = frame["id"].take() else {
+            return Err(FAILED);
+        };
         if loader.is_empty()
+            || frame_id.is_empty()
             || frame.get("parentId").is_some()
             || frame.get("unreachableUrl").is_some()
-            || frame["securityOrigin"] != origin
+            || frame["securityOrigin"] != self.url.origin().ascii_serialization()
             || frame["url"] != self.url[..url::Position::AfterQuery]
-            || submission.is_some_and(|(review, _)| review.loader != loader)
         {
             return Err(FAILED);
         }
+        Ok((page, frame_id, loader))
+    }
+
+    async fn invoke(
+        &self,
+        submission: Option<(&Review, &Value)>,
+    ) -> Result<(Value, String), &'static str> {
+        if self.url.scheme() != "https" {
+            return Err(FAILED);
+        }
+        let (mut page, frame_id, loader) = self.connect().await?;
+        if submission.is_some_and(|(review, _)| review.loader != loader) {
+            return Err(FAILED);
+        }
+        let origin = self.url.origin().ascii_serialization();
         page.command(2, "Runtime.enable", json!({})).await?;
         let created = page
             .command(
@@ -269,7 +315,8 @@ impl<'a> Active<'a> {
         {
             return Err(FAILED);
         }
-        if submission.is_some() {
+        let direct = submission.is_some_and(|(review, inputs)| review.direct(inputs));
+        if submission.is_some() && !direct {
             // A worker may claim the client even after a synchronous check
             // of navigator.serviceWorker.controller. Bypass at dispatch too.
             page.command(5, "Network.setBypassServiceWorker", json!({"bypass": true}))
@@ -286,7 +333,15 @@ impl<'a> Active<'a> {
                     value: self.url.as_str(),
                 },
                 Argument {
-                    value: submission.map(|(review, _)| review.signature.as_str()),
+                    // Direct reviews hold DOM references in this isolated
+                    // world. POST instead re-derives its detached entry list.
+                    value: submission.map(|(review, _)| {
+                        if direct {
+                            review.binding.as_str()
+                        } else {
+                            review.signature.as_str()
+                        }
+                    }),
                 },
                 Argument {
                     value: submission.map(|(_, inputs)| inputs),
@@ -413,6 +468,14 @@ mod tests {
         let binding = "b".repeat(32);
         assert!(Review::claim(&mut slot, &binding).is_ok());
         assert!(Review::claim(&mut slot, &binding).is_err());
+    }
+
+    #[test]
+    fn guard_every_direct_attempt_even_if_a_mixed_request_will_be_refused() {
+        let review = Review::fixture();
+        assert!(!review.direct(&json!([["account", "@fill:1"]])));
+        assert!(review.direct(&json!([["@fill:1", "example"]])));
+        assert!(review.direct(&json!([["account", "a"], ["@fill:2", "b"]])));
     }
 
     #[test]
