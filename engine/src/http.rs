@@ -44,7 +44,9 @@
 //! `POST /api/mcp/oauth/callback` for the native app (see
 //! `mcp/oauth.rs`), `GET /api/mcp/nodes/{id}` (see `nodes/mcp.rs`),
 //! `GET`/`POST /api/integrations` (see
-//! `integrations/api.rs`), `GET`/`POST /api/asking` (see
+//! `integrations/api.rs`), `GET`/`POST /api/vault` and `/api/vault/requests`,
+//! `POST /api/vault/passkey` (all Vault routes need HTTPS or loopback; see `vault.rs`),
+//! `GET`/`POST /api/asking` (see
 //! `ai/tools/asking.rs`), `GET`/`POST /api/ai/asking` (see
 //! `ai/tools/asking/preferences.rs`), `GET`/`POST /api/channels` (see
 //! `channels/api.rs`), webhook deliveries on `POST /hooks/{id}` (see
@@ -74,7 +76,9 @@
 //! `inbox::MAX_BYTES`, `/api/mcp`, bounded by
 //! [`MAX_MCP_BYTES`], `/api/mcp/oauth` and its callback, bounded by
 //! [`MAX_MCP_OAUTH_BYTES`], `/api/integrations`, bounded by
-//! [`MAX_INTEGRATIONS_BYTES`], `/api/asking`, bounded by
+//! [`MAX_INTEGRATIONS_BYTES`], `/api/vault` and `/api/vault/requests`, bounded
+//! by `vault::MAX_BYTES`, `/api/vault/passkey`, bounded by
+//! `vault::passkey::MAX_BYTES`, `/api/asking`, bounded by
 //! `ai::tools::asking::MAX_BYTES`, `/api/channels`, bounded by
 //! [`MAX_CHANNELS_BYTES`], `/api/people` and `/api/people/exchange`, bounded
 //! by [`MAX_PEOPLE_BYTES`], `/api/federation` and `/api/federation/exchange`,
@@ -137,7 +141,7 @@ use crate::telemetry::Telemetry;
 use crate::web::{self, WebAssets};
 use crate::{
     Fault, api, browser, chat, connect, db, documents, federation, images, inbox, integrations,
-    mcp, nodes, notifications, people, screenshots, socket, telemetry, viewer,
+    mcp, nodes, notifications, people, screenshots, socket, telemetry, vault, viewer,
 };
 
 /// Longest accepted request target (path plus query), in bytes.
@@ -311,6 +315,8 @@ pub struct AppState {
     pub(crate) oauth: mcp::oauth::Flows,
     /// In-progress integration sign-ins, held in memory only.
     pub(crate) integrations: integrations::api::Flows,
+    /// Single-use passkey challenges, never shared across workspaces.
+    pub(crate) passkeys: vault::passkey::Challenges,
     web: Option<WebAssets>,
 }
 
@@ -390,6 +396,7 @@ impl AppState {
             telemetry: Telemetry::default(),
             oauth: mcp::oauth::Flows::default(),
             integrations: integrations::api::Flows::default(),
+            passkeys: vault::passkey::Challenges::default(),
             web: None,
             pool,
         }
@@ -739,6 +746,22 @@ pub fn router(state: AppState) -> Router {
                 .fallback(method_not_allowed),
         )
         .route(
+            "/api/vault",
+            get(account(vault::get))
+                .post(account(vault::post))
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/vault/requests",
+            get(account(ai::tools::secret_input::get))
+                .post(account(ai::tools::secret_input::post))
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/vault/passkey",
+            post(account(vault::passkey::post)).fallback(method_not_allowed),
+        )
+        .route(
             "/api/asking",
             get(account(ai::tools::asking::get))
                 .post(account(ai::tools::asking::post))
@@ -820,11 +843,21 @@ async fn guard(request: Request, next: Next) -> Response {
     let same = request
         .extensions()
         .get::<ClientAddr>()
-        .is_some_and(|client| same_origin(request.headers(), client));
+        .is_some_and(|client| {
+            same_origin(request.headers(), client)
+                && (!request.uri().path().starts_with("/api/vault")
+                    || vault_transport(request.headers(), client))
+        });
     if !same {
         return fault(Fault::Forbidden);
     }
     next.run(request).await
+}
+
+/// A loopback Host alone cannot turn a remote HTTP connection into a
+/// local one. Both the client and the destination must be loopback.
+fn vault_transport(headers: &HeaderMap, client: &ClientAddr) -> bool {
+    (client.https() || client.ip().is_loopback()) && own_origin(headers, client).is_some()
 }
 
 /// Node links, machine exchanges and webhook deliveries: no query string and
@@ -1120,6 +1153,10 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_MCP_OAUTH_BYTES)
     } else if path == "/api/integrations" {
         Some(MAX_INTEGRATIONS_BYTES)
+    } else if matches!(path, "/api/vault" | "/api/vault/requests") {
+        Some(vault::MAX_BYTES)
+    } else if path == "/api/vault/passkey" {
+        Some(vault::passkey::MAX_BYTES)
     } else if path == "/api/asking" {
         Some(ai::tools::asking::MAX_BYTES)
     } else if path == "/api/channels" {
@@ -1312,6 +1349,25 @@ mod tests {
             &["https://engine.example.com"],
             false
         ));
+    }
+
+    #[test]
+    fn vault_http_requires_loopback_on_both_sides() {
+        let mut headers = HeaderMap::new();
+        let remote = crate::ingress::IngressPolicy::default()
+            .admit(
+                [192, 168, 1, 2].into(),
+                &Method::POST,
+                &Uri::from_static("/api/vault"),
+                &mut headers,
+            )
+            .expect("admitted client");
+        headers.insert(header::HOST, HeaderValue::from_static("localhost:8080"));
+        assert!(!vault_transport(&headers, &remote));
+        assert!(vault_transport(&headers, &client(false)));
+        headers.insert(header::HOST, HeaderValue::from_static("engine.example.com"));
+        assert!(!vault_transport(&headers, &client(false)));
+        assert!(vault_transport(&headers, &client(true)));
     }
 
     #[test]

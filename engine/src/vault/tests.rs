@@ -1,0 +1,540 @@
+use super::*;
+use crate::mcp::oauth::store::{Stored, Vault};
+
+const ORIGIN: &str = "https://example.com:8443";
+
+fn field(id: &str, kind: &str) -> Field {
+    Field {
+        id: id.into(),
+        label: id.into(),
+        kind: kind.into(),
+    }
+}
+
+fn item() -> Item {
+    Item {
+        id: "a".repeat(32),
+        name: "Test login".into(),
+        origin: ORIGIN.into(),
+        fields: vec![field("user", "text"), field("pass", "password")],
+        bots: vec![3],
+        approval: "ask".into(),
+        expires_at: Some(100),
+        provider: None,
+    }
+}
+
+fn login() -> Values {
+    Values(BTreeMap::from([
+        ("user".into(), "test-user".into()),
+        ("pass".into(), "test-private-value".into()),
+    ]))
+}
+
+#[test]
+fn only_canonical_https_origins_can_be_granted() {
+    assert!(validate_origin(ORIGIN).is_ok());
+    for origin in [
+        "",
+        "http://example.com",
+        "https://EXAMPLE.com",
+        "https://example.com:443",
+        "https://example.com/",
+        "https://example.com?x",
+        "https://example.com#fragment",
+        "https://user@example.com",
+        "https://evil.example.com\\@example.com",
+    ] {
+        assert_eq!(validate_origin(origin), Err(Fault::Invalid));
+    }
+    let mut storage = item();
+    storage.origin.clear();
+    assert_eq!(validate_item(&storage), Err(Fault::Invalid));
+    storage.bots.clear();
+    assert!(validate_item(&storage).is_ok());
+    assert!(!access::granted(&storage, None, 3, "", 1));
+}
+
+#[test]
+fn grant_is_the_intersection_and_expires_at_the_boundary() {
+    let mut entry = item();
+    assert!(access::granted(&entry, None, 3, ORIGIN, 99));
+    assert!(!access::granted(&entry, None, 3, ORIGIN, 100));
+    assert!(!access::granted(&entry, None, 3, "https://example.com", 99));
+    assert!(!access::granted(&entry, None, 4, ORIGIN, 99));
+    let mut provider = Provider {
+        id: "b".repeat(32),
+        name: "Work".into(),
+        kind: "op".into(),
+        node: None,
+        bots: vec![4],
+        fields: vec![],
+    };
+    entry.provider = Some(provider.id.clone());
+    assert!(!access::granted(&entry, None, 3, ORIGIN, 99));
+    assert!(!access::granted(&entry, Some(&provider), 3, ORIGIN, 99));
+    assert!(!access::granted(&entry, Some(&provider), 4, ORIGIN, 99));
+    provider.bots.push(3);
+    assert!(access::granted(&entry, Some(&provider), 3, ORIGIN, 99));
+    provider.id = "c".repeat(32);
+    assert!(!access::granted(&entry, Some(&provider), 3, ORIGIN, 99));
+}
+
+#[test]
+fn auto_and_requested_field_semantics_are_rechecked() {
+    let mut entry = item();
+    assert!(permitted(&entry, &entry.fields[1..], false));
+    assert!(!permitted(&entry, &entry.fields[1..], true));
+    entry.approval = "auto".into();
+    assert!(permitted(&entry, &entry.fields[1..], true));
+    assert!(!permitted(&entry, &[field("pass", "text")], true));
+    assert!(!permitted(&entry, &[field("unknown", "password")], false));
+}
+
+#[test]
+fn schema_and_values_reject_ambiguous_or_unlisted_fields() {
+    for bad in [
+        field("1bad", "text"),
+        field("a.b", "text"),
+        field("bad", "hidden"),
+        field(&"a".repeat(49), "text"),
+    ] {
+        assert_eq!(validate_fields(&[bad]), Err(Fault::Invalid));
+    }
+    assert_eq!(
+        validate_fields(&[field("a", "text"), field("a", "password")]),
+        Err(Fault::Invalid)
+    );
+    let mut bad = field("a", "text");
+    bad.label = "Bearer abcdefgh12345678".into();
+    assert_eq!(validate_fields(&[bad]), Err(Fault::Invalid));
+    assert!(serde_json::from_str::<Values>(r#"{"a":"one","a":"two"}"#).is_err());
+    let mut wrong = login();
+    wrong.0.remove("pass");
+    wrong.0.insert("other".into(), "test".into());
+    assert_eq!(wrong.check(&item().fields, MAX_TOTAL), Err(Fault::Invalid));
+    let fields = [field("a", "text")];
+    let oversized = Values(BTreeMap::from([("a".into(), "\n".repeat(MAX_TOTAL))]));
+    assert_eq!(oversized.check(&fields, MAX_TOTAL), Err(Fault::Invalid));
+}
+
+#[test]
+fn omitted_values_cannot_be_retargeted_or_reinterpreted() {
+    let previous = item();
+    let mut changed = previous.clone();
+    changed.fields.remove(0);
+    let mut retained = Values::default();
+    retained
+        .retain_unchanged(&changed, &previous, login())
+        .expect("unchanged password");
+    assert!(retained.0.len() == 1 && retained.0.contains_key("pass"));
+    let changes: [fn(&mut Item); 5] = [
+        |item: &mut Item| item.origin = "https://other.example.com".into(),
+        |item: &mut Item| item.provider = Some("b".repeat(32)),
+        |item: &mut Item| item.fields[0].kind = "text".into(),
+        |item: &mut Item| item.fields[0].label = "Username".into(),
+        |item: &mut Item| item.fields[0].id = "other".into(),
+    ];
+    for alter in changes {
+        let mut next = changed.clone();
+        alter(&mut next);
+        assert_eq!(
+            Values::default().retain_unchanged(&next, &previous, login()),
+            Err(Fault::Invalid)
+        );
+    }
+}
+
+#[test]
+fn an_edit_must_explicitly_keep_or_clear_expiry_and_provider() {
+    for key in ["expires_at", "provider"] {
+        let mut data = serde_json::to_value(item()).expect("metadata");
+        data.as_object_mut().expect("object").remove(key);
+        assert!(serde_json::from_value::<Item>(data).is_err());
+    }
+    let mut entry = item();
+    entry.approval = "auto".into();
+    entry.bots.clear();
+    assert_eq!(validate_item(&entry), Err(Fault::Invalid));
+}
+
+#[test]
+fn provider_changes_cannot_move_credentials_or_silently_reactivate_access() {
+    let previous = Provider {
+        id: "a".repeat(32),
+        name: "Login".into(),
+        kind: "op".into(),
+        node: Some(4),
+        bots: vec![3, 5],
+        fields: vec![field("token", "api_key")],
+    };
+    let mut next = previous.clone();
+    next.bots = vec![5];
+    assert_eq!(provider_expands(&previous, &next), Ok(false));
+    next.bots.push(7);
+    assert_eq!(provider_expands(&previous, &next), Ok(true));
+    let changes: [fn(&mut Provider); 4] = [
+        |p| p.node = None,
+        |p| p.node = Some(6),
+        |p| p.kind = "other".into(),
+        |p| p.fields[0].label = "Other key".into(),
+    ];
+    for change in changes {
+        let mut next = previous.clone();
+        change(&mut next);
+        assert_eq!(provider_expands(&previous, &next), Err(Fault::Conflict));
+    }
+}
+
+#[test]
+fn typed_codes_are_never_saved_even_with_explicit_opt_in() {
+    let fields = [field("pass", "password"), field("code", "otp")];
+    let input = BTreeMap::from([
+        ("pass".into(), "test-password".into()),
+        ("code".into(), "123456".into()),
+    ]);
+    let item = input_item(3, ORIGIN, "Login", &fields, &input).expect("save password");
+    assert!(item.approval == "ask" && item.bots == [3] && item.provider.is_none());
+    let selected = values::Selected {
+        fields: &item.fields,
+        values: &input,
+    };
+    let serialized = serde_json::to_value(selected).expect("selected fields");
+    assert!(serialized.get("pass").is_some() && serialized.get("code").is_none());
+    let code = BTreeMap::from([("code".into(), "123456".into())]);
+    assert!(input_item(3, ORIGIN, "Code", &fields[1..], &code).is_err());
+}
+
+#[test]
+fn totp_uses_rfc_6238_sha1_vectors_truncated_to_six_digits() {
+    // Public RFC 6238 Appendix B test secret, Base32 encoded.
+    let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    for (at, expected) in [
+        (59, "287082"),
+        (1_111_111_109, "081804"),
+        (20_000_000_000, "353130"),
+    ] {
+        assert!(values::totp(seed, at).is_ok_and(|code| code == expected));
+    }
+    assert!(values::totp("123456", 59).is_err());
+    assert!(values::totp("not a valid seed!", 59).is_err());
+}
+
+#[test]
+fn files_require_the_workspace_key_and_exact_authenticated_metadata() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let vault = |root| Vault::new(&[root; 32], dir.path().join("ai"), DIR, DOMAIN).expect("vault");
+    let files = vault(1);
+    let mut entry = item();
+    let scope = serde_json::to_string(&entry).expect("metadata");
+    let generation = "9".repeat(64);
+    let account = "b".repeat(32);
+    let id = store::identity(&account, "item", &entry.id);
+    files
+        .write(&id, &scope, &generation, &login().0)
+        .expect("seal");
+    let sealed = std::fs::read(dir.path().join("ai").join(DIR).join(&generation)).expect("file");
+    for value in login().0.values() {
+        assert!(!scope.contains(value));
+        assert!(
+            !sealed
+                .windows(value.len())
+                .any(|window| window == value.as_bytes())
+        );
+    }
+    assert!(matches!(
+        files.read::<Values>(&id, &scope, &generation),
+        Ok(Stored::Found(_))
+    ));
+    assert_eq!(files.check(&id, &scope, &generation), Ok(()));
+    for wrong in [
+        store::identity(&"c".repeat(32), "item", &entry.id),
+        store::identity(&account, "provider", &entry.id),
+        store::identity(&account, "item", &"d".repeat(32)),
+    ] {
+        assert_eq!(
+            files.check(&wrong, &scope, &generation),
+            Err(Fault::Invalid)
+        );
+        assert!(matches!(
+            files.read::<Values>(&wrong, &scope, &generation),
+            Ok(Stored::Lost)
+        ));
+    }
+    assert!(matches!(
+        vault(2).read::<Values>(&id, &scope, &generation),
+        Ok(Stored::Lost)
+    ));
+    entry.origin = "https://other.example.com".into();
+    let altered = serde_json::to_string(&entry).expect("metadata");
+    assert!(matches!(
+        files.read::<Values>(&id, &altered, &generation),
+        Ok(Stored::Lost)
+    ));
+    assert_eq!(files.check(&id, &altered, &generation), Err(Fault::Invalid));
+}
+
+#[test]
+fn startup_and_use_refuse_nonprivate_or_redirected_files() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().expect("private root");
+    let home = dir.path().join("ai");
+    let files = Vault::new(&[1; 32], home.clone(), DIR, DOMAIN).expect("vault");
+    let generation = "e".repeat(64);
+    let path = home.join(DIR).join(&generation);
+    let other = dir.path().join("other");
+    let id = store::identity(&"a".repeat(32), "item", &item().id);
+    let scope = serde_json::to_string(&item()).expect("metadata");
+    let check = || files.check(&id, &scope, &generation);
+    let denied = || {
+        assert_eq!(check(), Err(Fault::Invalid));
+        assert!(matches!(
+            files.read::<Values>(&id, &scope, &generation),
+            Ok(Stored::Lost)
+        ));
+    };
+    files
+        .write(&id, &scope, &generation, &login().0)
+        .expect("seal");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+    denied();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod");
+    fs::hard_link(&path, &other).expect("extra link");
+    denied();
+    fs::remove_file(&path).expect("unlink");
+    assert_eq!(check(), Ok(()), "missing file disables only that entry");
+    assert!(matches!(
+        files.read::<Values>(&id, &scope, &generation),
+        Ok(Stored::Lost)
+    ));
+    symlink(&other, &path).expect("symlink");
+    denied();
+    fs::remove_file(&path).expect("unlink symlink");
+    rustix::fs::mkfifoat(rustix::fs::CWD, &path, rustix::fs::Mode::RUSR).expect("fifo");
+    denied();
+}
+
+const TEST_ROOT: [u8; 32] = [13; 32];
+
+#[derive(sqlx::FromRow, PartialEq, Eq)]
+struct Sealed {
+    id: String,
+    kind: String,
+    metadata: String,
+    generation: String,
+    public_id: String,
+}
+
+async fn sealed(pool: &PgPool) -> Vec<Sealed> {
+    sqlx::query_as(
+        "SELECT id, kind, metadata, generation, public_id FROM croffle.vault_index \
+         WHERE generation IS NOT NULL ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("sealed entries")
+}
+
+async fn rotate_once(pool: &PgPool, device: i64, version: i64) {
+    use std::fs;
+
+    let home = crate::secrets::home().expect("initialized engine");
+    let dir = home.join(DIR);
+    let workspace = keys::Workspace::for_pool(pool).await.expect("workspace");
+    let mut linked = item();
+    linked.id = "b".repeat(32);
+    let provider = Provider {
+        id: "c".repeat(32),
+        name: "Work".into(),
+        kind: "op".into(),
+        node: None,
+        bots: vec![3],
+        fields: vec![field("token", "api_key")],
+    };
+    linked.provider = Some(provider.id.clone());
+    let entries = [
+        (
+            "item",
+            serde_json::to_value(item()).expect("login"),
+            login(),
+        ),
+        (
+            "item",
+            serde_json::to_value(linked).expect("link"),
+            Values(BTreeMap::from([
+                ("user".into(), "op://work/test/user".into()),
+                ("pass".into(), "op://work/test/password".into()),
+            ])),
+        ),
+        (
+            "provider",
+            serde_json::to_value(provider).expect("provider"),
+            Values(BTreeMap::from([(
+                "token".into(),
+                "test-provider-value".into(),
+            )])),
+        ),
+    ];
+    if version == 1 {
+        for (kind, metadata, values) in &entries {
+            Writer::begin(pool, device)
+                .await
+                .expect("writer")
+                .save(
+                    kind,
+                    metadata["id"].as_str().expect("id"),
+                    metadata,
+                    Some(&values.0),
+                    None,
+                )
+                .await
+                .expect("save");
+        }
+    }
+
+    let before = sealed(pool).await;
+    assert_eq!(before.len(), entries.len());
+    let (mut tx, files) = store::reader(pool, device).await.expect("reader");
+    assert_eq!(files.version(), version);
+    let old_key = if version == 1 {
+        // The unversioned implementation must still open every v1 file.
+        Vault::new(&TEST_ROOT, home.to_path_buf(), DIR, DOMAIN).expect("legacy key")
+    } else {
+        keys::Version::current(&mut tx)
+            .await
+            .expect("version")
+            .vault(Some(&TEST_ROOT), home.to_path_buf())
+            .expect("prior key")
+    };
+    for (row, (_, _, values)) in before.iter().zip(&entries) {
+        let binding = store::identity(&workspace.account, &row.kind, &row.id);
+        assert!(matches!(
+            old_key.read::<Values>(&binding, &row.metadata, &row.generation),
+            Ok(Stored::Found(actual)) if actual.0 == values.0
+        ));
+    }
+    tx.commit().await.expect("release reader");
+
+    // Fail at the last file, after earlier rows and the active key have
+    // already been staged. Neither absence nor corruption can be skipped.
+    let path = dir.join(&before[2].generation);
+    let backup = fs::read(&path).expect("provider backup");
+    let hidden = dir.join("removed");
+    fs::rename(&path, &hidden).expect("remove file");
+    for missing in [true, false] {
+        if !missing {
+            fs::rename(&hidden, &path).expect("put file back");
+            fs::write(&path, b"damaged").expect("damage file");
+        }
+        assert_eq!(
+            Writer::begin(pool, device)
+                .await
+                .expect("writer")
+                .rotate()
+                .await,
+            Err(Fault::Unavailable)
+        );
+        assert!(sealed(pool).await == before);
+        let (mut tx, files) = store::reader(pool, device).await.expect("after abort");
+        assert_eq!(files.version(), version);
+        let login_row = Entry::get(&mut tx, "item", &before[0].public_id)
+            .await
+            .expect("prior ID");
+        assert!(login_row.open(&files).is_ok_and(|v| v.0 == entries[0].2.0));
+        tx.commit().await.expect("release reader");
+    }
+    fs::write(path, backup).expect("restore provider");
+    Writer::begin(pool, device)
+        .await
+        .expect("writer")
+        .rotate()
+        .await
+        .expect("rotate");
+
+    let after = sealed(pool).await;
+    assert_eq!(after.len(), entries.len());
+    let (mut tx, files) = store::reader(pool, device).await.expect("new reader");
+    assert_eq!(files.version(), version + 1);
+    for ((old, row), (_, _, values)) in before.iter().zip(&after).zip(&entries) {
+        assert!(old.id == row.id && old.metadata == row.metadata);
+        assert_ne!(old.generation, row.generation);
+        assert!(!dir.join(&old.generation).exists());
+        assert!(matches!(
+            Entry::get(&mut tx, &old.kind, &old.public_id).await,
+            Err(Fault::Conflict)
+        ));
+        let current = Entry::get(&mut tx, &row.kind, &row.public_id)
+            .await
+            .expect("new revision");
+        assert!(current.open(&files).is_ok_and(|v| v.0 == values.0));
+        let binding = store::identity(&workspace.account, &row.kind, &row.id);
+        assert!(matches!(
+            old_key.read::<Values>(&binding, &row.metadata, &row.generation),
+            Ok(Stored::Lost)
+        ));
+    }
+    tx.commit().await.expect("release reader");
+}
+
+/// Run twice against the same disposable database and home but fresh
+/// process-wide engine keys. The second startup must ignore rollback
+/// orphans and open the first rotation's committed generations.
+#[tokio::test]
+async fn rotation_recovers_after_rollback_and_restart() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crate::{accounts, ai, db, secrets};
+
+    const CHILD: &str = "CROFFLE_TEST_ROTATION";
+    if let Ok(args) = std::env::var(CHILD) {
+        let (database, device, version): (String, i64, i64) =
+            serde_json::from_str(&args).expect("child parameters");
+        let options: sqlx::postgres::PgConnectOptions = std::env::var("DATABASE_URL")
+            .expect("isolated cluster")
+            .parse()
+            .expect("options");
+        let pool = db::connect(options.database(&database))
+            .await
+            .expect("test pool");
+        secrets::initialize(&pool).await.expect("startup");
+        let registry = Arc::new(accounts::Registry::default());
+        let _binding = accounts::Accounts::new(pool.clone(), pool.clone(), &registry, None);
+        rotate_once(&pool, device, version).await;
+        return;
+    }
+
+    let database = crate::channels::testing::Database::create().await;
+    let device = database.pair().await;
+    let options = database.pool.connect_options();
+    let name = options.get_database().expect("isolated database");
+    let area = tempfile::tempdir().expect("test directory");
+    let (_, module) = module_path!().split_once("::").expect("crate prefix");
+    let test = format!("{module}::rotation_recovers_after_rollback_and_restart");
+    for version in [1, 2] {
+        let mut command =
+            tokio::process::Command::new(std::env::current_exe().expect("test binary"));
+        command
+            .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+            .env(
+                CHILD,
+                serde_json::to_string(&(name, device, version)).expect("child parameters"),
+            )
+            .env(ai::HOME, area.path().join("ai"))
+            .env(secrets::KEY_VAR, hex::encode(TEST_ROOT))
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("child timeout")
+            .expect("child process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "rotation child failed:\n{stdout}\n{stderr}"
+        );
+    }
+    database.drop().await;
+}

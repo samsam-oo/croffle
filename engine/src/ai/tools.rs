@@ -83,6 +83,8 @@
 //!   [`ApprovalMode::Manual`], one that needs a download instead shows the
 //!   host of each picture and the caption for approval. No event holds a URL
 //!   or image data.
+//! - `/secrets` for same-origin default browser submissions; the tool can
+//!   see eligible metadata and the outcome, never any value. No chat events.
 //! - `/ask` with a JSON prompt, a question card whose answer is the result
 //!   of the call (see [`asking`]). The card's only events are `ask_requested`
 //!   and `ask_resolved`. Its `remember` op saves selected answers without
@@ -243,6 +245,7 @@ pub(super) mod mcp;
 mod nodes;
 mod room;
 pub(crate) mod schedule;
+pub(crate) mod secret_input;
 mod shell;
 pub(crate) mod skill;
 mod task;
@@ -362,6 +365,11 @@ pub async fn execute(
     )) = action.split_once(char::is_whitespace)
     {
         return structured(context, focus, action, verb, body).await;
+    }
+    if let Some(("/secrets", body)) = action.split_once(char::is_whitespace) {
+        return secret_input::execute(context, focus, body)
+            .await
+            .map(Into::into);
     }
     if let Some(body) = asking::split(action) {
         return asking::execute(context, body).await.map(Into::into);

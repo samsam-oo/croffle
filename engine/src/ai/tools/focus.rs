@@ -4,8 +4,9 @@
 //! channel.
 //!
 //! A [`Focus`] lives in memory for one turn and ends with it. It keeps node,
-//! process, window, and tab numbers, times, and that one image, never a
-//! title, an address, or typed text, and nothing of it is logged or stored.
+//! process, window, and tab numbers, times, that one image and the latest
+//! secure form's origin, field metadata and one-shot binding, never a page
+//! title, action URL or typed text. Nothing of it is logged or stored.
 //! Beside that it holds the MCP tools the turn already searched
 //! ([`Catalogs`]).
 //!
@@ -42,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::mcp::Catalogs;
 use crate::Fault;
@@ -73,8 +74,57 @@ struct State {
     screens: HashMap<i64, Screen>,
     /// The bot's browsers, the default one and those on nodes.
     browsers: HashMap<Target, Browser>,
+    /// A lock or key rotation retires even an unconsumed snapshot.
+    form: Option<(i64, FormReview)>,
     /// The last image the turn received.
     image: Option<Image>,
+}
+
+/// This header is generated only by the default browser service. The page
+/// body always comes *after* a literal `url: ` line. Never search it for a
+/// binding or accept one from a node, the model or a paired device.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FormReview {
+    binding: String,
+    origin: String,
+    targets: Vec<FormTarget>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FormTarget {
+    form: usize,
+    target: String,
+    r#type: String,
+}
+
+impl FormReview {
+    fn extract(text: &mut String) -> Result<Option<Self>, Fault> {
+        let Some(header) = text.strip_prefix("Croffle-private-form/1 ") else {
+            return Ok(None);
+        };
+        let (json, page) = header.split_once('\n').ok_or(Fault::Unavailable)?;
+        let review: Self = serde_json::from_str(json).map_err(|_| Fault::Unavailable)?;
+        let targets = serde_json::to_string(&review.targets).map_err(|_| Fault::Unavailable)?;
+        *text = format!("Secure form targets: {targets}\n{page}");
+        Ok(Some(review))
+    }
+
+    fn matches(&self, origin: &str, targets: &[String]) -> bool {
+        let Some(first) = targets.first() else {
+            return false;
+        };
+        let Some(field) = self.targets.iter().find(|field| field.target == *first) else {
+            return false;
+        };
+        self.origin == origin
+            && targets.iter().all(|target| {
+                self.targets
+                    .iter()
+                    .any(|entry| entry.form == field.form && entry.target == *target)
+            })
+    }
 }
 
 #[derive(Default)]
@@ -97,6 +147,8 @@ struct Screen {
 struct Browser {
     /// Element refs the turn has may belong to another page.
     moved: bool,
+    /// A protected profile may be used by another turn of the same bot.
+    refs: Option<(i64, u64)>,
     /// An action met `conflict` since the turn last looked.
     lost: bool,
     /// Where the turn works.
@@ -154,8 +206,38 @@ impl Focus {
     }
 
     /// [`Focus::refuse`] for the action `kind` in the browser `target`.
-    pub(super) fn refuse_browser(&self, target: Target, kind: &str) -> Option<String> {
-        self.state().refuse_browser(target, kind)
+    pub(super) fn refuse_browser(
+        &self,
+        target: Target,
+        kind: &str,
+        version: Option<(i64, u64)>,
+    ) -> Option<String> {
+        self.state().refuse_browser(target, kind, version)
+    }
+
+    /// Pin the request (including an unattended one) to the snapshot
+    /// *before* asking for approval, not to whatever is active afterwards.
+    pub(super) fn take_form(
+        &self,
+        origin: &str,
+        targets: &[String],
+        epoch: i64,
+    ) -> Result<String, Fault> {
+        self.state()
+            .form
+            .take()
+            .filter(|(captured, review)| *captured == epoch && review.matches(origin, targets))
+            .map(|(_, review)| review.binding)
+            .ok_or(Fault::Conflict)
+    }
+
+    /// A secure submission can navigate, even if its result is uncertain.
+    pub(super) fn submitted_form(&self) {
+        self.state()
+            .browsers
+            .entry(Target::Default)
+            .or_default()
+            .moved = true;
     }
 
     /// [`Focus::settle`] for the action `kind` in the browser `target`.
@@ -164,9 +246,32 @@ impl Focus {
         target: Target,
         kind: &str,
         cursor: i64,
+        epoch: i64,
+        version: Option<(i64, u64)>,
         outcome: &mut Result<ToolOutput, Fault>,
     ) {
-        self.state().settle_browser(target, kind, cursor, outcome);
+        let mut state = self.state();
+        if target == Target::Default {
+            if kind == "snapshot" && succeeded(outcome) {
+                if let Ok(output) = outcome {
+                    // Dispatching a snapshot advances the profile revision by
+                    // one. Never sample it here: a later turn may already have
+                    // replaced the refs while this result was being logged.
+                    state.browsers.entry(target).or_default().refs =
+                        version.map(|(epoch, revision)| (epoch, revision.wrapping_add(1)));
+                    match FormReview::extract(&mut output.text) {
+                        Ok(review) => state.form = review.map(|form| (epoch, form)),
+                        Err(fault) => {
+                            state.form = None;
+                            *outcome = Err(fault);
+                        }
+                    }
+                }
+            } else if !succeeded(outcome) || !matches!(kind, "read" | "screenshot" | "tabs") {
+                state.form = None;
+            }
+        }
+        state.settle_browser(target, kind, cursor, outcome);
     }
 
     /// The bytes, as captured, of the last image the turn received, which
@@ -328,9 +433,16 @@ impl State {
         }
     }
 
-    fn refuse_browser(&self, target: Target, kind: &str) -> Option<String> {
-        let browser = self.browsers.get(&target)?;
-        (browser.moved && matches!(kind, "click" | "fill")).then(|| {
+    fn refuse_browser(
+        &self,
+        target: Target,
+        kind: &str,
+        version: Option<(i64, u64)>,
+    ) -> Option<String> {
+        let browser = self.browsers.get(&target);
+        let stale = browser.is_some_and(|browser| browser.moved)
+            || (version.is_some() && browser.and_then(|browser| browser.refs) != version);
+        (stale && matches!(kind, "click" | "fill")).then(|| {
             format!(
                 "{REFUSED} Your refs may be from before the page changed: take a snapshot and \
                  use its refs."
@@ -552,7 +664,9 @@ mod tests {
         }
 
         fn refuses_browser(&self, kind: &str) -> bool {
-            self.state.refuse_browser(Target::Default, kind).is_some()
+            self.state
+                .refuse_browser(Target::Default, kind, None)
+                .is_some()
         }
     }
 
@@ -810,7 +924,7 @@ mod tests {
         assert_eq!(focus.screenshot(40), Err(Fault::Conflict));
         assert_eq!(focus.screenshot(60).as_deref(), Ok(JPEG));
         let mut outcome = Ok(output("{}", Some(&STANDARD.encode(PNG))));
-        focus.settle_browser(Target::Default, "screenshot", 70, &mut outcome);
+        focus.settle_browser(Target::Default, "screenshot", 70, 0, None, &mut outcome);
         assert_eq!(
             offered(&outcome.expect("output")),
             json!({ "name": "screen.png", "screenshot": 70 })
@@ -841,7 +955,8 @@ mod tests {
     fn a_snapshot_holds_for_its_own_browser_alone() {
         let mut turn = Turn::new();
         turn.browsed("open", "done");
-        let refuses = |turn: &Turn, target| turn.state.refuse_browser(target, "click").is_some();
+        let refuses =
+            |turn: &Turn, target| turn.state.refuse_browser(target, "click", None).is_some();
         let mut outcome = Ok(output("@e1", None));
         turn.state
             .settle_browser(Target::Node(1), "snapshot", 9, &mut outcome);
@@ -849,6 +964,62 @@ mod tests {
         assert!(!refuses(&turn, Target::Node(1)));
         turn.browsed("snapshot", "@e1");
         assert!(!refuses(&turn, Target::Default));
+    }
+
+    #[test]
+    fn a_request_uses_one_turns_single_default_snapshot_and_one_form() {
+        let focus = Focus::default();
+        let site = "https://example.com";
+        let binding = "a".repeat(32);
+        let header = format!(
+            "Croffle-private-form/1 {}",
+            json!({
+                "origin":site, "binding":binding, "targets":[
+                    {"form":0, "target":"account", "type":"text"},
+                    {"form":1, "target":"pw", "type":"password"}
+                ]
+            })
+        );
+        let snapshot = |target, text: &str| {
+            let mut result = Ok(output(text, None));
+            focus.settle_browser(target, "snapshot", 1, 3, None, &mut result);
+            result.expect("snapshot").text
+        };
+        let take = || focus.take_form(site, &["pw".into()], 3);
+        let text = format!("{header}\nurl: {site}");
+        snapshot(Target::Node(1), &text);
+        assert_eq!(take(), Err(Fault::Conflict));
+        snapshot(Target::Default, &format!("url: {site}\n{header}"));
+        assert_eq!(take(), Err(Fault::Conflict));
+        let shown = snapshot(Target::Default, &text);
+        assert!(shown.starts_with("Secure form targets: ") && !shown.contains(&binding));
+        assert_eq!(
+            focus.take_form(site, &["account".into(), "pw".into()], 3),
+            Err(Fault::Conflict)
+        );
+        snapshot(Target::Default, &text);
+        assert_eq!(
+            focus.take_form("https://other.example", &["pw".into()], 3),
+            Err(Fault::Conflict)
+        );
+        snapshot(Target::Default, &text);
+        assert_eq!(
+            focus.take_form(site, &["pw".into()], 4),
+            Err(Fault::Conflict)
+        );
+        snapshot(Target::Default, &text);
+        focus.settle_browser(
+            Target::Default,
+            "fill",
+            2,
+            3,
+            None,
+            &mut Ok(output("done", None)),
+        );
+        assert_eq!(take(), Err(Fault::Conflict));
+        snapshot(Target::Default, &text);
+        assert_eq!(take(), Ok(binding));
+        assert_eq!(take(), Err(Fault::Conflict));
     }
 
     #[test]

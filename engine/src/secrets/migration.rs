@@ -16,7 +16,7 @@ use std::path::Path;
 use sqlx::PgPool;
 
 use crate::mcp::oauth::store::{self, Vault};
-use crate::{Fault, channels, integrations, notifications, settings};
+use crate::{Fault, channels, integrations, notifications, settings, vault};
 
 /// One kind of sealed file.
 struct Kind {
@@ -102,5 +102,6 @@ pub(super) async fn migrate(pool: &PgPool, root: &[u8; 32], home: &Path) -> Resu
                 })?;
         }
     }
+    vault::check_files(pool, &mut tx, root, home).await?;
     Ok(tx.commit().await?)
 }

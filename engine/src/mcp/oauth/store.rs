@@ -47,11 +47,13 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Permissions};
 use std::io::{self, ErrorKind, Read as _, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
@@ -493,12 +495,12 @@ impl Vault {
             let root = secrets::member_root(&id)?;
             return Self::new(&root, ai::member_home(home, &id)?, dir, domain);
         }
-        Ok(Self {
-            cipher: Cipher::new(secrets::key(domain).ok_or(Fault::Unavailable)?)?,
-            home: home.to_path_buf(),
+        Self::from_key(
+            secrets::key(domain).ok_or(Fault::Unavailable)?,
+            home.to_path_buf(),
             dir,
             domain,
-        })
+        )
     }
 
     /// The vault `dir` in `home` under the key derived from the secret key
@@ -510,8 +512,18 @@ impl Vault {
         domain: &'static [u8],
     ) -> Result<Self, Fault> {
         let key = secrets::derive(root, domain)?;
+        Self::from_key(&key, home, dir, domain)
+    }
+
+    /// Use an already derived file key with the same format and AAD domain.
+    pub(crate) fn from_key(
+        key: &[u8; 32],
+        home: PathBuf,
+        dir: &'static str,
+        domain: &'static [u8],
+    ) -> Result<Self, Fault> {
         Ok(Self {
-            cipher: Cipher::new(&key)?,
+            cipher: Cipher::new(key)?,
             home,
             dir,
             domain,
@@ -545,7 +557,7 @@ impl Vault {
             return Err(Fault::Invalid);
         }
         let dir = self.dir()?;
-        let Some(sealed) = load(&dir.join(generation))? else {
+        let Some(sealed) = load(&dir, generation, false)? else {
             return Ok(());
         };
         let aad = aad(self.domain, id, scope, generation);
@@ -554,6 +566,19 @@ impl Vault {
         }
         let plain = Cipher::new(root)?.decrypt(LEGACY_VERSION, &aad, &sealed)?;
         replace(&dir, generation, &self.cipher.encrypt(&aad, plain)?)
+    }
+
+    /// Check a current-format file at startup. Unlike the older stores,
+    /// user Vault entries never had a format sealed directly by the root.
+    pub(crate) fn check(&self, id: &str, scope: &str, generation: &str) -> Result<(), Fault> {
+        if !valid_generation(generation) {
+            return Err(Fault::Invalid);
+        }
+        if let Some(sealed) = load(&self.dir()?, generation, true)? {
+            let aad = aad(self.domain, id, scope, generation);
+            self.cipher.decrypt(VERSION, &aad, &sealed).map(drop)?;
+        }
+        Ok(())
     }
 
     /// The vault's directory, created `0700` like the AI home if missing;
@@ -594,7 +619,11 @@ impl Vault {
         if !valid_generation(generation) {
             return Ok(Stored::Lost);
         }
-        let sealed = match load(&self.dir()?.join(generation)) {
+        let sealed = match load(
+            &self.dir()?,
+            generation,
+            self.domain == crate::vault::DOMAIN,
+        ) {
             Ok(Some(sealed)) => sealed,
             Ok(None) | Err(Fault::Invalid) => return Ok(Stored::Lost),
             Err(fault) => return Err(fault),
@@ -656,16 +685,25 @@ impl Vault {
     }
 }
 
-/// The bytes of the sealed file at `path`, `None` when it is missing;
-/// [`Fault::Invalid`] for anything that cannot be one.
-fn load(path: &Path) -> Result<Option<Vec<u8>>, Fault> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(Fault::Unavailable),
-    };
+/// Open relative to the private directory. No links and no waiting for a
+/// writer if the file was replaced by a pipe. Earlier stores also support
+/// restored regular files whose original permissions were not preserved.
+fn load(dir: &Path, generation: &str, private: bool) -> Result<Option<Vec<u8>>, Fault> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let folder = rustix::fs::open(dir, flags | OFlags::DIRECTORY, Mode::empty())
+        .map_err(|_| Fault::Unavailable)?;
+    let file =
+        match rustix::fs::openat(&folder, generation, flags | OFlags::NONBLOCK, Mode::empty()) {
+            Ok(file) => File::from(file),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(Errno::LOOP) => return Err(Fault::Invalid),
+            Err(_) => return Err(Fault::Unavailable),
+        };
     let meta = file.metadata().map_err(|_| Fault::Unavailable)?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+    if !meta.is_file()
+        || meta.len() > MAX_FILE_BYTES
+        || (private && (meta.mode() & 0o7777 != 0o600 || meta.nlink() != 1))
+    {
         return Err(Fault::Invalid);
     }
     let mut sealed = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));

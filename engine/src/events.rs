@@ -38,7 +38,7 @@ use croffle_proto::v1::{self, Envelope, envelope::Payload};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::broadcast;
 
-use crate::ai::tools::manage;
+use crate::ai::tools::{manage, secret_input};
 use crate::nodes::Image;
 use crate::screenshots::{self, Shot};
 use crate::{Fault, guard};
@@ -190,6 +190,7 @@ pub struct Events {
     wake: broadcast::Sender<()>,
     shots: broadcast::Sender<Shot>,
     manage: manage::Pending,
+    secret_input: secret_input::Pending,
 }
 
 impl Events {
@@ -201,6 +202,7 @@ impl Events {
             wake,
             shots,
             manage: manage::Pending::default(),
+            secret_input: secret_input::Pending::default(),
         }
     }
 
@@ -385,6 +387,11 @@ impl Events {
     /// The `/manage` requests whose approval is pending, never stored.
     pub(crate) fn manage(&self) -> &manage::Pending {
         &self.manage
+    }
+
+    /// The private forms of this workspace, separate from the event log.
+    pub(crate) fn secret_input(&self) -> &secret_input::Pending {
+        &self.secret_input
     }
 
     /// Receiver woken after appends on this engine instance. Events from

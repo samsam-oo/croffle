@@ -55,7 +55,7 @@ use crate::Fault;
 use crate::auth::Kind;
 use crate::http::{self, AppState};
 use crate::node_wire::MAX_IMAGE;
-use crate::nodes::browser::{Action, Control, Target, View};
+use crate::nodes::browser::{Access, Action, Control, Target, View};
 use crate::socket::{POLL_INTERVAL, PROTOCOL};
 use crate::viewer::{self, READY, Stop};
 
@@ -146,13 +146,14 @@ async fn open(
     if !known {
         return Err(Fault::Invalid.into());
     }
-    state.nodes.check_browser(&state.pool, target, bot).await?;
+    let access = state.nodes.check_browser(&state.pool, target, bot).await?;
     viewer::send(socket, Message::Binary(READY.into())).await?;
     Ok(Session {
         state,
         device,
         target,
         bot,
+        access,
     })
 }
 
@@ -193,18 +194,16 @@ struct Session {
     device: i64,
     target: Target,
     bot: i64,
+    access: Access,
 }
 
 impl Session {
-    /// `Ok` while the device is active and [`Hub::browser_granted`] is.
-    /// Whether the browser answers shows with the next request.
-    ///
-    /// [`Hub::browser_granted`]: crate::nodes::Hub::browser_granted
+    /// The paired device and browser grant must still be valid. A Vault
+    /// lock also ends existing views of protected profiles.
     async fn check(&self) -> Result<(), Fault> {
         self.state.auth.check(self.device, Kind::Device).await?;
-        self.state
-            .nodes
-            .browser_granted(&self.state.pool, self.target, self.bot)
+        self.access
+            .viewer_granted(&self.state.nodes, &self.state.pool)
             .await
     }
 
@@ -219,7 +218,9 @@ impl Session {
         let nodes = &self.state.nodes;
         let done = match (request, control) {
             (Request::Frame, _) => {
-                let view = nodes.watch_browser(self.target, self.bot).await;
+                self.state.auth.check(self.device, Kind::Device).await?;
+                let claim = self.access.viewer_claim(&self.state.pool).await?;
+                let view = nodes.watch_browser(self.target, self.bot, claim).await;
                 self.check().await?;
                 view.map(Done::Seen)
             }
@@ -227,15 +228,21 @@ impl Session {
             (Request::Take, Some(_)) => Ok(Done::Acted),
             (Request::Take, None) => {
                 self.check().await?;
-                nodes
-                    .take_browser(self.target, self.bot)
-                    .await
-                    .map(Done::Taken)
+                let control = match nodes.take_browser(self.target, self.bot).await {
+                    Ok(control) => control,
+                    Err(fault) => return Ok(Err(fault)),
+                };
+                // Another viewer, cancellation or revocation while waiting
+                // cannot dedicate the profile to private turns.
+                self.check().await?;
+                control.protect(&self.state.pool, self.access.epoch).await?;
+                Ok(Done::Taken(control))
             }
             (Request::Act(action), Some(control)) => {
                 self.check().await?;
+                let claim = self.access.viewer_claim(&self.state.pool).await?;
                 nodes
-                    .control_browser(control, &action)
+                    .control_browser(control, &action, claim)
                     .await
                     .map(|()| Done::Acted)
             }

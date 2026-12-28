@@ -45,6 +45,7 @@ pub mod settings;
 pub mod socket;
 pub mod telemetry;
 pub mod user_agent;
+pub(crate) mod vault;
 pub mod viewer;
 pub mod web;
 

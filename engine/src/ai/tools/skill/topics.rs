@@ -81,7 +81,7 @@ static TOPICS: [Topic; 14] = [
     ),
     topic!(
         "browser",
-        "Use your own web browser with /browser.",
+        "Use your own browser with /browser and secure forms with /secrets.",
         [browser::HELP]
     ),
     topic!(

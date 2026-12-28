@@ -129,6 +129,7 @@ pub(crate) use import::bot_import;
 pub mod browser;
 pub(crate) mod mcp;
 pub(crate) mod observe;
+mod providers;
 
 use observe::{Action, Observation};
 
@@ -594,6 +595,8 @@ pub async fn set_name(
 #[derive(Clone, Default)]
 pub struct Hub {
     shared: Arc<Shared>,
+    /// Additional workspaces never inherit the operator's engine readers.
+    member: bool,
 }
 
 #[derive(Default)]
@@ -609,6 +612,7 @@ struct Shared {
 struct Table {
     links: HashMap<i64, Link>,
     tasks: HashMap<u64, Task>,
+    provider_outcomes: providers::Outcomes,
     streams: HashMap<u64, Channel>,
     /// The browser session of each target and bot used so far.
     browsers: HashMap<(browser::Target, i64), Arc<browser::Session>>,
@@ -626,6 +630,7 @@ struct Link {
     /// This link answered a bot import listing, so it supports the
     /// import file checks (including SQLite journals).
     import_capable: bool,
+    providers: Option<providers::Catalog>,
     frames: mpsc::Sender<Frame>,
     kick: Option<oneshot::Sender<Kick>>,
 }
@@ -636,13 +641,19 @@ struct Task {
     conn: u64,
     /// Scopes the task needs.
     scope: u32,
-    /// Whether an `mcp_result` may answer it too.
-    mcp_result: bool,
-    /// Whether this task requires a raw file chunk or import metadata.
-    file_result: bool,
+    expected: Expected,
     /// Told once the link wrote the `task` frame to the node's socket.
     written: Option<oneshot::Sender<()>>,
     reply: oneshot::Sender<(String, Vec<u8>)>,
+}
+
+/// A private value must never satisfy a tool, file or MCP waiter (or vice versa).
+#[derive(Clone, Copy)]
+enum Expected {
+    Tool,
+    Mcp,
+    File,
+    Vault { device: i64, epoch: i64, bot: i64 },
 }
 
 /// A task queued to the link `conn` of `node`; dropping it forgets the
@@ -1250,7 +1261,13 @@ impl Hub {
                         | "discover_bot_import"
                 )
             );
-        let mcp_result = session.is_some() && scope & MCP != 0;
+        let expected = if file_result {
+            Expected::File
+        } else if method == "croffle/mcp.request" && session.is_some() && scope & MCP != 0 {
+            Expected::Mcp
+        } else {
+            Expected::Tool
+        };
         let mut call = json!({ "jsonrpc": "2.0", "id": id, "method": method });
         if let Some(params) = params {
             call["params"] = params;
@@ -1259,6 +1276,24 @@ impl Hub {
         if call.len() > MAX_TEXT {
             return Err(Fault::Invalid);
         }
+        let frame = Frame {
+            kind: "task".to_owned(),
+            id,
+            text: call,
+            ..Frame::default()
+        };
+        self.queue(node, session, scope, expected, frame).await
+    }
+
+    async fn queue(
+        &self,
+        node: i64,
+        session: Option<u64>,
+        scope: u32,
+        expected: Expected,
+        frame: Frame,
+    ) -> Result<(Sent<'_>, oneshot::Receiver<()>), Fault> {
+        let id = frame.id;
         let (reply, replied) = oneshot::channel();
         let (write, written) = oneshot::channel();
         let (conn, frames) = {
@@ -1270,6 +1305,15 @@ impl Hub {
                 .ok_or(Fault::Unavailable)?;
             if link.scopes & scope != scope {
                 return Err(Fault::Forbidden);
+            }
+            match (expected, frame.kind.as_str()) {
+                (Expected::Vault { .. }, "vault")
+                    if scope == MCP
+                        && session.is_some()
+                        && link.providers.is_some()
+                        && link.kick.is_some() => {}
+                (Expected::Tool | Expected::Mcp | Expected::File, "task") => {}
+                _ => return Err(Fault::Forbidden),
             }
             let (conn, frames) = (link.conn, link.frames.clone());
             let mcp = scope & MCP != 0;
@@ -1289,8 +1333,7 @@ impl Hub {
                     node,
                     conn,
                     scope,
-                    mcp_result,
-                    file_result,
+                    expected,
                     written: Some(write),
                     reply,
                 },
@@ -1301,14 +1344,12 @@ impl Hub {
             pending: Pending { hub: self, id },
             node,
             conn,
-            max_text: if mcp_result { MAX_MCP_RESULT } else { MAX_TEXT },
+            max_text: if matches!(expected, Expected::Mcp) {
+                MAX_MCP_RESULT
+            } else {
+                MAX_TEXT
+            },
             reply: replied,
-        };
-        let frame = Frame {
-            kind: "task".to_owned(),
-            id,
-            text: call,
-            ..Frame::default()
         };
         match time::timeout(SEND_TIMEOUT, frames.send(frame)).await {
             Ok(Ok(())) => Ok((sent, written)),
@@ -1426,6 +1467,7 @@ impl Hub {
             granted,
             scopes,
             import_capable: false,
+            providers: None,
             frames,
             kick: Some(kick),
         };
@@ -1448,20 +1490,21 @@ impl Hub {
     async fn inbound(&self, node: i64, conn: u64, frame: Frame) -> Result<Option<Frame>, Fault> {
         let mine = |owner: i64, link: u64| owner == node && link == conn;
         match frame.kind.as_str() {
-            kind @ ("result" | "mcp_result" | "file_result") => {
+            kind @ ("result" | "mcp_result" | "file_result" | "vault_result") => {
                 let mut table = self.table();
-                let mcp_result = table
+                let expected = table
                     .tasks
                     .get(&frame.id)
                     .filter(|task| mine(task.node, task.conn))
-                    .map(|task| (task.mcp_result, task.file_result));
-                match mcp_result {
+                    .map(|task| task.expected);
+                match (expected, kind) {
                     // A late result of a task that timed out is dropped.
-                    None => return Ok(None),
-                    Some((false, _)) if kind == "mcp_result" => return Err(Fault::Invalid),
-                    Some((_, false)) if kind == "file_result" => return Err(Fault::Invalid),
-                    Some((_, false)) if kind == "result" => {}
-                    Some((_, true)) if kind == "result" => {
+                    (None, _) => return Ok(None),
+                    (Some(Expected::Tool | Expected::Mcp), "result")
+                    | (Some(Expected::Mcp), "mcp_result")
+                    | (Some(Expected::File), "file_result")
+                    | (Some(Expected::Vault { .. }), "vault_result") => {}
+                    (Some(Expected::File), "result") => {
                         // Older nodes answer unknown tools with an ordinary
                         // JSON-RPC error. Fail the task without losing the link.
                         if frame.data.is_empty()
@@ -1472,7 +1515,7 @@ impl Hub {
                         }
                         return Err(Fault::Invalid);
                     }
-                    Some(_) => {}
+                    _ => return Err(Fault::Invalid),
                 }
                 if let Some(task) = table.tasks.remove(&frame.id) {
                     let _ = task.reply.send((frame.text, frame.data));
@@ -1849,6 +1892,11 @@ pub async fn upgrade(
     response
         .headers_mut()
         .insert(MCP_HEADER, HeaderValue::from_static("1"));
+    if address.https() {
+        response
+            .headers_mut()
+            .insert(node_wire::VAULT_HEADER, HeaderValue::from_static("1"));
+    }
     response
 }
 
@@ -1920,11 +1968,21 @@ impl Connection {
         loop {
             tokio::select! {
                 frame = self.receive() => {
-                    if let Some(reply) = hub.inbound(node, attached.conn, frame?).await? {
+                    let frame = frame?;
+                    if frame.kind == "vault_catalog" {
+                        hub.register_providers(pool, node, attached.conn, self.address.https(), &frame.data)?;
+                    } else if let Some(reply) = hub.inbound(node, attached.conn, frame).await? {
                         self.send(reply).await?;
                     }
                 }
                 Some(frame) = outgoing.recv() => {
+                    // A cancelled request may have been waiting behind another
+                    // frame. Do not release its credentials after its turn ends.
+                    if frame.kind == "vault" && (!self.address.https()
+                        || !hub.provider_ready(pool, frame.id, node, attached.conn).await)
+                    {
+                        continue;
+                    }
                     let task = (frame.kind == "task").then_some(frame.id);
                     self.send(frame).await?;
                     if let Some(id) = task {

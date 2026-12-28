@@ -212,7 +212,7 @@ impl Accounts {
                 let mut state = AppState::workspace(
                     pool,
                     root.ai.for_member(id)?,
-                    Default::default(),
+                    crate::nodes::Hub::member(),
                     accounts,
                     root.drain().clone(),
                 )

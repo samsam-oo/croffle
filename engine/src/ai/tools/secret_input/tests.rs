@@ -1,0 +1,264 @@
+use std::collections::BTreeMap;
+
+use super::*;
+
+const CALLER: Caller = Caller {
+    device: 1,
+    session: 2,
+    turn: 3,
+    bot: 4,
+    epoch: 0,
+};
+const ORIGIN: &str = "https://example.com";
+
+fn input(kind: &str) -> Input {
+    Input {
+        id: "login".into(),
+        label: "Sign in".into(),
+        kind: kind.into(),
+        target: "login".into(),
+    }
+}
+
+fn form(kind: &str, allow_save: bool) -> Form {
+    Form::new(
+        CALLER,
+        ORIGIN.into(),
+        "Sign in".into(),
+        vec![input(kind)],
+        allow_save,
+        None,
+    )
+    .expect("form")
+}
+
+fn values() -> Values {
+    Values(BTreeMap::from([("login".to_owned(), "example".to_owned())]))
+}
+
+#[test]
+fn save_requires_both_consents_and_never_copies_a_saved_item() {
+    let Action::Request { allow_save, .. } = serde_json::from_value(json!({
+        "op":"request", "origin":ORIGIN, "title":"Sign in",
+        "fields":[{"id":"login", "label":"Sign in", "kind":"password", "target":"login"}]
+    }))
+    .expect("secure request") else {
+        panic!("request")
+    };
+    let one_shot = form("password", allow_save);
+    assert!(matches!(
+        one_shot.decision(Some(values()), None, true, false),
+        Err(Fault::Invalid)
+    ));
+    assert!(matches!(
+        one_shot.decision(Some(values()), None, false, false),
+        Ok(Decision::Enter { save: false, .. })
+    ));
+    let reusable = form("password", true);
+    assert!(matches!(
+        reusable.decision(Some(values()), None, true, false),
+        Ok(Decision::Enter { save: true, .. })
+    ));
+    assert!(matches!(
+        reusable.decision(Some(values()), None, false, false),
+        Ok(Decision::Enter { save: false, .. })
+    ));
+    assert!(matches!(
+        reusable.decision(None, Some("saved".into()), true, true),
+        Err(Fault::Invalid)
+    ));
+    assert!(matches!(
+        reusable.decision(Some(values()), Some("saved".into()), false, true),
+        Err(Fault::Invalid)
+    ));
+    assert!(matches!(
+        form("otp", true).decision(Some(values()), None, true, false),
+        Err(Fault::Invalid)
+    ));
+}
+
+#[test]
+fn automatic_use_requires_an_explicit_item_and_no_mapped_targets() {
+    let mut form = form("password", false);
+    let mut item = Item {
+        id: "saved".into(),
+        name: "Account".into(),
+        fields: form.fields.clone(),
+        origin: ORIGIN.into(),
+        approval: "auto".into(),
+        bots: vec![CALLER.bot],
+        expires_at: None,
+        provider: None,
+    };
+    assert!(!form.automatic(&item));
+    form.item_id = Some(item.id.clone());
+    assert!(form.automatic(&item));
+    assert!(matches!(
+        form.decision(None, Some("other".into()), false, true),
+        Err(Fault::Invalid)
+    ));
+    assert!(matches!(
+        form.decision(Some(values()), None, false, false),
+        Err(Fault::Invalid)
+    ));
+    item.approval = "ask".into();
+    assert!(!form.automatic(&item));
+    item.approval = "auto".into();
+    form.targets[0] = "displayName".into();
+    assert!(!form.automatic(&item));
+    item.fields[0].kind = "text".into();
+    assert!(!form.matches(&item));
+}
+
+#[test]
+fn model_cannot_supply_values_or_ambiguous_targets() {
+    let mut second = input("text");
+    second.id = "name".into();
+    assert!(matches!(
+        Form::new(
+            CALLER,
+            ORIGIN.into(),
+            "Login".into(),
+            vec![input("password"), second],
+            false,
+            None
+        ),
+        Err(Fault::Invalid)
+    ));
+    for origin in [
+        "",
+        "http://example.com",
+        "https://example.com/path",
+        "https://example.com@other.example",
+    ] {
+        assert!(matches!(
+            Form::new(
+                CALLER,
+                origin.into(),
+                "Login".into(),
+                vec![input("password")],
+                false,
+                None
+            ),
+            Err(Fault::Invalid)
+        ));
+    }
+    assert!(serde_json::from_value::<Action>(json!({
+        "op":"request", "origin":ORIGIN, "title":"Login",
+        "fields":[{"id":"login", "label":"Name", "kind":"text", "target":"login", "value":"example"}]
+    })).is_err());
+    let mut extra = values();
+    extra.0.insert("extra".into(), "example".into());
+    assert!(matches!(
+        form("password", false).decision(Some(extra), None, false, false),
+        Err(Fault::Invalid)
+    ));
+}
+
+#[test]
+fn passkey_choice_cannot_switch_between_manual_save_and_saved_revisions() {
+    let pending = Pending::default();
+    let (send, _rx) = oneshot::channel();
+    let registration = pending
+        .open(Arc::new(form("password", true)), "binding", send)
+        .expect("pending");
+    let card = &registration.card;
+    let manual = card.target(None, false, false).expect("manual");
+    let saved = card.target(Some("first"), false, true).expect("saved");
+    assert_ne!(manual, card.target(None, true, false).expect("opt-in"));
+    assert_ne!(manual, saved);
+    assert_ne!(
+        saved,
+        card.target(Some("new"), false, true).expect("revision")
+    );
+}
+
+#[test]
+fn duplicate_value_keys_and_cancel_with_payload_are_not_decisions() {
+    for body in [
+        r#"{"action":"submit","id":"request","values":{"login":"first","login":"second"}}"#,
+        r#"{"action":"submit","id":"request","values":{"login":"first"},"save":false,"save":true}"#,
+        r#"{"action":"cancel","id":"request","values":{"login":"first"}}"#,
+        r#"{"action":"cancel","id":"request","save":true}"#,
+    ] {
+        assert!(serde_json::from_str::<Answer>(body).is_err());
+    }
+}
+
+#[test]
+fn claim_is_single_use_workspace_local_and_bound_to_the_waiting_call() {
+    let pending = Pending::default();
+    let form = Arc::new(form("text", false));
+    let (send, mut rx) = oneshot::channel();
+    let registration = pending
+        .open(form.clone(), "binding", send)
+        .expect("pending");
+    let card = &registration.card;
+    assert!(matches!(
+        Pending::default().claim(card),
+        Err(Fault::Conflict)
+    ));
+    let sender = pending.clone().claim(card).expect("first claim");
+    assert!(matches!(pending.claim(card), Err(Fault::Conflict)));
+    assert!(sender.send(Reply::Cancel).is_ok());
+    assert!(matches!(rx.try_recv(), Ok(Reply::Cancel)));
+    let (send, mut rx) = oneshot::channel();
+    let next = pending.open(form, "next", send).expect("next");
+    let stale = next.card.clone();
+    drop(next);
+    assert!(matches!(pending.claim(&stale), Err(Fault::Conflict)));
+    assert!(matches!(
+        rx.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+}
+
+#[test]
+fn emergency_lock_closes_all_waiters_but_not_another_workspace() {
+    let pending = Pending::default();
+    let other = Pending::default();
+    fn open(registry: &Pending, turn: i64) -> (Registration<'_>, oneshot::Receiver<Reply>) {
+        let mut form = form("password", false);
+        form.caller.turn = turn;
+        let (send, rx) = oneshot::channel();
+        (
+            registry
+                .open(Arc::new(form), "binding", send)
+                .expect("form"),
+            rx,
+        )
+    }
+    let (first, mut a) = open(&pending, 1);
+    let (second, mut b) = open(&pending, 2);
+    let (live, _) = open(&other, 1);
+    pending.cancel_all();
+    assert!(matches!(
+        a.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert!(matches!(
+        b.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert!(matches!(pending.claim(&first.card), Err(Fault::Conflict)));
+    assert!(matches!(pending.claim(&second.card), Err(Fault::Conflict)));
+    assert!(other.claim(&live.card).is_ok());
+}
+
+#[test]
+fn expired_card_cannot_be_claimed_before_waiter_wakes() {
+    let card = Arc::new(Card {
+        id: "old".into(),
+        form: Arc::new(form("text", false)),
+        request: [0; 32],
+        deadline: Instant::now(),
+    });
+    let pending = Pending::default();
+    let (send, _rx) = oneshot::channel();
+    pending.lock().push(Waiting {
+        card: card.clone(),
+        send,
+    });
+    assert!(matches!(pending.find(&card.id), Err(Fault::Conflict)));
+    assert!(matches!(pending.claim(&card), Err(Fault::Conflict)));
+}

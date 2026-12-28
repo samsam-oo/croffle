@@ -28,11 +28,12 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
+use rustix::fs::{Mode, OFlags};
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
-use crate::{Fault, ai, integrations, mcp, notifications};
+use crate::{Fault, ai, integrations, mcp, notifications, vault};
 
 mod migration;
 
@@ -55,8 +56,10 @@ pub(crate) const CHANNEL_DOMAIN: &[u8] = b"croffle.channels.secrets.v1";
 pub(crate) const PEOPLE_DOMAIN: &[u8] = b"croffle.people.guest.v1";
 /// Member workspaces have their own root under the immutable account ID.
 const MEMBERS_DOMAIN: &[u8] = b"croffle.local.workspaces.v1";
+/// A purpose separate from the original Vault's file encryption key.
+pub(crate) const VAULT_ROTATION: &[u8] = b"croffle.vault.rotation.v1";
 /// The domain of every purpose that has a key.
-const DOMAINS: [&[u8]; 7] = [
+const DOMAINS: [&[u8]; 9] = [
     mcp::oauth::store::DOMAIN,
     integrations::vault::DOMAIN,
     CHANNEL_DOMAIN,
@@ -64,6 +67,8 @@ const DOMAINS: [&[u8]; 7] = [
     notifications::VAPID_DOMAIN,
     PEOPLE_DOMAIN,
     MEMBERS_DOMAIN,
+    vault::DOMAIN,
+    VAULT_ROTATION,
 ];
 
 type Key = Zeroizing<[u8; KEY_BYTES]>;
@@ -102,6 +107,8 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
             vapid,
             people,
             members,
+            vault,
+            rotation,
         ] = DOMAINS;
         Ok(Keys {
             home,
@@ -113,6 +120,8 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
                 derive(&root, vapid)?,
                 derive(&root, people)?,
                 derive(&root, members)?,
+                derive(&root, vault)?,
+                derive(&root, rotation)?,
             ],
         })
     })
@@ -241,6 +250,7 @@ async fn sealed(pool: &PgPool) -> Result<bool, Fault> {
          OR EXISTS (SELECT 1 FROM croffle.integration_profiles) \
          OR EXISTS (SELECT 1 FROM croffle.channel_connections) \
          OR EXISTS (SELECT 1 FROM croffle.notifications) \
+         OR EXISTS (SELECT 1 FROM croffle.vault_entries WHERE generation IS NOT NULL) \
          OR EXISTS (SELECT 1 FROM croffle.users WHERE NOT is_primary)",
     )
     .fetch_one(pool)
@@ -318,7 +328,9 @@ fn read(dir: &Path) -> Result<Option<Key>, Problem> {
     if !private_file(&named) {
         return Err(Problem::Storage);
     }
-    let mut file = File::open(&path).map_err(|_| Problem::Storage)?;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let mut file =
+        File::from(rustix::fs::open(&path, flags, Mode::empty()).map_err(|_| Problem::Storage)?);
     let opened = file.metadata().map_err(|_| Problem::Storage)?;
     if !private_file(&opened) || (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
         return Err(Problem::Storage);

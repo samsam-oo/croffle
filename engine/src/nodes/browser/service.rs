@@ -12,7 +12,8 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{Semaphore, oneshot};
@@ -25,10 +26,67 @@ use crate::nodes::MAX_TASKS;
 
 /// JSON-RPC ID of every call; a connection carries only one.
 pub(super) const ID: u64 = 1;
-/// Largest JSON-RPC request or response, in bytes.
+/// Largest ordinary JSON-RPC request or response, in bytes.
 const MAX_MESSAGE: usize = 131_072;
-/// Time the service has to accept a connection.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// Room for 128 KiB of form values even with six-byte JSON escapes.
+const MAX_SUBMISSION: usize = 800 * 1024;
+/// Bound each local dispatch step while authorization rows are held.
+const DISPATCH_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Serialize directly to the private socket buffer, without an intermediate
+/// JSON tree holding another copy of the values.
+pub(super) fn submission(
+    bot_id: i64,
+    origin: &str,
+    binding: &str,
+    inputs: &[(String, String)],
+) -> Result<Vec<u8>, Fault> {
+    #[derive(Serialize)]
+    struct Arguments<'a> {
+        bot_id: i64,
+        origin: &'a str,
+        binding: &'a str,
+        inputs: &'a [(String, String)],
+    }
+    #[derive(Serialize)]
+    struct Params<'a> {
+        name: &'static str,
+        arguments: Arguments<'a>,
+    }
+    request(
+        Params {
+            name: "submit_secrets",
+            arguments: Arguments {
+                bot_id,
+                origin,
+                binding,
+                inputs,
+            },
+        },
+        MAX_SUBMISSION,
+    )
+}
+
+fn request(params: impl Serialize, limit: usize) -> Result<Vec<u8>, Fault> {
+    #[derive(Serialize)]
+    struct Request<P> {
+        jsonrpc: &'static str,
+        id: u64,
+        method: &'static str,
+        params: P,
+    }
+    let bytes = serde_json::to_vec(&Request {
+        jsonrpc: "2.0",
+        id: ID,
+        method: "tools/call",
+        params,
+    })
+    .map_err(|_| Fault::Invalid)?;
+    if bytes.len() > limit {
+        return Err(Fault::Invalid);
+    }
+    Ok(bytes)
+}
 
 /// The default browser of a [`Hub`](crate::nodes::Hub).
 pub(in crate::nodes) struct Service {
@@ -73,24 +131,32 @@ impl Service {
         &self,
         params: &Value,
         written: oneshot::Sender<()>,
+        claim: impl Send,
     ) -> Result<(String, Vec<u8>), Fault> {
-        let request = json!({
-            "jsonrpc": "2.0",
-            "id": ID,
-            "method": "tools/call",
-            "params": params,
-        })
-        .to_string();
-        let length = u32::try_from(request.len())
-            .ok()
-            .filter(|_| request.len() <= MAX_MESSAGE)
-            .ok_or(Fault::Invalid)?;
+        self.exchange(request(params, MAX_MESSAGE)?, written, claim)
+            .await
+    }
+
+    pub(super) async fn exchange(
+        &self,
+        request: Vec<u8>,
+        written: oneshot::Sender<()>,
+        claim: impl Send,
+    ) -> Result<(String, Vec<u8>), Fault> {
+        let length = u32::try_from(request.len()).map_err(|_| Fault::Invalid)?;
         let _task = self.tasks.try_acquire().map_err(|_| Fault::Limited)?;
         let mut stream = self.connect().await?;
         let exchange = async {
-            stream.write_all(&length.to_be_bytes()).await?;
-            stream.write_all(request.as_bytes()).await?;
-            // Nobody listens once the caller gave up.
+            time::timeout(DISPATCH_TIMEOUT, async {
+                stream.write_all(&length.to_be_bytes()).await?;
+                stream.write_all(&request).await
+            })
+            .await
+            .map_err(io::Error::other)??;
+            drop(request);
+            // Release authorization only after the whole call has left the
+            // engine, even when the original caller has been cancelled.
+            drop(claim);
             let _ = written.send(());
             let text = receive(&mut stream, MAX_MESSAGE).await?;
             let image = receive(&mut stream, MAX_IMAGE).await?;
@@ -106,7 +172,7 @@ impl Service {
 
     async fn connect(&self) -> Result<UnixStream, Fault> {
         let path = self.socket.as_ref().ok_or(Fault::Unavailable)?;
-        match time::timeout(CONNECT_TIMEOUT, UnixStream::connect(path)).await {
+        match time::timeout(DISPATCH_TIMEOUT, UnixStream::connect(path)).await {
             Ok(Ok(stream)) => Ok(stream),
             _ => Err(Fault::Unavailable),
         }
@@ -126,6 +192,7 @@ async fn receive(stream: &mut UnixStream, max: usize) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use tokio::net::UnixListener;
 
     use super::*;
@@ -144,7 +211,7 @@ mod tests {
         });
         let params = json!({ "name": "browser" });
         let (write, written) = oneshot::channel();
-        let answer = Service::at(path).call(&params, write).await;
+        let answer = Service::at(path).call(&params, write, ()).await;
         assert_eq!(
             served.await.expect("served"),
             json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params })
@@ -185,14 +252,14 @@ mod tests {
             assert!(!service.available().await);
             let (write, written) = oneshot::channel();
             assert_eq!(
-                service.call(&json!({}), write).await,
+                service.call(&json!({}), write, ()).await,
                 Err(Fault::Unavailable)
             );
             assert!(written.await.is_err());
         }
         let (write, written) = oneshot::channel();
         let long = json!("a".repeat(MAX_MESSAGE));
-        assert_eq!(absent.call(&long, write).await, Err(Fault::Invalid));
+        assert_eq!(absent.call(&long, write, ()).await, Err(Fault::Invalid));
         assert!(written.await.is_err());
     }
 }
