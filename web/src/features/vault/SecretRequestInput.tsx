@@ -1,7 +1,7 @@
 import { Eye, EyeOff, RefreshCw } from "lucide-react";
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { Button, Input, Textarea } from "../../ui";
+import { Button, cn, Input, Textarea } from "../../ui";
 import type { Field } from "./api";
 
 // 24 independent six-bit draws. Retry the whole candidate rather than
@@ -76,6 +76,7 @@ export function SecretValueInput({
   const [show, setShow] = useState(false);
   const { kind, label } = field;
   const multiline = kind === "ssh_key";
+  const textarea = multiline && (show || !value);
   // A requesting bot can choose a text field even for a sensitive value.
   const masked =
     kind !== "file" && (requested || !["text", "url", "email"].includes(kind));
@@ -121,7 +122,7 @@ export function SecretValueInput({
       <label htmlFor={id} className="text-sm font-medium wrap-anywhere">
         <bdi>{label}</bdi>
       </label>
-      <div className="flex min-w-0 items-center gap-1">
+      <div className="relative flex min-w-0 items-center">
         {kind === "file" ? (
           <Input
             id={id}
@@ -135,9 +136,10 @@ export function SecretValueInput({
               reader.current = readFile(event.currentTarget, onChange);
             }}
           />
-        ) : multiline && (show || !value) ? (
+        ) : textarea ? (
           <Textarea
             {...props}
+            className="pe-16"
             rows={3}
             onFocus={() => {
               setShow(true);
@@ -149,6 +151,13 @@ export function SecretValueInput({
         ) : (
           <Input
             {...props}
+            className={cn(
+              masked &&
+                `
+                  pe-10
+                  pointer-coarse:pe-12
+                `,
+            )}
             type={masked && !show ? "password" : "text"}
             inputMode={
               kind === "url"
@@ -169,6 +178,15 @@ export function SecretValueInput({
           <Button
             size="icon"
             variant="ghost"
+            className={cn(
+              "absolute",
+              textarea
+                ? "inset-e-4"
+                : `
+                  inset-e-1
+                  pointer-coarse:inset-e-0
+                `,
+            )}
             disabled={disabled}
             aria-label={`${show ? "Hide" : "Show"} ${label}`}
             onClick={() => {
