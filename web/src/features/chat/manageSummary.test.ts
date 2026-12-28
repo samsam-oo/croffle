@@ -235,7 +235,7 @@ describe("a request in words", () => {
       bot_id: 1,
       approvals: { ...approvals, computer: "auto" },
     });
-    expect(browser.cautions).toMatch(/without asking.*browser is signed in/);
+    expect(browser.cautions).toMatch(/signed-in accounts.*without asking/);
     const auto = summarize("set_approvals", {
       bot_id: 1,
       approvals: { ...approvals, mcp_setup: "auto" },

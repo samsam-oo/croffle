@@ -603,7 +603,7 @@ export function manageSummary(
         }
         if (policy["computer"] === "auto") {
           cautions.push(
-            "With Computer use on Auto, the bot can act without asking you on sites where its browser is signed in.",
+            "Computer use on Auto lets the bot use signed-in accounts without asking.",
           );
         }
         if (policy["mcp_setup"] === "auto") {
