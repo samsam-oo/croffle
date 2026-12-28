@@ -843,16 +843,19 @@ downloads at runtime; this alone does not isolate its network.
   (`croffle_ai-profiles` in Docker), mounted at `/var/lib/croffle/ai`,
   holds every account's login. Treat it like a password store: anyone who
   can read the volume or `docker cp` from the engine container can act as
-  your accounts. croffle does not encrypt it. Back it up only where you
-  would keep the accounts' passwords; a database backup contains no
-  credentials. `docker compose down -v` deletes the volume and with it
+  your accounts. croffle doesn't encrypt the CLIs' own login files.
+  Back it up only where you would keep the accounts' passwords. The
+  database holds account metadata, not those logins.
+  `docker compose down -v` deletes the volume and with it
   every login. The same volume holds the MCP servers' OAuth sign-ins in
   `mcp-oauth/` ([ADR 0068](adr/0068-oauth-sign-in-for-mcp-servers.md),
   proposed) and the API keys of integrations in `integrations/`
   ([ADR 0070](adr/0070-optional-integration-providers.md)), and the
   secrets of [channel connections](channels.md) in `channels/`
   ([ADR 0076](adr/0076-channel-connections-owned-by-one-bot.md),
-  proposed), all encrypted with the engine's secret key
+  proposed), and [Vault](security.md#vault-and-secure-forms) values,
+  item references and provider credentials in `vault/`, all encrypted with
+  the engine's secret key
   ([ADR 0078](adr/0078-one-engine-secret-key.md), proposed). Keep a copy
   of that key apart from the volume and its backups: a restored volume and
   database need it, and the engine does not start without it.
@@ -1307,7 +1310,8 @@ when you press Enter or leave it
    MCP servers, choosing their bots, reading integration settings and
    renaming app accounts; see [which requests skip the card](documents.md#mcp-setup-without-a-card),
    [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
-   proposed), "Computer use" (every `/computer` and `/browser`),
+   proposed), "Computer use" (every `/computer` and `/browser`, with
+   stricter rules for [protected profiles](security.md#protected-browser-profiles)),
    "Channel messages"
    (risky `/say`, `/react`), "SOUL changes", "Skills" (`/skill
    enable`), "Schedules" (`/schedule create`, `upgrade`), and "Bot

@@ -413,8 +413,9 @@ a bot uses Auto for the other eight categories. These actions can run
 without an "Approval needed" card: risky `/run`, `/read`, and `/write`
 commands, calls to MCP servers
 and app accounts, every `/computer`
-action on a node's screen, every action in a bot's browser (signed-in
-sites included), sensitive-looking channel posts, and the
+action on a node's screen, browser actions (signed-in sites included,
+except for [protected browsers](#vault-and-secure-forms)), sensitive-looking
+channel posts, and the
 agent's SOUL changes, skill activations, schedules, and handoffs to
 other bots, also in scheduled turns nobody watches. Text the agent
 reads (channel messages, node output, files, web pages) can steer all
@@ -545,8 +546,9 @@ curl --cacert /tmp/croffle-local-root.crt https://localhost:8443/healthz
 
 ### The engine's secret key
 
-The engine encrypts the MCP sign-ins, integration API keys, and channel
-secrets you add in Settings, and the Apple send tokens,
+The engine encrypts the MCP sign-ins, integration API keys, channel
+secrets and [Vault](#vault-and-secure-forms) values, references and provider
+settings you add in Settings, and the Apple send tokens,
 preview keys and browser subscriptions for [notifications](#notifications-optional),
 with one secret key. It also uses that key to derive your credentials for
 [shared rooms](#shared-rooms) on other engines. On its first start it
@@ -868,6 +870,13 @@ Use one engine process and a dedicated PostgreSQL cluster. Trust the
 operator and the people you invite: separate workspaces do **not** isolate
 operating-system users or protect against a compromised engine or AI CLI.
 See [security limits](docs/security.md#local-accounts).
+
+**Browser change on upgrade:** every existing bot's default browser
+becomes [protected](docs/security.md#protected-browser-profiles), even
+if you never saved a password. Earlier takeovers and incomplete history
+make it impossible to rule out a sign-in. Group and connected-app turns
+lose bot access to these profiles. Scheduled tasks can pause for approval
+even on Auto. This doesn't apply to newly created bots or node browsers.
 
 1. **Before upgrading**, stop older engine processes and back up PostgreSQL,
    the AI volume and the [engine secret key](#the-engines-secret-key)
@@ -1466,6 +1475,7 @@ for a card: "Ask me before you choose the colors."
   [Approvals](docs/security.md#approval-mode) stay separate.
 - **Never enter a password, key, or code in such a card,** also if the bot asks
   for it. croffle refuses what looks like one but cannot recognize them all.
+  Use a [secure form](#vault-and-secure-forms) for website credentials.
 - **Files** can be text, CSV, or Excel (`.xlsx`, up to 2 MiB), with at most 16
   KiB of text in them. An Excel file is turned into CSV on your device: hidden
   sheets are left out, but **hidden rows and columns are sent**. Open "Text the
@@ -1488,6 +1498,138 @@ and answer simple ones there on a Mac or in an HTTP tab.
 None of this has been tried with a real AI CLI. All fields and limits:
 [docs/documents.md](docs/documents.md#agent-tool-ask).
 
+#### Vault and secure forms
+
+**To sign in once, you don't need a Vault item.** Use a paired device over
+HTTPS or on localhost. In a private direct chat, ask the bot to open the
+site in its [default browser](#browser-for-bots) and request a secure form
+without saving. Never put secrets in chat or an ordinary question card.
+Every workspace has a Vault, but only the **original workspace** has the
+default browser needed to submit forms. A node's browser can't replace it.
+
+1. Choose **Review form** in that chat. Check the bot, exact HTTPS origin
+   and each site field. The bot supplies the labels and can be misled by a
+   page. Trust the entire site at that origin, not just its login page.
+   Choose **Cancel request** if unsure. Closing the form clears your
+   entries but doesn't cancel the request. It expires after five minutes.
+2. Choose a matching account and **Use once** to approve one submission.
+   A recommendation doesn't grant access. If the bot named an item,
+   you can only use that item or cancel.
+3. Otherwise choose **Enter manually** and **Submit to site**. A request
+   without saving has **no save control**. If offered, **Save to Vault**
+   is off unless you select it. After submission this creates a built-in
+   item for that bot and origin, set to ask each time. Fields marked as
+   one-time codes aren't saved. Don't save a code under another label.
+
+In either case the tool returns an outcome, not your
+entries. It sends a standard HTTPS form back to the same origin,
+without following redirects or displaying the response. Embedded
+forms, JavaScript-only sign-ins and site passkey prompts aren't
+supported. Submission doesn't prove sign-in, and even a failed
+request may have reached the site. Check before trying again.
+
+The site receives the values. It can retain them or show them later to
+the bot, including in screenshots. The bot can stay signed in **even if
+you saved nothing**. Only sign in to accounts you trust the bot to use.
+
+**What happens to the browser?** Sending a secure form (even if it
+fails) or taking control protects that bot's **whole default browser**,
+not just one tab or site. Only your private direct chats and eligible
+scheduled prompts can use it through the bot. Even on Auto, navigation,
+clicks, typing and scrolling now ask for approval. The bot can still
+read pages, list tabs and take screenshots without asking on Auto.
+Protection stays after sign-out, restart or unlock. On [upgrade](#upgrade-and-operation)
+it applies to **all existing bots' default browsers**. It doesn't cover
+node browsers.
+
+**To stop access**, choose Settings → Vault → **Lock now**. This stops
+secure forms, including one-time requests, and access to protected
+browsers across your devices, even after restart. You can still see entry
+details and delete entries, but not edit them. Lock doesn't recall work
+already sent or sign you out. Use the site's own controls to revoke
+sessions. Choose **Unlock** to resume; request a new form if needed.
+
+**To reuse a credential**, open Settings → Vault → Add item. Start with
+Login, API key, SSH key, File, Secure note, One-time password, Custom or
+a template you make. Templates describe fields, not values. Use nonsecret
+names, field IDs and labels: eligible item metadata can reach the AI.
+For a built-in one-time password enter the Base32 setup secret, not
+today's code (six digits, SHA-1, 30 seconds). Files are for storage only.
+You can't read back or export saved values. Keep a separate recovery copy.
+
+1. Set the exact website origin, e.g. `https://login.example.com` without
+   a path or trailing slash. For storage only, leave it empty and grant
+   no bots access.
+2. Choose bots and an optional expiry. **One hour** or **Until midnight**
+   (local time) limits access for **all** selected bots. Keep **Ask each
+   time** to review each submission. Expiry doesn't delete the item.
+   Automatic submission is a separate opt-in. It needs field IDs equal
+   to the site's input **names** and Settings → Bots → the bot → Access →
+   Computer use on Auto. Scheduled prompts also need these permissions
+   and can still pause for browser approvals. The engine and browser
+   service can run with your PC off. A reader on your PC cannot.
+3. Review **Vault activity** for recent outcomes. A private Inbox notice
+   means a submission was dispatched, not that it succeeded. Turn on
+   [Important activity](#notifications-optional) for alerts.
+4. To edit, leave unchanged values blank. Re-enter all values when
+   changing the origin or source,
+   or the affected value when changing a field's ID, kind or label.
+   Expiry, removing a grant and deleting an item don't end site sessions.
+   Sign out or revoke access at the site too.
+
+**To change a saved password**, edit the built-in item, enter or generate
+a replacement, confirm it and choose **Save changes**. This updates
+**only Vault**, not the website. Change the password at the site separately
+and keep a recovery copy before saving. For an external item, change the
+password at its source.
+
+**Rotate key** re-encrypts this workspace's Vault, not your passwords
+at the sites or the engine's other data. Confirm the rotation, then
+check the key version. Have the operator [back up the data and engine
+key](docs/security.md#vault-key-rotation-and-recovery) first.
+
+**Optional passkey.** In Settings → Vault → Passkeys, choose **Add
+passkey** in a paired browser on an HTTPS domain or localhost, not an IP
+address. One passkey covers the workspace. Keep access to it and to that
+exact croffle address, including the port. You'll need both to:
+
+- approve an interactive submission, even without saving;
+- create or edit an item with automatic submission enabled, or add a bot
+  to an existing provider;
+- unlock Vault, rotate its key or remove the passkey.
+
+It doesn't lock all edits or prompt again for each use of an existing
+automatic grant. It approves actions **in croffle**, not sign-in to
+croffle or a website. Taking control of the bot's browser doesn't forward
+a site's passkey prompt to your device. Use a paired mobile or desktop
+browser if the app doesn't support WebAuthn.
+
+**External providers.** Ask the operator to
+[enable a reader](docs/security.md#external-vault-providers) on the engine
+or a trusted standalone node. In Settings → Vault → Vault providers,
+choose **Add provider**, check its location, enter the required credentials
+and grant access to the intended bots. Choose it as the item's **Source**.
+Enter one explicit reference per field, **not the value**, for example
+`op://Work/Example/password` for 1Password. Both the provider and item
+must allow the bot. A node reader also needs to be online and allow that bot.
+
+croffle stores your connection credentials and references encrypted.
+It doesn't list, import, sync or cache your provider's entries. It resolves
+only requested fields at use time, with no offline fallback. Engine readers
+are available only to the original workspace.
+**Ready** means the last lookup worked, not that a credential is still
+valid. [Provider status](docs/security.md#external-vault-providers)
+doesn't test your account in the background.
+
+**To rotate provider credentials**, add a provider with the new credentials.
+Grant the intended bots access and move each linked item to it, re-entering
+all references and checking the item's bot grants. Then delete the old
+connection and revoke its credentials at the source.
+
+See [security limits](docs/security.md#vault-and-secure-forms) and
+[the bot's instructions](docs/documents.md#agent-tool-secrets). Live
+provider access, passkeys and real site sign-ins are unverified.
+
 #### Settings
 
 Settings opens on **General**. On a phone you see the page list first;
@@ -1497,6 +1639,8 @@ to jump to a setting by name.
 - **General** has Appearance, Privacy, Notifications, and Helper model.
 - **AI Accounts** is where you sign in to your AI providers.
 - **Integrations** has MCP servers, Apps, and App provider on one page.
+- **[Vault](#vault-and-secure-forms)** has items, templates, providers,
+  passkeys and recent activity. Edits take effect when you save them.
 - **Bots** shows up to six bots based on recent and frequent chats.
   "Show more" lists the rest in place; "Show less" hides them again.
 - **Connections** includes Nodes, Devices, Channels and Server where available.
@@ -1529,8 +1673,8 @@ permissions and bots directly under
 each open in a window over the list, on a phone in a sheet from the bottom.
 Changes there count only once you press "Save access" or "Approve node".
 
-Otherwise there is no Save button: a switch, a choice, or a new order is stored at
-once, a text field when you press Enter or leave it, and a failed save
+Outside those dialogs and Vault, a switch, a choice, or a new order is stored
+at once, a text field when you press Enter or leave it, and a failed save
 says so with a button to retry. Removing an account or revoking a device
 still asks first.
 
@@ -1599,6 +1743,7 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
 | `/chats` | The chat list, on a phone. |
 | `/settings/general` | General, the first Settings page. |
+| `/settings/vault` | [Vault](#vault-and-secure-forms) for this workspace. |
 | `/settings/bot-settings/2` | Bot number 2 under Bots, on its General tab. |
 | `/settings/bot-settings/2/approvals` | One part of that page, on its tab: `model-order`, `asking`, or `learning` (General), `approvals` or `permissions` (Access), `channels` (Channels), `connected-apps` or `app-inbox` (Apps). |
 | `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `reply-finished` ("Replies and questions"), and `helper-model`. |
@@ -2291,7 +2436,9 @@ screens to see what needs you, even with
 [notifications](#notifications-optional) off. On a phone, **Unread only**
 sits beside the **Inbox** title. It works with any of these views:
 
-- **All** includes activity you've read.
+- **All** includes activity you've read and notices when a bot sends a
+  [secure form](#vault-and-secure-forms), even automatically. Look in
+  Settings → Vault → Vault activity for the bot, site and outcome.
 - **Needs attention** shows everything still waiting, including bot
   questions, approvals and failures.
 - **Replies** includes scheduled results, direct messages and mentions.
@@ -2335,7 +2482,8 @@ notifications if asked. Opening croffle or Settings does not ask, and
 the AI cannot turn them on for you.
 
 - **Important activity** starts on when you first opt in: questions,
-  approvals, failures that need attention, mentions,
+  approvals, [secure form dispatches](#vault-and-secure-forms),
+  failures that need attention, mentions,
   friend requests and shared bot requests or offers.
 - Turn on **Replies** for ordinary replies and direct messages, or
   **Scheduled replies** for scheduled results. Devices already opted in
@@ -4469,8 +4617,8 @@ separate from Screen and Cua Driver and needs no desktop (proposed
 [ADR 0079](docs/adr/0079-browser-for-bots-on-a-node.md)). The image builds
 for `linux/amd64` and `linux/arm64`. Read
 [docs/security.md](docs/security.md#browsers-for-bots) first: where it
-runs, every bot can use it, and by default a bot acts on every site it is
-signed in to without asking.
+runs, an unprotected browser lets the bot act by default on signed-in
+sites without asking.
 
 `pnpm dev` starts it by itself. Dokploy's Raw template includes it;
 follow the [quick start](#quick-start) for setup and upgrades.
@@ -4506,12 +4654,17 @@ typing on a phone are there too; the small view is only for watching.
 "Return control" or Shift+Esc gives the browser back, as does minimizing,
 switching, stopping, or closing the view.
 
-**Signing in.** Make the view large, take control, and type passwords and
-codes there yourself. Do not send them in chat.
+**Signing in.** In the default browser, use a [secure form](#vault-and-secure-forms)
+for a supported site. Otherwise, over HTTPS, make the view large, take
+control and sign in yourself. Other paired devices can see the page.
+Do not send passwords or codes in chat.
 
-**Approvals.** Every browser action, looking included, belongs to the
-bot's "Computer use" approval: Auto by default, or one card per action
+**Approvals.** Every ordinary browser action, looking included, belongs to
+the bot's "Computer use" approval: Auto by default, or one card per action
 with Manual. A card leaves out typed text and the query of an address.
+Auto alone doesn't grant access to Vault items. Taking control or sending
+a secure form [protects the default browser](#vault-and-secure-forms):
+even on Auto, actions other than looking then require approval.
 
 **Limits.** Only `http` and `https` pages; no uploads, downloads, or
 local files; no sound, and only a few pictures per second. A browser

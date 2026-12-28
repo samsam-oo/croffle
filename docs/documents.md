@@ -26,6 +26,8 @@
   for Dream in [ADR 0160](adr/0160-nightly-dream.md) and
   [ADR 0164](adr/0164-dream-evidence-and-ideas.md),
   for `/ask` in [ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md),
+  for `/secrets` in [ADR 0237](adr/0237-vault-and-secure-forms.md)
+  and [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md),
   and for `/manage` in
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
   permission per bot in
@@ -415,7 +417,7 @@ go to the AI provider with every message. It asks by name:
 | `skill` | Drafting, changing, and enabling a bot's own [skills](#agent-tool-skill) |
 | `nodes` | Finding a node, with [`/nodes`](#agent-tool-nodes), and running commands or reading and writing files on it, with `/run`, `/read`, and `/write` |
 | `computer` | Seeing and controlling a node's screen, with `/computer` |
-| `browser` | Web pages, with `/browser` |
+| `browser` | Web pages with `/browser` and secure forms with [`/secrets`](#agent-tool-secrets) |
 | `ask` | Asking you a question in the middle of the work, with `/ask` |
 | `images` | Showing pictures in the chat, with `/images` |
 | `channels` | Channels in general, with [`/discord`, `/slack`, and `/webhook`](#agent-tools-discord-slack-and-webhook): when the provider is unclear, for files and other special operations, and for rooms linked through the environment. For ordinary reading and posting the provider's guide below is enough |
@@ -1691,6 +1693,69 @@ proposed; not run with a real AI CLI):
 To send one to Discord or Slack instead, see
 [channels.md](channels.md#send-a-screenshot).
 
+### Agent tool `/secrets`
+
+Only the bot uses `/secrets`; typing it in chat sends a message. Use it
+for a user-requested task in a private direct app chat, or for an
+authorized scheduled prompt there. Not for groups, channels, shared rooms,
+connected apps, check-backs or handoffs. The original workspace's default
+browser is required for submission. Never supply credentials, provider
+references or example values. For example:
+
+```text
+/secrets {"op":"search","origin":"https://login.example.com"}
+/browser {"type":"snapshot"}
+/secrets {"op":"request","origin":"https://login.example.com","title":"Sign in","fields":[{"id":"password","label":"Password","kind":"password","target":"password"}],"allow_save":false}
+```
+
+- `search` returns `items` with `id`, `name`, `fields` and `approval`
+  for entries granted to this bot at this exact HTTPS origin (no path,
+  trailing slash or default port). It never queries a remote inventory
+  or returns values. An edit to an item or its provider changes the
+  item ID. Scheduled searches require Computer use on Auto and return
+  only automatic items.
+- For `request`, take a fresh default-browser snapshot in this turn.
+  Copy the `target` strings in **Secure form targets** from one `form`
+  only. Each must be a unique HTML input **name**, not a DOM ID alias,
+  selector or `@e` ref (1–128 bytes, no whitespace, control characters,
+  double quotes or backslashes). The snapshot is single-use. No supported
+  targets means no secure submission.
+- Request 1–16 fields with distinct IDs and targets. Each `id` starts
+  with an ASCII letter followed by up to 47 ASCII letters, digits, `_`
+  or `-`. Title and labels are 1–120 characters, no outer whitespace or
+  controls. `kind` is `text`, `email`, `url`, `password`, `concealed`,
+  `otp`, `api_key`, `ssh_key` or `custom`, not `file`.
+- In an interactive turn the user can enter values once or approve one
+  use of an eligible item with matching field IDs and kinds. A suggested
+  match isn't consent. No saved item or template is needed.
+  If `allow_save` is absent or false, there is **no save option** and
+  the engine rejects saving. `true` permits opt-in for manual entries
+  only. Mark codes as `otp`: those fields are excluded. Saving after
+  submission creates an Ask item for this bot and origin.
+- An explicit `item_id` locks the request to that revision; no manual
+  entry or `allow_save:true`. Automatic submission additionally needs
+  Auto on both the item and the bot's Computer use approval and every
+  target equal to its field ID. Scheduled prompts can only use this path.
+- After a secure submission attempt or the user taking control, the
+  bot's entire default browser stays [protected](security.md#protected-browser-profiles).
+  Even on Auto, only `snapshot`, `read`, `tabs` and `screenshot` can run
+  without a browser approval. A scheduled prompt may need someone to
+  approve navigation. For `click` or `fill`, use a fresh snapshot in this
+  turn. After another action, takeover or stale reference, look again
+  before acting. Never send page contents to another chat or use a
+  different tool to bypass a lock or denied request.
+- While Vault is locked, stop. Even a new one-time form or search is
+  blocked. Lock, unlock, key rotation or restart invalidates pending
+  forms. Don't ask for values in chat, `/ask` or an ordinary browser fill.
+- An interactive request waits up to five minutes. The result is a
+  `status` of `submitted`, `cancelled`, `failed` or `expired`, or a tool
+  error. There is no `/ask` answer to remember. **Submitted does not
+  mean signed in.** The browser neither follows redirects nor shows the
+  response. Check the session separately without exposing credentials.
+  A failed request may still have reached the site. Don't retry
+  automatically. See [setup](../README.md#vault-and-secure-forms)
+  and [supported forms and trust boundaries](security.md#vault-and-secure-forms).
+
 ### Agent tool `/ask`
 
 With `/ask <JSON>` the AI asks the user something in the middle of its work.
@@ -1698,6 +1763,8 @@ A card appears in the chat, the call waits, and the answer goes back to the
 same bot and turn
 ([ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed). How to
 answer one is in the [README](../README.md#questions-from-a-bot).
+Never use this for secrets. For a supported website form use
+[`/secrets`](#agent-tool-secrets) instead.
 
 ```text
 /ask {"title":"Project setup","questions":[

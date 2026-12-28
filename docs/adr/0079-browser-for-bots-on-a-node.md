@@ -3,6 +3,10 @@
 - Status: proposed
 - Date: 2026-12-22
 - Deciders: project owner
+- Amended in part by [0237](0237-vault-and-secure-forms.md) (proposed):
+  only in the default browser, secure form discovery and submission use
+  the local Chromium session directly. Submission has a separate request
+  limit and approval rules, not an ordinary agent-browser command.
 - Note: on 2026-12-22 the owner asked how OpenMausBot does its browser,
   got a proposal for croffle, and answered to build it that way and to
   provide the browser through Docker Compose (summarized from Korean).

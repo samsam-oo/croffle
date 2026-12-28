@@ -484,6 +484,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0234](adr/0234-refresh-models-and-choose-a-custom-id.md) | Refresh models and choose a custom ID | proposed; update CLI pins, retain Claude's resolved default, and let New bot refresh the account's models or take a custom ID, including on import. Amends 0029 item 3, 0036 item 4 and 0092 item 4 |
 | [0235](adr/0235-use-assigned-app-accounts-by-id.md) | Use assigned app accounts by ID | proposed; supersedes the account picker in 0070 and related alerts and Inbox items. Extends MCP setup Auto to integration settings lookup and account renaming in the user's own app chats. Amends 0091, 0104, 0111, 0118, 0127, 0140, 0172 and 0184 |
 | [0236](adr/0236-dokploy-browser-sandbox.md) | Browser sandbox on Dokploy without a host profile | proposed; Dokploy Raw only. Load the image's seccomp filter before starting the browser service. Extends 0079 item 10 |
+| [0237](adr/0237-vault-and-secure-forms.md) | Vault and secure forms | proposed; one-time entry without saving, optional Vault items, on-demand provider references without sync and passkey approval in croffle. Amends 0079 for same-origin HTTPS forms in the default browser |
+| [0238](adr/0238-vault-lock-and-browser-approvals.md) | Vault lock and browser approvals | proposed; workspace lock and key rotation, one-use consent, protected default browser profiles and on-demand reader processes. Extends 0237; amends 0079 and 0053 |
 
 ## Adding an ADR
 
