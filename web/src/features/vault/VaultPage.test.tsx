@@ -370,7 +370,7 @@ describe("Vault", () => {
     await user.type(keys, "dls_fake_example");
     await user.click(editor.getByRole("checkbox", { name: "First" }));
     expect(editor.getByText(/all Dashlane login names/)).toHaveTextContent(
-      /Computer use on Auto.*submit a login without asking.*only match.*exact HTTPS site/,
+      /Computer use on Auto.*fill or submit a login without asking.*only match.*exact HTTPS site.*Site scripts can read/,
     );
     await user.click(add);
     expect(changes).toEqual([
@@ -970,7 +970,7 @@ describe("Vault", () => {
   });
 
   it.each(["One hour", "Until midnight"])(
-    "limits %s to the selected bots and resets automatic submission",
+    "limits %s to the selected bots and resets automatic use",
     async (preset) => {
       const now = new Date(2026, 11, 28, 23, 20);
       vi.useFakeTimers({ toFake: ["Date"] });
@@ -982,8 +982,8 @@ describe("Vault", () => {
       await user.click(screen.getByRole("checkbox", { name: "Second" }));
       await user.click(screen.getByRole("checkbox", { name: "First" }));
       const approval = screen.getByRole("combobox", { name: "Approval" });
-      await pickOption(user, approval, "Allow automatic submission");
-      expect(approval).toHaveTextContent("Allow automatic submission");
+      await pickOption(user, approval, "Allow automatic use");
+      expect(approval).toHaveTextContent("Allow automatic use");
       await user.click(screen.getByRole("button", { name: preset }));
       expect(approval).toHaveTextContent("Ask each time");
       await user.click(screen.getByRole("button", { name: "Save changes" }));
@@ -1114,7 +1114,10 @@ describe("Vault", () => {
     await pickOption(
       user,
       screen.getByRole("combobox", { name: "Approval" }),
-      "Allow automatic submission",
+      "Allow automatic use",
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      /fill or submit this item at https:\/\/example\.com without asking.*Site scripts can read/,
     );
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     const item = { ...data.items[0], approval: "auto" };
@@ -1135,7 +1138,7 @@ describe("Vault", () => {
     await user.click(await screen.findByRole("button", { name: "Edit Work" }));
     await user.click(screen.getByRole("checkbox", { name: "First" }));
     expect(screen.getByText(/accessible 1Password vaults/)).toHaveTextContent(
-      /Computer use on Auto.*submit a login without asking.*only match.*exact HTTPS site/,
+      /Computer use on Auto.*fill or submit a login without asking.*only match.*exact HTTPS site.*Site scripts can read/,
     );
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     const expanded = { ...data.providers[0], bots: [2, 1] };

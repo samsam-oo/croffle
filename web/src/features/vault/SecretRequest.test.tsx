@@ -36,6 +36,8 @@ const request = {
   items: [],
   allow_save: false,
 };
+const directField = { ...field, target: "@fill:3", input_type: "password" };
+const direct = { ...request, direct: true, fields: [directField] };
 const item = {
   id: "work",
   name: "Work account",
@@ -87,7 +89,7 @@ function nextPoll() {
   return act(() => vi.advanceTimersByTimeAsync(2000));
 }
 
-async function review() {
+async function review(action: string | RegExp = /^Submit (to site|once)$/) {
   const dialog = await screen.findByRole("dialog", { name: request.title });
   const panel = within(dialog);
   expect(panel.getByText(chat.name)).toBeVisible();
@@ -95,7 +97,7 @@ async function review() {
   return {
     user: userEvent.setup(),
     panel,
-    submit: panel.getByRole("button", { name: /^Submit (to site|once)$/ }),
+    submit: panel.getByRole("button", { name: action }),
   };
 }
 
@@ -274,6 +276,123 @@ describe("private secure forms", () => {
     expect(JSON.stringify([localStorage, sessionStorage])).not.toContain(
       "not-a-real-password",
     );
+  });
+
+  it("warns before filling a password into a visible text area, even if the site calls it password", async () => {
+    const { posts } = serve({
+      ...direct,
+      allow_save: true,
+      fields: [
+        {
+          id: "email",
+          label: "Email",
+          kind: "email",
+          target: "@fill:1",
+          input_type: "email",
+        },
+        {
+          ...directField,
+          input_type: "textarea",
+          input_name: "password",
+        },
+      ],
+    });
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit: fill } = await review("Fill once");
+    expect(panel.getByText("#1 · email")).toBeVisible();
+    expect(panel.getByText(/Unmasked/)).toBeVisible();
+    expect(panel.getByText("#3 · textarea")).toBeVisible();
+    expect(panel.getByText("password")).toBeVisible();
+    expect(panel.getByText(/password will be visible/)).toBeVisible();
+    expect(panel.getByText(/Site scripts can read/)).toBeVisible();
+    expect(fill).toHaveAccessibleDescription(
+      /accounts\.example\.com:8443.*Site scripts.*#3 · textarea.*password will be visible/,
+    );
+    const input = panel.getByLabelText(field.label);
+    expect(input).toHaveAttribute("type", "password");
+    await user.click(panel.getByRole("checkbox", { name: "Save to Vault" }));
+    await user.type(panel.getByLabelText("Email"), "test@example.com");
+    await user.type(input, "example{Enter}");
+    expect(posts).toEqual([]);
+    await user.click(fill);
+    expect(posts).toEqual([
+      {
+        id: request.id,
+        action: "submit",
+        direct: true,
+        values: { email: "test@example.com", password: "example" },
+        save: true,
+      },
+    ]);
+    expect(input).toHaveValue("");
+  });
+
+  it.each([item, login, dashlane])(
+    "approves one direct fill from $id into an unnamed password input",
+    async (account) => {
+      const named = account.id === item.id;
+      const { posts } = serve({
+        ...direct,
+        items: [account],
+        ...(named ? { item_id: item.id } : {}),
+      });
+      render(<SecretRequest {...chat} />);
+      const { user, panel, submit: fill } = await review("Fill once");
+      expect(panel.getByText("#3 · password")).toBeVisible();
+      expect(
+        panel.queryByText(/unmasked|password will be visible/i),
+      ).toBeNull();
+      if (named) {
+        expect(fill).toBeDisabled();
+        await pickOption(
+          user,
+          panel.getByRole("combobox"),
+          `${item.name} (Recommended)`,
+        );
+      }
+      expect(
+        panel.getByText(named ? "Work password" : "Sign-in password"),
+      ).toBeVisible();
+      expect(fill).toHaveAccessibleDescription(/Site scripts can read/);
+      expect(posts).toEqual([]);
+      await user.click(fill);
+      expect(posts).toEqual([
+        {
+          id: request.id,
+          action: "submit",
+          direct: true,
+          item_id: account.id,
+          once: true,
+        },
+      ]);
+    },
+  );
+
+  it("does not carry fill consent across a change of input type", async () => {
+    const destination = { ...directField };
+    const { posts } = serve({ ...direct, fields: [destination] });
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit: fill } = await review("Fill once");
+    const input = panel.getByLabelText(field.label);
+    await user.type(input, "discard");
+    destination.input_type = "text";
+    await user.click(fill);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(input).toHaveValue("");
+    expect(posts).toEqual([]);
+  });
+
+  it("never sends fill consent when dismissing or cancelling", async () => {
+    const { posts } = serve(direct);
+    render(<SecretRequest {...chat} />);
+    const { user } = await review("Fill once");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Review fill" }));
+    expect(posts).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Cancel request" }));
+    expect(posts).toEqual([{ id: request.id, action: "cancel" }]);
   });
 
   it.each([true, false])(

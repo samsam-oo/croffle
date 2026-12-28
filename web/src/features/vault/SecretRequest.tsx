@@ -28,13 +28,20 @@ import { liveKinds, providerName, validOrigin } from "./schema";
 
 const PATH = "/api/vault/requests";
 
+interface RequestedField extends Field {
+  readonly target: string;
+  readonly input_type?: string;
+  readonly input_name?: string;
+}
+
 interface Pending {
   readonly id: string;
   readonly session: number;
   readonly bot: number;
   readonly origin: string;
   readonly title: string;
-  readonly fields: readonly (Field & { target: string })[];
+  readonly direct?: true;
+  readonly fields: readonly RequestedField[];
   readonly items: readonly Item[];
   readonly live_logins_unavailable?: boolean;
   readonly item_id?: string | null;
@@ -193,13 +200,13 @@ function RequestNotice({
   return (
     <div className="mx-auto mb-2 w-full thread-width">
       <p className="sr-only" role="status">
-        Secure form requested
+        {props.request.direct ? "Page fill requested" : "Secure form requested"}
       </p>
       <Dialog open={review} onOpenChange={setReview}>
         <DialogTrigger asChild>
           <Button size="sm">
             <LockKeyhole className="size-4" aria-hidden="true" />
-            Open form
+            {props.request.direct ? "Review fill" : "Open form"}
           </Button>
         </DialogTrigger>
         {review && (
@@ -229,6 +236,7 @@ function RequestForm({
   const destination = useId();
   const account = useId();
   const consequence = useId();
+  const direct = request.direct === true;
   const hasLive = choices.some(liveKind);
   const [itemId, setItemId] = useState(() => {
     if (request.item_id) return "";
@@ -279,6 +287,7 @@ function RequestForm({
     manual &&
     request.allow_save === true &&
     request.fields.some(({ kind }) => kind !== "otp");
+  const showDetails = !direct && (manual || selected !== undefined);
   const complete = manual
     ? request.fields.every(({ id }) => values.get(id))
     : selected !== undefined;
@@ -322,7 +331,12 @@ function RequestForm({
               ...(canSave && save ? { save: true } : {}),
             }
           : { item_id: itemId, once: true };
-        await vaultRequest(engineKey, PATH, { id, action, ...choice }, signal);
+        await vaultRequest(
+          engineKey,
+          PATH,
+          { id, action, ...choice, ...(direct ? { direct: true } : {}) },
+          signal,
+        );
       }
       if (!signal.aborted) onDone();
     } catch (error) {
@@ -339,7 +353,9 @@ function RequestForm({
       setProblem(
         action === "cancel"
           ? "Couldn’t cancel. Try again."
-          : "Submission unconfirmed. Check the site before retrying.",
+          : direct
+            ? "Fill unconfirmed. Check the page before retrying."
+            : "Submission unconfirmed. Check the site before retrying.",
       );
     }
   }
@@ -416,6 +432,18 @@ function RequestForm({
               {selected.name}
             </bdi>
           )}
+          {!busy && direct && (
+            <div id={consequence} className="text-sm wrap-anywhere">
+              <p>
+                This fills the fields without submitting. Site scripts can read
+                the values immediately.
+              </p>
+              <FieldMapping fields={request.fields} selected={selected} />
+              <p className="text-muted-foreground">
+                The bot can act as you while signed in.
+              </p>
+            </div>
+          )}
           {!busy && manual && <HttpNote />}
           {busy ? (
             <p role="status" className="text-sm text-muted-foreground">
@@ -440,7 +468,7 @@ function RequestForm({
               Vault item unavailable.
             </p>
           ) : null}
-          {!busy && (manual || selected) && (
+          {!busy && (canSave || showDetails) && (
             <div className="flex flex-wrap items-center justify-between gap-x-3">
               {canSave && (
                 <Checkbox
@@ -454,24 +482,28 @@ function RequestForm({
                   }
                 />
               )}
-              <details
-                className="
-                  min-w-0 text-sm wrap-anywhere
-                  open:w-full
-                "
-              >
-                <summary
+              {showDetails && (
+                <details
                   className="
-                    cursor-pointer rounded-md py-1 text-muted-foreground
-                    focus-visible:outline-2 focus-visible:outline-ring
-                    pointer-coarse:py-3
+                    min-w-0 text-sm wrap-anywhere
+                    open:w-full
                   "
                 >
-                  Field details
-                </summary>
-                <p id={consequence}>The bot can act as you while signed in.</p>
-                <FieldMapping fields={request.fields} selected={selected} />
-              </details>
+                  <summary
+                    className="
+                      cursor-pointer rounded-md py-1 text-muted-foreground
+                      focus-visible:outline-2 focus-visible:outline-ring
+                      pointer-coarse:py-3
+                    "
+                  >
+                    Field details
+                  </summary>
+                  <p id={consequence}>
+                    The bot can act as you while signed in.
+                  </p>
+                  <FieldMapping fields={request.fields} selected={selected} />
+                </details>
+              )}
             </div>
           )}
           {problem && (
@@ -510,7 +542,7 @@ function RequestForm({
               void respond("submit");
             }}
           >
-            {manual ? "Submit to site" : "Submit once"}
+            {direct ? "Fill once" : manual ? "Submit to site" : "Submit once"}
           </Button>
         </DialogFooter>
       </form>
@@ -527,13 +559,17 @@ function FieldMapping({
 }) {
   return (
     <ul className="flex flex-col gap-1 py-1" dir="ltr">
-      {fields.map(({ id, label, target }) => {
-        const source = selected?.fields.find((field) => field.id === id);
+      {fields.map((field) => {
+        const { id, label, target, input_type, input_name } = field;
+        const source = selected?.fields.find((entry) => entry.id === id);
         const from = source?.label ?? label;
         const showId =
-          source && id !== target && id.toLowerCase() !== from.toLowerCase();
+          source &&
+          id !== (input_name ?? target) &&
+          id.toLowerCase() !== from.toLowerCase();
         const showRequest =
           source &&
+          !input_type &&
           label.toLowerCase() !== from.toLowerCase() &&
           label.toLowerCase() !== target.toLowerCase();
         return (
@@ -556,14 +592,33 @@ function FieldMapping({
             </span>
             <span className="sr-only">to site field</span>{" "}
             <bdi dir="ltr" className="font-mono">
-              {target}
+              {input_type
+                ? `#${target.slice("@fill:".length)} · ${input_type}`
+                : target}
             </bdi>
+            {input_name && (
+              <>
+                <span className="text-muted-foreground"> · name: </span>
+                <bdi dir="ltr" className="font-mono">
+                  {input_name}
+                </bdi>
+              </>
+            )}
             {showRequest && (
               <span className="text-muted-foreground">
                 {" "}
                 (<bdi>{label}</bdi>)
               </span>
             )}
+            {input_type &&
+              input_type !== "password" &&
+              (field.kind === "password" ? (
+                <span className="block font-medium text-warning">
+                  Your password will be visible on the page.
+                </span>
+              ) : (
+                <span className="text-muted-foreground"> · Unmasked</span>
+              ))}
           </li>
         );
       })}

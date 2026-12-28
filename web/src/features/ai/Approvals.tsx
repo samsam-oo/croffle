@@ -25,7 +25,7 @@ const DESCRIPTIONS: Readonly<Record<ApprovalKind, string>> = {
   mcp_setup:
     "Requires “Manage croffle”. Add or assign remote servers; in your app chats, view and rename connected app accounts. No automatic sign-in or account access changes.",
   computer:
-    "Auto: node input, signed-in browser actions and direct web searches and reads in app chats. Without asking, the bot can submit automatic Vault items and, in private direct chats, a sole matching login from a connection you grant it. Manual: per-action approval, no direct web.",
+    "Auto: node input, signed-in browser actions and direct web searches and reads in app chats. Without asking, the bot can fill or submit automatic Vault items and, in private direct chats, the only matching login from a connection you grant it. Site scripts can read values filled on the page. Manual: per-action approval, no direct web.",
   channels:
     "Risky posts and reactions, uploads, edits, deletions, pins and platform API calls.",
   soul: "Edit or link SOUL.",

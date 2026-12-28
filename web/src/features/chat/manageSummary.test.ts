@@ -237,7 +237,7 @@ describe("a request in words", () => {
     });
     expect(browser.cautions).toMatch(/signed-in accounts.*without asking/);
     expect(browser.cautions).toMatch(
-      /private direct chats.*only matching login/,
+      /private direct chats.*fill or submit the only matching login.*Site scripts can read/,
     );
     const auto = summarize("set_approvals", {
       bot_id: 1,

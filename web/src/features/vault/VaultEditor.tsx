@@ -30,7 +30,7 @@ type Names = ReadonlyMap<number, string>;
 
 const approvalOptions = [
   { value: "ask", label: "Ask each time" },
-  { value: "auto", label: "Allow automatic submission" },
+  { value: "auto", label: "Allow automatic use" },
 ];
 
 export function providerLabel(
@@ -515,19 +515,21 @@ export function VaultEditor({
               {schema.kind === "dcli"
                 ? "Selected bots can see all Dashlane login names and field labels without asking."
                 : "Selected bots can see names and field labels across all accessible 1Password vaults without asking."}{" "}
-              With Computer use on Auto, they can submit a login without asking
-              in private direct chats if it’s the only match for the exact HTTPS
-              site. If several accounts match, you choose.
+              With Computer use on Auto, they can fill or submit a login without
+              asking in private direct chats if it’s the only match for the
+              exact HTTPS site. If several accounts match, you choose.
               {schema.kind === "op" &&
                 inUse &&
-                " Auto also lets them submit linked items to saved sites without approval."}
+                " Auto also lets them use linked items on saved sites without approval."}{" "}
+              Site scripts can read values filled on the page.
             </p>
           ) : (
             connection &&
             inUse &&
             access.some((id) => !connection.bots.includes(id)) && (
               <p className="text-sm text-warning">
-                Adding bots may restore automatic submission for linked items.
+                Adding bots may restore automatic fill or submission for linked
+                items. Site scripts can read values filled on the page.
               </p>
             )
           )}
@@ -545,11 +547,13 @@ export function VaultEditor({
                   />
                   {auto && (
                     <p className="text-sm text-warning">
-                      With Computer use on Auto, selected bots can submit to{" "}
+                      With Computer use on Auto, selected bots can fill or
+                      submit this item at{" "}
                       <bdi dir="ltr" className="font-mono wrap-anywhere">
                         {origin}
                       </bdi>{" "}
-                      without asking.
+                      without asking. Site scripts can read values filled on the
+                      page.
                     </p>
                   )}
                 </div>

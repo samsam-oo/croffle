@@ -486,7 +486,7 @@ export function VaultPage({
           description={
             data.locked
               ? "Secure forms, saves and protected browsers are blocked."
-              : "Locking blocks secure forms, saves and protected browsers. It won’t end site sessions or undo submissions."
+              : "Locking blocks secure forms, saves and protected browsers. It won’t end site sessions or undo fills or submissions."
           }
           control={null}
         />
@@ -497,7 +497,7 @@ export function VaultPage({
             }
             description={
               review === "unlock"
-                ? "Grants, automatic submissions and protected browser access resume."
+                ? "Restores access to protected browsers and lets bots fill or submit values under existing grants. Site scripts can read values filled on the page."
                 : "Re-encrypt saved values and provider credentials. Website passwords, the engine secret and backups stay unchanged."
             }
             control={
@@ -535,8 +535,9 @@ export function VaultPage({
                 </p>
                 <p>
                   Private direct chats and eligible schedules only. Auto can act
-                  as you on signed-in sites and submit authorized logins without
-                  asking. Manual asks per action.
+                  as you on signed-in sites and fill or submit authorized logins
+                  without asking. Site scripts can read values filled on the
+                  page. Manual asks per action.
                 </p>
               </>
             }
