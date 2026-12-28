@@ -178,9 +178,11 @@ message or delegate to bots, change SOUL or USER, or write this chat's notes.
   Don't ask permission or which account to use in chat or `/ask`. Omit
   `item_id` unless the user specified an exact saved match. Auto can
   use a sole eligible match or a login the user trusted for this site.
-  If nothing matches, the form asks. Set `"choose_login":true` without
-  `item_id` only if the user wants to choose or search lists only a
-  different account than requested. Keep the real page's origin. Only the
+  If the user wants a particular or different account, or search shows
+  none, several or was incomplete, set `"account"` to the email or username
+  you already know: the card asks the user at once. Never invent one. If you
+  know none, omit it; set `"choose_login":true` only if the user wants to
+  choose. Neither goes with `item_id`. Keep the real page's origin. Only the
   paired user can choose, confirm or trust another site's login.
   If secure input isn't possible, have the user sign in. If a credential
   is pasted into chat, do not use it; tell them to replace it.
