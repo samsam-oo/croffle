@@ -1615,12 +1615,22 @@ permission to submit automatically, the form asks you:
    item for that bot and origin, set to ask each time. Fields marked as
    one-time codes aren't saved. Don't save a code under another label.
 
-The tool returns an outcome, not your
-entries. It sends a standard HTTPS form back to the same origin,
-without following redirects or displaying the response. Embedded
-forms, JavaScript-only sign-ins and site passkey prompts aren't
-supported. Submission doesn't prove sign-in, and even a failed
-request may have reached the site. Check before trying again.
+The tool returns an outcome, not your entries. It sends one HTTPS POST
+to the same origin without following redirects or displaying the response.
+Submission doesn't prove sign-in, and even a failed request may have
+reached the site. Don't repeat the submission to check.
+
+**No matching secure form fields?** This is about the current page, not
+whether you have a saved login. A snapshot can wait briefly for fields
+to appear or become usable. The bot can check the sign-in tab or popup
+and take a fresh snapshot without reloading. Embedded forms, steps that
+rely on JavaScript alone (including some multi-step sign-ins) and site
+passkey prompts aren't supported.
+
+If the step still has no matching fields, open **Screen** in the chat,
+choose **Browser** and **Default browser**, then **Preview** if needed.
+Expand the live picture and choose **Take control**. Check the site,
+sign in there, never in chat, then choose **Return control**.
 
 The site receives the values. It can retain them or show them later to
 the bot, including in screenshots. The bot can stay signed in **even if

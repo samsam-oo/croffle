@@ -112,7 +112,7 @@ test("a private form sends one POST without a DOM value, page event, debugger ev
   await observer.send("Network.enable");
 
   let signature = null;
-  async function invoke(inputs, expected = origin) {
+  async function invoke(inputs, expected = origin, change) {
     const client = await page.context().newCDPSession(page);
     try {
       const {
@@ -135,7 +135,7 @@ test("a private form sends one POST without a DOM value, page event, debugger ev
       if (inputs !== null) {
         await client.send("Network.setBypassServiceWorker", { bypass: true });
       }
-      const response = await client.send("Runtime.callFunctionOn", {
+      const pending = client.send("Runtime.callFunctionOn", {
         uniqueContextId: context.uniqueId,
         functionDeclaration: script,
         arguments: [
@@ -148,6 +148,15 @@ test("a private form sends one POST without a DOM value, page event, debugger ev
         returnByValue: true,
         silent: true,
       });
+      // Commands on this session run in order. Change the page in its default
+      // world after the synchronous scan, without waiting for discovery to end.
+      if (change) {
+        const result = await client.send("Runtime.evaluate", {
+          expression: `(${change})()`,
+        });
+        assert.ok(!result.exceptionDetails, "the page transition must run");
+      }
+      const response = await pending;
       assert.ok(
         !response.exceptionDetails,
         "the isolated form function must complete",
@@ -171,6 +180,75 @@ test("a private form sends one POST without a DOM value, page event, debugger ev
     { form: 0, target: "account", type: "email" },
     { form: 0, target: "pwd", type: "password" },
   ]);
+  await page.reload();
+  await page.evaluate(() => {
+    document.querySelector("#account-id").remove();
+    document.querySelector("[name=pwd]").remove();
+  });
+  const firstStep = await invoke(null, origin, () => {
+    document.forms[0].insertAdjacentHTML(
+      "beforeend",
+      '<input name="account" type="email">',
+    );
+  });
+  assert.deepEqual(firstStep.targets, [
+    { form: 0, target: "account", type: "email" },
+  ]);
+
+  await page.evaluate(() => {
+    document.forms[0].insertAdjacentHTML(
+      "beforeend",
+      '<input name="pwd" type="password" disabled hidden>',
+    );
+  });
+  const nextStep = await invoke(null, origin, () => {
+    document.querySelector("[name=account]").hidden = true;
+    const password = document.querySelector("[name=pwd]");
+    password.disabled = false;
+    password.hidden = false;
+  });
+  assert.deepEqual(nextStep.targets, [
+    { form: 0, target: "pwd", type: "password" },
+  ]);
+  assert.equal(nextStep.signature, (await invoke(null)).signature);
+  assert.notEqual(nextStep.binding, firstStep.binding);
+
+  await page.reload();
+  const disablePassword = () => {
+    document.querySelector("[name=pwd]").disabled = true;
+  };
+  await page.evaluate(disablePassword);
+  // The reviewed layout returns on the next turn. Submission must not wait
+  // for it or send a request on its own when the password becomes usable.
+  const submission = await invoke(fields, origin, () => {
+    document.querySelector("[name=pwd]").disabled = false;
+  });
+  assert.equal(submission, false);
+
+  await page.evaluate(disablePassword);
+  const navigated = await invoke(null, origin, () => {
+    history.replaceState(null, "", "/changed");
+    document.querySelector("[name=pwd]").disabled = false;
+  });
+  assert.equal(navigated, false);
+  await page.goto(origin);
+  await page.evaluate(disablePassword);
+  const unsafe = await invoke(null, origin, () => {
+    document.forms[0].action = "https://example.com/post";
+    document.querySelector("[name=pwd]").disabled = false;
+  });
+  assert.deepEqual(unsafe.targets, []);
+
+  await page.evaluate(() => {
+    const form = document.forms[0];
+    form.replaceWith(...form.children);
+  });
+  assert.deepEqual((await invoke(null)).targets, []);
+  assert.equal(await invoke(fields), false);
+  assert.equal(await page.evaluate(() => window.touched), false);
+  assert.equal(posts.length, 0);
+  await page.reload();
+
   assert.equal(await invoke(fields, "https://example.com"), false);
   for (const inputs of [
     fields.concat([["account", account]]),

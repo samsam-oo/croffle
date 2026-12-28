@@ -1,30 +1,89 @@
 // Called only in the isolated world. Arguments are CDP values, never source.
-// Discovery and submission use the same eligibility checks. There is no await
-// from the origin check through construction and dispatch of the POST.
+// Only discovery may wait for rendering. Submission stays synchronous from
+// the origin check through construction and dispatch of the POST.
 async function privateForm(expected, href, reviewed, inputs) {
   "use strict";
-  const page = new URL(location.href);
-  if (
-    window !== window.top ||
-    window.length !== 0 ||
-    document.querySelector(
-      "frame, iframe, fencedframe, object, embed, base, input[type=image]",
-    ) ||
-    document.visibilityState !== "visible" ||
-    !window.isSecureContext ||
-    page.protocol !== "https:" ||
-    page.href !== href ||
-    page.origin !== expected ||
-    window.origin !== expected ||
-    page.username ||
-    page.password ||
-    navigator.serviceWorker?.controller !== null
-  )
-    return false;
+  const types = new Set([
+    "text",
+    "email",
+    "search",
+    "password",
+    "tel",
+    "number",
+    "url",
+  ]);
+  function editable(input) {
+    if (
+      input.matches(":disabled, :read-only, [hidden]") ||
+      input.closest("[inert], [aria-hidden=true]") ||
+      !input.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      })
+    )
+      return false;
+    const rect = input.getBoundingClientRect();
+    return rect.width >= 1 && rect.height >= 1;
+  }
+
+  // These are rendering hints, never permission to use a field. A loaded
+  // page may still mount a form, or reveal a second input on an existing one.
+  // Sample layout too: CSS transitions need not cause a DOM mutation.
+  function settleTime() {
+    if (
+      document.readyState !== "complete" ||
+      !document.body?.firstChild ||
+      document.querySelector('[aria-busy="true"]')
+    )
+      return 750;
+    if (!document.querySelector("form[method=post i]"))
+      return document.querySelector("input") ? 0 : 150;
+
+    let found = false;
+    const fields = document.querySelectorAll("form[method=post i] input[name]");
+    for (const input of fields) {
+      if (!(input instanceof HTMLInputElement) || !types.has(input.type))
+        continue;
+      if (!editable(input)) return 750;
+      found = true;
+    }
+    return found ? 150 : 750;
+  }
+
+  // One budget inside the service's two-second snapshot timeout. Recheck
+  // the document after every yield; build the binding only on the final DOM.
+  const start = inputs === null ? performance.now() : 0;
+  let named;
+  for (;;) {
+    const page = new URL(location.href);
+    if (
+      window !== window.top ||
+      window.length !== 0 ||
+      document.querySelector(
+        "frame, iframe, fencedframe, object, embed, base, input[type=image]",
+      ) ||
+      document.visibilityState !== "visible" ||
+      !window.isSecureContext ||
+      page.protocol !== "https:" ||
+      page.href !== href ||
+      page.origin !== expected ||
+      window.origin !== expected ||
+      page.username ||
+      page.password ||
+      navigator.serviceWorker?.controller !== null
+    )
+      return false;
+
+    named = document.querySelectorAll("[id], [name]");
+    if (named.length > 8192) return false;
+    if (inputs !== null) break;
+    const remaining = start + settleTime() - performance.now();
+    if (remaining <= 0) break;
+    const delay = Math.min(100, remaining);
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
 
   const names = new Map();
-  const named = document.querySelectorAll("[id], [name]");
-  if (named.length > 8192) return false;
   for (const element of named) {
     for (const attr of ["id", "name"]) {
       const key = Element.prototype.getAttribute.call(element, attr);
@@ -39,15 +98,6 @@ async function privateForm(expected, href, reviewed, inputs) {
     key &&
     !/[\s"\\\x00-\x1f\x7f-\x9f]/u.test(key) &&
     encoder.encode(key).length <= 128;
-  const types = new Set([
-    "text",
-    "email",
-    "search",
-    "password",
-    "tel",
-    "number",
-    "url",
-  ]);
   function checkForm(form) {
     // Named controls can shadow the form's DOM properties. Refuse a
     // shadowed property rather than guessing what it meant.
@@ -96,16 +146,9 @@ async function privateForm(expected, href, reviewed, inputs) {
       !input.form ||
       !input.name ||
       names.get(input.name) !== input ||
-      input.matches(":disabled, :read-only, [hidden]") ||
-      input.closest("[inert], [aria-hidden=true]") ||
-      !input.checkVisibility({
-        opacityProperty: true,
-        visibilityProperty: true,
-      })
+      !editable(input)
     )
       return null;
-    const rect = input.getBoundingClientRect();
-    if (rect.width < 1 || rect.height < 1) return null;
     if (!forms.has(input.form)) forms.set(input.form, checkForm(input.form));
     return forms.get(input.form);
   }
@@ -136,7 +179,7 @@ async function privateForm(expected, href, reviewed, inputs) {
   }
   // Private to the service. Never include the form URL in the metadata
   // shown to the model, or any control values in this descriptor.
-  const signature = JSON.stringify([page.href, layout, targets]);
+  const signature = JSON.stringify([href, layout, targets]);
   if (inputs === null) {
     return {
       binding: crypto.randomUUID().replaceAll("-", ""),
