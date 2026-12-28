@@ -2,15 +2,19 @@
 //! the picker and the node: neither can authorize a different file.
 
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::time::Duration;
 
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::stream;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
 
 use super::{FILES, FileError, FileSource, Hub, TASK_TIMEOUT};
 use crate::auth::Kind;
@@ -19,6 +23,12 @@ use crate::{Fault, api, settings};
 
 // A history manifest can require building a compact database on the node.
 const HISTORY_LIST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// History databases held in memory at once. Further requests wait.
+static HISTORIES: Semaphore = Semaphore::const_new(2);
+const HISTORY_SLICE: usize = 256 * 1024;
+/// How long a client may take to accept one slice.
+const HISTORY_STALL: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -173,6 +183,37 @@ impl Preview {
     }
 }
 
+/// Answers with a history database and holds `permit` until its buffer is
+/// freed. Each slice is a copy: hyper keeps what it could not write yet for
+/// as long as a stalled client stays connected, and a shared slice would
+/// keep the whole database with it.
+fn history_response(bytes: Vec<u8>, permit: SemaphorePermit<'static>) -> Response {
+    // After a stall the body ends short of this length, so hyper closes the
+    // connection and the client sees an error, not a truncated database.
+    let length = bytes.len();
+    let (tx, mut rx) = mpsc::channel(1);
+    tokio::spawn(async move {
+        for slice in bytes.chunks(HISTORY_SLICE) {
+            let slice = Bytes::copy_from_slice(slice);
+            if tx.send_timeout(slice, HISTORY_STALL).await.is_err() {
+                break;
+            }
+        }
+        drop(bytes);
+        drop(permit);
+    });
+    let body = stream::poll_fn(move |cx| {
+        rx.poll_recv(cx)
+            .map(|slice| slice.map(Ok::<Bytes, Infallible>))
+    });
+    (
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        [(header::CONTENT_LENGTH, length.to_string())],
+        Body::from_stream(body),
+    )
+        .into_response()
+}
+
 impl Hub {
     async fn import_metadata<T: DeserializeOwned>(
         &self,
@@ -212,6 +253,11 @@ impl Hub {
             {
                 return Err(Fault::Unavailable.into());
             }
+            let permit = if history && path == "state.db" {
+                Some(HISTORIES.acquire().await.map_err(|_| Fault::Unavailable)?)
+            } else {
+                None
+            };
             let source = if installation(folder) || snapshot.is_some() {
                 FileSource::BotImport {
                     folder,
@@ -226,6 +272,9 @@ impl Hub {
                 FileSource::Path(&path)
             };
             let bytes = self.file_chunks(node, conn, source, limit).await?;
+            if let Some(permit) = permit {
+                return Ok(history_response(bytes, permit));
+            }
             return Ok(
                 ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
             );

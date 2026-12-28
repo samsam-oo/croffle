@@ -810,6 +810,9 @@ as for a raw file. The node keeps one preview per Files root. Reading
 the final chunk, a failed source access recheck, a replacement preview
 or five minutes of inactivity removes it. List again for a new download.
 
+The engine holds at most two `state.db` files in memory at once. Other
+requests for one wait, and a download that stalls for 30 seconds is ended.
+
 | HTTP | Node preview failure | What to do |
 |---|---|---|
 | `409` | `state.db has an active journal` | The journal couldn't be read safely. Retry after writes finish or use a [standalone backup](#hermes-history). This doesn't establish that Hermes is running. |
