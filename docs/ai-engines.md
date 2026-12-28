@@ -1303,9 +1303,9 @@ when you press Enter or leave it
    the bot asks before an action it is allowed to do
    ([ADR 0053](adr/0053-approval-settings-per-bot.md), proposed;
    reference in [security.md](security.md#approval-mode)). "Approval
-   mode" Manual sets all nine categories at once. Auto sets all but "MCP
-   setup", which stays as it is and has to be set to Auto by itself. Any
-   other mix shows "Custom". Directly below it is one Auto or
+   mode" sets all nine categories to Auto or Manual. Any mix, including
+   the defaults, shows "Custom" ([ADR 0241](adr/0241-approval-mode-for-all-nine-categories.md),
+   proposed). Directly below it is one Auto or
    Manual choice each for "Commands and files" (risky `/run`, `/read`,
    `/write`), "MCP tools" (every `/mcp call`, app accounts included, and
    listing the tools of a server entered as a command), "MCP setup" (adding

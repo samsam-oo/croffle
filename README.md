@@ -426,12 +426,23 @@ other bots, also in scheduled turns nobody watches. Text the agent
 reads (channel messages, node output, files, web pages) can steer all
 of that, and so can a [connected app](#what-chatting-allows) you let chat
 with the bot; pairing, node scopes, the secret guard, and revocation still
-apply. To be asked first, open Settings → Bots, choose the bot
-under it in the sidebar, and on its "Access" tab set "Approval mode" to
-Manual, or choose Auto or Manual below it separately for "Commands and
-files", "MCP tools", "MCP setup", "Computer use", "Channel messages",
-"SOUL changes", "Skills", "Schedules", and "Bot handoffs". A change is
-saved at once and applies
+apply.
+
+In **Settings → Bots → the bot → Access**, **Approval mode** shows
+**Custom** for any mix, including the defaults. If it used to show Auto
+and now shows Custom, your choices haven't changed. Choose **Manual**
+to ask first in all nine categories, or set individual categories below:
+"Commands and files", "MCP tools", "MCP setup", "Computer use", "Channel
+messages", "SOUL changes", "Skills", "Schedules", and "Bot handoffs".
+
+**Before choosing Auto:** it now sets **all nine**, including **MCP setup**.
+A bot with **Manage croffle** can add remote servers without asking.
+With app tools on, anyone it answers in Discord or Slack can
+[connect it to a server of their own](docs/channels.md#connect-an-mcp-server-from-the-channel).
+The bot can then send data there without review. To review setup, keep
+**MCP setup** on Manual and change the other categories individually.
+
+A change is saved at once and applies
 to the bot's next engine action, even in a reply already running.
 The provider's web tools are set at launch instead (below). Switching
 to Auto never approves pending requests. Asking a friend's bot from a
@@ -467,8 +478,7 @@ In your own app chats it can also read integration settings and rename an
 app account without a card. Changing account access, removing an account,
 entering credentials and signing in still need you. In Discord or Slack,
 only adding a server for the answering bot skips the card, for everyone
-the bot answers. Setting **Approval mode** to Auto leaves **MCP setup**
-unchanged.
+the bot answers. **Approval mode** never turns on **Manage croffle**.
 Read the card before you approve, and deny what you did not ask for: a
 web page or mail that the bot read can have caused it. Tokens, API keys, and
 sign-in codes are typed into the card, **never into the chat**. Signing in at

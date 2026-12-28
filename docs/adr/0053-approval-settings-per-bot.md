@@ -66,6 +66,8 @@
   takes over what 0062, 0070 and 0102 put under `commands`, and `mcp_setup`,
   which is `manual` whatever the fallback says and is not set by "Approval
   mode" Auto. The text below is unchanged.
+  [0241](0241-approval-mode-for-all-nine-categories.md) (proposed) later
+  removes that exception for "Approval mode" Auto, not the Manual default.
 
 ## Context
 

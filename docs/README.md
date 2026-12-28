@@ -55,9 +55,9 @@ expression) delivered in
 the original chat (no schedule manager), with reminders that wake the bot
 for a check-back turn in that chat and an agent-only `/bots` tool for
 one-way messages and parallel delegation to other bots with one report
-turn on the results, and approval settings per bot (nine Auto or
-Manual categories in Settings → Bots, eight Auto by default and
-MCP setup Manual), and a chat
+turn on the results, and [approval settings per bot](security.md#approval-mode)
+(Auto or Manual for all nine categories, Custom for a mix such as the
+default of eight Auto and MCP setup Manual), and a chat
 list in the left pane (one "Chats" list of all direct and group
 chats in an order set by dragging and shared by every device,
 optional nested folders, search, pins, renaming, and archiving
@@ -194,8 +194,9 @@ bot that is off by default and an approval on a paired device for every
 request except [MCP setup on Auto](documents.md#mcp-setup-without-a-card),
 which also covers reading integration settings and renaming app accounts
 in the user's own app chats (not run with a real AI CLI), connecting
-an MCP server by asking the bot in Discord or Slack, with approval and
-sign-in in the app (not run against either), and an
+an MCP server by asking the bot in Discord or Slack, with approval
+unless setup is on Auto and sign-in always in the app (not run against
+either), and an
 [Inbox](../README.md#inbox) with account-wide read marks and pending
 requests, and optional [notifications](../README.md#notifications-optional)
 per device (live on Mac, Windows and in HTTP tabs, Apple push on
@@ -488,6 +489,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0238](adr/0238-vault-lock-and-browser-approvals.md) | Vault lock and browser approvals | proposed; workspace lock and key rotation, one-use consent, protected default browser profiles and on-demand reader processes. Extends 0237; amends 0079 and 0053 |
 | [0239](adr/0239-one-cli-installer.md) | One CLI installer | proposed; default AI and Vault CLI downloads, automatic engine readers and explicit overrides. Extends 0227 and 0228; amends 0237 item 4 |
 | [0240](adr/0240-browser-action-approvals.md) | Browser action approvals | proposed; Computer use governs ordinary actions on protected profiles too. Amends only the browser approval exception in 0238 item 3 |
+| [0241](adr/0241-approval-mode-for-all-nine-categories.md) | Approval mode for all nine categories | proposed; Auto and Manual set all nine, including MCP setup. Custom for any mix. Amends only the Auto exception in 0140 item 2; keeps the defaults in 0229 |
 
 ## Adding an ADR
 

@@ -39,7 +39,7 @@
  * bot's page, opened from there, keeps its only model as the primary one on
  * Auto, asking for an account when there is none, with no effort, Fast
  * mode, removal, or
- * "Add model", shows its Approvals on Auto on its tab Access, walks its
+ * "Add model", shows its Approvals as Custom on its tab Access, walks its
  * tabs General, Access, Channels, and Apps with the arrow keys, and writes
  * nothing; Helper
  * model on Automatic without a model to pick; Archived chats empty;
@@ -93,8 +93,8 @@
  * saved effort, a model without efforts or Fast mode running on Auto, a
  * model picked again turning Fast mode off, Auto pinning the account, then
  * Default dropping the whole pick), the bot's Approvals set to Manual in
- * Bot settings (one approval customized showing Custom, then Approval mode
- * Manual setting every kind, each saved on its own), its Automatic learning
+ * Bot settings (Auto for every kind, one approval customized showing Custom,
+ * then Manual for every kind, each saved on its own), its Automatic learning
  * on by default, changed and kept when Settings opens again, with a hint
  * that new skills stay drafts on Manual, after which a denied
  * and an approved risky action, that `/say` and
@@ -112,7 +112,7 @@
  * account each removed after its inline confirmation with its profile
  * directory, taking only its own models out of the bot's page until the
  * bot is back on Auto without an account, while Bots lists the
- * first bot on Manual and the explorer's Scout on Auto, switched between
+ * first bot on Manual and the explorer's Scout on Custom, switched between
  * directly; between the two the first bot answers with its Codex model,
  * and a draft to Scout, left without a model, offers "Select model", whose
  * dialog opens over the draft on a 320px and a 390px screen with the models
@@ -3531,8 +3531,7 @@ const APPROVAL_KINDS = Object.freeze([
 
 /**
  * The Approvals section on the tab Access of a bot's page: "Approval mode"
- * sets every kind at once and shows Custom while they differ, except that
- * Auto neither sets nor needs MCP setup, which starts on Manual; a select
+ * sets every kind at once and shows Custom while they differ. A select
  * for each kind is under it.
  */
 function approvalsOf(bot) {
@@ -3548,17 +3547,10 @@ function approvalsOf(bot) {
 /**
  * The Approvals of `bot`, on its tab Access, which stays shown, show `mode`
  * (Auto, Manual, or Custom), with Custom offered only then and never as a
- * choice, and each kind its own mode: that of `kinds`, or without it `mode`,
- * but MCP setup Manual.
+ * choice. The mixed policies here have one kind on Manual, MCP setup by
+ * default, and all others on Auto.
  */
-async function assertApprovals(
-  bot,
-  mode,
-  stage,
-  kinds = APPROVAL_KINDS.map((kind) =>
-    kind === "MCP setup" ? "Manual" : mode,
-  ),
-) {
+async function assertApprovals(bot, mode, stage, manualKind = "MCP setup") {
   await showBotTab(bot, "Access", stage);
   const approvals = approvalsOf(bot);
   await until(`${stage}: Approval mode ${mode}`, async () => {
@@ -3574,12 +3566,16 @@ async function assertApprovals(
       : custom.length === 0,
     `${stage}: Approval mode offers Custom ${mode === "Custom" ? "as a choice" : "while every approval is the same"}`,
   );
-  for (const [index, kind] of APPROVAL_KINDS.entries()) {
+  for (const kind of APPROVAL_KINDS) {
     const select = await visible(approvals.kind(kind));
     await assertOptions(select, ["Auto", "Manual"], `${stage}: ${kind}`);
+    let expected = mode;
+    if (mode === "Custom") {
+      expected = kind === manualKind ? "Manual" : "Auto";
+    }
     check(
-      (await selectedLabel(select)) === kinds[index],
-      `${stage}: ${kind} is not on ${kinds[index]}`,
+      (await selectedLabel(select)) === expected,
+      `${stage}: ${kind} is not on ${expected}`,
     );
   }
 }
@@ -6639,31 +6635,25 @@ async function checkSetDefault(page, name, shots) {
 }
 
 /**
- * Opening the first bot's approvals shows Auto for every kind but MCP
- * setup and writes nothing. One kind changed to Manual makes the mode
- * Custom. Approval mode Manual then sets every kind at once. Each change
- * is saved on its own and still shown when Settings is opened again.
+ * Opening the first bot's approvals shows Custom and writes nothing. Auto
+ * sets every kind, including MCP setup. Changing one kind to Manual brings
+ * back Custom. Manual then sets every kind and sticks across a reopen.
  */
 async function setManualApprovals(page) {
   let settings = await openSettings(page);
   let bot = await botPage(settings);
   await noSettingsWrite(page, "opening the approvals", () =>
-    assertApprovals(bot, "Auto", "default approvals"),
+    assertApprovals(bot, "Custom", "default approvals"),
   );
   const approvals = approvalsOf(bot);
   const saved = (stage, action) =>
     sectionSaved(page, approvals.section, "/api/ai/approvals", stage, action);
+  await saved("Approval mode Auto", () => pickOption(approvals.mode, "Auto"));
+  await assertApprovals(bot, "Auto", "every approval on Auto");
   await saved("Channel messages on Manual", () =>
     pickOption(approvals.kind("Channel messages"), "Manual"),
   );
-  await assertApprovals(
-    bot,
-    "Custom",
-    "one approval on Manual",
-    APPROVAL_KINDS.map((kind) =>
-      kind === "Channel messages" || kind === "MCP setup" ? "Manual" : "Auto",
-    ),
-  );
+  await assertApprovals(bot, "Custom", "one on Manual", "Channel messages");
   await saved("Approval mode Manual", () =>
     pickOption(approvals.mode, "Manual"),
   );
@@ -7558,7 +7548,7 @@ async function demo(work) {
     appearance: true,
     search: true,
     steps: UNBOUND,
-    approval: "Auto",
+    approval: "Custom",
   });
   log("usage reports opted out; Settings shows the bot without an account");
   await checkUnbound(page, shots);
@@ -8219,7 +8209,7 @@ async function demo(work) {
   // Removing an account takes only its own models out of the order.
   // Only the first bot was set to Manual; Scout, added by the chat
   // explorer, keeps the default approvals.
-  const approvals = { [LEAD]: "Manual", Scout: "Auto" };
+  const approvals = { [LEAD]: "Manual", Scout: "Custom" };
   await removeAccount(page, aiHome, "E2E Claude", {
     profiles: 1,
     steps: MODEL_ORDER.filter((entry) => entry.account !== CLAUDE_ACCOUNT),

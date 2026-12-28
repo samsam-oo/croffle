@@ -443,6 +443,15 @@ handoffs" nor "Channel messages" controls it.
 - **Defaults.** Without saved approval settings a bot uses Manual for
   "MCP setup" and Auto for the other eight categories. There is no
   engine-wide setting.
+- **Before choosing Auto.** "Approval mode" shows Custom for any mix,
+  including the defaults. Opening the page changes nothing. Choosing
+  Auto or Manual sets all nine categories for this bot
+  ([ADR 0241](adr/0241-approval-mode-for-all-nine-categories.md), proposed).
+  Auto now includes **both MCP setup and MCP tools**. With "Manage
+  croffle" and app tools on, anyone the bot answers in Discord or Slack
+  can have it add a remote server for itself and the bot can send data
+  there without review. To review additions, leave "MCP setup" on Manual
+  and change the other categories individually.
 - **Upgrading from a Manual installation, including Dokploy.** The old
   environment setting is ignored, not copied to bots. A bot that relied
   on it can now run risky commands and use connected accounts without
@@ -1084,9 +1093,9 @@ rules below are drafted. Operations and examples are in
 (proposed): the user asked that a confirmation be a choice in the approval
 settings, and that connecting work from Discord too. The limits are drafted.
 
-- **Off until you turn it on.** "MCP setup" starts on Manual for every bot.
-  Setting "Approval mode" to Auto leaves it unchanged. The bot also needs
-  "Manage croffle".
+- **Manual by default.** Either choosing Auto for "MCP setup" alone or
+  choosing Auto for [all nine categories](#approval-mode) lets the bot
+  skip these cards. It still needs the separate "Manage croffle" permission.
 - **What Auto lets a bot do alone:** list the registered servers and their
   sign-in status, add a server by its URL, and choose which bots use a server
   that the engine calls, all bots included. Removing a server, using a

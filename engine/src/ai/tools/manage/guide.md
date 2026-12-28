@@ -94,9 +94,12 @@ How they work:
   listing integrations, and renaming accounts with `/manage`. Neither signs in
   to anything or gives a permission: `mcp_setup` does nothing while **Manage
   croffle** is off. In the app they are "MCP tools"
-  and "MCP setup" under Settings > Bots > the bot > Access. Setting
-  "Approval mode" there to Auto leaves "MCP setup" as it is: only its own row
-  turns it on.
+  and "MCP setup" under Settings > Bots > the bot > Access. Choosing Auto or
+  Manual for "Approval mode" sets all nine. Any mix shows Custom, including
+  the defaults (only "MCP setup" is Manual). Explain before a switch to Auto:
+  with **Manage croffle** and app tools on, anyone the bot answers in Discord
+  or Slack can have it add a remote server for itself and send data there
+  without review.
 - `set_learning` needs all seven: read `learning` first and change only what the
   user named. `memory` files lasting facts from quiet direct chats and answered
   Discord messages in MEMORY and documents and tidies them. With `memory` on,

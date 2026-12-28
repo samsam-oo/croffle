@@ -300,6 +300,18 @@ the engine before review, potentially whole logs or databases if history
 is on. Unlike local desktop detection, this needs no confirmation on
 the node. See [Bot import](../docs/security.md#bot-import).
 
+In **Settings → Bots → the bot → Access**, **Approval mode** shows
+**Custom** for any mix, including the defaults (only **MCP setup** is
+Manual). Opening the page saves nothing. Choosing Auto or Manual sets
+all nine categories for that bot and leaves pending decisions alone
+([ADR 0241](../docs/adr/0241-approval-mode-for-all-nine-categories.md), proposed).
+**Auto includes remote MCP setup.** It doesn't grant **Manage croffle**,
+but with that permission and app tools on, anyone the bot answers in
+[Discord or Slack](../docs/channels.md#connect-an-mcp-server-from-the-channel)
+can have it add a server for itself and send data there without review.
+For setup prompts, keep **MCP setup** on Manual and change other rows
+individually.
+
 What is already loaded stays on screen while it is loaded again. A new
 chat opens at once and stays open even if the chat list could not be
 reloaded yet, and "No bots yet" shows only once the bots are known.

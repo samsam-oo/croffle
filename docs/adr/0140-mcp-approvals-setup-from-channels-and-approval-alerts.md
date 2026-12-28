@@ -1,6 +1,9 @@
 # 0140 — MCP approvals of their own, setup from Discord and Slack, and alerts for approvals
 
 - Status: proposed
+- Amended in part by [0241](0241-approval-mode-for-all-nine-categories.md)
+  (proposed): in item 2, choosing "Approval mode" Auto also sets MCP
+  setup to Auto. Its default stays Manual.
 - Superseded in part by [0235](0235-use-assigned-app-accounts-by-id.md)
   (proposed): item 3 also covers integration settings lookup and app
   account renaming in the user's own app chats. Item 6 no longer includes

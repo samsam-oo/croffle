@@ -84,8 +84,8 @@ function uniform(mode: "auto" | "manual") {
   };
 }
 /**
- * The approval policies that are not the default Auto, as last saved until
- * the frame reloads: at first a mixed one and a manual one.
+ * Saved approval policies until the frame reloads: at first a mixed one
+ * and a manual one. Other bots start with only MCP setup on Manual.
  */
 const policies = new Map<number, unknown>([
   [

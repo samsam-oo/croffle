@@ -2309,8 +2309,11 @@ To allow the requests below without asking, set Settings → Bots →
 the bot → Access → **MCP setup** to Auto
 ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
 and [ADR 0235](adr/0235-use-assigned-app-accounts-by-id.md), proposed).
-It is Manual for every bot until you do, also when "Approval mode"
-is Auto, and does nothing without "Manage croffle".
+It defaults to Manual and does nothing without "Manage croffle".
+Choosing Auto for [Approval mode](security.md#approval-mode) also sets
+**MCP setup** and **MCP tools** to Auto. This can let people in
+[Discord and Slack](#mcp-setup-from-discord-and-slack) connect the bot
+to their own server and have it send data there without review.
 
 | Request | "MCP setup" on Auto | On Manual |
 |---|---|---|

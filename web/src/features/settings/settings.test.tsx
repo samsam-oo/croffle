@@ -387,12 +387,11 @@ async function openSettings(user: UserEvent, page?: string) {
   return dialog;
 }
 
-/** Every approval on `mode`, but MCP setup on Manual, as it is at first. */
 function uniform(mode: ApprovalMode): ApprovalPolicy {
   return {
     commands: mode,
     mcp: mode,
-    mcp_setup: "manual",
+    mcp_setup: mode,
     computer: mode,
     channels: mode,
     soul: mode,
@@ -1278,7 +1277,7 @@ describe("settings pages", () => {
     server.approvals = {
       bots: [
         { bot_id: 1, approvals: uniform("auto") },
-        { bot_id: 2, approvals: { ...uniform("auto"), bots: "manual" } },
+        { bot_id: 2, approvals: { ...uniform("auto"), mcp_setup: "manual" } },
       ],
     };
     const user = userEvent.setup();

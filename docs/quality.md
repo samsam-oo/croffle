@@ -437,8 +437,9 @@ prints a summary of the gates that passed. Gates, in order:
   only the message log (the page and the rail header stay
   in place), a risky `/run` on the unconfigured test bot running
   without an approval, then Settings → Bots → that bot →
-  Access showing "Approval mode" Auto, one category changed below it
-  showing Custom, and Manual setting all nine
+  Access showing "Approval mode" Custom (only MCP setup is Manual),
+  Auto setting all nine, one category changed below it showing Custom,
+  and Manual setting all nine
   (kept after a reload), after which a risky `/run rm` is denied (file
   kept) and then approved (file removed), "Automatic learning" on that
   bot's page showing everything on with 10 steps and the hint that Manual
@@ -446,7 +447,7 @@ prints a summary of the gates that passed. Gates, in order:
   write, each change saved on its own and kept when Settings opens again,
   and "Learn skills" off hiding its two choices and keeping them, bots the
   chat list adds
-  later showing "Approval mode" Auto, `/say` and `/react` typed by the user
+  later showing "Approval mode" Custom, `/say` and `/react` typed by the user
   shown as plain chat that the fake Claude Code answers, the first-use
   usage report question answered with an opt-out and Settings showing
   that choice

@@ -174,17 +174,15 @@ describe("approval policies", () => {
     });
   });
 
-  it("sets up MCP servers without asking only by its own choice", () => {
-    const usual: ApprovalPolicy = { ...AUTO, mcp_setup: "manual" };
-    expect(withMode(MANUAL, "auto")).toEqual(usual);
-    expect(withMode({ ...MANUAL, mcp_setup: "auto" }, "auto")).toEqual(AUTO);
-    expect(withMode(AUTO, "manual")).toEqual(MANUAL);
-
-    expect(sharedMode(usual)).toBe("auto");
+  it("sets all nine kinds and reports a shared mode only when all agree", () => {
+    expect(withMode("auto")).toEqual(AUTO);
+    expect(withMode("manual")).toEqual(MANUAL);
     expect(sharedMode(AUTO)).toBe("auto");
     expect(sharedMode(MANUAL)).toBe("manual");
-    expect(sharedMode({ ...MANUAL, mcp_setup: "auto" })).toBeNull();
-    expect(sharedMode({ ...usual, mcp: "manual" })).toBeNull();
+    for (const kind of Object.keys(AUTO)) {
+      expect(sharedMode({ ...AUTO, [kind]: "manual" })).toBeNull();
+      expect(sharedMode({ ...MANUAL, [kind]: "auto" })).toBeNull();
+    }
   });
 
   it("writes one bot's whole policy, all nine kinds", async () => {

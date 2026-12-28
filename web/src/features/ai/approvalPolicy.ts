@@ -76,19 +76,12 @@ export const APPROVALS: PolicyRoute<ApprovalPolicy> = {
   parse: policy,
 };
 
-/**
- * `approvals` with every kind on `value`, except that `auto` leaves
- * `mcp_setup` as it is: only its own choice lets a bot set up MCP servers
- * without asking.
- */
-export function withMode(
-  approvals: ApprovalPolicy,
-  value: ApprovalMode,
-): ApprovalPolicy {
+/** An explicit choice of one mode for every kind of action. */
+export function withMode(value: ApprovalMode): ApprovalPolicy {
   return {
     commands: value,
     mcp: value,
-    mcp_setup: value === "auto" ? approvals.mcp_setup : value,
+    mcp_setup: value,
     computer: value,
     channels: value,
     soul: value,
@@ -98,11 +91,13 @@ export function withMode(
   };
 }
 
-/** The mode that `withMode` gives these very approvals, or null. */
+/** The mode shared by every kind, or null for a mixed policy. */
 export function sharedMode(approvals: ApprovalPolicy): ApprovalMode | null {
   const first = approvals[APPROVAL_KINDS[0]];
-  const all = withMode(approvals, first);
-  return APPROVAL_KINDS.every((kind) => approvals[kind] === all[kind])
-    ? first
-    : null;
+  for (const kind of APPROVAL_KINDS) {
+    if (approvals[kind] !== first) {
+      return null;
+    }
+  }
+  return first;
 }

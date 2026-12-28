@@ -323,8 +323,10 @@ not run against real Discord or Slack).
    on in the same answer, without another message from you (proposed [ADR 0142](adr/0142-the-ai-continues-after-an-mcp-sign-in.md)).
    If the sign-in fails or is cancelled, ask the bot again.
 
-To skip step 3, set "MCP setup" on the same page to Auto. It is Manual until
-you do. **On Auto, everyone who may use the bot there can add a server for it
+Step 3 applies by default. Choosing Auto for "MCP setup" skips it.
+Choosing Auto under [Approval mode](security.md#approval-mode)
+skips it too and sets "MCP tools" to Auto.
+**On Auto, everyone who may use the bot there can add a server for it
 without asking you**, not only you, also a server of their own. If "MCP tools"
 is on Auto too, the bot may then send that server what it knows, unseen. If you
 set Auto in an earlier version, when it counted only for your confirmed

@@ -96,11 +96,7 @@ export function Approvals({
         <SettingsGroup>
           <SettingsRow
             label="Approval mode"
-            description={
-              shared === "auto" && approvals.mcp_setup === "manual"
-                ? "Sets every action below at once, except that Auto never turns on MCP setup: it is on Manual and still asks."
-                : "Sets every action below at once, except that Auto leaves MCP setup as it is."
-            }
+            description="Sets all categories, including MCP setup. With “Manage croffle”, Auto lets the bot add remote MCP servers without asking. Anyone the bot answers on Discord or Slack can request this when app tools are on."
             control={
               <SettingsSelect
                 aria-label="Approval mode"
@@ -108,7 +104,7 @@ export function Approvals({
                 options={shared === null ? MIXED_OPTIONS : MODE_OPTIONS}
                 onValueChange={(value) => {
                   if (isMode(value)) {
-                    store.change(botId, withMode(approvals, value));
+                    store.change(botId, withMode(value));
                   }
                 }}
               />
