@@ -219,11 +219,15 @@ function Fields({
       </p>
     );
   return (
-    <dl className="flex min-w-0 flex-col gap-1 text-sm">
+    <dl
+      className="
+        grid items-baseline justify-start gap-x-4 gap-y-1 text-sm wrap-anywhere
+      "
+    >
       {fields.map(({ id, label, kind }) => (
-        <div key={id} className="flex flex-wrap justify-between gap-x-2">
-          <dt className="min-w-0 wrap-anywhere">{label}</dt>
-          <dd className="text-muted-foreground">{kind}</dd>
+        <div key={id} className="contents">
+          <dt>{label}</dt>
+          <dd className="col-start-2 text-xs text-muted-foreground">{kind}</dd>
         </div>
       ))}
     </dl>
@@ -318,12 +322,14 @@ export function LiveProviderItems({
             />
           </Button>
           {open && (
-            <Fields
-              browse={browse}
-              provider={provider}
-              vault={vault.id}
-              item={item.id}
-            />
+            <div className="mb-2 ml-2 min-w-0 border-l border-border pl-3">
+              <Fields
+                browse={browse}
+                provider={provider}
+                vault={vault.id}
+                item={item.id}
+              />
+            </div>
           )}
         </div>,
       );
