@@ -4,6 +4,9 @@
 use super::super::manage_tools::caused;
 use super::*;
 
+#[path = "desktop_locks.rs"]
+mod locks;
+
 const LOOK: &str = r#"/computer {"type":"get_window_state","pid":42,"window_id":7}"#;
 
 /// A `save_item` request for a new item that `bot` may type on a desktop.
@@ -400,6 +403,84 @@ async fn an_item_without_an_origin_inherits_a_connection_only_for_typing() {
             edit["item"] = revoked;
             edit["item"]["desktop"] = json!(false);
             assert_eq!(save(setup, &edit).await["desktop"], false);
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_linked_value_is_read_for_the_node_only_while_its_connection_allows() {
+    isolated(
+        "desktop::a_linked_value_is_read_for_the_node_only_while_its_connection_allows",
+        async |setup| {
+            let mut link = link(setup).await;
+            let (_, mut reader, mut provider) = catalog::reader(setup, &[setup.bot]).await;
+            let request = json!({"kind":"op", "config":{"token":TOKEN}, "reference":REFERENCE});
+            let mut bound = typing(&Value::Null);
+            bound["pid"] = json!(42);
+            bound["window_id"] = json!(7);
+            let look = async |link: &mut Node| {
+                let task = setup.spawn(setup.turn, LOOK);
+                let (id, ..) = link.task().await;
+                link.answer_with(id, "Sign in", false, png()).await;
+                finished(task).await.expect("the window");
+            };
+            let mut items = Vec::new();
+            for (name, origin) in [("No website", ""), ("Website", SITE)] {
+                let mut body = typed_item(setup.bot, name, REFERENCE);
+                body["item"]["origin"] = json!(origin);
+                body["item"]["provider"] = provider["id"].clone();
+                let item = save(setup, &body).await;
+                bound["item_id"] = item["id"].clone();
+                look(&mut link).await;
+                let task = setup.spawn(setup.turn, &format!("/secrets {bound}"));
+                let value = SAVED.as_bytes().to_vec();
+                catalog::answer(&mut reader, request.clone(), value, async {}).await;
+                let (id, tool, arguments) = link.task().await;
+                assert_eq!(tool, "computer");
+                assert_eq!(
+                    arguments,
+                    json!({"action":{"type":"type", "pid":42, "window_id":7, "text":SAVED}})
+                );
+                let echo = format!("typed {SAVED} of {REFERENCE}");
+                link.answer(id, &echo, false).await;
+                assert_eq!(status(task).await, "typed", "{name}");
+                items.push(item);
+            }
+
+            // Taken from the connection while its reader is asked.
+            look(&mut link).await;
+            let task = setup.spawn(setup.turn, &format!("/secrets {bound}"));
+            provider["bots"] = json!([]);
+            let revoke = json!({"op":"save_provider", "epoch":0, "provider":provider, "values":{}});
+            let value = SAVED.as_bytes().to_vec();
+            catalog::answer(&mut reader, request, value, async {
+                device(setup, VAULT, Some(&revoke)).await;
+            })
+            .await;
+            assert_eq!(status(task).await, "failed");
+            // And from then on, by its old and its new revision.
+            assert_eq!(listed(setup).await, json!([]));
+            let overview = device(setup, VAULT, None).await;
+            for item in items {
+                let current = named(&overview, &item["name"]);
+                assert_ne!(current["id"], item["id"]);
+                for id in [&item["id"], &current["id"]] {
+                    bound["item_id"] = id.clone();
+                    assert_eq!(call(setup, &bound).await, Err(Fault::Forbidden));
+                }
+            }
+
+            // The node's next call is the probe: nothing more was typed.
+            let task = setup.spawn(setup.turn, "/run echo probe");
+            let (id, tool, _) = link.task().await;
+            assert_eq!(tool, "shell");
+            link.answer(id, "probe", false).await;
+            finished(task).await.expect("probe");
+            assert_eq!(activity(setup).await.0, ["submitted", "submitted"]);
+            private_free(&format!("{:?}", setup.log().await));
+            private_free(&overview.to_string());
+            sealed(setup, 3).await;
         },
     )
     .await;

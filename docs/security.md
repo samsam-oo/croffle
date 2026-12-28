@@ -957,7 +957,11 @@ computer.
   The node and Cua Driver see it. Trust that computer and the apps on it.
 - **Lock and revocation.** Locking Vault, turning the setting off, expiry
   or removing a grant stops new typing. None of them recalls a typed value
-  or ends a session in the app. [Protected browser profiles](#protected-browser-profiles)
+  or ends a session in the app. A lock waits for a value already on its
+  way to the node. If that link hangs, the lock can fail with a timeout
+  and Vault stays unlocked: lock again. Removing the bot's or the node's
+  access to the desktop doesn't wait, so a value on its way can still be
+  typed just afterwards. [Protected browser profiles](#protected-browser-profiles)
   don't extend to the node, so the bot can keep using an app that is signed
   in there. Remove its access to the node to stop that.
 - **Outcome and record.** `typed` means the driver accepted the input, not

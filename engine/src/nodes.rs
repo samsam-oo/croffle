@@ -154,6 +154,10 @@ pub const PING_INTERVAL: Duration = Duration::from_secs(15);
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// Time one frame may wait for queue space or the socket.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Time a link has to start writing a Vault value to its node. The caller
+/// holds locks that a Vault lock waits for, whose request must not time out
+/// ([`http::REQUEST_TIMEOUT`]) because a link hangs.
+const SECRET_TIMEOUT: Duration = Duration::from_secs(3);
 /// Time a node has to answer a task.
 pub const TASK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time a node has to answer `open` with `opened`.
@@ -1258,15 +1262,12 @@ impl Hub {
                 text.zeroize();
             }
             drop(text);
-            let (sent, mut carried) = hub.queue(node, None, SCREEN, Expected::Tool, frame).await?;
-            // The link may itself be waiting for a lock the caller holds.
-            // Take the call back, unless it is being written just now.
-            let told = match time::timeout(SEND_TIMEOUT, &mut carried).await {
-                Ok(told) => told,
-                Err(_) if hub.claim(id).is_some() => return Err(Fault::Unavailable),
-                Err(_) => carried.await,
-            };
-            told.map_err(|_| Fault::Unavailable)?;
+            let deadline = Instant::now() + SECRET_TIMEOUT;
+            let queued = hub.queue(node, None, SCREEN, Expected::Tool, frame);
+            let (sent, carried) = time::timeout_at(deadline, queued)
+                .await
+                .map_err(|_| Fault::Unavailable)??;
+            hub.carried(id, carried, deadline).await?;
             let _ = written.send(());
             let (id, answer) = sent.answer(TASK_TIMEOUT).await?.plain()?;
             match tool_text(id, &answer)? {
@@ -1454,6 +1455,24 @@ impl Hub {
             Ok(Ok(())) => Ok((sent, written)),
             _ => Err(Fault::Unavailable),
         }
+    }
+
+    /// `Ok` once the link wrote the frame of task `id`, as `written` tells.
+    /// When it has not started by `deadline`, the task is taken back, so
+    /// that a link that hangs never writes it later; it may itself be
+    /// waiting for a lock the caller holds. A write under way is awaited.
+    async fn carried(
+        &self,
+        id: u64,
+        mut written: oneshot::Receiver<()>,
+        deadline: Instant,
+    ) -> Result<(), Fault> {
+        match time::timeout_at(deadline, &mut written).await {
+            Ok(told) => told,
+            Err(_) if self.claim(id).is_some() => return Err(Fault::Unavailable),
+            Err(_) => written.await,
+        }
+        .map_err(|_| Fault::Unavailable)
     }
 
     /// Takes the right to write the frame of task `id`: what to tell once it
@@ -2719,6 +2738,49 @@ mod tests {
         assert_eq!(lost.map(|answer| answer.text), Err(Fault::Unavailable));
         assert!(announced.try_recv().is_err());
         assert!(hub.table().tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_overdue_task_is_taken_back_unless_it_is_being_written() {
+        let hub = Hub::default();
+        let (frames, mut queue) = mpsc::channel(FRAME_QUEUE);
+        let _link = hub.attach(7, SCREEN, SCREEN, frames);
+        let overdue = Instant::now();
+
+        let (_sent, written) = hub
+            .send(7, SCREEN, "tools/call", None)
+            .await
+            .expect("queued");
+        let id = queue.recv().await.expect("task frame").id;
+        assert_eq!(
+            hub.carried(id, written, overdue).await,
+            Err(Fault::Unavailable)
+        );
+        assert!(hub.claim(id).is_none(), "the link must not write it");
+
+        // The link was first: whether it is written is still open.
+        for done in [true, false] {
+            let (_sent, written) = hub
+                .send(7, SCREEN, "tools/call", None)
+                .await
+                .expect("queued");
+            let id = queue.recv().await.expect("task frame").id;
+            let write = hub.claim(id).expect("still awaited");
+            let mut waiting = Box::pin(hub.carried(id, written, overdue));
+            tokio::select! {
+                biased;
+                early = &mut waiting => panic!("not written yet: {early:?}"),
+                () = time::sleep_until(overdue + Duration::from_millis(50)) => {}
+            }
+            let expected = if done {
+                write.send(()).expect("the caller waits");
+                Ok(())
+            } else {
+                drop(write);
+                Err(Fault::Unavailable)
+            };
+            assert_eq!(waiting.await, expected);
+        }
     }
 
     #[test]

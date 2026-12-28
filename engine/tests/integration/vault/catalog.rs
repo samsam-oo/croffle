@@ -368,7 +368,7 @@ async fn reply(
     .await;
 }
 
-async fn answer(
+pub(super) async fn answer(
     link: &mut Node,
     expected: Value,
     data: Vec<u8>,
@@ -515,7 +515,7 @@ async fn paired_edit_requires_current_authority_and_private_node_confirmation() 
     client.finish().await;
 }
 
-async fn reader(setup: &Setup, bots: &[i64]) -> (i64, Node, Value) {
+pub(super) async fn reader(setup: &Setup, bots: &[i64]) -> (i64, Node, Value) {
     let (node, link) = connect(setup.pool(), setup.harness.addr()).await;
     wait_for_reader(node, true, async || device(setup, VAULT, None).await).await;
     let create = json!({"op":"save_provider", "epoch":0, "provider":{
