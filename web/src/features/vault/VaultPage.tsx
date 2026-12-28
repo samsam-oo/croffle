@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { Plus, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -485,18 +485,34 @@ export function VaultPage({
       >
         {data.items.length > 0 && (
           <SettingsGroup layout="list">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div
+              className="
+                relative flex min-w-0 items-stretch rounded-lg
+                vault-item-filters bg-input
+              "
+            >
               <LiveSearchInput
-                className="flex-1 basis-1/2 vault-fields"
+                className="
+                  flex-1 bg-transparent pr-1 pl-8
+                  focus-visible:relative
+                "
                 aria-label="Search Vault"
-                placeholder="Name or website"
+                placeholder="Search"
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);
                 }}
               />
+              <Search
+                aria-hidden="true"
+                className="
+                  pointer-events-none absolute left-2 size-4 self-center
+                  text-muted-foreground
+                "
+              />
               <SettingsSelect
                 aria-label="Item category"
+                mobileField
                 options={categories}
                 value={category}
                 onValueChange={setCategory}

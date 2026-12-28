@@ -616,6 +616,24 @@
   }
 }
 
+@layer utilities {
+  #vault-items h4 {
+    padding-inline-start: 0;
+  }
+}
+
+@utility vault-item-filters {
+  & [data-slot="settings-select"] {
+    padding-inline: calc(var(--spacing) * 2);
+    background-color: var(--secondary);
+
+    &:hover,
+    &[aria-expanded="true"] {
+      background-color: var(--accent);
+    }
+  }
+}
+
 /* Vault searches stand alone; editors group their fields under a form. */
 @utility vault-fields {
   &:is([data-slot="input"], [data-slot="textarea"]),
