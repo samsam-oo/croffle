@@ -9,7 +9,7 @@ use croffle_provider::{Browse, Choice, Listing};
 use futures_util::{StreamExt, stream};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use super::{Field, Item, MAX_ITEMS, Values, access, catalog, providers, store};
+use super::{Field, Item, MAX_ITEMS, Values, access, catalog, providers, store, trust};
 use crate::{Fault, nodes::Hub};
 
 #[derive(Default)]
@@ -28,6 +28,13 @@ pub(crate) struct Login {
     locator: String,
     title: String,
     username: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Paired,
+    SoleMatch,
+    Trusted(&'a trust::Site),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,8 +129,9 @@ pub(crate) async fn logins(
     .await
 }
 
-/// Private, interactive discovery only. Load saved revisions after the
-/// external calls, so a slow reader cannot keep a revoked saved choice alive.
+/// Private discovery for the paired picker or a destination's existing trust.
+/// Load saved revisions after the external calls, so a slow reader cannot
+/// keep a revoked saved choice alive.
 pub(crate) async fn other_logins(
     pool: &PgPool,
     nodes: &Hub,
@@ -293,15 +301,30 @@ impl Login {
         Ok(())
     }
 
-    fn lookup(&self, automatic: bool) -> Result<&Browse, Fault> {
-        if automatic && matches!(self.lookup.as_ref(), Browse::OtherLogins { .. }) {
+    /// Only the Vault's trust registry needs the private, versioned locator.
+    pub(super) fn trust_identity(&self) -> Result<(&str, &str, &str, Option<&str>), Fault> {
+        let Browse::OtherLogins { origin } = self.lookup.as_ref() else {
             return Err(Fault::Forbidden);
-        }
-        Ok(&self.lookup)
+        };
+        Ok((origin, &self.locator, &self.title, self.username.as_deref()))
     }
 
-    fn confirm(&self, listing: Listing, automatic: bool) -> Result<(), Fault> {
-        if automatic && listing.entries.len() != 1 {
+    fn lookup(&self, bot: i64, selection: Selection<'_>) -> Result<&Browse, Fault> {
+        let query = self.lookup.as_ref();
+        match (selection, query) {
+            (Selection::Paired, _) | (Selection::SoleMatch, Browse::Logins { .. }) => Ok(query),
+            (Selection::Trusted(site), Browse::OtherLogins { origin })
+                if site.bot == bot && site.origin == *origin && site.matches_live(self) =>
+            {
+                Ok(query)
+            }
+            _ => Err(Fault::Forbidden),
+        }
+    }
+
+    fn confirm(&self, listing: Listing, selection: Selection<'_>) -> Result<(), Fault> {
+        // Unrelated logins in OtherLogins are not candidates for this site.
+        if matches!(selection, Selection::SoleMatch) && listing.entries.len() != 1 {
             return Err(Fault::Conflict);
         }
         if listing.entries.iter().any(|row| {
@@ -322,14 +345,45 @@ impl Login {
         bot: i64,
         automatic: bool,
     ) -> Result<Values, Fault> {
+        let selection = if automatic {
+            Selection::SoleMatch
+        } else {
+            Selection::Paired
+        };
+        self.read(pool, nodes, (device, epoch), bot, selection)
+            .await
+    }
+
+    /// The caller checks uniqueness across exact and trusted choices and
+    /// pins the trust record alongside the provider at dispatch.
+    pub(crate) async fn resolve_trusted(
+        &self,
+        pool: &PgPool,
+        nodes: &Hub,
+        device_epoch: (i64, i64),
+        bot: i64,
+        site: &trust::Site,
+    ) -> Result<Values, Fault> {
+        self.read(pool, nodes, device_epoch, bot, Selection::Trusted(site))
+            .await
+    }
+
+    async fn read(
+        &self,
+        pool: &PgPool,
+        nodes: &Hub,
+        (device, epoch): (i64, i64),
+        bot: i64,
+        selection: Selection<'_>,
+    ) -> Result<Values, Fault> {
         let revision = self.revision(bot)?;
         let fields = &self.item.fields;
         if fields.is_empty() {
             return Err(Fault::Forbidden);
         }
-        let query = self.lookup(automatic)?;
+        let query = self.lookup(bot, selection)?;
         let list = || providers::browse(pool, nodes, device, epoch, Some(bot), revision, query);
-        self.confirm(list().await?, automatic)?;
+        self.confirm(list().await?, selection)?;
         // The validated locator is vault ID / item ID / positive version.
         let (vault, rest) = self.locator.split_once('/').ok_or(Fault::Unavailable)?;
         let (item, _) = rest.split_once('/').ok_or(Fault::Unavailable)?;
@@ -379,7 +433,7 @@ impl Login {
         drop(config);
         // A reference names a field, not a version. Discard all values if
         // the Login changed or left the chosen site scope during the reads.
-        self.confirm(list().await?, automatic)?;
+        self.confirm(list().await?, selection)?;
         Ok(selected)
     }
 }

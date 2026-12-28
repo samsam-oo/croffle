@@ -311,13 +311,85 @@ fn live_choices_cannot_be_named_by_the_bot_or_replayed_on_another_card() {
     }
 }
 
+fn other_item(id: &str) -> Item {
+    Item {
+        id: id.into(),
+        name: "Account".into(),
+        fields: form("password", false).fields,
+        origin: "https://accounts.example.com".into(),
+        approval: "auto".into(),
+        bots: vec![CALLER.bot],
+        expires_at: None,
+        provider: None,
+    }
+}
+
+fn listed(item: Item) -> OtherLogins {
+    OtherLogins {
+        device: 5,
+        saved: HashMap::from([(item.id.clone(), item)]),
+        live: vec![],
+    }
+}
+
+#[test]
+fn trust_comes_only_from_a_listed_login_that_is_already_automatic() {
+    let form = form("password", false);
+    let id = "0123456789abcdef0123456789abcdef";
+    let choices = listed(other_item(id));
+    let selection = choices.select(5, id.into()).expect("listed");
+    let site = choices.trust(&selection, &form).expect("trust");
+    assert!(site.matches_saved(&other_item(id)));
+    assert!(matches!(
+        choices.trust(&Selection::Saved(id.into()), &form),
+        Err(Fault::Invalid)
+    ));
+
+    let mut ask = other_item(id);
+    ask.approval = "ask".into();
+    let choices = listed(ask);
+    let selection = choices.select(5, id.into()).expect("one-time use");
+    assert!(choices.trust(&selection, &form).is_err());
+}
+
+#[test]
+fn trusted_use_needs_a_complete_list_with_the_same_automatic_revision() {
+    let form = form("password", false);
+    let bound = |input_type: &str| {
+        bind(
+            &form,
+            json!([{"form":0, "target":"login", "type":input_type}]),
+            json!([]),
+        )
+    };
+    let password = bound("password");
+    let id = "0123456789abcdef0123456789abcdef";
+    let other = "fedcba9876543210fedcba9876543210";
+    let site = Site::saved(&other_item(id), CALLER.bot, ORIGIN).expect("trust");
+    let choose = |saved, unavailable, bound: &FormBinding| {
+        let live = vault::Logins {
+            entries: vec![],
+            unavailable,
+        };
+        form.trusted_login(&site, saved, live, bound)
+    };
+    // Other untrusted accounts neither win nor block the trusted one.
+    assert!(matches!(
+        choose(vec![other_item(other), other_item(id)], false, &password),
+        Some(Selection::OtherSaved { id: chosen, origin })
+            if chosen == id && origin == "https://accounts.example.com"
+    ));
+    assert!(choose(vec![other_item(id)], true, &password).is_none());
+    assert!(choose(vec![other_item(other)], false, &password).is_none());
+    assert!(choose(vec![other_item(id)], false, &bound("text")).is_none());
+    let mut ask = other_item(id);
+    ask.approval = "ask".into();
+    assert!(choose(vec![ask], false, &password).is_none());
+}
+
 #[test]
 fn only_the_listing_device_can_approve_the_issued_saved_revision_at_its_original_origin() {
-    let listed = OtherLogins {
-        device: 5,
-        saved: HashMap::from([("other".into(), "https://accounts.example.com".into())]),
-        live: vec![],
-    };
+    let listed = listed(other_item("other"));
     for (device, id) in [(CALLER.device, "other"), (5, "exact"), (5, "op:other-card")] {
         assert!(matches!(
             listed.select(device, id.into()),
@@ -368,6 +440,7 @@ fn alternate_search_and_confirmation_are_not_model_operations() {
         json!({"op":"other_logins","origin":ORIGIN}),
         json!({"op":"search","origin":ORIGIN,"choose_login":true}),
         json!({"op":"request","origin":ORIGIN,"title":"Login","fields":[],"other_site":ORIGIN}),
+        json!({"op":"request","origin":ORIGIN,"title":"Login","fields":[],"trust_site":true}),
         json!({"op":"request","origin":ORIGIN,"title":"Login","fields":[],"choose_login":null}),
     ] {
         assert!(serde_json::from_value::<Action>(body).is_err());
@@ -468,6 +541,10 @@ fn duplicate_value_keys_and_cancel_with_payload_are_not_decisions() {
         r#"{"action":"submit","id":"request","direct":false,"direct":true}"#,
         r#"{"action":"submit","id":"request","other_site":null}"#,
         r#"{"action":"submit","id":"request","other_site":true}"#,
+        r#"{"action":"submit","id":"request","trust_site":null}"#,
+        r#"{"action":"submit","id":"request","trust_site":"true"}"#,
+        r#"{"action":"cancel","id":"request","trust_site":true}"#,
+        r#"{"action":"other_logins","id":"request","trust_site":true}"#,
         r#"{"action":"other_logins","id":"request","query":null}"#,
         r#"{"action":"other_logins","id":"request","item_id":"other"}"#,
         r#"{"action":"other_logins","id":"request","origin":"https://example.com"}"#,

@@ -24,6 +24,7 @@ use crate::config::ApprovalMode;
 use crate::documents::Unique;
 use crate::http::{self, AppState};
 use crate::settings::{self, present};
+use crate::vault::trust::{self, Site};
 use crate::vault::{self, Field, Item, Values};
 use crate::{Fault, api, documents, guard};
 
@@ -311,7 +312,7 @@ impl Form {
         context: &Context<'_>,
         logins: &mut vault::Logins,
         bound: &FormBinding,
-    ) -> Result<Option<Selection>, Fault> {
+    ) -> Result<Option<(Selection, Permission)>, Fault> {
         if !bound.compatible
             || logins.unavailable
             || logins.entries.len() > 1
@@ -319,8 +320,31 @@ impl Form {
         {
             return Ok(None);
         }
+        let caller = self.caller;
+        let mut sites = trust::for_origin(context.pool, caller.bot, &self.origin).await?;
         let mut saved = self.items(context.pool).await?;
-        Ok(match (saved.len(), logins.entries.len()) {
+        if let Some(site) = sites.pop() {
+            // A second record is either another account or stale. Neither
+            // it nor an exact match may be chosen over the trusted login.
+            // Settle that before asking readers for other sites' logins.
+            if !sites.is_empty() || !saved.is_empty() || !logins.entries.is_empty() {
+                return Ok(None);
+            }
+            let (saved, live) = vault::other_logins(
+                context.pool,
+                context.nodes,
+                (caller.device, caller.epoch),
+                caller.bot,
+                &self.origin,
+                &self.fields,
+                "",
+            )
+            .await?;
+            return Ok(self
+                .trusted_login(&site, saved, live, bound)
+                .map(|selection| (selection, Permission::Trusted(Box::new(site)))));
+        }
+        let selection = match (saved.len(), logins.entries.len()) {
             (1, 0) => saved
                 .pop()
                 .filter(|item| self.automatic_saved(item, bound))
@@ -330,7 +354,34 @@ impl Form {
                 .pop()
                 .map(|login| Selection::Login(Box::new(login))),
             _ => None,
-        })
+        };
+        Ok(selection.map(|selection| (selection, Permission::Automatic(Source::User))))
+    }
+
+    /// The one current login the record still names, from a complete list.
+    fn trusted_login(
+        &self,
+        site: &Site,
+        mut saved: Vec<Item>,
+        mut live: vault::Logins,
+        bound: &FormBinding,
+    ) -> Option<Selection> {
+        if live.unavailable {
+            return None;
+        }
+        saved.retain(|item| site.matches_saved(item));
+        live.entries.retain(|login| site.matches_live(login));
+        match (saved.len(), live.entries.len()) {
+            (1, 0) => saved
+                .pop()
+                .filter(|item| self.automatic_saved(item, bound))
+                .map(|Item { id, origin, .. }| Selection::OtherSaved { id, origin }),
+            (0, 1) => live
+                .entries
+                .pop()
+                .map(|login| Selection::Login(Box::new(login))),
+            _ => None,
+        }
     }
 
     async fn items(&self, pool: &PgPool) -> Result<Vec<Item>, Fault> {
@@ -374,7 +425,13 @@ enum Decision {
 
 enum Permission {
     Automatic(Source),
-    Interactive(Instant),
+    /// Earlier consent to use one login from another site at this origin.
+    Trusted(Box<Site>),
+    Interactive {
+        deadline: Instant,
+        /// Set only by a paired device's separate choice to trust the site.
+        remember: Option<Box<Site>>,
+    },
 }
 
 struct Submission {
@@ -413,6 +470,8 @@ enum Answer {
         direct: Option<bool>,
         #[serde(default, deserialize_with = "present")]
         other_site: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        trust_site: Option<bool>,
     },
 }
 
@@ -444,10 +503,10 @@ impl Form {
 }
 
 /// Only the device that opened the latest list can use it. Keep the original
-/// saved origin with its immutable revision, never take it from the client.
+/// saved metadata with its immutable revision, never take it from the client.
 struct OtherLogins {
     device: i64,
-    saved: HashMap<String, String>,
+    saved: HashMap<String, Item>,
     live: Vec<vault::Login>,
 }
 
@@ -459,8 +518,22 @@ impl OtherLogins {
         if live_id(&id) {
             return Selection::login(&self.live, &id);
         }
-        let origin = self.saved.get(&id).ok_or(Fault::Invalid)?.clone();
+        let origin = self.saved.get(&id).ok_or(Fault::Invalid)?.origin.clone();
         Ok(Selection::OtherSaved { id, origin })
+    }
+
+    /// Derive the record from the listed login. Refuses a saved item that
+    /// still asks each time: trusting a site never changes its approval.
+    fn trust(&self, selection: &Selection, form: &Form) -> Result<Site, Fault> {
+        let bot = form.caller.bot;
+        match selection {
+            Selection::OtherSaved { id, .. } => {
+                let item = self.saved.get(id).ok_or(Fault::Invalid)?;
+                Site::saved(item, bot, &form.origin)
+            }
+            Selection::Login(login) => Site::live(login, bot, &form.origin),
+            Selection::Saved(_) => Err(Fault::Invalid),
+        }
     }
 }
 
@@ -767,7 +840,7 @@ async fn other_logins(
             .items
             .saved
             .into_iter()
-            .map(|item| (item.id, item.origin))
+            .map(|item| (item.id.clone(), item))
             .collect(),
         live: logins.entries,
     });
@@ -805,19 +878,27 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                 once,
                 direct,
                 other_site,
+                trust_site,
                 ..
             } => {
-                if direct != (!card.direct.is_empty()).then_some(true) {
+                if direct != (!card.direct.is_empty()).then_some(true)
+                    || trust_site.is_some_and(|trust| !trust || other_site.is_none())
+                {
                     return Err(Fault::Invalid);
                 }
                 let form = &card.form;
+                let mut remember = None;
                 let decision = if let Some(destination) = other_site {
                     if destination != form.origin || !once || save || values.is_some() {
                         return Err(Fault::Invalid);
                     }
                     choices = card.other_choices()?;
                     let listed = choices.as_ref().ok_or(Fault::Invalid)?;
-                    Decision::Use(listed.select(device, item_id.ok_or(Fault::Invalid)?)?)
+                    let selection = listed.select(device, item_id.ok_or(Fault::Invalid)?)?;
+                    if trust_site.is_some() {
+                        remember = Some(Box::new(listed.trust(&selection, form)?));
+                    }
+                    Decision::Use(selection)
                 } else {
                     form.decision(&card.logins.entries, values, item_id, save, once)?
                 };
@@ -833,7 +914,10 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                 Reply::Submit(Submission {
                     device,
                     decision,
-                    permission: Permission::Interactive(card.deadline),
+                    permission: Permission::Interactive {
+                        deadline: card.deadline,
+                        remember,
+                    },
                 })
             }
         };
@@ -1005,7 +1089,8 @@ async fn submit(
     let bot = context.bot;
     let expected = match &permission {
         Permission::Automatic(source) => *source,
-        Permission::Interactive(deadline) => {
+        Permission::Trusted(_) => Source::User,
+        Permission::Interactive { deadline, .. } => {
             if Instant::now() >= *deadline {
                 return Err(Fault::Conflict);
             }
@@ -1015,28 +1100,34 @@ async fn submit(
     if form.caller.live(pool, device).await? != expected {
         return Err(Fault::Forbidden);
     }
-    let automatic = matches!(permission, Permission::Automatic(_));
+    let automatic = !matches!(permission, Permission::Interactive { .. });
+    let trusted = match &permission {
+        Permission::Trusted(site) => Some(site),
+        _ => None,
+    };
     let (mut values, save, item) = match decision {
         Decision::Enter { values, save } => (values, save, None),
         Decision::Use(selection) => {
             if !context.nodes.default_browser().await {
                 return Err(Fault::Unavailable);
             }
-            // Only the approved lookup can use the saved item's own origin.
-            // Browser dispatch and activity always use the bound destination.
+            // Only an approved or trusted lookup can use the saved item's own
+            // origin. Browser dispatch and activity use the bound destination.
             let lookup_origin = match &selection {
-                Selection::OtherSaved { .. } if automatic => return Err(Fault::Forbidden),
+                Selection::OtherSaved { .. } if automatic && trusted.is_none() => {
+                    return Err(Fault::Forbidden);
+                }
                 Selection::OtherSaved { origin, .. } => origin,
                 _ => &form.origin,
             };
             let values = match &selection {
-                Selection::Saved(id) if automatic => Values(
+                Selection::Saved(id) | Selection::OtherSaved { id, .. } if automatic => Values(
                     vault::resolve_auto(
                         pool,
                         context.nodes,
                         (device, form.caller.epoch),
                         bot,
-                        &form.origin,
+                        lookup_origin,
                         id,
                         &form.fields,
                     )
@@ -1055,18 +1146,31 @@ async fn submit(
                     .await?,
                 ),
                 Selection::Login(_) if expected != Source::User => return Err(Fault::Forbidden),
-                Selection::Login(login) => {
-                    login
-                        .resolve(
-                            pool,
-                            context.nodes,
-                            device,
-                            form.caller.epoch,
-                            bot,
-                            automatic,
-                        )
-                        .await?
-                }
+                Selection::Login(login) => match trusted {
+                    Some(site) => {
+                        login
+                            .resolve_trusted(
+                                pool,
+                                context.nodes,
+                                (device, form.caller.epoch),
+                                bot,
+                                site,
+                            )
+                            .await?
+                    }
+                    None => {
+                        login
+                            .resolve(
+                                pool,
+                                context.nodes,
+                                device,
+                                form.caller.epoch,
+                                bot,
+                                automatic,
+                            )
+                            .await?
+                    }
+                },
             };
             values.check(&form.fields, vault::MAX_TOTAL)?;
             (values, false, Some(selection))
@@ -1109,6 +1213,24 @@ async fn submit(
         None => None,
     };
     vault::require_unlocked(&mut tx, form.caller.epoch).await?;
+    // The trust lock comes after devices, Vault and control, before activity.
+    match &permission {
+        // A login added since selection makes the trusted one ambiguous.
+        Permission::Trusted(site) => {
+            trust::require_no_exact(&mut tx, bot, &form.origin, &form.fields).await?;
+            site.recheck(&mut tx).await?;
+        }
+        // Commits with the dispatch below, only once the browser has it.
+        Permission::Interactive {
+            remember: Some(site),
+            ..
+        } => site.remember(&mut tx).await?,
+        // Likewise, trust granted since selection competes with a sole match.
+        Permission::Automatic(_) if form.item_id.is_none() => {
+            trust::recheck_empty(&mut tx, bot, &form.origin).await?;
+        }
+        Permission::Automatic(_) | Permission::Interactive { remember: None, .. } => {}
+    }
     // Roll back the use alert if the turn ended, the grant expired or
     // the browser couldn't accept the request.
     let position = vault::dispatch(&mut tx, bot, &form.origin, automatic).await?;
@@ -1116,7 +1238,7 @@ async fn submit(
         return Err(Fault::Forbidden);
     }
     vault::check_expiry(expires_at)?;
-    if let Permission::Interactive(deadline) = &permission
+    if let Permission::Interactive { deadline, .. } = &permission
         && Instant::now() >= *deadline
     {
         return Err(Fault::Conflict);
@@ -1184,7 +1306,7 @@ async fn request(
         && form.automatic_saved(&item, &bound)
         && can_auto(context).await?
     {
-        Some(Selection::Saved(item.id))
+        Some((Selection::Saved(item.id), Permission::Automatic(source)))
     } else {
         None
     };
@@ -1213,10 +1335,10 @@ async fn request(
         }
     }
     let submission = match auto {
-        Some(selection) => Submission {
+        Some((selection, permission)) => Submission {
             device: context.device,
             decision: Decision::Use(selection),
-            permission: Permission::Automatic(source),
+            permission,
         },
         None => {
             let pending = context.events.secret_input();

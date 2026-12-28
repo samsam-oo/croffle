@@ -23,6 +23,7 @@ mod keys;
 mod logins;
 pub(crate) mod providers;
 mod store;
+pub(crate) mod trust;
 mod values;
 
 pub(crate) use access::{check_expiry, eligible, permitted, recheck, resolve, resolve_auto};
@@ -118,6 +119,7 @@ struct Overview {
     items: Vec<Item>,
     providers: Vec<Provider>,
     available: Vec<providers::Available>,
+    trusted_sites: Vec<trust::Site>,
     activity: Vec<Activity>,
 }
 
@@ -156,6 +158,9 @@ enum Op {
         edit: Edit,
     },
     DeleteProvider {
+        id: String,
+    },
+    RevokeTrustedSite {
         id: String,
     },
 }
@@ -289,6 +294,9 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
         }
     }
     files.sweep(&referenced);
+    // Unlike grants, keep records that no longer match anything, even for
+    // a deleted bot: the user must be able to see and revoke them.
+    let trusted_sites = trust::list(&mut tx).await?;
     let activity = sqlx::query_as(
         "SELECT at, bot, origin, outcome FROM croffle.vault_activity ORDER BY position DESC LIMIT 100",
     ).fetch_all(&mut *tx).await?;
@@ -312,6 +320,7 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
         items,
         providers,
         available: readers.available(),
+        trusted_sites,
         activity,
     })
 }
@@ -458,6 +467,7 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
                 .delete("item", &id)
                 .await
         }
+        Op::RevokeTrustedSite { id } => trust::revoke(&state.pool, device, &id).await,
     }?;
     Ok(None)
 }

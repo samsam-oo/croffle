@@ -102,14 +102,24 @@ pub(crate) async fn eligible(
     origin: &str,
     epoch: i64,
 ) -> Result<Vec<Item>, Fault> {
-    validate_origin(origin)?;
     let mut tx = pool.begin().await?;
     super::require_unlocked(&mut tx, epoch).await?;
+    let items = eligible_in(&mut tx, bot, origin).await?;
+    tx.commit().await?;
+    Ok(items)
+}
+
+/// Reuse the caller's Vault lock when checking for a new exact match at dispatch.
+pub(super) async fn eligible_in(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    origin: &str,
+) -> Result<Vec<Item>, Fault> {
+    validate_origin(origin)?;
     let rows: Vec<Candidate> = sqlx::query_as(
         "SELECT i.public_id, i.metadata, i.provider_id, i.provider_metadata AS provider FROM croffle.vault_index i \
          WHERE i.kind = 'item' AND i.metadata::jsonb ->> 'origin' = $1 ORDER BY i.created_at, i.id",
-    ).bind(origin).fetch_all(&mut *tx).await?;
-    tx.commit().await?;
+    ).bind(origin).fetch_all(&mut **tx).await?;
     let at = now()?;
     let mut items = Vec::new();
     for row in rows {
@@ -120,9 +130,9 @@ pub(crate) async fn eligible(
     Ok(items)
 }
 
-// A different site can be offered to the paired user, never to ordinary
-// search or automatic selection. Preserve the site's original grant and
-// public revision: resolution still has to pass the exact-origin check.
+// A different site is eligible only for the paired picker or a matching
+// trust record, never for ordinary search. Preserve the original grant
+// and public revision: resolution still checks the saved origin.
 pub(super) fn other_granted(
     item: Item,
     provider: Option<&Provider>,

@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "trusted_sites.rs"]
+mod trusted_sites;
+
 const OTHER: &str = "https://accounts.example.org";
 
 fn browse_others(form: &Form) -> Value {

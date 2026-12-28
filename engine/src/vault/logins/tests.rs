@@ -182,7 +182,7 @@ fn choice(item: &str, version: u64, title: &str) -> Choice {
 
 fn connection(kind: &str) -> catalog::Connection {
     catalog::Connection {
-        id: "revision".into(),
+        id: "a".repeat(32),
         name: "Work".into(),
         kind: kind.into(),
     }
@@ -200,7 +200,7 @@ fn exact_login(choice: Choice, kind: &str, fields: &[Field]) -> Login {
 }
 
 #[test]
-fn other_sites_remain_interactive_and_pin_the_destination_privately() {
+fn other_sites_require_consent_and_pin_the_destination_privately() {
     let fields = [field("pass", "password")];
     let mut logins = Logins::default();
     let lookup = Arc::new(Browse::OtherLogins {
@@ -231,9 +231,12 @@ fn other_sites_remain_interactive_and_pin_the_destination_privately() {
     assert_eq!(logins.entries.len(), MAX_ITEMS as usize);
     let login = &logins.entries[0];
     assert!(login.item.origin.is_empty());
-    assert!(matches!(login.lookup(true), Err(Fault::Forbidden)));
+    assert!(matches!(
+        login.lookup(7, Selection::SoleMatch),
+        Err(Fault::Forbidden)
+    ));
     assert!(
-        matches!(login.lookup(false), Ok(Browse::OtherLogins { origin }) if origin == "https://example.com")
+        matches!(login.lookup(7, Selection::Paired), Ok(Browse::OtherLogins { origin }) if origin == "https://example.com")
     );
     let same = "0".repeat(26);
     assert_eq!(
@@ -241,7 +244,7 @@ fn other_sites_remain_interactive_and_pin_the_destination_privately() {
             Listing {
                 entries: vec![choice(&same, 3, "Example")]
             },
-            false
+            Selection::Paired
         ),
         Ok(())
     );
@@ -250,10 +253,63 @@ fn other_sites_remain_interactive_and_pin_the_destination_privately() {
             Listing {
                 entries: vec![choice(&same, 4, "Example")]
             },
-            false
+            Selection::Paired
         ),
         Err(Fault::Conflict)
     );
+}
+
+#[test]
+fn trusted_lookup_requires_the_same_bot_destination_and_versioned_account() {
+    let origin = "https://example.com";
+    let fields = [field("pass", "password")];
+    let discover = |origin: &str, row| {
+        let mut logins = Logins::default();
+        let lookup = Arc::new(Browse::OtherLogins {
+            origin: origin.into(),
+        });
+        logins
+            .add(row, &connection("op"), &lookup, 7, &fields, "")
+            .expect("add");
+        logins.entries.pop().expect("login")
+    };
+    let approved = discover(origin, choice(ITEM, 3, "Example"));
+    let site = trust::Site::live(&approved, 7, origin).expect("trust");
+    let trusted = Selection::Trusted(&site);
+    let mut login = discover(origin, choice(ITEM, 3, "Example"));
+    assert!(matches!(
+        login.lookup(7, trusted),
+        Ok(Browse::OtherLogins { .. })
+    ));
+    assert_eq!(
+        login.confirm(
+            Listing {
+                entries: vec![choice(VAULT, 1, "Other"), choice(ITEM, 3, "Example")]
+            },
+            trusted
+        ),
+        Ok(())
+    );
+    assert!(matches!(login.lookup(8, trusted), Err(Fault::Forbidden)));
+    login.item.provider = Some("b".repeat(32));
+    let row = || choice(ITEM, 3, "Example");
+    for changed in [
+        login,
+        exact_login(row(), "op", &fields),
+        discover("https://example.com:8443", row()),
+        discover(origin, choice(VAULT, 3, "Example")),
+        discover(origin, choice(ITEM, 4, "Example")),
+        discover(origin, choice(ITEM, 3, "Renamed")),
+        discover(
+            origin,
+            Choice {
+                username: None,
+                ..row()
+            },
+        ),
+    ] {
+        assert!(matches!(changed.lookup(7, trusted), Err(Fault::Forbidden)));
+    }
 }
 
 #[test]
@@ -281,8 +337,8 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
     assert_eq!(login.item.name, "Example · alex@example.com");
     assert!(!crate::vault::permitted(&login.item, &fields, true));
     assert_eq!(login.revision(8), Err(Fault::Forbidden));
-    for automatic in [false, true] {
-        let confirm = |entries| login.confirm(Listing { entries }, automatic);
+    for selection in [Selection::Paired, Selection::SoleMatch] {
+        let confirm = |entries| login.confirm(Listing { entries }, selection);
         assert_eq!(confirm(vec![choice(ITEM, 3, "Example")]), Ok(()));
         assert_eq!(confirm(vec![]), Err(Fault::Conflict));
         for other in [
@@ -299,7 +355,7 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
         let multiple = vec![choice(VAULT, 1, "Other"), choice(ITEM, 3, "Example")];
         assert_eq!(
             confirm(multiple),
-            if automatic {
+            if matches!(selection, Selection::SoleMatch) {
                 Err(Fault::Conflict)
             } else {
                 Ok(())
