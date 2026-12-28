@@ -220,6 +220,26 @@ fn an_edit_must_explicitly_keep_or_clear_expiry_and_provider() {
     assert_eq!(validate_item(&entry), Err(Fault::Invalid));
 }
 
+#[test]
+fn provider_edits_cannot_be_smuggled_into_browse_requests() {
+    use serde_json::json;
+
+    let edit = json!({
+        "vault": "a".repeat(26), "item": "b".repeat(26), "version": 1,
+        "no_passkey": true, "title": "New title", "values": {}
+    });
+    let mut request = json!({
+        "op": "browse_provider", "epoch": 1, "id": "c".repeat(32),
+        "browse": {"action": "vaults", "edit": edit}
+    });
+    assert!(serde_json::from_value::<Op>(request.clone()).is_err());
+    request["browse"] = json!({"action": "vaults"});
+    request["edit"] = edit;
+    assert!(serde_json::from_value::<Op>(request.clone()).is_err());
+    request["op"] = json!("edit_provider_item");
+    assert!(serde_json::from_value::<Op>(request).is_err());
+}
+
 #[tokio::test]
 async fn member_readers_cannot_borrow_another_workspaces_authority() {
     use crate::accounts::{Accounts, Registry};

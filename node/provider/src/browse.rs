@@ -1,7 +1,8 @@
 //! Live password manager metadata. Only the one-shot worker parses CLI output.
-//! Never copy item values, OTPs or CLI-provided references into listings.
+//! Only a Login's verified username may cross this boundary as a field value.
 
 pub(super) mod dashlane;
+mod identity;
 
 use std::collections::HashSet;
 use std::marker::PhantomData;
@@ -15,7 +16,7 @@ use super::{Config, command, component};
 
 // Serde structs ordinarily accept positional arrays. Require named fields,
 // including inside the CLI's arrays, so no position can become a label.
-struct Object<T>(T);
+pub(super) struct Object<T>(pub(super) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
@@ -83,7 +84,7 @@ impl TryFrom<Object<Query>> for Browse {
 
 // op accepts names, share links and '-' as well as IDs. Only its 26-character
 // object IDs may enter argv, never a title or an option supplied by a caller.
-fn object_id(id: &str) -> bool {
+pub(super) fn object_id(id: &str) -> bool {
     id.len() == 26 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
@@ -171,14 +172,54 @@ pub struct Choice {
         skip_serializing_if = "Option::is_none"
     )]
     pub kind: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub username: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub version: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub editable: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub website_editable: Option<bool>,
 }
 
-fn label(text: &str) -> bool {
+pub(super) fn label(text: &str) -> bool {
     text.len() <= 512
         && !text.trim().is_empty()
         && !text.chars().any(|c| {
             c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
+}
+
+pub(super) fn username(text: &str) -> bool {
+    label(text) && !text.contains("://") && !text.trim_start().starts_with("ops_")
+}
+
+pub(super) fn version(number: u64) -> bool {
+    (1..=9_007_199_254_740_991).contains(&number)
+}
+
+pub(super) fn field_id(id: &str) -> bool {
+    id.len() <= 512
+        && id.split_once('/').map_or_else(
+            || component(id),
+            |(section, field)| component(section) && component(field),
+        )
 }
 
 // This fixed projection is also the allowlist for private Dashlane references.
@@ -201,10 +242,9 @@ pub(super) fn dashlane_reference(reference: &str) -> Option<(&str, &str)> {
 fn dashlane_choice(item: &str, suffix: &str) -> Option<Choice> {
     let (id, label, kind) = dashlane_field(suffix)?;
     Some(Choice {
-        id: id.into(),
-        label: label.into(),
         reference: Some(format!("dl://{item}/{suffix}")),
         kind: Some(kind.into()),
+        ..Choice::named(id.into(), label.into())
     })
 }
 
@@ -217,12 +257,35 @@ impl Choice {
             label,
             reference: None,
             kind: None,
+            username: None,
+            version: None,
+            editable: None,
+            website_editable: None,
         }
     }
 
     // One result per object, even if a reader sends conflicting versions.
     fn key(&self, provider: &str, browse: &Browse) -> Option<&str> {
         if !label(&self.label)
+            || self.username.as_deref().is_some_and(|name| {
+                provider != "op"
+                    || !matches!(browse, Browse::Items { .. } | Browse::Logins { .. })
+                    || !username(name)
+            })
+            || self.version.is_some_and(|number| {
+                provider != "op" || !matches!(browse, Browse::Items { .. }) || !version(number)
+            })
+            || self
+                .website_editable
+                .is_some_and(|yes| !yes || self.version.is_none())
+            || self.editable.is_some_and(|yes| {
+                !yes || provider != "op"
+                    || !matches!(browse, Browse::Fields { .. })
+                    || !matches!(
+                        self.kind.as_deref(),
+                        Some("text" | "email" | "password" | "concealed" | "url")
+                    )
+            })
             || (provider == "dcli"
                 && (self.label.contains("dl://") || self.label.contains("op://")))
         {
@@ -255,11 +318,7 @@ impl Choice {
                     "text" | "password" | "concealed" | "email" | "url" | "ssh_key" => "",
                     _ => return None,
                 };
-                id.len() <= 512
-                    && id.split_once('/').map_or_else(
-                        || component(id),
-                        |(section, field)| component(section) && component(field),
-                    )
+                field_id(id)
                     && reference
                         .strip_prefix("op://")
                         .and_then(|r| r.strip_suffix(suffix))
@@ -290,6 +349,7 @@ impl Listing {
         self.entries.iter().any(|row| {
             row.id.contains(needle)
                 || row.label.contains(needle)
+                || row.username.as_ref().is_some_and(|u| u.contains(needle))
                 || row.reference.as_ref().is_some_and(|r| r.contains(needle))
                 || row.kind.as_ref().is_some_and(|k| k.contains(needle))
         })
@@ -304,29 +364,9 @@ struct Vault {
     name: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Id {
     id: String,
-}
-
-#[derive(Deserialize)]
-struct Item {
-    id: String,
-    vault: Object<Id>,
-    title: String,
-}
-
-#[derive(Deserialize)]
-struct Login {
-    id: String,
-    vault: Object<Id>,
-    title: String,
-    version: NonZeroU64,
-    category: String,
-    // op excludes the archive by default and can omit state for active items.
-    #[serde(default, deserialize_with = "present")]
-    state: Option<String>,
-    urls: Option<Vec<Object<Website>>>,
 }
 
 #[derive(Deserialize)]
@@ -389,61 +429,46 @@ impl OpField {
             None => self.id,
         };
         let suffix = if kind == "otp" { OTP } else { "" };
+        let label = self
+            .label
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| id.clone());
         Some(Choice {
             reference: Some(format!("op://{vault}/{item}/{id}{suffix}")),
-            label: self
-                .label
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| id.clone()),
-            id,
             kind: Some(kind.into()),
+            editable: super::edit::editable(&self.kind).then_some(true),
+            ..Choice::named(id, label)
         })
     }
 }
 
-fn project(browse: &Browse, bytes: &[u8]) -> Option<Listing> {
+fn project(browse: &Browse, bytes: &[u8]) -> Option<(Listing, identity::Pending)> {
+    let mut pending = identity::Pending::default();
     let entries = match browse {
         Browse::Test | Browse::Vaults => {
             let vaults: Vec<Object<Vault>> = serde_json::from_slice(bytes).ok()?;
             if matches!(browse, Browse::Test) {
                 // Even an allowlisted reader can test authentication. No vault
                 // name or ID crosses the worker boundary for this operation.
-                return vaults
+                if !vaults
                     .iter()
                     .all(|Object(v)| object_id(&v.id) && label(&v.name))
-                    .then(|| Listing {
+                {
+                    return None;
+                }
+                return Some((
+                    Listing {
                         entries: Vec::new(),
-                    });
+                    },
+                    pending,
+                ));
             }
             vaults
                 .into_iter()
                 .map(|Object(v)| Choice::named(v.id, v.name))
                 .collect()
         }
-        Browse::Items { vault } => {
-            let items: Vec<Object<Item>> = serde_json::from_slice(bytes).ok()?;
-            items
-                .into_iter()
-                .map(|Object(i)| (i.vault.0.id == *vault).then_some(Choice::named(i.id, i.title)))
-                .collect::<Option<_>>()?
-        }
-        Browse::Logins { origin } => {
-            let origin = reqwest::Url::parse(origin).ok()?;
-            let items: Vec<Object<Login>> = serde_json::from_slice(bytes).ok()?;
-            items
-                .into_iter()
-                .filter(|Object(i)| {
-                    i.category == "LOGIN"
-                        && matches!(i.state.as_deref(), None | Some("ACTIVE"))
-                        && i.urls.as_ref().is_some_and(|urls| {
-                            urls.iter().any(|Object(site)| site.matches(&origin))
-                        })
-                })
-                .map(|Object(i)| {
-                    Choice::named(format!("{}/{}/{}", i.vault.0.id, i.id, i.version), i.title)
-                })
-                .collect()
-        }
+        Browse::Items { .. } | Browse::Logins { .. } => pending.inventory(browse, bytes)?,
         Browse::Fields { vault, item } => {
             let Object(details): Object<Details> = serde_json::from_slice(bytes).ok()?;
             if details.id != *item || details.vault.0.id != *vault {
@@ -464,10 +489,14 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<Listing> {
         }
     };
     let listing = Listing { entries };
-    listing.valid_for("op", browse).then_some(listing)
+    listing
+        .valid_for("op", browse)
+        .then_some((listing, pending))
 }
 
 pub(super) async fn discover_op(path: &Path, config: &Config, browse: &Browse) -> Option<Listing> {
+    // Leave time to return the validated inventory if optional enrichment stalls.
+    let deadline = tokio::time::Instant::now() + super::LIMIT - std::time::Duration::from_secs(1);
     let (mut cli, scratch) = command::isolated(path)?;
     command::op(&mut cli, scratch.path(), config.get("token")?);
     match browse {
@@ -478,7 +507,13 @@ pub(super) async fn discover_op(path: &Path, config: &Config, browse: &Browse) -
     }
     .arg("--format=json");
     let bytes = command::invoke(cli, &[], false).await?;
-    project(browse, &bytes)
+    let (mut listing, pending) = project(browse, &bytes)?;
+    drop(bytes);
+    if !pending.is_empty() {
+        let enrich = pending.enrich(path, config, &mut listing);
+        let _ = tokio::time::timeout_at(deadline, enrich).await;
+    }
+    Some(listing)
 }
 
 #[cfg(test)]
@@ -539,6 +574,7 @@ mod tests {
         let matches = |login: &serde_json::Value| {
             project(&request, json!([login]).to_string().as_bytes())
                 .expect("valid inventory")
+                .0
                 .entries
                 .len()
         };
@@ -784,6 +820,89 @@ mod tests {
     }
 
     #[test]
+    fn private_metadata_is_scoped_to_provider_row_and_action() {
+        let accepts = |kind: &str, browse: &Browse, row: serde_json::Value| {
+            serde_json::from_value::<Listing>(json!({"entries":[row]}))
+                .is_ok_and(|list| list.valid_for(kind, browse))
+        };
+        let items = Browse::Items {
+            vault: VAULT.into(),
+        };
+        let row = json!({"id":ITEM,"label":"Item"});
+        assert!(accepts("op", &items, row.clone()));
+        for (key, bad) in [
+            ("username", json!(null)),
+            ("username", json!("  ")),
+            ("username", json!("a".repeat(513))),
+            ("username", json!("bad\u{202e}name")),
+            ("username", json!("bad\nname")),
+            ("username", json!("ops_private")),
+            ("username", json!("dl://login/private")),
+            ("version", json!(null)),
+            ("version", json!(0)),
+            ("version", json!(9_007_199_254_740_992_u64)),
+            ("editable", json!(true)),
+            ("website_editable", json!(true)),
+        ] {
+            let mut invalid = row.clone();
+            invalid[key] = bad;
+            assert!(!accepts("op", &items, invalid));
+        }
+        let logins = Browse::Logins {
+            origin: ORIGIN.into(),
+        };
+        let id = format!("{VAULT}/{ITEM}/7");
+        assert!(accepts(
+            "op",
+            &logins,
+            json!({"id":id,"label":"A","username":"User"})
+        ));
+        assert!(!accepts(
+            "op",
+            &logins,
+            json!({"id":id,"label":"A","version":7})
+        ));
+        assert!(!accepts(
+            "op",
+            &Browse::Vaults,
+            json!({"id":VAULT,"label":"A","username":"User"})
+        ));
+        let dashlane = Browse::Items {
+            vault: DASHLANE.into(),
+        };
+        let id = "00000000-ABCD-4000-8000-000000000001";
+        assert!(!accepts(
+            "dcli",
+            &dashlane,
+            json!({"id":id,"label":"A","username":"User"})
+        ));
+        assert!(!accepts(
+            "dcli",
+            &dashlane,
+            json!({"id":id,"label":"A","version":7})
+        ));
+    }
+
+    #[test]
+    fn only_supported_replacements_are_advertised_even_for_shared_display_kinds() {
+        let fields = Browse::Fields {
+            vault: VAULT.into(),
+            item: ITEM.into(),
+        };
+        let details = json!({"id":ITEM,"vault":{"id":VAULT},"fields":[
+            {"id":"phone","type":"PHONE"},
+            {"id":"date","type":"DATE"},
+            {"id":"credit","type":"CREDIT_CARD_NUMBER"},
+            {"id":"pin","type":"CONCEALED","section":{"id":"extra"}}
+        ]});
+        let (list, _) = project(&fields, details.to_string().as_bytes()).expect("fields");
+        assert_eq!(list.entries[0].editable, Some(true));
+        assert!(list.entries[1].editable.is_none());
+        assert!(list.entries[2].editable.is_none());
+        assert_eq!(list.entries[3].editable, Some(true));
+    }
+
+    #[test]
     fn reject_malformed_or_misdirected_node_listings() {
         let fields = Browse::Fields {
             vault: VAULT.into(),
@@ -812,6 +931,8 @@ mod tests {
             json!([[code]]),
             json!({"entries":[code],"value":"private"}),
             json!({"entries":[code,code]}),
+            json!({"entries":[{"id":"code","label":"Code","kind":"otp","reference":reference,"editable":true}]}),
+            json!({"entries":[{"id":"code","label":"Code","kind":"otp","reference":reference,"username":"private"}]}),
             json!({"entries":[{"id":"code","label":"Code","kind":"otp","reference":reference,"value":"private"}]}),
             json!({"entries":[{"id":"code","label":"Code","kind":"otp","reference":format!("op://{VAULT}/{ITEM}/code")}]}),
             json!({"entries":[{"id":"code","label":"Code","kind":"text","reference":reference}]}),

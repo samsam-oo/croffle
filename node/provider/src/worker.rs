@@ -12,11 +12,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
-    Browse, Config, Entry, Field, Listing, MAX_VALUE, Reader, Registry, Setting, browse, builtin,
-    checked, command,
+    Browse, Choice, Config, Edit, Entry, Field, Listing, MAX_VALUE, Reader, Registry, Setting,
+    browse, builtin, checked, command,
 };
 
 pub const WORKER: &str = "--croffle-vault-reader";
+pub(super) const EDITED: &str = "edited";
 const PROFILE: &str = "CROFFLE_VAULT_READER_PROFILE";
 const MAX_REQUEST: usize = 120 * 1024;
 
@@ -66,6 +67,7 @@ struct Input<'a> {
 enum Action<'a> {
     Reference(&'a str),
     Browse(&'a Browse),
+    Edit(&'a Edit),
 }
 
 #[derive(Deserialize)]
@@ -78,6 +80,8 @@ pub(super) struct Request {
     pub(super) reference: Option<String>,
     #[serde(default, deserialize_with = "browse::present")]
     pub(super) browse: Option<Browse>,
+    #[serde(default, deserialize_with = "browse::present")]
+    pub(super) edit: Option<Edit>,
 }
 
 // Do not silently replace a credential when a request repeats a key.
@@ -116,9 +120,10 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Request> {
         return None;
     }
     let request: Request = serde_json::from_slice(bytes).ok()?;
-    match (&request.reference, &request.browse) {
-        (Some(_), None) => Some(request),
-        (None, Some(browse)) if browse.valid_for(&request.kind) => Some(request),
+    match (&request.reference, &request.browse, &request.edit) {
+        (Some(_), None, None) => Some(request),
+        (None, Some(browse), None) if browse.valid_for(&request.kind) => Some(request),
+        (None, None, Some(_)) if request.kind == "op" => Some(request),
         _ => None,
     }
 }
@@ -160,6 +165,9 @@ async fn exchange(
         })
         .ok()?,
     );
+    if request.len() > MAX_REQUEST {
+        return None;
+    }
     command::invoke(child, &request, true).await
 }
 
@@ -176,6 +184,48 @@ pub(super) async fn browse(entry: &Entry, config: &Config, browse: &Browse) -> O
     let listing: Listing = serde_json::from_slice(&response).ok()?;
     (listing.valid_for(&entry.schema.kind, browse) && !listing.contains(config.get("token")?))
         .then_some(listing)
+}
+
+pub(super) async fn edit(entry: &Entry, config: &Config, edit: &Edit) -> Option<()> {
+    let response = exchange(entry, config, Action::Edit(edit)).await?;
+    (response.as_slice() == EDITED.as_bytes()).then_some(())
+}
+
+// Losing a row can turn an ambiguous login into an apparent unique match.
+// On overflow only, measure the exact savings (including JSON escapes) in
+// the existing buffer. Each row is visited at most once per metadata tier.
+fn encode_listing(mut listing: Listing) -> Option<Zeroizing<Vec<u8>>> {
+    let mut bytes = Zeroizing::new(serde_json::to_vec(&listing).ok()?);
+    if bytes.len() <= MAX_VALUE {
+        return Some(bytes);
+    }
+    let mut excess = bytes.len() - MAX_VALUE;
+    let mut size = |row: &Choice| {
+        bytes.clear();
+        serde_json::to_writer(&mut *bytes, row).ok()?;
+        Some(bytes.len())
+    };
+    for edits in [true, false] {
+        for row in listing.entries.iter_mut().rev() {
+            if (edits && row.version.is_none()) || (!edits && row.username.is_none()) {
+                continue;
+            }
+            let before = size(row)?;
+            if edits {
+                row.version = None;
+                row.website_editable = None;
+            } else {
+                row.username.zeroize();
+            }
+            excess = excess.saturating_sub(before - size(row)?);
+            if excess == 0 {
+                bytes.clear();
+                serde_json::to_writer(&mut *bytes, &listing).ok()?;
+                return (bytes.len() <= MAX_VALUE).then_some(bytes);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Serialize)]
@@ -195,7 +245,15 @@ fn serve(node: bool) -> Option<()> {
         .enable_all()
         .build()
         .ok()?;
-    let reply = if let Some(browse) = &request.browse {
+    let bytes;
+    let reply: &[u8] = if let Some(edit) = &request.edit {
+        let entry = registry.editable(&request.kind, &request.config, edit)?;
+        let Reader::Program { path, .. } = &entry.reader else {
+            return None;
+        };
+        runtime.block_on(super::edit::execute(path, &request.config, edit))?;
+        EDITED.as_bytes()
+    } else if let Some(browse) = &request.browse {
         let entry = registry.discoverable(&request.kind, &request.config, browse)?;
         let Reader::Program { path, .. } = &entry.reader else {
             return None;
@@ -208,21 +266,19 @@ fn serve(node: bool) -> Option<()> {
         if listing.contains(request.config.get("token")?) {
             return None;
         }
-        let bytes = Zeroizing::new(serde_json::to_vec(&listing).ok()?);
-        if bytes.len() > MAX_VALUE {
-            return None;
-        }
-        bytes
+        bytes = encode_listing(listing)?;
+        &bytes
     } else {
         let value = Zeroizing::new(runtime.block_on(registry.execute(
             &request.kind,
             &request.config,
             request.reference.as_deref()?,
         ))?);
-        Zeroizing::new(serde_json::to_vec(&Reply { value: &value }).ok()?)
+        bytes = Zeroizing::new(serde_json::to_vec(&Reply { value: &value }).ok()?);
+        &bytes
     };
     let mut output = stdout.lock();
-    output.write_all(&reply).ok()?;
+    output.write_all(reply).ok()?;
     output.flush().ok()
 }
 
@@ -264,6 +320,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn oversized_catalog_keeps_every_match_and_prefers_usernames_to_edit_controls() {
+        let vault = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let listing = |logins: bool, count| Listing {
+            entries: (0..count)
+                .map(|i| {
+                    let item = format!("{i:026}");
+                    Choice {
+                        id: if logins {
+                            format!("{vault}/{item}/17")
+                        } else {
+                            item
+                        },
+                        label: "a".repeat(512),
+                        username: Some(if logins {
+                            "\\".repeat(100)
+                        } else {
+                            "u".repeat(48)
+                        }),
+                        version: (!logins).then_some(17),
+                        website_editable: (!logins).then_some(true),
+                        editable: None,
+                        kind: None,
+                        reference: None,
+                    }
+                })
+                .collect(),
+        };
+        for logins in [false, true] {
+            let input = listing(logins, 100);
+            let bytes = encode_listing(input).expect("legacy rows fit");
+            assert!(bytes.len() <= MAX_VALUE);
+            let output: Listing = serde_json::from_slice(&bytes).expect("listing");
+            let browse = if logins {
+                Browse::Logins {
+                    origin: "https://example.com".into(),
+                }
+            } else {
+                Browse::Items {
+                    vault: vault.into(),
+                }
+            };
+            assert!(output.valid_for("op", &browse));
+            assert_eq!(output.entries.len(), 100);
+            let first = &output.entries[0];
+            let last = &output.entries[99];
+            if logins {
+                assert!(first.username.is_some() && last.username.is_none());
+            } else {
+                assert!(output.entries.iter().all(|row| row.username.is_some()));
+                assert!(first.version.is_some() && last.version.is_none());
+            }
+        }
+        assert!(encode_listing(listing(true, 130)).is_none());
+    }
+
+    #[test]
     fn ambiguous_credentials_and_extra_commands_are_not_reader_requests() {
         for request in [
             r#"{"kind":"op","config":{"token":"a","token":"b"},"reference":"op://v/i/f"}"#,
@@ -274,6 +386,8 @@ mod tests {
             r#"{"kind":"op","config":{},"reference":"one"}{}"#,
             r#"{"kind":"op","config":{},"reference":"one","browse":{"action":"test"}}"#,
             r#"{"kind":"op","config":{},"reference":"one","browse":null}"#,
+            r#"{"kind":"op","config":{},"reference":"one","edit":null}"#,
+            r#"{"kind":"op","config":{},"browse":{"action":"test"},"edit":null}"#,
             r#"{"kind":"op","config":{},"reference":null,"browse":{"action":"test"}}"#,
             r#"{"kind":"bws","config":{},"browse":{"action":"test"}}"#,
             r#"{"kind":"op","config":{},"browse":{"action":"items","vault":"dashlane"}}"#,

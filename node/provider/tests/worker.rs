@@ -59,7 +59,7 @@ mod unix {
     use std::process::{Command, ExitCode};
     use std::time::Duration;
 
-    use croffle_provider::{Browse, Config, Registry};
+    use croffle_provider::{Browse, Config, Edit, Registry};
     use serde_json::json;
     use tokio::io::AsyncReadExt;
     use tokio::net::UnixListener;
@@ -160,19 +160,42 @@ case "$OP_SERVICE_ACCOUNT_TOKEN" in
     oversized) awk 'BEGIN {printf "["; for(i=0;i<1100;i++) printf "%s{\"id\":\"%026d\",\"name\":\"Example project\"}",(i?",":""),i; print "]"}'; exit 0 ;;
     *) exit 1 ;;
 esac
+case "$(env)" in *replacement-fixture*) exit 1 ;; esac
+version=17
+password='private password'
+login() {
+    printf '{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"category":"LOGIN","state":"ACTIVE","version":%s,"title":"Équipe","urls":[{"href":"https://example.com:8443/login?token=private","primary":true}],"fields":[{"id":"username","type":"STRING","purpose":"USERNAME","label":"Username","value":"actual-user"},{"id":"password","type":"CONCEALED","purpose":"PASSWORD","label":"Password","value":"%s"}]}' "$version" "$password"
+}
 case "$*" in
     'vault list --format=json')
         [ -z "$(cat)" ] || exit 1
         printf '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"보관함 / Work","description":"private"}]' ;;
     'item list --categories Login --format=json')
         [ "$#" -eq 5 ] && [ -z "$(cat)" ] || exit 1
-        printf '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"private vault"},"title":"Équipe","category":"LOGIN","version":17,"additional_information":"private username","urls":[{"href":"https://example.com:8443/login?token=private"}],"fields":[{"id":"password","type":"CONCEALED","value":"private password","reference":"op://v/i/f"},{"type":"OTP","totp":"private code"}]}]' ;;
+        printf '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"private vault"},"title":"Équipe","category":"LOGIN","version":17,"additional_information":"private summary","urls":[{"href":"https://example.com:8443/login?token=private"}]}]' ;;
     'item list --vault aaaaaaaaaaaaaaaaaaaaaaaaaa --format=json')
         [ -z "$(cat)" ] || exit 1
-        printf '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"title":"Équipe","additional_information":"private","urls":[{"href":"private"}]}]' ;;
+        printf '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"title":"Équipe","category":"LOGIN","version":17,"additional_information":"private summary","urls":[{"href":"private"}]}]' ;;
+    'item get - --format=json')
+        [ "$(cat)" = '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"}}]' ] || exit 1
+        login ;;
+    'item get bbbbbbbbbbbbbbbbbbbbbbbbbb --vault aaaaaaaaaaaaaaaaaaaaaaaaaa --reveal --format=json')
+        [ -z "$(cat)" ] || exit 1
+        login ;;
+    'item edit bbbbbbbbbbbbbbbbbbbbbbbbbb --vault aaaaaaaaaaaaaaaaaaaaaaaaaa --format=json')
+        printf 'x' >> "$0.attempts"
+        [ "$#" -eq 6 ] || exit 1
+        update=$(cat)
+        printf '%s' "$update" >&2
+        case "$update" in *'"value":"actual-user"'*) ;; *) exit 1 ;; esac
+        case "$update" in
+            *'"value":"replacement-fixture"'*) version=18; password=replacement-fixture; login ;;
+            *'"value":"denied-replacement-fixture"'*) login; exit 1 ;;
+            *) exit 1 ;;
+        esac ;;
     'item get bbbbbbbbbbbbbbbbbbbbbbbbbb --vault aaaaaaaaaaaaaaaaaaaaaaaaaa --format=json')
         [ -z "$(cat)" ] || exit 1
-        printf '{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"fields":[{"id":"password","type":"CONCEALED","purpose":"PASSWORD","label":"Password","value":"private","reference":"op://wrong/item/field"},{"id":"code","label":"인증 / OTP","type":"OTP","section":{"id":"add more"},"value":"private seed","totp":"private code"}]}' ;;
+        printf '{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"fields":[{"id":"username","type":"STRING","purpose":"USERNAME","label":"Username","value":"actual-user"},{"id":"password","type":"CONCEALED","purpose":"PASSWORD","label":"Password","value":"private","reference":"op://wrong/item/field"},{"id":"code","label":"인증 / OTP","type":"OTP","section":{"id":"add more"},"value":"private seed","totp":"private code"}]}' ;;
     inject)
         [ "$(cat)" = '[{{ op://v/i/f }}]' ] || exit 1
         printf '[manual]' ;;
@@ -185,7 +208,7 @@ esac
             let mut host = Command::new(exe);
             host.arg("--fixture-op");
             if restricted {
-                profile["allow"] = json!(["op://v/i/f"]);
+                profile["allow"] = json!(["op://v/i/f", format!("op://{VAULT}/{ITEM}/password")]);
                 host.arg("restricted");
             }
             let output = host
@@ -196,9 +219,56 @@ esac
                 .env("CROFFLE_VAULT_PROVIDERS", json!([profile]).to_string())
                 .output()
                 .expect("op host");
-            assert!(output.status.success(), "op discovery or isolation failed");
+            assert!(
+                output.status.success(),
+                "op discovery, edit or isolation failed"
+            );
             assert!(output.stdout.is_empty() && output.stderr.is_empty());
         }
+        // Only one successful edit and one provider refusal reached the CLI.
+        let attempts = fs::read(path.with_extension("attempts")).expect("writes");
+        assert_eq!(attempts.as_slice(), b"xx");
+    }
+
+    async fn exercise_edits(registry: &Registry, config: &Config, restricted: bool) {
+        let mut edit = Edit {
+            vault: VAULT.into(),
+            item: ITEM.into(),
+            version: 17,
+            no_passkey: true,
+            title: None,
+            website: None,
+            values: [("password".into(), "replacement-fixture".into())].into(),
+        };
+        let frame = json!({"kind":"op","config":config,"edit":edit});
+        if restricted {
+            assert!(registry.edit("op", config, &edit).await.is_none());
+            let reply = registry.resolve_frame(frame.to_string().into_bytes()).await;
+            assert!(reply.is_none());
+            return;
+        }
+        for (key, extra) in [
+            ("reference", json!("op://v/i/f")),
+            ("browse", json!({"action":"test"})),
+            ("config", json!({"token":"fixture-token","other":"ignored"})),
+            ("kind", json!("dcli")),
+        ] {
+            let mut bad = frame.clone();
+            bad[key] = extra;
+            let reply = registry.resolve_frame(bad.to_string().into_bytes()).await;
+            assert!(reply.is_none());
+        }
+        edit.no_passkey = false;
+        assert!(registry.edit("op", config, &edit).await.is_none());
+        edit.no_passkey = true;
+        edit.version = 16;
+        assert!(registry.edit("op", config, &edit).await.is_none());
+        edit.version = 17;
+        edit.values
+            .insert("password".into(), "denied-replacement-fixture".into());
+        assert!(registry.edit("op", config, &edit).await.is_none());
+        let reply = registry.resolve_frame(frame.to_string().into_bytes()).await;
+        assert!(reply.as_deref() == Some("edited"));
     }
 
     pub fn op_host(restricted: bool) -> ExitCode {
@@ -206,6 +276,7 @@ esac
             .block_on(async {
                 let registry = Registry::load(true);
                 let config = Config::from([("token".into(), "fixture-token".into())]);
+                exercise_edits(&registry, &config, restricted).await;
                 let test = registry.browse("op", &config, &Browse::Test).await.expect("connection");
                 assert!(test.entries.is_empty());
                 let items = Browse::Items { vault: VAULT.into() };
@@ -226,18 +297,22 @@ esac
                     let invalid = Config::from([("token".into(), token.into())]);
                     assert!(registry.browse("op", &invalid, &Browse::Vaults).await.is_none());
                 }
-                for (request, id, label) in [(Browse::Vaults, VAULT, "보관함 / Work"), (items, ITEM, "Équipe")] {
+                for (request, row) in [
+                    (Browse::Vaults, json!({"id":VAULT,"label":"보관함 / Work"})),
+                    (items, json!({"id":ITEM,"label":"Équipe","username":"actual-user","version":17,"website_editable":true})),
+                ] {
                     let listing = registry.browse("op", &config, &request).await.expect("names");
-                    assert!(json!(listing) == json!({"entries":[{"id":id,"label":label}]}));
+                    assert!(json!(listing) == json!({"entries":[row]}));
                 }
                 let echoed = Config::from([("token".into(), "echoed-login".into())]);
                 assert!(registry.browse("op", &echoed, &logins).await.is_none());
                 let reply = registry.resolve_frame(login_frame.into_bytes()).await.expect("login names");
-                let expected = json!({"entries":[{"id":format!("{VAULT}/{ITEM}/17"),"label":"Équipe"}]});
+                let expected = json!({"entries":[{"id":format!("{VAULT}/{ITEM}/17"),"label":"Équipe","username":"actual-user"}]});
                 assert!(serde_json::from_str::<serde_json::Value>(&reply).ok() == Some(expected));
                 let reply = registry.resolve_frame(frame.into_bytes()).await.expect("private response");
                 let expected = json!({"entries":[
-                    {"id":"password","label":"Password","kind":"password","reference":format!("op://{VAULT}/{ITEM}/password")},
+                    {"id":"username","label":"Username","kind":"text","editable":true,"reference":format!("op://{VAULT}/{ITEM}/username")},
+                    {"id":"password","label":"Password","kind":"password","editable":true,"reference":format!("op://{VAULT}/{ITEM}/password")},
                     {"id":"add more/code","label":"인증 / OTP","kind":"otp","reference":format!("op://{VAULT}/{ITEM}/add more/code?attribute=otp")}
                 ]});
                 assert!(serde_json::from_str::<serde_json::Value>(&reply).ok() == Some(expected));

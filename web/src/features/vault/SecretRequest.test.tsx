@@ -49,7 +49,7 @@ const login = {
   ...item,
   id: "op:one",
   provider: "connection",
-  name: "Example · Work",
+  name: "Example · editor@example.com",
   fields: [{ ...field, label: "Sign-in password" }],
 };
 
@@ -405,7 +405,7 @@ describe("private secure forms", () => {
     ]);
   });
 
-  it.each([{ ...login, id: "op:two", name: "Example · Personal" }, item])(
+  it.each([{ ...login, id: "op:two", name: "Example · reader" }, item])(
     "requires a choice when 1Password competes with $name",
     async (other) => {
       const { posts } = serve({

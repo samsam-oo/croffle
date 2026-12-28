@@ -51,7 +51,7 @@ built. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | Guest engine ↔ room host | A leaked invite, false identity, forged question or confirmation, withheld closure, untrusted input steering a bot, private context in an answer or AI costs imposed on an owner. See [Shared rooms](#shared-rooms). |
 | Node → engine (outbound connection) | Rogue node pairing with an engine; impersonation of an approved node; a node exceeding its approved scopes; a compromised engine abusing node access. |
 | Engine ↔ browser service | A compromised browser container answering the engine with forged or oversized replies; anything else that can open the unauthenticated Unix socket controlling every bot's default browser; hostile pages escaping Chromium's sandbox to the bots' sign-ins. See [Browsers for bots](#browsers-for-bots). |
-| Engine ↔ Vault reader ↔ provider | A compromised host, program or node seeing credentials and results, reading more than intended or returning a different account's value. See [External Vault providers](#external-vault-providers). |
+| Engine ↔ Vault reader ↔ provider | A compromised host, program or node seeing credentials and results, reading more than intended, returning a different account's value or changing originals with a writable token. See [External Vault providers](#external-vault-providers). |
 | Engine ↔ embedding service | Document and query text read by a compromised or swapped embedding container or model; other containers on the internal network querying it; a tampered model or pgvector source at build time. See [Bot documents](#bot-documents). |
 | Engine ↔ AI CLIs | Leakage of CLI login files from the volume, a backup, or a copy of it; credentials or sign-in links in CLI output reaching events, the database, or logs; one account's CLI reading another account's profile; prompt injection from anything the model reads leading to tool calls that act on nodes; a compromised or updated CLI acting with the engine's network access. |
 | Engine → network (default egress) | The engine and the CLIs reach the host's LAN, cloud metadata addresses, and any internet host; a compromised engine or CLI has the same reach. See [M6 engine egress](#m6-engine-egress). |
@@ -627,8 +627,9 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md),
 [ADR 0245](adr/0245-live-dashlane-logins.md),
 [ADR 0246](adr/0246-vault-over-local-http.md),
-[ADR 0247](adr/0247-vault-readers-per-workspace.md) and
-[ADR 0248](adr/0248-automatic-secure-login.md) (all proposed)
+[ADR 0247](adr/0247-vault-readers-per-workspace.md),
+[ADR 0248](adr/0248-automatic-secure-login.md) and
+[ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md) (all proposed)
 
 - **Device transport.** Prefer HTTPS. HTTP is allowed only for a local
   client address under [ingress](#implementation-boundaries): loopback,
@@ -642,15 +643,16 @@ rules are in the [implementation table](#implementation-boundaries).
 - **Plaintext.** On insecure HTTP pages the app warns at credential
   entry without blocking it. Anyone on the network path can read or
   change the page and traffic, including device keys, one-time form
-  entries and provider credentials. Dashlane service device keys include
-  the master password. Encryption at rest doesn't protect this hop.
+  entries, item replacements and provider credentials. Dashlane service
+  device keys include the master password. Encryption at rest doesn't
+  protect this hop.
   Saved site origins, live login matches and secure form destinations
   still require HTTPS and exact origin matching.
 - **Device access.** Use an active paired device in the right workspace.
   The usual `Host` and `Origin` checks apply. No queries; responses use
   `no-store`. `GET` and `POST /api/vault` list or change items and
-  providers, never returning values, credentials or references, including
-  when browsing [1Password](#browsing-1password) or [Dashlane](#browsing-dashlane).
+  providers. They don't return provider credentials, references or field
+  values except [1Password Login usernames](#browsing-1password).
   `GET` and `POST /api/vault/requests` list pending forms
   and accept a decision by ID. Both POST limits are 256 KiB. None of
   these routes is a bot tool.
@@ -659,14 +661,16 @@ rules are in the [implementation table](#implementation-boundaries).
   There's no extra verification step, even for unlocking, rotating the
   key or granting automatic access. Review paired devices before upgrading.
   The lock state persists. **Review every 1Password connection before
-  upgrading.** Its bots can look up metadata even for unlinked items
-  and can now use existing links with an origin even
+  upgrading.** Its bots can look up metadata and Login usernames even
+  for unlinked items. Paired devices can [edit originals](#editing-1password-items)
+  with a writable token. Bots can use existing links with an origin even
   if the item previously required approval or excluded those bots.
   **Review existing Dashlane and 1Password bot access too.** Even
   without saved links, these grants now let bots on Computer use Auto
   sign in without asking in private direct chats.
   If you named a custom reader `dcli`, [move it to a new kind](#browsing-dashlane)
-  before upgrading. Update the engine, web client and reader nodes together.
+  before upgrading. Update the engine and web client together, then
+  the standalone reader nodes. Older engines can reject new listing fields.
   The upgrade also drops reusable template definitions once, without
   changing saved fields, local values or external references.
 - **Lock.** `POST /api/vault` with `op` set to `lock` suspends secure
@@ -677,8 +681,8 @@ rules are in the [implementation table](#implementation-boundaries).
   dispatched work. Lock, `unlock`, `rotate_key` and restart invalidate
   pending forms. A new request needs a new decision.
   Use the current overview's `epoch` for `save_item`, `save_provider`,
-  `browse_provider`, `unlock` and `rotate_key`. After a stale request,
-  reload and review before acting.
+  `browse_provider`, `edit_provider_item`, `unlock` and `rotate_key`.
+  After a stale request, reload and review before acting.
 - **Consent.** A request to a person is held in memory for a live private
   direct app turn, not in the chat log. One decision wins across paired
   devices. Stop, restart or five minutes without a decision ends the
@@ -887,7 +891,7 @@ configuration, **not a secret store**. Put only nonsecret references in
   documented `--env-file` or Dokploy Environment and recreate the engine.
   Use trusted executables at absolute paths **inside** the container.
   Keep credentials out of the image, Compose settings and installer.
-- **Process privileges:** each read, test or browse operation runs in a
+- **Process privileges:** each read, test, browse or edit runs in a
   short-lived child of the engine or standalone node, using the same
   executable, a cleared environment and private pipes. This is
   **not a sandbox**: the child runs as the same OS user. Trust the host,
@@ -901,9 +905,10 @@ configuration, **not a secret store**. Put only nonsecret references in
   announces reader kinds and setup fields, not executable paths,
   allowlists or account inventories. The private node messages are
   `vault_catalog`, `vault` and `vault_result`, not MCP tool calls. The
-  selected node receives the provider configuration and either a reference
-  for a single value or a [browse request](#browsing-1password) for
-  metadata only. A node reader does **not** turn a node
+  selected node receives the provider configuration and a reference
+  for a single value, a [browse request](#browsing-1password) or a
+  [1Password edit](#editing-1password-items) including the replacements.
+  A node reader does **not** turn a node
   browser into a submission target.
 - **In Settings → Vault**, refresh the list, check the provider and
   location, enter the credentials and grant access to the intended bots.
@@ -950,8 +955,8 @@ required CLI yourself and restart the node after changing configuration.
 
 #### Browsing 1Password
 
-With Vault unlocked, Settings → Vault lists live items across accessible
-vaults. Each test or browse request targets one saved `op` or
+With Vault unlocked, **View items** in Settings → Vault lists live items
+for one connection. Each test or browse request targets one saved `op` or
 [`dcli`](#browsing-dashlane) provider.
 For example, `POST /api/vault` with
 `{"op":"browse_provider","epoch":7,"id":"<PROVIDER_ID>","browse":{"action":"test"}}`.
@@ -966,13 +971,15 @@ granted on this provider. No fallback to a different host.
 |---|---|---|
 | `test` | None | Empty; doesn't test a specific reference |
 | `vaults` | None | Vault IDs and labels |
-| `items` | `vault` ID | Item IDs and titles in that vault |
+| `items` | `vault` ID | Item IDs and titles in that vault; for 1Password, optional `username` and `version` |
 | `fields` | `vault` and `item` IDs | Supported fields of that item |
 
 The response is `{"entries":[...]}`. Each entry has `id` and `label`;
-fields also have a Vault `kind`. The app shows field labels and kinds,
-not values or references. Use IDs from the preceding list, not search
-text. For 1Password these are 26-character ASCII alphanumeric IDs.
+fields also have a Vault `kind`. For 1Password only, `editable: true`
+marks a field that supports replacement, not a guarantee of write access.
+Older readers omit this flag, usernames and item versions. Field details
+show no values or references. Use IDs from the preceding list, not search
+text. 1Password vault and item IDs are 26 ASCII letters or digits.
 `test` runs `op vault list --format=json` but discards the names in
 the worker. An exact `allow` list permits `test` but blocks **all**
 browsing, including field discovery by ID.
@@ -980,15 +987,19 @@ browsing, including field discovery by ID.
 Without that restriction, any paired device in the workspace and any
 bot granted access to the connection can see metadata across the service
 account's vaults, including unlinked items. Scope the account accordingly.
-Treat titles and labels as sensitive, untrusted data. Keep secrets out of
-them. In a private direct chat, [bot `catalog` lookups](documents.md#agent-tool-secrets)
-return paged names and IDs, then only labels and kinds for fields. They
-don't create saved items or authorize form submissions.
+In a private direct chat, [bot `catalog` lookups](documents.md#agent-tool-secrets)
+return paged names and IDs, then only labels and kinds for fields.
+Both item lists can disclose a Login's uniquely identified username,
+even if identical to the connection label. Never substitute that label,
+notes, a summary or another field. The bot gets the brand for the connection name and no
+item version. Treat titles, usernames and labels as sensitive, untrusted
+data that can reach the AI provider. Keep secrets out of them.
 
 Interactive `search` and secure forms without a specified item each
 check authorized connections on demand. A Login's website must match
 the exact HTTPS origin, not just a related domain. Search gives the
-bot matching names, not identifiers. The paired user or the
+bot matching titles with usernames when available, as in the paired
+user's picker, not identifiers. The paired user or the
 [automatic selection rules](#vault-and-secure-forms) can select a
 live Login for one submission. The engine, not the bot,
 chooses the field references. It checks the selected item version,
@@ -999,11 +1010,52 @@ the list incomplete. See proposed
 
 The 1Password reader disables CLI caching and filters output in its worker. Allow
 up to 15 seconds and 512 KiB of CLI output per call, with a 64 KiB limit
-on the resulting listing. Oversized lists fail rather than returning a
-partial page. **`op item get` can emit the entire selected
+on the resulting listing. To fit that limit, the reader can omit optional
+usernames and editing details, not login candidates. If the remaining
+list is still too large, lookup fails rather than returning a partial
+page. **`op item get` can emit the entire selected
 item, including values**, inside that process boundary. Discovery doesn't
 request a code or reveal concealed fields. Raw CLI output and diagnostics
 stay out of responses, logs and bot tools.
+
+#### Editing 1Password items
+
+Only an active paired device can change the original through Vault.
+No bot grant, approval or chat tool authorizes edits. Keep the service
+account read-only unless every paired device and the reader host can
+be trusted to change items in the writable vaults. The [service account](https://www.1password.dev/service-accounts/get-started/)
+needs `read_items` and `write_items`. The same workspace, unlocked Vault,
+reader and node access checks as for browsing apply. An exact `allow`
+list blocks edits, even of an allowed field.
+
+**Passkey loss:** [1Password's JSON edits overwrite passkeys](https://www.1password.dev/cli/item-edit#edit-an-item-using-a-json-template).
+The reader refuses indicated passkeys, but [the CLI may not report one](https://www.1password.community/developers-76/edit-items-json-without-losing-passkeys-23882).
+Verify the original in 1Password before **each** save, even for a title
+change. If uncertain, use 1Password instead. This is unrelated to former
+Vault approval passkeys. See [item history](https://support.1password.com/item-history/)
+for recovery.
+
+`POST /api/vault` with `op: "edit_provider_item"` requires the current
+`epoch`, provider revision `id` and `edit`:
+
+- `vault` and `item` IDs, the listed positive `version` (no edit if
+  absent) and `no_passkey: true` for this save only.
+- Optional nonblank `title` (up to 512 UTF-8 bytes) and `website`
+  (absolute HTTPS URL without credentials, query or fragment). This
+  changes only the primary website. Review all remaining sites too:
+  existing bot grants can allow automatic login at matching origins.
+- Required `values` object with up to 16 nonempty replacements keyed by
+  exact existing field ID, including `section/id` where applicable.
+  Omit unchanged entries. Supply at least one change. Only supported
+  text or phone, email, password, concealed and URL fields can be
+  replaced. No field creation or deletion, SSH keys or files.
+
+The worker checks the original version before writing. It pipes the
+edited JSON to `op item edit`, not through arguments or a template
+file. No raw output, diagnostics or replacements come back; confirmed
+success returns the refreshed Vault overview. Don't edit concurrently:
+the version check isn't a lock on 1Password. A timeout doesn't establish
+whether the write happened. Check the original before retrying.
 
 #### Browsing Dashlane
 

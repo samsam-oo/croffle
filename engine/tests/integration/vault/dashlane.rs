@@ -190,7 +190,7 @@ async fn grants_isolate_catalogs_and_only_the_chosen_login_is_resolved() {
             assert_eq!(
                 lookup(setup, json!({})).await,
                 Ok(json!({"entries":[
-                    {"id":work["id"],"name":"Work"},{"id":id,"name":"Home"}
+                    {"id":work["id"],"name":"1Password"},{"id":id,"name":"Home"}
                 ],"next":null}))
             );
             // A well-formed 1Password listing cannot satisfy a Dashlane request.
@@ -228,7 +228,7 @@ async fn grants_isolate_catalogs_and_only_the_chosen_login_is_resolved() {
             assert_eq!(
                 serde_json::from_str::<Value>(&text).expect("names only"),
                 json!({"items":[],"live_logins":[
-                    {"name":"Fixture Login · Work"},{"name":"Fixture Personal · Home"}
+                    {"name":"Fixture Login"},{"name":"Fixture Personal · Home"}
                 ]})
             );
             let (form, ()) = tokio::join!(

@@ -39,6 +39,9 @@ direct chat, bots with **Computer use → Auto** (the default) can now
 sign in without asking using a single matching login, even one you've
 never used in croffle. Remove access or switch Computer use to Manual
 if you need to review these submissions.
+Existing 1Password grants also let the bot's AI see Login usernames.
+With write access, paired devices can [edit the original items](#external-providers).
+Update the engine and web client together **before** standalone reader nodes.
 
 **Upgrading with [app accounts](#integrations-composio)?** Review which
 bots have access first. They can now use every assigned account without
@@ -1694,7 +1697,7 @@ You can't read back or export saved values. Keep a separate recovery copy.
 a replacement, confirm it and choose **Save changes**. This updates
 **only Vault**, not the website. Change the password at the site separately
 and keep a recovery copy before saving. For an external item, change the
-password at its source.
+password at its source or [edit the original in 1Password](#external-providers).
 
 **Rotate key** re-encrypts this workspace's Vault, not your passwords
 at the sites or the engine's other data. Confirm the rotation, then
@@ -1760,23 +1763,48 @@ personal account to make this work.
 For a site match, save the full HTTPS website in Dashlane, not just a
 domain. Dashlane logins can't be saved as links or used by schedules.
 
-**1Password.** Limit the service account to the vaults you want to
-share. Paste its token into **Service account token**, not chat or
-`.env`. The [reader host](docs/security.md#browsing-1password) can see
-an entire selected item while finding its fields.
+**1Password.** Limit the [service account](https://www.1password.dev/service-accounts/get-started/)
+to the vaults you want to share. Use read-only access unless you want
+paired devices to edit originals. Paste its token into **Service account
+token**, not chat or `.env`. The [reader host](docs/security.md#browsing-1password)
+can see an entire selected item while finding its fields.
 
-**Live lookup for both providers.** Settings → Vault lists items live
-across accessible vaults. Filter by title and open an item to see field
-labels and kinds. There's nothing to link. Authorized bots can look up
-this metadata in private chats, even for items you've never used.
-Keep secrets out of names and labels. **Test connection** doesn't prove
-access to a particular field. An exact reader allowlist permits testing
-but blocks browsing and live choices.
+**Live lookup for both providers.** In Settings → Vault, choose **View
+items** on one connection. Filter by title and open an item to see field
+labels and kinds. There's nothing to link. **Test connection** doesn't
+prove access to a particular field or permission to edit. An exact reader
+allowlist permits testing but blocks browsing, live choices and edits.
+
+For a 1Password Login, the list and secure form picker show the item's
+username only when croffle can identify it unambiguously, never a summary
+or the connection name. Large lists can omit usernames or editing controls
+to fit without dropping login choices. Bots with **Bot access** and their
+AI providers can see usernames, titles and field labels in private direct
+chats, even for items you've never used. Keep secrets out of these fields.
+No password or other field value is shown.
 
 Before asking you to sign in, the bot can search for logins whose website
 matches the exact HTTPS origin. It sees names, not passwords or field
 references. If a reader is unavailable, some accounts may be missing.
 An incomplete lookup prevents [automatic selection](#vault-and-secure-forms).
+
+**Editing a 1Password item changes the original for everyone who uses it.**
+Only a paired user can do this, not a bot. The service account needs
+`read_items` and `write_items` on that vault. Changing these permissions
+requires a new service account.
+
+1. **Check the item in 1Password first.** If it has a passkey or you're
+   unsure, edit it in 1Password instead. [JSON editing can erase a
+   passkey](docs/security.md#editing-1password-items) that croffle can't
+   detect, even if you only change the title.
+2. In **View items**, open the item and choose **Edit** where available.
+   Enter only replacements: title, primary HTTPS website, username,
+   password or other supported fields. Leave an input blank to keep
+   its current value. Other websites stay on the item. Check the new
+   website carefully: it can change where bots can sign in automatically.
+3. Confirm **I verified this item has no passkey** each time you save.
+   A new password here doesn't change it at the website. If you can't
+   tell whether the save succeeded, check 1Password before trying again.
 
 **Upgrading with a custom reader named `dcli`?** That name now belongs
 to Dashlane. Move to a different custom kind and reconnect before

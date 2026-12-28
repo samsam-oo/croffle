@@ -1,12 +1,14 @@
-//! Operator-owned secret readers and on-demand password manager metadata.
+//! Operator-owned secret readers, live metadata and 1Password item edits.
 //! The caller selects a configured kind, never a path, command, or endpoint.
 
 mod browse;
 mod command;
+mod edit;
 mod vault;
 mod worker;
 
 pub use browse::{Browse, Choice, Listing};
+pub use edit::Edit;
 pub use worker::{WORKER, run_worker, smoke};
 
 use std::collections::{BTreeMap, HashSet};
@@ -414,10 +416,32 @@ impl Registry {
             .ok()?
     }
 
-    /// A private node frame selects exactly one operation. A failed metadata
-    /// request must never fall back to resolving a secret.
+    // Recheck inside the worker. An allowlist grants only individual reads,
+    // never authority to fetch and replace the whole item.
+    fn editable(&self, kind: &str, config: &Config, edit: &Edit) -> Option<&Entry> {
+        if kind != "op" {
+            return None;
+        }
+        let entry = self.0.iter().find(|e| e.schema.kind == kind)?;
+        (entry.allow.is_none() && entry.schema.accepts(config) && edit.valid()).then_some(entry)
+    }
+
+    pub async fn edit(&self, kind: &str, config: &Config, edit: &Edit) -> Option<()> {
+        let entry = self.editable(kind, config, edit)?;
+        let _slot = SLOTS.try_acquire().ok()?;
+        tokio::time::timeout(LIMIT, worker::edit(entry, config, edit))
+            .await
+            .ok()?
+    }
+
+    /// A private node frame selects exactly one operation. A failed browse
+    /// or edit must never fall back to resolving a secret.
     pub async fn resolve_frame(&self, data: Vec<u8>) -> Option<String> {
         let request = worker::parse(&Zeroizing::new(data))?;
+        if let Some(edit) = &request.edit {
+            self.edit(&request.kind, &request.config, edit).await?;
+            return Some(worker::EDITED.to_owned());
+        }
         if let Some(browse) = &request.browse {
             let listing = self.browse(&request.kind, &request.config, browse).await?;
             return serde_json::to_string(&listing).ok();

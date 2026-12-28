@@ -58,6 +58,10 @@ fn source(id: &str, kind: &str, label: &str) -> Choice {
         label: label.into(),
         kind: Some(kind.into()),
         reference: Some(format!("op://{VAULT}/{ITEM}/{id}{suffix}")),
+        username: None,
+        version: None,
+        editable: None,
+        website_editable: None,
     }
 }
 
@@ -119,6 +123,10 @@ fn dashlane_maps_either_username_source_and_only_a_generated_code() {
         label: label.into(),
         kind: Some(kind.into()),
         reference: Some(format!("dl://{ITEM_ID}/{suffix}")),
+        username: None,
+        version: None,
+        editable: None,
+        website_editable: None,
     };
     for (label, kind, suffix) in [("Username", "text", "login"), ("Email", "email", "email")] {
         let listing = Listing {
@@ -165,6 +173,32 @@ fn choice(item: &str, version: u64, title: &str) -> Choice {
         label: title.into(),
         reference: None,
         kind: None,
+        username: Some("alex@example.com".into()),
+        version: None,
+        editable: None,
+        website_editable: None,
+    }
+}
+
+#[test]
+fn missing_username_never_substitutes_the_one_password_connection_name() {
+    for (kind, expected) in [("op", "Example"), ("dcli", "Example · Work")] {
+        let login = Login::new(
+            Choice {
+                username: None,
+                ..choice(ITEM, 3, "Example")
+            },
+            &catalog::Connection {
+                id: "revision".into(),
+                name: "Work".into(),
+                kind: kind.into(),
+            },
+            "https://example.com",
+            7,
+            &[],
+        )
+        .expect("login");
+        assert_eq!(login.item.name, expected);
     }
 }
 
@@ -186,7 +220,7 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
     let public = serde_json::to_string(&login.item).expect("view");
     assert!(login.item.id.starts_with("op:"));
     assert!(!public.contains(&format!("{VAULT}/{ITEM}")));
-    assert_eq!(login.item.name, "Example · Work");
+    assert_eq!(login.item.name, "Example · alex@example.com");
     assert!(!crate::vault::permitted(&login.item, &fields, true));
     assert_eq!(login.revision(8), Err(Fault::Forbidden));
     for automatic in [false, true] {
@@ -195,6 +229,10 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
         assert_eq!(confirm(vec![]), Err(Fault::Conflict));
         for other in [
             choice(ITEM, 3, "Renamed"),
+            Choice {
+                username: Some("other@example.com".into()),
+                ..choice(ITEM, 3, "Example")
+            },
             choice(ITEM, 4, "Example"),
             choice(VAULT, 3, "Example"),
         ] {

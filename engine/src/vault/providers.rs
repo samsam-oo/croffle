@@ -1,9 +1,9 @@
-//! Resolve saved references or browse a saved reader's metadata. The device
-//! cannot choose a program or URL, and credentials never fall back to another host.
+//! Resolve saved references, browse metadata or apply a paired device's edit.
+//! Credentials and edits never fall back to another host.
 
 use std::sync::LazyLock;
 
-use croffle_provider::{Browse, Choice, Config, Listing, MAX_VALUE, Registry, Schema};
+use croffle_provider::{Browse, Choice, Config, Edit, Listing, MAX_VALUE, Registry, Schema};
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use zeroize::Zeroizing;
@@ -146,6 +146,9 @@ pub(super) fn validate_reference(provider: &Provider, reference: &str) -> Result
 /// callers cannot hand arbitrary bytes to the node's secret reader.
 #[derive(Serialize)]
 pub(crate) struct Request<'a> {
+    // Recheck at dequeue, never send a workspace revision to the reader.
+    #[serde(skip)]
+    pub(crate) revision: &'a str,
     kind: &'a str,
     config: &'a Config,
     #[serde(flatten)]
@@ -156,7 +159,22 @@ pub(crate) struct Request<'a> {
 #[serde(untagged)]
 enum Operation<'a> {
     Resolve { reference: &'a str },
-    Browse { browse: &'a Browse },
+    Live(Live<'a>),
+}
+
+// Only browsing can run on a bot's behalf. Neither the browse grammar nor
+// the private wire accepts an edit nested inside a browse request.
+#[derive(Clone, Copy, Serialize)]
+#[serde(untagged)]
+enum Live<'a> {
+    Browse {
+        browse: &'a Browse,
+        #[serde(skip)]
+        requesting_bot: Option<i64>,
+    },
+    Edit {
+        edit: &'a Edit,
+    },
 }
 
 // Pick one existing bot in the intersection of the two grants. On return,
@@ -183,7 +201,10 @@ async fn granted_bot(
 
 fn guarded(entry: &Choice) -> bool {
     let safe = |text: &str| crate::guard::check(text).is_ok();
-    safe(&entry.id) && safe(&entry.label) && entry.reference.as_deref().is_none_or(safe)
+    safe(&entry.id)
+        && safe(&entry.label)
+        && entry.username.as_deref().is_none_or(safe)
+        && entry.reference.as_deref().is_none_or(safe)
 }
 
 fn node_listing(
@@ -241,13 +262,65 @@ pub(super) async fn browse(
     id: &str,
     browse: &Browse,
 ) -> Result<Listing, Fault> {
-    let auth = Auth::new(pool.clone());
-    auth.check(device, Kind::Device).await?;
+    live(
+        pool,
+        nodes,
+        device,
+        epoch,
+        id,
+        Live::Browse {
+            browse,
+            requesting_bot,
+        },
+    )
+    .await?
+    .ok_or(Fault::Unavailable)
+}
+
+pub(super) async fn edit(
+    pool: &PgPool,
+    nodes: &Hub,
+    device: i64,
+    epoch: i64,
+    id: &str,
+    edit: &Edit,
+) -> Result<(), Fault> {
+    if !edit.valid() {
+        return Err(Fault::Invalid);
+    }
+    if let Some(title) = &edit.title {
+        crate::guard::check(title)?;
+    }
+    if let Some(website) = &edit.website {
+        crate::guard::check(website)?;
+    }
+    live(pool, nodes, device, epoch, id, Live::Edit { edit })
+        .await
+        .map(drop)
+}
+
+async fn live(
+    pool: &PgPool,
+    nodes: &Hub,
+    device: i64,
+    epoch: i64,
+    id: &str,
+    action: Live<'_>,
+) -> Result<Option<Listing>, Fault> {
+    let requesting_bot = match action {
+        Live::Browse { requesting_bot, .. } => requesting_bot,
+        Live::Edit { .. } => None,
+    };
+    Auth::new(pool.clone()).check(device, Kind::Device).await?;
     let (mut tx, files) = store::reader(pool, device).await?;
     super::require_unlocked(&mut tx, epoch).await?;
     let (row, provider) = connection(&mut tx, id, requesting_bot).await?;
-    if !browse.valid_for(&provider.kind) {
-        return Err(Fault::Invalid);
+    match action {
+        Live::Browse { browse, .. } if !browse.valid_for(&provider.kind) => {
+            return Err(Fault::Invalid);
+        }
+        Live::Edit { .. } if provider.kind != "op" => return Err(Fault::Invalid),
+        _ => {}
     }
     let readers = Readers::new(pool, nodes)?;
     let config = row.open(&files)?;
@@ -269,42 +342,71 @@ pub(super) async fn browse(
 
     let result = if let Some((node, conn, bot)) = link {
         let request = Request {
+            revision: id,
             kind: &provider.kind,
             config: &config.0,
-            operation: Operation::Browse { browse },
+            operation: Operation::Live(action),
         };
         nodes
             .provider_value(pool, (device, epoch), bot, node, conn, request)
             .await
-            .and_then(|raw| node_listing(raw, &provider.kind, &config.0, browse))
+            .and_then(|raw| match action {
+                Live::Browse { browse, .. } => {
+                    node_listing(raw, &provider.kind, &config.0, browse).map(Some)
+                }
+                Live::Edit { .. } => (Zeroizing::new(raw).as_str() == "edited")
+                    .then_some(None)
+                    .ok_or(Fault::Unavailable),
+            })
     } else {
-        ENGINE
-            .browse(&provider.kind, &config.0, browse)
-            .await
-            .filter(|listing| listing.entries.iter().all(guarded))
-            .ok_or(Fault::Unavailable)
+        match action {
+            Live::Browse { browse, .. } => ENGINE
+                .browse(&provider.kind, &config.0, browse)
+                .await
+                .filter(|listing| listing.entries.iter().all(guarded))
+                .map(Some),
+            Live::Edit { edit } => ENGINE
+                .edit(&provider.kind, &config.0, edit)
+                .await
+                .map(|()| None),
+        }
+        .ok_or(Fault::Unavailable)
     };
     drop(config);
 
-    // No lock or connection spans the reader call. The public revision binds
-    // both authenticated metadata (including grants) and sealed generation.
-    auth.check(device, Kind::Device).await?;
-    let mut tx = store::authorized(pool, device).await?;
-    super::require_unlocked(&mut tx, epoch).await?;
-    Entry::get(&mut tx, "provider", id).await?;
-    if let Some((node, conn, bot)) = link {
-        granted_bot(&mut tx, node, &[bot]).await?;
-        if nodes.provider_connection(pool, node, |schema| matches_schema(&provider, schema))
+    // No lock or connection spans the call. A lost or rejected edit receipt
+    // is ambiguous: never retry the write or switch readers.
+    recheck(pool, device, epoch, id, link.map(|(n, _, b)| (n, b))).await?;
+    if let Some((node, conn, _)) = link
+        && nodes.provider_connection(pool, node, |schema| matches_schema(&provider, schema))
             != Some(conn)
-        {
-            return Err(Fault::Unavailable);
-        }
+    {
+        return Err(Fault::Unavailable);
     }
-    tx.commit().await?;
     if matches!(result, Ok(_) | Err(Fault::Unavailable)) {
         nodes.record_provider(id, link.map(|(_, conn, _)| conn), result.is_ok());
     }
     result
+}
+
+/// Before releasing a queued request or accepting a reply, pin the same
+/// revision (including its grants) and the same selected node grant.
+pub(crate) async fn recheck(
+    pool: &PgPool,
+    device: i64,
+    epoch: i64,
+    id: &str,
+    grant: Option<(i64, i64)>,
+) -> Result<(), Fault> {
+    Auth::new(pool.clone()).check(device, Kind::Device).await?;
+    let mut tx = store::authorized(pool, device).await?;
+    super::require_unlocked(&mut tx, epoch).await?;
+    Entry::get(&mut tx, "provider", id).await?;
+    if let Some((node, bot)) = grant {
+        granted_bot(&mut tx, node, &[bot]).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 pub(super) async fn resolve(
@@ -336,6 +438,7 @@ pub(super) async fn resolve(
         }
         Target::Node { node, conn } => {
             let request = Request {
+                revision: &provider.id,
                 kind: &provider.kind,
                 config,
                 operation: Operation::Resolve { reference },
@@ -347,6 +450,33 @@ pub(super) async fn resolve(
                 nodes.record_provider(&provider.id, Some(conn), result.is_ok());
             }
             result
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_cannot_return_credentials_in_a_login_username() {
+        let config = Config::from([("token".into(), "private-fixture".into())]);
+        let browse = Browse::Items {
+            vault: "a".repeat(26),
+        };
+        for username in [
+            "Bearer abcdef1234567890",
+            r"prefix-private\u002dfixture",
+            r"login\nname",
+        ] {
+            let raw = format!(
+                r#"{{"entries":[{{"id":"{}","label":"Site","username":"{username}"}}]}}"#,
+                "b".repeat(26)
+            );
+            assert!(matches!(
+                node_listing(raw, "op", &config, &browse),
+                Err(Fault::Unavailable)
+            ));
         }
     }
 }

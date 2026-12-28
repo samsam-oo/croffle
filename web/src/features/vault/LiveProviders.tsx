@@ -36,11 +36,12 @@ import type {
   Provider,
   VaultOverview,
 } from "./api";
-import { kinds, liveKinds, providerName } from "./schema";
+import { ProviderItemEditor } from "./ProviderItemEditor";
+import { kinds, providerName } from "./schema";
 
 type ReaderState = VaultOverview["provider_states"][string] | undefined;
 
-function offline(state: ReaderState) {
+export function offline(state: ReaderState) {
   return !state || state === "offline" || state === "unavailable";
 }
 
@@ -119,7 +120,8 @@ export function VaultRefresh({
 export function ProviderRow({
   details,
   edit,
-  canTest,
+  onView,
+  returnFocus,
   provider,
   browse,
   state,
@@ -128,7 +130,8 @@ export function ProviderRow({
 }: {
   details: string;
   edit: ReactNode;
-  canTest: boolean;
+  onView: (() => void) | null;
+  returnFocus: boolean;
   provider: Provider;
   browse: BrowseProvider;
   state: ReaderState;
@@ -186,7 +189,20 @@ export function ProviderRow({
       }
       control={
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-          {canTest &&
+          {onView && (
+            <Button
+              autoFocus={returnFocus}
+              size="sm"
+              variant="outline"
+              className="max-sm:px-2"
+              aria-label={`View items for ${provider.name}`}
+              disabled={disabled || testing || offline(state)}
+              onClick={onView}
+            >
+              View items
+            </Button>
+          )}
+          {onView &&
             (testing ? (
               <Button
                 size="sm"
@@ -203,6 +219,7 @@ export function ProviderRow({
               <Button
                 size="sm"
                 variant="outline"
+                className="max-sm:px-2"
                 disabled={disabled || offline(state)}
                 onClick={() => {
                   void test();
@@ -219,68 +236,62 @@ export function ProviderRow({
 }
 
 interface Batch {
-  provider: Provider;
   vault: CatalogEntry;
   items: CatalogEntry[];
 }
 
 interface Inventory {
-  providers: Provider[];
   batches: Batch[];
   loading: boolean;
-  failed: string[];
+  failed: boolean;
 }
 
-/** Share the request limit across connections and the vaults they discover. */
-function loadInventory(
-  { providers, provider_states }: VaultOverview,
+/** Only the opened connection, with at most four vaults in flight. */
+async function loadInventory(
+  provider: Provider,
   browse: BrowseProvider,
   signal: AbortSignal,
   publish: (result: Inventory) => void,
 ) {
-  const pending: { provider: Provider; vault?: CatalogEntry }[] = [];
-  let failed: string[] = [];
-  function fail({ kind }: Provider) {
-    if (!failed.includes(kind)) failed = [...failed, kind];
+  let vaults: CatalogEntry[];
+  try {
+    const page = await browse(provider, { action: "vaults" }, signal);
+    if (signal.aborted || page.action !== "vaults") return;
+    vaults = page.entries;
+  } catch {
+    if (!signal.aborted) publish({ batches: [], loading: false, failed: true });
+    return;
   }
-  for (const provider of providers) {
-    if (!liveKinds.includes(provider.kind)) continue;
-    if (offline(provider_states[provider.id])) fail(provider);
-    else pending.push({ provider });
-  }
-  let active = 0;
   let index = 0;
+  let active = 0;
+  let failed = false;
   let batches: Batch[] = [];
-  async function load(provider: Provider, vault?: CatalogEntry) {
+  async function load(vault: CatalogEntry) {
     try {
       const page = await browse(
         provider,
-        vault ? { action: "items", vault: vault.id } : { action: "vaults" },
+        { action: "items", vault: vault.id },
         signal,
       );
       if (signal.aborted) return;
-      if (page.action === "vaults") {
-        for (const entry of page.entries)
-          pending.push({ provider, vault: entry });
-      } else if (page.action === "items" && vault && page.entries.length) {
-        batches = [...batches, { provider, vault, items: page.entries }];
-      }
+      if (page.action === "items" && page.entries.length)
+        batches = [...batches, { vault, items: page.entries }];
     } catch {
       if (signal.aborted) return;
-      fail(provider);
+      failed = true;
     }
     active--;
     dispatch();
   }
   function dispatch() {
     while (active < 4) {
-      const next = pending[index];
+      const next = vaults[index];
       if (!next) break;
       index++;
       active++;
-      void load(next.provider, next.vault);
+      void load(next);
     }
-    publish({ providers, batches, loading: active > 0, failed });
+    publish({ batches, loading: active > 0, failed });
   }
   dispatch();
 }
@@ -298,23 +309,31 @@ const fieldIcons = {
   custom: Type,
 };
 
+interface CatalogProps {
+  engineKey: string;
+  epoch: number;
+  provider: Provider;
+  browse: BrowseProvider;
+  onLock: () => void;
+  onSaved: (data: VaultOverview) => void;
+}
+
 function Fields({
+  engineKey,
+  epoch,
   browse,
   provider,
   vault,
   item,
-}: {
-  browse: BrowseProvider;
-  provider: Provider;
-  vault: string;
-  item: string;
-}) {
+  onLock,
+  onSaved,
+}: CatalogProps & { vault: CatalogEntry; item: CatalogEntry }) {
   const [fields, setFields] = useState<CatalogField[] | "failed" | null>(null);
   const load = useEffectEvent(async (signal: AbortSignal) => {
     try {
       const page = await browse(
         provider,
-        { action: "fields", vault, item },
+        { action: "fields", vault: vault.id, item: item.id },
         signal,
       );
       if (!signal.aborted && page.action === "fields") setFields(page.entries);
@@ -332,61 +351,77 @@ function Fields({
     };
   }, [provider, vault, item]);
   if (fields === "failed") return <Problem>Could not load fields.</Problem>;
-  if (!fields?.length)
+  if (!fields)
     return (
       <p role="status" className="text-sm text-muted-foreground">
-        {fields ? "No fields" : "Loading fields…"}
+        Loading fields…
       </p>
     );
   return (
-    <dl className="flex flex-col gap-2 text-sm text-foreground">
-      {fields.map(({ id, label, kind }) => {
-        const Icon =
-          kind === "text" && (id === "username" || /^username$/i.test(label))
-            ? UserRound
-            : fieldIcons[kind];
-        return (
-          <div key={id} title={kinds[kind]}>
-            <dt className="flex items-start gap-2">
-              <Icon
-                aria-hidden="true"
-                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-              />
-              <bdi className="wrap-anywhere">{label}</bdi>
-            </dt>
-            <dd className="sr-only">Type: {kinds[kind]}</dd>
-          </div>
-        );
-      })}
-    </dl>
+    <>
+      {fields.length ? (
+        <dl className="flex flex-col gap-2 text-sm text-foreground">
+          {fields.map(({ id, label, kind }) => {
+            const Icon =
+              kind === "text" &&
+              (id === "username" || /^username$/i.test(label))
+                ? UserRound
+                : fieldIcons[kind];
+            return (
+              <div key={id} title={kinds[kind]}>
+                <dt className="flex items-start gap-2">
+                  <Icon
+                    aria-hidden="true"
+                    className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                  />
+                  <bdi className="wrap-anywhere">{label}</bdi>
+                </dt>
+                <dd className="sr-only">Type: {kinds[kind]}</dd>
+              </div>
+            );
+          })}
+        </dl>
+      ) : (
+        <p className="text-sm text-muted-foreground">No fields</p>
+      )}
+      {provider.kind === "op" && item.version !== undefined && (
+        <ProviderItemEditor
+          engineKey={engineKey}
+          epoch={epoch}
+          provider={provider}
+          vault={vault}
+          item={item}
+          fields={fields}
+          onLock={onLock}
+          onSaved={onSaved}
+        />
+      )}
+    </>
   );
 }
 
 export function LiveProviderItems({
-  data,
-  connected,
+  engineKey,
+  epoch,
+  provider,
   browse,
-  paused,
-  disabled,
+  saved,
+  onLock,
   onRefresh,
-}: {
-  data: VaultOverview;
-  connected: string[];
-  browse: BrowseProvider;
-  paused: boolean;
-  disabled: boolean;
+  onSaved,
+}: CatalogProps & {
+  saved: boolean;
   onRefresh: () => void;
 }) {
-  const [result, setResult] = useState<Inventory | null>(null);
+  const [inventory, setInventory] = useState<Inventory | null>(null);
+  const [showSaved, setShowSaved] = useState(saved);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(40);
   const [expanded, setExpanded] = useState<string | null>(null);
   const load = useEffectEvent((signal: AbortSignal) => {
-    loadInventory(data, browse, signal, setResult);
+    void loadInventory(provider, browse, signal, setInventory);
   });
-  // A new overview replaces providers. Recording a reader's status does not.
   useLayoutEffect(() => {
-    if (paused) return;
     const controller = new AbortController();
     queueMicrotask(() => {
       if (!controller.signal.aborted) load(controller.signal);
@@ -394,36 +429,30 @@ export function LiveProviderItems({
     return () => {
       controller.abort();
     };
-  }, [data.providers, paused]);
+  }, [provider, epoch]);
 
-  const inventory = result?.providers === data.providers ? result : null;
-  const loading = !paused && (!inventory || inventory.loading);
-  const names = connected.map(providerName).join(" and ");
-  const failed = paused
-    ? "Could not load all items."
-    : inventory?.failed.length
-      ? `Could not load all ${inventory.failed.map(providerName).join(" and ")} items.`
-      : null;
+  const loading = !inventory || inventory.loading;
+  const brand = providerName(provider.kind);
+  const failed = inventory?.failed
+    ? `Could not load all ${brand} items.`
+    : null;
   const term = query.trim().toLocaleLowerCase();
   const rows = [];
   let more = false;
-  for (const { provider, vault, items } of inventory?.batches ?? []) {
-    const brand = providerName(provider.kind);
-    const source =
-      provider.kind === "dcli"
-        ? `${brand} · ${provider.name}`
-        : `${connected.length > 1 ? `${brand} · ` : ""}${provider.name} · ${vault.label}`;
-    const all =
-      !term ||
-      source.toLocaleLowerCase().includes(term) ||
-      brand.toLocaleLowerCase().includes(term);
+  for (const { vault, items } of inventory?.batches ?? []) {
+    const all = !term || vault.label.toLocaleLowerCase().includes(term);
     for (const item of items) {
-      if (!all && !item.label.toLocaleLowerCase().includes(term)) continue;
+      if (
+        !all &&
+        !item.label.toLocaleLowerCase().includes(term) &&
+        !item.username?.toLocaleLowerCase().includes(term)
+      )
+        continue;
       if (rows.length === limit) {
         more = true;
         break;
       }
-      const key = `${provider.id}:${vault.id}:${item.id}`;
+      const key = `${vault.id}:${item.id}`;
       const open = expanded === key;
       rows.push(
         <div key={key} className="flex min-w-0 flex-col gap-1 px-2 py-1">
@@ -431,18 +460,32 @@ export function LiveProviderItems({
             variant="ghost"
             aria-expanded={open}
             aria-label={item.label}
-            aria-description={source}
+            aria-description={
+              item.username
+                ? `Username: ${item.username} · Vault: ${vault.label}`
+                : `Vault: ${vault.label}`
+            }
             className="
               min-w-0 justify-between px-2 py-1 text-left whitespace-normal
               text-foreground
             "
             onClick={() => {
+              setShowSaved(false);
               setExpanded(open ? null : key);
             }}
           >
             <span className="flex min-w-0 flex-col wrap-anywhere">
               <bdi className="font-medium">{item.label}</bdi>
-              <span className="text-sm text-muted-foreground">{source}</span>
+              <span className="flex flex-wrap gap-x-4 text-sm font-normal">
+                {item.username && (
+                  <span>
+                    Username: <bdi>{item.username}</bdi>
+                  </span>
+                )}
+                <span className="text-muted-foreground">
+                  Vault: <bdi>{vault.label}</bdi>
+                </span>
+              </span>
             </span>
             <ChevronRight
               aria-hidden="true"
@@ -450,12 +493,21 @@ export function LiveProviderItems({
             />
           </Button>
           {open && (
-            <div className="mb-2 ml-2 min-w-0 border-l border-border/60 pl-3">
+            <div
+              className="
+                mb-2 ml-2 flex min-w-0 flex-col gap-3 border-l border-border/60
+                pl-3
+              "
+            >
               <Fields
+                engineKey={engineKey}
+                epoch={epoch}
                 browse={browse}
                 provider={provider}
-                vault={vault.id}
-                item={item.id}
+                vault={vault}
+                item={item}
+                onLock={onLock}
+                onSaved={onSaved}
               />
             </div>
           )}
@@ -466,33 +518,39 @@ export function LiveProviderItems({
   }
   return (
     <SettingsSection
-      title={`${names} items`}
+      title={`${brand} items`}
       action={
         <VaultRefresh
-          label={`Refresh ${names}`}
-          disabled={disabled}
+          label={`Refresh ${brand}`}
+          disabled={false}
           onRefresh={onRefresh}
         />
       }
     >
       <VaultSearch
-        label={`Search ${names} items`}
+        label={`Search ${brand} items`}
         value={query}
         onChange={(value) => {
+          setShowSaved(false);
           setQuery(value);
           setExpanded(null);
           setLimit(40);
         }}
       />
-      {(failed !== null || loading || !rows.length) && (
+      {(showSaved || failed !== null || loading || !rows.length) && (
         <SettingsGroup layout="list">
+          {showSaved && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Changes saved to 1Password.
+            </p>
+          )}
           <Problem>{failed}</Problem>
           {loading && (
             <p role="status" className="text-sm text-muted-foreground">
               Loading…
             </p>
           )}
-          {!loading && !failed && (
+          {!loading && !failed && !rows.length && (
             <p role="status" className="text-sm text-muted-foreground">
               {term ? "No matching items" : "No items"}
             </p>

@@ -1,5 +1,5 @@
-import { Plus } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ChevronLeft, Plus } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
   Button,
@@ -8,6 +8,8 @@ import {
   SettingsRow,
   SettingsSection,
   SettingsSelect,
+  useSettingsTarget,
+  type SettingsTarget,
 } from "../../ui";
 import type { Bot, NodeInfo } from "../connection";
 import { botLabels, displayLabels } from "../labels";
@@ -27,6 +29,7 @@ import {
 } from "./api";
 import {
   LiveProviderItems,
+  offline,
   ProviderRow,
   VaultRefresh,
   VaultSearch,
@@ -69,6 +72,20 @@ const providerStatus = {
   unavailable: "Reader unavailable",
 };
 
+interface CatalogView {
+  provider: Provider;
+  target: SettingsTarget | null;
+  generation: number;
+  saved: boolean;
+}
+
+function currentProvider(data: VaultOverview, provider: Provider) {
+  if (data.locked || offline(data.provider_states[provider.id])) return;
+  return data.providers.find(
+    (entry) => entry.id === provider.id && entry.kind === provider.kind,
+  );
+}
+
 const categories = [
   { value: "all", label: "All items" },
   { value: "local", label: "Built-in Vault" },
@@ -106,7 +123,11 @@ export function VaultPage({
   const [data, setData] = useState<VaultOverview | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
-  const [catalogPaused, setCatalogPaused] = useState(false);
+  const target = useSettingsTarget();
+  const [catalog, setCatalog] = useState<CatalogView | null>(null);
+  const [returnTo, setReturnTo] = useState<string | null>(null);
+  // A jump from Settings search must reveal the requested Vault section.
+  if (catalog && catalog.target !== target) setCatalog(null);
   const [subject, setSubject] = useState<Subject | null>(null);
   const opener = useRef<HTMLElement>(null);
   const [category, setCategory] = useState("all");
@@ -117,10 +138,10 @@ export function VaultPage({
   const control = useRef<AbortController | null>(null);
   const epoch = data?.epoch;
   const locked = data?.locked;
-  // A lock followed by an unlock still invalidates this editor. The engine
-  // also checks this epoch on writes and provider requests.
-  useEffect(() => {
-    if (!subject) return;
+  // A lock followed by an unlock still invalidates all drafts. Check just
+  // the overview, not the live inventory, and keep unchanged drafts mounted.
+  useLayoutEffect(() => {
+    if (!subject && !catalog) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number;
@@ -128,26 +149,32 @@ export function VaultPage({
       try {
         const next = await vaultOverview(engineKey, undefined, signal);
         if (signal.aborted) return;
-        if (next.epoch === epoch && next.locked === locked) {
+        if (
+          next.epoch === epoch &&
+          next.locked === locked &&
+          (!catalog || currentProvider(next, catalog.provider))
+        ) {
           timer = window.setTimeout(() => {
             void check();
           }, 3000);
           return;
         }
+        setData(next);
       } catch {
         if (signal.aborted) return;
+        setData(null);
+        setReload((current) => current + 1);
       }
       setSubject(null);
+      setCatalog(null);
       setQuery("");
-      setData(null);
-      setReload((current) => current + 1);
     }
     void check();
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [engineKey, epoch, locked, subject]);
+  }, [engineKey, epoch, locked, subject, catalog]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -181,12 +208,16 @@ export function VaultPage({
     setBusy(false);
     setSubject(null);
     setFailure(null);
-    setCatalogPaused(false);
+    setCatalog(null);
+    setReturnTo(null);
     setData(null);
     setReload((current) => current + 1);
   };
   const apply = async (
-    op: ControlAction | "lock" | Extract<Change, { id: string }>,
+    op:
+      | ControlAction
+      | "lock"
+      | Extract<Change, { op: "delete_item" | "delete_provider" }>,
   ) => {
     if (op !== "lock" && control.current) return;
     control.current?.abort();
@@ -194,6 +225,8 @@ export function VaultPage({
     const { signal } = controller;
     control.current = controller;
     setSubject(null);
+    setCatalog(null);
+    setReturnTo(null);
     setQuery("");
     setReview(null);
     setFailure(null);
@@ -214,10 +247,7 @@ export function VaultPage({
           signal,
         );
       }
-      if (!signal.aborted) {
-        setCatalogPaused(false);
-        setData(next);
-      }
+      if (!signal.aborted) setData(next);
     } catch {
       if (signal.aborted) return;
       setData(null);
@@ -235,14 +265,11 @@ export function VaultPage({
       }
     }
   };
+  const lock = () => {
+    void apply("lock");
+  };
   const emergency = (
-    <Button
-      size="sm"
-      variant="destructive"
-      onClick={() => {
-        void apply("lock");
-      }}
-    >
+    <Button size="sm" variant="destructive" onClick={lock}>
       Lock now
     </Button>
   );
@@ -294,15 +321,76 @@ export function VaultPage({
           error instanceof VaultError &&
           [401, 403, 404, 409].includes(error.status)
         ) {
-          // Recheck the lock, but don't loop if the new overview is still
-          // unlocked and the reader continues rejecting catalog requests.
+          // Recheck access. Only a deliberate View items can open it again.
           refresh();
-          setCatalogPaused(true);
         } else record("failed");
       }
       throw error;
     }
   };
+  if (catalog) {
+    const { provider, generation } = catalog;
+    return (
+      <SettingsPage
+        title="Vault"
+        action={emergency}
+        scope={
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Button
+              autoFocus
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setReturnTo(provider.id);
+                setCatalog(null);
+              }}
+            >
+              <ChevronLeft aria-hidden="true" className="size-4" />
+              Back to Vault
+            </Button>
+            <p className="min-w-0 text-sm wrap-anywhere text-muted-foreground">
+              Connection: <bdi className="text-foreground">{provider.name}</bdi>
+            </p>
+          </div>
+        }
+      >
+        <LiveProviderItems
+          key={generation}
+          engineKey={engineKey}
+          epoch={data.epoch}
+          provider={provider}
+          browse={browse}
+          saved={catalog.saved}
+          onLock={lock}
+          onRefresh={() => {
+            setCatalog({
+              ...catalog,
+              generation: generation + 1,
+              saved: false,
+            });
+          }}
+          onSaved={(next) => {
+            const current = currentProvider(next, provider);
+            // A lock or invalidation queued in the same turn wins over
+            // a save that was already on its way back.
+            setData((previous) =>
+              previous?.providers === data.providers ? next : previous,
+            );
+            setCatalog((active) => {
+              if (active !== catalog) return active;
+              if (!current || next.epoch !== data.epoch) return null;
+              return {
+                ...catalog,
+                provider: current,
+                generation: generation + 1,
+                saved: true,
+              };
+            });
+          }}
+        />
+      </SettingsPage>
+    );
+  }
   const botNames = botLabels(bots);
   const nodeNames = displayLabels(nodes, nodeLabel);
   const open = (next: Subject, button: HTMLElement) => {
@@ -461,17 +549,6 @@ export function VaultPage({
   return (
     <SettingsPage title="Vault" action={data.locked ? null : emergency}>
       {data.locked && security}
-      {hasLive && !data.locked && (
-        <LiveProviderItems
-          key={data.epoch}
-          data={data}
-          connected={connected}
-          browse={browse}
-          paused={catalogPaused}
-          disabled={busy}
-          onRefresh={refresh}
-        />
-      )}
       <SettingsSection
         title={hasLive ? "Saved items" : "Items"}
         id="vault-items"
@@ -593,7 +670,7 @@ export function VaultPage({
             {data.providers.map((entry) => {
               const state = data.provider_states[entry.id];
               const status = providerStatus[state ?? "unavailable"];
-              const canTest = !data.locked && liveKinds.includes(entry.kind);
+              const live = !data.locked && liveKinds.includes(entry.kind);
               return (
                 <ProviderRow
                   key={entry.id}
@@ -601,7 +678,21 @@ export function VaultPage({
                   details={`${providerLabel(entry, nodeNames)} · ${botCount(entry.bots.length)}`}
                   state={state}
                   status={status}
-                  canTest={canTest}
+                  returnFocus={returnTo === entry.id}
+                  onView={
+                    live
+                      ? () => {
+                          setReview(null);
+                          setReturnTo(null);
+                          setCatalog({
+                            provider: entry,
+                            target,
+                            generation: 0,
+                            saved: false,
+                          });
+                        }
+                      : null
+                  }
                   disabled={busy || subject !== null}
                   browse={browse}
                   edit={edit({ type: "provider", entry })}
@@ -719,9 +810,7 @@ export function VaultPage({
           bots={botNames}
           nodes={nodeNames}
           returnFocus={opener}
-          onLock={() => {
-            void apply("lock");
-          }}
+          onLock={lock}
           onClose={() => {
             setSubject(null);
           }}
@@ -733,7 +822,6 @@ export function VaultPage({
                 setCategory("all");
                 setQuery("");
               }
-              setCatalogPaused(false);
               setData(next);
               setSubject(null);
             } catch (error) {

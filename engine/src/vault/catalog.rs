@@ -24,13 +24,18 @@ impl Catalog<'_> {
     fn page<T>(
         &self,
         rows: Vec<T>,
-        label: impl Fn(&T) -> &str,
+        terms: impl Fn(&T) -> (&str, Option<&str>),
         project: impl Fn(T) -> Value,
     ) -> Value {
         let query = self.query.trim().to_lowercase();
         let mut matches = rows
             .into_iter()
-            .filter(|row| query.is_empty() || label(row).to_lowercase().contains(&query))
+            .filter(|row| {
+                let (label, username) = terms(row);
+                query.is_empty()
+                    || label.to_lowercase().contains(&query)
+                    || username.is_some_and(|name| name.to_lowercase().contains(&query))
+            })
             .skip(self.offset);
         let entries = matches.by_ref().take(PAGE).map(project).collect();
         let next = matches.next().map(|_| self.offset + PAGE);
@@ -61,7 +66,9 @@ pub(super) async fn connections(
     require_unlocked(&mut tx, epoch).await?;
     let readers = providers::Readers::new(pool, nodes)?;
     let rows: Vec<Connection> = sqlx::query_as(
-        "SELECT i.public_id AS id, p.name, p.kind FROM croffle.vault_index i \
+        "SELECT i.public_id AS id, \
+             CASE WHEN p.kind = 'op' THEN '1Password' ELSE p.name END AS name, p.kind \
+         FROM croffle.vault_index i \
          CROSS JOIN LATERAL jsonb_to_record(i.metadata::jsonb) \
              AS p(kind text, name text, node bigint, bots bigint[], dashlane boolean) \
          JOIN croffle.bots b ON b.id = $1 AND b.id = ANY(p.bots) \
@@ -108,7 +115,7 @@ pub(crate) async fn catalog(
             let rows = connections(pool, nodes, device, epoch, bot).await?;
             return Ok(options.page(
                 rows,
-                |row| &row.name,
+                |row| (&row.name, None),
                 |row| json!({"id":row.id,"name":row.name}),
             ));
         }
@@ -131,10 +138,11 @@ pub(crate) async fn catalog(
     let listing = providers::browse(pool, nodes, device, epoch, Some(bot), id, &browse).await?;
     Ok(options.page(
         listing.entries,
-        |row| &row.label,
-        |row| match row.kind {
-            Some(kind) => json!({"label":row.label,"kind":kind}),
-            None => json!({"id":row.id,"label":row.label}),
+        |row| (&row.label, row.username.as_deref()),
+        |row| match (row.kind, row.username) {
+            (Some(kind), _) => json!({"label":row.label,"kind":kind}),
+            (None, Some(username)) => json!({"id":row.id,"label":row.label,"username":username}),
+            (None, None) => json!({"id":row.id,"label":row.label}),
         },
     ))
 }

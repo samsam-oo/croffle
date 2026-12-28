@@ -37,8 +37,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0244](docs/adr/0244-live-onepassword-logins-in-secure-forms.md),
   [0245](docs/adr/0245-live-dashlane-logins.md),
   [0246](docs/adr/0246-vault-over-local-http.md),
-  [0247](docs/adr/0247-vault-readers-per-workspace.md) and
-  [0248](docs/adr/0248-automatic-secure-login.md)):
+  [0247](docs/adr/0247-vault-readers-per-workspace.md),
+  [0248](docs/adr/0248-automatic-secure-login.md) and
+  [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md)):
   Settings → Vault manages items, provider references, grants, a persistent
   lock and Vault key rotation per workspace. Add item starts with Login;
   Item type selects the initial fields. Upgrading removes reusable templates
@@ -68,10 +69,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   explicit list replaces all defaults, even for `op` and `dcli`
   ([0239](docs/adr/0239-one-cli-installer.md), proposed). `bw` requires
   explicit configuration and an authenticated profile. Readers resolve
-  references on demand, not by sync. Vault lists live 1Password items
-  and Dashlane logins without registration. Authorized bots can
+  references on demand, not by sync. **View items** lists live 1Password
+  items or Dashlane logins for one connection. Authorized bots can
   look up names, field labels and kinds with `/secrets` `catalog` in
-  private chats. An exact allowlist permits testing but not browsing.
+  private direct chats. Both the user and the bot's AI can see 1Password
+  Login usernames when available. Only paired users can [edit originals
+  in 1Password](docs/security.md#editing-1password-items) with a writable
+  connection. Each save requires checking the item has no passkey:
+  JSON editing can erase one the CLI can't see. An exact allowlist
+  permits testing but not browsing or editing.
   In private direct chats, `search` also returns live login names from
   both providers for the exact HTTPS origin. A secure form without a
   specified item checks independently. With Computer use on Auto and a
@@ -3403,6 +3409,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Vault over local HTTP | proposed | [0246](docs/adr/0246-vault-over-local-http.md): allow paired devices to use Vault over HTTP from local addresses under 0015. Amends only device transport in 0237 item 1. |
 | Vault readers per workspace | proposed | Owner direction, 2026-12-28: each local account connects installed 1Password and Dashlane with its own credentials, items and bot grants. No sharing operator-configured programs. [0247](docs/adr/0247-vault-readers-per-workspace.md) amends 0239 item 3. |
 | Automatic secure login | proposed | Owner direction, 2026-12-28: skip the permission prompt on Computer use Auto for a single matching login. [0248](docs/adr/0248-automatic-secure-login.md) proposes the private chat, grant and matching rules; schedules still require an explicit saved item. |
+| 1Password usernames and item edits | proposed | [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md): show Login usernames to paired users and authorized bots. Only paired users can edit originals, with a fresh no-passkey confirmation. Amends 0240, 0243 and 0244. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Large Hermes history | proposed | [0249](docs/adr/0249-large-hermes-history.md) amends 0206, 0215 and 0233: prepare a compact preview on the source computer without raising transfer or creation limits. |
 | Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |

@@ -40,7 +40,8 @@ async fn offer(
             .is_some_and(|id| id.starts_with("op:"))
     );
     assert_eq!(account["provider"], provider["id"]);
-    assert_eq!(account["name"], "Fixture Login · Work");
+    // Older nodes supply only the title, never a connection-derived username.
+    assert_eq!(account["name"], "Fixture Login");
     assert_eq!(account["approval"], "ask");
     assert_eq!(account["origin"], SITE);
     assert_eq!(account["fields"][0]["id"], "password");

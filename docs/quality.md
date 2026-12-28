@@ -780,13 +780,27 @@ understand a screen stays unverified until people are tested with it.
 - For [1Password connection grants](adr/0243-onepassword-connection-grants.md),
   check live lookup across vaults without registering items. Cover
   pagination, filtering, lock, revocation and reader restrictions.
-  Neither the app nor bots should receive values, references or CLI
-  output. Catalog IDs must not authorize submission. Check exact HTTPS
+  Except for Login usernames, neither the app nor bots should receive
+  field values, references or CLI output. Catalog IDs must not authorize
+  submission. Check exact HTTPS
   origin matching in search and in a form opened without search. Cover unavailable
   readers, changed Logins and revoked access before use. Check existing
   links against changed connection grants, expiry, missing origins,
   stale revisions, Manual versus Auto and mismatched targets. Other
   sources keep per-item grants.
+- For [1Password usernames and edits](adr/0257-onepassword-usernames-and-item-edits.md),
+  use fake CLIs and distinct synthetic values. Check **View items** by
+  connection, catalog, search and picker with usernames missing, different
+  from or equal to the connection label. Never substitute a summary or a
+  custom field. Cover ambiguous usernames and large listings that drop
+  optional details, not login choices. Check older readers without
+  versions or editable fields.
+  Check edits only from paired devices, with fresh passkey
+  confirmation and the HTTP warning where applicable. Reject stale versions,
+  locks, exact allowlists, unsupported fields and indicated passkeys. Check
+  stdin replacements preserve untouched fields and other sites. Keep
+  replacements out of arguments, files, responses, logs and tool results,
+  including on failure. Fake data can't establish passkey preservation.
 - For [automatic secure login](adr/0248-automatic-secure-login.md), cover
   each provider alone, a sole saved Auto item, mixed choices with one
   approval, incomplete discovery, Ask, Manual and incompatible targets.

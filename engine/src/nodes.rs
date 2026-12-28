@@ -654,7 +654,7 @@ enum Expected {
     Tool,
     Mcp,
     File,
-    Vault { device: i64, epoch: i64, bot: i64 },
+    Vault(providers::Dispatch),
 }
 
 /// A task queued to the link `conn` of `node`; dropping it forgets the
@@ -1347,7 +1347,7 @@ impl Hub {
                 return Err(Fault::Forbidden);
             }
             match (expected, frame.kind.as_str()) {
-                (Expected::Vault { .. }, "vault")
+                (Expected::Vault(_), "vault")
                     if scope == MCP
                         && session.is_some()
                         && link.providers.is_some()
@@ -1543,7 +1543,7 @@ impl Hub {
                     (Some(Expected::Tool | Expected::Mcp), "result")
                     | (Some(Expected::Mcp), "mcp_result")
                     | (Some(Expected::File), "file_result")
-                    | (Some(Expected::Vault { .. }), "vault_result") => {}
+                    | (Some(Expected::Vault(_)), "vault_result") => {}
                     (Some(Expected::File), "result") => {
                         // Older nodes answer unknown tools with an ordinary
                         // JSON-RPC error. Fail the task without losing the link.

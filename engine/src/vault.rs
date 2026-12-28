@@ -1,14 +1,14 @@
 //! Workspace credentials. Only paired devices can manage the registry; the
 //! secret-input tool can search permitted metadata and use a specific revision
-//! through the browser. Neither interface reads values back to its caller.
-//! Provider browsing returns only validated metadata, never resolved values.
+//! through the browser. Only paired devices can edit a live provider item.
+//! Browsing returns validated metadata, including Login usernames, not secrets.
 
 use std::collections::{BTreeMap, HashSet};
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use croffle_provider::{Browse, Listing};
+use croffle_provider::{Browse, Edit, Listing};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -149,6 +149,11 @@ enum Op {
         epoch: i64,
         id: String,
         browse: Browse,
+    },
+    EditProviderItem {
+        epoch: i64,
+        id: String,
+        edit: Edit,
     },
     DeleteProvider {
         id: String,
@@ -327,6 +332,9 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
             return providers::browse(&state.pool, &state.nodes, device, epoch, None, &id, &browse)
                 .await
                 .map(Some);
+        }
+        Op::EditProviderItem { epoch, id, edit } => {
+            providers::edit(&state.pool, &state.nodes, device, epoch, &id, &edit).await
         }
         Op::Lock {} => control::lock(state, device).await,
         Op::Unlock { epoch } => {

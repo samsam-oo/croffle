@@ -258,7 +258,7 @@ fn live_choices_cannot_be_named_by_the_bot_or_replayed_on_another_card() {
 fn search_filters_live_names_without_disclosing_selectors_or_field_metadata() {
     let login = Item {
         id: "op:private".into(),
-        name: "Work · Team".into(),
+        name: "Work · alex@example.com".into(),
         fields: form("password", false).fields,
         origin: ORIGIN.into(),
         approval: "ask".into(),
@@ -266,17 +266,26 @@ fn search_filters_live_names_without_disclosing_selectors_or_field_metadata() {
         expires_at: None,
         provider: Some("revision".into()),
     };
-    assert_eq!(
-        search_result(Source::User, vec![], vec![&login], true, " wORK "),
-        json!({"items":[], "live_logins":[{"name":"Work · Team"}], "live_logins_unavailable":true})
-    );
+    for query in [" wORK ", " Alex@ "] {
+        assert_eq!(
+            search_result(Source::User, vec![], vec![&login], true, query),
+            json!({
+                "items":[],
+                "live_logins":[{"name":"Work · alex@example.com"}],
+                "live_logins_unavailable":true
+            })
+        );
+    }
     assert_eq!(
         search_result(Source::User, vec![], vec![&login], false, "private"),
         json!({"items":[]})
     );
     let partial = search_result(Source::User, vec![], vec![&login; 2048], false, "");
     assert_eq!(partial["live_logins_unavailable"], true);
-    assert_eq!(partial["live_logins"][0], json!({"name":"Work · Team"}));
+    assert_eq!(
+        partial["live_logins"][0],
+        json!({"name":"Work · alex@example.com"})
+    );
     assert!(super::super::answer(partial).is_ok());
 }
 
@@ -296,6 +305,18 @@ fn search_rejects_non_string_queries_and_provider_selectors() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn catalog_resumes_at_the_first_omitted_login_when_escaped_names_fill_the_page() {
+    let row = json!({"id":"item","label":"\"".repeat(512),"username":"\\".repeat(512)});
+    let page = json!({"entries":vec![&row; 20],"next":null});
+    let answer = catalog_answer(page, 20).expect("bounded answer");
+    let page: Value = serde_json::from_str(&answer).expect("page");
+    let entries = page["entries"].as_array().expect("entries");
+    assert!((1..20).contains(&entries.len()));
+    assert_eq!(page["next"], 20 + entries.len());
+    assert!(entries.iter().all(|entry| *entry == row));
 }
 
 #[test]

@@ -17,11 +17,17 @@ mod logins;
 pub(super) const PROXY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const TEAM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LOGIN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
-pub(super) const LIVE_METADATA: [&str; 8] = [
+const SECOND_LOGIN: &str = "cccccccccccccccccccccccccc";
+const FIRST_USER: &str = "first@example.test";
+const SECOND_USER: &str = "second@example.test";
+pub(super) const LIVE_METADATA: [&str; 11] = [
     dashlane::UUID,
     "Fixture Personal",
     TEAM,
     LOGIN,
+    SECOND_LOGIN,
+    FIRST_USER,
+    SECOND_USER,
     "Fixture Team",
     "Fixture Login",
     "Fixture Code",
@@ -36,9 +42,15 @@ case "$*" in
   'vault list --format=json')
     echo '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Fixture Team","description":"test-only-disposable-value"}]' ;;
   'item list --vault aaaaaaaaaaaaaaaaaaaaaaaaaa --format=json')
-    echo '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"title":"Fixture Login","additional_information":"test-only-retained-value"}]' ;;
+    echo '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"title":"Fixture Login","category":"LOGIN","version":7,"additional_information":"test-only-retained-value","fields":[
+      {"id":"username","type":"STRING","purpose":"USERNAME","value":"first@example.test"},
+      {"id":"password","type":"CONCEALED","purpose":"PASSWORD","value":"test-only-disposable-value"}
+    ]}]' ;;
   'item get bbbbbbbbbbbbbbbbbbbbbbbbbb --vault aaaaaaaaaaaaaaaaaaaaaaaaaa --format=json')
-    echo '{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"fields":[{"id":"password","label":"password","type":"CONCEALED","purpose":"PASSWORD","value":"test-only-retained-value","reference":"op://example-vault/example-login/example-password"}]}' ;;
+    echo '{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"title":"Fixture Login","category":"LOGIN","version":7,"fields":[
+      {"id":"username","label":"Username","type":"STRING","purpose":"USERNAME","value":"first@example.test"},
+      {"id":"password","label":"password","type":"CONCEALED","purpose":"PASSWORD","value":"test-only-retained-value","reference":"op://example-vault/example-login/example-password"}
+    ]}' ;;
   *) echo test-only-disposable-value; exit 1 ;;
 esac
 "#;
@@ -244,7 +256,10 @@ async fn paired_browsing_projects_only_metadata_and_never_imports() {
         client
             .post(&browse(&provider, json!({"action":"items","vault":TEAM})))
             .await,
-        json!({"entries":[{"id":LOGIN,"label":"Fixture Login"}]})
+        json!({"entries":[{
+            "id":LOGIN,"label":"Fixture Login","username":FIRST_USER,
+            "version":7,"website_editable":true
+        }]})
     );
     let fields = browse(
         &provider,
@@ -252,7 +267,10 @@ async fn paired_browsing_projects_only_metadata_and_never_imports() {
     );
     assert_eq!(
         client.post(&fields).await,
-        json!({"entries":[{"id":"password","label":"password","kind":"password"}]})
+        json!({"entries":[
+            {"id":"username","label":"Username","kind":"text","editable":true},
+            {"id":"password","label":"password","kind":"password","editable":true}
+        ]})
     );
     let overview = accounts::parsed(client.request(None).await, 200);
     assert_eq!(overview["items"], json!([]));
@@ -414,6 +432,88 @@ async fn node_browsing_rejects_excess_data_and_revoked_authority() {
     client.finish().await;
 }
 
+#[tokio::test]
+async fn paired_edit_requires_current_authority_and_private_node_confirmation() {
+    let client = Catalog::start().await;
+    let (node, mut link) = connect(&client.pool, client.engine.addr).await;
+    wait_for_reader(node, true, async || client.device.get(VAULT).await).await;
+    let provider = client.save("op", Some(node)).await;
+    let other = client.save("dcli", Some(node)).await;
+    let edit = json!({
+        "vault":TEAM,"item":LOGIN,"version":7,"no_passkey":true,
+        "title":"Fixture Login","website":SITE,
+        "values":{"username":FIRST_USER,"password":SAVED,"section/field":ONCE}
+    });
+    let mut body = json!({"op":"edit_provider_item","id":provider["id"],"epoch":0,"edit":edit});
+    let mut wrong = body.clone();
+    wrong["id"] = other["id"].clone();
+    client.rejected(&wrong, 400).await;
+    let mut missing = body.clone();
+    missing["edit"]
+        .as_object_mut()
+        .expect("edit")
+        .remove("no_passkey");
+    client.rejected(&missing, 400).await;
+    for (field, value) in [
+        ("no_passkey", json!(false)),
+        ("vault", json!("--help")),
+        ("item", json!("Fixture Login")),
+        ("version", json!(0)),
+        ("website", json!("https://example.test/?secret=private")),
+    ] {
+        let mut invalid = body.clone();
+        invalid["edit"][field] = value;
+        client.rejected(&invalid, 400).await;
+    }
+
+    let locked = client.post(&json!({"op":"lock"})).await;
+    body["epoch"] = locked["epoch"].clone();
+    client.rejected(&body, 409).await;
+    let unlocked = client
+        .post(&json!({"op":"unlock","epoch":locked["epoch"]}))
+        .await;
+    client.rejected(&body, 409).await;
+    body["epoch"] = unlocked["epoch"].clone();
+    let mut rename = json!({
+        "op":"save_provider","epoch":body["epoch"],"provider":provider,"values":{}
+    });
+    rename["provider"]["name"] = json!("Renamed");
+    let changed = client.post(&rename).await;
+    client.rejected(&body, 409).await;
+    let current = changed["providers"]
+        .as_array()
+        .expect("providers")
+        .iter()
+        .find(|p| p["kind"] == "op")
+        .expect("renamed provider");
+    body["id"] = current["id"].clone();
+
+    // No rejection above should queue a write. Even a nonempty response is
+    // not confirmation unless it is the exact private success marker.
+    let expected = json!({"kind":"op","config":{"token":TOKEN},"edit":edit});
+    let (response, ()) = tokio::join!(
+        client.request(Some(&body)),
+        answer(
+            &mut link,
+            expected.clone(),
+            SAVED.as_bytes().to_vec(),
+            async {}
+        )
+    );
+    response.assert_json(503, r#"{"error":"unavailable"}"#);
+    let (overview, ()) = tokio::join!(
+        client.post(&body),
+        answer(&mut link, expected, b"edited".to_vec(), async {})
+    );
+    let text = overview.to_string();
+    assert!(!text.contains(FIRST_USER) && !text.contains("Fixture Login") && !text.contains(SITE));
+    assert_eq!(overview, accounts::parsed(client.request(None).await, 200));
+    assert_eq!(overview["items"], json!([]));
+    assert_eq!(overview["providers"], changed["providers"]);
+    assert!(!client.dir.path().join("op.calls").exists());
+    client.finish().await;
+}
+
 async fn reader(setup: &Setup, bots: &[i64]) -> (i64, Node, Value) {
     let (node, link) = connect(setup.pool(), setup.harness.addr()).await;
     wait_for_reader(node, true, async || device(setup, VAULT, None).await).await;
@@ -458,7 +558,7 @@ async fn a_new_connection_serves_live_metadata_without_saved_items() {
             device(setup, VAULT, Some(&bitwarden)).await;
             assert_eq!(
                 lookup(setup, json!({})).await,
-                Ok(json!({"entries":[{"id":id,"name":"Work"}],"next":null}))
+                Ok(json!({"entries":[{"id":id,"name":"1Password"}],"next":null}))
             );
             assert_eq!(
                 lookup(setup, json!({"query":"Other"})).await,
@@ -484,8 +584,11 @@ async fn a_new_connection_serves_live_metadata_without_saved_items() {
                     "id":format!("{n:026}"),"label":format!("Fixture Login {n:02}")
                 }));
             }
-            items.push(json!({"id":LOGIN,"label":"Fixture Login Z"}));
-            let listing = json!({"entries":items});
+            items[1]["username"] = json!(FIRST_USER);
+            items.push(json!({"id":LOGIN,"label":"Fixture Login Z","username":SECOND_USER}));
+            let mut listing = json!({"entries":items});
+            listing["entries"][1]["version"] = json!(7);
+            listing["entries"][1]["website_editable"] = json!(true);
             let action = json!({"action":"items","vault":TEAM});
             let mut args = json!({"provider_id":id,"vault":TEAM,"query":"fiXTure loG"});
             let first = page(setup, &mut link, args.clone(), &action, &listing).await;
@@ -516,7 +619,10 @@ async fn a_new_connection_serves_live_metadata_without_saved_items() {
 
             let search = format!("/secrets {}", json!({"op":"search","origin":SITE}));
             let logins = json!({"action":"logins","origin":SITE});
-            let listing = logins::listing(1);
+            let listing = json!({"entries":[
+                {"id":format!("{TEAM}/{LOGIN}/7"),"label":"Fixture Login","username":FIRST_USER},
+                {"id":format!("{TEAM}/{SECOND_LOGIN}/8"),"label":"Fixture Login","username":SECOND_USER}
+            ]});
             let (result, ()) = tokio::join!(
                 setup.execute(&search),
                 reply(&mut link, &logins, &listing, async {})
@@ -525,7 +631,10 @@ async fn a_new_connection_serves_live_metadata_without_saved_items() {
             private_free(&found);
             assert_eq!(
                 serde_json::from_str::<Value>(&found).expect("account names"),
-                json!({"items":[], "live_logins":[{"name":"Fixture Login · Work"}]})
+                json!({"items":[], "live_logins":[
+                    {"name":"Fixture Login · first@example.test"},
+                    {"name":"Fixture Login · second@example.test"}
+                ]})
             );
             // A distinct HTTPS port is a different site.
             let origin = format!("{SITE}:8443");
@@ -544,6 +653,30 @@ async fn a_new_connection_serves_live_metadata_without_saved_items() {
             assert_eq!(overview["items"], json!([]));
             assert_eq!(overview["activity"], json!([]));
             assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
+
+            // Equal titles on one connection must still offer two distinct
+            // choices, not silently auto-fill either one.
+            let service = setup.browser.serve();
+            let (form, ()) = tokio::join!(
+                Form::open(setup, &service, true, None),
+                reply(&mut link, &logins, &listing, async {})
+            );
+            let pending = device(setup, REQUESTS, None).await;
+            let choices = pending["requests"][0]["items"].as_array().expect("choices");
+            let [first, second] = choices.as_slice() else {
+                panic!("expected both logins");
+            };
+            assert_ne!(first["id"], second["id"]);
+            assert_eq!(first["name"], "Fixture Login · first@example.test");
+            assert_eq!(second["name"], "Fixture Login · second@example.test");
+            device(
+                setup,
+                REQUESTS,
+                Some(&json!({"action":"cancel","id":form.id})),
+            )
+            .await;
+            assert_outcome(setup, form.call, "cancelled").await;
+            service.idle().await;
         },
     )
     .await;
@@ -556,6 +689,14 @@ async fn catalog_requires_a_valid_selection_and_a_private_turn() {
         async |setup| {
             let (_, mut link, provider) = reader(setup, &[setup.bot]).await;
             let id = &provider["id"];
+            let edit = json!({"op":"edit_provider_item","id":id,"epoch":0,"edit":{
+                "vault":TEAM,"item":LOGIN,"version":7,"no_passkey":true,
+                "title":"New title","values":{}
+            }});
+            assert!(matches!(
+                setup.execute(&format!("/secrets {edit}")).await,
+                Err(Fault::Invalid | Fault::Forbidden)
+            ));
             for invalid in [
                 json!({"vault":TEAM}),
                 json!({"item":LOGIN}),
@@ -605,7 +746,7 @@ async fn catalog_requires_a_valid_selection_and_a_private_turn() {
                 .expect("automatic lookup");
             assert_eq!(
                 serde_json::from_str::<Value>(&allowed).expect("page"),
-                json!({"entries":[{"id":id,"name":"Work"}],"next":null})
+                json!({"entries":[{"id":id,"name":"1Password"}],"next":null})
             );
             setup.store_approvals(setup.bot, &["computer"]).await;
             assert_eq!(

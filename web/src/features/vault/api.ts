@@ -75,6 +75,20 @@ export type Change =
       provider: Provider;
       values: Record<string, string>;
     }
+  | {
+      op: "edit_provider_item";
+      epoch: number;
+      id: string;
+      edit: {
+        vault: string;
+        item: string;
+        version: number;
+        no_passkey: true;
+        title?: string;
+        website?: string;
+        values: Record<string, string>;
+      };
+    }
   | { op: "delete_item" | "delete_provider"; id: string };
 
 /** Never include request data, a response body or a parser diagnostic. */
@@ -142,11 +156,22 @@ export type Browse =
 export interface CatalogEntry {
   id: string;
   label: string;
+  username?: string;
+  version?: number;
+  website_editable?: true;
 }
 
-export interface CatalogField extends CatalogEntry {
-  kind: Field["kind"];
+export interface CatalogField extends Field {
+  editable?: true;
 }
+
+export const editableKinds: readonly Field["kind"][] = [
+  "text",
+  "email",
+  "password",
+  "concealed",
+  "url",
+];
 
 export type Catalog =
   | { action: "test" }
@@ -171,10 +196,47 @@ function isEntry(value: unknown): value is CatalogEntry {
   );
 }
 
+export function validTitle(text: string) {
+  return (
+    text.trim() !== "" &&
+    !/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(text) &&
+    // Each UTF-16 code unit needs at most three UTF-8 bytes.
+    (text.length * 3 <= 512 || new Blob([text]).size <= 512)
+  );
+}
+
+export function validUsername(text: unknown) {
+  return (
+    typeof text === "string" &&
+    validTitle(text) &&
+    !text.includes("://") &&
+    !text.trimStart().startsWith("ops_")
+  );
+}
+
+function validItemMetadata(entry: CatalogEntry) {
+  const { username, version } = entry;
+  const website: unknown = entry.website_editable;
+  return (
+    Object.keys(entry).length ===
+      2 +
+        Number(username !== undefined) +
+        Number(version !== undefined) +
+        Number(website !== undefined) &&
+    (username === undefined || validUsername(username)) &&
+    (version === undefined || (Number.isSafeInteger(version) && version > 0)) &&
+    (website === undefined || (website === true && version !== undefined))
+  );
+}
+
 const dashlaneItem =
   /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
 
-function validField(provider: string, id: string, kind: string) {
+function validField(
+  provider: string,
+  id: string,
+  kind: string,
+): kind is Field["kind"] {
   if (provider === "dcli")
     return (
       (id === "username" && (kind === "text" || kind === "email")) ||
@@ -219,10 +281,15 @@ export async function browseProvider(
     if (
       !entries.every(
         (entry): entry is CatalogField =>
-          Object.keys(entry).length === 3 &&
           "kind" in entry &&
           typeof entry.kind === "string" &&
-          validField(kind, entry.id, entry.kind),
+          validField(kind, entry.id, entry.kind) &&
+          ("editable" in entry
+            ? kind === "op" &&
+              entry.editable === true &&
+              editableKinds.includes(entry.kind) &&
+              Object.keys(entry).length === 4
+            : Object.keys(entry).length === 3),
       )
     )
       throw new VaultError(502);
@@ -231,7 +298,9 @@ export async function browseProvider(
   if (
     !entries.every(
       (entry) =>
-        Object.keys(entry).length === 2 &&
+        (kind === "op" && action === "items"
+          ? validItemMetadata(entry)
+          : Object.keys(entry).length === 2) &&
         (kind === "dcli"
           ? action === "vaults"
             ? entry.id === "dashlane" && entry.label === "Dashlane"

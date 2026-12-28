@@ -945,15 +945,40 @@ const workVaults = [
     id: "a".repeat(26),
     label: "Engineering",
     items: [
-      { id: "b".repeat(26), label: "Staging dashboard" },
-      { id: "c".repeat(26), label: "Cloud console" },
-      { id: "d".repeat(26), label: "Build reports" },
+      {
+        id: "b".repeat(26),
+        label: "Staging dashboard",
+        username: "qa@example.com",
+        version: 4,
+        website_editable: true,
+      },
+      {
+        id: "c".repeat(26),
+        label: "Cloud console",
+        username: "cloud-admin",
+        version: 7,
+        website_editable: true,
+      },
+      {
+        id: "d".repeat(26),
+        label: "Build reports",
+        username: "builds@example.com",
+        version: 1,
+      },
     ],
   },
   {
     id: "e".repeat(26),
     label: "Operations",
-    items: [{ id: "f".repeat(26), label: "Support inbox" }],
+    items: [
+      {
+        id: "f".repeat(26),
+        label: "Support inbox",
+        username: "support@example.com",
+        version: 2,
+        website_editable: true,
+      },
+    ],
   },
 ];
 
@@ -972,8 +997,14 @@ const workFields = [
   { id: "password", label: "Password", kind: "password" },
   { id: "otp", label: "One-time code", kind: "otp" },
 ];
+const editableWorkFields = workFields.map((field) =>
+  field.kind === "otp" ? field : { ...field, editable: true },
+);
 
-function browseCatalog(browse: Browse, vaults: typeof workVaults) {
+function browseCatalog(
+  browse: Browse,
+  vaults: typeof workVaults | typeof dashlaneVaults,
+) {
   if (browse.action === "test") return { entries: [] };
   if (browse.action === "vaults")
     return { entries: vaults.map(({ id, label }) => ({ id, label })) };
@@ -981,7 +1012,7 @@ function browseCatalog(browse: Browse, vaults: typeof workVaults) {
   if (!vault) return undefined;
   if (browse.action === "items") return { entries: vault.items };
   if (vault.items.some(({ id }) => id === browse.item))
-    return { entries: workFields };
+    return { entries: vaults === workVaults ? editableWorkFields : workFields };
   return undefined;
 }
 
@@ -1016,6 +1047,22 @@ function changeVault(
   }
   if (vault.locked || !("epoch" in change) || change.epoch !== vault.epoch)
     return refusal(409, "conflict");
+  if (change.op === "edit_provider_item") {
+    const { edit } = change;
+    const item = workVaults
+      .find(({ id }) => id === edit.vault)
+      ?.items.find(({ id }) => id === edit.item);
+    if (
+      !vault.providers.some(
+        ({ id, kind }) => id === change.id && kind === "op",
+      ) ||
+      item?.version !== edit.version
+    )
+      return refusal(409, "conflict");
+    // Simulate a new revision without retaining or reflecting any user input.
+    item.version++;
+    return vault;
+  }
   if (change.op === "browse_provider") {
     const provider = vault.providers.find(({ id }) => id === change.id);
     if (!provider || vault.provider_states[provider.id] === "failed")
@@ -1154,7 +1201,7 @@ export function installFixtureApi(): void {
   function liveLogin(id: string, name: string, kind = "op"): Item {
     return {
       id: `${kind}:${id}`,
-      name: `${name} · ${kind === "dcli" ? "Team" : "Work"}`,
+      name: `${name} · ${kind === "dcli" ? "Team" : `${id}@example.com`}`,
       origin: "https://example.com",
       fields: [{ ...login[0], label: "Username" }, login[1]],
       bots: [2],

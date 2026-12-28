@@ -14,6 +14,7 @@ import { openOptions, pickOption } from "../../test/select";
 import {
   vaultRequest,
   type Browse,
+  type CatalogEntry,
   type Change,
   type VaultOverview,
 } from "./api";
@@ -88,7 +89,13 @@ const itemId = "b".repeat(26);
 const provider = { op: "browse_provider", id: "external", epoch: 7 };
 const engineering = { id: vault, label: "Engineering" };
 const operations = { id: "c".repeat(26), label: "Operations" };
-const cloud = { id: itemId, label: "Cloud console" };
+const cloud = {
+  id: itemId,
+  label: "Cloud console",
+  username: "admin@example.com",
+  version: 5,
+  website_editable: true as const,
+};
 const staging = { id: "d".repeat(26), label: "Staging" };
 
 function entries(...entries: { id: string; label: string }[]) {
@@ -112,6 +119,9 @@ interface BrowseRequest {
 function openVault(initial = data) {
   let current = initial;
   const changes: Change[] = [];
+  const edit = vi.fn<(signal?: AbortSignal | null) => Promise<Response>>(() =>
+    Promise.resolve(Response.json(current)),
+  );
   const browse = vi.fn<
     (body: BrowseRequest, signal?: AbortSignal | null) => Promise<Response>
   >(() => Promise.resolve(Response.json({ entries: [] })));
@@ -122,6 +132,7 @@ function openVault(initial = data) {
       const change = JSON.parse(init.body) as Change | BrowseRequest;
       if (change.op === "browse_provider") return browse(change, init.signal);
       changes.push(change);
+      if (change.op === "edit_provider_item") return edit(init.signal);
       if (
         change.op === "lock" ||
         change.op === "unlock" ||
@@ -138,7 +149,7 @@ function openVault(initial = data) {
     return Promise.resolve(Response.json(current));
   });
   const user = userEvent.setup();
-  render(
+  const { unmount } = render(
     <VaultPage
       engineKey="test-device"
       bots={[
@@ -152,9 +163,55 @@ function openVault(initial = data) {
     changes,
     browse,
     user,
+    edit,
+    unmount,
+    viewItems: async (name = "Work") => {
+      await user.click(
+        await screen.findByRole("button", { name: `View items for ${name}` }),
+      );
+    },
     setOverview: (next: VaultOverview) => {
       current = next;
     },
+  };
+}
+
+async function editProviderItem(item: CatalogEntry = cloud) {
+  const page = openVault(connected);
+  page.browse
+    .mockResolvedValueOnce(entries(engineering))
+    .mockResolvedValueOnce(entries(item))
+    .mockResolvedValueOnce(
+      Response.json({
+        entries: [
+          { id: "username", label: "Username", kind: "text", editable: true },
+          {
+            id: "password",
+            label: "Password",
+            kind: "password",
+            editable: true,
+          },
+          { id: "team/pin", label: "PIN", kind: "concealed", editable: true },
+          { id: "contact", label: "Contact", kind: "email", editable: true },
+          { id: "readonly", label: "Managed", kind: "text" },
+          { id: "otp", label: "Security code", kind: "otp" },
+        ],
+      }),
+    );
+  await page.viewItems();
+  await page.user.click(
+    await screen.findByRole("button", { name: item.label }),
+  );
+  await page.user.click(
+    await screen.findByRole("button", { name: "Edit item" }),
+  );
+  return {
+    ...page,
+    password: screen.getByLabelText("New Password"),
+    confirm: screen.getByRole("checkbox", {
+      name: "I verified this item has no passkey",
+    }),
+    save: screen.getByRole("button", { name: "Save to 1Password" }),
   };
 }
 
@@ -340,12 +397,11 @@ describe("Vault", () => {
     setOverview({ ...mixed, providers: [team], available: [dashlane] });
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     const test = await screen.findByRole("button", { name: "Test connection" });
-    expect(screen.getByLabelText("Search Dashlane items")).toBeVisible();
+    expect(screen.queryByLabelText("Search Dashlane items")).toBeNull();
     expect(screen.queryByText(/Connect Dashlane|1Password/)).toBeNull();
     await user.click(test);
     expect(await screen.findByText("Connection successful")).toBeVisible();
     expect(browse.mock.calls.map(([body]) => body)).toEqual([
-      { ...provider, id: team.id, browse: { action: "vaults" } },
       { ...provider, id: team.id, browse: { action: "test" } },
     ]);
     await user.click(screen.getByRole("button", { name: "Add item" }));
@@ -353,8 +409,8 @@ describe("Vault", () => {
     expect(changes).toEqual([]);
   });
 
-  it("filters a mixed catalog by provider and reads only the expanded Dashlane login’s fields", async () => {
-    const { user, browse, changes } = openVault(mixed);
+  it("opens only the selected Dashlane catalog and reads fields without offering edits", async () => {
+    const { user, browse, changes, viewItems } = openVault(mixed);
     browse.mockImplementation(({ id, browse }) => {
       if (browse.action === "vaults")
         return Promise.resolve(
@@ -372,22 +428,26 @@ describe("Vault", () => {
         }),
       );
     });
+    await screen.findByRole("button", { name: "View items for Work" });
+    expect(browse).not.toHaveBeenCalled();
+    await viewItems(team.name);
     const login = await screen.findByRole("button", { name: dashboard.label });
-    expect(
-      await screen.findByRole("button", { name: cloud.label }),
-    ).toBeVisible();
-    expect(login).toHaveTextContent("Dashlane · Team");
-    expect(screen.getByText("1Password · Work · Engineering")).toBeVisible();
-    await user.type(
-      screen.getByLabelText("Search 1Password and Dashlane items"),
-      "DASHLANE",
-    );
+    await user.type(screen.getByLabelText("Search Dashlane items"), "BOARD");
+    expect(login).toBeVisible();
     expect(screen.queryByRole("button", { name: cloud.label })).toBeNull();
-    expect(browse).toHaveBeenCalledTimes(4);
+    expect(browse.mock.calls.map(([body]) => body)).toEqual([
+      { ...provider, id: team.id, browse: { action: "vaults" } },
+      {
+        ...provider,
+        id: team.id,
+        browse: { action: "items", vault: teamVault.id },
+      },
+    ]);
     await user.click(login);
     expect(await screen.findByText("Team email")).toBeVisible();
     expect(screen.getByText("Team password")).toBeVisible();
     expect(screen.getByText("Team code")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Edit item" })).toBeNull();
     expect(browse.mock.calls.at(-1)?.[0]).toEqual({
       ...provider,
       id: team.id,
@@ -398,7 +458,7 @@ describe("Vault", () => {
   });
 
   it("drops malformed Dashlane entries without hiding healthy 1Password results", async () => {
-    const { browse } = openVault(mixed);
+    const { browse, user, viewItems } = openVault(mixed);
     browse.mockImplementation(({ id, browse }) => {
       if (browse.action === "vaults")
         return Promise.resolve(
@@ -408,7 +468,10 @@ describe("Vault", () => {
         entries(id === team.id ? { ...dashboard, id: itemId } : cloud),
       );
     });
+    await viewItems(team.name);
     expect(await screen.findByRole("alert")).toHaveTextContent(/Dashlane/);
+    await user.click(screen.getByRole("button", { name: "Back to Vault" }));
+    await viewItems();
     expect(
       await screen.findByRole("button", { name: cloud.label }),
     ).toBeVisible();
@@ -421,7 +484,6 @@ describe("Vault", () => {
     await user.click(test);
     expect(await screen.findByText(/Connection successful/)).toBeVisible();
     expect(browse.mock.calls.map(([body]) => body)).toEqual([
-      { ...provider, browse: { action: "vaults" } },
       { ...provider, browse: { action: "test" } },
     ]);
     browse.mockResolvedValueOnce(
@@ -437,8 +499,12 @@ describe("Vault", () => {
     expect(changes).toEqual([]);
   });
 
-  it("lists all accessible vaults' items immediately, filters locally and only reads field metadata on expansion", async () => {
-    const { user, browse, changes } = openVault(connected);
+  it("filters by actual usernames, not the connection email, and expands fields on demand", async () => {
+    const name = "owner@example.com";
+    const { user, browse, changes, viewItems } = openVault({
+      ...connected,
+      providers: connected.providers.map((entry) => ({ ...entry, name })),
+    });
     browse
       .mockResolvedValueOnce(entries(engineering, operations))
       .mockResolvedValueOnce(entries(cloud))
@@ -451,26 +517,34 @@ describe("Vault", () => {
           ],
         }),
       );
+    await viewItems(name);
     const consoleItem = await screen.findByRole("button", {
       name: cloud.label,
     });
-    expect(
-      await screen.findByRole("button", { name: staging.label }),
-    ).toBeVisible();
-    expect(screen.getByText("Work · Engineering")).toBeVisible();
-    expect(screen.getByText("Work · Operations")).toBeVisible();
+    const other = await screen.findByRole("button", { name: staging.label });
+    expect(consoleItem).toHaveTextContent(cloud.username);
+    expect(consoleItem).toHaveTextContent(engineering.label);
+    expect(consoleItem).not.toHaveTextContent(name);
+    expect(other).toHaveTextContent(operations.label);
+    expect(other).not.toHaveTextContent(name);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText("Account name")).toBeNull();
-    await user.type(screen.getByLabelText("Search 1Password items"), "CLOUD");
+    const search = screen.getByLabelText("Search 1Password items");
+    await user.type(search, name);
+    expect(screen.queryByRole("button", { name: cloud.label })).toBeNull();
     expect(screen.queryByRole("button", { name: staging.label })).toBeNull();
-    expect(consoleItem).toBeVisible();
+    await user.clear(search);
+    await user.type(search, "ADMIN");
+    expect(screen.queryByRole("button", { name: staging.label })).toBeNull();
+    const match = screen.getByRole("button", { name: cloud.label });
+    expect(match).toBeVisible();
     expect(browse.mock.calls.map(([body]) => body)).toEqual([
       { ...provider, browse: { action: "vaults" } },
       { ...provider, browse: { action: "items", vault } },
       { ...provider, browse: { action: "items", vault: operations.id } },
     ]);
 
-    await user.click(consoleItem);
+    await user.click(match);
     expect(await screen.findByText("Account name")).toBeVisible();
     expect(screen.getByText("Security code")).toBeVisible();
     const code = within(screen.getByTitle("One-time password"));
@@ -486,13 +560,52 @@ describe("Vault", () => {
       ...provider,
       browse: { action: "fields", vault, item: itemId },
     });
-    await user.click(consoleItem);
+    await user.click(match);
     expect(screen.queryByText("Account name")).toBeNull();
     expect(changes).toEqual([]);
   });
 
+  it("keeps a genuine login username even when it matches the connection name", async () => {
+    const { browse, viewItems } = openVault({
+      ...connected,
+      providers: connected.providers.map((entry) => ({
+        ...entry,
+        name: cloud.username,
+      })),
+    });
+    browse
+      .mockResolvedValueOnce(entries(engineering))
+      .mockResolvedValueOnce(entries(cloud, staging));
+    await viewItems(cloud.username);
+    expect(
+      await screen.findByRole("button", { name: cloud.label }),
+    ).toHaveTextContent(cloud.username);
+    expect(
+      screen.getByRole("button", { name: staging.label }),
+    ).not.toHaveTextContent(cloud.username);
+  });
+
+  it.each([
+    { username: "private\ntext" },
+    { password: "unexpected value" },
+    { version: Number.MAX_SAFE_INTEGER + 1 },
+  ])(
+    "rejects unsafe 1Password item metadata without displaying it (case %#)",
+    async (extra) => {
+      const { browse, viewItems } = openVault(connected);
+      browse
+        .mockResolvedValueOnce(entries(engineering))
+        .mockResolvedValueOnce(entries({ ...cloud, ...extra }));
+      await viewItems();
+      expect(await screen.findByRole("alert")).toBeVisible();
+      expect(document.body).not.toHaveTextContent(
+        /Cloud console|private text|unexpected value/,
+      );
+    },
+  );
+
   it("keeps identical vault and item IDs scoped to their connection", async () => {
-    const { user, browse } = openVault({
+    const { user, browse, viewItems } = openVault({
       ...connected,
       providers: [
         ...connected.providers,
@@ -517,13 +630,146 @@ describe("Vault", () => {
         }),
       );
     });
+    await viewItems();
     expect(
       await screen.findByRole("button", { name: cloud.label }),
     ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Back to Vault" }));
+    await viewItems("Other");
     await user.click(await screen.findByRole("button", { name: "Payroll" }));
+    expect(screen.queryByText(cloud.label)).toBeNull();
     expect(await screen.findByText("other login")).toBeVisible();
     expect(screen.queryByText("external login")).toBeNull();
   });
+
+  it("requires passkey verification and writes only explicit changes to the original revision", async () => {
+    openOverHttp();
+    const { user, password, confirm, save, changes, browse } =
+      await editProviderItem();
+    expect(screen.getByRole("note")).toHaveTextContent(/\bHTTP\b/u);
+    expect(document.body).toHaveTextContent(/JSON.*erase.*passkey.*detect/i);
+    expect(password).toHaveAttribute("type", "password");
+    expect(password).toHaveValue("");
+    const pin = screen.getByLabelText("New PIN");
+    expect(pin).toHaveAttribute("type", "password");
+    expect(screen.getByLabelText("New Contact")).toHaveValue("");
+    expect(screen.queryByLabelText("New Managed")).toBeNull();
+    expect(screen.queryByLabelText("New Security code")).toBeNull();
+    const title = "Cloud account";
+    const website = "https://login.example.com/account";
+    await user.type(screen.getByLabelText("New title"), title);
+    await user.type(screen.getByLabelText("New primary website"), website);
+    await user.type(screen.getByLabelText("New Username"), "operator");
+    await user.type(password, "example replacement");
+    await user.type(pin, "example pin");
+    expect(confirm).not.toBeChecked();
+    expect(save).toBeDisabled();
+    await user.click(save);
+    expect(changes).toEqual([]);
+    await user.click(confirm);
+    browse
+      .mockResolvedValueOnce(entries(engineering))
+      .mockResolvedValueOnce(entries({ ...cloud, label: title }));
+    await user.click(save);
+    expect(changes).toEqual([
+      {
+        op: "edit_provider_item",
+        id: provider.id,
+        epoch: provider.epoch,
+        edit: {
+          vault,
+          item: itemId,
+          version: cloud.version,
+          no_passkey: true,
+          title,
+          website,
+          values: {
+            username: "operator",
+            password: "example replacement",
+            "team/pin": "example pin",
+          },
+        },
+      },
+    ]);
+    expect(await screen.findByRole("button", { name: title })).toBeVisible();
+    expect(screen.queryByText(cloud.label)).toBeNull();
+    expect(password).toHaveValue("");
+    expect(pin).toHaveValue("");
+  });
+
+  it("discards a cancelled draft and requires fresh verification even for the same item", async () => {
+    const { user, password, confirm, changes } = await editProviderItem({
+      ...staging,
+      version: 2,
+    });
+    expect(screen.queryByLabelText("New primary website")).toBeNull();
+    await user.type(password, "discard");
+    await user.click(confirm);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(password).toHaveValue("");
+    await user.click(await screen.findByRole("button", { name: "Edit item" }));
+    expect(screen.getByLabelText("New Password")).toHaveValue("");
+    expect(
+      screen.getByRole("checkbox", {
+        name: "I verified this item has no passkey",
+      }),
+    ).not.toBeChecked();
+    expect(changes).toEqual([]);
+  });
+
+  it.each([409, 503])(
+    "clears replacements on an unconfirmed %i write without leaking diagnostics or retrying",
+    async (status) => {
+      const { user, password, confirm, save, edit, changes } =
+        await editProviderItem();
+      edit.mockResolvedValueOnce(
+        new Response("private diagnostic", { status }),
+      );
+      await user.type(password, "discard");
+      await user.click(confirm);
+      await user.click(save);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /Check the item in 1Password/,
+      );
+      expect(document.body).not.toHaveTextContent(/private diagnostic|discard/);
+      expect(password).toHaveValue("");
+      expect(confirm).not.toBeChecked();
+      expect(save).toBeDisabled();
+      expect(changes).toHaveLength(1);
+    },
+  );
+
+  it.each(["locking Vault", "leaving Settings"])(
+    "aborts an in-flight item edit and wipes its draft when %s",
+    async (action) => {
+      const { user, password, confirm, save, edit, unmount, browse } =
+        await editProviderItem();
+      const { pending, finish } = pendingResponse();
+      edit.mockReturnValueOnce(pending);
+      await user.type(password, "discard");
+      await user.click(confirm);
+      await user.click(save);
+      if (action === "locking Vault") {
+        const editor = within(
+          screen.getByRole("dialog", { name: "Edit item" }),
+        );
+        await user.click(editor.getByRole("button", { name: "Lock now" }));
+        expect(await screen.findByText(/^Locked\b/u)).toBeVisible();
+      } else {
+        unmount();
+      }
+      expect(password).toHaveValue("");
+      expect(edit.mock.calls[0]?.[0]?.aborted).toBe(true);
+      await act(async () => {
+        finish(Response.json(connected));
+        await pending;
+      });
+      expect(browse).toHaveBeenCalledTimes(3);
+      expect(screen.queryByText(cloud.username)).toBeNull();
+      if (action === "locking Vault")
+        expect(screen.getByText(/^Locked\b/u)).toBeVisible();
+    },
+  );
 
   it("keeps legacy links revocable with inherited access, not editable", async () => {
     const { user, changes } = openVault({ ...connected, items: linkedItems });
@@ -538,13 +784,14 @@ describe("Vault", () => {
   });
 
   it("keeps healthy results on partial failure, redacts diagnostics and refreshes the live inventory", async () => {
-    const { user, browse, changes } = openVault(connected);
+    const { user, browse, changes, viewItems } = openVault(connected);
     browse
       .mockResolvedValueOnce(entries(engineering, operations))
       .mockResolvedValueOnce(new Response("private error", { status: 503 }))
       .mockResolvedValueOnce(entries(staging))
       .mockResolvedValueOnce(entries(engineering))
       .mockResolvedValueOnce(entries(cloud));
+    await viewItems();
     expect(await screen.findByRole("alert")).toBeVisible();
     expect(
       await screen.findByRole("button", { name: staging.label }),
@@ -560,7 +807,7 @@ describe("Vault", () => {
   });
 
   it("rejects unexpected field references without rendering the payload", async () => {
-    const { user, browse, changes } = openVault(connected);
+    const { user, browse, changes, viewItems } = openVault(connected);
     browse
       .mockResolvedValueOnce(entries(engineering))
       .mockResolvedValueOnce(entries(cloud))
@@ -576,6 +823,7 @@ describe("Vault", () => {
           ],
         }),
       );
+    await viewItems();
     await user.click(await screen.findByRole("button", { name: cloud.label }));
     expect(await screen.findByText("Could not load fields.")).toBeVisible();
     expect(screen.queryByText(/op:\/\/|Private label/)).toBeNull();
@@ -583,7 +831,7 @@ describe("Vault", () => {
   });
 
   it("does not show a late field result after closing its item", async () => {
-    const { user, browse } = openVault(connected);
+    const { user, browse, viewItems } = openVault(connected);
     const { pending, finish } = pendingResponse();
     browse
       .mockResolvedValueOnce(entries(engineering))
@@ -594,11 +842,13 @@ describe("Vault", () => {
           entries: [{ id: "login", label: "Current login", kind: "text" }],
         }),
       );
+    await viewItems();
     const item = await screen.findByRole("button", { name: cloud.label });
     await user.click(item);
     await user.click(item);
     await user.click(screen.getByRole("button", { name: staging.label }));
     expect(await screen.findByText("Current login")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Edit item" })).toBeNull();
     expect(browse.mock.calls[2]?.[1]?.aborted).toBe(true);
     await act(async () => {
       finish(
@@ -613,9 +863,10 @@ describe("Vault", () => {
   });
 
   it("aborts pending inventory on lock and ignores even a late successful response", async () => {
-    const { user, browse, changes } = openVault(connected);
+    const { user, browse, changes, viewItems } = openVault(connected);
     const { pending, finish } = pendingResponse();
     browse.mockReturnValueOnce(pending);
+    await viewItems();
     await waitFor(() => {
       expect(browse).toHaveBeenCalledTimes(1);
     });
@@ -635,11 +886,13 @@ describe("Vault", () => {
   it.each([403, 409])(
     "discards live results and rechecks access on a %i field lookup",
     async (status) => {
-      const { user, browse, setOverview, changes } = openVault(connected);
+      const { user, browse, setOverview, changes, viewItems } =
+        openVault(connected);
       browse
         .mockResolvedValueOnce(entries(engineering))
         .mockResolvedValueOnce(entries(cloud))
         .mockResolvedValueOnce(new Response("private diagnostic", { status }));
+      await viewItems();
       const item = await screen.findByRole("button", { name: cloud.label });
       setOverview(
         status === 403 ? data : { ...connected, locked: true, epoch: 8 },
@@ -700,6 +953,9 @@ describe("Vault", () => {
     expect(await screen.findByText(/Node offline/)).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Test connection" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "View items for Work" }),
     ).toBeDisabled();
     expect(browse).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Edit Work" }));

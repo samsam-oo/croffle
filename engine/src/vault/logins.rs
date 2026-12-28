@@ -23,6 +23,7 @@ pub(crate) struct Login {
     // Only the request-local random ID in `item` can be sent back as a choice.
     locator: String,
     title: String,
+    username: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,10 +172,18 @@ impl Login {
         bot: i64,
         fields: &[Field],
     ) -> Result<Self, Fault> {
+        let account = match connection.kind.as_str() {
+            "op" => choice.username.as_deref(),
+            _ => Some(connection.name.as_str()),
+        };
+        let name = match account {
+            Some(account) => format!("{} · {account}", choice.label),
+            None => choice.label.clone(),
+        };
         Ok(Self {
             item: Item {
                 id: format!("{}:{}", connection.kind, store::random::<16>()?),
-                name: format!("{} · {}", choice.label, connection.name),
+                name,
                 origin: origin.into(),
                 fields: fields.to_vec(),
                 bots: vec![bot],
@@ -184,6 +193,7 @@ impl Login {
             },
             locator: choice.id,
             title: choice.label,
+            username: choice.username,
         })
     }
 
@@ -211,11 +221,9 @@ impl Login {
         if automatic && listing.entries.len() != 1 {
             return Err(Fault::Conflict);
         }
-        if listing
-            .entries
-            .iter()
-            .any(|row| row.id == self.locator && row.label == self.title)
-        {
+        if listing.entries.iter().any(|row| {
+            row.id == self.locator && row.label == self.title && row.username == self.username
+        }) {
             Ok(())
         } else {
             Err(Fault::Conflict)

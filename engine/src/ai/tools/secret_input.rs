@@ -704,6 +704,26 @@ async fn allow_lookup(context: &Context<'_>, source: Source) -> Result<(), Fault
     Ok(())
 }
 
+// Escaped titles and usernames together can exceed the answer budget even
+// on one page. Resume at the first omitted item, never truncate its identity.
+fn catalog_answer(mut page: Value, offset: usize) -> Result<String, Fault> {
+    let entries = page["entries"].as_array_mut().ok_or(Fault::Invalid)?;
+    let mut room = super::MAX_DOC_ANSWER - 64;
+    for (index, entry) in entries.iter().enumerate() {
+        let cost = super::size(entry).saturating_add(1);
+        if cost > room {
+            if index == 0 {
+                return Err(Fault::Limited);
+            }
+            entries.truncate(index);
+            page["next"] = json!(offset + index);
+            break;
+        }
+        room -= cost;
+    }
+    super::answer(page)
+}
+
 async fn search(
     context: &Context<'_>,
     caller: Caller,
@@ -1071,7 +1091,7 @@ pub(super) async fn execute(
                 return Err(Fault::Forbidden);
             }
             allow_lookup(context, source).await?;
-            return super::answer(page);
+            return catalog_answer(page, offset);
         }
         Action::Search { origin, query } => {
             return search(context, caller, source, &origin, &query).await;

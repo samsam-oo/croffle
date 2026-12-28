@@ -11,8 +11,17 @@ use zeroize::Zeroizing;
 use super::{Expected, Hub, Link, Shared, TASK_TIMEOUT};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
-use crate::node_wire::{Frame, MCP};
-use crate::vault::providers::Request;
+use crate::node_wire::{Frame, MAX_VAULT_REQUEST, MCP};
+use crate::vault::providers::{Request, recheck};
+
+// Only public authorization data survives in the pending task table.
+#[derive(Clone, Copy)]
+pub(super) struct Dispatch {
+    device: i64,
+    epoch: i64,
+    bot: i64,
+    revision: [u8; 32],
+}
 
 // Node and device numbers repeat across accounts. Retain the authenticated
 // link's actual workspace pool, not a name or a client-supplied ID.
@@ -133,10 +142,10 @@ impl Hub {
         table.provider_outcomes.get(revision, Some(link.conn))
     }
 
-    fn provider_pending(&self, id: u64, node: i64, conn: u64) -> Option<(i64, i64, i64)> {
+    fn provider_pending(&self, id: u64, node: i64, conn: u64) -> Option<Dispatch> {
         let table = self.table();
         let task = table.tasks.get(&id)?;
-        let Expected::Vault { device, epoch, bot } = task.expected else {
+        let Expected::Vault(dispatch) = task.expected else {
             return None;
         };
         let link = table.links.get(&node)?;
@@ -145,7 +154,7 @@ impl Hub {
             && link.conn == conn
             && link.kick.is_some()
             && link.providers.is_some())
-        .then_some((device, epoch, bot))
+        .then_some(dispatch)
     }
 
     /// Waiting behind unrelated traffic can outlive a grant, device or
@@ -158,15 +167,19 @@ impl Hub {
         node: i64,
         conn: u64,
     ) -> bool {
-        let Some((device, epoch, bot)) = self.provider_pending(id, node, conn) else {
+        let Some(dispatch) = self.provider_pending(id, node, conn) else {
             return false;
         };
-        if Auth::new(pool.clone())
-            .check(device, Kind::Device)
-            .await
-            .is_err()
-            || self.allowed_for(pool, node, MCP, bot).await.is_err()
-            || crate::vault::unlocked(pool).await != Ok(epoch)
+        let revision = str::from_utf8(&dispatch.revision).expect("copied from a revision string");
+        if recheck(
+            pool,
+            dispatch.device,
+            dispatch.epoch,
+            revision,
+            Some((node, dispatch.bot)),
+        )
+        .await
+        .is_err()
         {
             self.table().tasks.remove(&id);
             return false;
@@ -222,20 +235,28 @@ impl Hub {
         let auth = Auth::new(pool.clone());
         auth.check(device, Kind::Device).await?;
         self.allowed_for(pool, node, MCP, bot).await?;
+        let dispatch = Dispatch {
+            device,
+            epoch,
+            bot,
+            revision: request
+                .revision
+                .as_bytes()
+                .try_into()
+                .map_err(|_| Fault::Invalid)?,
+        };
+        let mut data = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| Fault::Invalid)?);
+        if data.len() > MAX_VAULT_REQUEST {
+            return Err(Fault::Invalid);
+        }
         let frame = Frame {
             id: self.next_id(),
             kind: "vault".to_owned(),
-            data: serde_json::to_vec(&request).map_err(|_| Fault::Invalid)?,
+            data: std::mem::take(&mut *data),
             ..Frame::default()
         };
         let (sent, _) = self
-            .queue(
-                node,
-                Some(conn),
-                MCP,
-                Expected::Vault { device, epoch, bot },
-                frame,
-            )
+            .queue(node, Some(conn), MCP, Expected::Vault(dispatch), frame)
             .await?;
         let mut data = Zeroizing::new(sent.answer(TASK_TIMEOUT).await?.data);
         if data.is_empty() || data.contains(&0) {
@@ -358,11 +379,12 @@ mod tests {
             data: b"{}".to_vec(),
             ..Frame::default()
         };
-        let expected = Expected::Vault {
+        let expected = Expected::Vault(Dispatch {
             device: 2,
             epoch: 7,
             bot: 3,
-        };
+            revision: [b'a'; 32],
+        });
         for (session, kind) in [(Some(link.conn), Expected::Tool), (None, expected)] {
             assert!(matches!(
                 hub.queue(1, session, MCP, kind, frame.clone()).await,
@@ -375,10 +397,11 @@ mod tests {
             .await
             .expect("vault");
         let request = rx.recv().await.expect("request");
-        assert_eq!(
-            hub.provider_pending(request.id, 1, link.conn),
-            Some((2, 7, 3))
-        );
+        let pending = hub
+            .provider_pending(request.id, 1, link.conn)
+            .expect("pinned request");
+        assert_eq!((pending.device, pending.epoch, pending.bot), (2, 7, 3));
+        assert_eq!(pending.revision, [b'a'; 32]);
         assert!(hub.provider_pending(request.id, 1, link.conn + 1).is_none());
         let reply = Frame {
             kind: "result".into(),

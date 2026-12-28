@@ -953,6 +953,9 @@ export function SettingsDialog({
           <FederationPage key={engineKey} engineKey={engineKey} />
         );
       case "vault":
+        // The phone list can hide a mounted page. Never keep a Vault
+        // catalog or replacement values open behind it.
+        if (place?.section !== id) return null;
         return (
           <VaultPage
             key={engineKey}
