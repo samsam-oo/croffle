@@ -217,7 +217,10 @@ export function VaultPage({
     op:
       | ControlAction
       | "lock"
-      | Extract<Change, { op: "delete_item" | "delete_provider" }>,
+      | Extract<
+          Change,
+          { op: "delete_item" | "delete_provider" | "revoke_trusted_site" }
+        >,
   ) => {
     if (op !== "lock" && control.current) return;
     control.current?.abort();
@@ -253,7 +256,9 @@ export function VaultPage({
       setData(null);
       setFailure(
         typeof op === "object"
-          ? "Deletion not confirmed. Refresh to check."
+          ? op.op === "revoke_trusted_site"
+            ? "Revocation not confirmed. Refresh to check."
+            : "Deletion not confirmed. Refresh to check."
           : op === "lock"
             ? "Lock not confirmed. Lock again or refresh."
             : "Change not confirmed. Refresh to check.",
@@ -392,6 +397,7 @@ export function VaultPage({
     );
   }
   const botNames = botLabels(bots);
+  const trusted = data.trusted_sites ?? [];
   const nodeNames = displayLabels(nodes, nodeLabel);
   const open = (next: Subject, button: HTMLElement) => {
     opener.current = button;
@@ -702,6 +708,61 @@ export function VaultPage({
             })}
           </SettingsGroup>
         )}
+      </SettingsSection>
+      <SettingsSection
+        title="Trusted sites"
+        id="vault-trusted-sites"
+        href="/settings/vault/items/vault-trusted-sites"
+        description={
+          trusted.length
+            ? "With Computer use on Auto, the listed bot can use the login at the trusted site without asking, including passwords and one-time codes. Revoking won’t end site sessions."
+            : undefined
+        }
+      >
+        <SettingsGroup>
+          {!trusted.length && (
+            <SettingsRow label="No trusted sites" control={null} />
+          )}
+          {trusted.map(({ id, bot, origin, name, source }) => {
+            const botName = botNames.get(bot) ?? `Bot ${String(bot)}`;
+            const saved = source.startsWith("https://");
+            return (
+              <SettingsRow
+                key={id}
+                label={<bdi className="wrap-anywhere">{name}</bdi>}
+                description={
+                  <div className="wrap-anywhere">
+                    <p>
+                      Trusted at <bdi dir="ltr">{origin}</bdi>
+                    </p>
+                    <div className="flex flex-wrap gap-x-3">
+                      <span>
+                        {saved ? "Saved for" : "From"}{" "}
+                        <bdi dir="ltr">{source}</bdi>
+                      </span>
+                      <span>
+                        Bot: <bdi>{botName}</bdi>
+                      </span>
+                    </div>
+                  </div>
+                }
+                control={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    aria-label={`Revoke ${name} at ${origin} for ${botName}`}
+                    onClick={() => {
+                      void apply({ op: "revoke_trusted_site", id });
+                    }}
+                  >
+                    Revoke
+                  </Button>
+                }
+              />
+            );
+          })}
+        </SettingsGroup>
       </SettingsSection>
       {!data.locked && security}
       <SettingsSection

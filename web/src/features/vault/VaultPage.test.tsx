@@ -98,6 +98,24 @@ const cloud = {
 };
 const staging = { id: "d".repeat(26), label: "Staging" };
 
+const trustedSites = [
+  {
+    id: "trust-live",
+    bot: 1,
+    origin: "https://sso.example.org:8443",
+    name: "Team · editor@example.com",
+    source: "1Password",
+  },
+  {
+    // Neither its bot nor its item remains, but the grant must stay visible.
+    id: "trust-stale",
+    bot: 9,
+    origin: "https://login.example.net",
+    name: "Former account",
+    source: "https://example.com",
+  },
+];
+
 function entries(...entries: { id: string; label: string }[]) {
   return Response.json({ entries });
 }
@@ -322,6 +340,79 @@ describe("Vault", () => {
     await user.click(screen.getByRole("button", { name: "Delete item" }));
     expect(changes).toEqual([{ op: "delete_item", id: "login" }]);
     expect(await screen.findByText(/^Locked\b/u)).toBeVisible();
+  });
+
+  it("lists live and stale site trust and revokes only the chosen entry while locked and offline", async () => {
+    const { user, changes, setOverview } = openVault({
+      ...data,
+      locked: true,
+      trusted_sites: trustedSites,
+    });
+    const section = within(
+      await screen.findByRole("region", { name: "Trusted sites" }),
+    );
+    for (const text of [
+      "Team · editor@example.com",
+      "https://sso.example.org:8443",
+      "1Password",
+      "First",
+      "Former account",
+      "https://login.example.net",
+      "https://example.com",
+      "Bot 9",
+    ])
+      expect(section.getByText(text)).toBeVisible();
+    setOverview({
+      ...data,
+      locked: true,
+      trusted_sites: trustedSites.slice(0, 1),
+    });
+    await user.click(
+      section.getByRole("button", {
+        name: "Revoke Former account at https://login.example.net for Bot 9",
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("Former account")).toBeNull();
+    });
+    expect(screen.getByText("Team · editor@example.com")).toBeVisible();
+    expect(screen.getByText(/^Locked\b/u)).toBeVisible();
+    expect(changes).toEqual([{ op: "revoke_trusted_site", id: "trust-stale" }]);
+  });
+
+  it.each([data, { ...data, trusted_sites: [] }])(
+    "shows no trusted sites for an older or empty overview (case %#)",
+    async (overview) => {
+      openVault(overview);
+      const section = within(
+        await screen.findByRole("region", { name: "Trusted sites" }),
+      );
+      expect(section.getByText("No trusted sites")).toBeVisible();
+      expect(section.queryByRole("button")).toBeNull();
+    },
+  );
+
+  it("doesn't claim that an unconfirmed revocation succeeded", async () => {
+    const { user } = openVault({ ...data, trusted_sites: trustedSites });
+    const revoke = await screen.findByRole("button", {
+      name: /^Revoke Team/u,
+    });
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(new Response("private diagnostic", { status: 503 })),
+    );
+    await user.click(revoke);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Revocation not confirmed. Refresh to check.",
+    );
+    expect(screen.queryByText("No trusted sites")).toBeNull();
+    expect(document.body).not.toHaveTextContent("private diagnostic");
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(Response.json({ ...data, trusted_sites: trustedSites })),
+    );
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByRole("button", { name: /^Revoke Team/u }),
+    ).toBeEnabled();
   });
 
   it("warns before rotation and displays the new key version only after confirmation", async () => {

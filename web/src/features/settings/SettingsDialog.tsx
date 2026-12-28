@@ -230,6 +230,11 @@ const PAGES: readonly {
           "vault 1password dashlane dcli bitwarden keychain hashicorp references",
       },
       {
+        id: "vault-trusted-sites",
+        title: "Trusted sites",
+        keywords: "vault trust other site login consent without asking",
+      },
+      {
         id: "vault-activity",
         title: "Activity",
         keywords: "vault usage log history",

@@ -248,6 +248,7 @@ function RequestForm({
   const wide = useWide();
   const destination = useId();
   const account = useId();
+  const lasting = useId();
   const consequence = useId();
   const warning = useId();
   const direct = request.direct === true;
@@ -266,6 +267,7 @@ function RequestForm({
   >();
   const [query, setQuery] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const [trust, setTrust] = useState(false);
   const lookup = useRef<AbortController | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -316,6 +318,12 @@ function RequestForm({
   const selected = browsing
     ? results?.items.find((item) => item.id === itemId)
     : choices.find((item) => item.id === itemId);
+  // Never let consent here upgrade a saved item that asks each time.
+  const canTrust =
+    browsing &&
+    selected !== undefined &&
+    (liveKind(selected) !== undefined || selected.approval === "auto");
+  const trusting = canTrust && confirmed && trust;
   const canSave =
     manual &&
     request.allow_save === true &&
@@ -330,6 +338,7 @@ function RequestForm({
     if (values.size) setValues(new Map<string, string>());
     setSave(false);
     setConfirmed(false);
+    setTrust(false);
     setProblem("");
   }
 
@@ -412,6 +421,7 @@ function RequestForm({
               item_id: itemId,
               once: true,
               ...(browsing ? { other_site: request.origin } : {}),
+              ...(trusting ? { trust_site: true } : {}),
             };
         await vaultRequest(
           engineKey,
@@ -432,12 +442,17 @@ function RequestForm({
       }
       active.current = null;
       setBusy(false);
+      if (action === "cancel") {
+        setProblem("Couldn’t cancel. Try again.");
+        return;
+      }
+      const unconfirmed = direct
+        ? "Fill unconfirmed. Check the page before retrying."
+        : "Submission unconfirmed. Check the site before retrying.";
       setProblem(
-        action === "cancel"
-          ? "Couldn’t cancel. Try again."
-          : direct
-            ? "Fill unconfirmed. Check the page before retrying."
-            : "Submission unconfirmed. Check the site before retrying.",
+        trusting
+          ? `${unconfirmed} Trust may be saved. Check Settings → Vault → Trusted sites.`
+          : unconfirmed,
       );
     }
   }
@@ -697,11 +712,33 @@ function RequestForm({
           {!busy && browsing && selected && (
             <Checkbox
               checked={confirmed}
-              onCheckedChange={setConfirmed}
+              onCheckedChange={(checked) => {
+                setConfirmed(checked);
+                setTrust(false);
+              }}
               aria-describedby={`${account} ${warning}`}
-              label={`Use this login once at ${request.origin}`}
+              label={`Use this login now at ${request.origin}`}
               className="wrap-anywhere"
             />
+          )}
+          {!busy && canTrust && (
+            <div className="flex flex-col text-sm wrap-anywhere">
+              <Checkbox
+                checked={trust}
+                disabled={!confirmed}
+                onCheckedChange={setTrust}
+                aria-describedby={`${account} ${lasting}`}
+                label="Trust this site for this login"
+                className="self-start"
+              />
+              <p id={lasting} className="text-muted-foreground">
+                Optional. With Computer use on Auto, <bdi>{name}</bdi> can use
+                this login at <bdi dir="ltr">{request.origin}</bdi> later
+                without asking. This covers any compatible field, including
+                passwords and one-time codes, not just those requested now.
+                Revoke in Settings → Vault.
+              </p>
+            </div>
           )}
           {problem && (
             <p role="alert" className="text-sm text-destructive">
@@ -729,7 +766,7 @@ function RequestForm({
           <Button
             aria-describedby={
               selected
-                ? `${destination} ${account} ${consequence}${browsing ? ` ${warning}` : ""}`
+                ? `${destination} ${account} ${consequence}${browsing ? ` ${warning}` : ""}${trusting ? ` ${lasting}` : ""}`
                 : manual && !busy
                   ? `${destination} ${consequence}`
                   : destination
@@ -739,7 +776,15 @@ function RequestForm({
               void respond("submit");
             }}
           >
-            {direct ? "Fill once" : manual ? "Submit to site" : "Submit once"}
+            {trusting
+              ? direct
+                ? "Fill and trust"
+                : "Submit and trust"
+              : direct
+                ? "Fill once"
+                : manual
+                  ? "Submit to site"
+                  : "Submit once"}
           </Button>
         </DialogFooter>
       </form>

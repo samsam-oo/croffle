@@ -61,6 +61,8 @@ const browse = { action: "other_logins", id: request.id };
 const alternate = { ...login, id: "op:alternate", origin: "" };
 const saved = { ...item, origin: "https://example.com" };
 const otherSites = "Choose from other sites";
+const trustSite = "Trust this site for this login";
+const useNow = `Use this login now at ${request.origin}`;
 
 function serve(
   pending: unknown,
@@ -680,11 +682,14 @@ describe("private secure forms", () => {
       expect(panel.getByText("#3 · password")).toBeVisible();
       expect(submit).toHaveAccessibleDescription(/Site scripts can read/);
       expect(submit).toBeDisabled();
-      const consent = panel.getByRole("checkbox", {
-        name: `Use this login once at ${request.origin}`,
-      });
+      const consent = panel.getByRole("checkbox", { name: useNow });
+      const trust = panel.getByRole("checkbox", { name: trustSite });
       expect(consent).not.toBeChecked();
+      expect(trust).not.toBeChecked();
+      expect(trust).toBeDisabled();
       await user.click(consent);
+      expect(trust).not.toBeChecked();
+      expect(submit).toHaveAccessibleName("Fill once");
       expect(posts).toEqual([browse]);
       await user.click(submit);
       expect(posts).toEqual([
@@ -715,7 +720,7 @@ describe("private secure forms", () => {
     );
     const picker = panel.getByRole("combobox");
     await pickOption(user, picker, `1Password · ${login.name}`);
-    await user.click(panel.getByRole("checkbox"));
+    await user.click(panel.getByRole("checkbox", { name: useNow }));
     expect(submit).toBeEnabled();
     const choice = `Vault · ${item.name} · ${saved.origin}`;
     await pickOption(user, picker, choice);
@@ -780,7 +785,7 @@ describe("private secure forms", () => {
     await user.click(panel.getByRole("button", { name: otherSites }));
     const choice = `1Password · ${login.name}`;
     await pickOption(user, await panel.findByRole("combobox"), choice);
-    await user.click(panel.getByRole("checkbox"));
+    await user.click(panel.getByRole("checkbox", { name: useNow }));
     expect(submit).toBeEnabled();
     const search = panel.getByRole("button", { name: "Search" });
     await user.click(search);
@@ -804,6 +809,139 @@ describe("private secure forms", () => {
       browse,
       { id: request.id, action: "submit", item_id: login.id, once: true },
     ]);
+  });
+
+  it.each([
+    {
+      form: request,
+      account: alternate,
+      source: `1Password · ${login.name}`,
+      once: "Submit once",
+      lasting: "Submit and trust",
+    },
+    {
+      form: direct,
+      account: { ...saved, approval: "auto" },
+      source: `Vault · ${item.name} · ${saved.origin}`,
+      once: "Fill once",
+      lasting: "Fill and trust",
+    },
+  ])(
+    "requires separate consent for $lasting and explains future use",
+    async ({ form, account, source, once, lasting }) => {
+      const { posts } = serve(form, 200, () =>
+        Promise.resolve(
+          Response.json({ items: [account], unavailable: false }),
+        ),
+      );
+      render(<SecretRequest {...chat} />);
+      const { user, panel, submit } = await review(
+        /^(Submit to site|Fill once)$/,
+      );
+      expect(panel.queryByRole("checkbox", { name: trustSite })).toBeNull();
+      await user.click(panel.getByRole("button", { name: otherSites }));
+      await pickOption(user, await panel.findByRole("combobox"), source);
+      const consent = panel.getByRole("checkbox", { name: useNow });
+      const trust = panel.getByRole("checkbox", { name: trustSite });
+      expect(trust).toHaveAccessibleDescription(
+        /Scout.*https:\/\/accounts\.example\.com:8443.*without asking.*passwords and one-time codes.*Revoke/,
+      );
+      await user.click(consent);
+      await user.click(trust);
+      expect(submit).toHaveAccessibleName(lasting);
+      expect(submit).toHaveAccessibleDescription(/without asking/);
+      // Withdrawing the destination also withdraws the lasting consent.
+      await user.click(consent);
+      expect(submit).toBeDisabled();
+      await user.click(consent);
+      expect(trust).not.toBeChecked();
+      expect(submit).toHaveAccessibleName(once);
+      await user.click(trust);
+      await user.click(submit);
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(posts).toEqual([
+        browse,
+        {
+          id: request.id,
+          action: "submit",
+          item_id: account.id,
+          once: true,
+          other_site: request.origin,
+          trust_site: true,
+          ...(form === direct ? { direct: true } : {}),
+        },
+      ]);
+    },
+  );
+
+  it("never offers trust for Ask items and drops it on a new selection, search or reopening", async () => {
+    const { posts } = serve(request, 200, () =>
+      Promise.resolve(
+        Response.json({ items: [alternate, saved], unavailable: false }),
+      ),
+    );
+    render(<SecretRequest {...chat} />);
+    const { user, panel } = await review();
+    const live = `1Password · ${login.name}`;
+    const trustLive = async () => {
+      await pickOption(user, await screen.findByRole("combobox"), live);
+      const trust = screen.getByRole("checkbox", { name: trustSite });
+      expect(trust).not.toBeChecked();
+      await user.click(screen.getByRole("checkbox", { name: useNow }));
+      await user.click(trust);
+      expect(trust).toBeChecked();
+    };
+    await user.click(panel.getByRole("button", { name: otherSites }));
+    await trustLive();
+    await pickOption(
+      user,
+      panel.getByRole("combobox"),
+      `Vault · ${item.name} · ${saved.origin}`,
+    );
+    expect(panel.queryByRole("checkbox", { name: trustSite })).toBeNull();
+    await user.click(panel.getByRole("checkbox", { name: useNow }));
+    expect(panel.getByRole("button", { name: "Submit once" })).toBeEnabled();
+    await trustLive();
+    await user.click(panel.getByRole("button", { name: "Search" }));
+    await trustLive();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open form" }));
+    await user.click(screen.getByRole("button", { name: otherSites }));
+    await trustLive();
+    expect(posts).toEqual([browse, browse, browse]);
+  });
+
+  it("explains that trust may be saved after an unconfirmed submission and requires fresh consent", async () => {
+    const { posts } = serve(request, 503, () =>
+      Promise.resolve(
+        Response.json({ items: [alternate], unavailable: false }),
+      ),
+    );
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review();
+    const choose = async () => {
+      await user.click(panel.getByRole("button", { name: otherSites }));
+      await pickOption(
+        user,
+        await panel.findByRole("combobox"),
+        `1Password · ${login.name}`,
+      );
+    };
+    await choose();
+    await user.click(panel.getByRole("checkbox", { name: useNow }));
+    await user.click(panel.getByRole("checkbox", { name: trustSite }));
+    await user.click(submit);
+    expect(await panel.findByRole("alert")).toHaveTextContent(
+      /Submission unconfirmed.*Trust may be saved.*Trusted sites/,
+    );
+    await choose();
+    expect(panel.getByRole("checkbox", { name: useNow })).not.toBeChecked();
+    expect(panel.getByRole("checkbox", { name: trustSite })).not.toBeChecked();
+    expect(submit).toBeDisabled();
+    expect(posts).toHaveLength(3);
   });
 
   it("aborts an outstanding lookup on back or cancel and ignores late results", async () => {

@@ -2754,6 +2754,7 @@ describe("settings links", () => {
     ["vault", "vault-items"],
     ["vault", "vault-security"],
     ["vault", "vault-providers"],
+    ["vault", "vault-trusted-sites"],
     ["appearance", "theme"],
     ["notifications", "reply-finished"],
     ["privacy", "reports"],
@@ -2946,6 +2947,7 @@ describe("settings links", () => {
     ["app provider", "integrations", "app-provider"],
     ["1password", "vault", "vault-providers"],
     ["dashlane", "vault", "vault-providers"],
+    ["trusted sites", "vault", "vault-trusted-sites"],
   ])(
     "opens “%s” from search at its shared page address",
     async (words, page, id) => {

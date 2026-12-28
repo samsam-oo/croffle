@@ -43,6 +43,16 @@ export interface Activity {
   outcome: string;
 }
 
+export interface TrustedSite {
+  id: string;
+  bot: number;
+  /** Where the login may be used, not the site it belongs to. */
+  origin: string;
+  name: string;
+  /** A saved login's own site, or the live provider's name. */
+  source: string;
+}
+
 export interface VaultOverview {
   locked: boolean;
   epoch: number;
@@ -55,6 +65,8 @@ export interface VaultOverview {
   items: Item[];
   providers: Provider[];
   activity: Activity[];
+  /** Absent from engines without site trust. */
+  trusted_sites?: TrustedSite[];
   available: Pick<Provider, "kind" | "node" | "fields">[];
 }
 
@@ -89,7 +101,10 @@ export type Change =
         values: Record<string, string>;
       };
     }
-  | { op: "delete_item" | "delete_provider"; id: string };
+  | {
+      op: "delete_item" | "delete_provider" | "revoke_trusted_site";
+      id: string;
+    };
 
 /** Never include request data, a response body or a parser diagnostic. */
 export class VaultError extends Error {
@@ -336,6 +351,7 @@ export async function vaultOverview(
       data.providers,
       data.available,
       data.activity,
+      data.trusted_sites ?? [],
     ].every(Array.isArray)
   )
     throw new VaultError(502);

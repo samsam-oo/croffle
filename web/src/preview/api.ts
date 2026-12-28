@@ -1045,6 +1045,12 @@ function changeVault(
     vault.items = vault.items.filter((item) => item.id !== change.id);
     return vault;
   }
+  if (change.op === "revoke_trusted_site") {
+    vault.trusted_sites = (vault.trusted_sites ?? []).filter(
+      ({ id }) => id !== change.id,
+    );
+    return vault;
+  }
   if (vault.locked || !("epoch" in change) || change.epoch !== vault.epoch)
     return refusal(409, "conflict");
   if (change.op === "edit_provider_item") {
@@ -1168,6 +1174,22 @@ export function installFixtureApi(): void {
         bots: [2],
       },
     ],
+    trusted_sites: [
+      {
+        id: "trusted-live",
+        bot: 2,
+        origin: "https://sso.example.org",
+        name: "Example team · team@example.com",
+        source: "1Password",
+      },
+      {
+        id: "trusted-saved",
+        bot: 2,
+        origin: "https://login.example.net:8443",
+        name: "Work email",
+        source: "https://example.com",
+      },
+    ],
     available: [
       {
         kind: "op",
@@ -1190,6 +1212,7 @@ export function installFixtureApi(): void {
   if (catalog === "empty") {
     vault.providers = [];
     vault.items = [];
+    vault.trusted_sites = [];
     vault.provider_states = {};
   } else if (catalog === "dcli") {
     vault.providers = vault.providers.filter(({ kind }) => kind === "dcli");
