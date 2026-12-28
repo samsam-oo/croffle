@@ -197,14 +197,14 @@ describe("Vault", () => {
         name: "Lock now",
       }),
     );
-    expect(await screen.findByText("Locked · Key version 2")).toBeVisible();
+    expect(await screen.findByText(/^Locked\b/u)).toBeVisible();
     expect(password).toHaveValue("");
     expect(screen.queryByRole("button", { name: "Add item" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit Account" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     expect(changes).toEqual([{ op: "lock" }]);
     await user.click(screen.getByRole("button", { name: "Confirm unlock" }));
-    expect(await screen.findByText("Unlocked · Key version 2")).toBeVisible();
+    expect(await screen.findByText(/^Unlocked\b/u)).toBeVisible();
     expect(changes[1]).toEqual({ op: "unlock", epoch: 8 });
   });
 
@@ -237,16 +237,16 @@ describe("Vault", () => {
     await user.click(screen.getByRole("button", { name: "Delete Account" }));
     await user.click(screen.getByRole("button", { name: "Delete item" }));
     expect(changes).toEqual([{ op: "delete_item", id: "login" }]);
-    expect(await screen.findByText("Locked · Key version 2")).toBeVisible();
+    expect(await screen.findByText(/^Locked\b/u)).toBeVisible();
   });
 
   it("warns before rotation and displays the new key version only after confirmation", async () => {
     const { user, changes } = openVault();
     await user.click(await screen.findByRole("button", { name: "Rotate key" }));
-    expect(screen.getByText(/does not change website passwords/)).toBeVisible();
+    expect(screen.getByText(/Website passwords.*unchanged/u)).toBeVisible();
     expect(changes).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Confirm rotation" }));
-    expect(await screen.findByText("Unlocked · Key version 3")).toBeVisible();
+    expect(await screen.findByText("Unlocked · Key v3")).toBeVisible();
     expect(changes).toEqual([{ op: "rotate_key", epoch: 7 }]);
   });
 
@@ -361,7 +361,7 @@ describe("Vault", () => {
   it("keeps legacy links revocable with inherited access, not editable", async () => {
     const { user, changes } = openVault({ ...connected, items: linkedItems });
     expect(
-      await screen.findByText("1 bot · Via 1Password connection"),
+      await screen.findByText("1 bot · Automatic via 1Password"),
     ).toBeVisible();
     expect(screen.queryByRole("button", { name: "Edit Account" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Delete Account" }));
@@ -453,7 +453,7 @@ describe("Vault", () => {
       expect(browse).toHaveBeenCalledTimes(1);
     });
     await user.click(screen.getByRole("button", { name: "Lock now" }));
-    expect(await screen.findByText("Locked · Key version 2")).toBeVisible();
+    expect(await screen.findByText(/^Locked\b/u)).toBeVisible();
     expect(browse.mock.calls[0]?.[1]?.aborted).toBe(true);
     await act(async () => {
       finish(Response.json({ entries: [{ id: vault, label: "Late vault" }] }));
@@ -479,9 +479,7 @@ describe("Vault", () => {
       );
       await user.click(item);
       expect(
-        await screen.findByText(
-          status === 403 ? /Node offline/ : "Locked · Key version 2",
-        ),
+        await screen.findByText(status === 403 ? /Node offline/ : /^Locked\b/u),
       ).toBeVisible();
       expect(screen.queryByText(/Cloud console|private diagnostic/)).toBeNull();
       expect(changes).toEqual([]);

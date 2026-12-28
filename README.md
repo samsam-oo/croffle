@@ -1665,8 +1665,8 @@ field, not the value. Both the provider and item must allow the bot.
 A node reader must be online and allow the bot too. croffle encrypts
 connection credentials and saved references. It doesn't import, sync
 or cache provider entries. It resolves saved references at use time
-with no offline fallback. **Ready** reflects a recent success, not a
-background check or a guarantee that a credential is still valid.
+with no offline fallback. **Last check OK** reflects a recent success,
+not a background check or a guarantee that a credential is still valid.
 
 **To rotate provider credentials**, add a provider with the new credentials
 and grant access to the intended bots. Before deleting the old connection,

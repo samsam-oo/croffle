@@ -30,17 +30,23 @@ import { OnePasswordActions, OnePasswordItems } from "./OnePassword";
 import { kinds } from "./schema";
 import { providerLabel, VaultEditor, type Subject } from "./VaultEditor";
 
+function botCount(count: number) {
+  return count
+    ? `${String(count)} ${count === 1 ? "bot" : "bots"}`
+    : "No bot access";
+}
+
 function permissions(item: Item, provider: Provider | undefined) {
-  if (!item.origin) return "No bot access";
+  if (!item.origin) return botCount(0);
   const inherited = provider?.kind === "op";
   const count = inherited
     ? provider.bots.length
     : provider
       ? item.bots.filter((id) => provider.bots.includes(id)).length
       : item.bots.length;
-  if (!count) return "No bot access";
+  if (!count) return botCount(0);
   const policy = inherited
-    ? "Via 1Password connection"
+    ? "Automatic via 1Password"
     : item.approval === "ask"
       ? "Ask each time"
       : "Automatic";
@@ -48,13 +54,13 @@ function permissions(item: Item, provider: Provider | undefined) {
     item.expires_at === null
       ? ""
       : ` · Until ${new Date(item.expires_at * 1000).toLocaleString()}`;
-  return `${String(count)} ${count === 1 ? "bot" : "bots"} · ${policy}${expiry}`;
+  return `${botCount(count)} · ${policy}${expiry}`;
 }
 
 const providerStatus = {
-  ready: "Last check succeeded",
+  ready: "Last check OK",
   failed: "Last check failed",
-  untested: "Not tested",
+  untested: "Untested",
   offline: "Node offline",
   unavailable: "Reader unavailable",
 };
@@ -150,7 +156,7 @@ export function VaultPage({
           setFailure(
             error instanceof VaultError && error.status === 403
               ? "Vault requires a paired device over HTTPS or loopback."
-              : "Could not load Vault. Check your connection and try again.",
+              : "Could not load Vault. Check your connection.",
           );
       },
     );
@@ -213,10 +219,10 @@ export function VaultPage({
       setData(null);
       setFailure(
         typeof op === "object"
-          ? "Could not confirm deletion. Refresh Vault to check the entry."
+          ? "Deletion not confirmed. Refresh to check."
           : op === "lock"
-            ? "Lock not confirmed. Retry now or refresh to check Vault."
-            : "Could not confirm the change. Refresh Vault and check your connection.",
+            ? "Lock not confirmed. Lock again or refresh."
+            : "Change not confirmed. Refresh to check.",
       );
     } finally {
       if (!signal.aborted) {
@@ -245,7 +251,7 @@ export function VaultPage({
           ) : (
             <SettingsGroup>
               <SettingsRow
-                label={busy ? "Locking Vault…" : "Loading Vault…"}
+                label={busy ? "Locking…" : "Loading…"}
                 control={null}
               />
             </SettingsGroup>
@@ -344,11 +350,11 @@ export function VaultPage({
     >
       <SettingsGroup>
         <SettingsRow
-          label={`${data.locked ? "Locked" : "Unlocked"} · Key version ${String(data.key_version)}`}
+          label={`${data.locked ? "Locked" : "Unlocked"} · Key v${String(data.key_version)}`}
           description={
             data.locked
-              ? "Forms, saves and protected browsers stay blocked until you unlock. You can still see names and delete entries."
-              : "Locking blocks secure forms, saves and protected browsers. It won’t sign out sites or undo submissions."
+              ? "Secure forms, saves and protected browsers are blocked."
+              : "Locking blocks secure forms, saves and protected browsers. It won’t end site sessions or undo submissions."
           }
           control={
             review ? null : (
@@ -368,14 +374,12 @@ export function VaultPage({
         {review && (
           <SettingsRow
             label={
-              review === "unlock"
-                ? "Resume Vault access?"
-                : "Rotate the Vault encryption key?"
+              review === "unlock" ? "Unlock Vault?" : "Rotate encryption key?"
             }
             description={
               review === "unlock"
-                ? "Existing grants, including automatic fills, and protected browser access will resume."
-                : "Re-encrypt saved values and provider credentials. This does not change website passwords, the engine secret or existing backups."
+                ? "Grants, automatic fills and protected browser access resume."
+                : "Re-encrypt saved values and provider credentials. Website passwords, the engine secret and backups stay unchanged."
             }
             control={
               <>
@@ -411,11 +415,8 @@ export function VaultPage({
                     .join(" · ")}
                 </p>
                 <p>
-                  Secure forms and taking control can leave sites signed in.
-                  Older browsers are protected as a precaution. When unlocked,
-                  bots can use these browsers only in your private chats and on
-                  eligible schedules. Computer use on Auto lets them act as you
-                  without asking. Manual asks for each browser action.
+                  Private chats and eligible schedules only. Auto can act as you
+                  on signed-in sites. Manual asks per action.
                 </p>
               </>
             }
@@ -426,11 +427,7 @@ export function VaultPage({
     </SettingsSection>
   );
   return (
-    <SettingsPage
-      title="Vault"
-      description="Manage saved items and look up 1Password items without revealing values."
-      action={data.locked ? null : emergency}
-    >
+    <SettingsPage title="Vault" action={data.locked ? null : emergency}>
       {data.locked && security}
       {connected && !data.locked && (
         <OnePasswordItems
@@ -467,7 +464,7 @@ export function VaultPage({
               <LiveSearchInput
                 className="flex-1 basis-1/2"
                 aria-label="Search Vault"
-                placeholder="Search names or websites"
+                placeholder="Name or website"
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);
@@ -490,14 +487,7 @@ export function VaultPage({
                   ? "No matching items"
                   : connected
                     ? "No saved items"
-                    : "No items yet"
-              }
-              description={
-                data.items.length
-                  ? "Change the category or search."
-                  : data.locked
-                    ? "Unlock Vault to add an item."
-                    : "Add a login, key or file and choose which bots can use it."
+                    : "No items"
               }
               control={
                 !data.locked &&
@@ -525,20 +515,16 @@ export function VaultPage({
             const provider = data.providers.find(
               (other) => other.id === item.provider,
             );
-            const source = provider
-              ? `${provider.kind === "op" ? "Existing link" : "References only"} · ${provider.name}`
-              : "Built-in Vault";
+            const source = provider ? `Linked · ${provider.name}` : "Built-in";
             return (
               <SettingsRow
                 key={item.id}
                 label={item.name}
                 description={
-                  <div className="wrap-anywhere">
-                    <p>
-                      {item.origin || "Storage only"} · {source}
-                    </p>
-                    <p>{permissions(item, provider)}</p>
-                  </div>
+                  <span className="wrap-anywhere">
+                    {item.origin && <>{item.origin} · </>}
+                    {source} · <span>{permissions(item, provider)}</span>
+                  </span>
                 }
                 control={edit({ type: "item", entry: item })}
               />
@@ -550,11 +536,6 @@ export function VaultPage({
         title="Vault providers"
         id="vault-providers"
         href="/settings/vault/items/vault-providers"
-        description={
-          data.providers.length || data.available.length
-            ? "Connect a provider without importing or syncing values."
-            : undefined
-        }
         action={
           !data.locked &&
           data.available.length > 0 && (
@@ -576,7 +557,6 @@ export function VaultPage({
             {!data.providers.length && (
               <SettingsRow
                 label="No providers available"
-                description="Ask the operator to enable a provider on the engine or a trusted node."
                 control={
                   <Button
                     size="sm"
@@ -589,43 +569,42 @@ export function VaultPage({
                 }
               />
             )}
-            {data.providers.map((entry) => (
-              <SettingsRow
-                key={entry.id}
-                label={entry.name}
-                description={
-                  <span className="wrap-anywhere">
-                    {providerLabel(entry, nodeNames)} ·{" "}
-                    {
-                      providerStatus[
-                        data.provider_states[entry.id] ?? "unavailable"
-                      ]
-                    }{" "}
-                    ·{" "}
-                    {entry.bots.length
-                      ? `${String(entry.bots.length)} allowed`
-                      : "No bot access"}
-                  </span>
-                }
-                control={
-                  <div
-                    className="
-                      flex min-w-0 flex-wrap items-center justify-end gap-2
-                    "
-                  >
-                    {!data.locked && entry.kind === "op" && (
-                      <OnePasswordActions
-                        provider={entry}
-                        state={data.provider_states[entry.id]}
-                        disabled={busy || subject !== null}
-                        browse={browse}
-                      />
-                    )}
-                    {edit({ type: "provider", entry })}
-                  </div>
-                }
-              />
-            ))}
+            {data.providers.map((entry) => {
+              const state = data.provider_states[entry.id];
+              const status = providerStatus[state ?? "unavailable"];
+              const canTest = !data.locked && entry.kind === "op";
+              return (
+                <SettingsRow
+                  key={entry.id}
+                  label={entry.name}
+                  description={
+                    <span className="wrap-anywhere">
+                      {providerLabel(entry, nodeNames)} ·{" "}
+                      {botCount(entry.bots.length)}
+                      {!canTest && ` · ${status}`}
+                    </span>
+                  }
+                  control={
+                    <div
+                      className="
+                        flex min-w-0 flex-wrap items-center justify-end gap-2
+                      "
+                    >
+                      {canTest && (
+                        <OnePasswordActions
+                          provider={entry}
+                          state={state}
+                          status={status}
+                          disabled={busy || subject !== null}
+                          browse={browse}
+                        />
+                      )}
+                      {edit({ type: "provider", entry })}
+                    </div>
+                  }
+                />
+              );
+            })}
           </SettingsGroup>
         )}
       </SettingsSection>
@@ -635,8 +614,14 @@ export function VaultPage({
         id="vault-activity"
         href="/settings/vault/items/vault-activity"
         action={
-          <Button size="sm" variant="ghost" disabled={busy} onClick={refresh}>
-            Refresh activity
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="Refresh activity"
+            disabled={busy}
+            onClick={refresh}
+          >
+            Refresh
           </Button>
         }
       >
@@ -658,23 +643,18 @@ export function VaultPage({
               }
             />
           ))}
-          {limit < data.activity.length && (
-            <SettingsRow
-              label="Older activity"
-              control={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setLimit(limit + 10);
-                  }}
-                >
-                  Show more
-                </Button>
-              }
-            />
-          )}
         </SettingsGroup>
+        {limit < data.activity.length && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setLimit(limit + 10);
+            }}
+          >
+            Show more
+          </Button>
+        )}
       </SettingsSection>
       {subject && deleteOnly(subject) && subject.entry && (
         <ConnectionDialog
@@ -688,8 +668,8 @@ export function VaultPage({
           }}
         >
           <p className="text-sm wrap-anywhere">
-            Delete “{subject.entry.name}” from Vault? This cannot be undone. It
-            won’t sign out websites or delete anything at a provider.
+            Permanently remove “{subject.entry.name}” from Vault. Site sessions
+            and provider data stay intact.
           </p>
           <div className="flex justify-end gap-2">
             <Button
