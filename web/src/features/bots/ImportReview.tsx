@@ -221,15 +221,16 @@ function reviewTitle(title: string) {
 
 export const ReviewItem = memo(function ReviewItem({
   row,
-  expanded,
+  open,
+  onReview,
   update,
 }: {
   readonly row: Entry;
-  readonly expanded: boolean;
+  readonly open: boolean;
+  readonly onReview: (index: number | null) => void;
   readonly update: (row: Entry) => void;
 }) {
   const { item, included, index } = row;
-  const [open, setOpen] = useState(expanded);
   const sourceId = useId();
   const title =
     "title" in item
@@ -245,20 +246,15 @@ export const ReviewItem = memo(function ReviewItem({
     <div
       role="group"
       aria-labelledby={sourceId}
-      className="
-        flex min-w-0 flex-col gap-2 rounded-xl bg-surface px-3 pt-1 pb-3
-      "
+      className="flex min-w-0 flex-col gap-3 py-2"
     >
-      <div>
-        <div className="flex items-start gap-2">
+      <div className="flex min-w-0 items-start gap-2">
+        <div className="flex min-w-0 flex-1 flex-col">
           <Checkbox
             label={title}
             aria-label={label}
             className={cn(
-              `
-                flex-1 items-start py-2 text-base font-medium
-                pointer-coarse:py-3
-              `,
+              "text-base font-medium",
               !open && "*:last:line-clamp-2",
             )}
             checked={included}
@@ -266,46 +262,47 @@ export const ReviewItem = memo(function ReviewItem({
               update({ ...row, included: next });
             }}
           />
-          <Button
-            variant="ghost"
-            size="sm"
-            className="w-16 px-2 py-2 text-sm"
-            aria-expanded={open}
-            onClick={() => {
-              setOpen(!open);
-            }}
-          >
-            {open ? "Hide" : "Review"}
-          </Button>
-        </div>
-        <div
-          className={cn(
-            "flex gap-x-2 gap-y-1 pl-8 text-xs text-muted-foreground",
-            open && "flex-wrap",
-          )}
-        >
-          {item.kind === "chat" ? (
-            <span className="shrink-0 font-medium">
-              {item.messages.length}{" "}
-              {item.messages.length === 1 ? "message" : "messages"}
-            </span>
-          ) : null}
-          <span
-            id={sourceId}
-            className={cn(open ? "text-balance wrap-anywhere" : "truncate")}
-          >
-            {open ? (
-              item.source.split(/(?<=\/)/u).map((part, i) => (
-                <Fragment key={i}>
-                  {i ? <wbr /> : null}
-                  <PlainText text={part} strict />
-                </Fragment>
-              ))
-            ) : (
-              <PlainText text={item.source} strict />
+          <div
+            className={cn(
+              "flex gap-x-2 gap-y-1 pl-8 text-xs text-muted-foreground",
+              open && "flex-wrap",
             )}
-          </span>
+          >
+            {item.kind === "chat" ? (
+              <span className="shrink-0 font-medium">
+                {item.messages.length}{" "}
+                {item.messages.length === 1 ? "message" : "messages"}
+              </span>
+            ) : null}
+            <span
+              id={sourceId}
+              className={cn(open ? "text-balance wrap-anywhere" : "truncate")}
+            >
+              {open ? (
+                item.source.split(/(?<=\/)/u).map((part, i) => (
+                  <Fragment key={i}>
+                    {i ? <wbr /> : null}
+                    <PlainText text={part} strict />
+                  </Fragment>
+                ))
+              ) : (
+                <PlainText text={item.source} strict />
+              )}
+            </span>
+          </div>
         </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="w-16 px-2 text-sm"
+          aria-describedby={sourceId}
+          aria-expanded={open}
+          onClick={() => {
+            onReview(open ? null : index);
+          }}
+        >
+          {open ? "Hide" : "Review"}
+        </Button>
       </div>
       {open ? (
         <>

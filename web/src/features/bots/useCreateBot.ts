@@ -57,7 +57,8 @@ export function useCreateBot(
       const request = { key };
       wanted.current = request;
       const onCreated = (sessionId: bigint) => {
-        setCreated({ request, sessionId });
+        // A late answer must not overwrite a newer bot waiting for the list.
+        if (wanted.current === request) setCreated({ request, sessionId });
       };
       if (imported !== undefined) {
         return createBot(name, onCreated, ai, imported);

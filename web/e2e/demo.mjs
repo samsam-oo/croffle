@@ -935,6 +935,25 @@ function newChatDraft(page) {
   return page.getByRole("region", { name: "New chat", exact: true });
 }
 
+/** Creation occupies the main pane, leaving workspace navigation available. */
+async function botSetup(page) {
+  const setup = await visible(
+    page
+      .getByRole("main")
+      .getByRole("region", { name: "New bot", exact: true }),
+  );
+  await visible(
+    setup.getByRole("heading", { name: "New bot", level: 1, exact: true }),
+  );
+  await countIs("a dialog over New bot", page.getByRole("dialog"), 0);
+  const url = new URL(page.url());
+  check(
+    url.pathname === "/chats/new-bot" && !url.search,
+    "wrong New bot address",
+  );
+  return setup;
+}
+
 /** Start empty, then create the first bot without choosing an AI. */
 async function checkFirstRun(page, shots) {
   const empty = chatList(page).getByText("No bots yet", { exact: true });
@@ -959,14 +978,25 @@ async function checkFirstRun(page, shots) {
   await assertNoHorizontalOverflow(page, "the first run (narrow)");
   await inView(page, "the first run (narrow)", { "New bot": newBot(page) });
   await screenshot(page, shots, "first-run-narrow");
+  await newBot(page).click();
+  const narrow = await botSetup(page);
+  await assertNoHorizontalOverflow(page, "New bot (narrow)");
+  await axe(page, "New bot (narrow)");
+  await screenshot(page, shots, "new-bot-narrow");
+  await narrow.getByRole("button", { name: /Import a bot/ }).click();
+  await visible(narrow.getByRole("combobox", { name: "Source" }));
+  await assertNoHorizontalOverflow(page, "Import a bot (narrow)");
+  await screenshot(page, shots, "import-bot-narrow");
+  await page.goBack();
+  await gone(narrow);
+  await visible(empty);
   await page.setViewportSize(DESKTOP);
 
   await create.click();
-  const dialog = await visible(
-    page.getByRole("dialog", { name: "New bot", exact: true }),
-  );
-  await visible(dialog.getByText(/No AI account is signed in yet/));
-  await dialog.getByRole("textbox", { name: "Bot name" }).fill(LEAD);
+  const setup = await botSetup(page);
+  await visible(chatList(page));
+  await visible(setup.getByText(/No AI account is signed in yet/));
+  await setup.getByRole("textbox", { name: "Bot name" }).fill(LEAD);
   const [created] = await Promise.all([
     page.waitForResponse(
       (response) =>
@@ -974,12 +1004,12 @@ async function checkFirstRun(page, shots) {
         new URL(response.url()).pathname === "/api/bots",
       { timeout: STEP_TIMEOUT_MS },
     ),
-    dialog.getByRole("button", { name: "Create bot", exact: true }).click(),
+    setup.getByRole("button", { name: "Create bot", exact: true }).click(),
   ]);
   check(created.status() === 201, "creating the first bot did not return 201");
   const session = (await created.json()).session_id;
   check(Number.isSafeInteger(session) && session > 0, "no primary session id");
-  await gone(dialog);
+  await gone(setup);
   await ready(page, { draft: true });
   const draft = newChatDraft(page);
   await visible(draft.getByRole("button", { name: `To ${LEAD}`, exact: true }));
@@ -7331,26 +7361,37 @@ async function checkNodeImport(page, shots) {
   const soul = "Keep replies brief.";
   await fs.writeFile(path.join(hermes, "SOUL.md"), soul);
   await newBot(page).click();
-  const dialog = await visible(
-    page.getByRole("dialog", { name: "New bot", exact: true }),
-  );
-  await dialog.getByRole("button", { name: /Import a bot/ }).click();
-  await gone(dialog.getByText("Finding nodes…", { exact: true }));
-  const source = dialog.getByRole("combobox", { name: "Source" });
+  const setup = await botSetup(page);
+  await setup.getByRole("button", { name: /Import a bot/ }).click();
+  await gone(setup.getByText("Finding nodes…", { exact: true }));
+  const source = setup.getByRole("combobox", { name: "Source" });
   await pickOption(source, /^Node · /);
-  await visible(dialog.getByText("Hermes Agent", { exact: true }));
-  const history = dialog.getByRole("checkbox", {
+  await visible(setup.getByText("Hermes Agent", { exact: true }));
+  const history = setup.getByRole("checkbox", {
     name: "Include chat history",
   });
   check(!(await history.isChecked()), "node import opted in to history");
-  await dialog.getByRole("button", { name: "Load from node" }).click();
-  const profile = await visible(
-    dialog.getByRole("textbox", { name: "Personality" }),
-  );
+  await setup.getByRole("button", { name: "Load from node" }).click();
+  await visible(setup.getByRole("button", { name: "Add more", exact: true }));
+  const profile = setup.getByRole("textbox", { name: "Personality" });
+  await countIs("an expanded profile before review", profile, 0);
+  await setup.getByRole("button", { name: "Review", exact: true }).click();
+  await visible(profile);
   check((await profile.inputValue()) === soul, "wrong Hermes profile preview");
   await screenshot(page, shots, "node-import");
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await gone(dialog);
+  await setup
+    .getByRole("checkbox", {
+      name: "I reviewed and trust the selected content",
+    })
+    .check();
+  await setup
+    .getByRole("button", { name: "Use selection", exact: true })
+    .click();
+  await visible(
+    setup.getByRole("button", { name: "Edit import", exact: true }),
+  );
+  await setup.getByRole("button", { name: "Cancel", exact: true }).click();
+  await gone(setup);
 }
 
 /** Where `croffle node` keeps its state when CROFFLE_NODE_STATE is unset. */

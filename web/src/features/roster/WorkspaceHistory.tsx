@@ -74,6 +74,8 @@ export function chatPageLabel(
     case null:
     case "list":
       return "Chats";
+    case "new-bot":
+      return "New bot";
     case "inbox":
       return "Inbox";
     case "people":

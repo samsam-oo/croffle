@@ -163,7 +163,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   New owner and member workspaces start with no bots or private chats.
   Pairing, `GET /api/bots`, `GET /api/chat/tree` and connecting to `/ws`
   never create one. Friends can message each other without a bot.
-  `POST /api/bots` creates a bot from scratch. **New bot** also offers
+  `POST /api/bots` creates a bot from scratch. **New bot** opens a
+  workspace page, not a dialog (proposed [0256](docs/adr/0256-new-bot-page.md)).
+  A separate step on the same page offers
   [import from OpenClaw, Hermes Agent or OpenManus](docs/documents.md#import-a-bot)
   using local files or a connected node with Files access. A node preview
   sends matching content through the engine before review; history is off
@@ -744,7 +746,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   between opened pages. Pages are paths, and only the bots of a new chat
   are a query parameter (below): `/`
   picks the page to show, `/chats/<chat number>` is a chat, `/chats/new` a
-  new chat, `/chats/<chat number>/messages/<cursor>` a chat at one message
+  new chat, `/chats/new-bot` bot setup,
+  `/chats/<chat number>/messages/<cursor>` a chat at one message
   (see Message links below), `/chats` the chat list on a phone,
   `/settings/<page>` a Settings page,
   `/settings/bot-settings/<bot number>` one bot's page, and
@@ -1753,7 +1756,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   yet stays, and "Chats" shows no row for the bot until the first message
   is sent (asked for by the user, 2026-12-22). A failed creation, or a bot
   made on another device, does not change the open page. The account and
-  model can be chosen for the bot in the same dialog (0092).
+  model can be chosen on the setup page (0092, 0256).
   The engine names each new chat, direct or group, in the background
   from its first message, once; a rename by hand always
   wins, and until it has a title the chat shows the start of its first
@@ -3406,6 +3409,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Archive imported chats | proposed | Owner direction, 2026-12-28: archive all imported conversations. [0251](docs/adr/0251-archive-imported-chats.md) amends 0206: start each imported chat archived and archive earlier imports once, including those continued in croffle. |
 | Recall imported chats | proposed | Owner direction, 2026-12-28: bring in relevant imported history automatically and let the bot look it up as needed. [0254](docs/adr/0254-recall-imported-chats.md) proposes bounded keyword matches in private direct app chats, including archived imports. |
 | Long bot imports | proposed | Owner direction, 2026-12-28: import text beyond 8,192 bytes without shortening it first. [0255](docs/adr/0255-long-bot-imports.md) proposes 64 KiB each for SOUL, MEMORY and imported skill bodies, with no increase to skill activation limits. |
+| New bot page | proposed | Owner direction, 2026-12-28: move complex bot creation out of a modal. [0256](docs/adr/0256-new-bot-page.md) proposes a workspace page with separate setup and import review steps. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |
 | Closed shared chats | proposed | [0221](docs/adr/0221-closed-shared-chats.md): read history in Archived chats without restoring access. |

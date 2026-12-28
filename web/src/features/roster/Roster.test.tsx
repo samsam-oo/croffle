@@ -191,11 +191,6 @@ function show(
     return (
       <Roster
         engine={engine}
-        ai={{
-          state: null,
-          reload: () => Promise.resolve(),
-          applyBot: vi.fn(),
-        }}
         tree={now}
         selectedId={selectedId}
         asking={asking}

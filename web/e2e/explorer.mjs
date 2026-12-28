@@ -874,7 +874,13 @@ export async function checkChatExplorer(page, kit) {
   // A new bot, on a model chosen with its name, opens the draft to it
   // alone, ready to write in on that model, and has no chat to list.
   await nav.getByRole("button", { name: "New bot", exact: true }).click();
-  const newBot = await visible(dialog(page, "New bot"));
+  const newBot = await visible(
+    page
+      .getByRole("main")
+      .getByRole("region", { name: "New bot", exact: true }),
+  );
+  await visible(nav);
+  await none("New bot dialog", dialog(page, "New bot"));
   await newBot.getByRole("textbox", { name: "Bot name" }).fill(OTHER);
   const account = newBot.getByRole("combobox", {
     name: "AI account",
@@ -888,9 +894,13 @@ export async function checkChatExplorer(page, kit) {
   );
   await pickOption(account, / \(Claude Code\)$/);
   await pickOption(ownModel, PLAIN.label);
-  await settled(newBot, "New bot with a model");
-  await fits(page, "New bot with a model");
+  const setupUrl = new URL(page.url());
+  check(
+    setupUrl.pathname === "/chats/new-bot" && !setupUrl.search,
+    "the bot's name or model changed the setup address",
+  );
   await axe(page, "New bot with a model");
+  await fits(page, "New bot with a model");
   await screenshot(page, shots, "explorer-new-bot");
   await newBot.getByRole("button", { name: "Create bot", exact: true }).click();
   await gone(newBot);

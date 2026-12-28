@@ -1,6 +1,6 @@
 import { useId } from "react";
 
-import { Button, Checkbox, SettingsSelect } from "../../ui";
+import { Button, Checkbox, cn, SettingsSelect } from "../../ui";
 import { Problem } from "../settings/Problem";
 import type { DesktopBot } from "./desktopImport";
 
@@ -35,7 +35,7 @@ export function DesktopImportSource({
   const field = useId();
   const { bots, selected, history, problem } = choice;
   return (
-    <div className="flex min-w-0 flex-col gap-2 text-sm">
+    <div className="flex min-w-0 flex-col gap-4 text-sm">
       {bots.length ? (
         <>
           <div
@@ -75,6 +75,7 @@ export function DesktopImportSource({
           <div>
             <Checkbox
               label="Include chat history"
+              className="font-medium"
               aria-describedby={`${field}-hint`}
               checked={history}
               disabled={!selected || disabled}
@@ -82,21 +83,21 @@ export function DesktopImportSource({
                 onChange({ ...choice, history: checked, problem: null });
               }}
             />
-            <p id={`${field}-hint`} className="text-xs text-muted-foreground">
-              Files stay on this device until you create the bot. History may
-              include secrets, full chats and the entire Hermes state.db. Stop
-              writes before loading. For databases over 64 MiB (up to 8 GiB) or
-              with a stable WAL, the updated app loads a smaller copy with
-              recent chats instead.
+            <p
+              id={`${field}-hint`}
+              className="pl-8 text-xs text-muted-foreground"
+            >
+              Files stay on this device until you create the bot. History can
+              expose secrets, full chats and the entire Hermes state.db.
+              <span className={cn(history ? "mt-1 block" : "sr-only")}>
+                Stop writes before loading. For databases over 64 MiB (up to 8
+                GiB) or with a stable WAL, an updated app loads a smaller copy
+                with recent chats.
+              </span>
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-1">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={!selected || disabled}
-              onClick={onLoad}
-            >
+          <div className="flex flex-wrap items-center gap-2">
+            <Button disabled={!selected || disabled} onClick={onLoad}>
               {loading ? "Loading bot…" : "Load bot"}
             </Button>
             {manual ? null : (

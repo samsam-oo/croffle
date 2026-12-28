@@ -7,7 +7,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { StrictMode, useEffect } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import {
   afterEach,
   beforeEach,
@@ -31,7 +31,7 @@ import { nativeNotifications } from "../../nativeNotifications";
 import { haptic } from "../../ios";
 import { subscribeLiveNotifications } from "../../liveNotifications";
 import { clearKey, loadKey, saveKey } from "../storage";
-import { CreateBotDialog } from "../bots/CreateBotDialog";
+import { CreateBotPage } from "../bots/CreateBotPage";
 import { useCreateBot } from "../bots/useCreateBot";
 import { Roster } from "../roster/Roster";
 import {
@@ -2404,8 +2404,10 @@ describe("api actions", () => {
       const engine = useEngine();
       const online = engine.status === "online";
       const { create } = useCreateBot(engine, online, onListed);
+      const [open, setOpen] = useState(true);
+      if (!open) return null;
       return (
-        <CreateBotDialog
+        <CreateBotPage
           engineKey={engine.key}
           ai={{
             state: {
@@ -2426,6 +2428,10 @@ describe("api actions", () => {
           }}
           disabled={!online}
           onCreate={create}
+          onCancel={vi.fn()}
+          onDone={() => {
+            setOpen(false);
+          }}
         />
       );
     }
@@ -2443,7 +2449,7 @@ describe("api actions", () => {
     route("POST", path, 400, `{"error":"invalid"}`);
     const before = calls.length;
     const button = (name: string) => screen.getByRole("button", { name });
-    fireEvent.click(button("New bot"));
+    const setup = screen.getByRole("region", { name: "New bot" });
     fireEvent.change(screen.getByRole("textbox", { name: "Bot name" }), {
       target: { value: "  Scout  " },
     });
@@ -2454,8 +2460,31 @@ describe("api actions", () => {
       target: { files: [new File(["Original"], "MEMORY.md")] },
     });
     await act(settle);
+    expect(screen.queryByRole("combobox", { name: "Source" })).toBeNull();
+    fireEvent.click(button("Add more"));
+    expect(screen.getByRole("combobox", { name: "Source" })).toHaveTextContent(
+      "Local",
+    );
+    fireEvent.change(screen.getByLabelText("Choose files"), {
+      target: { files: [new File(["Leave out"], "SOUL.md")] },
+    });
+    await act(settle);
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Include personality" }),
+    );
+    const row = within(screen.getByRole("group", { name: "MEMORY.md" }));
+    expect(row.queryByRole("textbox", { name: "Memory" })).toBeNull();
+    fireEvent.click(row.getByRole("button", { name: "Review" }));
+    expect(row.getByRole("textbox", { name: "Memory" })).toHaveValue(
+      "Original",
+    );
     const trust = { name: "I reviewed and trust the selected content" };
+    expect(button("Use selection")).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox", trust));
+    fireEvent.click(button("Use selection"));
+    expect(screen.getByRole("textbox", { name: "Bot name" })).toHaveValue(
+      "  Scout  ",
+    );
     expect(calls.slice(before)).toMatchObject([
       { method: "GET", url: "/api/nodes", authorization: `Bearer ${KEY}` },
     ]);
@@ -2470,9 +2499,9 @@ describe("api actions", () => {
       memory: "Original",
     });
     expect(onListed).not.toHaveBeenCalled();
-    const dialog = screen.getByRole("dialog", { name: "New bot" });
-    expect(within(dialog).getByRole("alert")).not.toBeEmptyDOMElement();
-    const memory = within(dialog).getByRole("textbox", { name: "Memory" });
+    expect(within(setup).getByRole("alert")).not.toBeEmptyDOMElement();
+    fireEvent.click(button("Edit import"));
+    const memory = within(setup).getByRole("textbox", { name: "Memory" });
     expect(memory).toHaveValue("Original");
 
     route(
@@ -2482,12 +2511,15 @@ describe("api actions", () => {
       `{"models":[{"id":"model-a","label":"Model A","efforts":[],"fast":false,"default":false}]}`,
     );
     fireEvent.change(memory, { target: { value: "Corrected" } });
+    expect(screen.getByRole("checkbox", trust)).not.toBeChecked();
+    expect(button("Use selection")).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", trust));
+    fireEvent.click(button("Use selection"));
     fireEvent.click(screen.getByRole("combobox", { name: "AI account" }));
     fireEvent.click(screen.getByRole("option", { name: "Work (Codex)" }));
     await act(settle);
     fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
     fireEvent.click(screen.getByRole("option", { name: "Model A" }));
-    fireEvent.click(screen.getByRole("checkbox", trust));
 
     route("POST", path, 201, `{"session_id":9007199254740993}`);
     route(
@@ -2510,7 +2542,7 @@ describe("api actions", () => {
       ai: { account_id: 3, model: "model-a" },
       memory: "Corrected",
     });
-    expect(dialog).not.toBeInTheDocument();
+    expect(setup).not.toBeInTheDocument();
     expect(onListed).toHaveBeenCalledExactlyOnceWith(3);
   });
 
@@ -4597,11 +4629,6 @@ describe("dropping chats before the engine answers", () => {
       return engine.tree === undefined ? null : (
         <Roster
           engine={engine}
-          ai={{
-            state: null,
-            reload: () => Promise.resolve(),
-            applyBot: vi.fn(),
-          }}
           tree={engine.tree}
           selectedId={null}
           selectedRef={{ current: null }}

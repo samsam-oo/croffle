@@ -1,4 +1,4 @@
-import { ChevronDown, Import, TriangleAlert } from "lucide-react";
+import { Files, Plus, TriangleAlert } from "lucide-react";
 import {
   useCallback,
   useId,
@@ -32,11 +32,10 @@ import { entry, ReviewItem, ReviewPages, type Entry } from "./ImportReview";
 import { discoverLocalImports, type LocalImport } from "./localImport";
 import { NodeImportSource } from "./NodeImportSource";
 
-/** Undefined creates from scratch; null means the import isn't ready. */
 interface ImportProps {
   readonly engineKey: string;
-  readonly value: BotImport | null | undefined;
-  readonly onChange: (value: BotImport | null | undefined) => void;
+  readonly value: BotImport | null;
+  readonly onChange: (value: BotImport | null) => void;
 }
 
 /** Only the checked text goes to the engine, never paths or file metadata. */
@@ -143,8 +142,12 @@ function selection(entries: readonly Entry[]) {
 }
 
 /** Completed picks accumulate. Only the latest in-flight read may add items. */
-function ImportPicker({ engineKey, value, onChange }: ImportProps) {
+export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
   const problemId = useId();
+  const sourceId = useId();
+  const selectionStatus = useRef<HTMLParagraphElement>(null);
+  const [showSource, setShowSource] = useState(true);
+  const [reviewing, setReviewing] = useState<number | null>(null);
   const dropId = useId();
   const folder = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
@@ -158,6 +161,10 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
   >(null);
   const [entries, setEntries] = useState<readonly Entry[]>([]);
   const [warnings, setWarnings] = useState<readonly string[]>([]);
+
+  useLayoutEffect(() => {
+    if (!showSource) selectionStatus.current?.focus();
+  }, [showSource]);
 
   useLayoutEffect(
     () => () => {
@@ -193,17 +200,20 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
       void readBotImport(next).then(
         ({ items, warnings }) => {
           if (id !== latest.current) return;
-          setEntries((previous) =>
-            previous.concat(
-              items.map((item, i) =>
-                entry(
-                  previous.length + i,
-                  item,
-                  item.kind !== "chat" && item.kind !== "note",
+          if (items.length) {
+            setShowSource(false);
+            setEntries((previous) =>
+              previous.concat(
+                items.map((item, i) =>
+                  entry(
+                    previous.length + i,
+                    item,
+                    item.kind !== "chat" && item.kind !== "note",
+                  ),
                 ),
               ),
-            ),
-          );
+            );
+          }
           if (warnings.length)
             setWarnings((previous) => previous.concat(warnings));
           setPending(null);
@@ -282,14 +292,14 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
     );
   }
 
-  function pickAgain(input: HTMLInputElement | null) {
-    resetSource();
-    setLocal([]);
+  function pick(input: HTMLInputElement | null) {
+    // A previous read must not collapse the source while the picker is open.
+    if (pending === "reading") resetSource();
     input?.click();
   }
 
   function previewLocal(next: readonly File[]) {
-    setDesktop(null);
+    if (desktop?.problem) setDesktop({ ...desktop, problem: null });
     setDropProblem(null);
     const matches = next[0]?.webkitRelativePath
       ? discoverLocalImports(next)
@@ -305,12 +315,12 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
 
   function choose(event: ChangeEvent<HTMLInputElement>) {
     const picked = event.currentTarget.files;
-    if (!picked?.length || local === null) return;
+    if (!showSource || !picked?.length || local === null) return;
     previewLocal(Array.from(picked));
     event.currentTarget.value = "";
   }
 
-  const drop = useTransferDrop(local !== null, (event) => {
+  const drop = useTransferDrop(showSource && local !== null, (event) => {
     event.stopPropagation();
     if (files.current?.matches(":disabled")) return;
     resetSource();
@@ -352,7 +362,8 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
               <ReviewItem
                 key={row.index}
                 row={row}
-                expanded={entries.length <= 4 && row.item.kind !== "chat"}
+                open={reviewing === row.index}
+                onReview={setReviewing}
                 update={update}
               />
             ))
@@ -362,8 +373,62 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex min-w-0 flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-6">
+      {entries.length || warnings.length ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p
+            ref={selectionStatus}
+            tabIndex={-1}
+            role="status"
+            className="text-base font-medium tabular-nums outline-none"
+          >
+            {entries.length
+              ? `${String(picked.selected)} of ${String(entries.length)} selected`
+              : "No items found"}
+          </p>
+          <div className="flex flex-wrap items-center gap-1">
+            {entries.length ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-expanded={showSource}
+                aria-controls={sourceId}
+                disabled={pending !== null}
+                onClick={() => {
+                  setShowSource(!showSource);
+                }}
+              >
+                {showSource ? null : (
+                  <Plus aria-hidden="true" className="size-4" />
+                )}
+                {showSource ? "Done adding" : "Add more"}
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              className="px-2"
+              onClick={() => {
+                resetSource();
+                setNodeKey((key) => key + 1);
+                setDesktop(null);
+                setLocal(null);
+                setEntries([]);
+                setWarnings([]);
+                setReviewing(null);
+                setShowSource(true);
+              }}
+            >
+              Clear selection
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      <div
+        id={sourceId}
+        hidden={!showSource}
+        className="flex min-w-0 flex-col gap-4"
+      >
         <Input
           ref={folder}
           type="file"
@@ -422,41 +487,38 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
         ) : null}
         {local !== null ? (
           <>
-            {!hasDesktopImport() ? (
-              <p className="text-sm text-muted-foreground">
-                To find bots automatically, use the desktop app or select a
-                connected node.
-              </p>
-            ) : null}
             <div
               role="group"
               aria-labelledby={dropId}
               {...drop.bind}
               className={cn(
                 `
-                  flex min-w-0 flex-col items-center gap-1 rounded-lg bg-input
-                  p-2
+                  flex min-w-0 flex-col items-center gap-3 rounded-lg bg-input
+                  px-4 py-8 text-center
+                  sm:py-12
                 `,
                 drop.over && "outline-2 outline-offset-2 outline-field-ring",
               )}
             >
-              <p id={dropId} className="text-sm">
+              <Files
+                aria-hidden="true"
+                className="size-6 text-muted-foreground"
+              />
+              <p id={dropId} className="text-base font-medium">
                 Drop files or folders here
               </p>
-              <div className="flex flex-wrap items-center justify-center gap-1">
+              <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button
-                  size="sm"
                   onClick={() => {
-                    pickAgain(files.current);
+                    pick(files.current);
                   }}
                 >
                   Choose files
                 </Button>
                 <Button
-                  size="sm"
                   variant="ghost"
                   onClick={() => {
-                    pickAgain(folder.current);
+                    pick(folder.current);
                   }}
                 >
                   Choose folder
@@ -468,8 +530,8 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
               {desktop?.bots.length
                 ? null
                 : "Files stay on this device until you create the bot. "}
-              For picked or dropped files, use a consistent SQLite backup of
-              state.db. Manual imports cannot read separate journals.
+              For state.db, choose a standalone SQLite backup. Manual imports
+              can’t read separate journals.
             </p>
             {local.length ? (
               <>
@@ -479,10 +541,10 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
                     local.slice(start, end).map((match) => (
                       <Button
                         key={match.folder}
-                        variant="outline"
+                        variant="ghost"
                         className="
                           justify-start p-2 text-left wrap-anywhere
-                          whitespace-pre-wrap
+                          whitespace-pre-wrap text-foreground
                         "
                         onClick={() => {
                           setLocal([]);
@@ -504,68 +566,34 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
           </p>
         ) : null}
       </div>
-      {entries.length || warnings.length ? (
-        <div className="flex min-w-0 flex-col gap-2">
-          <div className="flex items-center justify-between gap-2">
-            <p role="status" className="text-base font-semibold tabular-nums">
-              {entries.length
-                ? `${String(picked.selected)} of ${String(entries.length)} selected`
-                : "No items found"}
-            </p>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="px-2"
-              onClick={() => {
-                resetSource();
-                setNodeKey((key) => key + 1);
-                setDesktop(null);
-                setLocal(null);
-                setEntries([]);
-                setWarnings([]);
-              }}
-            >
-              Clear selection
-            </Button>
-          </div>
-          {warnings.length ? (
-            <div
-              className="
-                flex min-w-0 flex-col gap-2 rounded-lg bg-warning/10 p-3 text-sm
-              "
-            >
-              <h3 className="flex items-center gap-2 font-medium">
-                <TriangleAlert
-                  aria-hidden="true"
-                  className="size-4 text-warning"
-                />
-                {warnings.length === 1 ? "Warning" : "Warnings"}
-              </h3>
-              <ReviewPages label="warnings" count={warnings.length}>
-                {(start, end) => (
-                  <ul
-                    key={start}
-                    role="alert"
-                    className="
-                      flex exact-request flex-col gap-2 overflow-y-auto
-                      wrap-anywhere
-                    "
-                  >
-                    {warnings.slice(start, end).map((warning, index) => (
-                      <li key={index}>
-                        <PlainText text={warning} strict />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </ReviewPages>
-            </div>
-          ) : null}
-          {entries.length ? (
-            <p className="text-sm">
-              Remove secrets and unsafe instructions before importing.
-            </p>
-          ) : null}
+      {warnings.length ? (
+        <div
+          className="
+            flex min-w-0 flex-col gap-2 rounded-lg bg-warning/10 p-3 text-sm
+          "
+        >
+          <h3 className="flex items-center gap-2 font-medium">
+            <TriangleAlert aria-hidden="true" className="size-4 text-warning" />
+            {warnings.length === 1 ? "Warning" : "Warnings"}
+          </h3>
+          <ReviewPages label="warnings" count={warnings.length}>
+            {(start, end) => (
+              <ul
+                key={start}
+                role="alert"
+                className="
+                  flex exact-request flex-col gap-2 overflow-y-auto
+                  wrap-anywhere
+                "
+              >
+                {warnings.slice(start, end).map((warning, index) => (
+                  <li key={index}>
+                    <PlainText text={warning} strict />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </ReviewPages>
         </div>
       ) : null}
       {entries.length ? (
@@ -577,10 +605,12 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
             const name =
               kind === "profile" ? "profile items" : label.toLowerCase();
             return (
-              <div key={kind} className="flex min-w-0 flex-col gap-2">
+              <div key={kind} className="flex min-w-0 flex-col gap-1">
                 <div className="flex items-center justify-between gap-2">
-                  <h3
-                    className="flex items-baseline gap-2 text-sm font-semibold"
+                  <h2
+                    className="
+                      flex items-baseline gap-2 text-base font-semibold
+                    "
                     aria-label={`${label} selected: ${String(selected)} of ${String(items.length)}`}
                   >
                     {label}
@@ -591,7 +621,7 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
                     >
                       {selected}/{items.length}
                     </span>
-                  </h3>
+                  </h2>
                   <Button
                     variant="ghost"
                     size="sm"
@@ -626,8 +656,8 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
                     </p>
                     {!picked.hasProfile ? (
                       <p className="text-xs text-muted-foreground">
-                        No profile files loaded. To add SOUL.md or MEMORY.md
-                        before creating the bot, use Local → Choose files.
+                        No profile files loaded. To add SOUL.md or MEMORY.md,
+                        use Add more → Local → Choose files.
                         {local === null && hasDesktopImport()
                           ? " If needed, select “Can’t find your bot?” first."
                           : null}
@@ -643,12 +673,27 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
                     Select up to 64. Skills start disabled.
                   </p>
                 ) : null}
-                {rows(items, name)}
+                <div
+                  className="
+                    mt-1 divide-y divide-foreground/10 border-t
+                    border-foreground/10
+                  "
+                >
+                  {rows(items, name)}
+                </div>
               </div>
             );
           })}
-          <div className="flex min-w-0 flex-col gap-2">
+          <div
+            className="
+              flex min-w-0 flex-col gap-1 border-t border-foreground/10 pt-4
+            "
+          >
             <Problem id={problemId}>{picked.problem}</Problem>
+            <p className="text-sm text-muted-foreground">
+              Remove secrets and unsafe instructions. Selected content can reach
+              the AI provider.
+            </p>
             <Checkbox
               label="I reviewed and trust the selected content"
               checked={value !== null}
@@ -663,37 +708,6 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
             </p>
           </div>
         </>
-      ) : null}
-    </div>
-  );
-}
-
-export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
-  const enabled = value !== undefined;
-  return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <Button
-        variant="outline"
-        aria-expanded={enabled}
-        className="justify-start p-2 text-left whitespace-normal"
-        onClick={() => {
-          onChange(enabled ? undefined : null);
-        }}
-      >
-        <Import aria-hidden="true" className="size-4 shrink-0" />
-        <span className="flex min-w-0 flex-1 flex-col">
-          Import a bot
-          <span className="text-xs font-normal text-muted-foreground">
-            OpenClaw, Hermes or OpenManus
-          </span>
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className={cn("size-4 shrink-0", enabled && "rotate-180")}
-        />
-      </Button>
-      {enabled ? (
-        <ImportPicker engineKey={engineKey} value={value} onChange={onChange} />
       ) : null}
     </div>
   );

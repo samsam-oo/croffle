@@ -82,6 +82,16 @@ describe("useCreateBot", () => {
     expect(onListed).toHaveBeenCalledOnce();
   });
 
+  it("keeps the latest bot when an earlier answer arrives before the list", () => {
+    const { onListed, create, ack, update } = setup();
+    create();
+    create();
+    ack(1, ada.sessionId);
+    ack(0, other.sessionId);
+    update({ bots: [scout, other, ada] });
+    expect(onListed).toHaveBeenCalledExactlyOnceWith(ada.id);
+  });
+
   it("drops a bot of the engine paired before or one the user left", () => {
     const { onListed, create, forget, ack, update } = setup();
 

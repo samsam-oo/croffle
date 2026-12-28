@@ -504,6 +504,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0253](adr/0253-delete-a-bot.md) | Delete a bot | proposed; retire all affected private chats, close affected shared rooms and retain history |
 | [0254](adr/0254-recall-imported-chats.md) | Recall imported chats | proposed; use matching excerpts automatically or by agent keyword lookup in private direct app chats. Extends 0039, 0206 and 0251 |
 | [0255](adr/0255-long-bot-imports.md) | Long bot imports | proposed; keep up to 64 KiB each for SOUL, MEMORY and imported skill bodies. Extends 0201 and amends 0031 and 0039 in part |
+| [0256](adr/0256-new-bot-page.md) | New bot page | proposed; separate setup from import review on one workspace page. Amends 0092 and extends 0201 |
 
 ## Adding an ADR
 

@@ -1,4 +1,4 @@
-import { ChevronLeft, MessageCircle, X } from "lucide-react";
+import { ChevronLeft, MessageCircle, Plus, X } from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -36,8 +36,8 @@ import {
 } from "../chat/recipients";
 import { reveal } from "../chat/text";
 import { NEW_SESSION, useNewChat } from "../chat/useNewChat";
-import { CreateBotDialog } from "../bots/CreateBotDialog";
-import { type CreateBot, useCreateBot } from "../bots/useCreateBot";
+import { CreateBotPage } from "../bots/CreateBotPage";
+import { useCreateBot } from "../bots/useCreateBot";
 import type { Item } from "../inbox/api";
 import { CriticalCard } from "../inbox/CriticalCard";
 import { Inbox, InboxButton, type InboxPosition } from "../inbox/Inbox";
@@ -80,6 +80,7 @@ import {
 import {
   ChatDetailsContext,
   currentRoute,
+  leaveNewBot,
   messagePage,
   navigate,
   newChatPage,
@@ -186,15 +187,13 @@ function useCovered(pane: React.RefObject<HTMLElement | null>): boolean {
  */
 function EmptyConversation({
   engine,
-  ai,
   loaded,
   onCreateBot,
 }: {
   readonly engine: Engine;
-  readonly ai: AiView;
   /** The engine's tree, and with it its bots, are known. */
   readonly loaded: boolean;
-  readonly onCreateBot: CreateBot["create"];
+  readonly onCreateBot: () => void;
 }) {
   if (!loaded || engine.status !== "online" || engine.bots.length > 0) {
     return null;
@@ -214,13 +213,15 @@ function EmptyConversation({
         >
           No bots yet
         </h2>
-        <CreateBotDialog
-          engineKey={engine.key}
-          ai={ai}
-          onCreate={onCreateBot}
-          disabled={false}
-          triggerLabel="Create a bot"
-        />
+        <Button
+          variant="outline"
+          size="sm"
+          data-new-bot=""
+          onClick={onCreateBot}
+        >
+          <Plus aria-hidden="true" className="size-4" />
+          Create a bot
+        </Button>
       </section>
     </PaneContent>
   );
@@ -455,6 +456,7 @@ function pageFor(
   canStart: boolean,
   wide: boolean,
 ): string | null {
+  if (route === "new-bot") return route;
   const id = active === null ? null : String(active.room.id);
   if (route === "new" ? canStart : route !== null && route === id) {
     return route;
@@ -603,6 +605,12 @@ export function Workspace({
   const { tree, active, deleted } = chat;
   const route = useRouteParam("chat");
   const inInbox = route === "inbox";
+  const creatingBot = route === "new-bot";
+  const botTrigger = useRef<{ chat: string | null; empty: boolean } | null>(
+    null,
+  );
+  // Where setup returned after a submission, until its new bot is listed.
+  const botLanding = useRef<string | null | undefined>(undefined);
   const { destination, open } = useInboxNavigation();
   const [inboxPosition, setInboxPosition] = useState<InboxPosition | null>(
     null,
@@ -766,6 +774,7 @@ export function Workspace({
     !missing &&
     !peoplePane &&
     !inInbox &&
+    !creatingBot &&
     (page === "new" || active === null);
   // A message on its way keeps who it is to, whatever page is opened then.
   const fixed = newChat.sending ? newChat.to : named;
@@ -788,7 +797,11 @@ export function Workspace({
     (to !== null && lead !== undefined) ||
     (page === "new" && hasFriends && last === undefined);
   const shown: View =
-    inInbox || people.active || page === "new" || parseRouteId(page) !== null
+    inInbox ||
+    people.active ||
+    creatingBot ||
+    page === "new" ||
+    parseRouteId(page) !== null
       ? "chat"
       : "list";
   const focusView = surfaceOf(route, settingsTab, shown);
@@ -845,7 +858,9 @@ export function Workspace({
   const chatVisible = wide || (!settingsTab && shown === "chat");
   // The chat in the pane, unless something else stands in its place.
   const selectedId =
-    composing || missing || nobody || peoplePane || inInbox ? null : roomId;
+    composing || missing || nobody || peoplePane || inInbox || creatingBot
+      ? null
+      : roomId;
   // The chat behind a list or overlay stays mounted but doesn't name the tab.
   const overlayTitle = useMemo(() => {
     if (profileBot !== null) return `Profile · ${profileBot.name}`;
@@ -946,6 +961,14 @@ export function Workspace({
   }
   useLayoutEffect(() => {
     if (settled !== here) {
+      // The first bot can turn an empty workspace into a draft before the
+      // create response arrives. This isn't the user opening another page.
+      if (
+        botLanding.current !== undefined &&
+        botLanding.current === currentRoute().chat
+      ) {
+        botLanding.current = settled;
+      }
       navigate("chat", settled, "replace");
     }
   }, [settled, here]);
@@ -995,6 +1018,25 @@ export function Workspace({
     }
   }, [activePane, page, route, shown, focusView, wide]);
 
+  // The empty-state button remounts on return, and the rail button can
+  // change between an icon and a label while setup is open.
+  useEffect(() => {
+    if (creatingBot) return;
+    const trigger = botTrigger.current;
+    botTrigger.current = null;
+    if (
+      trigger === null ||
+      settings !== null ||
+      currentRoute().chat !== trigger.chat ||
+      (!wide && shown !== "list")
+    )
+      return;
+    const pane = trigger.empty && wide ? chatPane : rail;
+    pane.current
+      ?.querySelector<HTMLButtonElement>("[data-new-bot]")
+      ?.focus({ preventScroll: true });
+  }, [creatingBot, settings, shown, wide]);
+
   // The same destination for the button and edge swipe. A chat-list
   // shortcut can target exactly the same decision as an Inbox row.
   const backToInbox =
@@ -1008,7 +1050,8 @@ export function Workspace({
       }
     : people.back;
   const goBack = () => {
-    if (contactDetail) people.showContact("home");
+    if (creatingBot) leaveNewBot("replace");
+    else if (contactDetail) people.showContact("home");
     else if (backTo !== null) backTo.open();
     else navigate("chat", backToInbox ? "inbox" : "list");
   };
@@ -1065,7 +1108,31 @@ export function Workspace({
       ? null
       : present(leadFirst(active.bot.id, active.room.members), bots)) ??
     (last === undefined ? null : [last.id]);
+  const openBot = (fromEmpty: boolean) => {
+    const { chat } = currentRoute();
+    if (chat === "new-bot") {
+      chatPane.current?.querySelector("h1")?.focus();
+      return;
+    }
+    botTrigger.current = { chat, empty: fromEmpty };
+    navigate("workspace", "new-bot");
+  };
+  // The bot and its list update can arrive in either order, including
+  // before an import finishes. Only a submitted form may redirect its caller.
+  const newBot = useCreateBot(
+    engine,
+    !creatingBot && canStart && !newChat.sending,
+    (id) => {
+      if (botLanding.current !== currentRoute().chat) return;
+      botLanding.current = undefined;
+      setAsked((count) => count + 1);
+      const next = [id];
+      newChat.choose(next);
+      navigate("chat", newChatPage(next), "replace");
+    },
+  );
   const startNew = () => {
+    newBot.forget();
     setAsked((count) => count + 1);
     // The one on its way, shown, or whose text waits stays to the same bots.
     let kept = newChat.sending ? newChat.to : to;
@@ -1080,13 +1147,13 @@ export function Workspace({
       navigate("workspace", "new");
     }
   };
-  // A message on its way keeps the draft, and who it is to, until it is sent.
-  const newBot = useCreateBot(engine, canStart && !newChat.sending, (id) => {
-    setAsked((count) => count + 1);
-    chooseNew([id]);
-  });
-  // Another tab or history entry leaves the pending bot where it started.
   const forgetBot = useEffectEvent(newBot.forget);
+  useLayoutEffect(() => {
+    if (!creatingBot) return;
+    botLanding.current = undefined;
+    forgetBot();
+  }, [creatingBot, engine.key]);
+  // Another tab or history entry leaves the pending bot where it started.
   useEffect(() => {
     if (settingsTab || (!wide && friends)) forgetBot();
   }, [settingsTab, wide, friends]);
@@ -1106,6 +1173,7 @@ export function Workspace({
   };
   const openChat = (id: number | string, focusComposer = false) => {
     newBot.forget();
+    botTrigger.current = null;
     const target = typeof id === "number" ? String(id) : `shared/${id}`;
     composerTarget.current = focusComposer && target !== page ? target : null;
     if (typeof id === "number") navigate("chat", target);
@@ -1473,7 +1541,6 @@ export function Workspace({
                   }}
                 />
               }
-              ai={ai}
               tree={tree ?? NO_TREE}
               selectedId={selectedId}
               shared={{
@@ -1501,7 +1568,9 @@ export function Workspace({
               }}
               onSelect={openChat}
               onNewChat={startNew}
-              onCreateBot={newBot.create}
+              onCreateBot={() => {
+                openBot(false);
+              }}
               onReveal={revealList}
               above={
                 offer.needsConsent ? (
@@ -1600,7 +1669,7 @@ export function Workspace({
                 >
                   <ClosedChats value={closedThreads}>
                     {controls(
-                      peoplePane || inInbox
+                      peoplePane || inInbox || creatingBot
                         ? undefined
                         : composing
                           ? lead?.id
@@ -1682,6 +1751,23 @@ export function Workspace({
                 navigation={friends && !wide ? null : back}
               />
             </PaneContent>
+          ) : creatingBot ? (
+            <PaneContent key="new-bot" fades={arrival.motion === "fade"}>
+              <CreateBotPage
+                engineKey={engine.key}
+                ai={ai}
+                disabled={status !== "online"}
+                onCreate={newBot.create}
+                onCancel={() => {
+                  leaveNewBot("back");
+                }}
+                onDone={() => {
+                  botTrigger.current = null;
+                  leaveNewBot("replace");
+                  botLanding.current = currentRoute().chat;
+                }}
+              />
+            </PaneContent>
           ) : composing ? (
             <PaneContent key="new" fades={arrival.motion === "fade"}>
               {people.notice}
@@ -1758,9 +1844,10 @@ export function Workspace({
               ) : (
                 <EmptyConversation
                   engine={engine}
-                  ai={ai}
                   loaded={tree !== null}
-                  onCreateBot={newBot.create}
+                  onCreateBot={() => {
+                    openBot(true);
+                  }}
                 />
               )}
             </>

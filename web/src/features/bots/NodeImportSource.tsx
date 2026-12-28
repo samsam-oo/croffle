@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
+  cn,
   SettingsSelect,
   type SettingsSelectProps,
 } from "../../ui";
@@ -275,12 +276,14 @@ export function NodeImportSource({
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-2 text-sm">
-      <SourceSelect
-        engineKey={engineKey}
-        value={source}
-        onChange={chooseSource}
-      />
+    <div className="flex min-w-0 flex-col gap-4 text-sm">
+      <div className="flex min-w-0 flex-col gap-2">
+        <SourceSelect
+          engineKey={engineKey}
+          value={source}
+          onChange={chooseSource}
+        />
+      </div>
       {busy === "search" ? (
         <p role="status" className="text-muted-foreground">
           Finding bots…
@@ -338,7 +341,7 @@ export function NodeImportSource({
               <div>
                 <Checkbox
                   aria-describedby={`${field}-risk`}
-                  className="gap-2"
+                  className="font-medium"
                   label="Include chat history"
                   checked={history}
                   disabled={loading || selected === undefined}
@@ -350,13 +353,15 @@ export function NodeImportSource({
                 />
                 <p
                   id={`${field}-risk`}
-                  className="text-xs text-muted-foreground"
+                  className="pl-8 text-xs text-muted-foreground"
                 >
-                  Files pass through the engine before review. History may
-                  include secrets, full chats and the entire Hermes state.db.
-                  Stop writes before loading. For databases over 64 MiB (up to 8
-                  GiB) or with a stable WAL, the updated node sends a smaller
-                  copy with recent chats instead.
+                  Files pass through the engine before review. History can
+                  expose secrets, full chats and the entire Hermes state.db.
+                  <span className={cn(history ? "mt-1 block" : "sr-only")}>
+                    Stop writes before loading. For databases over 64 MiB (up to
+                    8 GiB) or with a stable WAL, an updated node sends a smaller
+                    copy with recent chats.
+                  </span>
                 </p>
               </div>
               {loading ? (
@@ -370,8 +375,7 @@ export function NodeImportSource({
                 </>
               ) : (
                 <Button
-                  size="sm"
-                  variant="secondary"
+                  className="self-start"
                   disabled={selected === undefined}
                   onClick={load}
                 >

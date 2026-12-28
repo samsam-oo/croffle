@@ -938,6 +938,19 @@ understand a screen stays unverified until people are tested with it.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
 
+### New bot page checks
+
+- On phone and desktop, open **New bot** from the workspace and directly
+  at `/chats/new-bot`. Check visible navigation, keyboard focus and
+  creation with and without a model. No creation dialog should open.
+- In [import review](documents.md#review-and-continue), add a second
+  source, edit an item and return to setup without confirming. Check
+  that creation is blocked, editing restores the draft and removing it
+  permits plain creation. **Use selection** must not create a bot.
+- Browser Back leaves setup even during review. Reopening starts fresh.
+  Check that the URL never includes draft data and that a late response
+  from a previous submission doesn't redirect a new setup.
+
 ### Long bot import checks
 
 Use synthetic UTF-8 text with distinct beginnings and endings

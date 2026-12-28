@@ -634,6 +634,7 @@ describe("the query of the address", () => {
     "/",
     "/chats",
     "/chats/inbox",
+    "/chats/new-bot",
     "/chats/21/screen/3",
     "/settings/devices",
   ])("goes from %s as the app opens there", (path) => {

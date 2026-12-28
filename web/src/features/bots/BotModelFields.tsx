@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 
 import {
   Button,
+  cn,
   Input,
   SettingsSelect,
   type SettingsSelectProps,
@@ -259,10 +260,10 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
   const listed = models ?? [];
   return (
     <div
-      className="
-        grid min-w-0 grid-cols-1 gap-4
-        sm:grid-cols-2
-      "
+      className={cn(
+        "grid min-w-0 grid-cols-1 gap-4",
+        choice !== null && "sm:grid-cols-2",
+      )}
     >
       <SelectField
         label="AI account"

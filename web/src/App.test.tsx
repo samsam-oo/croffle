@@ -305,11 +305,24 @@ async function addBotToDraft(user: UserEvent, current: string, name: string) {
   await user.click(picker.getByRole("button", { name: "Write message" }));
 }
 
-/** Creates a bot `name` with the dialog that the button `trigger` opens. */
-async function createBot(user: UserEvent, trigger: string, name: string) {
+/** New bot replaces the conversation, not the rest of the workspace. */
+async function openBotSetup(user: UserEvent, trigger = "New bot") {
   await user.click(screen.getByRole("button", { name: trigger }));
+  const setup = within(screen.getByRole("main")).getByRole("region", {
+    name: "New bot",
+  });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(
+    within(setup).getByRole("heading", { level: 1, name: "New bot" }),
+  ).toBeVisible();
+  expect(window.location.pathname).toBe("/chats/new-bot");
+  return setup;
+}
+
+async function createBot(user: UserEvent, trigger: string, name: string) {
+  const setup = await openBotSetup(user, trigger);
   await user.type(
-    screen.getByRole("textbox", { name: "Bot name" }),
+    within(setup).getByRole("textbox", { name: "Bot name" }),
     `${name}{Enter}`,
   );
 }
@@ -3222,16 +3235,13 @@ describe("chat explorer", () => {
     render(<App />);
     await user.click(chatRow("Inbox", "General"));
 
-    await user.click(
-      within(explorer()).getByRole("button", { name: "New bot" }),
-    );
-    const dialog = screen.getByRole("dialog", { name: "New bot" });
-    const field = within(dialog).getByRole("textbox", { name: "Bot name" });
+    const setup = await openBotSetup(user);
+    const field = within(setup).getByRole("textbox", { name: "Bot name" });
     expect(field).toHaveFocus();
+    expect(chatRow("Inbox", "General")).toBeEnabled();
+    expect(screen.queryByRole("log")).not.toBeInTheDocument();
 
-    await user.click(
-      within(dialog).getByRole("button", { name: "Create bot" }),
-    );
+    await user.click(within(setup).getByRole("button", { name: "Create bot" }));
     expect(field).toHaveAccessibleDescription("Enter a name.");
     await user.type(field, "x".repeat(65));
     await user.keyboard("{Enter}");
@@ -3245,7 +3255,8 @@ describe("chat explorer", () => {
       "Scout",
       expect.any(Function),
     );
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(setup).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/chats/12");
 
     // Another device's bot leaves the open chat alone, even with this name,
     // both before the engine answers and after.
@@ -3318,11 +3329,7 @@ describe("chat explorer", () => {
     expect(
       screen.getByRole("heading", { name: "No bots yet" }),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Create a bot" }));
-    await user.type(
-      screen.getByRole("textbox", { name: "Bot name" }),
-      "Helper{Enter}",
-    );
+    await createBot(user, "Create a bot", "Helper");
 
     expect(engine.createBot).toHaveBeenCalledExactlyOnceWith(
       "Helper",
@@ -3360,17 +3367,17 @@ describe("chat explorer", () => {
       fake.set(engine);
       render(<App />);
 
-      await user.click(screen.getByRole("button", { name: trigger }));
+      const setup = within(await openBotSetup(user, trigger));
       await user.type(
-        screen.getByRole("textbox", { name: "Bot name" }),
+        setup.getByRole("textbox", { name: "Bot name" }),
         "Scout",
       );
       await pickOption(
         user,
-        await screen.findByRole("combobox", { name: "AI account" }),
+        await setup.findByRole("combobox", { name: "AI account" }),
         "Work (Codex)",
       );
-      await user.click(screen.getByRole("button", { name: "Create bot" }));
+      await user.click(setup.getByRole("button", { name: "Create bot" }));
 
       // Auto on a picked account is a choice of its own.
       expect(engine.createBot).toHaveBeenCalledExactlyOnceWith(
@@ -4404,8 +4411,8 @@ describe("workspace shortcuts", () => {
   it("leaves the workspace alone behind another dialog", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByRole("button", { name: "New bot" }));
-    const name = screen.getByRole("textbox", { name: "Bot name" });
+    await user.click(screen.getByRole("button", { name: "New folder" }));
+    const name = screen.getByRole("textbox", { name: "Folder name" });
     await user.type(name, "Scout");
 
     await user.keyboard("{Control>}k,n{Shift>}O{/Shift}{/Control}");
@@ -5133,6 +5140,98 @@ describe("the page in the address", () => {
       await arrived;
     });
   }
+
+  it("leaves New bot in one Back from import and restores the unsent chat", async () => {
+    const user = userEvent.setup();
+    openAt("/chats/21");
+    await user.type(messageField(), "still writing");
+
+    const setup = await openBotSetup(user);
+    const name = within(setup).getByRole("textbox", { name: "Bot name" });
+    await user.type(name, "Private draft");
+    await user.click(
+      within(explorer()).getByRole("button", { name: "New bot" }),
+    );
+    expect(name).toHaveValue("Private draft");
+    await user.click(
+      within(setup).getByRole("button", { name: /Import a bot/ }),
+    );
+    expect(
+      within(setup).getByRole("heading", { name: "Import a bot", level: 1 }),
+    ).toBeVisible();
+    expect(
+      within(setup).queryByRole("textbox", { name: "Bot name" }),
+    ).toBeNull();
+    expect(address()).toBe("/chats/new-bot");
+
+    await travel(-1);
+    expect(address()).toBe("/chats/21");
+    expect(openRows()).toEqual([chatRow("Research", "Plans")]);
+    expect(messageField()).toHaveValue("still writing");
+    await travel(1);
+    expect(address()).toBe("/chats/new-bot");
+    expect(screen.getByRole("textbox", { name: "Bot name" })).toHaveValue("");
+    expect(fake.get().createBot).not.toHaveBeenCalled();
+  });
+
+  it("returns from New bot to a group draft with Cancel", async () => {
+    const user = userEvent.setup();
+    openAt("/chats/new?bots=2,1");
+    await user.type(messageField(), "for both");
+    const setup = await openBotSetup(user);
+    expect(address()).toBe("/chats/new-bot");
+    expect(newChat()).not.toBeInTheDocument();
+    await user.click(within(setup).getByRole("button", { name: "Cancel" }));
+
+    expect(
+      await screen.findByRole("button", { name: "To Inbox, Research" }),
+    ).toBeEnabled();
+    expect(address()).toBe("/chats/new?bots=2,1");
+    expect(messageField()).toHaveValue("for both");
+    expect(fake.get().createBot).not.toHaveBeenCalled();
+  });
+
+  it("opens New bot directly on a phone without restoring fields from the link", () => {
+    stubViewport(false);
+    openAt("/chats/new-bot?bots=2&name=Private");
+    expect(address()).toBe("/chats/new-bot");
+    expect(phoneNavigation()).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const setup = within(screen.getByRole("region", { name: "New bot" }));
+    expect(setup.getByRole("textbox", { name: "Bot name" })).toHaveValue("");
+    expect(setup.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(fake.get().createBot).not.toHaveBeenCalled();
+  });
+
+  it("keeps a newer New bot form when a submission left with Back succeeds", async () => {
+    const user = userEvent.setup();
+    let finish!: (result: null) => void;
+    const pending = new Promise<null>((resolve) => {
+      finish = resolve;
+    });
+    const engine = fake.get();
+    vi.mocked(engine.createBot).mockReturnValueOnce(pending);
+    openAt("/chats/21");
+    await createBot(user, "New bot", "Scout");
+    expect(engine.createBot).toHaveBeenCalledOnce();
+    expect(address()).toBe("/chats/new-bot");
+    await travel(-1);
+    expect(address()).toBe("/chats/21");
+    const setup = await openBotSetup(user);
+    const name = within(setup).getByRole("textbox", { name: "Bot name" });
+    await user.type(name, "Atlas");
+
+    botCreated(engine, 13n);
+    await act(async () => {
+      finish(null);
+      await pending;
+    });
+    listBots({ id: 3, name: "Scout", sessionId: 13n });
+    expect(address()).toBe("/chats/new-bot");
+    expect(name).toBeVisible();
+    expect(name).toHaveValue("Atlas");
+    expect(engine.createBot).toHaveBeenCalledOnce();
+  });
 
   it("goes back and forward between a chat and Inbox from the toolbar", async () => {
     const user = userEvent.setup();
@@ -5936,6 +6035,10 @@ describe("the page in the address", () => {
       await travel(-1);
       botCreated(engine, 14n);
       listBots({ id: 4, name: "Atlas", sessionId: 14n });
+      expect(address()).toBe("/chats/new?bots=3");
+      expect(recipients("Scout")).toBeInTheDocument();
+
+      await travel(-1);
       expect(address()).toBe("/chats/21");
       expect(newChat()).not.toBeInTheDocument();
     });

@@ -1,7 +1,8 @@
 //! The engine-served web UI: the built `index.html` at `/` and at the
-//! address of each page of the app (`/chats`, `/chats/new`, `/chats/inbox`,
-//! `/chats/<id>`, `/chats/<id>/messages/<cursor>`, `/chats/<id>/screen/<node>`,
-//! `/chats/<id>/browser/<node>`, also with `/bots/<id>`, `/chats/people`
+//! address of each page of the app (`/chats`, `/chats/new`, `/chats/new-bot`,
+//! `/chats/inbox`, `/chats/<id>`, `/chats/<id>/messages/<cursor>`,
+//! `/chats/<id>/screen/<node>`, `/chats/<id>/browser/<node>`, also with
+//! `/bots/<id>`, `/chats/people`
 //! and its `other`, `create`, and `join` pages, `/chats/shared/<room>`, `/settings`,
 //! `/settings/<section>`, `/settings/<section>/items/<item>`, and
 //! `/settings/<section>/<id>`, for some also with `/<view>`), and the files
@@ -66,10 +67,11 @@ pub const MAX_ASSETS: usize = 1024;
 /// Routes of the document. The app reads the page from the address, so a
 /// reload or a copied link needs the document there too. A parameter matches
 /// any segment; [`WebAssets::page`] checks its shape.
-pub(crate) const PAGE_ROUTES: [&str; 28] = [
+pub(crate) const PAGE_ROUTES: [&str; 29] = [
     "/",
     "/chats",
     NEW_CHAT,
+    NEW_BOT,
     INBOX,
     PEOPLE,
     JOIN_ROOM,
@@ -99,6 +101,7 @@ pub(crate) const PAGE_ROUTES: [&str; 28] = [
 
 /// Address of a new chat, the only page that takes a query.
 const NEW_CHAT: &str = "/chats/new";
+const NEW_BOT: &str = "/chats/new-bot";
 const INBOX: &str = "/chats/inbox";
 const PEOPLE: &str = "/chats/people";
 const JOIN_ROOM: &str = "/chats/people/join";
@@ -424,13 +427,13 @@ fn sole_bot_list(query: &str) -> Option<String> {
 }
 
 /// Whether `path` is the address of a page of the app: the start page, the
-/// chats, one chat or a new one, a place in a chat, the settings, a section,
-/// or an item of a section. Whether what it names exists is for the app to
-/// say.
+/// chats, a new bot, one chat or a new one, a place in a chat, the settings,
+/// a section, or an item of a section. Whether what it names exists is for
+/// the app to say.
 fn is_page(path: &str) -> bool {
     if matches!(
         path,
-        "/" | "/chats" | NEW_CHAT | INBOX | PEOPLE | JOIN_ROOM | "/settings"
+        "/" | "/chats" | NEW_CHAT | NEW_BOT | INBOX | PEOPLE | JOIN_ROOM | "/settings"
     ) {
         return true;
     }
@@ -713,6 +716,7 @@ mod tests {
             "/",
             "/chats",
             "/chats/new",
+            "/chats/new-bot",
             "/chats/inbox",
             "/chats/1",
             "/chats/16",
@@ -746,6 +750,10 @@ mod tests {
             "/chats/1.0",
             "/chats/%31",
             "/chats/New",
+            "/chats/New-bot",
+            "/chats/new%2Dbot",
+            "/chats/new-bot/",
+            "/chats/new-bot/messages/1",
             "/chats/Inbox",
             "/chats/inbox/",
             "/chats/inbox/messages/1",

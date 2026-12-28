@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ComponentProps } from "react";
+import { useState, type ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { openOptions, pickOption } from "../../test/select";
+import { Button } from "../../ui";
 import type { Account } from "../ai/api";
-import { CreateBotDialog } from "./CreateBotDialog";
+import { CreateBotPage } from "./CreateBotPage";
 import * as desktop from "./desktopImport";
 import * as drops from "./droppedImport";
 
@@ -60,23 +61,62 @@ beforeEach(() => {
   });
 });
 
-function show(accounts: Account[]) {
-  const onCreate = vi.fn<ComponentProps<typeof CreateBotDialog>["onCreate"]>();
-  const view = (now: Account[]) => (
-    <CreateBotDialog
-      engineKey={KEY}
-      ai={{
-        state: { accounts: now, bots: [] },
-        reload: () => Promise.resolve(),
-        applyBot: vi.fn(),
-      }}
-      onCreate={onCreate}
-      disabled={false}
-    />
+type OnCreate = ComponentProps<typeof CreateBotPage>["onCreate"];
+
+function Host({
+  accounts,
+  onCreate,
+  onDone,
+}: {
+  readonly accounts: Account[];
+  readonly onCreate: OnCreate;
+  readonly onDone: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <main>
+      {open ? (
+        <CreateBotPage
+          engineKey={KEY}
+          ai={{
+            state: { accounts, bots: [] },
+            reload: () => Promise.resolve(),
+            applyBot: vi.fn(),
+          }}
+          onCreate={onCreate}
+          disabled={false}
+          onCancel={() => {
+            setOpen(false);
+          }}
+          onDone={() => {
+            onDone();
+            setOpen(false);
+          }}
+        />
+      ) : (
+        <Button
+          onClick={() => {
+            setOpen(true);
+          }}
+        >
+          New bot
+        </Button>
+      )}
+    </main>
   );
-  const { rerender } = render(view(accounts));
+}
+
+function show(accounts: Account[]) {
+  const onCreate = vi.fn<OnCreate>();
+  const onDone = vi.fn<() => void>();
+  const view = (now: Account[]) => (
+    <Host accounts={now} onCreate={onCreate} onDone={onDone} />
+  );
+  const { rerender, unmount } = render(view(accounts));
   return {
     onCreate,
+    onDone,
+    unmount,
     /** The accounts as a later load finds them. */
     update: (now: Account[]) => {
       rerender(view(now));
@@ -84,9 +124,13 @@ function show(accounts: Account[]) {
   };
 }
 
+const botName = () => screen.getByRole("textbox", { name: "Bot name" });
+const heading = (name: string) =>
+  screen.getByRole("heading", { level: 1, name });
+
 async function open(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "New bot" }));
-  await user.type(screen.getByRole("textbox", { name: "Bot name" }), "Scout");
+  await user.type(botName(), "Scout");
 }
 
 const sourcePicker = () => screen.getByRole("combobox", { name: "Source" });
@@ -99,10 +143,21 @@ function dropFiles(...files: File[]) {
   expect(fireEvent.drop(dropZone(), { dataTransfer })).toBe(false);
 }
 
+const importBot = (user: UserEvent) =>
+  user.click(screen.getByRole("button", { name: /Import a bot/iu }));
+const addMore = (user: UserEvent) =>
+  user.click(screen.getByRole("button", { name: "Add more" }));
+
 async function startImport(user: UserEvent) {
   await open(user);
-  await user.click(screen.getByRole("button", { name: /Import a bot/iu }));
+  await importBot(user);
   await pickOption(user, sourcePicker(), "Local");
+}
+
+async function openEditor(user: UserEvent, source: string, label: string) {
+  const row = within(await screen.findByRole("group", { name: source }));
+  await user.click(row.getByRole("button", { name: "Review" }));
+  return row.getByRole("textbox", { name: label });
 }
 
 function folderFile(path: string, text: string) {
@@ -138,12 +193,18 @@ const review = () =>
   screen.getByRole("checkbox", {
     name: "I reviewed and trust the selected content",
   });
+const apply = () => screen.getByRole("button", { name: "Use selection" });
 const submit = () => screen.getByRole("button", { name: "Create bot" });
 const account = () => screen.getByRole("combobox", { name: "AI account" });
 const model = () => screen.getByRole("combobox", { name: "Model" });
 const refresh = () => screen.getByRole("button", { name: "Refresh models" });
 const customId = () => screen.getByRole("textbox", { name: "Custom model ID" });
 const create = (user: UserEvent) => user.click(submit());
+
+async function createWithSelection(user: UserEvent) {
+  await user.click(apply());
+  await create(user);
+}
 
 /** The options `trigger` offers, as they read; closes its list again. */
 async function offered(user: UserEvent, trigger: HTMLElement) {
@@ -169,15 +230,156 @@ function onDesktop(...bots: desktop.DesktopBot[]) {
   return { discover, load };
 }
 
-describe("CreateBotDialog", () => {
+describe("CreateBotPage", () => {
   it("creates a bot by name alone without a signed-in account", async () => {
     const user = userEvent.setup();
-    const { onCreate } = show([OLD]);
+    const { onCreate, onDone } = show([OLD]);
 
     await open(user);
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     await create(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined);
+    expect(onDone).toHaveBeenCalledOnce();
+    expect(
+      screen.queryByRole("region", { name: "New bot" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps focus on the current page step and lets Escape close the source menu first", async () => {
+    const user = userEvent.setup();
+    const { onCreate, onDone } = show([WORK]);
+    await user.click(screen.getByRole("button", { name: "New bot" }));
+    const page = within(screen.getByRole("main")).getByRole("region", {
+      name: "New bot",
+    });
+    expect(page).toContainElement(heading("New bot"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(botName()).toHaveFocus();
+    await user.keyboard("Scout");
+    expect(account()).toBeVisible();
+    expect(
+      screen.queryByRole("combobox", { name: "Source" }),
+    ).not.toBeInTheDocument();
+
+    await importBot(user);
+    expect(heading("Import a bot")).toHaveFocus();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Bot name" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "AI account" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Create bot" }),
+    ).not.toBeInTheDocument();
+    expect(apply()).toBeDisabled();
+    await openOptions(user, sourcePicker());
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(sourcePicker()).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(heading("New bot")).toHaveFocus();
+    expect(botName()).toHaveValue("Scout");
+    expect(
+      screen.queryByRole("combobox", { name: "Source" }),
+    ).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "New bot" })).toBeVisible();
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("keeps edited imports pending after Back even when trusted, until explicitly applied", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([]);
+    await startImport(user);
+    await user.upload(
+      screen.getByLabelText("Choose files"),
+      new File(["Listen."], "SOUL.md"),
+    );
+    const text = await openEditor(user, "SOUL.md", "Personality");
+    await user.click(review());
+    await user.click(apply());
+    expect(heading("New bot")).toHaveFocus();
+    expect(
+      screen.queryByRole("textbox", { name: "Personality" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(submit()).toBeEnabled();
+    expect(onCreate).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Edit import" }));
+    expect(heading("Import a bot")).toHaveFocus();
+    expect(review()).toBeChecked();
+    expect(text).toBeVisible();
+    await user.type(text, " Then ask.");
+    expect(review()).not.toBeChecked();
+    expect(apply()).toBeDisabled();
+    await user.click(review());
+    await user.click(screen.getByRole("button", { name: "Back to setup" }));
+    expect(heading("New bot")).toHaveFocus();
+    expect(submit()).toBeDisabled();
+    await user.click(botName());
+    await user.keyboard("{Enter}");
+    expect(onCreate).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Edit import" }));
+    expect(text).toHaveValue("Listen. Then ask.");
+    expect(review()).toBeChecked();
+    await createWithSelection(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
+      soul: "Listen. Then ask.",
+    });
+  });
+
+  it("discards the draft and its source, even if a pending file finishes after removal", async () => {
+    const user = userEvent.setup();
+    const { onCreate } = show([]);
+    await startImport(user);
+    const slow = new File(["Private"], "MEMORY.md");
+    const finish = delayRead(slow);
+    await user.upload(screen.getByLabelText("Choose files"), slow);
+    expect(screen.getByText("Reading files…")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Back to setup" }));
+    expect(submit()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Remove import" }));
+    expect(submit()).toBeEnabled();
+    await importBot(user);
+    await act(finish);
+    expect(sourcePicker()).toHaveTextContent("Choose a source");
+    expect(
+      screen.queryByRole("checkbox", { name: "Include memory" }),
+    ).not.toBeInTheDocument();
+    expect(apply()).toBeDisabled();
+    await pickOption(user, sourcePicker(), "Local");
+    await user.upload(
+      screen.getByLabelText("Choose files"),
+      new File(["Local"], "SOUL.md"),
+    );
+    await screen.findByRole("checkbox", { name: "Include personality" });
+    await user.click(review());
+    await user.click(apply());
+    await user.click(screen.getByRole("button", { name: "Remove import" }));
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined);
+  });
+
+  it("does not report a late success after leaving the page", async () => {
+    const user = userEvent.setup();
+    const { onCreate, onDone, unmount } = show([]);
+    const stream = new TransformStream<Uint8Array>();
+    const result = new Response(stream.readable).text().then(() => null);
+    onCreate.mockReturnValueOnce(result);
+    await open(user);
+    await create(user);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined);
+    unmount();
+    await act(async () => {
+      await stream.writable.close();
+      await result;
+    });
+    expect(onDone).not.toHaveBeenCalled();
   });
 
   it("discovers desktop bots without a file dialog and reviews local history before creation", async () => {
@@ -197,7 +399,7 @@ describe("CreateBotDialog", () => {
     ]);
     const { onCreate } = show([]);
     await open(user);
-    await user.click(screen.getByRole("button", { name: /Import a bot/iu }));
+    await importBot(user);
     const folder = vi.spyOn(screen.getByLabelText("Choose folder"), "click");
     const files = vi.spyOn(screen.getByLabelText("Choose files"), "click");
     await pickOption(user, sourcePicker(), "Local");
@@ -225,9 +427,9 @@ describe("CreateBotDialog", () => {
     expect(note).not.toBeChecked();
     await user.click(chat);
     await user.click(note);
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     await user.click(review());
-    await create(user);
+    await createWithSelection(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
       soul: "Be kind.",
       notes: [{ title: "2026-12-26", content: "Diary" }],
@@ -271,6 +473,8 @@ describe("CreateBotDialog", () => {
       /SOUL\.md or MEMORY\.md.*Local → Choose files.*Can’t find your bot/u,
     );
     await user.click(chat);
+    await addMore(user);
+    expect(includeHistory()).toBeChecked();
     await user.click(
       screen.getByRole("button", { name: "Can't find your bot?" }),
     );
@@ -319,9 +523,9 @@ describe("CreateBotDialog", () => {
       screen.getByLabelText("Choose files"),
       new File(["Manual"], "SOUL.md"),
     );
-    expect(
-      await screen.findByRole("textbox", { name: "Personality" }),
-    ).toHaveValue("Manual");
+    expect(await openEditor(user, "SOUL.md", "Personality")).toHaveValue(
+      "Manual",
+    );
   });
 
   it("invalidates consent and ignores a desktop load after switching to a node", async () => {
@@ -341,12 +545,15 @@ describe("CreateBotDialog", () => {
     vi.stubGlobal("fetch", nodeWithBots());
     await startImport(user);
     await user.click(loadBot());
-    await screen.findByRole("textbox", { name: "Personality" });
+    expect(await openEditor(user, "SOUL.md", "Personality")).toHaveValue(
+      "Current",
+    );
     await user.click(review());
-    expect(submit()).toBeEnabled();
+    expect(apply()).toBeEnabled();
+    await addMore(user);
     await user.click(loadBot());
     expect(review()).toBeDisabled();
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     await pickOption(user, sourcePicker(), "Node · Desk");
     expect(
       await screen.findByRole("button", { name: "Load from node" }),
@@ -369,7 +576,7 @@ describe("CreateBotDialog", () => {
       const user = userEvent.setup();
       show([]);
       await open(user);
-      await user.click(screen.getByRole("button", { name: /Import a bot/iu }));
+      await importBot(user);
       const folder = vi.spyOn(screen.getByLabelText("Choose folder"), "click");
       const files = vi.spyOn(screen.getByLabelText("Choose files"), "click");
       if (input === "keyboard") {
@@ -396,25 +603,55 @@ describe("CreateBotDialog", () => {
     await startImport(user);
     const requests = vi.spyOn(globalThis, "fetch");
     dropFiles(new File(["Hello"], "SOUL.md"));
+    expect(await openEditor(user, "SOUL.md", "Personality")).toHaveValue(
+      "Hello",
+    );
     expect(
-      await screen.findByRole("textbox", { name: "Personality" }),
-    ).toHaveValue("Hello");
+      screen.queryByRole("combobox", { name: "Source" }),
+    ).not.toBeInTheDocument();
     await user.click(review());
-    expect(submit()).toBeEnabled();
+    expect(apply()).toBeEnabled();
 
+    await addMore(user);
+    expect(sourcePicker()).toHaveTextContent("Local");
+    expect(review()).toBeChecked();
     dropFiles(new File(["Remember"], "MEMORY.md"));
-    expect(submit()).toBeDisabled();
-    expect(await screen.findByRole("textbox", { name: "Memory" })).toHaveValue(
+    expect(apply()).toBeDisabled();
+    expect(await openEditor(user, "MEMORY.md", "Memory")).toHaveValue(
       "Remember",
     );
     expect(review()).not.toBeChecked();
     expect(requests).not.toHaveBeenCalled();
     await user.click(review());
-    await create(user);
+    await createWithSelection(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
       soul: "Hello",
       memory: "Remember",
     });
+  });
+
+  it("keeps the source open if adding files yielded only a warning", async () => {
+    const user = userEvent.setup();
+    show([]);
+    await startImport(user);
+    dropFiles(new File(["Hello"], "SOUL.md"));
+    await screen.findByRole("checkbox", { name: "Include personality" });
+    await addMore(user);
+    dropFiles(new File(["ignored"], "config.yaml"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "No matching files",
+    );
+    expect(dropZone()).toBeVisible();
+    expect(
+      screen.getByRole("checkbox", { name: "Include personality" }),
+    ).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Clear selection" }));
+    expect(sourcePicker()).toHaveTextContent("Choose a source");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("checkbox", { name: "Include personality" }),
+    ).not.toBeInTheDocument();
+    expect(apply()).toBeDisabled();
   });
 
   it("reports an unreadable drop safely and ignores an earlier drop after retrying detection", async () => {
@@ -446,7 +683,7 @@ describe("CreateBotDialog", () => {
       await wait;
     });
     expect(read).not.toHaveBeenCalled();
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
   });
 
   it.each(["picked", "dropped"])(
@@ -472,16 +709,16 @@ describe("CreateBotDialog", () => {
       ).toBeVisible();
       expect(readOther).not.toHaveBeenCalled();
       expect(readChosen).not.toHaveBeenCalled();
-      expect(submit()).toBeDisabled();
+      expect(apply()).toBeDisabled();
       await user.click(
         screen.getByRole("button", { name: "Exports/New/Scout" }),
       );
       expect(
-        await screen.findByRole("textbox", { name: "Personality" }),
+        await openEditor(user, "Scout/SOUL.md", "Personality"),
       ).toHaveValue("Current");
       expect(readOther).not.toHaveBeenCalled();
       await user.click(review());
-      await create(user);
+      await createWithSelection(user);
       expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
         soul: "Current",
       });
@@ -491,11 +728,13 @@ describe("CreateBotDialog", () => {
   it("reviews a folder locally and imports only the selected, edited text", async () => {
     const user = userEvent.setup();
     const { onCreate } = show([WORK]);
-    await startImport(user);
+    await open(user);
     await pickOption(user, account(), "Work (Codex)");
     await pickOption(user, model(), "Fake Beta");
+    await importBot(user);
+    await pickOption(user, sourcePicker(), "Local");
     const requests = vi.spyOn(globalThis, "fetch");
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     await user.upload(screen.getByLabelText("Choose folder"), [
       folderFile("hermes/SOUL.md", "Be brief."),
       folderFile("hermes/memories/MEMORY.md", "Keep this local."),
@@ -507,26 +746,46 @@ describe("CreateBotDialog", () => {
       ),
     ]);
 
-    expect(await screen.findByRole("textbox", { name: "Memory" })).toHaveValue(
-      "Keep this local.",
-    );
-    expect(screen.getByRole("textbox", { name: "Personality" })).toHaveValue(
+    expect(
+      await screen.findByRole("heading", { name: "Profile selected: 2 of 2" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(
+      await openEditor(user, "hermes/memories/MEMORY.md", "Memory"),
+    ).toHaveValue("Keep this local.");
+    expect(await openEditor(user, "hermes/SOUL.md", "Personality")).toHaveValue(
       "Be brief.",
     );
-    const skill = screen.getByRole("textbox", { name: "Skill content" });
+    expect(
+      screen.queryByRole("textbox", { name: "Memory" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Hide" }));
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    const skill = await openEditor(
+      user,
+      "hermes/skills/maps/SKILL.md",
+      "Skill content",
+    );
     expect(skill).toHaveValue("Use roads.");
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     await user.click(review());
-    expect(submit()).toBeEnabled();
+    expect(apply()).toBeEnabled();
     await user.click(screen.getByRole("checkbox", { name: "Include memory" }));
+    expect(
+      screen.getByRole("heading", { name: "Profile selected: 1 of 2" }),
+    ).toBeVisible();
     expect(review()).not.toBeChecked();
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     await user.click(review());
     await user.clear(skill);
     await user.type(skill, "Use trails.");
     expect(review()).not.toBeChecked();
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     await user.click(review());
+    await user.click(apply());
+    expect(botName()).toHaveValue("Scout");
+    expect(account()).toHaveTextContent("Work (Codex)");
+    expect(model()).toHaveTextContent("Fake Beta");
     expect(requests).not.toHaveBeenCalled();
     expect(onCreate).not.toHaveBeenCalled();
 
@@ -564,7 +823,7 @@ describe("CreateBotDialog", () => {
       /8,192 bytes or less/u,
     );
     await user.click(review());
-    await create(user);
+    await createWithSelection(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
       soul: `${identity}\n\n${soul}`,
       memory,
@@ -580,17 +839,19 @@ describe("CreateBotDialog", () => {
     await user.upload(screen.getByLabelText("Choose files"), [
       new File([`${content}!`], "SKILL.md"),
     ]);
-    const skill = await screen.findByRole("textbox", { name: "Skill content" });
-    expect(skill).toHaveValue(`${content}!`);
-    expect(screen.getByText(/Shorten the text to 65,536 bytes/u)).toBeVisible();
+    expect(
+      await screen.findByText(/Shorten the text to 65,536 bytes/u),
+    ).toBeVisible();
     expect(review()).toBeDisabled();
+    const skill = await openEditor(user, "SKILL.md", "Skill content");
+    expect(skill).toHaveValue(`${content}!`);
     fireEvent.change(skill, { target: { value: `${"법".repeat(2730)}\n ` } });
     expect(screen.queryByText(/To enable this skill/u)).toBeNull();
     expect(review()).toBeEnabled();
     fireEvent.change(skill, { target: { value: content } });
     expect(screen.getByText(/To enable this skill/u)).toBeVisible();
     await user.click(review());
-    await create(user);
+    await createWithSelection(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
       skills: [{ title: "Imported skill", summary: "Imported skill", content }],
     });
@@ -605,9 +866,11 @@ describe("CreateBotDialog", () => {
       folderFile("workspace/SOUL.md", "Keep it simple."),
       folderFile("workspace/memory/2026-12-26.md", "Journal entry"),
     ]);
-    const personality = await screen.findByRole("textbox", {
-      name: "Personality",
-    });
+    const personality = await openEditor(
+      user,
+      "workspace/SOUL.md",
+      "Personality",
+    );
     await user.type(personality, " Be kind.");
     const note = screen.getByRole("checkbox", {
       name: "Include note: 2026-12-26",
@@ -615,11 +878,12 @@ describe("CreateBotDialog", () => {
     expect(note).not.toBeChecked();
     await user.click(note);
     await user.type(
-      screen.getByRole("textbox", { name: "Note title" }),
+      await openEditor(user, "workspace/memory/2026-12-26.md", "Note title"),
       " Journal",
     );
     await user.click(review());
-    expect(submit()).toBeEnabled();
+    expect(apply()).toBeEnabled();
+    await addMore(user);
 
     const at = 1_700_000_000_123;
     const text = "  Hello\nthere  ";
@@ -649,7 +913,7 @@ describe("CreateBotDialog", () => {
     });
     expect(include).not.toBeChecked();
     expect(review()).not.toBeChecked();
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     expect(chat.getByText(/2 messages/u)).toBeVisible();
     await user.click(chat.getByRole("button", { name: "Review" }));
     const [first, second] = chat.getAllByRole("listitem");
@@ -672,7 +936,7 @@ describe("CreateBotDialog", () => {
     await user.type(title, "  Old chat  ");
     expect(review()).not.toBeChecked();
     await user.click(review());
-    await create(user);
+    await createWithSelection(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
       soul: "Keep it simple. Be kind.",
       notes: [{ title: "2026-12-26 Journal", content: "Journal entry" }],
@@ -723,7 +987,7 @@ describe("CreateBotDialog", () => {
     await user.click(
       screen.getByRole("button", { name: "Deselect all chats" }),
     );
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     await user.click(all);
     const skip = within(screen.getByRole("group", { name: "history.json" }));
     await user.click(skip.getByRole("button", { name: "Review" }));
@@ -738,7 +1002,7 @@ describe("CreateBotDialog", () => {
     await user.click(keep.getByRole("button", { name: "Next messages" }));
     expect(keep.getByText("Message 11")).toBeVisible();
     await user.click(review());
-    await create(user);
+    await createWithSelection(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
       chats: [
         {
@@ -762,13 +1026,15 @@ describe("CreateBotDialog", () => {
     const finish = delayRead(slow);
     await user.upload(picker, slow);
     await user.upload(picker, new File(["Current"], "SOUL.md"));
-    await screen.findByRole("textbox", { name: "Personality" });
+    expect(await openEditor(user, "SOUL.md", "Personality")).toHaveValue(
+      "Current",
+    );
     await user.click(review());
     await act(finish);
     expect(
       screen.queryByRole("checkbox", { name: "Include memory" }),
     ).not.toBeInTheDocument();
-    await create(user);
+    await createWithSelection(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
       soul: "Current",
     });
@@ -790,9 +1056,9 @@ describe("CreateBotDialog", () => {
     await act(finish);
     expect(screen.queryByText("Reading files…")).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("textbox", { name: "Personality" }),
+      screen.queryByRole("checkbox", { name: "Include personality" }),
     ).not.toBeInTheDocument();
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
   });
 
   it("requires new consent when node files are added to a local selection", async () => {
@@ -813,13 +1079,11 @@ describe("CreateBotDialog", () => {
       screen.getByLabelText("Choose files"),
       new File(["Local"], "SOUL.md"),
     );
-    await user.type(
-      await screen.findByRole("textbox", { name: "Personality" }),
-      " edit",
-    );
+    await user.type(await openEditor(user, "SOUL.md", "Personality"), " edit");
     await user.click(review());
+    await addMore(user);
     await pickOption(user, sourcePicker(), "Node · Desk");
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     const bots = await screen.findByRole("combobox", { name: "Detected bot" });
     await user.click(review());
     await pickOption(user, bots, "Helper");
@@ -827,13 +1091,13 @@ describe("CreateBotDialog", () => {
     expect(review()).not.toBeChecked();
     await user.click(review());
     await user.click(screen.getByRole("button", { name: "Load from node" }));
-    expect(await screen.findByRole("textbox", { name: "Memory" })).toHaveValue(
+    expect(await openEditor(user, "node/MEMORY.md", "Memory")).toHaveValue(
       "Node",
     );
     expect(review()).not.toBeChecked();
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     await user.click(review());
-    await create(user);
+    await createWithSelection(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
       soul: "Local edit",
       memory: "Node",
@@ -853,9 +1117,11 @@ describe("CreateBotDialog", () => {
       name: "Include memory",
     });
     await user.click(include);
-    expect(submit()).toBeDisabled();
+    expect(apply()).toBeDisabled();
     await user.click(include);
     await user.click(review());
+    expect(apply()).toBeEnabled();
+    await user.click(apply());
     expect(submit()).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCreate).not.toHaveBeenCalled();
@@ -981,8 +1247,11 @@ describe("CreateBotDialog", () => {
       screen.getByLabelText("Choose files"),
       new File(["Be kind."], "SOUL.md"),
     );
-    await screen.findByRole("textbox", { name: "Personality" });
+    expect(await openEditor(user, "SOUL.md", "Personality")).toHaveValue(
+      "Be kind.",
+    );
     await user.click(review());
+    await user.click(apply());
     await pickOption(user, account(), "Work (Codex)");
     await pickOption(user, model(), "Custom…");
     await user.type(customId(), "work-only");

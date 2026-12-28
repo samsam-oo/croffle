@@ -1,7 +1,7 @@
 /**
  * Which page is open, kept in the path of the address bar so that a copied
  * link or a new window opens the same one: `/chats` (the list), `/chats/new`,
- * `/chats/inbox`, `/chats/<chat ID>`, a message of it as
+ * `/chats/new-bot`, `/chats/inbox`, `/chats/<chat ID>`, a message of it as
  * `/chats/<chat ID>/messages/<event cursor>`, `/settings` (the list), and
  * `/settings/<section>`, also with a bot's page as
  * `/settings/bot-settings/<bot ID>` or with what a page has open below it
@@ -330,6 +330,9 @@ type RecordVisit = (
 
 let recordVisit: RecordVisit | null = null;
 
+/** Only this workspace can safely go back to the page that opened New bot. */
+let botCaller: { chat: string | null; go: () => void } | null = null;
+
 /**
  * Follow only contiguous entries written here. A fresh mount starts at the
  * current app page, never at an earlier pairing or a page before a reload.
@@ -348,6 +351,7 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
   let index = pages.length - 1;
 
   function publish() {
+    botCaller = null;
     const here = pages[index];
     if (here === undefined) {
       update(NO_HISTORY);
@@ -366,6 +370,14 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
       }
       travel(to - index);
     };
+    if (here.chat === "new-bot") {
+      // Settings may have opened and closed over the same setup form.
+      let from = index - 1;
+      while (pages[from]?.chat === here.chat) from--;
+      const page = pages[from];
+      if (page !== undefined)
+        botCaller = { chat: page.chat, go: go(from, page) };
+    }
     const seen = new Set([destination(here)]);
     const recent = [];
     for (let i = pages.length - 1; i >= 0 && recent.length < 10; i--) {
@@ -416,6 +428,7 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
   return () => {
     unsubscribe();
     recordVisit = null;
+    botCaller = null;
     pages.length = 0;
   };
 }
@@ -425,6 +438,17 @@ export function useWorkspaceHistory(): WorkspaceHistory {
   const [history, update] = useState(NO_HISTORY);
   useLayoutEffect(() => trackWorkspace(update), []);
   return history;
+}
+
+/**
+ * Cancel goes back to the exact entry unless setup opened from a link.
+ * A swipe needs a synchronous exit, as does submission: the draft will take
+ * this entry once the engine lists the new bot. Keep any open Settings.
+ */
+export function leaveNewBot(mode: "back" | "replace"): void {
+  if (currentRoute().chat !== "new-bot") return;
+  if (mode === "back" && botCaller !== null) botCaller.go();
+  else navigate("chat", botCaller === null ? LIST : botCaller.chat, "replace");
 }
 
 /** One path for recording both address changes and same-address overlays. */

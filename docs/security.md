@@ -3184,6 +3184,10 @@ from creation ([ADR 0201](adr/0201-import-a-bot.md),
 [ADR 0206](adr/0206-import-chat-history-and-read-from-a-node.md) and
 [ADR 0213](adr/0213-discover-bot-folders.md), proposed).
 
+- **Setup draft.** `/chats/new-bot` carries no name, model, source or
+  selected content. Switching between setup and review keeps the draft
+  in page memory. Leaving discards it, but doesn't undo a node preview
+  or a creation request already sent.
 - **Desktop discovery** ([ADR 0215](adr/0215-detect-local-bots-on-desktop.md),
   proposed). On macOS, Windows and Linux the engine's page can learn which
   standard installations are present without confirmation. It receives

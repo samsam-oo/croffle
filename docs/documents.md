@@ -482,8 +482,10 @@ proposed). For a plain answer it reads none.
 
 ## Import a bot
 
-In **New bot**, open **Import a bot** (OpenClaw, Hermes or OpenManus).
-This makes a new bot, not a connection to the old one. **Update the
+On the **New bot** page (`/chats/new-bot`), choose **Import a bot**
+for OpenClaw, Hermes or OpenManus. You'll review the source separately
+from the name and model. Import creates a copy, not a connection to
+the old bot. **Update the
 engine and all paired clients before importing.** Older clients may
 reject imported messages with pictures. Start with one profile or
 project and keep the original files.
@@ -535,7 +537,8 @@ appear on load, not during discovery.
 for review. **Include chat history** is off by default. If you turn it on,
 loading can send **entire session files and a full SQLite database**
 *before* you select any chats. See [what a preview exposes](security.md#bot-import).
-You can add more files or **Clear selection** to start over.
+Once supported items appear, the source controls fold away. Choose
+**Add more** to reopen them or **Clear selection** to start over.
 
 ### Files to choose
 
@@ -611,7 +614,7 @@ error:
 
 1. Load the original detected bot or node folder with **Include chat
    history** off. Wait for its profile to appear.
-2. Without choosing **Clear selection**, add the standalone backup.
+2. Choose **Add more** to include the standalone backup.
    For a local copy up to 64 MiB, choose **Local** → **Choose files**
    (on desktop, **Can't find your bot?** shows the manual options).
    For a copy on a node, put just the backup in a separate folder
@@ -642,14 +645,22 @@ a private chat to save the reviewed text, then check the result in
 ### Review and continue
 
 Use **Review** beside an item to check text, pictures and warnings.
-Edit documents and titles. Use the checkboxes to select what to import.
+Edit documents and titles, then choose **Hide** to close the item.
+Use the checkboxes to select what to import.
 Keep at most one personality and one core memory, and rename or deselect
 duplicate skills. Select notes and chats explicitly. Transcripts are
 read-only here: if one contains a secret or unsafe instructions, leave
-it out or clean a copy of the export and select it again. Check the
-name, choose an account and model if you like, confirm **I reviewed
-and trust the selected content** and choose **Create bot**. Only the selection
-goes into the new bot.
+it out or clean a copy of the export and select it again.
+
+Confirm **I reviewed and trust the selected content** and choose
+**Use selection** to return to setup. This doesn't create the bot.
+Check the name and optional AI model, then choose **Create bot**.
+
+**Back to setup** keeps your source, edits and selections without
+applying an unconfirmed import. Use **Edit import** to finish review
+or **Remove import** to continue without it. You can't create a bot
+with an unconfirmed selection. **Cancel**, browser Back or leaving
+the page discards the setup and import draft.
 
 **Long documents.** You can keep up to **65,536 UTF-8 bytes (64 KiB)**
 each for personality, core memory, each skill body and each note.

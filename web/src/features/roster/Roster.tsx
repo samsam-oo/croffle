@@ -1,5 +1,6 @@
 import {
   Archive,
+  BotPlus,
   CircleAlert,
   Folder,
   FolderOpen,
@@ -9,6 +10,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Plus,
   Search,
   X,
 } from "lucide-react";
@@ -24,7 +26,6 @@ import {
   type Ref,
 } from "react";
 
-import type { AiView } from "../ai/ChatAi";
 import { useLocalAction } from "../chat/manageLocal";
 import { namesOf, type Recipients } from "../chat/recipients";
 import {
@@ -36,8 +37,6 @@ import {
   type Engine,
   type TreeChange,
 } from "../connection";
-import { CreateBotDialog } from "../bots/CreateBotDialog";
-import type { CreateBot } from "../bots/useCreateBot";
 import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
 import { CroffleMark } from "../shell/CroffleMark";
@@ -247,7 +246,6 @@ function treeKeys(
  */
 export function Roster({
   engine,
-  ai,
   tree,
   selectedId,
   shared,
@@ -267,8 +265,6 @@ export function Roster({
   below,
 }: {
   readonly engine: Engine;
-  /** The accounts a new bot can answer with. */
-  readonly ai: AiView;
   readonly tree: ChatTree;
   /** The open chat. */
   readonly selectedId: number | null;
@@ -299,8 +295,8 @@ export function Roster({
   readonly onSelect: (id: number, focusComposer?: boolean) => void;
   /** Opens the draft of a new chat. */
   readonly onNewChat: () => void;
-  /** Creates a bot of that name, answered by `model` if one was picked. */
-  readonly onCreateBot: CreateBot["create"];
+  /** Opens the New bot page. */
+  readonly onCreateBot: () => void;
   /** Brings the list into view for a change a bot was allowed to make in it. */
   readonly onReveal?: (() => void) | undefined;
   /** Scrolls in above the list, under the header. */
@@ -1089,7 +1085,7 @@ export function Roster({
     </Tooltip>
   );
 
-  const header = (newBot: ReactElement) => (
+  const header = (
     <>
       <div
         className="
@@ -1131,7 +1127,20 @@ export function Roster({
             disabled={!canChange}
             onOrganize={organize}
           />
-          {!wide ? newBot : null}
+          {!wide && (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="New bot"
+              title="New bot"
+              data-new-bot=""
+              disabled={!online}
+              onClick={onCreateBot}
+              className="rounded-md"
+            >
+              <BotPlus aria-hidden="true" className="size-4" />
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="icon"
@@ -1155,7 +1164,16 @@ export function Roster({
           "
         >
           {newChat}
-          {newBot}
+          <Button
+            variant="outline"
+            size="sm"
+            data-new-bot=""
+            disabled={!online}
+            onClick={onCreateBot}
+          >
+            <Plus aria-hidden="true" className="size-4" />
+            New bot
+          </Button>
           {pinDrop}
         </div>
       ) : null}
@@ -1180,15 +1198,7 @@ export function Roster({
           sm:max-lg:pointer-coarse:phone-stage:items-center
         "
       >
-        <CreateBotDialog
-          engineKey={engine.key}
-          ai={ai}
-          onCreate={onCreateBot}
-          disabled={!online}
-          trigger={wide ? "button" : "quiet"}
-        >
-          {header}
-        </CreateBotDialog>
+        {header}
         <WorkspaceHistory
           admin={shared?.admin === true}
           bar={navigationBar}

@@ -1125,10 +1125,11 @@ like tabs, in an order you set and your devices share (proposed
   those bots and the same lead (the first bot you selected), if any.
   The order of the other bots doesn't matter. Opening it doesn't send
   or copy your draft.
-- **New bot** creates a bot and opens an empty message to it, ready to
-  type. If you like, choose one of your signed-in accounts and its model
-  for the bot right there; otherwise it uses the engine's default AI.
-  Choosing an account checks its current models, including during import.
+- **New bot** opens a page in the workspace. Enter a **Bot name** and
+  choose **Create bot** to start writing to it, or **Cancel** to leave
+  without creating anything. You can choose a signed-in account and
+  model first; otherwise the bot uses the engine's default AI.
+  Choosing an account checks its current models.
   If a model is missing, try **Refresh models**. If you know its exact
   ID, choose **Model → Custom…** and enter it in **Custom model ID**.
   This doesn't grant access to a model your account can't use. You can
@@ -1170,8 +1171,11 @@ like tabs, in an order you set and your devices share (proposed
   memory or skills. [Add the profile files](docs/documents.md#missing-hermes-profile)
   before creating the bot, or edit its profile if you already created it.
 
-  Review the personality, memories and skills, and select the notes and
-  conversations you want. Remove secrets and instructions you don't trust.
+  Choose **Add more** to load other files. Use **Review** beside each
+  item to check what you're keeping. Remove secrets and instructions
+  you don't trust. Select the notes and conversations you want, confirm
+  you trust the selection, then choose **Use selection**. Back on the
+  setup page, choose **Create bot** when you're ready.
   Personality (including identity), core memory and each skill body can
   now be up to **64 KiB (65,536 UTF-8 bytes) each**. Skills start
   disabled. You can keep a longer skill intact, but you must shorten it
@@ -1927,6 +1931,7 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats/16/browser/default` | That chat with its bot's default browser, view-only; a node's number in place of `default` means the browser on that node. |
 | `/chats/16/browser/default/bots/9` | The same in a group chat, for bot number 9 instead of the lead. |
 | `/chats/new` | A new, empty chat. |
+| `/chats/new-bot` | New bot setup, without any draft details or import. |
 | `/chats/inbox` | Your [Inbox](#inbox). |
 | `/chats/people` | Friends and your local profile. |
 | `/chats/people/join` | Join a room with a legacy invitation. |
@@ -2995,8 +3000,8 @@ and leave the dialog open.
 On a fresh engine where nothing was chosen yet, this first sign-in also
 makes that provider the default;
 otherwise nothing changes on its own. Choose the default model of a bot in
-Settings → Bots → the bot → "Model order", or for a new bot in the
-"New bot" dialog. While no account can answer a bot, one small button
+Settings → Bots → the bot → "Model order", or for a new bot on the
+"New bot" page. While no account can answer a bot, one small button
 stands under the message field: "Sign in to AI in Settings", or, once an
 account is signed in, "Select model", where you choose from one list of all
 signed-in accounts and their models right in the chat, and "Set default"
