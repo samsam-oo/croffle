@@ -241,7 +241,9 @@ export function ChatContext({
     };
   }, [waiting, writing, replying, poll, load]);
 
-  const update = async (action: Preferences | "compact" | "/compact") => {
+  const update = async (
+    action: Partial<Preferences> | "compact" | "/compact",
+  ) => {
     if (writing || accounts === null) return;
     const current = scope.current;
     started.current += 1;
@@ -249,7 +251,8 @@ export function ChatContext({
     setProblem(null);
     try {
       if (typeof action !== "string") {
-        await saveContext(engineKey, sessionId, action);
+        if (reading === null) return;
+        await saveContext(engineKey, sessionId, { ...reading, ...action });
         setSnapshot((previous) =>
           previous === null
             ? null
@@ -432,7 +435,7 @@ export function ChatContext({
                   checked={reading.autoCompact}
                   disabled={locked}
                   onCheckedChange={(autoCompact) => {
-                    void update({ autoCompact, keepWarm: reading.keepWarm });
+                    void update({ autoCompact });
                   }}
                 />
               </div>
@@ -454,10 +457,34 @@ export function ChatContext({
                   checked={reading.keepWarm}
                   disabled={locked}
                   onCheckedChange={(keepWarm) => {
-                    void update({ keepWarm, autoCompact: reading.autoCompact });
+                    void update({ keepWarm });
                   }}
                 />
               </div>
+              {reading.recall === null ? null : (
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    Recall notes and other chats
+                    <p
+                      className="
+                        text-muted-foreground
+                        max-lg:text-base
+                      "
+                    >
+                      Look up related notes and earlier private chats for each
+                      message. Matching excerpts go to the AI provider.
+                    </p>
+                  </div>
+                  <Switch
+                    label="Recall notes and other chats"
+                    checked={reading.recall}
+                    disabled={locked}
+                    onCheckedChange={(recall) => {
+                      void update({ recall });
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </>
         ) : error === null ? (

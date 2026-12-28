@@ -10,6 +10,8 @@ import {
 export interface Preferences {
   readonly autoCompact: boolean;
   readonly keepWarm: boolean;
+  /** Null when the engine predates this setting; it must not be sent back. */
+  readonly recall: boolean | null;
 }
 
 export interface Reading extends Preferences {
@@ -86,6 +88,7 @@ export async function readContext(
     canCompact: flag(fields["can_compact"]),
     autoCompact: flag(fields["auto_compact"]),
     keepWarm: flag(fields["keep_warm"]),
+    recall: fields["recall"] === undefined ? null : flag(fields["recall"]),
   };
 }
 
@@ -103,6 +106,7 @@ export async function saveContext(
         session_id: sessionId,
         auto_compact: preferences.autoCompact,
         keep_warm: preferences.keepWarm,
+        ...(preferences.recall === null ? {} : { recall: preferences.recall }),
       },
       undefined,
       12_000,

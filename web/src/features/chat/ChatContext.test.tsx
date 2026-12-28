@@ -38,6 +38,7 @@ const reading = {
   can_compact: true,
   auto_compact: true,
   keep_warm: true,
+  recall: true,
 };
 
 describe("Context in a direct chat", () => {
@@ -128,7 +129,7 @@ describe("Context in a direct chat", () => {
     expect(screen.getByRole("button", { name: "Compact now" })).toBeDisabled();
   });
 
-  it("saves one bot switch without changing the other and reports a rejected save", async () => {
+  it("saves one bot switch without changing the others and reports a rejected save", async () => {
     const user = userEvent.setup();
     const settings: unknown[] = [];
     vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
@@ -160,8 +161,90 @@ describe("Context in a direct chat", () => {
     expect(auto).toBeChecked();
     expect(warm).not.toBeChecked();
     expect(settings).toEqual([
+      { session_id: 19, auto_compact: true, keep_warm: false, recall: true },
+      { session_id: 19, auto_compact: false, keep_warm: false, recall: true },
+    ]);
+  });
+
+  it("turns recall off and on, keeps the other switches, and rolls back a rejected save", async () => {
+    const user = userEvent.setup();
+    const settings: unknown[] = [];
+    let stored: unknown = true;
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path === "/api/chat/context/settings") {
+        if (typeof init.body !== "string") throw new Error("expected JSON");
+        const body = JSON.parse(init.body) as Record<string, unknown>;
+        settings.push(body);
+        if (settings.length === 3) {
+          return Promise.resolve(
+            Response.json({ error: "unavailable" }, { status: 503 }),
+          );
+        }
+        stored = body["recall"];
+        return Promise.resolve(Response.json({ ok: true }));
+      }
+      return Promise.resolve(
+        Response.json({ ...reading, auto_compact: false, recall: stored }),
+      );
+    });
+    render(<ChatContext {...base} />);
+    await user.click(await screen.findByRole("button", { name: "Context" }));
+    const recall = screen.getByRole("switch", {
+      name: "Recall notes and other chats",
+    });
+    expect(recall).toBeChecked();
+    await user.click(recall);
+    await waitFor(() => {
+      expect(recall).not.toBeChecked();
+    });
+    await user.click(recall);
+    await waitFor(() => {
+      expect(recall).toBeChecked();
+    });
+    await user.click(recall);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /could not save/i,
+    );
+    expect(recall).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Keep Warm" })).toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "Auto Compact" }),
+    ).not.toBeChecked();
+    expect(settings).toEqual(
+      [false, true, false].map((value) => ({
+        session_id: 19,
+        auto_compact: false,
+        keep_warm: true,
+        recall: value,
+      })),
+    );
+  });
+
+  it("hides recall and leaves it out of saves on an engine without it", async () => {
+    const user = userEvent.setup();
+    const settings: unknown[] = [];
+    // JSON drops an undefined field.
+    const older = { ...reading, recall: undefined };
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path === "/api/chat/context/settings") {
+        if (typeof init.body !== "string") throw new Error("expected JSON");
+        settings.push(JSON.parse(init.body) as unknown);
+        return Promise.resolve(Response.json({ ok: true }));
+      }
+      return Promise.resolve(
+        Response.json({ ...older, keep_warm: settings.length === 0 }),
+      );
+    });
+    render(<ChatContext {...base} />);
+    await user.click(await screen.findByRole("button", { name: "Context" }));
+    const warm = screen.getByRole("switch", { name: "Keep Warm" });
+    expect(screen.queryByRole("switch", { name: /recall/i })).toBeNull();
+    await user.click(warm);
+    await waitFor(() => {
+      expect(warm).not.toBeChecked();
+    });
+    expect(settings).toEqual([
       { session_id: 19, auto_compact: true, keep_warm: false },
-      { session_id: 19, auto_compact: false, keep_warm: false },
     ]);
   });
 

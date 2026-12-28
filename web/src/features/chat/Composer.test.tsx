@@ -1254,6 +1254,7 @@ describe("Composer context commands", () => {
           before_tokens: null,
           auto_compact: true,
           keep_warm: false,
+          recall: true,
           status: compacted ? "ready" : "idle",
           can_compact: !compacted,
         }),
