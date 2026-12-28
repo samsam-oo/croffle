@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::marker::PhantomData;
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
@@ -46,6 +47,7 @@ pub enum Browse {
     Vaults,
     Items { vault: String },
     Fields { vault: String, item: String },
+    Logins { origin: String },
 }
 
 // Internally tagged unit variants would otherwise silently accept extra keys.
@@ -57,17 +59,20 @@ struct Query {
     vault: Option<String>,
     #[serde(default, deserialize_with = "present")]
     item: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    origin: Option<String>,
 }
 
 impl TryFrom<Object<Query>> for Browse {
     type Error = &'static str;
 
     fn try_from(Object(query): Object<Query>) -> Result<Self, Self::Error> {
-        let action = match (query.action.as_str(), query.vault, query.item) {
-            ("test", None, None) => Self::Test,
-            ("vaults", None, None) => Self::Vaults,
-            ("items", Some(vault), None) => Self::Items { vault },
-            ("fields", Some(vault), Some(item)) => Self::Fields { vault, item },
+        let action = match (query.action.as_str(), query.vault, query.item, query.origin) {
+            ("test", None, None, None) => Self::Test,
+            ("vaults", None, None, None) => Self::Vaults,
+            ("items", Some(vault), None, None) => Self::Items { vault },
+            ("fields", Some(vault), Some(item), None) => Self::Fields { vault, item },
+            ("logins", None, None, Some(origin)) => Self::Logins { origin },
             _ => return Err("invalid selection"),
         };
         action.valid().then_some(action).ok_or("invalid identifier")
@@ -86,6 +91,13 @@ impl Browse {
             Self::Test | Self::Vaults => true,
             Self::Items { vault } => object_id(vault),
             Self::Fields { vault, item } => object_id(vault) && object_id(item),
+            Self::Logins { origin } => {
+                origin.len() <= 512
+                    && origin.starts_with("https://")
+                    && !origin.contains('*')
+                    && reqwest::Url::parse(origin)
+                        .is_ok_and(|url| url.origin().ascii_serialization() == *origin)
+            }
         }
     }
 }
@@ -149,18 +161,29 @@ impl Choice {
         }
     }
 
-    fn valid(&self, browse: &Browse) -> bool {
+    // One result per object, even if a reader sends conflicting versions.
+    fn key(&self, browse: &Browse) -> Option<&str> {
         if !label(&self.label) {
-            return false;
+            return None;
         }
-        match (browse, self.reference.as_deref(), self.kind.as_deref()) {
+        let valid = match (browse, self.reference.as_deref(), self.kind.as_deref()) {
             (Browse::Vaults | Browse::Items { .. }, None, None) => object_id(&self.id),
+            (Browse::Logins { .. }, None, None) => {
+                let (path, version) = self.id.rsplit_once('/')?;
+                let (vault, item) = path.split_once('/')?;
+                return (object_id(vault)
+                    && object_id(item)
+                    && !version.starts_with(['+', '0'])
+                    && version.parse::<NonZeroU64>().is_ok()
+                    && !self.label.contains("://"))
+                .then_some(path);
+            }
             (Browse::Fields { vault, item }, Some(reference), Some(kind)) => {
                 let id = self.id.as_str();
                 let suffix = match kind {
                     "otp" => OTP,
                     "text" | "password" | "concealed" | "email" | "url" | "ssh_key" => "",
-                    _ => return false,
+                    _ => return None,
                 };
                 id.len() <= 512
                     && id.split_once('/').map_or_else(
@@ -175,7 +198,8 @@ impl Choice {
                         })
             }
             _ => false,
-        }
+        };
+        valid.then_some(&self.id)
     }
 }
 
@@ -188,7 +212,7 @@ impl Listing {
             && self
                 .entries
                 .iter()
-                .all(|row| row.valid(browse) && seen.insert(&row.id))
+                .all(|row| row.key(browse).is_some_and(|key| seen.insert(key)))
     }
 
     pub fn contains(&self, needle: &str) -> bool {
@@ -202,7 +226,7 @@ impl Listing {
 }
 
 // These are projections, not a representation of the item. Unselected keys
-// are skipped by the JSON decoder, including additional_info, urls and value.
+// are skipped by the JSON decoder, including additional_information and value.
 #[derive(Deserialize)]
 struct Vault {
     id: String,
@@ -219,6 +243,41 @@ struct Item {
     id: String,
     vault: Object<Id>,
     title: String,
+}
+
+#[derive(Deserialize)]
+struct Login {
+    id: String,
+    vault: Object<Id>,
+    title: String,
+    version: NonZeroU64,
+    category: String,
+    // op excludes the archive by default and can omit state for active items.
+    #[serde(default, deserialize_with = "present")]
+    state: Option<String>,
+    urls: Option<Vec<Object<Website>>>,
+}
+
+#[derive(Deserialize)]
+struct Website {
+    href: String,
+}
+
+impl Website {
+    fn matches(&self, origin: &reqwest::Url) -> bool {
+        // URL parsers can repair missing slashes, discard empty userinfo and
+        // treat backslashes as separators. Require an unambiguous authority.
+        let Some((scheme, rest)) = self.href.split_once("://") else {
+            return false;
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        scheme.eq_ignore_ascii_case("https")
+            && !authority.is_empty()
+            && !authority.contains(['@', '\\'])
+            && !self.href.chars().any(char::is_control)
+            && reqwest::Url::parse(&self.href)
+                .is_ok_and(|url| url.host_str() == origin.host_str() && url.port() == origin.port())
+    }
 }
 
 #[derive(Deserialize)]
@@ -297,6 +356,23 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<Listing> {
                 .map(|Object(i)| (i.vault.0.id == *vault).then_some(Choice::named(i.id, i.title)))
                 .collect::<Option<_>>()?
         }
+        Browse::Logins { origin } => {
+            let origin = reqwest::Url::parse(origin).ok()?;
+            let items: Vec<Object<Login>> = serde_json::from_slice(bytes).ok()?;
+            items
+                .into_iter()
+                .filter(|Object(i)| {
+                    i.category == "LOGIN"
+                        && matches!(i.state.as_deref(), None | Some("ACTIVE"))
+                        && i.urls.as_ref().is_some_and(|urls| {
+                            urls.iter().any(|Object(site)| site.matches(&origin))
+                        })
+                })
+                .map(|Object(i)| {
+                    Choice::named(format!("{}/{}/{}", i.vault.0.id, i.id, i.version), i.title)
+                })
+                .collect()
+        }
         Browse::Fields { vault, item } => {
             let Object(details): Object<Details> = serde_json::from_slice(bytes).ok()?;
             if details.id != *item || details.vault.0.id != *vault {
@@ -327,6 +403,7 @@ pub(super) async fn discover(path: &Path, config: &Config, browse: &Browse) -> O
     match browse {
         Browse::Test | Browse::Vaults => cli.args(["vault", "list"]),
         Browse::Items { vault } => cli.args(["item", "list", "--vault", vault]),
+        Browse::Logins { .. } => cli.args(["item", "list", "--categories", "Login"]),
         Browse::Fields { vault, item } => cli.args(["item", "get", item, "--vault", vault]),
     }
     .arg("--format=json");
@@ -343,6 +420,159 @@ mod tests {
 
     const VAULT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
     const ITEM: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    const ORIGIN: &str = "https://example.com";
+
+    #[test]
+    fn logins_require_a_canonical_https_origin_and_no_other_selector() {
+        for origin in [
+            "",
+            "http://example.com",
+            "https://EXAMPLE.com",
+            "https://example.com:443",
+            "https://example.com/",
+            "https://example.com/login",
+            "https://example.com?query",
+            "https://example.com#fragment",
+            "https://user:private@example.com",
+            "https://@example.com",
+            "https://*.example.com",
+        ] {
+            let request = json!({"action":"logins","origin":origin});
+            assert!(serde_json::from_value::<Browse>(request).is_err());
+        }
+        for request in [
+            json!({"action":"logins"}),
+            json!({"action":"logins","origin":null}),
+            json!({"action":"logins","origin":ORIGIN,"vault":null}),
+            json!({"action":"logins","origin":ORIGIN,"item":ITEM}),
+            json!({"action":"logins","origin":ORIGIN,"vault":VAULT}),
+            json!({"action":"test","origin":null}),
+            json!({"action":"items","vault":VAULT,"origin":ORIGIN}),
+            json!({"action":"fields","vault":VAULT,"item":ITEM,"origin":ORIGIN}),
+        ] {
+            assert!(serde_json::from_value::<Browse>(request).is_err());
+        }
+        assert!(serde_json::from_str::<Browse>(
+            r#"{"action":"logins","origin":"https://example.com","origin":"https://example.org"}"#
+        ).is_err());
+    }
+
+    #[test]
+    fn only_the_origin_of_an_active_login_website_can_match() {
+        let request = Browse::Logins {
+            origin: ORIGIN.into(),
+        };
+        let mut login = json!({
+            "id":ITEM,"vault":{"id":VAULT},"version":7,"category":"LOGIN","title":"Example",
+            "additional_information":ORIGIN,"fields":[{"type":"URL","value":ORIGIN}]
+        });
+        let matches = |login: &serde_json::Value| {
+            project(&request, json!([login]).to_string().as_bytes())
+                .expect("valid inventory")
+                .entries
+                .len()
+        };
+        assert_eq!(matches(&login), 0);
+        login["urls"] = json!(null);
+        assert_eq!(matches(&login), 0);
+        for href in [
+            "http://example.com",
+            "https://sub.example.com/login",
+            "https://example.com.example.org",
+            "https://example.com:8443",
+            "https://example.org/https://example.com",
+            "https://example.org?url=https://example.com",
+            "https://example.com@example.org",
+            "https://user:private@example.com",
+            "https://@example.com",
+            "https://example.com\\@example.org",
+            "https://exa\nmple.com",
+            "https:example.com",
+            "https:///example.com",
+            "example.com",
+            "blob:https://example.com/id",
+        ] {
+            login["urls"] = json!([{"href":href}]);
+            assert_eq!(matches(&login), 0);
+        }
+        login["urls"] = json!([
+            {"primary":true,"href":"https://example.org"},
+            {"href":"HTTPS://EXAMPLE.COM:443/sign-in?key=private#secret"},
+            {"href":"https://example.com/accounts/name@example.com"}
+        ]);
+        assert_eq!(matches(&login), 1);
+        for state in ["ARCHIVED", "DELETED", "UNKNOWN"] {
+            login["state"] = json!(state);
+            assert_eq!(matches(&login), 0);
+        }
+        login["state"] = json!("ACTIVE");
+        assert_eq!(matches(&login), 1);
+        login["category"] = json!("PASSWORD");
+        assert_eq!(matches(&login), 0);
+    }
+
+    #[test]
+    fn reject_ambiguous_cli_login_and_node_metadata() {
+        let request = Browse::Logins {
+            origin: ORIGIN.into(),
+        };
+        let login = json!({
+            "id":ITEM,"vault":{"id":VAULT},"version":7,"category":"LOGIN","title":"Example",
+            "urls":[{"href":ORIGIN}]
+        });
+        for (key, bad) in [
+            ("id", json!("wrong")),
+            ("vault", json!([VAULT])),
+            ("version", json!(0)),
+            ("version", json!(-1)),
+            ("version", json!("1")),
+            ("version", json!(null)),
+            ("state", json!(null)),
+            ("urls", json!([[ORIGIN]])),
+            ("urls", json!([{"href":null}])),
+            ("title", json!("unsafe\nlabel")),
+        ] {
+            let mut row = login.clone();
+            row[key] = bad;
+            assert!(project(&request, json!([row]).to_string().as_bytes()).is_none());
+        }
+        let id = format!("{VAULT}/{ITEM}/7");
+        let row = json!({"id":id,"label":"Example"});
+        let accepted = |entries: serde_json::Value| {
+            serde_json::from_value::<Listing>(json!({"entries":entries}))
+                .is_ok_and(|list| list.valid(&request))
+        };
+        assert!(accepted(json!([row])));
+        for version in [
+            "",
+            "0",
+            "01",
+            "+1",
+            "-1",
+            "1/2",
+            "1.5",
+            "18446744073709551616",
+        ] {
+            assert!(!accepted(
+                json!([{"id":format!("{VAULT}/{ITEM}/{version}"),"label":"Example"}])
+            ));
+        }
+        for entries in [
+            json!([row, row]),
+            json!([row,{"id":format!("{VAULT}/{ITEM}/8"),"label":"Newer"}]),
+            json!([{"id":ITEM,"label":"Example"}]),
+            json!([{"id":format!("{VAULT}/wrong/7"),"label":"Example"}]),
+            json!([{"id":format!("wrong/{ITEM}/7"),"label":"Example"}]),
+            json!([{"id":id,"label":"https://example.com/?key=private"}]),
+            json!([{"id":id,"label":"Example","kind":"password"}]),
+            json!([{"id":id,"label":"Example","reference":"op://v/i/f"}]),
+            json!([{"id":id,"label":"Example","value":"private"}]),
+            json!([{"id":id,"label":"Example","urls":[{"href":ORIGIN}]}]),
+        ] {
+            assert!(!accepted(entries));
+        }
+    }
 
     #[test]
     fn reject_names_options_and_out_of_scope_cli_output() {

@@ -138,12 +138,13 @@ esac
         let path = dir.join("op");
         fs::write(&path, r#"#!/bin/sh
 set -eu
-[ -z "${HOST_ONLY+x}${CROFFLE_VAULT_READER_PROFILE+x}${OP_SESSION+x}" ] || exit 1
+[ -z "${HOST_ONLY+x}${CROFFLE_VAULT_READER_PROFILE+x}${OP_SESSION+x}${OP_INCLUDE_ARCHIVE+x}" ] || exit 1
 [ "$HOME" -ef . ] && [ "$OP_CONFIG_DIR" -ef . ] || exit 1
 [ "$OP_CACHE" = false ] && [ "$OP_BIOMETRIC_UNLOCK_ENABLED" = false ] || exit 1
 printf '%s' "$OP_SERVICE_ACCOUNT_TOKEN" >&2
 case "$OP_SERVICE_ACCOUNT_TOKEN" in
     fixture-token) ;;
+    echoed-login) printf '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"category":"LOGIN","version":2,"title":"echoed-login","urls":[{"href":"https://example.com:8443"}]}]'; exit 0 ;;
     echoed) printf '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"echoed credential"}]'; exit 0 ;;
     failed) printf '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"discard"}]'; exit 1 ;;
     oversized) awk 'BEGIN {printf "["; for(i=0;i<1100;i++) printf "%s{\"id\":\"%026d\",\"name\":\"Example project\"}",(i?",":""),i; print "]"}'; exit 0 ;;
@@ -153,6 +154,9 @@ case "$*" in
     'vault list --format=json')
         [ -z "$(cat)" ] || exit 1
         printf '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"보관함 / Work","description":"private"}]' ;;
+    'item list --categories Login --format=json')
+        [ "$#" -eq 5 ] && [ -z "$(cat)" ] || exit 1
+        printf '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"private vault"},"title":"Équipe","category":"LOGIN","version":17,"additional_information":"private username","urls":[{"href":"https://example.com:8443/login?token=private"}],"fields":[{"id":"password","type":"CONCEALED","value":"private password","reference":"op://v/i/f"},{"type":"OTP","totp":"private code"}]}]' ;;
     'item list --vault aaaaaaaaaaaaaaaaaaaaaaaaaa --format=json')
         [ -z "$(cat)" ] || exit 1
         printf '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"title":"Équipe","additional_information":"private","urls":[{"href":"private"}]}]' ;;
@@ -178,6 +182,7 @@ esac
                 .env_clear()
                 .env("HOST_ONLY", "test-env")
                 .env("OP_SESSION", "ambient")
+                .env("OP_INCLUDE_ARCHIVE", "true")
                 .env("CROFFLE_VAULT_PROVIDERS", json!([profile]).to_string())
                 .output()
                 .expect("op host");
@@ -195,12 +200,15 @@ esac
                 assert!(test.entries.is_empty());
                 let items = Browse::Items { vault: VAULT.into() };
                 let fields = Browse::Fields { vault: VAULT.into(), item: ITEM.into() };
+                let logins = Browse::Logins { origin: "https://example.com:8443".into() };
+                let login_frame = json!({"kind":"op","config":config,"browse":logins}).to_string();
                 let frame = json!({"kind":"op","config":config,"browse":fields}).to_string();
                 if restricted {
-                    for request in [Browse::Vaults, items, fields] {
+                    for request in [Browse::Vaults, items, fields, logins] {
                         assert!(registry.browse(&config, &request).await.is_none());
                     }
                     assert!(registry.resolve_frame(frame.into_bytes()).await.is_none());
+                    assert!(registry.resolve_frame(login_frame.into_bytes()).await.is_none());
                     assert!(registry.resolve("op", &config, "op://v/i/f").await.as_deref() == Some("manual"));
                     return;
                 }
@@ -212,6 +220,11 @@ esac
                     let listing = registry.browse(&config, &request).await.expect("names");
                     assert!(json!(listing) == json!({"entries":[{"id":id,"label":label}]}));
                 }
+                let echoed = Config::from([("token".into(), "echoed-login".into())]);
+                assert!(registry.browse(&echoed, &logins).await.is_none());
+                let reply = registry.resolve_frame(login_frame.into_bytes()).await.expect("login names");
+                let expected = json!({"entries":[{"id":format!("{VAULT}/{ITEM}/17"),"label":"Équipe"}]});
+                assert!(serde_json::from_str::<serde_json::Value>(&reply).ok() == Some(expected));
                 let reply = registry.resolve_frame(frame.into_bytes()).await.expect("private response");
                 let expected = json!({"entries":[
                     {"id":"password","label":"Password","kind":"password","reference":format!("op://{VAULT}/{ITEM}/password")},

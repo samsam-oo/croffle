@@ -1,6 +1,6 @@
 //! One request per child process. Its caller supplies only the chosen operator
 //! profile in an otherwise clean environment. Neither the private request
-//! nor a node frame can specify a command, a URL or an authorization policy.
+//! nor a node frame can specify a command, reader endpoint or authorization policy.
 
 use std::collections::HashSet;
 use std::io::{IsTerminal, Read, Write};
@@ -174,7 +174,7 @@ pub(super) async fn browse(entry: &Entry, config: &Config, browse: &Browse) -> O
         return None;
     }
     let listing: Listing = serde_json::from_slice(&response).ok()?;
-    listing.valid(browse).then_some(listing)
+    (listing.valid(browse) && !listing.contains(config.get("token")?)).then_some(listing)
 }
 
 #[derive(Serialize)]
