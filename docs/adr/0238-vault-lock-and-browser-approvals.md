@@ -6,6 +6,8 @@
 - Extends [0237](0237-vault-and-secure-forms.md). Amends
   [0079](0079-browser-for-bots-on-a-node.md) items 4–5 and
   [0053](0053-approval-settings-per-bot.md) item 1 for protected profiles.
+- Proposed amendment: [0240](0240-browser-action-approvals.md) replaces
+  only the extra approval requirement in item 3.
 
 ## Context
 

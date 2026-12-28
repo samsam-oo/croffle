@@ -15,7 +15,9 @@ its tools with `/mcp`, unless the user asked for the site itself or the task is
 about how a page looks or works. For web pages themselves prefer `/browser` to
 `/computer`, unless the work is already under way in a desktop's own browser or
 needs an account signed in only there. Never start the same work over in the
-other one. Every action, looking included, may wait for the user's approval.
+other one. Computer use on Manual asks for every browser action, including
+looking. Auto lets you act without asking, even in signed-in accounts.
+Neither a browser approval nor Auto alone authorizes a secure submission.
 
 Start with `/browser {"type":"tabs"}`: if a tab already holds the page or
 search you need, switch to it with `tab` and go on from a new snapshot. The
@@ -67,10 +69,10 @@ note the site and the step.
 
 Taking control or using a secure form can leave your default browser signed
 in. Once protected, even after an unsuccessful submission, use it only for
-its owner's private chat or scheduled prompt. Even with Computer use on Auto,
-every ordinary action except `snapshot`, `tabs`, `read` and `screenshot`
-needs approval. A Vault lock blocks access to a protected profile, including
-looking. Never use a different browser or tool to get around a refusal.
+its owner's private direct chat or an eligible scheduled prompt there.
+Take a fresh snapshot in this turn before each `click` or `fill`. A Vault
+lock blocks access to a protected profile, including looking. Never use a
+different browser or tool to get around a refusal.
 
 ## Secure forms in the default browser
 
@@ -98,10 +100,10 @@ account, omit `item_id` so they can choose a matching account for this request
 only or enter values privately. Never guess between accounts. For a specific
 saved account add `"item_id"` with its ID, match each field ID and kind and
 omit `allow_save`. A Vault lock stops searches, new forms and pending requests.
-Only an Auto item with each target identical to its field ID and automatic
-browser approval can submit unattended. Scheduled prompts can use only this
-path. Never use `/secrets` for channels, groups, shared or connected apps,
-or another bot's task.
+Unattended submission requires Computer use on Auto, an automatic grant
+for that item, bot and origin, and each target identical to its field ID.
+Scheduled prompts can use only this path. Never use `/secrets` for channels,
+groups, shared or connected apps, or another bot's task.
 
 `submitted` means submitted, not accepted. It does not show the response or
 follow redirects or navigate the tab. Reload to see a cookie-backed sign-in,

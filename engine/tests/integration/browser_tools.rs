@@ -641,9 +641,11 @@ async fn control_of_the_default_browser_leaves_the_one_on_a_node_alone() {
     viewer.ask("take").await;
 
     // The turn waits for the default browser and works on the node meanwhile.
+    setup.store_approvals(bot, &["computer"]).await;
     let waiting = setup.spawn(setup.turn, r#"/browser {"type":"reload"}"#);
     let approval = setup.pending(setup.turn, 0).await;
     assert_eq!(setup.chat.decide(device, approval, true).await, Ok(None));
+    setup.store_approvals(bot, &[]).await;
     let task = setup.spawn(setup.turn, &on(node, SNAPSHOT));
     let (id, _) = browser_task(&mut link, bot).await;
     link.answer(id, "on the node", false).await;
@@ -664,10 +666,6 @@ async fn control_of_the_default_browser_leaves_the_one_on_a_node_alone() {
         (CLICK, json!({ "type": "click", "ref": "@e1" })),
     ] {
         let task = setup.spawn(setup.turn, action);
-        if action == CLICK {
-            let next = setup.pending(setup.turn, approval).await;
-            assert_eq!(setup.chat.decide(device, next, true).await, Ok(None));
-        }
         let call = service_call(&service, bot).await;
         assert_eq!(call.action, sent);
         call.answer("on the default", false, &[]).await;
@@ -700,14 +698,15 @@ async fn control_of_the_default_browser_leaves_the_one_on_a_node_alone() {
         .collect();
     let node_click = format!("/browser@{node} click");
     let node_snapshot = format!("/browser@{node} snapshot");
-    // The default reload and fresh click have approval events instead;
-    // the refused stale ref remains an ordinary tool failure.
+    // Only the manual reload has approval events. Both the stale and
+    // fresh clicks are logged as ordinary tools on Auto.
     assert_eq!(
         labels,
         [
             entry("ai_tool", 0, device, &node_snapshot),
             entry("ai_tool", 0, device, "/browser click"),
             entry("ai_tool", 0, device, "/browser snapshot"),
+            entry("ai_tool", 0, device, "/browser click"),
             entry("ai_tool", 0, device, &node_click),
         ]
     );

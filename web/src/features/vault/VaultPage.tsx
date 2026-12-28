@@ -379,9 +379,11 @@ export function VaultPage({
                       .join(" · ")}
                   </p>
                   <p>
-                    Secure submissions and viewer control can leave sites signed
-                    in. Older browsers are protected as a precaution. When
-                    unlocked, reads are private and actions need approval.
+                    Secure forms and taking control can leave sites signed in.
+                    Older browsers are protected as a precaution. When unlocked,
+                    bots can use these browsers only in your private chats and
+                    on eligible schedules. Computer use on Auto lets them act as
+                    you without asking. Manual asks for each browser action.
                   </p>
                 </>
               }

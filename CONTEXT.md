@@ -41,8 +41,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   an explicit automatic grant. The tool returns a status, not the values.
   Secure submission attempts and taking control protect that bot's
   entire default browser. Upgrade protects all existing bots' default
-  browsers. Actions other than looking then need approval
-  even on Auto. Lock stops new secure requests and access to protected
+  browsers. Only private direct chats and eligible scheduled prompts
+  can use protected profiles through the bot. Computer use on Auto lets
+  the bot act on existing sign-ins without asking; Manual asks for each
+  browser action ([0240](docs/adr/0240-browser-action-approvals.md), proposed).
+  Lock stops new secure requests and access to protected
   profiles, not sessions at the site.
   Non-isolated Compose offers installed `op` and `bws` readers by default
   ([0239](docs/adr/0239-one-cli-installer.md), proposed). `bw` requires
@@ -2174,7 +2177,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) approving a
   node preselects it. Neither stands in for the other. The agent works on page
   elements (`snapshot`, `click` `@e1`, `fill`, and so on) under the bot's
-  "Computer use" approval, with stricter rules for
+  "Computer use" approval, with additional access restrictions for
   [protected profiles](docs/security.md#protected-browser-profiles).
   Events record only the action's type, the node
   if one was named, in some cases the host name it was told to open
@@ -3323,7 +3326,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Item | State | Notes |
 |---|---|---|
 | Vault and secure forms | proposed | Owner direction, 2026-12-28 ([0237](docs/adr/0237-vault-and-secure-forms.md)): work without a running PC, never sync external stores, and allow a secure request with no save control or optional saving by consent. Routes, limits and approval details are draft choices. |
-| Vault lock and browser approvals | proposed | [0238](docs/adr/0238-vault-lock-and-browser-approvals.md): protect a bot's default browser even after a one-time submission, require approval beyond reads, lock per workspace and rotate the Vault key separately from the engine key. |
+| Vault lock and browser approvals | proposed | [0238](docs/adr/0238-vault-lock-and-browser-approvals.md): protect a bot's default browser even after a one-time submission, lock per workspace and rotate the Vault key separately from the engine key. See 0240 for the proposed change to item 3. |
+| Browser action approvals | proposed | [0240](docs/adr/0240-browser-action-approvals.md): use the bot's Computer use setting for ordinary actions even on protected profiles. Keep secure submissions separate. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |
@@ -3808,8 +3812,7 @@ These items are not decided. Do not treat any of them as a requirement.
   ([0046](docs/adr/0046-automatic-approval-by-default.md), proposed);
   since [0053](docs/adr/0053-approval-settings-per-bot.md) (proposed)
   made only for a category the bot's approval settings, or the
-  fallback mode, set to manual, except for actions that always ask,
-  including changes in a [protected browser](docs/security.md#protected-browser-profiles).
+  fallback mode, set to manual, except for actions that always ask.
 - **Vault**: A workspace's saved values or explicit references to external
   fields, with rules for which bots may use them and where.
 - **secure form**: A `/secrets` request to submit fields to a site without

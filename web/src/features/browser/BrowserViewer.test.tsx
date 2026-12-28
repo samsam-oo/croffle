@@ -297,7 +297,7 @@ describe("connection", () => {
     });
     await frame(socket);
     expect(button("Take control")).toHaveAccessibleDescription(
-      /permanently protects.*approval.*Auto/,
+      /permanently protects.*private chats.*Computer use on Auto.*signed-in accounts without asking/,
     );
     expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
     await reply(socket, { type: "error", code: "forbidden" });

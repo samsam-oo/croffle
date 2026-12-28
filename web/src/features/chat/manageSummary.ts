@@ -601,6 +601,11 @@ export function manageSummary(
             .map(([action]) => named(APPROVAL_LABELS, action));
           if (kinds.length > 0) rows.push([name, kinds.join(", ")]);
         }
+        if (policy["computer"] === "auto") {
+          cautions.push(
+            "With Computer use on Auto, the bot can act without asking you on sites where its browser is signed in.",
+          );
+        }
         if (policy["mcp_setup"] === "auto") {
           cautions.push(
             "With MCP setup on Auto, a bot that may manage croffle can add MCP servers without asking you, even for itself from Discord or Slack. In your app chats it can also choose which bots use those servers and view and rename connected app accounts without asking you.",

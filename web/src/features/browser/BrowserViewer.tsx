@@ -817,9 +817,9 @@ export function BrowserViewer({
         >
           {explainProtection ? (
             <p id={protectionId} className="text-muted-foreground">
-              Taking control permanently protects this browser. Only private
-              chats and their schedules can use it. The bot needs approval to
-              act, even on Auto.
+              Taking control permanently protects this browser. Only your
+              private chats and eligible schedules can use it. With Computer use
+              on Auto, the bot can use signed-in accounts without asking.
             </p>
           ) : phase === "live" ? (
             <p

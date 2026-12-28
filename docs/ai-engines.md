@@ -1312,8 +1312,9 @@ when you press Enter or leave it
    MCP servers, choosing their bots, reading integration settings and
    renaming app accounts; see [which requests skip the card](documents.md#mcp-setup-without-a-card),
    [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
-   proposed), "Computer use" (every `/computer` and `/browser`, with
-   stricter rules for [protected profiles](security.md#protected-browser-profiles)),
+   proposed), "Computer use" (every `/computer` and `/browser`, including
+   [protected profiles](security.md#protected-browser-profiles) where Auto
+   lets the bot use existing sign-ins without asking),
    "Channel messages"
    (risky `/say`, `/react`), "SOUL changes", "Skills" (`/skill
    enable`), "Schedules" (`/schedule create`, `upgrade`), and "Bot

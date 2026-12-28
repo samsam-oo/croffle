@@ -502,8 +502,8 @@ handoffs" nor "Channel messages" controls it.
 - **Secure forms.** Auto for "Computer use" alone doesn't authorize
   [a submission](#vault-and-secure-forms). It also takes an explicit
   automatic item grant or a decision on that particular secure form.
-  [Protected browser profiles](#protected-browser-profiles) require a
-  separate approval for actions other than looking, even on Auto.
+  Auto does let the bot use existing sign-ins without asking, even in
+  [protected browser profiles](#protected-browser-profiles).
 - **Learned skills.** With "Skills" on Auto, a new learned skill can become
   active by itself (`auto_enable`,
   [ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md),
@@ -515,7 +515,7 @@ handoffs" nor "Channel messages" controls it.
   data-transferring commands on a node; calls to MCP servers and connected
   accounts; Computer Use input on the
   node's logged-in screen, with nobody watching; anything on the sites a
-  bot's unprotected browser is signed in to; sensitive-looking text
+  bot's browser is signed in to; sensitive-looking text
   posted to a linked channel room; SOUL rewrites; standing skills; and
   schedules. Prompt injection through external data the agent reads
   (channel messages from `/recent`, node output, files, web pages,
@@ -607,8 +607,9 @@ rules are in the [implementation table](#implementation-boundaries).
 
 [Setup](../README.md#vault-and-secure-forms) ·
 [Bot contract](documents.md#agent-tool-secrets) ·
-[ADR 0237](adr/0237-vault-and-secure-forms.md) and
-[ADR 0238](adr/0238-vault-lock-and-browser-approvals.md) (proposed)
+[ADR 0237](adr/0237-vault-and-secure-forms.md),
+[ADR 0238](adr/0238-vault-lock-and-browser-approvals.md) and
+[ADR 0240](adr/0240-browser-action-approvals.md) (all proposed)
 
 - **Device access.** Use an active paired device in the right workspace
   over HTTPS or loopback. The engine uses its [ingress](#implementation-boundaries)
@@ -711,11 +712,13 @@ retained history can't be ruled out. New bots start unprotected.
 - While locked, neither the bot nor a viewer can use a protected profile.
   This doesn't stop the site, close tabs or clear cookies.
 - Otherwise the bot needs the user's own private direct chat or an
-  eligible scheduled prompt there. Even with Computer use on Auto, only
-  `snapshot`, `read`, `tabs` and `screenshot` skip browser approval.
-  Opening a URL, changing tabs, scrolling and every other action ask.
-  Manual asks for reads too. Automatic **submission** remains a separate
-  grant; it doesn't approve navigation.
+  eligible scheduled prompt there.
+- **Computer use** governs every ordinary `/browser` action. Auto lets
+  the bot navigate, click, fill and scroll without asking, even on
+  signed-in sites. Manual asks for each action, including reads. Switching
+  to Auto doesn't approve pending requests. Neither Auto nor a browser
+  approval replaces the separate [secure form](#vault-and-secure-forms)
+  decision or automatic grant, or any required passkey check.
 - A protected `click` or `fill` needs a fresh snapshot in the same turn.
   Another turn's snapshot, an intervening browser action, takeover,
   secure submission, lock or rotation can invalidate references or
@@ -1616,7 +1619,7 @@ risks:
 - **On a node, only its bots.** A bot kept from a node can neither use its
   browser there nor have it watched. That does not separate the profiles of
   the bots allowed there (see "Separation between bots" below).
-- **Signed-in sites.** In an unprotected browser the agent acts by default
+- **Signed-in sites.** With Computer use on Auto the agent can act
   wherever signed in: it can send, buy, publish, or delete, also in
   a scheduled turn nobody watches. The built-in guidance tells it to do so
   only when asked, which is not a control. Set the bot's "Computer use" to

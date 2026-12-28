@@ -25,7 +25,7 @@ const DESCRIPTIONS: Readonly<Record<ApprovalKind, string>> = {
   mcp_setup:
     "With “Manage croffle”, Auto lets the bot add and assign remote MCP servers. In your app chats, Auto also lets it view and rename connected app accounts, not change access. Auto never signs in for you.",
   computer:
-    "Mouse and keyboard on a node, and browser use. Auto also lets the AI search the web and read pages directly in app chats. On Manual, it must ask to use the browser instead.",
+    "Mouse and keyboard on a node, and browser use. Auto lets the bot use signed-in accounts without asking. It also allows direct web searches and page reads in app chats. Manual turns off direct web access and asks for each browser action. Secure forms need separate approval or an automatic Vault grant.",
   channels:
     "Risky messages and reactions, uploads, edits, deletions, pins, and platform API calls.",
   soul: "Editing or linking the bot's SOUL.",

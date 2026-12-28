@@ -544,11 +544,12 @@ export function VaultEditor({
               )}
               {auto && access.length > 0 && (
                 <p className="text-sm text-warning">
-                  Without asking, selected bots can submit these fields to{" "}
+                  Selected bots with Computer use on Auto can submit these
+                  fields to{" "}
                   <bdi dir="ltr" className="font-mono wrap-anywhere">
                     {origin}
-                  </bdi>
-                  .
+                  </bdi>{" "}
+                  without asking.
                 </p>
               )}
               <TextField

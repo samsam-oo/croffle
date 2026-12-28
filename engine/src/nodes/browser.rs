@@ -226,10 +226,10 @@ pub struct Access {
     revision: u64,
 }
 
-/// Only the tool bound to a live private turn can supply this claim.
+/// In both approval modes the tool must hold the private turn's device
+/// and Vault locks through dispatch.
 pub struct Private {
     pub(crate) tx: Transaction<'static, Postgres>,
-    pub(crate) approved: bool,
 }
 
 async fn profile(pool: &PgPool, bot: i64) -> Result<(i64, bool), Fault> {
@@ -560,9 +560,6 @@ impl Hub {
         let session = self.session(target, bot);
         let (acting, claim) = if access.protected {
             let private = private.ok_or(Fault::Forbidden)?;
-            if !action.observes() && !private.approved {
-                return Err(Fault::Forbidden);
-            }
             let acting = session.exclusive(action.observes())?;
             if access.revision != session.revision.load(Ordering::Acquire) {
                 return Err(Fault::Conflict);

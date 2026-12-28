@@ -8,6 +8,7 @@ use croffle_engine::nodes::browser::Target;
 use super::super::{browser_tools::Viewer, manage_tools::caused};
 use super::*;
 
+const OPEN: &str = r#"/browser {"type":"open","url":"https://example.com/"}"#;
 const READ: &str = r#"/browser {"type":"read"}"#;
 const RELOAD: &str = r#"/browser {"type":"reload"}"#;
 
@@ -63,15 +64,45 @@ async fn ambiguous_submission_protects_the_whole_profile_even_after_restart() {
 }
 
 #[tokio::test]
-async fn each_action_needs_its_own_decision_even_after_a_redirect() {
+async fn protected_actions_follow_computer_use_even_after_a_redirect() {
     isolated(
-        "session::each_action_needs_its_own_decision_even_after_a_redirect",
+        "session::protected_actions_follow_computer_use_even_after_a_redirect",
         async |setup| {
             let service = setup.browser.serve();
             let form = Form::open(setup, &service, false, None).await;
             let body = form.manual(ONCE);
             form.submit(setup, &service, &body, ONCE).await;
+            for _ in 0..2 {
+                let open = setup.spawn(setup.turn, OPEN);
+                let call = service.next().await;
+                assert_eq!(
+                    call.action,
+                    json!({"type":"resume","url":"https://example.com/"})
+                );
+                call.answer("opened", false, &[]).await;
+                assert_eq!(finished(open).await, Ok("opened".to_owned()));
+            }
+            for action in [
+                json!({"type":"click","ref":"@e1"}),
+                json!({"type":"fill","ref":"@e2","text":"sample"}),
+                json!({"type":"scroll","delta":1}),
+            ] {
+                snapshot(setup, &service, BINDING).await;
+                let task = setup.spawn(setup.turn, &format!("/browser {action}"));
+                let call = service.next().await;
+                assert_eq!(call.action, action);
+                call.answer("done", false, &[]).await;
+                assert_eq!(finished(task).await, Ok("done".to_owned()));
+            }
+            assert!(
+                setup
+                    .log()
+                    .await
+                    .iter()
+                    .all(|(kind, ..)| kind != "approval_requested")
+            );
             snapshot(setup, &service, BINDING).await;
+            setup.store_approvals(setup.bot, &["computer"]).await;
             for action in [
                 json!({"type":"click","ref":"@e1"}),
                 json!({"type":"fill","ref":"@e2","text":"sample"}),
@@ -100,6 +131,7 @@ async fn each_action_needs_its_own_decision_even_after_a_redirect() {
             .expect("second chat");
             let turn = caused(setup, second, &[setup.bot], "user").await[0];
             let look = setup.spawn_in(setup.bot, second, turn, r#"/browser {"type":"snapshot"}"#);
+            decide(setup, setup.pending(turn, 0).await, true).await;
             service.next().await.answer("@e1", false, &[]).await;
             finished(look).await.expect("new refs");
             let stale_click = setup
@@ -109,10 +141,7 @@ async fn each_action_needs_its_own_decision_even_after_a_redirect() {
             assert!(stale_click.starts_with("error: conflict. Nothing was sent."));
             let old = setup.spawn_in(setup.bot, second, turn, RELOAD);
             let stale = setup.pending(turn, 0).await;
-            let open = setup.spawn(
-                setup.turn,
-                r#"/browser {"type":"open","url":"https://example.com/"}"#,
-            );
+            let open = setup.spawn(setup.turn, OPEN);
             let approval = setup.pending(setup.turn, 0).await;
             decide(setup, approval, true).await;
             let call = service.next().await;
@@ -189,8 +218,11 @@ async fn a_lock_withholds_live_results_and_invalidates_pre_lock_decisions() {
                 json!([setup.bot])
             );
             snapshot(setup, &service, BINDING).await;
+            setup.store_approvals(setup.bot, &["computer"]).await;
             let queued = setup.spawn(setup.turn, RELOAD);
             let approval = setup.pending(setup.turn, 0).await;
+            // Auto applies to new calls, not the outstanding decision.
+            setup.store_approvals(setup.bot, &[]).await;
             let reading = setup.spawn(setup.turn, READ);
             let read = service.next().await;
             assert_eq!(read.action, json!({"type":"read"}));
@@ -216,6 +248,7 @@ async fn a_lock_withholds_live_results_and_invalidates_pre_lock_decisions() {
                 json!({"type":"error","code":"forbidden"})
             );
             assert_eq!(setup.execute(READ).await, Err(Fault::Forbidden));
+            assert_eq!(setup.execute(OPEN).await, Err(Fault::Forbidden));
             let mut denied = Viewer::connect(setup, Target::Default).await;
             let Message::Binary(bytes) = denied.next().await else {
                 panic!("expected handshake refusal")

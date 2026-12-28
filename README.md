@@ -418,8 +418,8 @@ a bot uses Auto for the other eight categories. These actions can run
 without an "Approval needed" card: risky `/run`, `/read`, and `/write`
 commands, calls to MCP servers
 and app accounts, every `/computer`
-action on a node's screen, browser actions (signed-in sites included,
-except for [protected browsers](#vault-and-secure-forms)), sensitive-looking
+action on a node's screen, browser actions (including signed-in sites
+in [protected browsers](#vault-and-secure-forms)), sensitive-looking
 channel posts, and the
 agent's SOUL changes, skill activations, schedules, and handoffs to
 other bots, also in scheduled turns nobody watches. Text the agent
@@ -880,8 +880,10 @@ See [security limits](docs/security.md#local-accounts).
 becomes [protected](docs/security.md#protected-browser-profiles), even
 if you never saved a password. Earlier takeovers and incomplete history
 make it impossible to rule out a sign-in. Group and connected-app turns
-lose bot access to these profiles. Scheduled tasks can pause for approval
-even on Auto. This doesn't apply to newly created bots or node browsers.
+lose bot access to these profiles. Newly created bots and node browsers
+aren't covered by this upgrade rule. **Review Computer use before upgrading.**
+On Auto, bots can use existing sign-ins without asking, even in eligible
+scheduled tasks. Choose Manual to review each browser action.
 
 1. **Before upgrading**, stop older engine processes and back up PostgreSQL,
    the AI volume and the [engine secret key](#the-engines-secret-key)
@@ -1540,9 +1542,11 @@ you saved nothing**. Only sign in to accounts you trust the bot to use.
 **What happens to the browser?** Sending a secure form (even if it
 fails) or taking control protects that bot's **whole default browser**,
 not just one tab or site. Only your private direct chats and eligible
-scheduled prompts can use it through the bot. Even on Auto, navigation,
-clicks, typing and scrolling now ask for approval. The bot can still
-read pages, list tabs and take screenshots without asking on Auto.
+scheduled prompts can use it through the bot. **Computer use → Auto**
+lets the bot use existing sign-ins without asking. It can read private
+pages, send messages or make purchases, even after a Vault grant expires.
+Choose **Manual** for a card per action, including reads. Neither setting
+alone authorizes a secure form submission.
 Protection stays after sign-out, restart or unlock. On [upgrade](#upgrade-and-operation)
 it applies to **all existing bots' default browsers**. It doesn't cover
 node browsers.
@@ -4630,8 +4634,7 @@ separate from Screen and Cua Driver and needs no desktop (proposed
 [ADR 0079](docs/adr/0079-browser-for-bots-on-a-node.md)). The image builds
 for `linux/amd64` and `linux/arm64`. Read
 [docs/security.md](docs/security.md#browsers-for-bots) first: where it
-runs, an unprotected browser lets the bot act by default on signed-in
-sites without asking.
+runs, the bot can act by default on signed-in sites without asking.
 
 `pnpm dev` starts it by itself. Dokploy's Raw template includes it;
 follow the [quick start](#quick-start) for setup and upgrades.
@@ -4675,9 +4678,10 @@ Do not send passwords or codes in chat.
 **Approvals.** Every ordinary browser action, looking included, belongs to
 the bot's "Computer use" approval: Auto by default, or one card per action
 with Manual. A card leaves out typed text and the query of an address.
-Auto alone doesn't grant access to Vault items. Taking control or sending
-a secure form [protects the default browser](#vault-and-secure-forms):
-even on Auto, actions other than looking then require approval.
+This also applies to [protected default browsers](#vault-and-secure-forms).
+On Auto, the bot can open pages, click, type and scroll without asking,
+including on sites where you're already signed in. Switching to Auto
+doesn't approve pending cards or grant access to Vault items.
 
 **Limits.** Only `http` and `https` pages; no uploads, downloads, or
 local files; no sound, and only a few pictures per second. A browser

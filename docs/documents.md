@@ -1738,9 +1738,11 @@ references or example values. For example:
   target equal to its field ID. Scheduled prompts can only use this path.
 - After a secure submission attempt or the user taking control, the
   bot's entire default browser stays [protected](security.md#protected-browser-profiles).
-  Even on Auto, only `snapshot`, `read`, `tabs` and `screenshot` can run
-  without a browser approval. A scheduled prompt may need someone to
-  approve navigation. For `click` or `fill`, use a fresh snapshot in this
+  In a private direct chat or eligible scheduled prompt, Computer use
+  on Auto allows ordinary `/browser` actions without asking, including
+  on signed-in sites. Manual asks for each action, including reads.
+  Neither replaces `/secrets` consent or a grant. For `click` or `fill`,
+  use a fresh snapshot in this
   turn. After another action, takeover or stale reference, look again
   before acting. Never send page contents to another chat or use a
   different tool to bypass a lock or denied request.

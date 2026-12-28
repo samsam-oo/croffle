@@ -216,20 +216,26 @@ describe("a request in words", () => {
     });
   });
 
-  it("names approvals as Settings does, and warns of MCP setup without asking", () => {
+  it("names approvals as Settings does and warns about automatic browser access and MCP setup", () => {
     const approvals = {
       commands: "manual",
       mcp: "auto",
       mcp_setup: "manual",
+      computer: "manual",
       bots: "auto",
     };
     const asks = summarize("set_approvals", { bot_id: 1, approvals });
     expect(asks.rows).toEqual({
       Bot: "Juniper",
       "Runs alone": "MCP tools, Bot handoffs",
-      "Asks first": "Commands and files, MCP setup",
+      "Asks first": "Commands and files, MCP setup, Computer use",
     });
     expect(asks.cautions).toBe("");
+    const browser = summarize("set_approvals", {
+      bot_id: 1,
+      approvals: { ...approvals, computer: "auto" },
+    });
+    expect(browser.cautions).toMatch(/without asking.*browser is signed in/);
     const auto = summarize("set_approvals", {
       bot_id: 1,
       approvals: { ...approvals, mcp_setup: "auto" },

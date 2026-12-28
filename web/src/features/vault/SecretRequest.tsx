@@ -351,9 +351,10 @@ function RequestForm({
           <bdi dir="ltr" className="font-mono wrap-anywhere">
             {request.origin}
           </bdi>
-          . The site receives your values, not the chat. The bot may use the
-          signed-in browser.
-          {!canSave && manual ? " For this submission only." : ""}
+          . The site receives your values, not the chat.
+          {!canSave && manual ? " This allows one submission." : ""} If the
+          browser stays signed in, the bot can act as you without asking when
+          Computer use is on Auto.
         </DialogDescription>
       </DialogHeader>
       <form
