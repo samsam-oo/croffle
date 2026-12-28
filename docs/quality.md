@@ -817,7 +817,15 @@ understand a screen stays unverified until people are tested with it.
   and incomplete results. For fill and POST, reject unlisted or stale
   choices, cross-request IDs, wrong or missing destination confirmation,
   saving, explicit item requests and schedules. Check the next request
-  still requires its own decision for a nonmatch.
+  still requires its own decision for a nonmatch without trust.
+- For [trusted sites](adr/0260-trusted-sites-for-secure-input.md), check
+  that one-time use stores nothing and only a confirmed alternate accepts
+  `trust_site`. Refuse Ask items. Cover reuse on Auto for a later password
+  or code, another bot, origin or workspace, changed revisions, exact plus
+  trusted choices, incomplete discovery, forced review, Manual, explicit
+  items and schedules. Never fall back to an exact match when trust is
+  stale. Test revocation before dispatch, while locked and with the
+  provider offline. Check the UI resets consent when the choice changes.
 - For [automatic secure login](adr/0248-automatic-secure-login.md), cover
   each provider alone, a sole saved Auto item, mixed choices with one
   approval, incomplete discovery, Ask, Manual and incompatible targets.

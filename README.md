@@ -45,7 +45,8 @@ Existing 1Password grants also let the bot's AI see Login usernames.
 With write access, paired devices can [edit the original items](#external-providers).
 Update the engine, browser service and web client together **before**
 standalone reader nodes. Update those nodes too: older readers don't
-support looking up logins for other sites from the secure form.
+support looking up logins for other sites from the secure form or using
+them on [trusted sites](#trusted-sites).
 
 **Upgrading with [app accounts](#integrations-composio)?** Review which
 bots have access first. They can now use every assigned account without
@@ -1649,19 +1650,48 @@ the request to check.
 **Login missing or saved for a different site?** Before sign-in, ask
 the bot, for example: “Open the secure form and let me choose my Google
 login, even if the website doesn't match.” This asks for the picker even
-on Auto with one matching account. The destination stays the actual
-HTTPS page. Don't change a saved website just to make it match.
+on Auto with one matching account or a trusted site. The destination
+stays the actual HTTPS page. Don't change a saved website just to make
+it match.
 
-On your paired device, open the other logins list in the form and search
+On your paired device, select **Choose from other sites** and search
 by name. You can choose a 1Password or Dashlane login with a different
 or missing website, or a compatible Vault item saved for another HTTPS
 origin. The bot must already have access. Check the account and exact
 destination before confirming separately. **A lookalike site could steal
 your password.** A POST sends it to that site; a direct fill also exposes
-it to scripts immediately. Cancel if unsure. This authorizes just this
-step, not a new website, saved copy or automatic use. Ask to choose
-again for each new step. A request locked to one item or a schedule
-can't use this option.
+it to scripts immediately. Cancel if unsure. **Fill once** or **Submit
+once** authorizes just this step, not a new website, saved copy or
+automatic use. A request locked to one item or a schedule can't use
+this option.
+
+<a id="trusted-sites"></a>
+**Don't want to choose again?** After selecting the login and confirming
+the destination, check **Trust this site for this login**, then **Fill
+and trust** or **Submit and trust**. It's off by default and available
+for 1Password and Dashlane logins and saved items with automatic approval,
+not items set to ask each time.
+
+With Computer use on Auto, this bot can then use that login on that
+exact HTTPS origin without asking in your private direct chats. **This
+covers later steps too, including passwords and codes**, even if you
+only filled a username now. Trust the whole origin, not just this page.
+The form still asks if:
+
+- another login matches, you trust more than one login for this bot and
+  site, or the lookup is incomplete;
+- the login or connection changed, or the bot lost access;
+- the page's fields don't qualify for automatic use, including a password
+  going to a non-password field;
+- you ask to choose, or Computer use is on Manual.
+
+To review or remove trust, open **Settings → Vault → Trusted sites** and
+choose **Revoke**. This works even while Vault is locked or the provider
+is offline. Changing the login or connection, or rotating the Vault key,
+makes an entry outdated. It stays listed and keeps the form asking, even
+after you trust the new version, so revoke the old one. Revoking stops
+future automatic use, but can't recall values already sent or sign out
+of the site.
 
 **No matching secure form fields?** This is about the current page, not
 whether you have a saved login. A snapshot can wait briefly for fields

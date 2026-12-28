@@ -630,8 +630,9 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0247](adr/0247-vault-readers-per-workspace.md),
 [ADR 0248](adr/0248-automatic-secure-login.md),
 [ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md),
-[ADR 0258](adr/0258-direct-secure-fill.md) and
-[ADR 0259](adr/0259-one-time-login-for-another-site.md) (all proposed)
+[ADR 0258](adr/0258-direct-secure-fill.md),
+[ADR 0259](adr/0259-one-time-login-for-another-site.md) and
+[ADR 0260](adr/0260-trusted-sites-for-secure-input.md) (all proposed)
 
 - **Device transport.** Prefer HTTPS. HTTP is allowed only for a local
   client address under [ingress](#implementation-boundaries): loopback,
@@ -726,12 +727,45 @@ rules are in the [implementation table](#implementation-boundaries).
   doesn't release anything. Approval must name a listed alternate on
   this request with `item_id`, `once:true`, `other_site` equal to the
   request's actual HTTPS origin, and `direct:true` only for a fill.
-  No saving, changed grant, automatic use, pinned request or schedule.
+  No saving, changed grant, pinned request or schedule. Without separate
+  [site trust](#trusted-sites), no future automatic use.
   Recheck eligibility, grants and revisions; retain lock, expiry and
   snapshot checks. This overrides **only** the saved website match, not
   the browser destination. A phishing site can retain credentials sent
   by POST; with direct fill even third-party scripts can take them
   before submission. A site session can outlast this one decision.
+- <a id="trusted-sites"></a>**Trusted sites.** On that same approval, a
+  paired user can add `trust_site:true`. It is rejected anywhere else;
+  omit it for one-time use. Only live `op:` or `dcli:` choices and saved
+  items whose effective approval is `auto` qualify; Ask is never upgraded.
+  Trust binds the workspace, bot, exact HTTPS origin and login revision,
+  not a domain or provider. The engine records it when it dispatches the
+  authorized browser write, not on selection. A record doesn't prove the
+  fill or sign-in succeeded.
+- **Use of trust.** Only ordinary private user requests without `item_id`
+  or `choose_login:true` can use it, with Computer use on Auto. The
+  bot's current access and all field checks still apply. **Trust covers
+  every later compatible field, including passwords and codes**, not just
+  the fields first approved. If this bot has any trust record for the
+  origin, the engine asks unless discovery is complete and exactly one
+  login is eligible across exact and trusted choices. More than one record
+  for that bot and origin also asks, even if some are stale. A stale record
+  never falls back to another account. Trust is rechecked before dispatch.
+- **Review and revoke trust.** `GET /api/vault` lists `trusted_sites` with
+  `id`, `bot`, `origin`, `name` and `source`: the saved item's original
+  HTTPS origin, `1Password` or `Dashlane`. An active paired device can
+  `POST /api/vault` with `{"op":"revoke_trusted_site","id":"<TRUST_ID>"}`,
+  even while Vault is locked or a reader is offline, without an `epoch`.
+  A malformed ID returns `400`, an unknown or already revoked one `409`.
+  Changing a login (including its title or username) or its connection,
+  or [rotating the key](#vault-key-rotation-and-recovery), makes trust
+  stale; it never moves to the new revision. Trusting the new
+  revision adds another record, so revoke the stale one to stop asking.
+  Stale records stay listed until revoked, even after the bot or provider
+  is removed. They count toward 256 per workspace. Repeating the same
+  consent adds nothing. At the limit, approving new trust fails without
+  dispatching. Revoking waits for a dispatch already in progress and stops
+  later automatic use, but can't recall dispatched values or end a site session.
 - **Existing 1Password links.** For an `op` link with an exact HTTPS origin,
   the current provider bot list replaces the item's bot list. Each
   listed bot has automatic item approval. Changes apply immediately,
@@ -750,9 +784,11 @@ rules are in the [implementation table](#implementation-boundaries).
   upgraded.
 - **Automatic selection.** Only in the user's private direct turn,
   without `item_id` or `choose_login:true`, after complete discovery finds
-  exactly one eligible match across saved items and live logins. Saved items still need the
-  checks above. For live 1Password or Dashlane logins the connection's
-  bot grant permits use at the exact HTTPS origin with compatible fields
+  exactly one eligible match across saved items and live logins, including
+  [trusted ones](#trusted-sites). Saved items still need the checks above,
+  except that trust replaces the website match. For live 1Password or
+  Dashlane logins the connection's bot grant permits use at the exact
+  HTTPS origin, or a site trusted for that login, with compatible fields
   in the bound default-browser snapshot. A password requires a password
   input, not merely a plausible label. No automatic saving. Otherwise
   ask the user; an exact match needs no second approval. A page can
@@ -762,7 +798,10 @@ rules are in the [implementation table](#implementation-boundaries).
   values (including OTP seeds), provider configuration and item references
   in the workspace's `vault/` directory. The authenticated data binds
   the file to the entry, its metadata and generation. PostgreSQL stores
-  metadata including names, fields, origins, grants and expiry. Vault activity
+  metadata including names, fields, origins, grants and expiry. Trusted
+  sites are stored there too, including the displayed login name with any
+  username in plaintext. Live logins have a one-way fingerprint instead
+  of provider references. Vault activity
   keeps the latest 100 request outcomes (time, bot, origin, outcome),
   not a complete audit of every read or edit. Eligible item names and
   field definitions can reach the model. Never put secrets in metadata.
@@ -825,7 +864,7 @@ retained history can't be ruled out. New bots start unprotected.
 1. **Before upgrading or rotating**, stop all engine instances and take
    a consistent backup of all workspace databases and AI homes. Keep the
    [original engine key](#back-up-the-key) separately. A restore can
-   reinstate older grants and lock state. Don't reuse newer browser
+   reinstate older grants, trusted sites and lock state. Don't reuse newer browser
    profiles with an older database.
 2. Start the current engine. In Settings → Vault choose **Rotate key**.
    The engine derives a new workspace Vault key using HKDF-SHA256 under
@@ -841,6 +880,8 @@ retained history can't be ruled out. New bots start unprotected.
    for damaged files; a missing file disables that entry. Restore matching
    data and key material, not a mix of generations. Never run an older
    engine against rotated data.
+4. Revoke outdated [trusted sites](#trusted-sites). Rotation creates new
+   entry revisions, so existing trust no longer applies.
 
 This isn't secure deletion, engine key replacement or recovery from a
 compromised host or root key. Old backups remain decryptable with the
@@ -1063,8 +1104,8 @@ data that can reach the AI provider. Keep secrets out of them.
 
 Interactive `search` and secure forms without a specified item each
 check authorized connections on demand. For search, ordinary choices
-and Auto, a Login's website must match the exact HTTPS origin, not
-just a related domain. Search gives the
+and Auto without [site trust](#trusted-sites), a Login's website must
+match the exact HTTPS origin, not just a related domain. Search gives the
 bot matching titles with usernames when available, as in the paired
 user's picker, not identifiers. The paired user or the
 [automatic selection rules](#vault-and-secure-forms) can select a
@@ -1079,8 +1120,9 @@ For both readers the private `other_logins` operation takes the same
 canonical HTTPS `origin` as `logins` but lists only active, versioned
 logins **without** an exact match, including a missing website. Neither
 `browse_provider` nor the bot's `catalog` exposes this operation. Only
-the [paired form](#vault-and-secure-forms) can request it. The same
-reader access rules, output validation and limits apply.
+the [paired form](#vault-and-secure-forms) can request it, or the engine
+itself to check a [trusted site](#trusted-sites). The bot never sees the
+results. The same reader access rules, output validation and limits apply.
 
 The 1Password reader disables CLI caching and filters output in its worker. Allow
 up to 15 seconds and 512 KiB of CLI output per call, with a 64 KiB limit
@@ -1194,9 +1236,9 @@ without braces. Private field references use `dl://<UUID>/` followed by
 only when resolving `otp`. It never submits a seed.
 Neither the app nor the bot gets those references.
 
-For search, ordinary live choices and Auto the website must specify
-HTTPS and match the exact origin. A bare domain isn't enough. The
-reader uses the item's positive
+For search, ordinary live choices and Auto without [site trust](#trusted-sites)
+the website must specify HTTPS and match the exact origin. A bare domain
+isn't enough. The reader uses the item's positive
 `modificationDatetime` as its version, not a hash of the values. The
 paired form uses a request-local choice ID, not the catalog UUID.
 Neither a name nor an ID lets a bot submit a live login. An incomplete

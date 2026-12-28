@@ -1983,18 +1983,22 @@ references or example values. For example:
   the engine rejects saving. `true` permits opt-in for manual entries
   only. Mark codes as `otp`: those fields are excluded. Saving after
   a fill or submission creates an Ask item for this bot and origin.
-- If the user wants to choose, asks for a login saved for another site
-  or the requested login isn't listed, add `"choose_login":true` to
-  `request` and omit `item_id`. This opens the ordinary interactive form
-  even on Auto with one exact match. Only in a private direct user turn,
-  never on schedules. Keep the **actual** page's exact HTTPS origin and
-  fresh targets, not a saved or guessed website. Repeat for each new
-  sign-in step that needs a choice, not to retry a refusal.
+- If the user wants to choose, or `search` lists only a different account
+  than the one they asked for, add `"choose_login":true` to `request`
+  and omit `item_id`. This opens the ordinary interactive form even on
+  Auto with one exact match or a trusted site. If nothing matches, omit
+  the flag: the request can use a login trusted for this site or ask.
+  Only in a private direct user turn, never on schedules. Keep the
+  **actual** page's exact HTTPS origin and fresh targets, not a saved or
+  guessed website. Don't set the flag to retry a refusal.
   In any pending form without a specified item, only the paired user
   can [look up other logins](security.md#vault-and-secure-forms), choose
   one and separately confirm one fill or POST. The flag doesn't perform
   that lookup or grant access. No alternate list goes to the bot, no
-  saving, no change to exact matching for search or automatic use.
+  saving, no change to exact matching for search. The user can separately
+  [trust the site for that login](security.md#trusted-sites). Then an
+  ordinary Auto request without `item_id` can use it. The bot can't see,
+  add or remove this trust. Don't ask the user to enable it.
 - An explicit `item_id` locks the request to that revision; no manual
   entry or `allow_save:true`. Automatic saved use requires Auto on the
   item and the bot's Computer use approval. Each field ID must equal
