@@ -1,0 +1,36 @@
+# 0244 — Live 1Password Logins in secure forms
+
+- Status: proposed
+- Date: 2026-12-28
+- Deciders: project owner (pending review)
+- Amends item 2 of [0243](0243-onepassword-connection-grants.md).
+
+## Context
+
+A bot can see a connected account in the catalog yet still ask the user
+for a password because the secure form only offers saved items.
+
+## Decision
+
+Before asking the user to sign in, search the exact HTTPS origin in
+private direct chat. Return matching live Login names separately from
+saved items. Keep `catalog` read-only. Neither names nor catalog IDs
+can select an account for submission.
+
+A secure form without a specified item checks authorized connections
+independently of the bot's search. Let the user choose a matching Login
+and submit once. Don't sync, import, link or grant future use. Keep the
+saved-item rules for unattended submission.
+
+## Alternatives considered
+
+None recorded.
+
+## Consequences
+
+The reader must be available at sign-in. Report an incomplete lookup
+rather than treating it as no matches. See [reader access and limits](../security.md#browsing-1password).
+
+## Open questions
+
+None yet.

@@ -924,8 +924,19 @@ account's vaults, including unlinked items. Scope the account accordingly.
 Treat titles and labels as sensitive, untrusted data. Keep secrets out of
 them. In a private direct chat, [bot `catalog` lookups](documents.md#agent-tool-secrets)
 return paged names and IDs, then only labels and kinds for fields. They
-don't create saved items or authorize form submissions. The separate
-`search` operation still filters authorized saved names at one exact origin.
+don't create saved items or authorize form submissions.
+
+Interactive `search` and secure forms without a specified item each
+check authorized connections on demand. A Login's website must match
+the exact HTTPS origin, not just a related domain. Search gives the
+bot matching names, not identifiers. The paired user can select a
+live Login for one explicit submission. The engine, not the bot,
+chooses the field references. It checks the selected item version,
+Vault epoch, provider revision and bot and reader access. Nothing is
+linked, imported or granted for future use. A reader failure can leave
+the list incomplete. See proposed
+[ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md).
+
 The reader disables CLI caching and filters output in its worker. Allow
 up to 15 seconds and 512 KiB of CLI output per call, with a 64 KiB limit
 on the resulting listing. Oversized lists fail rather than returning a

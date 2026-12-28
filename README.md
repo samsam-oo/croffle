@@ -1533,8 +1533,10 @@ default browser needed to submit forms. A node's browser can't replace it.
    entries but leaves the request pending. Choose **Open form** to reopen
    it before the request expires after five minutes.
 2. Choose a matching account and **Use once** to approve one submission.
-   A recommendation doesn't grant access. If the bot named an item,
-   you can only use that item or cancel.
+   The form checks [connected 1Password accounts](#external-providers)
+   for matching Logins, even if the bot didn't search first. Choosing
+   one doesn't save it or grant future use. If the bot named a saved
+   item, you can only use that item or cancel.
 3. Otherwise enter your values and choose **Submit to site**. A request
    without saving has **no save control**. If offered, **Save to Vault**
    is off unless you select it. After submission this creates a built-in
@@ -1643,8 +1645,11 @@ There's nothing to add, link or approve per item. Your authorized bots
 can also look up this metadata in private chats. Keep secrets out of
 names and labels: the AI can see them even for items you never linked.
 
-Lookup doesn't reveal values or references, match items to websites,
-fill forms, submit them or sign you in. The [reader host](docs/security.md#browsing-1password)
+Before asking you to sign in, the bot can search for Logins whose website
+matches the exact HTTPS origin. It sees names, not passwords or field
+references. If a reader is unavailable, some accounts may be missing.
+Only you can select and submit a live Login in the secure form.
+The [reader host](docs/security.md#browsing-1password)
 may see the entire selected item while finding its fields. **Test
 connection** checks connectivity, not access to a particular field.
 An exact reader allowlist permits testing but blocks browsing.

@@ -764,7 +764,10 @@ understand a screen stays unverified until people are tested with it.
   check live lookup across vaults without registering items. Cover
   pagination, filtering, lock, revocation and reader restrictions.
   Neither the app nor bots should receive values, references or CLI
-  output. Catalog IDs must not authorize submission. Check existing
+  output. Catalog IDs must not authorize submission. Check exact HTTPS
+  origin matching in search and in a form opened without search. Live
+  choices require explicit submission even on Auto. Cover unavailable
+  readers, changed Logins and revoked access before use. Check existing
   links against changed connection grants, expiry, missing origins,
   stale revisions, Manual versus Auto and mismatched targets. Other
   sources keep per-item grants.

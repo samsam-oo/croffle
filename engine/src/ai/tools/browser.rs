@@ -88,9 +88,11 @@ you went to another page or tab, open included; \
 check the result before you say it worked. The user can watch this browser and take control. \
 Your calls wait meanwhile; conflict then means nothing was done and the page may have changed, \
 so take a new snapshot first, also before open or new_tab; another current tab does not mean \
-your work is lost. Never type passwords, codes, or other credentials: use /secrets with the \
-exact input names from one form in a fresh default browser snapshot (one request per snapshot), \
-or have the user take control and sign in. A secure submission or takeover protects your \
+your work is lost. Never type credentials or ask for them in chat or /ask. Before asking the user \
+to sign in to the default browser in private direct chat, run /secrets with op search and the exact \
+HTTPS origin. For a supported form, use op request with exact input names from one fresh snapshot \
+(one request per snapshot). Omit item_id for the user to choose a live 1Password login. Otherwise \
+the user can take control and sign in. A secure submission or takeover protects your \
 default profile: only private user turns and eligible scheduled prompts may use it, and a \
 Vault lock blocks it. Computer use on Manual asks for every browser action. Auto lets you \
 act in signed-in sessions without asking, but does not by itself authorize /secrets. \
