@@ -3388,10 +3388,12 @@ describe("bot approvals", () => {
     expect(kindSelect("mcp_setup")).toHaveTextContent("Manual");
     expect(
       within(approvalsSection()).getByText(
-        /Manage croffle.*remote MCP servers.*Discord or Slack/u,
+        /Manage croffle.*app tools.*Auto.*anyone.*Discord or Slack.*remote MCP servers/u,
       ),
     ).toBeVisible();
-    expect(approvalsSection()).toHaveTextContent("Auto never signs in for you");
+    expect(approvalsSection()).toHaveTextContent(
+      /No automatic sign-in or account access changes/u,
+    );
     expect(approvalsSection()).toHaveTextContent(
       "view and rename connected app accounts",
     );
@@ -3747,10 +3749,8 @@ describe("bot approvals", () => {
     server.approvals.set(1, policy("manual"));
     update({ approvalsRevision: 2n });
     expect(
-      await within(approvalsSection()).findByText(
-        "Could not refresh the approval settings. Showing the last loaded ones.",
-      ),
-    ).toBeInTheDocument();
+      await within(approvalsSection()).findByRole("alert"),
+    ).toHaveTextContent(/Refresh failed.*previous settings/u);
     expect(modeSelect().textContent).toBe("Custom");
     expect(modeSelect()).toBeEnabled();
 
@@ -3761,11 +3761,7 @@ describe("bot approvals", () => {
       }),
     );
     await modeShown("Manual");
-    expect(
-      within(approvalsSection()).queryByText(
-        "Could not refresh the approval settings. Showing the last loaded ones.",
-      ),
-    ).toBeNull();
+    expect(within(approvalsSection()).queryByRole("alert")).toBeNull();
     expect(policyWrites()).toEqual([]);
   });
 
@@ -3805,8 +3801,7 @@ describe("bot approvals", () => {
   it("keeps saying a refresh failed until one works", async () => {
     const { update } = await showBot();
     await modeShown("Custom");
-    const problem =
-      "Could not refresh the approval settings. Showing the last loaded ones.";
+    const problem = /Refresh failed.*previous settings/u;
     server.offline.add("GET /api/ai/approvals");
     update({ approvalsRevision: 2n });
     await within(approvalsSection()).findByText(problem);
@@ -3830,10 +3825,8 @@ describe("bot approvals", () => {
     const view = await showBot();
 
     expect(
-      await within(approvalsSection()).findByText(
-        "Approval settings are not available right now.",
-      ),
-    ).toBeInTheDocument();
+      await within(approvalsSection()).findByRole("alert"),
+    ).toHaveTextContent(/Could not load approvals/u);
     expect(
       within(approvalsSection()).queryByRole("combobox", {
         name: "Approval mode",
@@ -3848,11 +3841,9 @@ describe("bot approvals", () => {
 
     // No other bot's policy is made up either.
     await chooseBot(view, "Second");
-    expect(
-      within(approvalsSection()).getByText(
-        "Approval settings are not available right now.",
-      ),
-    ).toBeInTheDocument();
+    expect(within(approvalsSection()).getByRole("alert")).toHaveTextContent(
+      /Could not load approvals/u,
+    );
     expect(
       within(approvalsSection()).queryByRole("combobox", {
         name: "Approval mode",
@@ -3877,9 +3868,9 @@ describe("bot approvals", () => {
 
     expect(
       await within(approvalsSection()).findByText(
-        "This bot's approvals are not available yet.",
+        /No approval settings for this bot yet/u,
       ),
-    ).toBeInTheDocument();
+    ).toBeVisible();
     expect(
       within(approvalsSection()).queryByRole("combobox", {
         name: "Approval mode",

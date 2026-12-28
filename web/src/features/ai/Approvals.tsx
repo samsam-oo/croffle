@@ -20,18 +20,18 @@ import type { PolicySettings } from "./usePolicies";
 
 /** What each kind of action covers. */
 const DESCRIPTIONS: Readonly<Record<ApprovalKind, string>> = {
-  commands: "Risky commands, and files on nodes.",
-  mcp: "Using tools of MCP servers and app accounts, and listing the tools of a server run by a command.",
+  commands: "Risky commands and file access on nodes.",
+  mcp: "Call server and app tools. List tools on command-based servers.",
   mcp_setup:
-    "With “Manage croffle”, Auto lets the bot add and assign remote MCP servers. In your app chats, Auto also lets it view and rename connected app accounts, not change access. Auto never signs in for you.",
+    "Requires “Manage croffle”. Add or assign remote servers; in your app chats, view and rename connected app accounts. No automatic sign-in or account access changes.",
   computer:
-    "Mouse and keyboard on a node, and browser use. Auto lets the bot use signed-in accounts without asking. It also allows direct web searches and page reads in app chats. Manual turns off direct web access and asks for each browser action. Secure forms need separate approval or an automatic Vault grant.",
+    "Auto: node input, signed-in browser actions without asking, direct web searches and reads in app chats. Manual: per-action approval, no direct web. Secure forms: separate consent or automatic Vault grant.",
   channels:
-    "Risky messages and reactions, uploads, edits, deletions, pins, and platform API calls.",
-  soul: "Editing or linking the bot's SOUL.",
-  skills: "Enabling a skill. On Manual, learned skills stay drafts.",
-  schedules: "Creating or upgrading a schedule.",
-  bots: "Messaging another bot or handing it a task.",
+    "Risky posts and reactions, uploads, edits, deletions, pins and platform API calls.",
+  soul: "Edit or link SOUL.",
+  skills: "Enable skills. Manual keeps learned skills as drafts.",
+  schedules: "Create or upgrade schedules.",
+  bots: "Message or delegate to another bot.",
 };
 
 const MODE_OPTIONS: readonly {
@@ -50,10 +50,9 @@ const MIXED_OPTIONS = [
 
 const TEXTS: PolicyTexts = {
   name: "approvals",
-  unavailable: "Approval settings are not available right now.",
-  stale:
-    "Could not refresh the approval settings. Showing the last loaded ones.",
-  missing: "This bot's approvals are not available yet.",
+  unavailable: "Could not load approvals.",
+  stale: "Refresh failed. Showing previous settings.",
+  missing: "No approval settings for this bot yet.",
 };
 
 function isMode(value: string): value is ApprovalMode {
@@ -84,9 +83,8 @@ export function Approvals({
       busy={snapshot.stored === null && snapshot.load === "loading"}
       description={
         <>
-          Auto runs an allowed action without asking; Manual asks you in the
-          chat first. Changes apply from the next action, except for direct web
-          access, which is set at the start of each reply.{" "}
+          Auto skips approval. Manual asks in chat. Changes apply to the next
+          allowed action (next reply for direct web access).{" "}
           <PolicyStatus settings={settings} botId={botId} />
         </>
       }
@@ -96,7 +94,7 @@ export function Approvals({
         <SettingsGroup>
           <SettingsRow
             label="Approval mode"
-            description="Sets all categories, including MCP setup. With “Manage croffle”, Auto lets the bot add remote MCP servers without asking. Anyone the bot answers on Discord or Slack can request this when app tools are on."
+            description="Sets all nine, including MCP setup. With “Manage croffle” and app tools on, Auto lets anyone the bot answers on Discord or Slack connect it to remote MCP servers."
             control={
               <SettingsSelect
                 aria-label="Approval mode"
