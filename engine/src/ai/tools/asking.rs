@@ -6,6 +6,8 @@
 //! app, a channel conversation) is told at once that nobody can answer
 //! ([`UNATTENDED`]) and stores nothing. An answer is data for the AI, never
 //! an approval, and it reaches only the call that asked.
+//! A card that opens the bot's browser for the user to take control needs a
+//! private direct chat too ([`SHARED`]).
 //!
 //! A card is a row of `croffle.asking`, at most one open per turn. It is
 //! stored together with an `ask_requested` event, whose text is the request
@@ -48,6 +50,7 @@ use tokio::time::{self, MissedTickBehavior};
 
 use super::{Context, DECISION_POLL, MAX_JSON_ACTION, running, schedule, turn_runs};
 use crate::Fault;
+use crate::ai::compact::private_chat;
 use crate::api::{device, read_json_bytes, respond};
 use crate::auth::{Auth, Kind};
 use crate::documents::Unique;
@@ -83,6 +86,13 @@ pub(super) const INTERRUPTED: &str = "interrupted";
 pub(crate) const UNATTENDED: &str = "error: forbidden. Nobody can answer a card in this turn. Do \
 not use /ask here again: go on with what you know, or say in your reply exactly which \
 information is missing.";
+/// What the AI is told when it asks with `take_control` outside a private
+/// direct chat: control protects the browser's profile, which no other chat
+/// may use from then on.
+const SHARED: &str = "error: forbidden. No card was shown: take_control works only in your private \
+direct chat with the user. Once they take control, you can no longer use your default browser in \
+this chat. Say in your reply which step is needed, and ask them to write to you in your direct \
+chat for it.";
 /// What the AI is told while another card of its turn is open.
 const OCCUPIED: &str = "error: conflict. Another card of yours is still open. Wait for its \
 result, and put questions that do not depend on each other into one /ask.";
@@ -125,6 +135,9 @@ pub(super) async fn execute(context: &Context<'_>, body: &str) -> Result<String,
         return Ok(r#"{"ok":true}"#.to_owned());
     }
     let prompt = schema::prepare(context, fields).await?;
+    if schema::takes_control(&prompt) && !private(context).await? {
+        return Ok(SHARED.to_owned());
+    }
     // Subscribe before asking so that no answer is missed.
     let mut wakes = context.events.subscribe();
     let mut subscribed = true;
@@ -179,6 +192,18 @@ async fn attended(context: &Context<'_>) -> Result<bool, Fault> {
         Err(Fault::Forbidden) => Ok(false),
         Err(fault) => Err(fault),
     }
+}
+
+/// Whether the turn's chat may use a protected browser, as `/browser` checks.
+async fn private(context: &Context<'_>) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s WHERE ",
+        private_chat!(),
+        ")"
+    ))
+    .bind(context.session)
+    .fetch_one(context.pool)
+    .await?)
 }
 
 /// Only the requesting turn may select answers, and only from the validated

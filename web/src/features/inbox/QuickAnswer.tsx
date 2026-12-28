@@ -38,6 +38,7 @@ export function inlineQuestion(item: Item, requests: readonly AskRequest[]) {
     question.default !== undefined ||
     question.unit !== undefined ||
     question.screen === true ||
+    question.take_control === true ||
     question.allow_other === true
   ) {
     return null;

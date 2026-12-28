@@ -45,6 +45,7 @@ impl Question {
             || self.recommendation_reason.is_some()
             || self.default.is_some()
             || self.screen.is_some()
+            || self.take_control.is_some()
         {
             return None;
         }

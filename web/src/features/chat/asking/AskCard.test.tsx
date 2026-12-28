@@ -18,6 +18,7 @@ function ask(prompt: Prompt) {
   const onSubmit = vi.fn<(submission: Submission) => Promise<void>>(() =>
     Promise.resolve(),
   );
+  const onOpenBrowser = vi.fn();
   render(
     <AskCard
       request={{
@@ -31,9 +32,10 @@ function ask(prompt: Prompt) {
       botName="Scout"
       deviceKey="test-key"
       onSubmit={onSubmit}
+      onOpenBrowser={onOpenBrowser}
     />,
   );
-  return { onSubmit, user: userEvent.setup() };
+  return { onSubmit, onOpenBrowser, user: userEvent.setup() };
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
@@ -88,6 +90,53 @@ it("holds back an optional file until it is read, instead of skipping it", async
     answers: {
       data: { state: "answered", value: { name: "slow.txt", content: "a" } },
     },
+  });
+});
+
+describe("a step in the bot's browser", () => {
+  const step: Question = {
+    id: "step",
+    type: "single_select",
+    title: "Solve the CAPTCHA",
+    options: [
+      { id: "done", label: "Done" },
+      { id: "skip", label: "Skip" },
+    ],
+    take_control: true,
+  };
+
+  it("opens the browser above the options and answers nothing", async () => {
+    const { onSubmit, onOpenBrowser, user } = ask({
+      title: "Sign in",
+      presentation: "quick_reply",
+      questions: [step],
+    });
+    const open = button("Open browser");
+    expect(
+      open.compareDocumentPosition(radio("Done")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    await user.click(open);
+    expect(onOpenBrowser).toHaveBeenCalledOnce();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(radio("Done")).not.toBeChecked();
+
+    // Still there to answer, and only when the user sends it.
+    await user.click(radio("Done"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.click(button("Send answer"));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "answered",
+      answers: { step: { state: "answered", option: "done" } },
+    });
+  });
+
+  it("is offered only by a question that asks for it", () => {
+    ask({ title: "Setup", questions: [color, { ...color, id: "other" }] });
+    expect(
+      screen.queryByRole("button", { name: "Open browser" }),
+    ).not.toBeInTheDocument();
   });
 });
 

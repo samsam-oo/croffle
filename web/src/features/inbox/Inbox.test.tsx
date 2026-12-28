@@ -404,6 +404,34 @@ describe("personal Inbox", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("leaves a choice about the screen or a step in the browser to its card", () => {
+    const step = {
+      id: "step",
+      type: "single_select",
+      title: "Ready?",
+      options: [
+        { id: "done", label: "Done" },
+        { id: "skip", label: "Skip" },
+      ],
+    } as const;
+    const asks = [
+      request(step),
+      { ...request({ ...step, screen: true }), request_id: "b".repeat(32) },
+      {
+        ...request({ ...step, take_control: true }),
+        request_id: "c".repeat(32),
+      },
+    ];
+    show(
+      asks.map(({ request_id: target }) =>
+        item("question", "Build", { target, pending: true }),
+      ),
+      asks,
+    );
+    // Only the plain one.
+    expect(screen.getAllByRole("button", { name: "Done" })).toHaveLength(1);
+  });
+
   it("opens approvals and questions needing context for review without inline decisions", async () => {
     const ask = request({
       id: "continue",

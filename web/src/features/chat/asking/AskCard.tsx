@@ -78,7 +78,9 @@ function isQuick({ presentation, questions }: Prompt): boolean {
     questions.length === 1 &&
     (question?.type === "single_select" || question?.type === "boolean") &&
     // Its options need the picture of the screen beside them.
-    question.screen !== true
+    question.screen !== true &&
+    // Next to the button that opens the browser, a tap must not answer yet.
+    question.take_control !== true
   );
 }
 
@@ -91,6 +93,8 @@ interface Props {
   readonly onSubmit: (submission: Submission) => Promise<void>;
   /** The latest picture of the bot's screen, if this page has it. */
   readonly screenshot?: string | undefined;
+  /** Shows the bot's default browser, where the user can take control. */
+  readonly onOpenBrowser: () => void;
 }
 
 /**
@@ -105,6 +109,7 @@ export function AskCard({
   deviceKey,
   onSubmit,
   screenshot,
+  onOpenBrowser,
 }: Props) {
   const { prompt } = request;
   const quick = isQuick(prompt);
@@ -276,6 +281,7 @@ export function AskCard({
                 presentation={prompt.presentation ?? "form"}
                 deviceKey={deviceKey}
                 screenshot={screenshot}
+                onOpenBrowser={onOpenBrowser}
               />
             );
           })}

@@ -35,6 +35,7 @@ import {
   ProfileContext,
   useMessageCursor,
   useRouteParam,
+  viewerPage,
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
@@ -2161,6 +2162,19 @@ export function Conversation({
                       deviceKey={engine.key}
                       onSubmit={submitAsk}
                       screenshot={screenOf(request)}
+                      onOpenBrowser={() => {
+                        const botId = Number(request.bot_id);
+                        // The default one, view-only until the user takes
+                        // control there; the card stays open below it.
+                        navigate(
+                          "chat",
+                          viewerPage(
+                            bot.sessionId,
+                            { nodeId: null, botId },
+                            bot.id,
+                          ),
+                        );
+                      }}
                       shown={asksShown}
                       arriving={arrivals !== null}
                     />

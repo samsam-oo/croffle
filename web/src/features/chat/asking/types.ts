@@ -81,6 +81,8 @@ export interface Question {
   readonly entity?: "bot" | "node";
   /** Its options refer to the bot's live screen. */
   readonly screen?: boolean;
+  /** It is about a step in the bot's default browser, which the card opens. */
+  readonly take_control?: boolean;
   /** The message whose images the options index, for `image_select`. */
   readonly image_cursor?: string;
 }

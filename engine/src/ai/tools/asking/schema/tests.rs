@@ -115,6 +115,14 @@ fn a_field_must_fit_its_type() {
         question("boolean", json!({ "unit": "GB" })),
         question("date", json!({ "placeholder": "soon" })),
         question("multi_select", json!({ "screen": true })),
+        question("multi_select", json!({ "take_control": true })),
+        question("boolean", json!({ "take_control": true })),
+        question("single_select", json!({ "take_control": "true" })),
+        question("single_select", json!({ "take_control": 1 })),
+        question(
+            "single_select",
+            json!({ "take_control": true, "screen": true }),
+        ),
         question("single_select", json!({ "entity": "bot" })),
         question("single_select", json!({ "image_cursor": "1" })),
         question("entity_select", json!({})),
@@ -150,6 +158,21 @@ fn a_field_must_fit_its_type() {
     ] {
         assert_eq!(one(bad.clone()), Err(Fault::Invalid), "{bad}");
     }
+}
+
+#[test]
+fn a_choice_can_hand_a_step_in_the_browser_to_the_user() {
+    let of = |extra: Value| one(question("single_select", extra)).expect("a question");
+    assert_eq!(
+        of(json!({ "take_control": true }))["take_control"],
+        json!(true)
+    );
+    // Turned off, it is no part of the card, and leaves `screen` alone.
+    let off = of(json!({ "take_control": false, "screen": true }));
+    assert_eq!(
+        (off.get("take_control"), &off["screen"]),
+        (None, &json!(true))
+    );
 }
 
 #[test]
@@ -279,6 +302,7 @@ fn only_a_question_its_titles_tell_in_full_is_answered_without_the_card() {
         ),
         ("single_select", json!({ "recommended": "a" })),
         ("single_select", json!({ "screen": true })),
+        ("single_select", json!({ "take_control": true })),
         ("single_select", json!({ "allow_other": true })),
         ("single_select", json!({ "options": options(6) })),
         (

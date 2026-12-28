@@ -53,7 +53,11 @@ your latest /images gallery in this chat. entity_select takes \"entity\":\"bot\"
 options: the engine lists the real ones. single_select, multi_select, image_select, and \
 entity_select also take allow_other (the user may type another answer) and \"recommended\":option \
 id with recommendation_reason. single_select takes \"screen\":true when its options refer to what \
-your screen shows now. boolean, date, time, datetime, date_range, color (#rrggbb), and file (one \
+your screen shows now, or \"take_control\":true, never both, for one step only the user can do in \
+your default browser (a CAPTCHA, a passkey, an approval on a phone), in private direct chats \
+only: the card then opens that browser for them. Give options such as Done and Skip; the answer \
+proves nothing, so take a fresh snapshot. Never use it to ask for secrets. boolean, date, time, \
+datetime, date_range, color (#rrggbb), and file (one \
 text file up to 16 KiB) take nothing more. text (max_length up to 1000, default 500), textarea (up \
 to 8000, default 4000), and location (up to 300) take placeholder and validation min_length and \
 max_length; number takes \
@@ -226,6 +230,10 @@ struct Question {
     entity: Option<Entity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     screen: Option<bool>,
+    /// The card can open the asking bot's default browser, for one step only
+    /// the user can do there. It gives nobody control, and proves nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    take_control: Option<bool>,
     /// Event of the gallery an `image_select` shows; only the engine sets
     /// it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -309,6 +317,16 @@ pub(super) async fn prepare(
     prompt.entities(context).await?;
     prompt.images(context).await?;
     prompt.finish()
+}
+
+/// Whether a question of the stored `prompt` opens the bot's browser for the
+/// user to take control.
+pub(super) fn takes_control(prompt: &Value) -> bool {
+    prompt["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|question| question["take_control"] == true)
 }
 
 impl Prompt {
@@ -441,12 +459,16 @@ impl Question {
             &mut self.allow_delegate,
             &mut self.allow_skip,
             &mut self.screen,
+            &mut self.take_control,
         ] {
             flag.take_if(|flag| !*flag);
         }
         ensure(self.image_cursor.is_none())?;
         ensure(self.allow_other.is_none() || kind.choice())?;
         ensure(self.screen.is_none() || kind == Kind::SingleSelect)?;
+        ensure(
+            self.take_control.is_none() || (kind == Kind::SingleSelect && self.screen.is_none()),
+        )?;
         ensure(self.entity.is_some() == (kind == Kind::EntitySelect))?;
         ensure(self.unit.is_none() || matches!(kind, Kind::Number | Kind::Slider))?;
         ensure(self.placeholder.is_none() || kind == Kind::Number || kind.lengths().is_some())?;

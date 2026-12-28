@@ -92,7 +92,9 @@ async function openQuestion(
     question === undefined ||
     others.length > 0 ||
     // Its options need the picture of the screen beside them.
-    question.screen === true
+    question.screen === true ||
+    // Its answer follows a step in the bot's browser, which the card opens.
+    question.take_control === true
   ) {
     throw new Error(NEEDS_CHAT);
   }

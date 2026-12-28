@@ -16,6 +16,7 @@ export function AskEntry({
   deviceKey,
   onSubmit,
   screenshot,
+  onOpenBrowser,
   shown,
   arriving,
 }: {
@@ -25,6 +26,7 @@ export function AskEntry({
   readonly onSubmit: (submission: Submission) => Promise<void>;
   /** The newest picture of the bot's screen, as a `data:` URL. */
   readonly screenshot: string | undefined;
+  readonly onOpenBrowser: () => void;
   readonly shown: boolean;
   readonly arriving: boolean;
 }) {
@@ -70,6 +72,7 @@ export function AskEntry({
           deviceKey={deviceKey}
           onSubmit={onSubmit}
           screenshot={screenshot}
+          onOpenBrowser={onOpenBrowser}
         />
       </Arrival>
     </li>

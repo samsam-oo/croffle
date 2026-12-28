@@ -1,3 +1,4 @@
+import { Globe } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { Button, Input, cn } from "../../../ui";
@@ -32,6 +33,8 @@ interface Props {
   readonly presentation: Presentation;
   readonly deviceKey: string;
   readonly screenshot?: string | undefined;
+  /** Shows the bot's default browser; it answers nothing. */
+  readonly onOpenBrowser: () => void;
 }
 
 /** One question: why it is asked, its input, and the ways to not use that. */
@@ -47,6 +50,7 @@ export function AskQuestion({
   presentation,
   deviceKey,
   screenshot,
+  onOpenBrowser,
 }: Props) {
   const id = useId();
   const titleId = `${id}-title`;
@@ -145,6 +149,16 @@ export function AskQuestion({
         </p>
       )}
 
+      {question.take_control === true ? (
+        <Button
+          variant="secondary"
+          className="self-start"
+          onClick={onOpenBrowser}
+        >
+          <Globe aria-hidden="true" className="size-4" />
+          Open browser
+        </Button>
+      ) : null}
       {way === "delegated" ? (
         <p role="status" className="text-sm wrap-anywhere text-foreground">
           {botName} will decide this.

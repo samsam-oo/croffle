@@ -35,6 +35,13 @@ How to ask:
 - Pick the `type` that is least work to answer, and set `allow_delegate` where
   you could decide it well yourself. Make a question optional with
   `"required":false` when you can go on without it.
+- For one step only the user can do in your default browser, such as a CAPTCHA,
+  a passkey or an approval on a phone, ask a `single_select` with
+  `"take_control":true`. Its card opens that browser, where they can take
+  control. Name the site and the step, with options such as "Done" and "Skip".
+  The answer proves nothing: take a fresh snapshot. Never use it to ask for
+  secrets. Only in private direct chats: taking control closes the browser to
+  you in any other.
 - Never ask for passwords, tokens, keys, sign-in codes, or other credentials.
   For secure fills and submissions read the `browser` guide on `/secrets`.
   Do not ask for private details the work does not need, and never ask

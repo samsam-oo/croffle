@@ -725,6 +725,52 @@ async fn cards_of_a_group_and_a_direct_chat_stay_apart() {
     setup.harness.finish().await;
 }
 
+/// Taking control closes the browser to every chat but the private direct
+/// ones, so a card elsewhere would lock the bot out of the step it is for.
+#[tokio::test]
+async fn control_is_handed_over_only_in_a_private_direct_chat() {
+    let setup = Setup::start().await;
+    let (member, ..) = setup.chat_of("member").await;
+    let group: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, members, is_primary, title) \
+         VALUES ($1, ARRAY[$1, $2], false, 'Room') RETURNING id",
+    )
+    .bind(member)
+    .bind(setup.bot)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add group");
+    let turn = setup.start_turn(member, group).await;
+    let mut step = pick();
+    step["questions"][0]["take_control"] = json!(true);
+
+    let call = setup.spawn_in(member, group, turn, &action(&step));
+    let told = finished(call).await.expect("told why");
+    assert!(told.starts_with("error: forbidden"), "{told}");
+    assert!(told.contains("take_control"), "{told}");
+    assert_eq!(cards(&setup).await, 0);
+    let asked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.events WHERE kind = 'ask_requested'")
+            .fetch_one(setup.pool())
+            .await
+            .expect("count events");
+    assert_eq!(asked, 0);
+    // Any other question of the group still gets its card.
+    let card = Card::of(&setup, (member, group, turn), &pick()).await;
+    let cancel = card.cancel();
+    assert_eq!(card.settle(&setup, &cancel).await, cancel);
+
+    let card = Card::new(&setup, &step).await;
+    let shown = open(&setup).await;
+    assert_eq!(
+        shown[0]["prompt"]["questions"][0]["take_control"],
+        json!(true)
+    );
+    let answer = card.answer(&picked("daily"));
+    assert_eq!(card.settle(&setup, &answer).await, answer);
+    setup.harness.finish().await;
+}
+
 /// Nobody may be there for a turn that no message of the user started: it
 /// is told so at once and nothing is shown.
 #[tokio::test]

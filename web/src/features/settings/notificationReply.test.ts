@@ -279,6 +279,11 @@ describe("answering from a notification", () => {
     ["a choice it does not have", place, choose("seoul")],
     ["a label instead of the choice", place, choose("Jeju")],
     ["a choice about the screen", { ...place, screen: true }, choose("jeju")],
+    [
+      "a choice about a step in the browser",
+      { ...place, take_control: true },
+      choose("jeju"),
+    ],
     ["another kind", { ...text, type: "date" }, answer({ text: "x" })],
   ])("leaves %s to the chat", async (_name, question, response) => {
     server.requests = [ask(question)];

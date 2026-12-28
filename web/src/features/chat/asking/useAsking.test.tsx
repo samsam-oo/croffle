@@ -386,6 +386,43 @@ describe("a bot's open questions", () => {
   });
 });
 
+describe("a question about a step in the browser", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  it.each([
+    ["the lead's", "1", "/chats/10/browser/default"],
+    ["another member's", "2", "/chats/10/browser/default/bots/2"],
+  ])(
+    "opens %s default browser over the chat and stays open",
+    async (_whose, botId, path) => {
+      const user = userEvent.setup();
+      server.requests = [
+        ask(FIRST, "Solve the CAPTCHA", {
+          bot_id: botId,
+          prompt: {
+            title: "Solve the CAPTCHA",
+            questions: [{ ...place, take_control: true }],
+          },
+        }),
+      ];
+      window.history.replaceState(null, "", "/chats/10");
+      render(<Chat engine={engineWith(started)} room={team} />);
+      const question = await card("Solve the CAPTCHA");
+      await user.click(
+        within(question).getByRole("button", { name: "Open browser" }),
+      );
+      expect(window.location.pathname).toBe(path);
+      expect(server.answers).toEqual([]);
+      expect(question).toBeInTheDocument();
+      expect(
+        within(question).getByRole("button", { name: "Send answer" }),
+      ).toBeEnabled();
+    },
+  );
+});
+
 describe("a question longer than the view", () => {
   it("is not covered by Jump to latest, which stays for who scrolled back", async () => {
     server.requests = [ask(FIRST, "Where to?")];
