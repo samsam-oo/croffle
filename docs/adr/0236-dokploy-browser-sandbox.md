@@ -6,6 +6,9 @@
 - The owner asked to avoid installing a seccomp file on the host and to
   support Windows or Mac desktop sites. The launch method and defaults
   below are proposals, not accepted requirements.
+- Proposed amendment: [0262](0262-one-desktop-identity-for-the-browser.md)
+  replaces only item 3: the setting also covers `navigator.platform` and
+  client hints, and `linux` is the default outside Dokploy.
 
 ## Context
 

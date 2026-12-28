@@ -121,12 +121,33 @@ tied to a single bot: one node holds separate sessions for several bots.
   service](docs/adr/0079-browser-for-bots-on-a-node.md) (proposed 0079),
   not a node. The browser loads its seccomp filter from the image, not
   a host file. [Upgrade the Raw file and browser image together](README.md#quick-start).
-  Chromium's sandbox requires unprivileged user namespaces. Dokploy's
-  `CROFFLE_BROWSER_PLATFORM` changes only the HTTP user agent (`windows`
-  by default, `macos` or `linux`); Chromium still runs on Linux. Only
+  Chromium's sandbox requires unprivileged user namespaces. The
+  [desktop shown to sites](README.md#browser-for-bots) is `windows` by
+  default here. The browser image the template pins predates proposed 0261
+  and 0262 (next entry): until a new one is published it changes only the
+  HTTP user agent and has none of the new page views and actions. Only
   the engine shares its [control socket](docs/security.md#browsers-for-bots).
   Protect the bots' saved sign-ins and restrict the browser network's
   LAN access with a host firewall.
+
+- **Better browsing for bots** (the owner asked in chat to improve it,
+  2026-12-28; details drafted in proposed
+  [0261](docs/adr/0261-browser-answers-that-show-the-page.md) and
+  [0262](docs/adr/0262-one-desktop-identity-for-the-browser.md)): with
+  Computer use on Auto, each `/browser` action that worked answers with the
+  page's elements or what changed. New are `hover`, `check`, `uncheck`,
+  `select`, `type`, `wait`, `click_at` (a pixel of a screenshot) and
+  `steps`, 2 to 10 actions in one call. `snapshot` and `read` give long
+  pages in parts of up to 20 KiB. Manual stays at one approved action or
+  look at a time. Scripts and uploads stay out. More page text reaches the
+  AI provider, and a run that stops can't be undone.
+  `CROFFLE_BROWSER_PLATFORM` (`linux`, on Dokploy `windows`, or `macos`)
+  sets user agent, `navigator.platform` and client hints together. Chromium
+  still runs on Linux, automation isn't hidden and sites can tell. Update
+  engine and browser service image together, and nodes that offer a browser;
+  with an older service or node, bots must look after each action as before.
+  The service was tried in a real Chromium, the engine only against mocks;
+  not tried with a real AI model or a node's browser.
 
 - **Public web research** (proposed [0199](docs/adr/0199-provider-web-search.md)):
   in direct and group chats a paired user starts with their own bots,
@@ -1166,6 +1187,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   that reply is replaced by a note. The AI's
   `/browser` `open` goes back to a tab already at exactly that address
   without loading it; `new_tab` and the app's address field always load.
+  An action on an element needs a new look once the bot moved to another
+  page; on Auto the page shown after an action is one (proposed
+  [0261](docs/adr/0261-browser-answers-that-show-the-page.md)).
   After the user had control of the browser, `open` and `new_tab` too need
   a new look first. The guidance tells the AI to look for its window or
   tab before it opens a page or repeats a search. No picture is sent to
@@ -2284,7 +2308,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   by hand offers only when told to; since
   [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) approving a
   node preselects it. Neither stands in for the other. The agent works on page
-  elements (`snapshot`, `click` `@e1`, `fill`, and so on) under the bot's
+  elements (`snapshot`, `click` `@e1`, `fill`, and so on; more, and the page
+  in each answer on Auto, since the proposed
+  [0261](docs/adr/0261-browser-answers-that-show-the-page.md)) under the bot's
   "Computer use" approval, with additional access restrictions for
   [protected profiles](docs/security.md#protected-browser-profiles).
   Events record only the action's type, the node
@@ -3519,6 +3545,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Per-bot approval defaults | proposed | [0229](docs/adr/0229-per-bot-approval-defaults.md): remove the environment fallback. [0252](docs/adr/0252-bot-access-defaults.md): owner requested all nine Auto and Manage croffle on by default. Preserve saved choices independently. |
 | Approval mode for all nine categories | proposed | [0241](docs/adr/0241-approval-mode-for-all-nine-categories.md): show Custom for every mix. Choosing Auto includes MCP setup. Warn that with Manage croffle and app tools on, people the bot answers in Discord or Slack can add remote servers for it without review. |
 | Browser action approvals | proposed | [0242](docs/adr/0242-browser-action-approvals.md): use the bot's Computer use setting for ordinary actions even on protected profiles. Keep secure submissions separate. Amends 0238 item 3 and 0240 item 4. |
+| Browser answers that show the page | proposed | Owner direction, 2026-12-28: improve browsing. [0261](docs/adr/0261-browser-answers-that-show-the-page.md) drafts the page or its changes after each action on Auto, new actions, up to ten steps in one call, clicks at a pixel and long texts in pages. Amends 0079, 0086, 0238, 0240, 0242 and 0258 in part. |
+| One desktop identity for the browser | proposed | Owner direction, 2026-12-28: improve browsing. [0262](docs/adr/0262-one-desktop-identity-for-the-browser.md) drafts one consistent Linux, Windows or Mac desktop per `CROFFLE_BROWSER_PLATFORM` without hiding automation. Amends 0236 item 3. Open: correcting the first request of a tab opened without an opener. |
 | Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. |
 | M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
@@ -3619,7 +3647,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Natural replies and quiet memory steps | proposed | Directed by the owner on 2026-12-20 ([0067](docs/adr/0067-natural-replies-and-quiet-memory-steps.md)) after replies announced saves as using croffle's memory feature or profile and then confirmed them again: introductions and a new name or character for the bot answered naturally and remembered quietly, one short confirmation only after an explicit request to remember succeeded, remembered facts used without naming their source, quick actions unannounced and long work reported in the user's terms, failures said honestly, how it works explained when asked, and routine memory actions quiet in the chat. Drafted, not owner-approved: the guidance text and its examples, no filtering or rewriting of replies, `ai_tool` `/memory read`, `edit`, and `link` for the bot's own SOUL or MEMORY or the shared USER by ID (`/doc context` and every other `/doc` label unchanged), and the app hiding those steps and `/doc context` while running or after success while failures, stopped turns, approvals, and ordinary document steps still show. Not verified with real CLIs. Superseded in part by 0096 (proposed): memory steps show again. |
 | Node names | proposed | Asked for by the owner on 2026-12-22 ([0072](docs/adr/0072-node-names.md)): the host name by default, changeable. Drafted, not owner-approved: sent only in the authenticated `auth` frame to an engine that announces it, migration `0034`, `POST /api/nodes/{id}/name`, and renaming in Settings → Nodes and Settings → Devices. Open: whether the agent should see names, and whether a node may withhold its host name. |
 | Ready-to-run Mac bundle | proposed | Directed by the owner on 2026-12-22 ([0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md)): one folder with the compiled node and the intact, signed `CuaDriver.app`, nothing to install, macOS permissions held by Cua Driver, and Cua's AI cursor visible. Drafted, not owner-approved: one bundle per processor type, the checks and the app beside the node before `/Applications`, how the driver's service runs, the shared 20-second input session, the manual workflow, and the "Add node" steps. Open: a run on a real Mac, an Apple Developer ID and notarization for `croffle`, where bundles are published, and acting without moving the real pointer. |
-| A browser for each bot | proposed | Approved by the owner as a direction on 2026-12-22 ([0079](docs/adr/0079-browser-for-bots-on-a-node.md)): a browser apart from the desktop, agent-browser, `/browser` in the `croffle` tool, persistent profiles per bot, take and return of control, and Docker Compose. Corrected by the owner that day: the default browser is not a node; a real node may still offer its own under the scope `browser`, with Chrome installed there. Drafted, not owner-approved: a service of its own reached over a Unix socket instead of the engine container, `/browser` for the default browser only and `/browser@<node>` for a node's, no fallback between them, action and message shapes, limits, the "Computer use" approval category, what is logged, the container's settings, and the labels. Open: an approval category of its own, blocking private addresses, clearing a profile in the app, stronger separation between bots, and the OLLO VM image. |
+| A browser for each bot | proposed | Approved by the owner as a direction on 2026-12-22 ([0079](docs/adr/0079-browser-for-bots-on-a-node.md)): a browser apart from the desktop, agent-browser, `/browser` in the `croffle` tool, persistent profiles per bot, take and return of control, and Docker Compose. Corrected by the owner that day: the default browser is not a node; a real node may still offer its own under the scope `browser`, with Chrome installed there. Drafted, not owner-approved: a service of its own reached over a Unix socket instead of the engine container, `/browser` for the default browser only and `/browser@<node>` for a node's, no fallback between them, action and message shapes, limits, the "Computer use" approval category, what is logged, the container's settings, and the labels. Open: an approval category of its own, blocking private addresses, clearing a profile in the app, stronger separation between bots, and the OLLO VM image. Amended in part by 0261 (proposed). |
 | One Screen for computer and browser | proposed | Asked for by the owner on 2026-12-22 ([0082](docs/adr/0082-one-screen-for-computer-and-browser.md)): Browser Use and Computer Use in one screen in the Computer Use design, with a switch below the picture, the screen the AI is working on by default, a later moment to hide a view that opened on its own, the header's "Screen" button as a pin toggle, a small view that can be resized and is nearly full width on a phone, the same view before and after "Preview", movable before it too, a large view without a border that zooms from the small one and back, a small view that rests at any place where it is let go, taking over only in the large view (asked for in the small one too, then dropped), choosing another bot or browser from the title of a live browser, "Stop preview" back to the view before "Preview" and "Close screen" on every `×`, choosing a computer's node while connected, a better large view on a phone, and something to see in an empty browser tab. Drafted, not owner-approved: the labels, the `:browser` suffix of `ai_screen`, a browser opening on its own, following the last action sent, what the pin does in each state, what an unavailable source shows, the margins and arrow keys of a moved view, what ends control, 30 seconds instead of 5, the resize handle, its keys and limits, a chosen width lasting only while the chat is open, what the view shows before it connects, where the large view's controls sit, its layout on a phone, and the start screen of an empty tab. Open: whether 30 seconds feels right, whether a chosen width should be remembered longer, and a setting that turns opening on its own off, perhaps for the browser alone. Supersedes 0079 item 9 and parts of its item 6 and of 0071 items 4 and 8, and amends 0071 items 4 to 9. |
 | Names instead of internal IDs | proposed | Directed by the owner on 2026-12-22 ([0083](docs/adr/0083-names-instead-of-internal-ids.md)): the app need not show IDs, in every feature. Drafted, not owner-approved: which IDs still appear (those of other services that Settings asks for, custom model IDs, message text, commands, and approval requests), numbers for equal names, the words for something without a name, mentions by name, and stored titles of new channel chats without platform IDs (the app does not list these chats, per the proposed 0087); the API, wire format, agent tools, and operator commands unchanged. Open: node names in typed commands and in `croffle-engine devices`. Supersedes 0042 item 11, 0047 item 10, 0056 item 1, 0057 item 1, 0071 item 1, and 0072 items 1 and 3 in part. |
 | Grouped tool steps | proposed | Suggested by the user on 2026-12-22 ([0073](docs/adr/0073-grouped-tool-steps.md)): three or more tool calls grouped automatically, and a click that lists them. Drafted, not owner-approved: only steps of one bot with nothing visible between them, approvals never grouped, a closed line that tells the number of calls and any running or failed one without a false success, the same steps inside, and an opened group staying open as it grows; display only. Amends 0048 item 5. Superseded in part by 0096 (proposed): a count for every run, listed from the start; closed at first again by 0108 (proposed). |

@@ -340,10 +340,12 @@ Caddy stack with an isolated engine network instead.
    access is restricted, run `docker login ghcr.io` once on the host
    that pulls the images. Keep registry tokens out of Compose.
 
-   `CROFFLE_BROWSER_PLATFORM` selects the desktop HTTP `User-Agent`:
-   `windows` (Dokploy default), `macos` or `linux` (Chromium's own).
-   This is still Linux Chromium, not Windows or macOS. Sites may see
-   Linux through other signals.
+   `CROFFLE_BROWSER_PLATFORM` selects the
+   [desktop the browser presents](#browser-for-bots): `windows` (Dokploy
+   default), `macos` or `linux`. The browser image this template pins
+   changes only the HTTP `User-Agent` and lacks the newer
+   [page views and actions](#browser-for-bots). Both need a new image,
+   which isn't published yet.
 
    Set `CROFFLE_DOMAIN` to one bare
    DNS hostname, e.g. `engine.example.com` (no scheme or port). The
@@ -5010,8 +5012,8 @@ runs, the bot can act by default on signed-in sites without asking.
 
 `pnpm dev` starts it by itself. Dokploy's Raw template includes it;
 follow the [quick start](#quick-start) for setup and upgrades.
-Ordinary Compose and `pnpm dev` keep Chromium's native Linux user agent
-and have Docker apply `deploy/browser/seccomp.json` directly.
+Ordinary Compose and `pnpm dev` have Docker apply
+`deploy/browser/seccomp.json` directly.
 For ordinary Docker Compose, add its overlay,
 from the repository root, with the stack's `.env` filled in:
 
@@ -5024,7 +5026,7 @@ dc up --build -d
 Pass both files, and any other overlay you use, on every later command.
 
 **Use it.** Ask the bot in chat to do something on the web. It opens
-pages, reads them, and clicks and types on their elements with
+pages, reads them, clicks, types, chooses from lists and ticks boxes with
 `/browser`, a tool only the AI has; typed by you it is ordinary text. The
 same browser shows live in the chat's floating screen, which opens by
 itself when the bot uses it. You can also open it with "Screen" in the
@@ -5042,6 +5044,15 @@ typing on a phone are there too; the small view is only for watching.
 "Return control" or Shift+Esc gives the browser back, as does minimizing,
 switching, stopping, or closing the view.
 
+**What the bot sees.** With "Computer use" on Auto, each action that worked
+shows the bot the page or what changed on it, so page text goes to your AI
+provider after every action. It can also send up to ten steps at once, for
+example to fill in a form, and then doesn't look in between. If such a run
+stops early, the steps before stay done, and the last one may have gone
+through. On Manual the bot sees a page only after you approve a look, and
+sends one action at a time (proposed
+[ADR 0261](docs/adr/0261-browser-answers-that-show-the-page.md)).
+
 **Signing in.** In the default browser, use a [secure form](#vault-and-secure-forms)
 for a supported site. Otherwise, over HTTPS, make the view large, take
 control and sign in yourself. Other paired devices can see the page.
@@ -5055,13 +5066,25 @@ On Auto, the bot can open pages, click, type and scroll without asking,
 including on sites where you're already signed in. Switching to Auto
 doesn't approve pending cards or grant access to Vault items.
 
-**Limits.** Only `http` and `https` pages; no uploads, downloads, or
-local files; no sound, and only a few pictures per second. A browser
+**Desktop shown to sites.** Set `CROFFLE_BROWSER_PLATFORM` to `linux`,
+`windows` or `macos` in the stack's environment (for `pnpm dev`, in your
+shell). The default is `linux`, on Dokploy `windows`. User agent,
+`navigator.platform` and client hints then name the same desktop (proposed
+[ADR 0262](docs/adr/0262-one-desktop-identity-for-the-browser.md)). It is
+still Chromium on Linux and doesn't hide that it is automated: sites can
+tell and may refuse it. With another value the browser doesn't start.
+
+**Limits.** Only `http` and `https` pages; no uploads, downloads, local
+files or scripts from the bot; no sound, and only a few pictures per
+second. A browser
 closes after 10 minutes without use; its profile stays, its open tabs may
 not. A site can still end a sign-in on its own.
 
 **Update local builds.** After updating croffle, rebuild both images with
-`dc up --build -d`; the engine and the browser belong together. Chromium
+`dc up --build -d`; the engine and the browser belong together. If only
+the engine is new, bots get no page after an action and must look
+themselves, long pages are cut, and most new actions fail. The same goes
+for a node that offers a browser. Chromium
 comes from Debian and is not pinned, so also rebuild it regularly for
 security updates: `dc build --no-cache --pull browser`, then `dc up -d`.
 

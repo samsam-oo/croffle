@@ -6,6 +6,9 @@
 - Owner direction: add direct input for visible editable fields, including
   JavaScript sign-ins. Keep the private POST and exact website matching.
   Ask before sending a password to a non-password field, even on Auto.
+- Proposed amendment: [0261](0261-browser-answers-that-show-the-page.md)
+  offers targets only in a snapshot the bot asks for and applies the limits
+  of item 2 to its new looks.
 
 ## Context
 

@@ -57,6 +57,9 @@
   the opened tool step, or under a closed line in the approval card, and no
   longer below a closed list. Delivery, limits, and how long a page keeps
   pictures stand.
+- Amended in part by: [0261](0261-browser-answers-that-show-the-page.md)
+  (proposed), only item 4 for the browser: on Auto the page shown after an
+  action counts as the new `snapshot`, and more actions need one.
 - Builds on: [0012](0012-security-principles.md) and
   [0053](0053-approval-settings-per-bot.md) (scopes and approvals,
   unchanged).

@@ -70,6 +70,10 @@
 - Superseded in part by:
   [0143](0143-nodes-with-everything-on-by-default.md) (accepted), only that
   Browser is not preselected when a node is approved: it is.
+- Amended in part by: [0261](0261-browser-answers-that-show-the-page.md)
+  (proposed), items 4 to 6 and 8: more actions, several in one call,
+  answers that show the page after an action on Auto, and longer texts in
+  pages.
 - Builds on: [0001](0001-product-scope-and-architecture.md) (nodes
   provide the browser and per-bot sessions),
   [0008](0008-screen-control-and-viewing.md) and

@@ -509,6 +509,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0258](adr/0258-direct-secure-fill.md) | Direct secure fill | proposed; fill visible editable fields in the top HTTPS page, including JavaScript sign-ins. Keep the separate private POST. Amends 0237 and 0248 |
 | [0259](adr/0259-one-time-login-for-another-site.md) | One-time login for another site | proposed; only a paired user can choose a nonmatching login and confirm one fill or POST. Amends 0237, 0244, 0245, 0248 and 0258 |
 | [0260](adr/0260-trusted-sites-for-secure-input.md) | Trusted sites for secure input | proposed; optional, separately revocable consent to reuse one login on another exact HTTPS origin with Computer use on Auto. Amends 0248 and 0259 |
+| [0261](adr/0261-browser-answers-that-show-the-page.md) | Browser answers that show the page | proposed; on Auto each action answers with the page or what changed, more actions, several steps in one call, clicks at a pixel and long texts in pages. No scripts or uploads. Amends 0079, 0086, 0238, 0240, 0242 and 0258 in part |
+| [0262](adr/0262-one-desktop-identity-for-the-browser.md) | One desktop identity for the browser | proposed; `CROFFLE_BROWSER_PLATFORM` sets user agent, `navigator.platform` and client hints together. Automation is not hidden. Amends 0236 item 3 |
 | [0264](adr/0264-direct-node-commands-and-background-service.md) | Direct node commands and a background service | proposed; `croffle pair` without `node` and the service installed automatically on macOS, Windows and Linux owner-directed 2026-12-28; a service per user without root, saved settings, `croffle daemon` commands and one run per state file drafted. macOS and Windows not verified. Supersedes 0189 and 0022 in part |
 
 ## Adding an ADR

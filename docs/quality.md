@@ -831,6 +831,19 @@ understand a screen stays unverified until people are tested with it.
   items and schedules. Never fall back to an exact match when trust is
   stale. Test revocation before dispatch, while locked and with the
   provider offline. Check the UI resets consent when the choice changes.
+- For [browser answers and steps](adr/0261-browser-answers-that-show-the-page.md),
+  use a disposable page. Cover the whole page, changes and no change after an
+  action, a slow page, a dialog and a text of several pages. Stop a run of
+  steps by a failure, another address or tab, takeover, Manual and a lock,
+  and check what it reports as done, unknown and not sent. Check that Manual
+  reads nothing by itself, that a look after an action never offers secure
+  targets and that a directly filled document stays limited. Run the new
+  engine against an older service too.
+- For the [presented desktop](adr/0262-one-desktop-identity-for-the-browser.md),
+  compare user agent, `navigator.platform`, client hints and request headers
+  for each preset in a page, a cross-site frame and a worker, for the first
+  page, a new tab and after a restart of Chromium. An invalid value must not
+  start. No action may fail or hang because of it.
 - For [automatic secure login](adr/0248-automatic-secure-login.md), cover
   each provider alone, a sole saved Auto item, mixed choices with one
   approval, incomplete discovery, Ask, Manual and incompatible targets.

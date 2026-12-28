@@ -8,6 +8,9 @@
   [0053](0053-approval-settings-per-bot.md) item 1 for protected profiles.
 - Proposed amendment: [0242](0242-browser-action-approvals.md) replaces
   only the extra approval requirement in item 3.
+- Proposed amendment: [0261](0261-browser-answers-that-show-the-page.md)
+  lets one call act several times in a protected profile, with the lock
+  checked before each step.
 
 ## Context
 

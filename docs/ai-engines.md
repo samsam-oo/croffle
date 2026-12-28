@@ -119,8 +119,9 @@ the sign-in prompt is unverified until the
   `/browser <JSON object>` to use the turn's bot's own browser in the
   default browser service, which is not a node, or
   `/browser@<node> <JSON object>` for its browser on a node with the
-  `browser` scope ([ADR 0079](adr/0079-browser-for-bots-on-a-node.md),
-  proposed, lists the actions) that the bot may use
+  `browser` scope ([ADR 0079](adr/0079-browser-for-bots-on-a-node.md) and
+  [ADR 0261](adr/0261-browser-answers-that-show-the-page.md), both
+  proposed, list the actions) that the bot may use
   ([ADR 0117](adr/0117-choose-which-bots-may-use-a-node.md), proposed).
   If the one it names is not available, the
   answer is `unavailable`; the other is never used instead. `open` goes
@@ -128,8 +129,14 @@ the sign-in prompt is unverified until the
   exactly that address without loading it again; `new_tab` always opens
   another ([ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md),
   proposed). Every action follows the bot's "Computer
-  use" approval. The answer is the page's text or elements, with
-  credential-shaped lines withheld; a `screenshot` also carries one image,
+  use" approval. On Auto the answer to an action that worked is the page's
+  elements after it or what changed on the page, which the engine reads
+  with a second call; on Manual, or if that call fails, only where the
+  browser is now. `snapshot` and `read` answer at most 20 KiB at a time and
+  name the `offset` that continues. `steps` runs 2 to 10 actions on
+  one page in one call of at most 100 s, only on Auto, and says how far it
+  went. Credential-shaped lines are
+  withheld; a `screenshot` also carries one image,
   delivered like the screen images below. While the user has control of
   the browser the call waits; `conflict` means that nothing was done and
   the agent has to look at the page again. The event log records only

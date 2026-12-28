@@ -1948,7 +1948,9 @@ references or example values. For example:
   A reader failure or omitted results set `live_logins_unavailable:true`:
   the list may be incomplete even if it contains no matches.
 - For each `request`, take a fresh default-browser snapshot in this
-  turn. Check the site and current step. Copy `target` strings from
+  turn with `{"type":"snapshot"}`, without `offset`. The page that a
+  browser action answers with never lists targets. Check the site and
+  current step. Copy `target` strings from
   **one list only**; never use an element ID, selector or `@e` ref.
   The snapshot is single-use. Don't guess targets or supply a mode flag.
   - **Secure fill targets**: copy the token (e.g. `@fill:1`), not the
@@ -2014,9 +2016,10 @@ references or example values. For example:
   In a private direct chat or eligible scheduled prompt, Computer use
   on Auto allows ordinary `/browser` actions without asking, including
   on signed-in sites. Manual asks for each action, including reads.
-  Neither replaces `/secrets` consent or a grant. For `click` or `fill`,
-  use a fresh snapshot in this
-  turn. After another action, takeover or stale reference, look again
+  Neither replaces `/secrets` consent or a grant. An action on an
+  element needs a ref of the page as the bot last saw it in this turn, in a
+  snapshot or, on Auto, in an action's answer. After an answer without a
+  page, a takeover or a stale reference, look again
   before acting. Never send page contents to another chat or use a
   different tool to bypass a lock or denied request.
 - While Vault is locked, stop. Even a new one-time form or search is

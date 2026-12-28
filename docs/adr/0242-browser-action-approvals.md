@@ -6,6 +6,9 @@
 - Amends only the extra approval requirement in item 3 of
   [0238](0238-vault-lock-and-browser-approvals.md), retained in item 4 of
   [0240](0240-vault-provider-browsing-and-device-approval.md). Both are proposed.
+- Proposed amendment: [0261](0261-browser-answers-that-show-the-page.md)
+  adds a look after each action on Auto, which counts as the fresh snapshot
+  of item 2, and refuses several actions in one call on Manual.
 
 ## Context
 
