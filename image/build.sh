@@ -13,7 +13,7 @@
 #     exactly what the binaries were built from:
 #       - croffle via image/vm/node.Dockerfile;
 #       - croffle-engine:local via deploy/engine.Dockerfile, shared by
-#         the engine and CLI installer (no vendor AI CLIs);
+#         the engine and CLI installer (no vendor AI or vault CLIs);
 #       - every third-party image in deploy/compose.yaml, pulled by the
 #         digest pinned in <file> (one `<image>:<tag>@sha256:<digest>` per
 #         line, `#` comments allowed, one per third-party image). Get a
@@ -186,7 +186,7 @@ croffle bundle built from git commit $commit.
 
 The engine, web app and installer scripts in images/engine.tar are licensed
 under AGPL-3.0-or-later (LICENSES/AGPL-3.0-or-later.txt). The image includes
-neither Codex nor Claude Code.
+no vendor AI or vault CLIs.
 The standalone croffle CLI, the engine's channel helper and the VM definition
 are licensed under Apache-2.0 (LICENSES/Apache-2.0.txt). Their corresponding
 source and that of the engine, web app and installer are in

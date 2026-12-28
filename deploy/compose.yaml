@@ -14,12 +14,11 @@
 # report choice is preselected on and reports start after a paired user
 # answers the first-use question (see .env.example).
 #
-# The engine image includes neither Codex nor Claude Code. On startup
-# `ai-clis` runs the same image to install the pinned official releases on
-# the `ai-clis` volume. The engine mounts it read-only.
-# Set INSTALL_CODEX_CLI or INSTALL_CLAUDE_CLI to 0 to disable
-# that provider's CLI, even when cached. A failed download leaves that CLI
-# unavailable but does not stop the engine. Never redistribute the volume.
+# The engine image includes no vendor CLIs. On startup `cli` runs that image
+# to install pinned AI and vault CLIs on the `cli` volume. The engine mounts
+# it read-only. Set a CLI's INSTALL_*_CLI flag to 0 to disable it even when
+# cached (see .env.example). A failed download leaves that CLI unavailable
+# but does not stop the engine. Never redistribute the volume.
 # AI accounts sign in through the CLI from the app's settings; each account's
 # CLI login lives in its own directory on the `ai-profiles` volume.
 #
@@ -131,10 +130,10 @@ services:
 
   # Only engine builds the shared image. Neither service pulls it on `up`;
   # pull a prebuilt image explicitly first (see .env.example).
-  ai-clis:
+  cli:
     extends:
-      file: compose.ai-clis.yaml
-      service: ai-clis
+      file: compose.cli.yaml
+      service: cli
     image: ${CROFFLE_ENGINE_IMAGE:-croffle-engine:local}
 
   engine:
@@ -147,7 +146,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      ai-clis:
+      cli:
         condition: service_completed_successfully
     environment:
       # On empty volumes, initdb creates a non-superuser with CREATEDB for member databases.
@@ -166,6 +165,9 @@ services:
       # settings stored in the database and changed in the app; this value is
       # no longer read for them.
       CROFFLE_AI: ${CROFFLE_AI:-}
+      CROFFLE_MANAGED_VAULT_CLI: ${CROFFLE_MANAGED_VAULT_CLI:-1}
+      # Pass through only if set. Even an empty value replaces automatic providers.
+      CROFFLE_VAULT_PROVIDERS:
       # Embedding server for semantic document search; empty (default)
       # leaves it off. deploy/compose.semantic.yaml sets it to its sidecar.
       # Only a loopback or private address or a dotless host name is
@@ -217,7 +219,7 @@ services:
     # lets its holder choose the owner's username and display name.
     volumes:
       - type: volume
-        source: ai-clis
+        source: cli
         target: /opt/croffle/cli
         read_only: true
         volume:
@@ -309,6 +311,6 @@ networks:
 volumes:
   postgres-data: {}
   caddy-data: {}
-  ai-clis: {}
+  cli: {}
   ai-profiles: {}
   engine-secrets: {}

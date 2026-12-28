@@ -1,8 +1,8 @@
 # Dokploy → Docker Compose → Raw (Compose 2.23.1+, Linux amd64).
 # Run `openssl rand -hex 32` separately for POSTGRES_PASSWORD and CROFFLE_DB_PASSWORD.
 # Keep both across deploys. Set CROFFLE_DOMAIN to the bare DNS hostname and
-# CROFFLE_ENGINE_IMAGE to ghcr.io/samsam-oo/croffle-engine:preview-ca7fd76ed7.
-# Upgrading: unset CROFFLE_BROWSER_IMAGE or update it to preview-ca7fd76ed7-2.
+# CROFFLE_ENGINE_IMAGE to the published engine image for this Compose revision.
+# Upgrading: unset CROFFLE_BROWSER_IMAGE or update it to preview-64fe9e38fe.
 # Older images lack the required filter. No host seccomp file is needed.
 # Domains: HTTPS only → engine:3000 (HTTP). Leave isolated deployments off;
 # Dokploy should attach only engine to dokploy-network. Only trusted workloads
@@ -41,9 +41,9 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
 
-  ai-clis:
+  cli:
     image: &engine-image ${CROFFLE_ENGINE_IMAGE:?set CROFFLE_ENGINE_IMAGE}
-    entrypoint: [/usr/local/libexec/install-ai-clis.sh]
+    entrypoint: [/usr/local/libexec/install-cli.sh]
     healthcheck:
       disable: true
     user: "65532:65532"
@@ -53,8 +53,11 @@ services:
       PATH: /usr/local/bin:/usr/bin:/bin
       INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-1}
       INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-1}
+      INSTALL_OP_CLI: ${INSTALL_OP_CLI:-1}
+      INSTALL_BWS_CLI: ${INSTALL_BWS_CLI:-1}
+      INSTALL_BW_CLI: ${INSTALL_BW_CLI:-1}
     volumes:
-      - ai-clis:/opt/croffle/cli
+      - cli:/opt/croffle/cli
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=64m,uid=65532,gid=65532,mode=0700
     networks: [egress]
@@ -68,12 +71,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      ai-clis:
+      cli:
         condition: service_completed_successfully
     environment:
       DATABASE_URL: postgres://croffle_engine:${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD}@postgres:5432/croffle
       CROFFLE_TRAEFIK_HOST: ${CROFFLE_DOMAIN:?set CROFFLE_DOMAIN}
       CROFFLE_ALLOW_PUBLIC: ${CROFFLE_ALLOW_PUBLIC:-0}
+      CROFFLE_MANAGED_VAULT_CLI: ${CROFFLE_MANAGED_VAULT_CLI:-1}
+      # Leave unset for installed op and bws. Any value replaces that list.
+      # bw requires an explicit allowlist and a dedicated authenticated profile.
+      CROFFLE_VAULT_PROVIDERS:
       # Safari Web Push requires a public mailto: contact for the operator.
       CROFFLE_WEB_PUSH_SUBJECT: ${CROFFLE_WEB_PUSH_SUBJECT:-}
       # Used only after opt-in. Match the signed app's gateway or set empty to disable it.
@@ -82,7 +89,7 @@ services:
       - traefik.docker.network=dokploy-network
     volumes:
       - type: volume
-        source: ai-clis
+        source: cli
         target: /opt/croffle/cli
         read_only: true
         volume:
@@ -106,7 +113,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   browser:
-    image: ${CROFFLE_BROWSER_IMAGE:-ghcr.io/samsam-oo/croffle-browser:preview-ca7fd76ed7-2}
+    image: ${CROFFLE_BROWSER_IMAGE:-ghcr.io/samsam-oo/croffle-browser:preview-64fe9e38fe}
     # setpriv must load the image's filter before the service or Chromium can run.
     entrypoint:
       - /usr/bin/setpriv
@@ -162,7 +169,7 @@ networks:
 
 volumes:
   postgres-data: {}
-  ai-clis: {}
+  cli: {}
   ai-profiles: {}
   engine-secrets: {}
   browser-socket: {}

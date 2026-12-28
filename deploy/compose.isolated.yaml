@@ -6,8 +6,8 @@
 # Without egress, the Codex and Claude Code CLIs cannot reach their vendors,
 # so every AI account fails its sign-in, status check, and replies (chat
 # commands keep working), and linked chat channels, push notifications, and
-# telemetry fail too (channels retry with backoff). Disable both CLI downloads
-# and take even cached copies off the engine's PATH.
+# telemetry fail too (channels retry with backoff). Disable all CLI downloads,
+# cached executables and automatic vault providers.
 # Semantic document search (deploy/compose.semantic.yaml) keeps working: the
 # embedding sidecar has its model in its image and talks only to the engine
 # on the internal network.
@@ -25,10 +25,17 @@
 # `up` with the new set. Running `up` later without this file restores egress.
 
 services:
-  ai-clis:
+  cli:
     environment:
       INSTALL_CODEX_CLI: "0"
       INSTALL_CLAUDE_CLI: "0"
+      INSTALL_OP_CLI: "0"
+      INSTALL_BWS_CLI: "0"
+      INSTALL_BW_CLI: "0"
+
+  engine:
+    environment:
+      CROFFLE_MANAGED_VAULT_CLI: "0"
 
 networks:
   egress:

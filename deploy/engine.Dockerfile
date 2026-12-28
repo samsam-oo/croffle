@@ -70,12 +70,12 @@ FROM debian:trixie-slim AS base
 RUN install -d -o 65532 -g 65532 -m 0755 /opt/croffle/cli
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl gpg gpg-agent gpgconf gzip jq libstdc++6 passwd tar util-linux \
+        ca-certificates curl gpg gpg-agent gpgconf gzip jq libstdc++6 passwd tar unzip util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 65532 croffle \
     && useradd --uid 65532 --gid 65532 --no-log-init --no-create-home \
         --shell /usr/sbin/nologin croffle
-COPY --chmod=0755 deploy/install-ai-clis.sh deploy/vendor-cli-check.sh /usr/local/libexec/
+COPY --chmod=0755 deploy/install-cli.sh deploy/vendor-cli-check.sh /usr/local/libexec/
 ARG TARGETARCH
 ENV TARGETARCH=${TARGETARCH}
 
@@ -91,9 +91,25 @@ ENV CODEX_CLI_SHA256_ARM64=bb96fb69894e0047233cb116a231cb14048c48245dd3a78cc4133
 # Claude Code (Anthropic, proprietary): the native binary from Anthropic's
 # release bucket, which the official installer (https://claude.ai/install.sh)
 # also downloads, checked against the release manifest whose signature must
-# come from the signing key pinned by fingerprint in install-ai-clis.sh
+# come from the signing key pinned by fingerprint in install-cli.sh
 # (documented under "Binary integrity" at code.claude.com/docs/en/setup).
 ENV CLAUDE_CLI_VERSION=2.1.358
+
+# Vault readers: pin the Linux ZIPs, not their unpacked executables.
+# 1Password CLI: https://releases.1password.com/developers/cli/
+ENV OP_CLI_VERSION=2.44.0
+ENV OP_CLI_SHA256_AMD64=1a4ee124f17d306bb280916be7cb51b0ff897944f776f2110d2d19b05b54824c
+ENV OP_CLI_SHA256_ARM64=8f16080e2a947bdc41b50c1169eb02c1b8a2aacda5a326ffbc67cc3833182c4a
+
+# Bitwarden Secrets Manager: https://github.com/bitwarden/sdk-sm/releases (GNU)
+ENV BWS_CLI_VERSION=2.1.0
+ENV BWS_CLI_SHA256_AMD64=ba8233c3a4aee5d43e3c73bbd04d99e9bc5aba13bbbfd06d89b073abe732b860
+ENV BWS_CLI_SHA256_ARM64=18253757286e119d450133a87eb463bf8c1ce418ce24c834f4f250d60cba6f9e
+
+# Bitwarden Password Manager: https://github.com/bitwarden/clients/releases (OSS)
+ENV BW_CLI_VERSION=2026.11.2
+ENV BW_CLI_SHA256_AMD64=c03ed7f6612a39e9850b53db9154358e301679a162b06f31acd428be3fa6bd88
+ENV BW_CLI_SHA256_ARM64=77edb199cba34305152e1d145704d44d64e175870c67872a054ab4e041e48ebb
 
 # Node.js for the development watcher (scripts/dev-engine.mjs); only its
 # executable is used. Same Debian release as the dev image, so the shared

@@ -14,7 +14,7 @@
  * Everything else is throwaway and private to this run, deleted at the end
  * also after a failure or Ctrl-C:
  * - an installer container with no accounts, keys, or database access,
- *   downloading and verifying both CLIs in a fresh Docker volume. The
+ *   downloading and verifying only the two AI CLIs in a fresh Docker volume. The
  *   engine mounts it read-only, first for offline version checks and
  *   then for the sign-ins;
  * - a 0700 directory in $XDG_RUNTIME_DIR (a tmpfs) or $TMPDIR for the
@@ -459,10 +459,13 @@ async function installClis(state, { id, pins }) {
     [
       ...containerArgs(state, true),
       "--rm",
-      "--entrypoint=/usr/local/libexec/install-ai-clis.sh",
+      "--entrypoint=/usr/local/libexec/install-cli.sh",
       "--no-healthcheck",
       "--env=INSTALL_CODEX_CLI=1",
       "--env=INSTALL_CLAUDE_CLI=1",
+      "--env=INSTALL_OP_CLI=0",
+      "--env=INSTALL_BWS_CLI=0",
+      "--env=INSTALL_BW_CLI=0",
       id,
     ],
     { quiet: true },

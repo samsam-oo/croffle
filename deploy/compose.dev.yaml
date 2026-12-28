@@ -61,9 +61,9 @@
 # is created on the host).
 #
 # `pnpm dev` builds the `dev` target of deploy/engine.Dockerfile once for
-# both services. Before the engine starts, `ai-clis` runs the installer
-# with a separate `croffle-hot_ai-clis` volume. The image includes neither
-# CLI. Set INSTALL_CODEX_CLI or INSTALL_CLAUDE_CLI to 0 in the shell to
+# both services. Before the engine starts, `cli` installs AI and vault CLIs
+# on a separate `croffle-hot_cli` volume. The image includes no vendor CLIs.
+# Set a CLI's INSTALL_*_CLI flag (see .env.example) to 0 in the shell to
 # disable that CLI, even if cached. Never redistribute the volume.
 
 name: croffle-hot
@@ -103,10 +103,10 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  ai-clis:
+  cli:
     extends:
-      file: compose.ai-clis.yaml
-      service: ai-clis
+      file: compose.cli.yaml
+      service: cli
     image: croffle-engine:dev
 
   engine:
@@ -119,7 +119,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      ai-clis:
+      cli:
         condition: service_completed_successfully
     # No arguments: watch, build, and run the engine. `pair [ORIGIN]`: build
     # once and print a device pairing link (see scripts/dev-engine.mjs).
@@ -145,6 +145,7 @@ services:
       CARGO_PROFILE_DEV_DEBUG: "0"
       # Set CROFFLE_GATEWAY_URL to an empty string to disable the phone notification gateway.
       CROFFLE_GATEWAY_URL: ${CROFFLE_GATEWAY_URL-https://gw.croffle.app}
+      CROFFLE_MANAGED_VAULT_CLI: ${CROFFLE_MANAGED_VAULT_CLI:-1}
       # Passed on only when set in the shell that runs Compose.
       # CROFFLE_AI: AI provider for a fresh database (codex or claude).
       # CROFFLE_MCP_ENDPOINTS: exact comma-separated MCP server URLs that
@@ -158,6 +159,7 @@ services:
       # read) needs that same value here, on every start. Never put it in
       # .env.hot or the repository.
       CROFFLE_AI:
+      CROFFLE_VAULT_PROVIDERS:
       CROFFLE_MCP_ENDPOINTS:
       CROFFLE_SECRET_KEY:
       CROFFLE_WEB_PUSH_SUBJECT:
@@ -172,7 +174,7 @@ services:
     # the repository. Writable: ai, ai.secrets, cache, and /tmp only.
     volumes:
       - type: volume
-        source: ai-clis
+        source: cli
         target: /opt/croffle/cli
         read_only: true
         volume:
@@ -281,5 +283,5 @@ networks:
 
 volumes:
   postgres-data: {}
-  ai-clis: {}
+  cli: {}
   browser-profiles: {}

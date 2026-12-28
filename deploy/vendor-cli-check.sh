@@ -1,13 +1,13 @@
 #!/bin/sh
 # Offline check after integrity verification, as the installer's non-root user:
-#   sh vendor-cli-check.sh codex|claude <absolute executable> <version>
+#   sh vendor-cli-check.sh codex|claude|op|bws|bw <absolute executable> <version>
 # With an empty environment and a private throwaway home, check the version,
 # flags, commands and app-server protocol the engine relies on. Only --version,
 # --help and the offline schema generator run: no account or credentials.
 set -eu
 
 if [ "$#" -ne 3 ]; then
-    echo "usage: vendor-cli-check.sh codex|claude <executable> <version>" >&2
+    echo "usage: vendor-cli-check.sh codex|claude|op|bws|bw <executable> <version>" >&2
     exit 2
 fi
 cli=$1
@@ -24,6 +24,8 @@ cd "$home"
 run() {
     env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$home/tmp" \
         CODEX_HOME="$home/profile" CLAUDE_CONFIG_DIR="$home/profile" \
+        OP_CONFIG_DIR="$home/profile" OP_CACHE=false OP_BIOMETRIC_UNLOCK_ENABLED=false \
+        BITWARDENCLI_APPDATA_DIR="$home/profile" \
         DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
         HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
         "$exe" "$@" </dev/null
@@ -49,13 +51,30 @@ offers() { # space-separated args, then patterns
     done
 }
 
-reported=$(run --version 2>&1) || fail "--version failed"
-case " $reported " in
-    *" $version "*) ;;
+# bw may announce profile creation on stderr before printing its version.
+reported=$(run --version 2>/dev/null) || fail "--version failed"
+case "$cli:$reported" in
+    "op:$version" | "bw:$version" | "bws:bws $version") ;;
+    codex:* | claude:*)
+        case " $reported " in
+            *" $version "*) ;;
+            *) fail "--version did not report the pinned version" ;;
+        esac
+        ;;
     *) fail "--version did not report the pinned version" ;;
 esac
 
 case "$cli" in
+    op)
+        offers "inject" "op inject"
+        ;;
+    bws)
+        offers "secret get" "bws secret get" "--output" "json"
+        ;;
+    bw)
+        offers "" "get" "--response" "--nointeraction"
+        offers "get" "username" "password"
+        ;;
     claude)
         offers "" "-p, --print" "--input-format <format>" "--output-format <format>" \
             '"stream-json"' "--include-partial-messages" "--verbose" \
@@ -108,8 +127,5 @@ case "$cli" in
             and (.InitializeCapabilities.properties | has("experimentalApi"))' \
             "$schema/codex_app_server_protocol.v2.schemas.json" >/dev/null ||
             fail "app-server schema lacks required model, thread, turn, steer, additional context, or dynamic tool fields"
-        ;;
-    *)
-        fail "unknown CLI (expected codex or claude)"
         ;;
 esac

@@ -1,10 +1,10 @@
 # Shared by compose.yaml and compose.dev.yaml via extends. Each project
-# supplies its engine image, egress network and ai-clis volume.
+# supplies its engine image, egress network and cli volume.
 services:
-  ai-clis:
+  cli:
     pull_policy: never
     entrypoint:
-      - /usr/local/libexec/install-ai-clis.sh
+      - /usr/local/libexec/install-cli.sh
     healthcheck:
       disable: true
     user: "65532:65532"
@@ -15,10 +15,13 @@ services:
       PATH: /usr/local/bin:/usr/bin:/bin
       INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-1}
       INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-1}
+      INSTALL_OP_CLI: ${INSTALL_OP_CLI:-1}
+      INSTALL_BWS_CLI: ${INSTALL_BWS_CLI:-1}
+      INSTALL_BW_CLI: ${INSTALL_BW_CLI:-1}
     # No credentials, profiles, application data or backend network. The
     # installer stages executables on the volume, not the private tmpfs.
     volumes:
-      - ai-clis:/opt/croffle/cli
+      - cli:/opt/croffle/cli
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=64m,uid=65532,gid=65532,mode=0700
     networks:

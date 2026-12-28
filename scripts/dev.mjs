@@ -13,7 +13,7 @@
 // `pnpm dev` running it runs the engine's CLI in that container; otherwise it
 // starts the database and builds and runs the CLI in a one-off container.
 // Either way it never retries, so each run creates at most one link, and
-// never runs the AI CLI installer or builds or starts the browser.
+// never runs the CLI installer or builds or starts the browser.
 //
 // Compose settings of the shell never apply: the project, env file, and
 // compose file are always passed explicitly, and COMPOSE_* variables and the
@@ -414,7 +414,7 @@ async function dev() {
   // Build the shared dev image before running its one-shot installer.
   await compose('build', 'engine');
   if (stopping) return;
-  await compose('run', '--rm', '-T', '--no-deps', 'ai-clis');
+  await compose('run', '--rm', '-T', '--no-deps', 'cli');
   if (stopping) return;
   // Attached: SIGINT stops only the engine. --no-deps leaves the database
   // running and avoids a second installer run.

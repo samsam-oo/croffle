@@ -117,7 +117,7 @@ verify() {
 	(cd "$dir" && find . -type f ! -path ./SHA256SUMS -print) | sed 's|^\./||' | LC_ALL=C sort >"$present"
 	cmp -s "$listed" "$present" || fail 'the bundle has files that SHA256SUMS does not list'
 
-	for required in croffle SOURCE VERSION deploy/compose.yaml deploy/compose.ai-clis.yaml \
+	for required in croffle SOURCE VERSION deploy/compose.yaml deploy/compose.cli.yaml \
 		$image_archives \
 		LICENSES/AGPL-3.0-or-later.txt LICENSES/Apache-2.0.txt; do
 		grep -Fqx "$required" "$listed" || fail "required file missing: $required"
@@ -153,11 +153,14 @@ CROFFLE_PROXY_KEY=$(random_hex)
 # trusted internal interface and run: croffle-compose up -d
 CROFFLE_BIND_ADDR=127.0.0.1
 CROFFLE_ALLOW_PUBLIC=0
-# The engine image includes neither CLI. Keep both downloads off at
-# Compose startup; AI sign-in and replies are unavailable on this VM.
+# Keep this VM offline at Compose startup. The image includes no vendor
+# CLIs, so AI sign-in, AI replies and managed vault CLIs are unavailable.
 CROFFLE_AI=
 INSTALL_CODEX_CLI=0
 INSTALL_CLAUDE_CLI=0
+INSTALL_OP_CLI=0
+INSTALL_BWS_CLI=0
+INSTALL_BW_CLI=0
 EOF
 	chmod 0600 "$tmp"
 	mv -f "$tmp" "$env_file"
@@ -230,6 +233,7 @@ EOF
 	# Shell variables override --env-file. Use only the verified images and
 	# the VM's download policy at first boot.
 	unset CROFFLE_ENGINE_IMAGE INSTALL_CODEX_CLI INSTALL_CLAUDE_CLI
+	unset INSTALL_OP_CLI INSTALL_BWS_CLI INSTALL_BW_CLI
 	/usr/local/sbin/croffle-compose up --detach --no-build --pull never
 }
 

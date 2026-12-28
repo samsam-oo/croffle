@@ -133,7 +133,7 @@ make_artifacts() {
 		printf 'fake %s image archive\n' "$name" >"$dir/images/$name.tar"
 	done
 	printf 'name: croffle\n' >"$dir/deploy/compose.yaml"
-	printf 'services: {}\n' >"$dir/deploy/compose.ai-clis.yaml"
+	printf 'services: {}\n' >"$dir/deploy/compose.cli.yaml"
 	printf 'http://:8080 {}\n' >"$dir/deploy/caddy/Caddyfile"
 	printf '#!/bin/sh\n' >"$dir/deploy/postgres/initdb/10-role.sh"
 	printf 'AGPL text\n' >"$dir/LICENSES/AGPL-3.0-or-later.txt"
@@ -182,7 +182,7 @@ seed_fails 'seed: symlink in artifacts refused' 'symbolic link' "$work/a-link"
 make_artifacts "$work/a-missing"
 rm "$work/a-missing/VERSION"
 seed_fails 'seed: missing required file refused' 'required file missing: VERSION' "$work/a-missing"
-for required in images/engine.tar images/postgres.tar images/caddy.tar deploy/compose.ai-clis.yaml; do
+for required in images/engine.tar images/postgres.tar images/caddy.tar deploy/compose.cli.yaml; do
 	make_artifacts "$work/a-offline"
 	rm "$work/a-offline/$required"
 	seed_fails "seed: offline startup requires $required" "required file missing: $required" "$work/a-offline"

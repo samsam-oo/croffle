@@ -1,27 +1,34 @@
 #!/bin/sh
-# Compose's one-shot, non-root writer of the AI CLI volume. Only bin/ is on
-# the engine's PATH. The optional volume root is for the offline tests.
+# Compose's one-shot, non-root writer of the CLI volume. Only bin/ is on the
+# engine's PATH; vault/bin/ is for absolute paths in the provider allowlist.
+# The optional volume root is for the offline tests.
 set -eu
 umask 077
 export LC_ALL=C
 
 if [ "$#" -gt 1 ]; then
-    echo 'usage: install-ai-clis.sh [cache-directory]' >&2
+    echo 'usage: install-cli.sh [cache-directory]' >&2
     exit 2
 fi
 checker=$(realpath "$(dirname "$0")/vendor-cli-check.sh")
 cache=${1:-/opt/croffle/cli}
+[ ! -L "$cache" ]
 install -d -m 0755 -- "$cache"
-cd "$cache"
+CDPATH='' cd -- "$cache"
 # A second Compose invocation must not remove another installer's staging
 # tree. Lock the mount itself so a crash cannot leave a stale lock file.
 exec 9<.
 flock 9
-if [ -L bin ] || [ ! -d bin ]; then
-    rm -f bin
-    mkdir -m 0755 bin
+
+# These directories contain only published links, never cached releases.
+# Start empty so disabled, broken or interrupted installs cannot leave a
+# stale executable visible, and never follow links left in the cache.
+if [ -L vault ] || [ ! -d vault ]; then
+    rm -f vault
 fi
-find bin -mindepth 1 -maxdepth 1 ! \( -type l \( -name codex -o -name claude \) \) -exec rm -rf -- {} +
+install -d -m 0755 vault
+rm -rf bin vault/bin
+mkdir -m 0755 bin vault/bin
 
 fetch() { # official URL, destination, optional seconds and bytes for large assets
     curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
@@ -102,6 +109,23 @@ install_claude() {
     chmod 0755 "$package/claude"
 }
 
+install_vault() {
+    case "$cli" in
+        op) url="https://cache.agilebits.com/dist/1P/op2/pkg/v$version/op_linux_${target}_v$version.zip" ;;
+        bws) url="https://github.com/bitwarden/sdk-sm/releases/download/bws-v$version/bws-$target-$version.zip" ;;
+        bw) url="https://github.com/bitwarden/clients/releases/download/cli-v$version/bw-oss-$target-$version.zip" ;;
+    esac
+    archive="$work/$cli.zip"
+    fetch "$url" "$archive" 180 67108864
+    verify_sha256 "$archive" "$pin"
+    # Require one exact root member. Stream only its contents to a new
+    # regular file, never archive paths, permissions, links or extra files.
+    members=$(unzip -Z1 "$archive" "$cli")
+    [ "$members" = "$cli" ]
+    (ulimit -f 524288; unzip -p "$archive" "$cli" </dev/null) >"$package/$cli"
+    chmod 0755 "$package/$cli"
+}
+
 # Only this installer can write the volume. Keep a receipt from the verified
 # installation: bind it to the release and trust pin and inventory the entire
 # package, not just its entrypoint. Recompute rather than accepting paths or
@@ -115,7 +139,7 @@ receipt() (
 )
 
 cached() {
-    [ -d "$cli" ] && [ ! -L "$cli" ] &&
+    [ -d "$cli" ] && [ ! -L "$cli" ] && [ "$(stat -c %a "$cli")" = 755 ] &&
         [ -d "$cli/package" ] && [ ! -L "$cli/package" ] &&
         [ -f "$cli/verified" ] && [ ! -L "$cli/verified" ] &&
         receipt "$cli" >"$work/current" && cmp -s "$cli/verified" "$work/current"
@@ -129,7 +153,7 @@ install_one() {
     rm -rf "$work"
     trap 'rm -rf "$work"' EXIT
     case "$enabled" in
-        0) rm -f "bin/$cli"; return ;;
+        0) return ;;
         1) ;;
         *) echo "$cli: install flag must be 0 or 1" >&2; exit 1 ;;
     esac
@@ -138,28 +162,41 @@ install_one() {
         codex:arm64) target=aarch64-unknown-linux-musl; pin=${CODEX_CLI_SHA256_ARM64:-} ;;
         claude:amd64) target=linux-x64 ;;
         claude:arm64) target=linux-arm64 ;;
+        op:amd64) target=amd64; pin=${OP_CLI_SHA256_AMD64:-} ;;
+        op:arm64) target=arm64; pin=${OP_CLI_SHA256_ARM64:-} ;;
+        bws:amd64) target=x86_64-unknown-linux-gnu; pin=${BWS_CLI_SHA256_AMD64:-} ;;
+        bws:arm64) target=aarch64-unknown-linux-gnu; pin=${BWS_CLI_SHA256_ARM64:-} ;;
+        bw:amd64) target=linux; pin=${BW_CLI_SHA256_AMD64:-} ;;
+        bw:arm64) target=linux-arm64; pin=${BW_CLI_SHA256_ARM64:-} ;;
         *) echo "$cli: only amd64 and arm64 are supported" >&2; exit 1 ;;
     esac
     jq -en --arg v "$version" '$v | test("\\A[0-9]+\\.[0-9]+\\.[0-9]+\\z")' >/dev/null
-    if [ "$cli" = codex ]; then
-        jq -en --arg sha "$pin" '$sha | test("\\A[0-9a-f]{64}\\z")' >/dev/null
-        entry=bin/codex
-    else
+    if [ "$cli" = claude ]; then
         pin=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
-        entry=claude
+    else
+        jq -en --arg sha "$pin" '$sha | test("\\A[0-9a-f]{64}\\z")' >/dev/null
     fi
+    entry=$cli
+    case "$cli" in
+        codex) entry=bin/codex; bin=bin; parent=.. ;;
+        claude) bin=bin; parent=.. ;;
+        *) bin=vault/bin; parent=../.. ;;
+    esac
 
     mkdir "$work"
     if cached; then
         echo "$cli $version: using cached release"
         release="$PWD/$cli"
     else
-        rm -f "bin/$cli"
         echo "$cli $version: downloading official release"
         release="$work/release"
         package="$release/package"
         mkdir -m 0755 "$release" "$package"
-        if [ "$cli" = codex ]; then install_codex; else install_claude; fi
+        case "$cli" in
+            codex) install_codex ;;
+            claude) install_claude ;;
+            *) install_vault ;;
+        esac
         receipt "$release" >"$release/verified"
     fi
     exe="$release/package/$entry"
@@ -175,21 +212,27 @@ install_one() {
         rm -rf "$cli"
         mv -T "$release" "$cli"
     fi
-    ln -s "../$cli/package/$entry" "$work/link"
-    mv -Tf "$work/link" "bin/$cli"
+    ln -s "$parent/$cli/package/$entry" "$work/link"
+    mv -Tf "$work/link" "$bin/$cli"
 }
 
 # Keep errexit active throughout each provider (calling a shell function in
 # an if/|| condition would disable it). A failed download or check must not
-# prevent the other provider or the engine from starting.
-install_one codex "${INSTALL_CODEX_CLI-1}" "${CODEX_CLI_VERSION:-}" &
-codex_pid=$!
-install_one claude "${INSTALL_CLAUDE_CLI-1}" "${CLAUDE_CLI_VERSION:-}" &
-claude_pid=$!
-for provider in codex claude; do
-    if [ "$provider" = codex ]; then pid=$codex_pid; else pid=$claude_pid; fi
-    if ! wait "$pid"; then
-        rm -f "bin/$provider"
+# prevent the other providers or the engine from starting.
+launch() {
+    install_one "$@" &
+    jobs="$jobs $!:$1"
+}
+
+jobs=
+launch codex "${INSTALL_CODEX_CLI-1}" "${CODEX_CLI_VERSION:-}"
+launch claude "${INSTALL_CLAUDE_CLI-1}" "${CLAUDE_CLI_VERSION:-}"
+launch op "${INSTALL_OP_CLI-1}" "${OP_CLI_VERSION:-}"
+launch bws "${INSTALL_BWS_CLI-1}" "${BWS_CLI_VERSION:-}"
+launch bw "${INSTALL_BW_CLI-1}" "${BW_CLI_VERSION:-}"
+for job in $jobs; do
+    if ! wait "${job%:*}"; then
+        provider=${job#*:}
         echo "warning: $provider installation or verification failed; continuing without $provider" >&2
     fi
 done

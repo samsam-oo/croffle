@@ -29,11 +29,18 @@ while [ "$#" -gt 0 ]; do
 done
 echo "$url" >>"$FIXTURES/requests"
 releases=https://downloads.claude.ai/claude-code-releases/$CLAUDE_CLI_VERSION
+case $TARGETARCH in
+    amd64) bw_platform=linux ;;
+    arm64) bw_platform=linux-arm64 ;;
+esac
 case $url in
     "https://github.com/openai/codex/releases/download/rust-v$CODEX_CLI_VERSION/codex-package-$TARGET.tar.gz") file=codex.tar.gz ;;
     https://downloads.claude.ai/keys/claude-code.asc) file=signer ;;
     "$releases/manifest.json"|"$releases/manifest.json.sig") file=${url##*/} ;;
     "$releases/$PLATFORM/claude") file=claude ;;
+    "https://cache.agilebits.com/dist/1P/op2/pkg/v$OP_CLI_VERSION/op_linux_${TARGETARCH}_v$OP_CLI_VERSION.zip") file=op.zip ;;
+    "https://github.com/bitwarden/sdk-sm/releases/download/bws-v$BWS_CLI_VERSION/bws-${TARGET%%-*}-unknown-linux-gnu-$BWS_CLI_VERSION.zip") file=bws.zip ;;
+    "https://github.com/bitwarden/clients/releases/download/cli-v$BW_CLI_VERSION/bw-oss-$bw_platform-$BW_CLI_VERSION.zip") file=bw.zip ;;
     *) exit 22 ;;
 esac
 if [ -f "$FIXTURES/$file.partial" ]; then
@@ -140,6 +147,43 @@ CLAUDE
     cp "$work/manifest.json" "$work/manifest.json.sig"
 }
 
+vault_release() { # command, reported version, optional incompatible help
+    printf '#!/bin/sh\ncli=%s\nversion=%s\n' "$1" "$2" >"$work/$1"
+    cat >>"$work/$1" <<'VAULT'
+case "$cli $*" in
+    'op --version'|'bw --version') echo "$version" ;;
+    'bws --version') echo "bws $version" ;;
+    'op inject --help') echo 'op inject' ;;
+    'bws secret get --help') echo 'bws secret get --output json' ;;
+    'bw --help') echo 'get --response --nointeraction' ;;
+    'bw get --help') echo 'get password username' ;;
+    *) exit 1 ;;
+esac
+VAULT
+    if [ "${3:-}" = incompatible ]; then
+        sed -i '/--help/s/echo .*/echo unsupported ;;/' "$work/$1"
+    fi
+    chmod +x "$work/$1"
+    if [ "$1" = op ]; then
+        echo signature >"$work/op.sig"
+        python3 -m zipfile -c "$work/op.zip" "$work/op" "$work/op.sig"
+    else
+        python3 -m zipfile -c "$work/$1.zip" "$work/$1"
+    fi
+}
+
+check_vault() { # command, expected version or -
+    [ ! -e "$cache/bin/$1" ] && [ ! -L "$cache/bin/$1" ] || fail "$1 on AI PATH"
+    exe=$cache/vault/bin/$1
+    if [ "$2" = - ]; then
+        [ ! -e "$exe" ] && [ ! -L "$exe" ] || fail "$1 still exposed"
+    else
+        expected=$2
+        if [ "$1" = bws ]; then expected="bws $2"; fi
+        [ "$("$exe" --version)" = "$expected" ] || fail "wrong or missing $1"
+    fi
+}
+
 # Assert what the engine can execute after each successful one-shot exit,
 # including absence of stale or partially installed versions on failure.
 run() { # scenario, expected codex version or -, expected claude version or -, optional env
@@ -151,7 +195,14 @@ run() { # scenario, expected codex version or -, expected claude version or -, o
     env -i PATH="$work/bin:/usr/bin:/bin" LC_ALL=C HOME="$work/home" TMPDIR="$work/tmp" \
         FIXTURES="$work" TARGET="$target" PLATFORM="$platform" TARGETARCH="$arch" \
         CODEX_CLI_VERSION="$codex" "CODEX_CLI_SHA256_$suffix=$digest" CLAUDE_CLI_VERSION="$claude" \
-        "$@" sh "$deploy/install-ai-clis.sh" "$cache" >"$work/log" 2>&1 || fail 'nonzero installer exit'
+        OP_CLI_VERSION="$op" "OP_CLI_SHA256_$suffix=$op_digest" \
+        BWS_CLI_VERSION="$bws" "BWS_CLI_SHA256_$suffix=$bws_digest" \
+        BW_CLI_VERSION="$bw" "BW_CLI_SHA256_$suffix=$bw_digest" \
+        "$@" sh "$deploy/install-cli.sh" "$cache" >"$work/log" 2>&1 || fail 'nonzero installer exit'
+    check_vault op "${want_op:-$op}"
+    check_vault bws "${want_bws:-$bws}"
+    check_vault bw "${want_bw:-$bw}"
+    [ ! -e "$cache/vault/bin/op.sig" ] || fail 'exposed extra archive member'
     if [ "$want_codex" = - ]; then
         [ ! -x "$cache/bin/codex" ] || fail 'Codex still exposed'
     else
@@ -173,6 +224,13 @@ signer=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
 echo "$signer" >"$work/signer"
 codex_release 0.179.0
 claude_release 2.1.352
+op=2.44.0 bws=2.1.0 bw=2026.11.2
+vault_release op "$op"
+vault_release bws "$bws"
+vault_release bw "$bw"
+op_digest=$(sha "$work/op.zip")
+bws_digest=$(sha "$work/bws.zip")
+bw_digest=$(sha "$work/bw.zip")
 run 'first start' "$codex" "$claude"
 run 'cached start' "$codex" "$claude"
 no_downloads
@@ -182,6 +240,51 @@ run 'disable both' - - INSTALL_CODEX_CLI=0 INSTALL_CLAUDE_CLI=0
 no_downloads
 run 'disable only Claude' "$codex" - INSTALL_CLAUDE_CLI=0
 run 're-enable both' "$codex" "$claude"
+
+want_op=- want_bws=- want_bw=- run 'disable cached vault CLIs' "$codex" "$claude" \
+    INSTALL_OP_CLI=0 INSTALL_BWS_CLI=0 INSTALL_BW_CLI=0
+no_downloads
+want_bw=- run 're-enable only op and bws' "$codex" "$claude" INSTALL_BW_CLI=0
+want_op=- run 'disable only op' "$codex" "$claude" INSTALL_OP_CLI=0
+want_bws=- run 'disable only bws' "$codex" "$claude" INSTALL_BWS_CLI=0
+run 're-enable all vault CLIs' "$codex" "$claude"
+no_downloads
+
+# The executables still report the pinned versions. Neither a damaged receipt
+# nor an altered binary may survive an unsuccessful repair.
+echo malformed >"$cache/op/verified"
+printf '\n# corrupt\n' >>"$cache/vault/bin/bws"
+mv "$work/op.zip" "$work/op.offline"
+touch "$work/bws.zip.partial"
+want_op=- want_bws=- run 'missing op and interrupted bws' "$codex" "$claude"
+mv "$work/op.offline" "$work/op.zip"
+rm "$work/bws.zip.partial"
+run 'repair vault cache' "$codex" "$claude"
+cmp "$work/bws" "$cache/vault/bin/bws" || fail 'corrupt bws retained'
+
+# Even a valid executable at an old version must disappear on failed upgrade.
+bw=2026.11.3
+vault_release bw "$bw"
+bw_digest=$(sha "$work/bw.zip")
+mv "$work/bw.zip" "$work/bw.good"
+cp "$work/bw.good" "$work/bw.zip"
+echo altered >>"$work/bw.zip"
+want_bw=- run 'wrong bw archive checksum' "$codex" "$claude"
+mv "$work/bw.good" "$work/bw.zip"
+run 'retry bw upgrade' "$codex" "$claude"
+
+# Integrity alone isn't sufficient: the executable must support the commands
+# used by the engine, and the reported version must match the pin.
+for tool in op bws bw; do mv "$work/$tool.zip" "$work/$tool.good"; done
+vault_release op "$op" incompatible
+vault_release bws "$bws" incompatible
+vault_release bw "$bw" incompatible
+want_op=- want_bws=- want_bw=- run 'incompatible vault CLIs' "$codex" "$claude" \
+    "OP_CLI_SHA256_AMD64=$(sha "$work/op.zip")" "BWS_CLI_SHA256_AMD64=$(sha "$work/bws.zip")" \
+    "BW_CLI_SHA256_AMD64=$(sha "$work/bw.zip")"
+for tool in op bws bw; do mv "$work/$tool.good" "$work/$tool.zip"; done
+want_op=- run 'unexpected op version' "$codex" "$claude" OP_CLI_VERSION=2.44.1
+run 'restore vault pins' "$codex" "$claude"
 
 # Damage that does not change --version or the help text must still be caught.
 printf '\n# corrupt\n' >>"$rg"
@@ -224,3 +327,6 @@ codex_release "$codex"
 claude_release "$claude"
 run 'same versions on arm64' "$codex" "$claude"
 grep -q "$target" "$work/requests" && grep -q "$platform" "$work/requests" || fail 'wrong architecture reused'
+for asset in op_linux_arm64 bws-aarch64 bw-oss-linux-arm64; do
+    grep -q "$asset" "$work/requests" || fail "$asset not requested"
+done

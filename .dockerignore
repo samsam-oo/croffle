@@ -14,7 +14,7 @@
 !pnpm-lock.yaml
 !pnpm-workspace.yaml
 !web/
-!deploy/install-ai-clis.sh
+!deploy/install-cli.sh
 !deploy/vendor-cli-check.sh
 !deploy/browser/
 
