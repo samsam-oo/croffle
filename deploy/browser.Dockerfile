@@ -113,9 +113,12 @@ EOF
 
 # Docker copies the owner and mode of /cache/croffle-browser and of the
 # profile directory into a fresh named volume mounted there.
+# CROFFLE_BROWSER_PLATFORM is the desktop the browser presents to sites:
+# linux, windows, or macos. Chromium does not start with another value.
 ENV HOME=/home/croffle \
     CROFFLE_AGENT_BROWSER=/usr/local/bin/agent-browser \
     CROFFLE_BROWSER_PROFILES=/var/lib/croffle-node/profiles \
+    CROFFLE_BROWSER_PLATFORM=linux \
     AGENT_BROWSER_EXECUTABLE_PATH=/usr/local/bin/croffle-chromium
 
 USER 65532:65532

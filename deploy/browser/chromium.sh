@@ -10,9 +10,15 @@ for arg do
 	[ "$arg" = --no-sandbox ] || set -- "$@" "$arg"
 done
 
+# CROFFLE_BROWSER_PLATFORM names the desktop the browser presents, linux in
+# the image. Here it sets Chromium's reduced user agent, so that already the
+# first request has it and none says "Headless". croffle-browser sets the
+# matching navigator.platform and client hints on the running browser
+# (node/src/mcp/browser/identity.rs). Empty leaves Chromium as it is.
 chromium=/usr/lib/chromium/chromium
-case ${CROFFLE_BROWSER_PLATFORM:-linux} in
-	linux) exec "$chromium" "$@" ;;
+case ${CROFFLE_BROWSER_PLATFORM-} in
+	'') exec "$chromium" "$@" ;;
+	linux) platform='X11; Linux x86_64' ;;
 	windows) platform='Windows NT 10.0; Win64; x64' ;;
 	macos) platform='Macintosh; Intel Mac OS X 10_15_7' ;;
 	*)
@@ -21,7 +27,7 @@ case ${CROFFLE_BROWSER_PLATFORM:-linux} in
 		;;
 esac
 
-# Keep version queries native. For launches, use Chrome's reduced desktop UA.
+# Keep version queries native.
 case ${1-} in
 	--version|--product-version) exec "$chromium" "$@" ;;
 esac

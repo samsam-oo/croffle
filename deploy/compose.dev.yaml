@@ -258,8 +258,8 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  # Everything else, including the sandbox, the profiles, and `browser` as the
-  # only network, comes from the extended service.
+  # Everything else, including the sandbox, the profiles, `browser` as the only
+  # network, and CROFFLE_BROWSER_PLATFORM, comes from the extended service.
   browser:
     extends:
       file: compose.browser.yaml

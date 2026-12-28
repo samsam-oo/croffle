@@ -14,11 +14,20 @@ use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 use url::Url;
 
-use super::{Browser, FAILED, web_url};
+use super::page::escaped;
+use super::{Browser, DIALOG, FAILED, dialog, web_url};
+use crate::wire::MAX_TEXT as MAX_MESSAGE;
 
 const FORM: &str = include_str!("form.js");
 const WORLD: &str = "croffle-private-form";
 const MAX_REPLY: usize = 128 * 1024;
+/// Time for Chrome to name the document of a tab and, for a form, to give
+/// the isolated world. It does not answer at all while a dialog is open.
+const ANSWER: Duration = Duration::from_secs(2);
+/// Time for a direct fill, which the page's own handlers can hold up with a
+/// dialog, and for a private POST, whose request ends after 12 seconds.
+const FILL: Duration = Duration::from_secs(5);
+const POST: Duration = Duration::from_secs(15);
 
 /// Validate independently of the engine. Borrow rather than copying the
 /// secret-bearing tree into a debuggable action or a CLI command.
@@ -103,9 +112,14 @@ impl Review {
 
     #[cfg(test)]
     pub(super) fn fixture() -> Self {
+        Self::fixture_on("abcdef0123456789abcdef0123456789")
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_on(target: &str) -> Self {
         Self {
             binding: "b".repeat(32),
-            target: "abcdef0123456789abcdef0123456789".into(),
+            target: target.into(),
             loader: "document".into(),
             signature: "form".into(),
             created: Instant::now(),
@@ -114,59 +128,6 @@ impl Review {
 }
 
 impl Browser {
-    pub(super) async fn snapshot(
-        &self,
-        bot: i64,
-        forms: bool,
-        review: &mut Option<Review>,
-        guarded: Option<bool>,
-    ) -> Result<String, &'static str> {
-        let mut commands = vec![json!(["snapshot", "-i"])];
-        if forms {
-            commands.extend([json!(["tab", "list"]), json!(["get", "cdp-url"])]);
-        }
-        let answers = self.batch(bot, &commands, 1).await?;
-        let page = super::guard::snapshot(&answers[0], guarded);
-        let nonempty = |value: &Value| value.as_array().is_some_and(|fields| !fields.is_empty());
-        // An unsupported page or a missing debugger never prevents an
-        // ordinary snapshot. Include only metadata from this very URL.
-        if let [snapshot, tabs, endpoint] = answers.as_slice()
-            && let Some(active) = Active::from_cli(tabs, endpoint)
-            && snapshot["origin"] == active.url.as_str()
-            && let Ok(Ok((mut result, loader))) =
-                timeout(Duration::from_secs(2), active.invoke(None)).await
-            && (nonempty(&result["targets"]) || nonempty(&result["direct"]))
-            && let Value::String(signature) = result["signature"].take()
-            && let Value::String(binding) = result["binding"].take()
-        {
-            #[derive(Serialize)]
-            struct Header<'a> {
-                origin: String,
-                binding: &'a str,
-                targets: &'a Value,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                direct: Option<&'a Value>,
-            }
-            let header = serde_json::to_string(&Header {
-                origin: active.url.origin().ascii_serialization(),
-                binding: &binding,
-                targets: &result["targets"],
-                direct: result.get("direct").filter(|fields| nonempty(fields)),
-            })
-            .map_err(|_| FAILED)?;
-            let snapshot = format!("Croffle-private-form/1 {header}\n{page}");
-            *review = Some(Review {
-                binding,
-                target: active.target.to_owned(),
-                loader,
-                signature,
-                created: Instant::now(),
-            });
-            return Ok(snapshot);
-        }
-        Ok(page)
-    }
-
     /// Identify the current top-level document without running a script,
     /// including after navigation to a page ineligible for private forms.
     pub(super) async fn active_loader(&self, bot: i64) -> Result<(String, String), &'static str> {
@@ -176,9 +137,19 @@ impl Browser {
         Ok((active.target.to_owned(), loader))
     }
 
+    /// The answers that name the active tab and Chrome's endpoint. An open
+    /// dialog is an error: Chrome would not answer anything about its page.
     async fn active_tab(&self, bot: i64) -> Result<Vec<Value>, &'static str> {
-        let commands = [json!(["tab", "list"]), json!(["get", "cdp-url"])];
-        self.batch(bot, &commands, 2).await
+        let commands = [
+            json!(["tab", "list"]),
+            json!(["get", "cdp-url"]),
+            json!(["dialog", "status"]),
+        ];
+        let answers = self.batch(bot, &commands, 2).await?;
+        if answers.get(2).and_then(dialog).is_some() {
+            return Err(DIALOG);
+        }
+        Ok(answers)
     }
 
     pub(super) async fn submit(
@@ -198,6 +169,79 @@ impl Browser {
         }
         Ok(())
     }
+}
+
+/// The header line of the private form targets on the page of a snapshot, and
+/// the review that binds one operation to them. `document` is the one the
+/// snapshot shows, unless the guard limited it. An unsupported page or a
+/// missing debugger never prevents an ordinary snapshot. Include only
+/// metadata from this very URL.
+pub(super) async fn review(
+    snapshot: &Value,
+    tabs: &Value,
+    endpoint: &Value,
+    document: Option<&str>,
+) -> Option<(String, Review)> {
+    let nonempty = |value: &Value| value.as_array().is_some_and(|fields| !fields.is_empty());
+    let active = Active::from_cli(tabs, endpoint)?;
+    if snapshot["origin"] != active.url.as_str() {
+        return None;
+    }
+    let (mut result, loader) = timeout(ANSWER, active.invoke(None)).await.ok()?.ok()?;
+    if document.is_some_and(|document| document != loader)
+        || !(nonempty(&result["targets"]) || nonempty(&result["direct"]))
+    {
+        return None;
+    }
+    let (Value::String(signature), Value::String(binding)) =
+        (result["signature"].take(), result["binding"].take())
+    else {
+        return None;
+    };
+    #[derive(Serialize)]
+    struct Header<'a> {
+        origin: String,
+        binding: &'a str,
+        targets: &'a Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        direct: Option<&'a Value>,
+    }
+    let header = serde_json::to_string(&Header {
+        origin: active.url.origin().ascii_serialization(),
+        binding: &binding,
+        targets: &result["targets"],
+        direct: result.get("direct").filter(|fields| nonempty(fields)),
+    })
+    .ok()?;
+    let header = format!("Croffle-private-form/1 {header}\n");
+    // The header is all or nothing, and leaves the page at least half of the
+    // response. 32 targets of each kind with the longest names fit.
+    if escaped(&header) > MAX_MESSAGE / 2 {
+        return None;
+    }
+    let review = Review {
+        binding,
+        target: active.target.to_owned(),
+        loader,
+        signature,
+        created: Instant::now(),
+    };
+    Some((header, review))
+}
+
+/// The target and loader of the active document, when it is the one whose
+/// URL a snapshot names. Runs no script.
+pub(super) async fn document(
+    snapshot: &Value,
+    tabs: &Value,
+    endpoint: &Value,
+) -> Option<(String, String)> {
+    let active = Active::from_cli(tabs, endpoint)?;
+    if snapshot["origin"] != active.url.as_str() {
+        return None;
+    }
+    let (_, _, loader) = active.connect().await.ok()?;
+    Some((active.target.to_owned(), loader))
 }
 
 /// Never discover targets over the network or pick a tab by matching URL.
@@ -237,7 +281,12 @@ impl<'a> Active<'a> {
         })
     }
 
+    /// The connection to the page, and its frame and loader.
     async fn connect(&self) -> Result<(Page, String, String), &'static str> {
+        timeout(ANSWER, self.open()).await.map_err(|_| FAILED)?
+    }
+
+    async fn open(&self) -> Result<(Page, String, String), &'static str> {
         // Directly address the active page on Chrome's *existing* ephemeral
         // loopback listener. No redirects, name resolution or port forwarding.
         let address = format!("ws://127.0.0.1:{}/devtools/page/{}", self.port, self.target);
@@ -278,52 +327,13 @@ impl<'a> Active<'a> {
         &self,
         submission: Option<(&Review, &Value)>,
     ) -> Result<(Value, String), &'static str> {
-        if self.url.scheme() != "https" {
-            return Err(FAILED);
-        }
-        let (mut page, frame_id, loader) = self.connect().await?;
-        if submission.is_some_and(|(review, _)| review.loader != loader) {
-            return Err(FAILED);
-        }
-        let origin = self.url.origin().ascii_serialization();
-        page.command(2, "Runtime.enable", json!({})).await?;
-        let created = page
-            .command(
-                3,
-                "Page.createIsolatedWorld",
-                json!({
-                    "frameId": frame_id, "worldName": WORLD
-                }),
-            )
-            .await?;
-        // Numeric context IDs can be reused across navigations. Bind the
-        // call to this exact world and fail closed on a document switch.
-        let context = page.world.take().ok_or(FAILED)?;
-        if context["id"] != created["executionContextId"]
-            || context["auxData"]["frameId"] != frame_id
-        {
-            return Err(FAILED);
-        }
-        let unique = context["uniqueId"].as_str().ok_or(FAILED)?;
-        // The tab could have navigated between getFrameTree and creation
-        // of the isolated context. Bind both ends of that interval.
-        let current = page.command(4, "Page.getFrameTree", json!({})).await?;
-        let current = &current["frameTree"]["frame"];
-        if current["id"] != frame_id
-            || current["loaderId"] != loader
-            || current["securityOrigin"] != origin
-        {
-            return Err(FAILED);
-        }
         let direct = submission.is_some_and(|(review, inputs)| review.direct(inputs));
-        if submission.is_some() && !direct {
-            // A worker may claim the client even after a synchronous check
-            // of navigator.serviceWorker.controller. Bypass at dispatch too.
-            page.command(5, "Network.setBypassServiceWorker", json!({"bypass": true}))
-                .await?;
-        }
+        let (mut page, unique, loader) = timeout(ANSWER, self.world(submission, direct))
+            .await
+            .map_err(|_| FAILED)??;
+        let origin = self.url.origin().ascii_serialization();
         let call = Invocation {
-            unique_context_id: unique,
+            unique_context_id: &unique,
             function_declaration: FORM,
             arguments: Arguments(
                 Argument {
@@ -351,7 +361,9 @@ impl<'a> Active<'a> {
             return_by_value: true,
             silent: true,
         };
-        let mut answer = page.command(6, "Runtime.callFunctionOn", call).await?;
+        let limit = if direct { FILL } else { POST };
+        let call = page.command(6, "Runtime.callFunctionOn", call);
+        let mut answer = timeout(limit, call).await.map_err(|_| FAILED)??;
         if answer.get("exceptionDetails").is_some() {
             return Err(FAILED);
         }
@@ -360,6 +372,60 @@ impl<'a> Active<'a> {
             .map(Value::take)
             .ok_or(FAILED)?;
         Ok((value, loader))
+    }
+
+    /// The connection to the page, its isolated world, and its loader.
+    async fn world(
+        &self,
+        submission: Option<(&Review, &Value)>,
+        direct: bool,
+    ) -> Result<(Page, String, String), &'static str> {
+        if self.url.scheme() != "https" {
+            return Err(FAILED);
+        }
+        let (mut page, frame_id, loader) = self.connect().await?;
+        if submission.is_some_and(|(review, _)| review.loader != loader) {
+            return Err(FAILED);
+        }
+        let origin = self.url.origin().ascii_serialization();
+        page.command(2, "Runtime.enable", json!({})).await?;
+        let created = page
+            .command(
+                3,
+                "Page.createIsolatedWorld",
+                json!({
+                    "frameId": frame_id, "worldName": WORLD
+                }),
+            )
+            .await?;
+        // Numeric context IDs can be reused across navigations. Bind the
+        // call to this exact world and fail closed on a document switch.
+        let mut context = page.world.take().ok_or(FAILED)?;
+        if context["id"] != created["executionContextId"]
+            || context["auxData"]["frameId"] != frame_id
+        {
+            return Err(FAILED);
+        }
+        let Value::String(unique) = context["uniqueId"].take() else {
+            return Err(FAILED);
+        };
+        // The tab could have navigated between getFrameTree and creation
+        // of the isolated context. Bind both ends of that interval.
+        let current = page.command(4, "Page.getFrameTree", json!({})).await?;
+        let current = &current["frameTree"]["frame"];
+        if current["id"] != frame_id
+            || current["loaderId"] != loader
+            || current["securityOrigin"] != origin
+        {
+            return Err(FAILED);
+        }
+        if submission.is_some() && !direct {
+            // A worker may claim the client even after a synchronous check
+            // of navigator.serviceWorker.controller. Bypass at dispatch too.
+            page.command(5, "Network.setBypassServiceWorker", json!({"bypass": true}))
+                .await?;
+        }
+        Ok((page, unique, loader))
     }
 }
 

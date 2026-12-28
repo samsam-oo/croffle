@@ -33,7 +33,8 @@
 //! also answers a private form operation, never offered on the node link.
 //!
 //! Tool text is limited to 12 KiB and the whole response to 32 KiB; error
-//! messages are fixed strings. Only a successful `computer_observe` capture
+//! messages are fixed strings. The `browser` actions `snapshot`, `read`, and
+//! `observe` answer in pages of at most 20 KiB that are never clipped. Only a successful `computer_observe` capture
 //! (`screenshot`, `get_window_state` unless asked for the tree alone, or
 //! `zoom`) and the `browser` actions `frame` and `screenshot` also yield an
 //! image: raw PNG or JPEG bytes of at most [`MAX_IMAGE`], carried beside the
@@ -146,9 +147,19 @@ fn encode(id: u64, answer: Result<Answer, Fault>) -> Response {
             json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
             Vec::new(),
         ),
-        Ok(Answer::File(Ok((data, size)))) => (tool_result(id, &size.to_string(), false), data),
-        Ok(Answer::File(Err(message))) => (tool_result(id, message, true), Vec::new()),
-        Ok(Answer::Tool { text, error, image }) => (tool_result(id, &text, error), image),
+        Ok(Answer::File(Ok((data, size)))) => (
+            tool_result(id, &size.to_string(), false, MAX_TOOL_TEXT),
+            data,
+        ),
+        Ok(Answer::File(Err(message))) => {
+            (tool_result(id, message, true, MAX_TOOL_TEXT), Vec::new())
+        }
+        Ok(Answer::Tool {
+            text,
+            error,
+            image,
+            limit,
+        }) => (tool_result(id, &text, error, limit), image),
         Err(fault) => {
             let (code, message) = fault.code();
             (
@@ -170,6 +181,9 @@ enum Answer {
         text: String,
         error: bool,
         image: Vec<u8>,
+        /// Longer text is clipped. Text that was cut into pages to fit the
+        /// response passes whole.
+        limit: usize,
     },
 }
 
@@ -186,6 +200,7 @@ impl Answer {
             text: reply.text,
             error: reply.error,
             image: Vec::new(),
+            limit: MAX_TOOL_TEXT,
         }
     }
 
@@ -209,12 +224,21 @@ impl Answer {
             text: reply.text,
             error: false,
             image,
+            limit: MAX_TOOL_TEXT,
         }
     }
 
     /// The answer to a successful browser action `kind`. `frame` and
     /// `screenshot` must carry a valid image; no other action carries one.
     fn browsed(kind: &str, text: String, image: Vec<u8>) -> Self {
+        if matches!(kind, "snapshot" | "read" | "observe") {
+            return Self::Tool {
+                text,
+                error: false,
+                image: Vec::new(),
+                limit: MAX_MESSAGE,
+            };
+        }
         if !matches!(kind, "frame" | "screenshot") {
             return Self::text(Reply { text, error: false });
         }
@@ -229,6 +253,7 @@ impl Answer {
             text,
             error: false,
             image,
+            limit: MAX_TOOL_TEXT,
         }
     }
 }
@@ -415,17 +440,29 @@ fn browser_schema() -> Value {
     use computer::variant;
     let string = json!({"type": "string"});
     let position = json!({"type": "integer", "minimum": 0});
+    let phrase = json!({"type": "string", "minLength": 1, "maxLength": 500});
+    let ms = json!({"type": "integer", "minimum": 1, "maximum": 15000});
     json!({
-        "description": "One browser action. URLs are http or https without credentials; ref is an element reference such as @e1 from the latest snapshot; x and y are viewport pixels of the latest frame; delta is vertical pixels, negative for up. frame and screenshot return an image.",
+        "description": "One browser action. URLs are http or https without credentials; ref is an element reference such as @e1 from the latest snapshot; x and y are viewport pixels of the latest frame; delta is vertical pixels, negative for up. frame and screenshot return an image. snapshot and read answer one page, which ends with the offset of the next one if there is more. select takes an option's value or label. keys presses a key for each ASCII character at the focused element and inserts the others; type inserts all text without key events. wait takes exactly one of text, ref, ms, and load, for at most timeout_ms (default 10000); gone waits until the element is no longer visible. observe tells what the page shows after an action: only the changes when fresh, that is, when the caller has already seen this page.",
         "oneOf": [
             variant("open", json!({"url": string}), &["url"]),
             variant("resume", json!({"url": string}), &["url"]),
-            variant("snapshot", json!({}), &[]),
+            variant("snapshot", json!({"offset": position}), &[]),
+            variant("observe", json!({"fresh": {"type": "boolean"}}), &[]),
             variant("click", json!({"ref": string}), &["ref"]),
+            variant("hover", json!({"ref": string}), &["ref"]),
+            variant("check", json!({"ref": string}), &["ref"]),
+            variant("uncheck", json!({"ref": string}), &["ref"]),
+            variant("select", json!({"ref": string, "value": string}), &["ref", "value"]),
             variant("fill", json!({"ref": string, "text": string}), &["ref", "text"]),
             variant("press", json!({"key": string}), &["key"]),
+            variant("keys", json!({"text": phrase}), &["text"]),
+            variant("wait", json!({"text": phrase, "timeout_ms": ms}), &["text"]),
+            variant("wait", json!({"ref": string, "gone": {"type": "boolean"}, "timeout_ms": ms}), &["ref"]),
+            variant("wait", json!({"load": {"enum": ["load", "networkidle"]}, "timeout_ms": ms}), &["load"]),
+            variant("wait", json!({"ms": ms}), &["ms"]),
             variant("scroll", json!({"delta": {"type": "integer"}}), &["delta"]),
-            variant("read", json!({}), &[]),
+            variant("read", json!({"offset": position}), &[]),
             variant("screenshot", json!({}), &[]),
             variant("tabs", json!({}), &[]),
             variant("tab", json!({"index": position}), &["index"]),
@@ -661,9 +698,8 @@ fn strings<'a, const N: usize>(
     Ok(values)
 }
 
-/// Serializes a `tools/call` result whose text fits both size limits.
-fn tool_result(id: u64, text: &str, error: bool) -> String {
-    let mut limit = MAX_TOOL_TEXT;
+/// Serializes a `tools/call` result whose text fits `limit` and the response.
+fn tool_result(id: u64, text: &str, error: bool, mut limit: usize) -> String {
     loop {
         let response = json!({
             "jsonrpc": "2.0",
@@ -746,7 +782,9 @@ mod tests {
 
     fn tool_answer(answer: Answer) -> (String, bool, Vec<u8>) {
         match answer {
-            Answer::Tool { text, error, image } => (text, error, image),
+            Answer::Tool {
+                text, error, image, ..
+            } => (text, error, image),
             Answer::File(_) => panic!("not a tool answer"),
             Answer::Value(_) => panic!("not a tool answer"),
         }
@@ -1006,6 +1044,19 @@ mod tests {
             browsed("read", "page", png()),
             ("page".to_owned(), false, Vec::new())
         );
+        // Pages were cut to fit already; anything else is still clipped.
+        let long = "x".repeat(20 * 1024);
+        for (kind, whole) in [
+            ("snapshot", true),
+            ("read", true),
+            ("observe", true),
+            ("tabs", false),
+        ] {
+            let answer = Answer::browsed(kind, long.clone(), Vec::new());
+            let sent = parse(&encode(1, Ok(answer)).text);
+            let text = sent["result"]["content"][0]["text"].as_str();
+            assert_eq!(text == Some(long.as_str()), whole, "{kind}");
+        }
         // A frame's JSON is refused rather than clipped into invalid JSON.
         let (_, error, image) = browsed("frame", &"x".repeat(MAX_TOOL_TEXT + 1), png());
         assert!(error && image.is_empty());
@@ -1329,7 +1380,7 @@ mod tests {
         let long = "é".repeat(MAX_MESSAGE);
         let answer = Answer::observed(true, reply(&long, false), png());
         let (text, error, image) = tool_answer(answer);
-        let response = parse(&tool_result(7, &text, error));
+        let response = parse(&tool_result(7, &text, error, MAX_TOOL_TEXT));
         assert_eq!(image, png());
         assert_eq!(response["result"]["isError"], false);
         assert!(
@@ -1499,7 +1550,7 @@ mod tests {
         assert!(clipped.ends_with(TRUNCATED));
         // Control characters expand sixfold when escaped; the response still fits.
         let escaped = "\u{1}".repeat(MAX_MESSAGE);
-        let response = tool_result(9, &escaped, false);
+        let response = tool_result(9, &escaped, false, MAX_TOOL_TEXT);
         assert!(response.len() <= MAX_MESSAGE);
         let response: Value = serde_json::from_str(&response).unwrap_or(Value::Null);
         assert_eq!(response["result"]["isError"], false);

@@ -43,6 +43,9 @@ services:
       dockerfile: deploy/browser.Dockerfile
     # Local name only; never pushed.
     image: croffle-browser:local
+    environment:
+      # Desktop presented to sites: linux, windows, or macos.
+      CROFFLE_BROWSER_PLATFORM: ${CROFFLE_BROWSER_PLATFORM:-linux}
     restart: unless-stopped
     # Fixed, because Chromium takes a profile lock left by another host name
     # for a browser still running elsewhere and would refuse the profile after

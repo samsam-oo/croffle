@@ -125,7 +125,7 @@ services:
       - --
       - /usr/local/bin/croffle-browser
     environment:
-      # Desktop HTTP user agent: windows, macos, or linux (Chromium default).
+      # Desktop presented to sites: windows, macos, or linux.
       CROFFLE_BROWSER_PLATFORM: ${CROFFLE_BROWSER_PLATFORM:-windows}
     restart: unless-stopped
     hostname: croffle-browser
