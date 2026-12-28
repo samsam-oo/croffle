@@ -5493,6 +5493,10 @@ Otherwise use the ordinary keyed Caddy stack with an isolated engine
 network. Restrict access to Docker, Dokploy's environment and rendered
 configuration.
 
+Keep the [browser service](#browsers-for-bots) off `dokploy-network`.
+Give it no domain or published port. Its only control channel is the
+Unix socket shared with the engine, not the Docker socket.
+
 The immediate peer must be loopback or private even with public access
 enabled. The only unforwarded exception is a loopback `GET /healthz`
 without a query for Docker. For all forwarded requests the engine requires:
