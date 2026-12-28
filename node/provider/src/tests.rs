@@ -159,6 +159,18 @@ fn managed_readers_are_engine_only_and_never_supplement_operator_settings() {
     let enabled = Some(OsStr::new("1"));
     let readers = |node, providers, flag| Registry::configured(node, providers, flag, &root);
     let automatic = readers(false, None, enabled);
+    assert!(automatic.is_managed_login("op"));
+    assert_eq!(automatic.is_managed_login("dcli"), DCLI_SUPPORTED);
+    assert!(!automatic.is_managed_login("bws"));
+    for kind in ["op", "dcli"] {
+        let raw = serde_json::json!([{"kind":kind,"program":bin.join(kind)}]).to_string();
+        let explicit = Registry::configured(false, Some(OsStr::new(&raw)), enabled, &root);
+        assert_eq!(
+            explicit.schemas().len(),
+            usize::from(kind == "op" || DCLI_SUPPORTED)
+        );
+        assert!(!explicit.is_managed_login(kind));
+    }
     let expected = if DCLI_SUPPORTED {
         &["op", "dcli", "bws"][..]
     } else {
@@ -174,7 +186,10 @@ fn managed_readers_are_engine_only_and_never_supplement_operator_settings() {
     assert_eq!(Registry::parse(&raw, true).is_some(), DCLI_SUPPORTED);
     assert_eq!(readers(true, None, enabled).schemas().len(), 0);
     for flag in [None, Some(OsStr::new("0")), Some(OsStr::new("true"))] {
-        assert_eq!(readers(false, None, flag).schemas().len(), 0);
+        let disabled = readers(false, None, flag);
+        assert_eq!(disabled.schemas().len(), 0);
+        assert!(!disabled.is_managed_login("op"));
+        assert!(!disabled.is_managed_login("dcli"));
     }
     for raw in [
         OsStr::new(""),
@@ -219,7 +234,10 @@ printf '[result]'
     let discover = || Registry::configured(false, None, Some(OsStr::new("1")), &root);
     assert_eq!(discover().schemas().len(), 0);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
-    assert!(discover().schemas().map(|s| &*s.kind).eq(["op"]));
+    let installed = discover();
+    assert!(installed.schemas().map(|s| &*s.kind).eq(["op"]));
+    assert!(installed.is_managed_login("op"));
+    assert!(!installed.is_managed_login("dcli"));
     symlink(&path, bin.join("bws")).expect("misdirected link");
     symlink(&path, bin.join("dcli")).expect("misdirected link");
     let registry = discover();

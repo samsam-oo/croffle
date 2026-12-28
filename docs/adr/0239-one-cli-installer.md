@@ -4,6 +4,8 @@
 - Date: 2026-12-28
 - Deciders: project owner (pending review)
 - Owner direction: use one `cli` service and install all five CLIs by default.
+- Proposed amendment: [0247](0247-vault-readers-per-workspace.md) changes
+  only the workspace restriction in item 3 for automatic `op` and `dcli`.
 
 ## Context
 

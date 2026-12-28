@@ -495,6 +495,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0244](adr/0244-live-onepassword-logins-in-secure-forms.md) | Live 1Password Logins in secure forms | proposed; search by exact HTTPS origin and let the user submit a matching Login once. Amends 0243 |
 | [0245](adr/0245-live-dashlane-logins.md) | Live Dashlane logins | proposed; dedicated non-interactive account, live catalog and one-use secure forms only. Extends 0239, 0243 and 0244 |
 | [0246](adr/0246-vault-over-local-http.md) | Vault over local HTTP | proposed; allow paired devices on trusted local networks to use HTTP for Vault and secure forms. Amends only device transport in 0237 item 1 |
+| [0247](adr/0247-vault-readers-per-workspace.md) | Vault readers per workspace | proposed; each local account can connect automatic 1Password and Dashlane readers independently. Amends only workspace access in 0239 item 3 |
 
 ## Adding an ADR
 

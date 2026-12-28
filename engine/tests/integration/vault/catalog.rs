@@ -55,11 +55,16 @@ pub(super) fn ingress() -> IngressPolicy {
         .expect("trusted proxy")
 }
 
+const HAS_DCLI: bool = cfg!(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
+
 struct Catalog {
     engine: EngineProcess,
     db: TestDb,
     pool: PgPool,
-    device: Credentials,
+    device: Device,
     bot: i64,
     dir: tempfile::TempDir,
 }
@@ -74,10 +79,7 @@ impl Catalog {
             json!({"kind":"op","program":op}),
             json!({"kind":"bws","program":op}),
         ];
-        if cfg!(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )) {
+        if HAS_DCLI {
             let dcli = dir.path().join("dcli");
             fs::write(&dcli, dashlane::DCLI).expect("fake dcli");
             fs::set_permissions(&dcli, fs::Permissions::from_mode(0o700)).expect("executable");
@@ -88,15 +90,20 @@ impl Catalog {
         let (url, _) = db.url_with_password();
         let engine = EngineProcess::start(
             &url,
-            &[(PROXY_KEY, PROXY), ("CROFFLE_VAULT_PROVIDERS", &providers)],
+            &[
+                (PROXY_KEY, PROXY),
+                ("CROFFLE_MANAGED_VAULT_CLI", "1"),
+                ("CROFFLE_VAULT_PROVIDERS", &providers),
+            ],
         )
         .await;
         let pool = db.pool().await;
-        let device = pair(&pool, Kind::Device, 1).await;
+        let paired = pair(&pool, Kind::Device, 1).await;
+        let device = Device::authenticated(engine.addr, paired.id, paired.key).await;
         let bot = sqlx::query_scalar(
             "INSERT INTO croffle.bots (name, created_by) VALUES ('Catalog', $1) RETURNING id",
         )
-        .bind(device.id)
+        .bind(device.number)
         .fetch_one(&pool)
         .await
         .expect("bot");
@@ -115,23 +122,14 @@ impl Catalog {
         private_free(&String::from_utf8_lossy(&output.stderr));
         assert!(output.status.success() && output.stderr.is_empty());
         assert_unlogged(&self.pool, &logs).await;
-        self.pool.close().await;
-        self.db.drop_database().await;
+        accounts::finish_databases(self.db, self.pool).await;
     }
 
     async fn request(&self, body: Option<&Value>) -> RawResponse {
-        let auth = format!("Authorization: Bearer {}", self.device.key);
         let response = if let Some(body) = body {
-            support::request_with_body(
-                self.engine.addr,
-                "POST",
-                VAULT,
-                &[&auth, "Content-Type: application/json"],
-                &body.to_string(),
-            )
-            .await
+            self.device.write(VAULT, body).await
         } else {
-            support::request(self.engine.addr, "GET", VAULT, &[&auth]).await
+            self.device.read(VAULT).await
         };
         private_free(&response.body);
         response.assert_security_headers();
@@ -147,18 +145,7 @@ impl Catalog {
     }
 
     async fn save(&self, kind: &str, node: Option<i64>) -> Value {
-        let (label, token) = match kind {
-            "op" => ("Service account token", TOKEN),
-            "dcli" => ("Service device keys", DEVICE_KEYS),
-            "bws" => ("Access token", TOKEN),
-            _ => panic!("unknown test reader"),
-        };
-        let overview = self
-            .post(&json!({"op":"save_provider","epoch":0,"provider":{
-            "id":"","name":kind,"kind":kind,"node":node,"bots":[self.bot],
-            "fields":[{"id":"token","label":label,"kind":"api_key"}]
-        },"values":{"token":token}}))
-            .await;
+        let overview = self.post(&save_provider(kind, node, self.bot)).await;
         overview["providers"]
             .as_array()
             .expect("providers")
@@ -169,8 +156,56 @@ impl Catalog {
     }
 }
 
+fn save_provider(kind: &str, node: Option<i64>, bot: i64) -> Value {
+    let (label, token) = match kind {
+        "op" => ("Service account token", TOKEN),
+        "dcli" => ("Service device keys", DEVICE_KEYS),
+        "bws" => ("Access token", TOKEN),
+        _ => panic!("unknown test reader"),
+    };
+    json!({"op":"save_provider","epoch":0,"provider":{
+        "id":"","name":kind,"kind":kind,"node":node,"bots":[bot],
+        "fields":[{"id":"token","label":label,"kind":"api_key"}]
+    },"values":{"token":token}})
+}
+
 fn browse(provider: &Value, action: Value) -> Value {
     json!({"op":"browse_provider","id":provider["id"],"epoch":0,"browse":action})
+}
+
+#[tokio::test]
+async fn explicit_engine_readers_stay_in_the_original_workspace() {
+    let client = Catalog::start().await;
+    let member = client.device.invite("bob").await;
+    member.bot("Personal").await;
+    let bot = member.get("/api/bots").await[0]["id"]
+        .as_i64()
+        .expect("member bot");
+    let original = client.device.get(VAULT).await;
+    let available = original["available"].as_array().expect("engine readers");
+    for kind in ["op", "bws"].into_iter().chain(HAS_DCLI.then_some("dcli")) {
+        assert!(available.iter().any(|reader| reader["kind"] == kind));
+        let saved = client.save(kind, None).await;
+
+        // A valid local bot and a known setup schema do not authorize the
+        // operator's program, even with managed discovery enabled.
+        member
+            .write(VAULT, &save_provider(kind, None, bot))
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+        if kind != "bws" {
+            member
+                .write(VAULT, &browse(&saved, json!({"action":"test"})))
+                .await
+                .assert_json(409, r#"{"error":"conflict"}"#);
+        }
+    }
+    let overview = member.get(VAULT).await;
+    assert_eq!(overview["available"], json!([]));
+    assert_eq!(overview["providers"], json!([]));
+    assert_eq!(overview["provider_states"], json!({}));
+    assert!(!client.dir.path().join("op.calls").exists());
+    client.finish().await;
 }
 
 #[tokio::test]

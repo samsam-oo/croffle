@@ -2,12 +2,13 @@
 //! No provider operation or reply is a command, a tool or an MCP request.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use croffle_provider::Schema;
 use sqlx::PgPool;
 use zeroize::Zeroizing;
 
-use super::{Expected, Hub, TASK_TIMEOUT};
+use super::{Expected, Hub, Link, Shared, TASK_TIMEOUT};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::node_wire::{Frame, MCP};
@@ -18,6 +19,14 @@ use crate::vault::providers::Request;
 pub(super) struct Catalog {
     pool: PgPool,
     schemas: Vec<Schema>,
+}
+
+impl Link {
+    fn provider_catalog(&self, pool: &PgPool) -> Option<&Catalog> {
+        self.providers
+            .as_ref()
+            .filter(|catalog| std::ptr::eq(pool.options(), catalog.pool.options()))
+    }
 }
 
 // One bit per recent public revision, scoped to this workspace's Hub. No
@@ -40,15 +49,17 @@ impl Outcomes {
 }
 
 impl Hub {
-    pub(crate) fn member() -> Self {
+    pub(crate) fn member(pool: &PgPool) -> Self {
         Self {
-            member: true,
-            ..Self::default()
+            shared: Arc::new(Shared {
+                member_pool: Some(pool.clone()),
+                ..Shared::default()
+            }),
         }
     }
 
-    pub(crate) fn engine_providers(&self) -> bool {
-        !self.member
+    pub(crate) fn member_pool(&self) -> Option<&PgPool> {
+        self.shared.member_pool.as_ref()
     }
 
     pub(super) fn register_providers(
@@ -113,10 +124,10 @@ impl Hub {
         let Some(link) = table.links.get(&node).filter(|link| link.kick.is_some()) else {
             return "offline";
         };
-        if !link.providers.as_ref().is_some_and(|catalog| {
-            std::ptr::eq(pool.options(), catalog.pool.options())
-                && catalog.schemas.iter().any(matches)
-        }) {
+        if !link
+            .provider_catalog(pool)
+            .is_some_and(|catalog| catalog.schemas.iter().any(matches))
+        {
             return "unavailable";
         }
         table.provider_outcomes.get(revision, Some(link.conn))
@@ -163,10 +174,10 @@ impl Hub {
         self.provider_pending(id, node, conn).is_some()
     }
 
-    pub(crate) fn provider_catalog(&self, mut visit: impl FnMut(i64, &Schema)) {
+    pub(crate) fn provider_catalog(&self, pool: &PgPool, mut visit: impl FnMut(i64, &Schema)) {
         let table = self.table();
         for (&node, link) in &table.links {
-            if let Some(catalog) = &link.providers
+            if let Some(catalog) = link.provider_catalog(pool)
                 && link.kick.is_some()
             {
                 for schema in &catalog.schemas {
@@ -180,23 +191,19 @@ impl Hub {
     /// must not allow a different process to receive an in-flight credential.
     pub(crate) fn provider_connection(
         &self,
+        pool: &PgPool,
         node: i64,
         accepts: impl FnMut(&Schema) -> bool,
     ) -> Option<u64> {
         let table = self.table();
         let link = table.links.get(&node)?;
-        (link.kick.is_some() && link.providers.as_ref()?.schemas.iter().any(accepts))
+        (link.kick.is_some() && link.provider_catalog(pool)?.schemas.iter().any(accepts))
             .then_some(link.conn)
     }
 
     fn provider_link(&self, pool: &PgPool, node: i64, conn: u64) -> bool {
         self.table().links.get(&node).is_some_and(|link| {
-            link.conn == conn
-                && link.kick.is_some()
-                && link
-                    .providers
-                    .as_ref()
-                    .is_some_and(|catalog| std::ptr::eq(pool.options(), catalog.pool.options()))
+            link.conn == conn && link.kick.is_some() && link.provider_catalog(pool).is_some()
         })
     }
 
@@ -257,8 +264,7 @@ mod tests {
     #[tokio::test]
     async fn discovery_needs_opt_in_on_this_link_only() {
         let pool = workspace();
-        let hub = Hub::member();
-        assert!(!hub.engine_providers());
+        let hub = Hub::member(&pool);
         let (tx, _rx) = mpsc::channel(1);
         let pending = hub.attach(1, 0, 0, tx.clone());
         assert_eq!(
@@ -270,13 +276,16 @@ mod tests {
             hub.register_providers(&pool, 1, link.conn, false, CATALOG),
             Err(Fault::Forbidden)
         );
-        assert_eq!(hub.provider_connection(1, |_| true), None);
+        assert_eq!(hub.provider_connection(&pool, 1, |_| true), None);
         hub.register_providers(&pool, 1, link.conn, true, CATALOG)
             .expect("announced");
         assert!(hub.provider_link(&pool.clone(), 1, link.conn));
-        assert!(!hub.provider_link(&workspace(), 1, link.conn));
+        let other = workspace();
+        assert!(!hub.provider_link(&other, 1, link.conn));
+        assert_eq!(hub.provider_connection(&other, 1, |_| true), None);
+        hub.provider_catalog(&other, |_, _| panic!("foreign advertisement"));
         assert_eq!(
-            hub.provider_connection(1, |s| s.kind == "demo"),
+            hub.provider_connection(&pool, 1, |s| s.kind == "demo"),
             Some(link.conn)
         );
         assert_eq!(
@@ -284,13 +293,13 @@ mod tests {
             Err(Fault::Forbidden)
         );
         let _next = hub.attach(1, MCP, MCP, tx);
-        assert_eq!(hub.provider_connection(1, |_| true), None);
+        assert_eq!(hub.provider_connection(&pool, 1, |_| true), None);
     }
 
     #[tokio::test]
     async fn status_does_not_probe_or_reuse_a_different_workspace_revision_or_link() {
-        let hub = Hub::member();
         let pool = workspace();
+        let hub = Hub::member(&pool);
         let (tx, mut rx) = mpsc::channel(1);
         let status = || hub.provider_state(&pool, 1, "revision", |schema| schema.kind == "demo");
         assert_eq!(status(), "offline");

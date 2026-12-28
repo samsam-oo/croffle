@@ -41,24 +41,28 @@ pub(super) async fn start() -> (Harness, Fakes) {
     (Harness { db, pool, server }, fakes)
 }
 
-/// Drop only this test's member databases.
 pub(super) async fn finish(harness: Harness) {
     harness.server.stop().await;
+    finish_databases(harness.db, harness.pool).await;
+}
+
+/// Drop only this test's member databases and their directory after shutdown.
+pub(super) async fn finish_databases(db: TestDb, pool: sqlx::PgPool) {
     let drops: Vec<String> = sqlx::query_scalar(
         "SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', 'croffle_user_' || id) \
          FROM croffle.users WHERE NOT is_primary",
     )
-    .fetch_all(&harness.pool)
+    .fetch_all(&pool)
     .await
     .expect("list member databases");
     for statement in drops {
         sqlx::raw_sql(AssertSqlSafe(statement))
-            .execute(&harness.pool)
+            .execute(&pool)
             .await
             .expect("drop member database");
     }
-    harness.pool.close().await;
-    harness.db.drop_database().await;
+    pool.close().await;
+    db.drop_database().await;
 }
 
 pub(super) fn parsed(response: RawResponse, expected: u16) -> Value {
@@ -96,7 +100,7 @@ pub(super) struct Device {
 }
 
 impl Device {
-    async fn authenticated(addr: SocketAddr, number: i64, key: String) -> Self {
+    pub(super) async fn authenticated(addr: SocketAddr, number: i64, key: String) -> Self {
         let header = format!("Authorization: Bearer {key}");
         let snapshot = parsed(
             support::request(addr, "GET", ACCOUNTS, &[&header]).await,
@@ -150,7 +154,7 @@ impl Device {
         parsed(self.read(path).await, 200)
     }
 
-    async fn write(&self, path: &str, body: &Value) -> RawResponse {
+    pub(super) async fn write(&self, path: &str, body: &Value) -> RawResponse {
         let header = format!("Authorization: Bearer {}", self.key);
         support::request_with_body(self.addr, "POST", path, &[JSON, &header], &body.to_string())
             .await

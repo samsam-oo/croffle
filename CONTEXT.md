@@ -35,8 +35,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0240](docs/adr/0240-vault-provider-browsing-and-device-approval.md),
   [0243](docs/adr/0243-onepassword-connection-grants.md),
   [0244](docs/adr/0244-live-onepassword-logins-in-secure-forms.md),
-  [0245](docs/adr/0245-live-dashlane-logins.md) and
-  [0246](docs/adr/0246-vault-over-local-http.md)):
+  [0245](docs/adr/0245-live-dashlane-logins.md),
+  [0246](docs/adr/0246-vault-over-local-http.md) and
+  [0247](docs/adr/0247-vault-readers-per-workspace.md)):
   Settings → Vault manages items, provider references, grants, a persistent
   lock and Vault key rotation per workspace. Add item starts with Login;
   Item type selects the initial fields. Upgrading removes reusable templates
@@ -58,7 +59,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   browser action ([0242](docs/adr/0242-browser-action-approvals.md), proposed).
   Lock stops new secure requests and access to protected
   profiles, not sessions at the site.
-  Non-isolated Compose offers installed `op`, `dcli` and `bws` readers by default
+  In non-isolated Compose, every local workspace can independently
+  [connect installed 1Password and Dashlane](README.md#external-providers)
+  with its own credentials and bot grants. Only the original workspace
+  gets the automatic `bws` reader or any explicit engine readers. An
+  explicit list replaces all defaults, even for `op` and `dcli`
   ([0239](docs/adr/0239-one-cli-installer.md), proposed). `bw` requires
   explicit configuration and an authenticated profile. Readers resolve
   references on demand, not by sync. Vault lists live 1Password items
@@ -3358,6 +3363,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Live 1Password Logins in secure forms | proposed | [0244](docs/adr/0244-live-onepassword-logins-in-secure-forms.md): search by exact HTTPS origin and let the user choose a matching Login for one submission. Amends 0243. |
 | Live Dashlane logins | proposed | [0245](docs/adr/0245-live-dashlane-logins.md): connect a dedicated account for live lookup and one-use secure forms, never saved links or unattended submission. Extends 0239, 0243 and 0244. |
 | Vault over local HTTP | proposed | [0246](docs/adr/0246-vault-over-local-http.md): allow paired devices to use Vault over HTTP from local addresses under 0015. Amends only device transport in 0237 item 1. |
+| Vault readers per workspace | proposed | Owner direction, 2026-12-28: each local account connects installed 1Password and Dashlane with its own credentials, items and bot grants. No sharing operator-configured programs. [0247](docs/adr/0247-vault-readers-per-workspace.md) amends 0239 item 3. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |

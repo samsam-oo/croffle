@@ -220,6 +220,35 @@ fn an_edit_must_explicitly_keep_or_clear_expiry_and_provider() {
     assert_eq!(validate_item(&entry), Err(Fault::Invalid));
 }
 
+#[tokio::test]
+async fn member_readers_cannot_borrow_another_workspaces_authority() {
+    use crate::accounts::{Accounts, Registry};
+    use crate::nodes::Hub;
+    use std::sync::Arc;
+
+    let pool = || PgPool::connect_lazy("postgres://localhost/workspace").expect("lazy pool");
+    let primary = pool();
+    let member = pool();
+    let other = pool();
+    let registry = Arc::new(Registry::default());
+    let bind = |pool: &PgPool, id| Accounts::new(pool.clone(), primary.clone(), &registry, id);
+    let _primary = bind(&primary, None);
+    let _member = bind(&member, Some("a".repeat(32)));
+    let _other = bind(&other, Some("b".repeat(32)));
+    let original = Hub::default();
+    let nodes = Hub::member(&member);
+    let owner = providers::Readers::new(&primary, &original).expect("original workspace");
+    let local = providers::Readers::new(&member, &nodes).expect("member workspace");
+    assert!(owner.allows_engine("bws"));
+    for kind in ["bws", "bw", "keychain", "vault", "custom"] {
+        assert!(!local.allows_engine(kind));
+    }
+    assert!(providers::Readers::new(&primary, &nodes).is_err());
+    assert!(providers::Readers::new(&member, &original).is_err());
+    assert!(providers::Readers::new(&other, &nodes).is_err());
+    assert!(providers::Readers::new(&pool(), &original).is_err());
+}
+
 #[test]
 fn provider_changes_cannot_move_credentials_or_silently_reactivate_access() {
     let previous = Provider {

@@ -24,29 +24,12 @@ pub(super) struct Available {
     schema: Schema,
 }
 
-pub(super) fn available(nodes: &Hub) -> Vec<Available> {
-    let mut available = Vec::new();
-    let mut add = |node, schema: &Schema| {
-        // Even metadata supplied by a paired node is untrusted.
-        if super::label(&schema.kind).is_ok()
-            && schema.fields.iter().all(|field| {
-                crate::guard::check(&field.id).is_ok() && super::label(&field.label).is_ok()
-            })
-        {
-            available.push(Available {
-                node,
-                schema: schema.clone(),
-            });
-        }
-    };
-    if nodes.engine_providers() {
-        for schema in ENGINE.schemas() {
-            add(None, schema);
-        }
-    }
-    nodes.provider_catalog(|node, schema| add(Some(node), schema));
-    available.sort_unstable_by_key(|item| item.node);
-    available
+/// The workspace binding, never a directory role or a provider supplied by
+/// the client, decides which engine readers may receive its credentials.
+pub(super) struct Readers<'a> {
+    pool: &'a PgPool,
+    nodes: &'a Hub,
+    primary: bool,
 }
 
 enum Target {
@@ -64,41 +47,91 @@ fn matches_schema(provider: &Provider, schema: &Schema) -> bool {
             .all(|(a, b)| a.id == b.id && a.label == b.label && a.kind == b.kind)
 }
 
-// Never open credentials, inspect external records or ping an endpoint for
-// the overview. A matching advertisement alone doesn't prove authentication.
-pub(super) fn state(pool: &PgPool, nodes: &Hub, stored: &StoredProvider) -> &'static str {
-    if !stored.registered() {
-        return "unavailable";
-    }
-    let provider = &stored.provider;
-    let matches = |schema: &Schema| matches_schema(provider, schema);
-    match provider.node {
-        Some(node) => nodes.provider_state(pool, node, &provider.id, matches),
-        None if nodes.engine_providers()
-            && crate::accounts::for_pool(pool).is_some_and(|account| account.is_primary())
-            && ENGINE.schemas().any(matches) =>
-        {
-            nodes.provider_outcome(&provider.id, None)
+impl<'a> Readers<'a> {
+    pub(super) fn new(pool: &'a PgPool, nodes: &'a Hub) -> Result<Self, Fault> {
+        let account = crate::accounts::for_pool(pool).ok_or(Fault::Unavailable)?;
+        let primary = account.is_primary();
+        match (primary, nodes.member_pool()) {
+            (true, None) => {}
+            (false, Some(member)) if std::ptr::eq(pool.options(), member.options()) => {}
+            _ => return Err(Fault::Forbidden),
         }
-        None => "unavailable",
+        Ok(Self {
+            pool,
+            nodes,
+            primary,
+        })
     }
-}
 
-fn target(nodes: &Hub, provider: &Provider, config: &Config) -> Option<Target> {
-    let matches = |schema: &Schema| matches_schema(provider, schema) && schema.accepts(config);
-    match provider.node {
-        Some(node) => nodes
-            .provider_connection(node, matches)
-            .map(|conn| Target::Node { node, conn }),
-        None if nodes.engine_providers() && ENGINE.schemas().any(matches) => Some(Target::Engine),
-        None => None,
+    // A replacement operator reader can have the same kind and schema.
+    // Check the current registry even for a previously saved connection.
+    pub(super) fn allows_engine(&self, kind: &str) -> bool {
+        self.primary || ENGINE.is_managed_login(kind)
     }
-}
 
-pub(super) fn validate(nodes: &Hub, provider: &Provider, config: &Config) -> Result<(), Fault> {
-    target(nodes, provider, config)
-        .map(|_| ())
-        .ok_or(Fault::Invalid)
+    pub(super) fn available(&self) -> Vec<Available> {
+        let mut available = Vec::new();
+        let mut add = |node, schema: &Schema| {
+            // Even metadata supplied by a paired node is untrusted.
+            if super::label(&schema.kind).is_ok()
+                && schema.fields.iter().all(|field| {
+                    crate::guard::check(&field.id).is_ok() && super::label(&field.label).is_ok()
+                })
+            {
+                available.push(Available {
+                    node,
+                    schema: schema.clone(),
+                });
+            }
+        };
+        for schema in ENGINE.schemas() {
+            if self.allows_engine(&schema.kind) {
+                add(None, schema);
+            }
+        }
+        self.nodes
+            .provider_catalog(self.pool, |node, schema| add(Some(node), schema));
+        available.sort_unstable_by_key(|item| item.node);
+        available
+    }
+
+    // Never open credentials, inspect external records or ping an endpoint for
+    // the overview. A matching advertisement alone doesn't prove authentication.
+    pub(super) fn state(&self, stored: &StoredProvider) -> &'static str {
+        if !stored.registered() {
+            return "unavailable";
+        }
+        let provider = &stored.provider;
+        let matches = |schema: &Schema| matches_schema(provider, schema);
+        match provider.node {
+            Some(node) => self
+                .nodes
+                .provider_state(self.pool, node, &provider.id, matches),
+            None if self.allows_engine(&provider.kind) && ENGINE.schemas().any(matches) => {
+                self.nodes.provider_outcome(&provider.id, None)
+            }
+            None => "unavailable",
+        }
+    }
+
+    fn target(&self, provider: &Provider, config: &Config) -> Option<Target> {
+        let matches = |schema: &Schema| matches_schema(provider, schema) && schema.accepts(config);
+        match provider.node {
+            Some(node) => self
+                .nodes
+                .provider_connection(self.pool, node, matches)
+                .map(|conn| Target::Node { node, conn }),
+            None if self.allows_engine(&provider.kind) && ENGINE.schemas().any(matches) => {
+                Some(Target::Engine)
+            }
+            None => None,
+        }
+    }
+
+    pub(super) fn validate(&self, provider: &Provider, config: &Config) -> Result<(), Fault> {
+        self.target(provider, config).ok_or(Fault::Invalid)?;
+        Ok(())
+    }
 }
 
 pub(super) fn validate_reference(provider: &Provider, reference: &str) -> Result<(), Fault> {
@@ -216,15 +249,11 @@ pub(super) async fn browse(
     if !browse.valid_for(&provider.kind) {
         return Err(Fault::Invalid);
     }
+    let readers = Readers::new(pool, nodes)?;
     let config = row.open(&files)?;
     drop(files);
-    let link = match target(nodes, &provider, &config.0).ok_or(Fault::Unavailable)? {
-        Target::Engine => {
-            if !crate::accounts::for_pool(pool).is_some_and(|account| account.is_primary()) {
-                return Err(Fault::Forbidden);
-            }
-            None
-        }
+    let link = match readers.target(&provider, &config.0).ok_or(Fault::Unavailable)? {
+        Target::Engine => None,
         Target::Node { node, conn } => {
             let bot = match requesting_bot {
                 Some(bot) => bot,
@@ -262,7 +291,8 @@ pub(super) async fn browse(
     Entry::get(&mut tx, "provider", id).await?;
     if let Some((node, conn, bot)) = link {
         granted_bot(&mut tx, node, &[bot]).await?;
-        if nodes.provider_connection(node, |schema| matches_schema(&provider, schema)) != Some(conn)
+        if nodes.provider_connection(pool, node, |schema| matches_schema(&provider, schema))
+            != Some(conn)
         {
             return Err(Fault::Unavailable);
         }
@@ -287,11 +317,9 @@ pub(super) async fn resolve(
         return Err(Fault::Forbidden);
     }
     validate_reference(provider, reference)?;
-    match target(nodes, provider, config).ok_or(Fault::Unavailable)? {
+    let readers = Readers::new(pool, nodes)?;
+    match readers.target(provider, config).ok_or(Fault::Unavailable)? {
         Target::Engine => {
-            if !crate::accounts::for_pool(pool).is_some_and(|account| account.is_primary()) {
-                return Err(Fault::Forbidden);
-            }
             let auth = Auth::new(pool.clone());
             auth.check(device, Kind::Device).await?;
             if super::unlocked(pool).await? != epoch {

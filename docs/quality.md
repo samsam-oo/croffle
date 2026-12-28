@@ -760,6 +760,15 @@ understand a screen stays unverified until people are tested with it.
   injected or isolated.
 - Integration tests that need a database use a real, isolated PostgreSQL
   instance, not a substitute ([ADR 0004](adr/0004-database.md)).
+- For [Vault readers per workspace](adr/0247-vault-readers-per-workspace.md),
+  use paired devices in separate workspaces, disposable credentials and
+  fake CLIs. Check that each can connect automatic `op` and `dcli` and
+  sees only its own items and bot grants, even with matching bot numbers.
+  Deny other workspaces the engine's `bws` and all explicit engine readers,
+  including `op` and `dcli` at the managed paths. Try direct requests
+  and saved connections after an override: no member credentials may
+  reach the replacement. Cover opt-outs, offline nodes and revoked grants
+  without fallback. Reader access must not grant a default browser.
 - For [Vault over local HTTP](adr/0246-vault-over-local-http.md), exercise
   `GET` and `POST` on both `/api/vault` and `/api/vault/requests` with
   disposable credentials. Cover direct and trusted-proxy client addresses.

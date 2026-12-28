@@ -239,6 +239,7 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
     let mut items = Vec::new();
     let mut providers = Vec::new();
     let mut provider_states = BTreeMap::new();
+    let readers = providers::Readers::new(&state.pool, &state.nodes)?;
     let (mut tx, files) = store::reader(&state.pool, device).await?;
     let rows: Vec<OverviewRow> = sqlx::query_as(
         "SELECT kind, public_id, provider_id, metadata, generation FROM croffle.vault_index ORDER BY created_at, id",
@@ -252,7 +253,7 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
             "provider" => {
                 let mut stored: StoredProvider = store::parse(&row.metadata)?;
                 stored.provider.id = row.public_id;
-                let status = providers::state(&state.pool, &state.nodes, &stored);
+                let status = readers.state(&stored);
                 provider_states.insert(stored.provider.id.clone(), status);
                 providers.push(stored.provider);
             }
@@ -290,7 +291,7 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
         provider_states,
         items,
         providers,
-        available: providers::available(&state.nodes),
+        available: readers.available(),
         activity,
     })
 }
@@ -359,7 +360,8 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
                 if !stored.registered() {
                     return Err(Fault::Conflict);
                 }
-                providers::validate(&state.nodes, &stored.provider, &config.0)?;
+                providers::Readers::new(&state.pool, &state.nodes)?
+                    .validate(&stored.provider, &config.0)?;
             }
             writer
                 .save("provider", &stored.provider.id, &stored, &config.0, old)

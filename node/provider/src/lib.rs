@@ -185,6 +185,7 @@ struct Entry {
     schema: Schema,
     reader: Reader,
     allow: Option<HashSet<String>>,
+    managed: bool,
 }
 
 enum Reader {
@@ -271,6 +272,7 @@ impl Setting {
             schema,
             reader,
             allow,
+            managed: false,
         })
     }
 }
@@ -309,7 +311,7 @@ impl Registry {
             ["op", "dcli", "bws"]
                 .into_iter()
                 .filter_map(|kind| {
-                    let entry = Setting {
+                    let mut entry = Setting {
                         kind: kind.into(),
                         program: Some(bin.join(kind)),
                         data_dir: None,
@@ -324,6 +326,7 @@ impl Registry {
                         return None;
                     };
                     let relative = path.strip_prefix(root).ok()?;
+                    entry.managed = true;
                     (relative.iter().eq(["vault", "bin", kind])
                         || relative.iter().eq([kind, "package", kind]))
                     .then_some(entry)
@@ -355,6 +358,12 @@ impl Registry {
 
     pub fn schemas(&self) -> impl ExactSizeIterator<Item = &Schema> {
         self.0.iter().map(|entry| &entry.schema)
+    }
+
+    /// Only auto-discovered login readers qualify, even when an operator
+    /// explicitly selects the very same executable without an allowlist.
+    pub fn is_managed_login(&self, kind: &str) -> bool {
+        matches!(kind, "op" | "dcli") && self.0.iter().any(|e| e.managed && e.schema.kind == kind)
     }
 
     fn authorized(&self, kind: &str, config: &Config, reference: &str) -> Option<&Entry> {

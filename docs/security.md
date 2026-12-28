@@ -622,8 +622,9 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0242](adr/0242-browser-action-approvals.md),
 [ADR 0243](adr/0243-onepassword-connection-grants.md),
 [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md),
-[ADR 0245](adr/0245-live-dashlane-logins.md) and
-[ADR 0246](adr/0246-vault-over-local-http.md) (all proposed)
+[ADR 0245](adr/0245-live-dashlane-logins.md),
+[ADR 0246](adr/0246-vault-over-local-http.md) and
+[ADR 0247](adr/0247-vault-readers-per-workspace.md) (all proposed)
 
 - **Device transport.** Prefer HTTPS. HTTP is allowed only for a local
   client address under [ingress](#implementation-boundaries): loopback,
@@ -825,12 +826,24 @@ The requesting bot supplies the title and labels.
 
 **Compose defaults.** Production, development and Dokploy set
 `CROFFLE_MANAGED_VAULT_CLI=1` on the engine. With `CROFFLE_VAULT_PROVIDERS`
-**unset**, the engine offers `op`, `dcli` and `bws` independently when installed
-under `/opt/croffle/cli/vault/bin`. These defaults have no operator
-reference allowlist. Limit the source account's access or set an explicit
-list below. No account is connected or bot granted access by installation.
-The isolated overlay disables managed readers. Outside managed Compose,
-readers still require explicit configuration by default.
+**unset**, the engine discovers installed readers independently under
+`/opt/croffle/cli/vault/bin`. Every local workspace can use automatic `op`
+and `dcli`. Only the original workspace gets `bws`. Installation connects
+no account and grants no bot access. These defaults have no reference
+allowlist. Limit each account at the source.
+
+**Workspace access.** The paired device or running bot determines the
+workspace. Only the program is shared. Connections, credentials, items,
+locks and bot grants stay in that workspace. Changing the owner role
+doesn't move them or change which workspace is original. The same reader
+restrictions apply when listing, saving, testing, browsing and using
+connections. Access to a reader doesn't give members a [default browser](#which-forms-work).
+
+Set `INSTALL_OP_CLI=0` or `INSTALL_DCLI_CLI=0` to disable that command
+even if cached. `CROFFLE_MANAGED_VAULT_CLI=0` disables all automatic
+engine readers, not explicit configuration. The isolated overlay disables
+downloads and automatic readers. Outside managed Compose, readers still
+require explicit configuration by default.
 
 **Override.** Set `CROFFLE_VAULT_PROVIDERS` on the engine or standalone
 `croffle node run` process. Any supplied value replaces the entire list:
@@ -849,8 +862,12 @@ configuration, **not a secret store**. Put only nonsecret references in
 ]
 ```
 
-- **Engine:** only the original workspace. Compose passes this setting
-  from its environment to `engine`, not `cli`. Use `.env` with the
+- **Engine override:** only the original workspace can use the explicit
+  list. This includes `op` and `dcli` even at the same installed paths.
+  Adding one reader or setting an `allow` list also removes **all**
+  automatic engine choices for members. Their saved engine connections
+  become unavailable, not redirected to the new programs. Compose passes
+  this setting from its environment to `engine`, not `cli`. Use `.env` with the
   documented `--env-file` or Dokploy Environment and recreate the engine.
   Use trusted executables at absolute paths **inside** the container.
   Keep credentials out of the image, Compose settings and installer.
@@ -860,8 +877,10 @@ configuration, **not a secret store**. Put only nonsecret references in
   **not a sandbox**: the child runs as the same OS user. Trust the host,
   its administrators, executable and CLI. Don't allow untrusted users or
   bots shell or file access to that account.
-- **Standalone node:** pair over HTTPS. Include `mcp` if setting
-  `CROFFLE_NODE_SCOPES`, grant MCP and allow the bot on that node.
+- **Standalone node:** pair over HTTPS to the intended workspace. Its
+  reader list is separate from the engine's and other workspaces' lists.
+  Include `mcp` if setting `CROFFLE_NODE_SCOPES`, grant MCP and allow
+  the bot on that node.
   The desktop app's built-in node doesn't load readers. An online node
   announces reader kinds and setup fields, not executable paths,
   allowlists or account inventories. The private node messages are

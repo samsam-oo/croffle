@@ -209,10 +209,11 @@ impl Accounts {
                     &registry,
                     Some(id.to_owned()),
                 );
+                let nodes = crate::nodes::Hub::member(&pool);
                 let mut state = AppState::workspace(
                     pool,
                     root.ai.for_member(id)?,
-                    crate::nodes::Hub::member(),
+                    nodes,
                     accounts,
                     root.drain().clone(),
                 )

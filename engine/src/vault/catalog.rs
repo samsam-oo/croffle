@@ -47,8 +47,8 @@ pub(super) struct Connection {
     pub kind: String,
 }
 
-// Discover grants, not availability. Neither the sealed configuration nor a
-// live node connection is needed to list the bot's authorized connections.
+// Discover grants within the workspace's current reader scope. This needs
+// neither the sealed configuration nor a live connection to a granted node.
 pub(super) async fn connections(
     pool: &PgPool,
     nodes: &Hub,
@@ -59,24 +59,25 @@ pub(super) async fn connections(
     Auth::new(pool.clone()).check(device, Kind::Device).await?;
     let mut tx = store::authorized(pool, device).await?;
     require_unlocked(&mut tx, epoch).await?;
-    let local = nodes.engine_providers()
-        && crate::accounts::for_pool(pool).is_some_and(|account| account.is_primary());
+    let readers = providers::Readers::new(pool, nodes)?;
     let rows: Vec<Connection> = sqlx::query_as(
         "SELECT i.public_id AS id, p.name, p.kind FROM croffle.vault_index i \
          CROSS JOIN LATERAL jsonb_to_record(i.metadata::jsonb) \
              AS p(kind text, name text, node bigint, bots bigint[], dashlane boolean) \
          JOIN croffle.bots b ON b.id = $1 AND b.id = ANY(p.bots) \
-         WHERE i.kind = 'provider' AND (p.kind = 'op' OR (p.kind = 'dcli' AND p.dashlane)) AND ( \
-             (p.node IS NULL AND $2) OR EXISTS ( \
-                 SELECT 1 FROM croffle.devices d \
-                 JOIN croffle.node_grants g ON g.node_id = d.id \
-                 WHERE d.id = p.node AND d.kind = 'node' AND (g.scopes & $3) <> 0 \
-                 AND (g.bot_ids IS NULL OR b.id = ANY(g.bot_ids)) FOR SHARE \
-             ) \
-         ) ORDER BY i.created_at, i.id FOR SHARE OF b",
+         WHERE i.kind = 'provider' AND ( \
+             (p.kind = 'op' AND (p.node IS NOT NULL OR $2)) OR \
+             (p.kind = 'dcli' AND p.dashlane AND (p.node IS NOT NULL OR $3)) \
+         ) AND (p.node IS NULL OR EXISTS ( \
+             SELECT 1 FROM croffle.devices d \
+             JOIN croffle.node_grants g ON g.node_id = d.id \
+             WHERE d.id = p.node AND d.kind = 'node' AND (g.scopes & $4) <> 0 \
+             AND (g.bot_ids IS NULL OR b.id = ANY(g.bot_ids)) FOR SHARE \
+         )) ORDER BY i.created_at, i.id FOR SHARE OF b",
     )
     .bind(bot)
-    .bind(local)
+    .bind(readers.allows_engine("op"))
+    .bind(readers.allows_engine("dcli"))
     .bind(crate::node_wire::MCP as i32)
     .fetch_all(&mut *tx)
     .await?;

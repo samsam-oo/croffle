@@ -458,8 +458,6 @@ impl Hub {
                 service: Service::at(path),
                 ..Shared::default()
             }),
-            // Only the original workspace is constructed with this socket.
-            member: false,
         }
     }
 

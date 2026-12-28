@@ -595,12 +595,12 @@ pub async fn set_name(
 #[derive(Clone, Default)]
 pub struct Hub {
     shared: Arc<Shared>,
-    /// Additional workspaces never inherit the operator's engine readers.
-    member: bool,
 }
 
 #[derive(Default)]
 struct Shared {
+    /// Additional workspaces may use readers only with their own pool.
+    member_pool: Option<PgPool>,
     /// Last issued link, task, or stream ID.
     next: AtomicU64,
     table: Mutex<Table>,

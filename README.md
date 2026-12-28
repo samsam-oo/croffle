@@ -1640,17 +1640,31 @@ any you don't trust before upgrading. The lock state doesn't change.
 
 ##### External providers
 
-By default, non-isolated Compose and Dokploy
-offer 1Password (`op`), Dashlane (`dcli`) and Bitwarden Secrets Manager
-(`bws`) when installed.
-Bitwarden Password Manager (`bw`) is downloaded too where supported, but
-needs an operator-provisioned, authenticated profile and exact allowlist.
-[Reader configuration](docs/security.md#external-vault-providers) on the
-engine or a trusted standalone node controls what's offered. Installation
-doesn't connect an account. In Settings → Vault → Vault providers,
-choose **Add provider**, check its location, enter the required credentials
-and grant access to the intended bots. Save the provider. Engine readers
-are available only to the original workspace.
+By default, non-isolated Compose and Dokploy let **each local account**
+connect installed 1Password (`op`) and Dashlane (`dcli`) independently.
+Only the programs are shared, not credentials, items or bot access.
+Trust the engine operator, host and CLI with the account you connect.
+Members can browse their own connections, but secure forms still need
+the [original workspace's default browser](#vault-and-secure-forms).
+
+1. On your paired device, unlock **Settings → Vault**. Under **Vault
+   providers**, choose **Add provider**.
+2. Give the connection a name. Under **Provider and location**, choose
+   **1Password · Engine** or **Dashlane · Engine**. Enter your own service
+   account token or service device keys as described below.
+3. Under **Bot access**, select only the bots that may see account
+   metadata, or leave all unchecked. Choose **Add provider**, then
+   **Test connection**. Repeat for each account you want to connect.
+
+**Missing an Engine option?** Check the [CLI installer](#ai-engines-codex-and-claude-code)
+and [reader configuration](docs/security.md#external-vault-providers).
+Leave `CROFFLE_VAULT_PROVIDERS` **unset**, not blank, for automatic readers.
+Setting it replaces all defaults. Only the original workspace can use
+explicit engine readers (even `op` and `dcli`) or the automatic Bitwarden
+Secrets Manager (`bws`) reader. Bitwarden Password Manager (`bw`) needs
+explicit configuration, an authenticated profile and an exact allowlist.
+A separately configured standalone node is available only to the
+workspace that paired it, subject to that node's grants.
 
 **Dashlane.** The [reader](docs/security.md#browsing-dashlane) needs
 Linux (`amd64` or `arm64`) with seccomp. You can use the app on any
@@ -1668,13 +1682,14 @@ personal account to make this work.
 2. In **Add provider**, choose **Dashlane**. Paste only the value
    beginning with `dls_` into **Service device keys**, not the command,
    quotes or a master password. Keep it out of chat, logs and `.env`.
-3. After saving, choose **Test connection**. Browse logins in Vault.
-   For a site match, save the full HTTPS website in
-   Dashlane, not just a domain. There's no saved Dashlane item or
-   unattended submission in croffle, even with **Computer use → Auto**.
 
-**1Password.** Use a service account limited to the vaults you want to
-share. The [reader host](docs/security.md#browsing-1password) can see
+For a site match, save the full HTTPS website in Dashlane, not just a
+domain. There's no saved Dashlane item or unattended submission in
+croffle, even with **Computer use → Auto**.
+
+**1Password.** Limit the service account to the vaults you want to
+share. Paste its token into **Service account token**, not chat or
+`.env`. The [reader host](docs/security.md#browsing-1password) can see
 an entire selected item while finding its fields.
 
 **Live lookup for both providers.** Settings → Vault lists items live
