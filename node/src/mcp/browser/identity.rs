@@ -21,8 +21,8 @@
 //!
 //! The connection asks for nothing about the bot's pages. Chrome names the
 //! URL of each new target; it is neither kept nor logged. Everything else
-//! that sites can observe, `navigator.webdriver` included, stays as Chromium
-//! has it. Two places keep saying Linux because Chromium offers no override:
+//! that sites can observe stays as Chromium has it, except that
+//! [`super::CHROME_ARGS`] keeps `navigator.webdriver` false. Two places keep saying Linux because Chromium offers no override:
 //! `navigator.platform` in workers, and the `Sec-CH-UA-Platform` header of the
 //! first request of a tab that a `noopener` link opens. Only intercepting
 //! that request, with whatever a form sends in it, could change the latter.

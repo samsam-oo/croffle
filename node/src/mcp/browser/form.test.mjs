@@ -52,6 +52,7 @@ function tls() {
 
 async function fixture(t) {
   const posts = [];
+  const gets = [];
   const replayed = [];
   const credentials = tls();
   const other = createServer(credentials, (req, res) => {
@@ -79,6 +80,11 @@ async function fixture(t) {
       let body = "";
       for await (const bytes of req) body += bytes;
       posts.push({ body, path: req.url, type: req.headers["content-type"] });
+      if (req.url === "/login") {
+        res.writeHead(303, { Location: "/welcome" });
+        res.end();
+        return;
+      }
       res.writeHead(posts.length === 1 ? 307 : 308, {
         Location: posts.length === 1 ? "/replayed" : `${crossOrigin}/replayed`,
         "Set-Cookie": "session=accepted; Secure; SameSite=Strict; Path=/",
@@ -86,6 +92,7 @@ async function fixture(t) {
       res.end(body);
       return;
     }
+    gets.push(req.url);
     res.writeHead(200, { "Content-Type": "text/html" });
     res.end(html);
   });
@@ -111,9 +118,17 @@ async function fixture(t) {
   observer.on("Network.requestWillBeSent", (event) => events.push(event));
   await observer.send("Network.enable");
 
+  const entered = { count: 0 };
+
   // Like the service, reconnect for each operation. A direct binding
   // belongs to a particular named isolated world, not this CDP session.
-  async function invoke(inputs, expected = origin, change, reviewed = null) {
+  async function invoke(
+    inputs,
+    expected = origin,
+    change,
+    reviewed = null,
+    submit = null,
+  ) {
     const client = await page.context().newCDPSession(page);
     try {
       const {
@@ -136,19 +151,23 @@ async function fixture(t) {
       if (inputs && !inputs.some(([target]) => target.startsWith("@fill:"))) {
         await client.send("Network.setBypassServiceWorker", { bypass: true });
       }
-      const pending = client.send("Runtime.callFunctionOn", {
-        uniqueContextId: context.uniqueId,
-        functionDeclaration: script,
-        arguments: [
-          { value: expected },
-          { value: page.url() },
-          { value: reviewed },
-          { value: inputs },
-        ],
-        awaitPromise: true,
-        returnByValue: true,
-        silent: true,
-      });
+      const href = page.url();
+      const run = (inputs, submit) =>
+        client.send("Runtime.callFunctionOn", {
+          uniqueContextId: context.uniqueId,
+          functionDeclaration: script,
+          arguments: [
+            { value: expected },
+            { value: href },
+            { value: reviewed },
+            { value: inputs },
+            { value: submit },
+          ],
+          awaitPromise: true,
+          returnByValue: true,
+          silent: true,
+        });
+      const pending = run(inputs, submit);
       // Commands on this session run in order. Change the page in its default
       // world after the synchronous scan, without waiting for discovery to end.
       if (change) {
@@ -162,7 +181,28 @@ async function fixture(t) {
         !response.exceptionDetails,
         "the isolated form function must complete",
       );
-      return response.result.value;
+      if (response.result.value !== "enter") return response.result.value;
+      // As the service does with this answer.
+      const enter = {
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+      };
+      await client.send("Input.dispatchKeyEvent", {
+        ...enter,
+        type: "keyDown",
+        text: "\r",
+      });
+      await client.send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
+      entered.count += 1;
+      try {
+        const { result } = await run(null, "entered");
+        return result.value;
+      } catch {
+        const { frameTree } = await client.send("Page.getFrameTree");
+        assert.notEqual(frameTree.frame.loaderId, frame.loaderId);
+        return "submitted";
+      }
     } finally {
       await client.detach();
     }
@@ -173,10 +213,14 @@ async function fixture(t) {
     origin,
     crossOrigin,
     posts,
+    gets,
     replayed,
     observer,
     events,
+    entered,
     invoke,
+    submit: async (inputs) =>
+      invoke(inputs, origin, null, (await invoke(null)).binding, "submit"),
     fill: (review, inputs, expected) =>
       invoke(inputs, expected, null, review.binding),
   };
@@ -521,7 +565,7 @@ test("direct fill reaches JS across fresh steps but never clicks, submits or fil
   const second = await invoke(null);
   assert.deepEqual(second.targets, []);
   assert.deepEqual(second.direct, [
-    { target: "@fill:1", type: "password", name: "pwd" },
+    { target: "@fill:1", type: "password", name: "pwd", role: "password" },
   ]);
   const password = 'fixture-only-"& + ${window.seen = []}';
   assert.equal(await fill(second, [["@fill:1", password]]), true);
@@ -580,8 +624,8 @@ test("direct fields use visible ordinals and only unambiguous real names, separa
     { form: 0, target: "pwd", type: "password" },
   ]);
   assert.deepEqual(review.direct, [
-    { target: "@fill:1", type: "email", name: "account" },
-    { target: "@fill:2", type: "password", name: "pwd" },
+    { target: "@fill:1", type: "email", name: "account", role: "username" },
+    { target: "@fill:2", type: "password", name: "pwd", role: "password" },
     { target: "@fill:3", type: "text" },
     { target: "@fill:4", type: "text" },
     { target: "@fill:5", type: "search" },
@@ -726,4 +770,270 @@ test("synchronous handlers cannot redirect the next direct value or fake success
     assert.equal(await fill(await invoke(null), inputs), false);
     assert.equal(await page.locator("input").last().inputValue(), "");
   }
+});
+
+test("a field has a sign-in role only where the page is clear about it", async (t) => {
+  const { page, origin, invoke } = await fixture(t);
+  const roles = async (body, path = "/") => {
+    if (page.url() !== origin + path) await page.goto(origin + path);
+    await page.setContent(body);
+    const { direct } = await invoke(null);
+    return direct.map(({ role }) => role ?? null);
+  };
+  const signIn = "<button>Sign in</button>";
+  for (const [body, expected, path] of [
+    // By autocomplete, also with other tokens around it.
+    [
+      `<form><input autocomplete="section-a username webauthn">
+       <input type="password" autocomplete="current-password"></form>`,
+      ["username", "password"],
+    ],
+    [`<input autocomplete="one-time-code">`, ["otp"]],
+    // By type and name, with a sign-in around it.
+    [
+      `<form><input name="session[username_or_email]"><input type="password"></form>`,
+      ["username", "password"],
+    ],
+    [`<form><input type="email">${signIn}</form>`, ["username"]],
+    [`<form id="loginForm"><input id="userId"></form>`, ["username"]],
+    [`<input name="identifier">`, ["username"], "/signin/v2"],
+    [`<form><input name="아이디"><button>로그인</button></form>`, ["username"]],
+    [`<form><input name="otpCode" type="tel"></form>`, ["otp"]],
+    [`<form><input id="verification_code"></form>`, ["otp"]],
+    // Not for signing in, or not clear.
+    [
+      `<form role="search"><input name="user"><input type="search"></form>`,
+      [null, null],
+    ],
+    [`<form><input type="email"><button>Subscribe</button></form>`, [null]],
+    [`<form><input type="email" autocomplete="email"></form>`, [null]],
+    [
+      `<form><input name="code"><input name="zip">${signIn}</form>`,
+      [null, null],
+    ],
+    [
+      `<form><input type="email"><input type="password" autocomplete="new-password">${signIn}</form>`,
+      [null, null],
+    ],
+    [
+      `<form><input autocomplete="username"><input type="password"><button>Create account</button></form>`,
+      [null, null],
+    ],
+    [
+      `<form><input type="email"><input type="password"></form>`,
+      [null, null],
+      "/users/sign_up",
+    ],
+    [
+      `<form><input type="email"><input type="password"><input type="password"></form>`,
+      [null, null, null],
+    ],
+    [
+      `<form><input name="firstName"><input type="email"><input type="password"></form>`,
+      [null, null, null],
+    ],
+    [`<form><input type="password" name="cvc"></form>`, [null]],
+    [`<form><input type="email"></form>`, [null], "/login/forgot-password"],
+    [
+      `<form>${'<input autocomplete="one-time-code" maxlength="1">'.repeat(2)}</form>`,
+      [null, null],
+    ],
+    [
+      `<form><input type="password"></form><form><input type="password"></form>`,
+      [null, null],
+    ],
+  ])
+    assert.deepEqual(await roles(body, path), expected, body);
+});
+
+// Each page keeps what its own scripts did in `window.log`.
+const values = [
+  ["@fill:1", "fixture@example.org"],
+  ["@fill:2", "private-password"],
+];
+const form = (attributes, rest = "<button>Sign in</button>") => `
+  <script>window.log = [];</script>
+  <form ${attributes}>
+    <input name="account" type="email"><input name="pwd" type="password">
+    ${rest}
+  </form>`;
+
+test("a direct fill submits the form once, by its button or the Enter key, and still answers", async (t) => {
+  const { page, origin, posts, gets, entered, submit } = await fixture(t);
+  const log = () => page.evaluate(() => window.log);
+  const post = 'method="post" action="/login"';
+
+  for (const [body, enters] of [
+    [form(post), 0],
+    [form(post, '<button type="button">Show</button><input type="submit">'), 0],
+    // The Enter key uses a button that is out of sight.
+    [form(post, "<button hidden>Go</button>"), 1],
+  ]) {
+    posts.length = entered.count = 0;
+    await page.goto(origin);
+    await page.setContent(body);
+    assert.equal(await submit(values), "submitted");
+    await page.waitForURL(`${origin}/welcome`);
+    assert.equal(entered.count, enters);
+    assert.equal(posts.length, 1);
+    const sent = new URLSearchParams(posts[0].body);
+    assert.equal(sent.get("account"), values[0][1]);
+    assert.equal(sent.get("pwd"), values[1][1]);
+  }
+  await page.setContent(
+    `<form ${post}><input name="pwd" type="password"></form>`,
+  );
+  posts.length = 0;
+  assert.equal(await submit([["@fill:1", "private"]]), "submitted");
+  await page.waitForURL(`${origin}/welcome`);
+  assert.equal(posts.length, 1);
+
+  // Scripts take over forms that must not go out as they are.
+  posts.length = gets.length = entered.count = 0;
+  const own = "event.preventDefault(); window.log.push('own')";
+  for (const [body, expected] of [
+    [form(`onsubmit="${own}"`), ["own"]],
+    [form(`onsubmit="event.stopPropagation(); ${own}"`), ["own"]],
+    [form("", `<button onclick="${own}">Go</button>`), ["own"]],
+    [form(`action="javascript:throw 1" onsubmit="${own}"`), ["own"]],
+    // Frameworks leave an event alone that somebody already prevented.
+    [
+      `${form("")}<script>document.addEventListener("submit", (event) => {
+        window.log.push(event.defaultPrevented, event.isTrusted);
+        event.preventDefault();
+      });</script>`,
+      [false, true],
+    ],
+    // Enabled only in a later task.
+    [
+      `${form(`onsubmit="${own}"`, "<button disabled>Go</button>")}<script>
+        document.querySelector("[name=pwd]").addEventListener("input", () =>
+          setTimeout(() => (document.querySelector("button").disabled = false), 100));
+      </script>`,
+      ["own"],
+    ],
+    // The page was faster.
+    [
+      `${form(`onsubmit="${own}"`)}<script>
+        document.querySelector("[name=pwd]").addEventListener("input", () =>
+          document.forms[0].requestSubmit());
+      </script>`,
+      ["own"],
+    ],
+  ]) {
+    await page.setContent(body);
+    assert.equal(await submit(values), "submitted", body);
+    assert.deepEqual(await log(), expected, body);
+  }
+  assert.equal(entered.count, 0);
+
+  // Without a form there is no button to be sure of.
+  await page.setContent(`<script>window.log = [];</script>
+    <input type="email"><input type="password"><button>Sign in</button>
+    <script>document.querySelector("[type=password]").onkeydown = (event) => {
+      if (event.key !== "Enter") return;
+      window.log.push(event.isTrusted);
+      setTimeout(() => document.body.replaceChildren("Welcome"), 100);
+    };</script>`);
+  assert.equal(await submit(values), "submitted");
+  assert.deepEqual(await log(), [true]);
+  assert.equal(entered.count, 1);
+  assert.equal(posts.length, 0);
+  assert.equal(gets.length, 0);
+});
+
+test("a form the browser itself would send in a URL, elsewhere or to another tab stays unsent", async (t) => {
+  const { page, origin, crossOrigin, posts, gets, replayed, submit } =
+    await fixture(t);
+  const post = 'method="post" action="/login"';
+  gets.length = 0;
+  for (const [body, before = () => {}] of [
+    [form("")],
+    [form('action="/login"', "")],
+    [form(`method="post" action="${crossOrigin}/login"`)],
+    [form('method="post" action="http://127.0.0.1:9/login"')],
+    [form('method="post" action="javascript:window.log.push(1)"')],
+    [form(`${post} target="_blank"`)],
+    [form(post, `<button formaction="${crossOrigin}/login">Go</button>`)],
+    [form(post, '<button formmethod="get">Go</button>')],
+    [form(post, '<button formtarget="_blank">Go</button>')],
+    // By a script, past every submit handler, or changed on the way.
+    [form('onsubmit="event.preventDefault(); this.submit()"')],
+    [
+      form(""),
+      () => {
+        document.forms[0].addEventListener("submit", (event) =>
+          event.stopImmediatePropagation(),
+        );
+      },
+    ],
+    [form(`${post} onsubmit="event.stopPropagation(); this.method = 'get'"`)],
+    [form(`${post} onsubmit="this.action = '${crossOrigin}/login'"`)],
+    // Nothing to submit.
+    [form(post, "<input required><button>Sign in</button>")],
+    [form(post, "<button disabled>Sign in</button>")],
+    [
+      `${form(post)}<input name="second">`
+        .replace("</form>", "")
+        .replace('<input name="pwd"', '</form><input name="pwd"'),
+    ],
+    ['<input type="email"><textarea></textarea>'],
+    ['<input type="email"><input type="password">'],
+  ]) {
+    await page.setContent(body);
+    await page.evaluate(before);
+    assert.equal(await submit(values), "filled", body);
+    await page.waitForTimeout(50);
+    assert.equal(page.url(), `${origin}/`, body);
+    assert.equal(
+      await page.evaluate(() => document.querySelector("input").value),
+      values[0][1],
+    );
+  }
+  assert.equal(page.context().pages().length, 1);
+  assert.equal(posts.length, 0);
+  assert.equal(gets.length, 0);
+  assert.equal(replayed.length, 0);
+
+  // The guards are gone with the answer.
+  await page.setContent(form(""));
+  assert.equal(await submit(values), "filled");
+  await page.evaluate(() => document.querySelector("button").click());
+  await page.waitForURL(/pwd=/);
+  assert.equal(gets.length, 1);
+});
+
+test("submitting keeps the checks of a direct fill and never lets Enter reach another field", async (t) => {
+  const { page, entered, submit, invoke, origin, posts } = await fixture(t);
+  await page.setContent(form('method="post" action="/login"'));
+  await page.evaluate(() => {
+    document.querySelector("[name=account]").onchange = () => {
+      document.querySelector("[name=pwd]").type = "text";
+    };
+  });
+  assert.equal(await submit(values), false);
+  assert.equal(await submit([["pwd", "private"]]), false);
+
+  // One review, one submission.
+  await page.setContent(form('onsubmit="return false"'));
+  const { binding } = await invoke(null);
+  const once = () => invoke(values, origin, null, binding, "submit");
+  assert.equal(await once(), "submitted");
+  assert.equal(await once(), false);
+  assert.equal(await invoke(null, origin, null, binding, "entered"), false);
+
+  // The focus moves on after the last write.
+  await page.setContent(`<script>window.log = [];</script>
+    <input type="email"><input type="password"><input id="other">
+    <script>
+      document.querySelector("#other").onkeydown = () => window.log.push("other");
+      const password = document.querySelector("[type=password]");
+      password.onchange = () =>
+        setTimeout(() => document.querySelector("#other").focus(), 5);
+      password.addEventListener("focus", () => {});
+    </script>`);
+  assert.equal(await submit(values), "filled");
+  assert.deepEqual(await page.evaluate(() => window.log), []);
+  assert.ok(entered.count <= 1);
+  assert.equal(posts.length, 0);
 });

@@ -120,9 +120,7 @@ pub async fn handle_browser(request: &[u8]) -> Response {
         match tool(&params)? {
             ("browser", arguments) if request.len() <= 131_072 => browse(arguments, true).await,
             ("submit_secrets", arguments) => Ok(Answer::tool(
-                browser::submit_secrets(arguments)
-                    .await
-                    .map(|()| String::new()),
+                browser::submit_secrets(arguments).await.map(str::to_owned),
             )),
             _ => Err(UNKNOWN_TOOL),
         }

@@ -19,28 +19,44 @@ use super::{Browser, DIALOG, FAILED, dialog, web_url};
 use crate::wire::MAX_TEXT as MAX_MESSAGE;
 
 const FORM: &str = include_str!("form.js");
+/// What the targets of a direct fill start with.
+const DIRECT: &str = "@fill:";
 const WORLD: &str = "croffle-private-form";
 const MAX_REPLY: usize = 128 * 1024;
 /// Time for Chrome to name the document of a tab and, for a form, to give
 /// the isolated world. It does not answer at all while a dialog is open.
 const ANSWER: Duration = Duration::from_secs(2);
 /// Time for a direct fill, which the page's own handlers can hold up with a
-/// dialog, and for a private POST, whose request ends after 12 seconds.
+/// dialog, for the Enter key that may follow it, and for a private POST,
+/// whose request ends after 12 seconds.
 const FILL: Duration = Duration::from_secs(5);
 const POST: Duration = Duration::from_secs(15);
 
-/// Validate independently of the engine. Borrow rather than copying the
+/// One private form operation. Borrows rather than copying the
 /// secret-bearing tree into a debuggable action or a CLI command.
-pub(super) fn submission(
-    args: &Map<String, Value>,
-) -> Result<(i64, &str, &str, &Value), &'static str> {
+pub(super) struct Submission<'a> {
+    pub(super) bot: i64,
+    pub(super) origin: &'a str,
+    pub(super) binding: &'a str,
+    pub(super) inputs: &'a Value,
+    /// Whether to submit the form after a direct fill.
+    pub(super) submit: bool,
+}
+
+/// Validate independently of the engine.
+pub(super) fn submission(args: &Map<String, Value>) -> Result<Submission<'_>, &'static str> {
     let bot = args.get("bot_id").and_then(Value::as_i64).ok_or(FAILED)?;
     let origin = args.get("origin").and_then(Value::as_str).ok_or(FAILED)?;
     let binding = args.get("binding").and_then(Value::as_str).ok_or(FAILED)?;
     let inputs = args.get("inputs").ok_or(FAILED)?;
     let pairs = inputs.as_array().ok_or(FAILED)?;
+    let submit = match args.get("submit") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err(FAILED),
+    };
     let url = web_url(origin)?;
-    if args.len() != 4
+    if args.len() != 4 + usize::from(submit)
         || binding.len() != 32
         || !binding.bytes().all(|byte| byte.is_ascii_hexdigit())
         || bot <= 0
@@ -60,6 +76,8 @@ pub(super) fn submission(
         bytes += value.len();
         if !(1..=128).contains(&target.len())
             || target.chars().any(|c| c.is_whitespace() || c.is_control())
+            // A private POST submits by itself.
+            || (submit && !target.starts_with(DIRECT))
             || pairs[..index].iter().any(|other| other[0] == pair[0])
             || value.is_empty()
             || value.contains('\0')
@@ -68,7 +86,13 @@ pub(super) fn submission(
             return Err(FAILED);
         }
     }
-    Ok((bot, origin, binding, inputs))
+    Ok(Submission {
+        bot,
+        origin,
+        binding,
+        inputs,
+        submit,
+    })
 }
 
 /// Only the random binding leaves the service. The complete action,
@@ -87,7 +111,7 @@ impl Review {
             pairs.iter().any(|pair| {
                 pair[0]
                     .as_str()
-                    .is_some_and(|target| target.starts_with("@fill:"))
+                    .is_some_and(|target| target.starts_with(DIRECT))
             })
         })
     }
@@ -152,22 +176,30 @@ impl Browser {
         Ok(answers)
     }
 
+    /// Whether the form was submitted, if that was asked for: empty,
+    /// `submitted`, or `filled`.
     pub(super) async fn submit(
         &self,
-        bot: i64,
-        origin: &str,
-        inputs: &Value,
+        request: Submission<'_>,
         review: Review,
-    ) -> Result<(), &'static str> {
-        let answers = self.active_tab(bot).await?;
+    ) -> Result<&'static str, &'static str> {
+        let answers = self.active_tab(request.bot).await?;
         let active = Active::from_cli(&answers[0], &answers[1]).ok_or(FAILED)?;
-        if active.url.origin().ascii_serialization() != origin
+        if active.url.origin().ascii_serialization() != request.origin
             || active.target != review.target
-            || active.invoke(Some((&review, inputs))).await?.0 != true
         {
             return Err(FAILED);
         }
-        Ok(())
+        let (value, _) = active.invoke(Some((&review, &request))).await?;
+        match (request.submit, value) {
+            (false, Value::Bool(true)) => Ok(""),
+            (true, Value::String(outcome)) => match outcome.as_str() {
+                "submitted" => Ok("submitted"),
+                "filled" => Ok("filled"),
+                _ => Err(FAILED),
+            },
+            _ => Err(FAILED),
+        }
     }
 }
 
@@ -205,12 +237,17 @@ pub(super) async fn review(
         targets: &'a Value,
         #[serde(skip_serializing_if = "Option::is_none")]
         direct: Option<&'a Value>,
+        /// This service can submit after a direct fill.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        submit: Option<bool>,
     }
+    let direct = result.get("direct").filter(|fields| nonempty(fields));
     let header = serde_json::to_string(&Header {
         origin: active.url.origin().ascii_serialization(),
         binding: &binding,
         targets: &result["targets"],
-        direct: result.get("direct").filter(|fields| nonempty(fields)),
+        direct,
+        submit: direct.map(|_| true),
     })
     .ok()?;
     let header = format!("Croffle-private-form/1 {header}\n");
@@ -325,14 +362,14 @@ impl<'a> Active<'a> {
 
     async fn invoke(
         &self,
-        submission: Option<(&Review, &Value)>,
+        submission: Option<(&Review, &Submission<'_>)>,
     ) -> Result<(Value, String), &'static str> {
-        let direct = submission.is_some_and(|(review, inputs)| review.direct(inputs));
+        let direct = submission.is_some_and(|(review, request)| review.direct(request.inputs));
         let (mut page, unique, loader) = timeout(ANSWER, self.world(submission, direct))
             .await
             .map_err(|_| FAILED)??;
         let origin = self.url.origin().ascii_serialization();
-        let call = Invocation {
+        let invocation = |inputs, submit| Invocation {
             unique_context_id: &unique,
             function_declaration: FORM,
             arguments: Arguments(
@@ -353,31 +390,54 @@ impl<'a> Active<'a> {
                         }
                     }),
                 },
-                Argument {
-                    value: submission.map(|(_, inputs)| inputs),
-                },
+                Argument { value: inputs },
+                Argument { value: submit },
             ),
             await_promise: true,
             return_by_value: true,
             silent: true,
         };
         let limit = if direct { FILL } else { POST };
-        let call = page.command(6, "Runtime.callFunctionOn", call);
-        let mut answer = timeout(limit, call).await.map_err(|_| FAILED)??;
-        if answer.get("exceptionDetails").is_some() {
-            return Err(FAILED);
+        let submit = submission.is_some_and(|(_, request)| request.submit);
+        let call = invocation(
+            submission.map(|(_, request)| request.inputs),
+            submit.then_some("submit"),
+        );
+        let value = timeout(limit, page.call(6, call))
+            .await
+            .map_err(|_| FAILED)??;
+        if !submit || value != "enter" {
+            return Ok((value, loader));
         }
-        let value = answer
-            .pointer_mut("/result/value")
-            .map(Value::take)
-            .ok_or(FAILED)?;
+        // No button to press: the last filled field, which has the focus,
+        // gets a real Enter key, which `form.js` lets reach no other.
+        let rest = async {
+            for (id, key) in [(7, "keyDown"), (8, "keyUp")] {
+                // Only what came of it matters, and is asked below. A new
+                // page need not acknowledge the key.
+                let _pressed = page.command(id, "Input.dispatchKeyEvent", enter(key)).await;
+            }
+            match page.call(9, invocation(None, Some("entered"))).await {
+                // The world that knew is gone. Only a new document in this
+                // tab proves that the key led somewhere.
+                Err(_) => {
+                    let current = page.command(10, "Page.getFrameTree", json!({})).await?;
+                    match current["frameTree"]["frame"]["loaderId"].as_str() {
+                        Some(current) if current != loader => Ok("submitted".into()),
+                        _ => Err(FAILED),
+                    }
+                }
+                outcome => outcome,
+            }
+        };
+        let value = timeout(FILL, rest).await.map_err(|_| FAILED)??;
         Ok((value, loader))
     }
 
     /// The connection to the page, its isolated world, and its loader.
     async fn world(
         &self,
-        submission: Option<(&Review, &Value)>,
+        submission: Option<(&Review, &Submission<'_>)>,
         direct: bool,
     ) -> Result<(Page, String, String), &'static str> {
         if self.url.scheme() != "https" {
@@ -429,6 +489,16 @@ impl<'a> Active<'a> {
     }
 }
 
+fn enter(kind: &str) -> Value {
+    let mut key = json!({
+        "type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13
+    });
+    if kind == "keyDown" {
+        key["text"] = "\r".into();
+    }
+    key
+}
+
 // Serialize borrowed values straight into the private debugger message,
 // never a debuggable action, a second JSON tree or executable source.
 #[derive(Serialize)]
@@ -442,6 +512,7 @@ struct Arguments<'a>(
     Argument<&'a str>,
     Argument<Option<&'a str>>,
     Argument<Option<&'a Value>>,
+    Argument<Option<&'static str>>,
 );
 
 #[derive(Serialize)]
@@ -463,6 +534,18 @@ struct Page {
 }
 
 impl Page {
+    /// What the function returned.
+    async fn call(&mut self, id: u8, call: Invocation<'_>) -> Result<Value, &'static str> {
+        let mut answer = self.command(id, "Runtime.callFunctionOn", call).await?;
+        if answer.get("exceptionDetails").is_some() {
+            return Err(FAILED);
+        }
+        answer
+            .pointer_mut("/result/value")
+            .map(Value::take)
+            .ok_or(FAILED)
+    }
+
     async fn command(
         &mut self,
         id: u8,
@@ -528,12 +611,139 @@ mod tests {
     }
 
     #[test]
+    fn submits_only_after_a_direct_fill() {
+        let request = |inputs: Value, submit: Value| {
+            json!({"bot_id": 1, "origin": "https://example.com", "binding": "a".repeat(32),
+                "inputs": inputs, "submit": submit})
+        };
+        let direct = json!([["@fill:1", "one"], ["@fill:2", "two"]]);
+        let valid = request(direct.clone(), json!(true));
+        let submits = |args: &Value| {
+            submission(args.as_object().expect("object")).is_ok_and(|request| request.submit)
+        };
+        assert!(submits(&valid));
+        let mut extra = valid.clone();
+        extra["script"] = json!("bad");
+        for bad in [
+            request(json!([["account", "one"]]), json!(true)),
+            request(json!([["@fill:1", "one"], ["account", "two"]]), json!(true)),
+            request(direct.clone(), json!(false)),
+            request(direct.clone(), json!(null)),
+            request(direct, json!("true")),
+            extra,
+        ] {
+            assert!(submission(bad.as_object().expect("object")).is_err());
+        }
+    }
+
+    #[test]
     fn a_review_cannot_be_replayed_or_consume_a_different_snapshot() {
         let mut slot = Some(Review::fixture());
         assert!(Review::claim(&mut slot, &"a".repeat(32)).is_err());
         let binding = "b".repeat(32);
         assert!(Review::claim(&mut slot, &binding).is_ok());
         assert!(Review::claim(&mut slot, &binding).is_err());
+    }
+
+    /// Asks a stand-in for Chrome to submit after a direct fill. It answers
+    /// the two calls of the form function with `calls`, `None` being an error,
+    /// and names `after` as the document from then on, or hangs up. Returns
+    /// the outcome and the methods it was asked for once the values were in.
+    async fn submitted(
+        calls: [Option<&'static str>; 2],
+        after: Option<&'static str>,
+    ) -> (Result<Value, &'static str>, Vec<String>) {
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_async;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+        let port = listener.local_addr().expect("address").port();
+        let chrome = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("connection");
+            let mut socket = accept_async(stream).await.expect("handshake");
+            let mut calls = calls.into_iter();
+            let mut asked = Vec::new();
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                let request: Value = serde_json::from_str(&text).expect("json");
+                let method = request["method"].as_str().expect("method").to_owned();
+                let done = calls.len() == 0;
+                let mut reply = json!({"result": {}});
+                match method.as_str() {
+                    "Page.getFrameTree" if done && after.is_none() => break,
+                    "Page.getFrameTree" => {
+                        reply["result"] = json!({"frameTree": {"frame": {
+                            "id": "frame", "url": "https://example.com/",
+                            "securityOrigin": "https://example.com",
+                            "loaderId": after.filter(|_| done).unwrap_or("document"),
+                        }}});
+                    }
+                    "Page.createIsolatedWorld" => {
+                        let world = json!({
+                            "method": "Runtime.executionContextCreated",
+                            "params": {"context": {
+                                "id": 1, "uniqueId": "world", "name": WORLD,
+                                "auxData": {"isDefault": false, "frameId": "frame"}
+                            }}
+                        });
+                        let world = Message::Text(world.to_string().into());
+                        socket.send(world).await.expect("event");
+                        reply["result"] = json!({"executionContextId": 1});
+                    }
+                    "Runtime.callFunctionOn" => match calls.next().flatten() {
+                        Some(value) => reply["result"] = json!({"result": {"value": value}}),
+                        None => reply = json!({"error": {"message": "navigated"}}),
+                    },
+                    _ => {}
+                }
+                if calls.len() < 2 {
+                    asked.push(method);
+                }
+                reply["id"] = request["id"].clone();
+                let reply = Message::Text(reply.to_string().into());
+                socket.send(reply).await.expect("reply");
+            }
+            asked
+        });
+        let args = json!({"bot_id": 1, "origin": "https://example.com",
+            "binding": "b".repeat(32), "inputs": [["@fill:1", "private"]], "submit": true});
+        let request = submission(args.as_object().expect("object")).expect("valid");
+        let active = Active {
+            port,
+            target: "abcdef0123456789abcdef0123456789",
+            url: Url::parse("https://example.com/").expect("url"),
+        };
+        let review = Review::fixture();
+        let outcome = active.invoke(Some((&review, &request))).await;
+        let asked = chrome.await.expect("chrome");
+        (outcome.map(|(value, _)| value), asked)
+    }
+
+    #[tokio::test]
+    async fn a_lost_reply_is_no_submission_unless_enter_led_to_a_new_document() {
+        const CALL: &str = "Runtime.callFunctionOn";
+        const KEY: &str = "Input.dispatchKeyEvent";
+        const TREE: &str = "Page.getFrameTree";
+        for answer in ["submitted", "filled"] {
+            let (outcome, asked) = submitted([Some(answer), None], None).await;
+            assert_eq!(outcome, Ok(answer.into()));
+            assert_eq!(asked, [CALL]);
+            let (outcome, asked) = submitted([Some("enter"), Some(answer)], None).await;
+            assert_eq!(outcome, Ok(answer.into()));
+            assert_eq!(asked, [CALL, KEY, KEY, CALL]);
+        }
+        let (outcome, asked) = submitted([None, None], Some("next")).await;
+        assert_eq!(outcome, Err(FAILED));
+        assert_eq!(asked, [CALL]);
+        for (after, expected) in [
+            (Some("next"), Ok("submitted".into())),
+            (Some("document"), Err(FAILED)),
+            (None, Err(FAILED)),
+        ] {
+            let (outcome, asked) = submitted([Some("enter"), None], after).await;
+            assert_eq!(outcome, expected);
+            assert_eq!(asked[..4], [CALL, KEY, KEY, CALL]);
+            assert!(asked[4..].iter().all(|method| method == TREE));
+        }
     }
 
     #[test]

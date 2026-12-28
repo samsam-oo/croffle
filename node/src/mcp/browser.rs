@@ -38,7 +38,9 @@
 //! `agent-browser eval`, which shares the page's JavaScript environment and
 //! broadcasts the command. Values never enter a CLI command. Private POST
 //! keeps them out of the DOM; direct fill deliberately exposes them to the
-//! page and live viewer. [`guard`] limits subsequent AI observations.
+//! page and live viewer. [`guard`] limits subsequent AI observations. A
+//! direct fill can also submit its form. Meanwhile the browser's own form
+//! handling may only POST to the same site.
 
 mod forms;
 mod guard;
@@ -82,12 +84,18 @@ const FORWARDED: [&str; 6] = [
 ];
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
+/// For every Chrome. agent-browser separates arguments at a line break, and at
+/// a comma only before another `--`.
+///
 /// Refuses loopback, link-local, and unspecified hosts inside Chrome, which
-/// covers redirects and links that never pass through [`address`].
+/// covers redirects and links that never pass through [`address`], and keeps
+/// `navigator.webdriver` false, as in a browser that a person started. That
+/// is Chromium's own switch; nothing is injected into pages.
 const CHROME_ARGS: &str = "--host-resolver-rules=MAP localhost ~NOTFOUND,\
     MAP *.localhost ~NOTFOUND,MAP 127.*.*.* ~NOTFOUND,MAP 169.254.*.* ~NOTFOUND,\
     MAP 0.0.0.0 ~NOTFOUND,MAP ::1 ~NOTFOUND,MAP :: ~NOTFOUND,MAP fe80:* ~NOTFOUND,\
-    MAP ::ffff:7f* ~NOTFOUND,MAP ::ffff:a9fe:* ~NOTFOUND";
+    MAP ::ffff:7f* ~NOTFOUND,MAP ::ffff:a9fe:* ~NOTFOUND\n\
+    --disable-blink-features=AutomationControlled";
 
 /// Milliseconds without a command after which a bot's Chrome closes.
 const IDLE_MS: &str = "600000";
@@ -252,21 +260,24 @@ pub(super) async fn run(
     browser.run(bot_id, &action, LIMIT).await
 }
 
-/// Service only. No action and no frame runs meanwhile.
-pub(super) async fn submit_secrets(arguments: &Map<String, Value>) -> Result<(), &'static str> {
-    let (bot, origin, binding, inputs) = forms::submission(arguments)?;
+/// Service only. No action and no frame runs meanwhile. Returns an empty text
+/// or, when asked to submit after a direct fill, `submitted` or `filled`.
+pub(super) async fn submit_secrets(
+    arguments: &Map<String, Value>,
+) -> Result<&'static str, &'static str> {
+    let request = forms::submission(arguments)?;
     let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
     timeout(LIMIT, async {
-        let turn = turn(bot);
+        let turn = turn(request.bot);
         let _order = turn.order.lock().await;
         let mut state = turn.state.lock().await;
-        let review = forms::Review::claim(&mut state.review, binding)?;
+        let review = forms::Review::claim(&mut state.review, request.binding)?;
         // Mark before dispatch: a timeout, a lost reply or a partial fill
         // doesn't mean the page never received any values.
-        if review.direct(inputs) {
+        if review.direct(request.inputs) {
             state.protect(&review);
         }
-        browser.submit(bot, origin, inputs, review).await
+        browser.submit(request, review).await
     })
     .await
     .map_err(|_| SLOW)?
@@ -1574,16 +1585,13 @@ mod tests {
             );
             let endpoint = ok(r#"{"cdpUrl":"ws://127.0.0.1:9222/devtools/browser/test"}"#);
             let fake = Fake::new("", &[format!("[{tabs},{endpoint}]")]);
-            let inputs = json!([["account", "private-example"]]);
+            let request = json!({
+                "bot_id": 112, "origin": "https://example.com", "binding": "b".repeat(32),
+                "inputs": [["account", "private-example"]]
+            });
+            let request = forms::submission(request.as_object().expect("object")).expect("valid");
             assert_eq!(
-                fake.browser
-                    .submit(
-                        112,
-                        "https://example.com",
-                        &inputs,
-                        forms::Review::fixture()
-                    )
-                    .await,
+                fake.browser.submit(request, forms::Review::fixture()).await,
                 Err(FAILED)
             );
             let asked = json!([["tab", "list"], ["get", "cdp-url"], ["dialog", "status"]]);

@@ -1,8 +1,22 @@
 // Called only in the isolated world. Arguments are CDP values, never source.
 // Only discovery may wait for rendering. Dispatch stays synchronous through
 // the last DOM write or the start of the detached POST.
-async function privateForm(expected, href, reviewed, inputs) {
+async function privateForm(expected, href, reviewed, inputs, submit) {
   "use strict";
+  // Chrome keeps the named isolated world across debugger connections.
+  // Keep references there, not markers in the site's DOM. A new world,
+  // even at an identical URL, cannot satisfy the one-shot binding.
+  const slot = Symbol.for("croffle.privateForm");
+  // The service pressed Enter where an earlier call left off. The page may
+  // have changed its URL since.
+  if (submit === "entered") {
+    const state = globalThis[slot];
+    delete globalThis[slot];
+    return state?.binding === reviewed && state.entered
+      ? state.entered()
+      : false;
+  }
+
   const types = new Set([
     "text",
     "email",
@@ -12,20 +26,25 @@ async function privateForm(expected, href, reviewed, inputs) {
     "number",
     "url",
   ]);
-  function editable(input) {
+  function rendered(element) {
     if (
-      input.matches(":disabled, :read-only") ||
-      input.closest(
-        "[hidden], [inert], [aria-hidden=true i], [aria-disabled=true i], [aria-readonly=true i]",
-      ) ||
-      !input.checkVisibility({
+      element.closest("[hidden], [inert], [aria-hidden=true i]") ||
+      !element.checkVisibility({
         opacityProperty: true,
         visibilityProperty: true,
       })
     )
       return false;
-    const rect = input.getBoundingClientRect();
+    const rect = element.getBoundingClientRect();
     return rect.width >= 1 && rect.height >= 1;
+  }
+
+  function editable(input) {
+    return (
+      !input.matches(":disabled, :read-only") &&
+      !input.closest("[aria-disabled=true i], [aria-readonly=true i]") &&
+      rendered(input)
+    );
   }
 
   // These are rendering hints, never permission to use a field. A loaded
@@ -78,13 +97,17 @@ async function privateForm(expected, href, reviewed, inputs) {
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
 
+  // Named controls can shadow a form's own members.
+  const attribute = (element, name) =>
+    Element.prototype.getAttribute.call(element, name);
+
   function uniqueNames() {
     const named = document.querySelectorAll("[id], [name]");
     if (named.length > 8192) return null;
     const names = new Map();
     for (const element of named) {
       for (const attr of ["id", "name"]) {
-        const key = Element.prototype.getAttribute.call(element, attr);
+        const key = attribute(element, attr);
         if (key && names.get(key) !== element)
           names.set(key, names.has(key) ? null : element);
       }
@@ -112,16 +135,112 @@ async function privateForm(expected, href, reviewed, inputs) {
     if (!form) return null;
     return JSON.stringify([
       document.baseURI,
-      Element.prototype.getAttribute.call(form, "action"),
-      Element.prototype.getAttribute.call(form, "method"),
-      Element.prototype.getAttribute.call(form, "target"),
+      attribute(form, "action"),
+      attribute(form, "method"),
+      attribute(form, "target"),
     ]);
   }
 
-  // Chrome keeps the named isolated world across debugger connections.
-  // Keep references there, not markers in the site's DOM. A new world,
-  // even at an identical URL, cannot satisfy the one-shot binding.
-  const slot = Symbol.for("croffle.privateForm");
+  // The first submit button in sight, as people and the Enter key take it.
+  // While that one is disabled, a later one would do something else.
+  function defaultButton(form) {
+    if (!form) return null;
+    for (const button of document.querySelectorAll("button, input")) {
+      if (
+        button.form === form &&
+        ["submit", "image"].includes(button.type) &&
+        rendered(button)
+      )
+        return button;
+    }
+    return null;
+  }
+
+  // Sees what becomes of the values, from before the first write. When the
+  // page leaves a form to the browser, only a POST to this very site in this
+  // tab may go out: never values in a URL, to another site, or in a tab that
+  // nothing guards. The page's own handlers always run undisturbed.
+  function watchSubmission() {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let wake = null;
+    const seen = {
+      signal,
+      click: null,
+      submit: null,
+      native: null,
+      stop: () => controller.abort(),
+      // Until the browser starts on the form, or at most `ms`.
+      turn: (ms) =>
+        new Promise((resolve) => {
+          wake = resolve;
+          setTimeout(resolve, ms);
+        }),
+    };
+    const read = ({ target, submitter }, name) =>
+      (submitter && attribute(submitter, `form${name}`)) ??
+      attribute(target, name);
+    const allowed = (url) =>
+      url?.protocol === "https:" && url.origin === expected;
+    function block(event) {
+      event.preventDefault();
+      seen.native = "blocked";
+    }
+    const on = (target, type, listener, capture) =>
+      target.addEventListener(type, listener, { capture, signal });
+
+    on(window, "click", (event) => (seen.click = event), true);
+    on(
+      window,
+      "submit",
+      (event) => {
+        seen.submit = event;
+        const place =
+          read(event, "target") ??
+          document.querySelector("base[target]")?.target ??
+          "";
+        // The navigation of another tab or frame is not seen below.
+        if (!["", "_self", "_top", "_parent"].includes(place.toLowerCase()))
+          block(event);
+      },
+      true,
+    );
+    // Last, so that the page had its chance to take over.
+    on(
+      window,
+      "submit",
+      (event) => {
+        if (
+          !event.defaultPrevented &&
+          (read(event, "method")?.toLowerCase() !== "post" ||
+            !allowed(
+              URL.parse(read(event, "action") || href, document.baseURI),
+            ))
+        )
+          block(event);
+      },
+      false,
+    );
+    // What the browser really sends, also after `form.submit()` or when a
+    // handler kept the event from getting here.
+    on(
+      navigation,
+      "navigate",
+      (event) => {
+        const source = event.sourceElement;
+        if (!(source instanceof HTMLFormElement || source?.form)) return;
+        if (event.formData && allowed(URL.parse(event.destination.url)))
+          seen.native = "sent";
+        else block(event);
+        wake?.();
+      },
+      true,
+    );
+    // Whatever becomes of the service.
+    setTimeout(seen.stop, 10000);
+    return seen;
+  }
+
   if (inputs?.some(([target]) => target.startsWith("@fill:"))) {
     const state = globalThis[slot];
     delete globalThis[slot];
@@ -174,6 +293,7 @@ async function privateForm(expected, href, reviewed, inputs) {
     }
 
     if (!current()) return false;
+    const seen = submit ? watchSubmission() : null;
     for (const write of writes.values()) {
       const { input } = write.field;
       input.focus();
@@ -190,7 +310,174 @@ async function privateForm(expected, href, reviewed, inputs) {
       input.dispatchEvent(new Event("change", { bubbles: true }));
       if (document.activeElement !== input || !current()) return false;
     }
-    return true;
+    if (!seen) return true;
+
+    // The values are in. From here on every way out is an answer.
+    const { form, input: last } = [...writes.values()].at(-1).field;
+    function answer(submitted) {
+      seen.stop();
+      return submitted ? "submitted" : "filled";
+    }
+    // Whether the page itself moved on: another URL, or a field that is gone,
+    // locked or empty again.
+    const reacted = () =>
+      location.href !== href ||
+      [...writes.values()].some(
+        ({ field: { input } }) => !input.value || !editable(input),
+      );
+    async function outcome() {
+      const taken = () => (seen.submit ?? seen.click)?.defaultPrevented;
+      // The browser starts on a form in a later task. Answer right then,
+      // before the new page takes this one's place.
+      if (seen.native !== "sent")
+        await seen.turn(!seen.native && seen.submit && !taken() ? 1000 : 0);
+      if (seen.native) return answer(seen.native === "sent" || reacted());
+      return answer(taken() || reacted());
+    }
+
+    if ([...writes.values()].some(({ field }) => field.form !== form))
+      return answer(false);
+    // Scripts often enable the button only after their handlers ran.
+    let button = null;
+    const deadline = performance.now() + 500;
+    for (let pause = 0; ; pause = 50) {
+      await seen.turn(pause);
+      // The page may submit by itself, for example after the last digit.
+      if (seen.submit || seen.native) return outcome();
+      if (!current()) return answer(false);
+      button = defaultButton(form);
+      if (
+        !button?.matches(":disabled, [aria-disabled=true i]") ||
+        performance.now() >= deadline
+      )
+        break;
+    }
+    seen.click = null;
+    if (button && !button.matches(":disabled, [aria-disabled=true i]")) {
+      button.click();
+      return outcome();
+    }
+    // In a textarea, Enter is text.
+    if (!(last instanceof HTMLInputElement) || document.activeElement !== last)
+      return answer(false);
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (!event.isTrusted || (event.target === last && current())) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      },
+      { capture: true, signal: seen.signal },
+    );
+    globalThis[slot] = {
+      binding: reviewed,
+      async entered() {
+        const end = performance.now() + 1000;
+        while (
+          !seen.submit &&
+          !seen.native &&
+          !reacted() &&
+          performance.now() < end
+        )
+          await seen.turn(50);
+        return outcome();
+      },
+    };
+    return "enter";
+  }
+
+  // A hint for signing in, only where the page is clear about it. Anything
+  // else, above all where an account is made or recovered, has none.
+  const words = (...texts) =>
+    ` ${texts
+      .map((text) => text ?? "")
+      .join(" ")
+      .slice(0, 1000)
+      .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim()} `;
+  const otherPurpose =
+    / (sign ?up\S*|regist\S*|join|create|new account|enrol\S*|subscri\S*|newsletter|search|forgot\S*|reset\S*|recover\S*|(회원)?가입\S*|구독\S*|검색\S*) /;
+  const signIn =
+    / ((log|sign) ?[io]n(?!g)\S*|sso|o?auth\d?|authenticat\S*|sessions?|로그인\S*) /;
+  const personal =
+    / ((first|last|full|given|family) ?name|birth\S*|bday|company|organization|new ?password|(confirm|repeat|retype)\S*) /;
+  const otherSecret =
+    / (new|confirm\S*|repeat|retype|again|verify|pin|cvc|cvv|card\S*|ssn|key|\S*token|secret) /;
+  const oneTime =
+    / (otp|otp ?code|totp|mfa|[2t]fa|two ?factor|one ?time ?(code|password|passcode|pin)|verif(y|ication) ?code|auth(entication|enticator)? ?code)( code)? $/;
+  const account =
+    / (user|user ?name|user ?id|uid|login|login ?(id|name)|e ?mail|e ?mail ?address|account|account ?(id|name)|identifier|member ?id|아이디|이메일) $/;
+  const tokens = (input) =>
+    (attribute(input, "autocomplete") ?? "").toLowerCase().split(/\s+/);
+
+  // What the form around the fields, or the page without one, is for.
+  function purpose(form) {
+    const button = defaultButton(form);
+    const about = words(
+      ...(form
+        ? ["id", "name", "class", "action", "role", "aria-label"].map((name) =>
+            attribute(form, name),
+          )
+        : []),
+      button && (button.textContent || button.value),
+    );
+    const place = words(location.pathname);
+    const inputs = Array.from(document.querySelectorAll("input")).filter(
+      (input) => input.form === form && input.type !== "hidden",
+    );
+    const passwords = inputs.filter(
+      (input) => input.type === "password" && rendered(input),
+    ).length;
+    return {
+      other:
+        otherPurpose.test(about) ||
+        otherPurpose.test(place) ||
+        passwords > 1 ||
+        inputs.some(
+          (input) =>
+            personal.test(words(input.name)) ||
+            personal.test(words(input.id)) ||
+            tokens(input).some((token) =>
+              /^(new-password|name|given-name|family-name|bday)$/.test(token),
+            ),
+        ),
+      signIn:
+        passwords === 1 ||
+        signIn.test(about) ||
+        signIn.test(place) ||
+        /^(accounts?|login|signin|auth|sso|id)\./.test(location.hostname),
+    };
+  }
+
+  function role(input, purposes) {
+    const { form, type, maxLength } = input;
+    if (
+      !["text", "email", "tel", "number", "password"].includes(type) ||
+      // One of several boxes for a single code.
+      (maxLength >= 0 && maxLength < 4)
+    )
+      return null;
+    if (!purposes.has(form)) purposes.set(form, purpose(form));
+    const { other, signIn } = purposes.get(form);
+    if (other) return null;
+    const hints = tokens(input);
+    if (hints.includes("one-time-code")) return "otp";
+    if (hints.includes("current-password")) return "password";
+    if (type !== "password" && hints.includes("username")) return "username";
+    // Cards, addresses, phone numbers and the like.
+    if (hints.some((hint) => /^(cc-|tel|address|street|postal|url)/.test(hint)))
+      return null;
+    const called = [words(input.name), words(input.id)];
+    const matches = (pattern) => called.some((name) => pattern.test(name));
+    if (type !== "email" && matches(oneTime)) return "otp";
+    if (type === "password") return matches(otherSecret) ? null : "password";
+    return signIn &&
+      type !== "number" &&
+      (type === "email" || hints.includes("email") || matches(account))
+      ? "username"
+      : null;
   }
 
   const names = uniqueNames();
@@ -297,6 +584,8 @@ async function privateForm(expected, href, reviewed, inputs) {
     const binding = crypto.randomUUID().replaceAll("-", "");
     const fields = new Map();
     const direct = [];
+    const purposes = new Map();
+    const roles = new Map();
     for (const [target, input] of visibleFields()) {
       const { type, id, name, form } = input;
       // An ID or duplicate name is never evidence for automatic use.
@@ -314,8 +603,13 @@ async function privateForm(expected, href, reviewed, inputs) {
         form,
         context: formContext(form),
       });
-      direct.push(named ? { target, type, name } : { target, type });
+      const entry = named ? { target, type, name } : { target, type };
+      direct.push(entry);
+      const hint = role(input, purposes);
+      if (hint) roles.set(hint, roles.has(hint) ? null : entry);
     }
+    // Two candidates, as in two forms, leave it unclear.
+    for (const [hint, entry] of roles) if (entry) entry.role = hint;
     globalThis[slot] = { binding, href, fields };
     return { binding, targets, direct, signature };
   }
