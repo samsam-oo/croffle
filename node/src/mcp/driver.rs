@@ -1,4 +1,4 @@
-//! The Cua-signed Cua Driver app of `croffle node run --computer-use` on
+//! The Cua-signed Cua Driver app of `croffle run --computer-use` on
 //! macOS: which copy is used, its checks, and the bundled copy's process.
 //!
 //! croffle's macOS bundle keeps `CuaDriver.app` beside `croffle`.
@@ -12,8 +12,8 @@
 //! runs the bundled app's service on its own: `cua-driver serve --socket
 //! <private directory>/cua.sock`. Started like that, the service makes
 //! itself its own responsible process, so macOS asks for and applies the
-//! permissions of Cua Driver, not those of the terminal. [`App`] confirms
-//! that before any tool call. The tool calls run `cua-driver mcp --embedded
+//! permissions of Cua Driver, not those of croffle or the terminal. [`App`]
+//! confirms that before any tool call. The tool calls run `cua-driver mcp --embedded
 //! --socket <the same>`, which fails instead of launching another copy when
 //! the service is gone. `serve` itself must never be embedded: it would then
 //! act with the permissions of whatever started the node.

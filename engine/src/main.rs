@@ -342,7 +342,7 @@ async fn execute(pool: &PgPool, operation: &Operation) -> Result<(), Option<Faul
                 Kind::Node => {
                     let token = auth.issue(*kind).await?;
                     eprintln!(
-                        "On the node computer, run `croffle-node pair` and paste this link when \
+                        "On the node computer, run `croffle pair` and paste this link when \
                          asked, within 5 minutes; it works once."
                     );
                     token

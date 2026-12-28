@@ -67,22 +67,32 @@ pub(crate) enum Mode {
     Existing,
 }
 
-/// Creates or checks `path` as described in the module docs.
+/// The system's Windows PowerShell, about to run `script`: a constant that
+/// takes its values only from environment variables.
 #[cfg(windows)]
-pub(crate) fn check(path: &std::path::Path, mode: Mode) -> Result<(), &'static str> {
-    use std::process::{Command, Stdio};
+pub(crate) fn powershell(script: &str) -> Option<std::process::Command> {
     let system = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
-        .filter(|root| root.is_absolute())
-        .ok_or(UNVERIFIED)?;
-    let output = Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .filter(|root| root.is_absolute())?;
+    let mut command =
+        std::process::Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    command
         .args([
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
             "-EncodedCommand",
         ])
-        .arg(encoded(SCRIPT))
+        .arg(encoded(script));
+    Some(command)
+}
+
+/// Creates or checks `path` as described in the module docs.
+#[cfg(windows)]
+pub(crate) fn check(path: &std::path::Path, mode: Mode) -> Result<(), &'static str> {
+    use std::process::Stdio;
+    let output = powershell(SCRIPT)
+        .ok_or(UNVERIFIED)?
         .env("CROFFLE_ACL_PATH", path)
         .env(
             "CROFFLE_ACL_MODE",
@@ -113,7 +123,7 @@ pub(crate) fn is_reparse(metadata: &std::fs::Metadata) -> bool {
 }
 
 /// `script` as PowerShell's `-EncodedCommand` wants it: Base64 of UTF-16LE.
-fn encoded(script: &str) -> String {
+pub(crate) fn encoded(script: &str) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);

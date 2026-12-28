@@ -138,9 +138,10 @@ fn start(
     let access = ScreenCaptureAccess;
     if !RECORDING.allowed(|| access.preflight(), || access.request()) {
         report(
-            "Screen Recording is not allowed; allow it for the app that runs \
-             croffle node in System Settings > Privacy & Security, then restart \
-             croffle node",
+            "Screen Recording is not allowed; allow it for croffle, or the terminal \
+             app if you started it there, in System Settings > Privacy & Security, \
+             then restart it with `croffle daemon restart` (or start `croffle run` \
+             again)",
         );
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -150,8 +151,9 @@ fn start(
     let content = SCShareableContent::get().map_err(|_| {
         failed(
             "the displays could not be listed for capture; check that Screen \
-             Recording is allowed for the app that runs croffle node, then \
-             restart croffle node",
+             Recording is allowed for croffle, or the terminal app if you started \
+             it there, then restart it with `croffle daemon restart` (or start \
+             `croffle run` again)",
         )
     })?;
     let Some(target) = content
@@ -207,8 +209,9 @@ fn start(
         stream.start_capture().map_err(|_| {
             failed(
                 "screen capture could not start; check that Screen Recording is \
-                 allowed for the app that runs croffle node, then restart \
-                 croffle node",
+                 allowed for croffle, or the terminal app if you started it there, \
+                 then restart it with `croffle daemon restart` (or start \
+                 `croffle run` again)",
             )
         })?;
     }

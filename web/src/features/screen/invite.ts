@@ -17,7 +17,7 @@ export const INVITE_LIFETIME_MS = 5 * 60 * 1000;
 
 export type Os = "linux" | "macos" | "windows";
 
-/** Where `croffle node pair` gets the link from. */
+/** Where `croffle pair` gets the link from. */
 export type Method = "clipboard" | "prompt";
 
 export const OPERATING_SYSTEMS: readonly { value: Os; label: string }[] = [
@@ -35,22 +35,37 @@ const INSTALL = "cargo install --locked --path node";
  */
 const MACOS_INSTALL = `MACOSX_DEPLOYMENT_TARGET=14.0 ${INSTALL}`;
 
-export const PAIR_COMMAND = "croffle node pair";
-
-const CLIPBOARD_PAIR: Readonly<Record<Os, string>> = {
-  linux: `{ wl-paste --no-newline 2>/dev/null || xclip -selection clipboard -o 2>/dev/null || xsel --clipboard --output; } | ${PAIR_COMMAND}`,
-  macos: `pbpaste | ${PAIR_COMMAND}`,
-  windows: `Get-Clipboard | ${PAIR_COMMAND}`,
-};
+/** Pairs, then installs and starts the node as a background service. */
+export const PAIR_COMMAND = "croffle pair";
 
 /**
- * AI screen control on a Mac is opt-in, so the plain macOS line empties
- * `CROFFLE_CUA_DRIVER`: a value left in the shell cannot turn it on.
+ * AI screen control on a Mac is opt-in, so the plain macOS lines empty
+ * `CROFFLE_CUA_DRIVER`: a value left in the shell cannot turn it on. Pairing
+ * saves the shell's settings for the background service, so it matters there
+ * as much as for a run in the terminal.
  */
-export const RUN_COMMAND: Readonly<Record<Os, string>> = {
-  linux: "croffle node run",
-  macos: "CROFFLE_CUA_DRIVER= croffle node run",
-  windows: "croffle node run",
+const MACOS_AI_OFF = "CROFFLE_CUA_DRIVER= ";
+
+const PROMPT_PAIR: Readonly<Record<Os, string>> = {
+  linux: PAIR_COMMAND,
+  macos: `${MACOS_AI_OFF}${PAIR_COMMAND}`,
+  windows: PAIR_COMMAND,
+};
+
+const CLIPBOARD_PAIR: Readonly<Record<Os, string>> = {
+  linux: `{ wl-paste --no-newline 2>/dev/null || xclip -selection clipboard -o 2>/dev/null || xsel --clipboard --output; } | ${PROMPT_PAIR.linux}`,
+  macos: `pbpaste | ${PROMPT_PAIR.macos}`,
+  windows: `Get-Clipboard | ${PROMPT_PAIR.windows}`,
+};
+
+/** Pairs without a background service, to run the node in the terminal. */
+export const TERMINAL_PAIR = `${PAIR_COMMAND} --no-daemon`;
+
+/** Runs a paired node in the terminal until it is stopped there. */
+export const TERMINAL_RUN: Readonly<Record<Os, string>> = {
+  linux: "croffle run",
+  macos: `${MACOS_AI_OFF}croffle run`,
+  windows: "croffle run",
 };
 
 /**
@@ -59,16 +74,16 @@ export const RUN_COMMAND: Readonly<Record<Os, string>> = {
  * in that folder; `./` keeps a different croffle on `PATH` out of it.
  */
 export const MACOS_BUNDLE_PAIR: Readonly<Record<Method, string>> = {
-  clipboard: `pbpaste | ./${PAIR_COMMAND}`,
-  prompt: `./${PAIR_COMMAND}`,
+  clipboard: `pbpaste | ./${PAIR_COMMAND} --computer-use`,
+  prompt: `./${PAIR_COMMAND} --computer-use`,
 };
 
-/** Opt in to AI screen control with the bundled CuaDriver.app. */
-export const MACOS_BUNDLE_RUN = "./croffle node run --computer-use";
+/** Moves an already paired Mac's background service to the bundle. */
+export const MACOS_BUNDLE_SERVICE = "./croffle daemon install --computer-use";
 
 /** The pairing step alone, for a node that is already installed. */
 export function pairCommand(os: Os, method: Method): string {
-  return method === "clipboard" ? CLIPBOARD_PAIR[os] : PAIR_COMMAND;
+  return (method === "clipboard" ? CLIPBOARD_PAIR : PROMPT_PAIR)[os];
 }
 
 /**

@@ -1,4 +1,4 @@
-//! Runs `croffle node managed` as the desktop app does, over pipes, against
+//! Runs `croffle managed` as the desktop app does, over pipes, against
 //! mock engines on loopback.
 
 use std::path::{Path, PathBuf};
@@ -41,7 +41,7 @@ fn home() -> Home {
 fn command(home: &Home) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_croffle"));
     command
-        .args(["node", "managed"])
+        .arg("managed")
         .env_clear()
         .env("HOME", home.dir.path())
         .env("USERPROFILE", home.dir.path())

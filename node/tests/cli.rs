@@ -30,7 +30,6 @@ fn run(args: &[&str]) -> Output {
 
 fn run_with(args: &[&str], envs: &[(&str, &Path)], stdin: &str) -> Output {
     let mut child = croffle()
-        .arg("node")
         .args(args)
         .envs(envs.iter().copied())
         .stdin(Stdio::piped())
@@ -66,15 +65,13 @@ fn text(bytes: Vec<u8>) -> String {
 
 #[test]
 fn version_prints_name_and_version_and_succeeds() {
-    for args in [&["--version"][..], &["node", "--version"]] {
-        let output = run(args);
-        assert_eq!(output.status.code(), Some(0));
-        assert_eq!(
-            text(output.stdout),
-            concat!("croffle ", env!("CARGO_PKG_VERSION"), "\n"),
-        );
-        assert!(output.stderr.is_empty());
-    }
+    let output = run(&["--version"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(output.stdout),
+        concat!("croffle ", env!("CARGO_PKG_VERSION"), "\n"),
+    );
+    assert!(output.stderr.is_empty());
 }
 
 fn help(args: &[&str]) -> String {
@@ -90,12 +87,12 @@ fn help(args: &[&str]) -> String {
 #[test]
 fn help_lists_public_commands_only() {
     let usage = help(&["--help"]);
-    assert!(usage.contains("croffle node"));
-    assert!(usage.contains("croffle channel"));
-    let node = help(&["node", "--help"]);
-    assert!(node.contains("pair"));
-    assert!(node.contains("run"));
-    assert_eq!(node.contains("--computer-use"), cfg!(target_os = "macos"));
+    for command in ["pair", "run", "daemon", "channel"] {
+        assert!(usage.contains(&format!("croffle {command} ")), "{command}");
+    }
+    assert!(!usage.contains("croffle node"));
+    assert!(!usage.contains("daemon run"));
+    assert_eq!(usage.contains("--computer-use"), cfg!(target_os = "macos"));
     let channel = help(&["channel", "--help"]);
     assert!(channel.contains("say"));
     assert!(channel.contains("react"));
@@ -126,31 +123,30 @@ fn channel_usage_errors_keep_the_channel_exit_code_and_hide_arguments() {
 #[test]
 fn other_invocations_fail_with_usage_and_no_stdout() {
     let usage = help(&["--help"]);
-    let node_usage = help(&["node", "--help"]);
     for args in [
         &[][..],
         &["serve"],
         &["engine", "pair", "node"],
         &["--help", "extra"],
         &["--version", "extra"],
-        &["pair"],
-        &["run"],
-        &["managed"],
         &["node"],
-        &["node", "pair", "https://engine.example.com/#pair=x"],
-        &["node", "run", "--computer-use", "extra"],
-        &["node", "managed", "extra"],
-        &["node", "run", "--computer-use=/opt/cua-driver"],
+        &["node", "--help"],
+        &["node", "pair"],
+        &["node", "run"],
+        &["node", "managed"],
+        &["pair", "https://engine.example.com/#pair=x"],
+        &["pair", "--no-daemon", "--computer-use"],
+        &["run", "--computer-use", "extra"],
+        &["run", "--computer-use=/opt/cua-driver"],
+        &["managed", "extra"],
+        &["daemon"],
+        &["daemon", "run"],
+        &["daemon", "stop"],
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(EXIT_USAGE), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
-        let expected = if args.first() == Some(&"node") {
-            &node_usage
-        } else {
-            &usage
-        };
-        assert_eq!(&text(output.stderr), expected, "{args:?}");
+        assert_eq!(text(output.stderr), usage, "{args:?}");
     }
 }
 
@@ -163,7 +159,7 @@ const BASE_ENV: &str = if cfg!(windows) {
 
 #[test]
 fn commands_need_their_environment() {
-    let output = run(&["node", "pair"]);
+    let output = run(&["pair"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(
@@ -199,26 +195,35 @@ fn commands_need_their_environment() {
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle node: no state file; pair first with `croffle node pair` (state file {})\n",
+            "croffle node: no state file; pair first with `croffle pair` (state file {})\n",
             state.display()
         )
     );
 }
 
-/// `run --computer-use` is macOS only; elsewhere it is refused before any
-/// other check, with the plain `run` way to configure a driver.
+/// `--computer-use` is macOS only; elsewhere it is refused before any other
+/// check, with the plain `run` way to configure a driver.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn computer_use_flag_is_refused_off_macos() {
-    let output = run(&["node", "run", "--computer-use"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        text(output.stderr),
-        "croffle node: --computer-use is only available on macOS; elsewhere set \
-         CROFFLE_CUA_DRIVER to the absolute path of cua-driver and start with \
-         `croffle node run`\n"
-    );
+    for args in [
+        &["run", "--computer-use"][..],
+        &["pair", "--computer-use"],
+        &["daemon", "install", "--computer-use"],
+    ] {
+        let dir = private_dir();
+        let state = dir.path().join("node.state");
+        let output = run_with(args, &[("CROFFLE_NODE_STATE", state.as_path())], "");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(
+            text(output.stderr),
+            "croffle node: --computer-use is only available on macOS; elsewhere set \
+             CROFFLE_CUA_DRIVER to the absolute path of cua-driver and start with \
+             `croffle run`\n",
+            "{args:?}"
+        );
+    }
 }
 
 /// On macOS, `run --computer-use` fails the start, before the state file
@@ -269,7 +274,7 @@ fn a_broken_app_beside_the_node_fails_the_start() {
     std::os::unix::fs::symlink(&executable, &link).expect("symlink");
     for program in [&executable, &link] {
         let output = Command::new(program)
-            .args(["node", "run", "--computer-use"])
+            .args(["run", "--computer-use"])
             .env_clear()
             .env("CROFFLE_NODE_STATE", elsewhere.path().join("node.state"))
             .env("HOME", elsewhere.path())
@@ -315,15 +320,20 @@ fn mock_engine(id: i64) -> (String, std::thread::JoinHandle<()>) {
     (origin, engine)
 }
 
-/// Pairs through a mock engine with `envs` and returns the output.
+/// What `pair` says when it leaves the start to the user.
+const NOT_RUNNING: &str = "croffle node: not running yet; start it with `croffle run`, or in the \
+                           background with `croffle daemon install`\n";
+
+/// Pairs through a mock engine with `envs`, without a background service,
+/// and returns the output.
 fn pair_with(envs: &[(&str, &Path)], id: i64) -> (String, Output) {
     let (origin, engine) = mock_engine(id);
     // Clipboard tools and PowerShell may add surrounding line breaks.
     let link = format!("{origin}/#pair={TOKEN}\r\n\r\n");
-    let output = run_with(&["pair"], envs, &link);
+    let output = run_with(&["pair", "--no-daemon"], envs, &link);
     // Check the node first: if it failed before connecting, the mock engine
     // is still waiting in `accept` and joining it would never return.
-    assert_eq!(text(output.stderr.clone()), "");
+    assert_eq!(text(output.stderr.clone()), NOT_RUNNING);
     assert_eq!(output.status.code(), Some(0));
     engine.join().expect("engine");
     (origin, output)
@@ -365,8 +375,9 @@ fn pair_reads_the_link_from_stdin_and_writes_a_private_state_file() {
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle node: this node is already paired; to pair it again, remove the node in the \
-             app, delete the state file, and run `croffle node pair` (state file {})\n",
+            "croffle node: this node is already paired; run it in the background with `croffle \
+             daemon install`, or, to pair it again, remove the node in the app, delete the state \
+             file, and run `croffle pair` (state file {})\n",
             state.display()
         )
     );
@@ -423,7 +434,7 @@ fn pair_and_run_use_the_private_default_state_file() {
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle node: no state file; pair first with `croffle node pair` (state file {})\n",
+            "croffle node: no state file; pair first with `croffle pair` (state file {})\n",
             state.display()
         )
     );
@@ -454,8 +465,9 @@ fn pair_and_run_use_the_private_default_state_file() {
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle node: this node is already paired; to pair it again, remove the node in the \
-             app, delete the state file, and run `croffle node pair` (state file {})\n",
+            "croffle node: this node is already paired; run it in the background with `croffle \
+             daemon install`, or, to pair it again, remove the node in the app, delete the state \
+             file, and run `croffle pair` (state file {})\n",
             state.display()
         )
     );
@@ -545,7 +557,7 @@ async fn run_closes_the_link_and_exits_cleanly_on_sigterm() {
         .expect("save");
 
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_croffle"))
-        .args(["node", "run"])
+        .arg("run")
         .env_clear()
         .env("HOME", dir.path())
         .env("CROFFLE_NODE_SCOPES", "files,screen")

@@ -1,6 +1,7 @@
 //! croffle node library: the outbound engine link and the capabilities it
 //! serves. The node opens no listening socket; it pairs once through a
-//! pairing link and then keeps one outbound WebSocket to the engine.
+//! pairing link and then keeps one outbound WebSocket to the engine,
+//! usually as a background service of its user (see [`daemon`]).
 //!
 //! The separate `croffle-browser` program is no node: [`browser_service`]
 //! offers the bots' browsers alone, on a local Unix socket.
@@ -13,6 +14,7 @@ mod acl;
 #[cfg(unix)]
 pub mod browser_service;
 pub mod client;
+pub mod daemon;
 pub mod host;
 pub mod managed;
 pub mod mcp;

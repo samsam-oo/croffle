@@ -85,7 +85,7 @@ jobs:
             if ((Get-FileHash -LiteralPath "$dir/licenses/croffle-node/third-party.txt").Hash -ne $noticeHash) {
               throw "Bundled notices differ from the staged notices in $dir"
             }
-            $version = & "$dir/croffle-node.exe" node --version
+            $version = & "$dir/croffle-node.exe" --version
             if ($LASTEXITCODE -ne 0 -or $version -cnotmatch '^croffle [0-9][0-9A-Za-z.+-]*$') {
               throw "Bundled node failed in $dir"
             }

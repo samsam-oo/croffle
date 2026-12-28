@@ -230,7 +230,7 @@ impl Child {
         }
         let mut command = Command::new(program);
         command
-            .args(["node", "managed"])
+            .arg("managed")
             .current_dir(directory)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

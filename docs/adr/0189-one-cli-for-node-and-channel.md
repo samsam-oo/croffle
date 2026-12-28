@@ -3,6 +3,11 @@
 - Status: proposed
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
+- Superseded in part by
+  [0264](0264-direct-node-commands-and-background-service.md) (proposed):
+  only the `croffle node` command names in items 1 and 4 and in the
+  consequences. They are now `croffle pair`, `croffle run` and
+  `croffle managed`.
 - Owner direction: combine only node and channel commands under `croffle`.
   Keep `croffle-engine` and its operator commands separate.
 - Supersedes only the command and executable names in

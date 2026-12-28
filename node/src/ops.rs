@@ -1,7 +1,7 @@
 //! Shell and file operations the node performs for the engine.
 //!
 //! Both capabilities run with the full rights of the operating-system user
-//! running `croffle node`; the engine only reaches them when the operator has
+//! running croffle; the engine only reaches them when the operator has
 //! enabled the matching scope locally and granted it to this node.
 //!
 //! The **shell** is a deliberate trust grant, not a sandbox. A command runs

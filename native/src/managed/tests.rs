@@ -310,7 +310,7 @@ cat >/dev/null
             let app = directory.path().join("app");
             fs::create_dir(&home).expect("home");
             fs::create_dir(&app).expect("app");
-            // With `node managed`, sh runs the file `node` with `managed` as $1.
+            // Given `managed` alone, sh runs the file of that name.
             symlink("/bin/sh", app.join("croffle-node")).expect("node");
             let fixture = Self {
                 manager: Manager::new(Some(home), Some(app.join("croffle-node"))),
@@ -325,11 +325,11 @@ cat >/dev/null
 
         fn script(&self, pair: &str, serve: &str) {
             let script = format!(
-                "[ \"$#\" -eq 1 ] && [ \"$1\" = managed ] || exit 64\n\
+                "[ \"$#\" -eq 0 ] || exit 64\n\
                  read -r line\ncase $line in\n*'\"token\"'*)\n{pair}\n;;\n*)\n\
                  printf '%s\\n' \"$line\" >>served\n{serve}\n;;\nesac\n"
             );
-            fs::write(self.directory.path().join("app/node"), script).expect("script");
+            fs::write(self.directory.path().join("app/managed"), script).expect("script");
         }
 
         /// What the running nodes were given, one JSON value each.
@@ -482,7 +482,7 @@ cat >/dev/null
                 json!({"screen_setup": "driver"})
             ]
         );
-        fs::remove_file(fixture.path("app/node")).expect("script");
+        fs::remove_file(fixture.path("app/managed")).expect("script");
         let program = fixture.directory.path().join("app/croffle-node");
         fs::remove_file(program).expect("node");
         let missing = block_on(fixture.manager.driver(DriverStep::Status));

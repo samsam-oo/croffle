@@ -65,7 +65,6 @@ jobs:
           test "$(lipo -archs croffle)" = "$ARCH"
           expected="croffle ${PWD##*/croffle-node-}"
           test "$(./croffle --version)" = "$expected"
-          test "$(./croffle node --version)" = "$expected"
           ./croffle channel --help
           lipo CuaDriver.app/Contents/MacOS/cua-driver -verify_arch "$ARCH"
           codesign --verify --deep --strict --verbose=2 \

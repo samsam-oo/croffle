@@ -104,8 +104,9 @@ const UNREACHABLE: &str = "could not connect to the engine";
 const PAIR_FAILED: &str = "pairing request failed";
 const BAD_RESPONSE: &str = "the engine sent an invalid pairing response";
 const PROTOCOL: &str = "the engine broke the node protocol";
-const ALREADY_PAIRED: &str = "this node is already paired; to pair it again, remove the node in \
-                              the app, delete the state file, and run `croffle node pair`";
+const ALREADY_PAIRED: &str = "this node is already paired; run it in the background with \
+                              `croffle daemon install`, or, to pair it again, remove the node \
+                              in the app, delete the state file, and run `croffle pair`";
 const NOT_ABSOLUTE: &str = "CROFFLE_NODE_STATE must be an absolute file path";
 const LOST: &str = "the link to the engine was lost";
 
@@ -391,53 +392,82 @@ impl State {
     /// Reads a state file, refusing symlinks, non-regular files, and (on
     /// Unix) any permission for group or others.
     pub fn load(path: &Path) -> Result<Self, &'static str> {
-        const UNREADABLE: &str = "could not read the state file";
-        if !path.is_absolute() {
-            return Err(NOT_ABSOLUTE);
-        }
-        // A missing directory also means the node was never paired here.
-        let metadata = fs::symlink_metadata(path).map_err(|error| {
-            if error.kind() == ErrorKind::NotFound {
-                "no state file; pair first with `croffle node pair`"
-            } else {
-                UNREADABLE
-            }
+        let raw = read_private(path, MAX_STATE_BYTES).map_err(|refused| match refused {
+            Refused::Missing => "no state file; pair first with `croffle pair`",
+            Refused::Unreadable => "could not read the state file",
+            Refused::NotRegular => "the state file must be a regular file, not a link",
+            #[cfg(unix)]
+            Refused::Loose => "the state file must be accessible only by its owner (chmod 600)",
+            Refused::TooLarge => BAD_STATE,
+            Refused::Place(message) => message,
         })?;
-        state_dir(path)?;
-        if !metadata.is_file() {
-            return Err("the state file must be a regular file, not a link");
-        }
-        #[cfg(windows)]
-        {
-            if crate::acl::is_reparse(&metadata) {
-                return Err(crate::acl::LINKED);
-            }
-            crate::acl::check(path, crate::acl::Mode::Existing)?;
-        }
-        let file = File::open(path).map_err(|_| UNREADABLE)?;
-        let opened = file.metadata().map_err(|_| UNREADABLE)?;
-        if !opened.is_file() || opened.len() > MAX_STATE_BYTES {
-            return Err(BAD_STATE);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            // The opened file must be the one checked above, not a link
-            // swapped in between.
-            if (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
-                return Err("the state file must be a regular file, not a link");
-            }
-            if opened.permissions().mode() & 0o077 != 0 {
-                return Err("the state file must be accessible only by its owner (chmod 600)");
-            }
-        }
-        let mut raw = Vec::new();
-        file.take(MAX_STATE_BYTES)
-            .read_to_end(&mut raw)
-            .map_err(|_| UNREADABLE)?;
         let stored: Stored = serde_json::from_slice(&raw).map_err(|_| BAD_STATE)?;
         Self::new(Engine::parse(&stored.engine)?, stored.id, stored.key)
     }
+}
+
+/// Why [`read_private`] refused a file.
+pub(crate) enum Refused {
+    /// The file or its directory does not exist.
+    Missing,
+    Unreadable,
+    NotRegular,
+    /// Group or others have some permission.
+    #[cfg(unix)]
+    Loose,
+    TooLarge,
+    /// Where the file is, or who may access it there, is not acceptable.
+    Place(&'static str),
+}
+
+/// Reads the state file, or another secret file beside it: a regular file of
+/// at most `limit` bytes that only its owner can access, in a directory that
+/// passes [`state_dir`].
+pub(crate) fn read_private(path: &Path, limit: u64) -> Result<Vec<u8>, Refused> {
+    if !path.is_absolute() {
+        return Err(Refused::Place(NOT_ABSOLUTE));
+    }
+    // A missing directory also means the node was never paired here.
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            Refused::Missing
+        } else {
+            Refused::Unreadable
+        }
+    })?;
+    state_dir(path).map_err(Refused::Place)?;
+    if !metadata.is_file() {
+        return Err(Refused::NotRegular);
+    }
+    #[cfg(windows)]
+    {
+        if crate::acl::is_reparse(&metadata) {
+            return Err(Refused::Place(crate::acl::LINKED));
+        }
+        crate::acl::check(path, crate::acl::Mode::Existing).map_err(Refused::Place)?;
+    }
+    let file = File::open(path).map_err(|_| Refused::Unreadable)?;
+    let opened = file.metadata().map_err(|_| Refused::Unreadable)?;
+    if !opened.is_file() || opened.len() > limit {
+        return Err(Refused::TooLarge);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // The opened file must be the one checked above, not a link
+        // swapped in between.
+        if (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
+            return Err(Refused::NotRegular);
+        }
+        if opened.permissions().mode() & 0o077 != 0 {
+            return Err(Refused::Loose);
+        }
+    }
+    let mut raw = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut raw)
+        .map_err(|_| Refused::Unreadable)?;
+    Ok(raw)
 }
 
 /// The directory of a state file path that must not exist yet.

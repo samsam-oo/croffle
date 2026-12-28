@@ -28,7 +28,7 @@ import {
 import {
   INVITE_LIFETIME_MS,
   MACOS_BUNDLE_PAIR,
-  MACOS_BUNDLE_RUN,
+  MACOS_BUNDLE_SERVICE,
   type Method,
   OPERATING_SYSTEMS,
   type Os,
@@ -39,7 +39,8 @@ import {
   isLoopback,
   issueInvite,
   pairCommand,
-  RUN_COMMAND,
+  TERMINAL_PAIR,
+  TERMINAL_RUN,
 } from "./invite";
 
 /** What adding a node needs of the engine. */
@@ -62,7 +63,7 @@ const METHODS: readonly { value: Method; label: string }[] = [
   { value: "prompt", label: "Terminal prompt" },
 ];
 
-/** Whether a Mac node starts with Cua Driver; off unless the user picks it. */
+/** Whether a Mac node runs with Cua Driver; off unless the user picks it. */
 type AiControl = "off" | "on";
 
 const AI_CONTROLS: readonly { value: AiControl; label: string }[] = [
@@ -225,17 +226,12 @@ function AiControlSetup() {
   return (
     <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm">
       <li>
+        On the Mac, allow Accessibility and {"Screen & System Audio Recording"}{" "}
+        for Cua Driver when it asks. Both are in System Settings.
+      </li>
+      <li>
         Under Nodes, grant this node Screen. To approve each screenshot and
         click, set the bot’s Computer use approval to Manual.
-      </li>
-      <li>
-        Start the node with the line below in Terminal on this Mac, in the same
-        folder and not over SSH.
-      </li>
-      <li>
-        The first time, after the node starts, allow Accessibility and{" "}
-        {"Screen & System Audio Recording"} for Cua Driver when it asks. Both
-        are in System Settings.
       </li>
     </ol>
   );
@@ -355,7 +351,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
         );
       }
     : null;
-  const copyRunCommand = canCopy
+  const copyServiceCommand = canCopy
     ? (command: string) => {
         copy(
           command,
@@ -485,7 +481,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
         <Step number={2} title="Pair in the terminal">
           <p className="text-sm text-muted-foreground">
             {aiControl
-              ? "On macOS 14 or later, open Terminal in the expanded bundle folder with croffle and CuaDriver.app. Nothing to build or install."
+              ? "On macOS 14 or later, open Terminal on the Mac itself, not over SSH, in the expanded bundle folder with croffle and CuaDriver.app. Nothing to build."
               : "Open a terminal in a trusted croffle checkout. Building the croffle command requires Rust’s cargo; there are no published binaries."}
           </p>
           {canCopy ? null : (
@@ -519,10 +515,19 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
                 command={MACOS_BUNDLE_PAIR[method]}
                 onCopy={copyPairCommand}
               />
+              <Command
+                label="Already paired (no link needed)"
+                command={MACOS_BUNDLE_SERVICE}
+                onCopy={copyServiceCommand}
+              />
               <p className="text-xs text-muted-foreground">
-                Already paired this Mac? Skip the link and this command. The
-                bundle uses the saved pairing. Stop the node if it’s running,
-                then continue below.
+                If this Mac’s node is running in a terminal, stop it there
+                first.
+              </p>
+              <p className="text-sm">
+                The node then runs in the background and starts again when you
+                sign in to that Mac. It runs from this folder, so keep the
+                folder where it is.
               </p>
             </>
           ) : (
@@ -541,10 +546,16 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
                 If the link expires during installation, get a new link and use
                 Pair only. Neither command contains the link.
               </p>
+              <p className="text-sm">
+                The node then runs in the background and starts again when you
+                sign in to that computer. To run it only in the terminal, use{" "}
+                <code>{TERMINAL_PAIR}</code>, then{" "}
+                <code>{TERMINAL_RUN[os]}</code>.
+              </p>
             </>
           )}
         </Step>
-        <Step number={3} title="Approve and start">
+        <Step number={3} title="Approve access">
           <p className="text-sm text-muted-foreground">
             Choose Review under Nodes. The computer can’t act until you approve
             its permissions. With Files access, bots can read and change files
@@ -555,20 +566,12 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
           {os === "windows" ? (
             <p className="text-xs text-muted-foreground">
               To share this PC’s main display, include screen in{" "}
-              <code>CROFFLE_NODE_SCOPES</code> before starting and grant Screen
-              under Nodes. Approve each viewing and control session on the PC.
-              Press Ctrl+Alt+F8 there to stop built-in sharing.
+              <code>CROFFLE_NODE_SCOPES</code>, run{" "}
+              <code>croffle daemon install</code> in the same terminal, and
+              grant Screen under Nodes. Approve each viewing and control session
+              on the PC. Press Ctrl+Alt+F8 there to stop built-in sharing.
             </p>
           ) : null}
-          <Command
-            label={
-              aiControl
-                ? "Start the node with AI screen control"
-                : "Start the node"
-            }
-            command={aiControl ? MACOS_BUNDLE_RUN : RUN_COMMAND[os]}
-            onCopy={copyRunCommand}
-          />
         </Step>
       </div>
       <div

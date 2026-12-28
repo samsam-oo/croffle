@@ -63,7 +63,7 @@ Milestone M2 adds the engine core: pairing and device keys, one
 conversation per bot shared by all paired devices over a WebSocket, chat
 through an AI adapter, and approval of risky `/run`, `/write`, and
 `/read` actions. Milestone M3 adds self-hosted nodes: you pair and
-start them yourself with `croffle node`, with per-node scopes, shell, file, and
+start them yourself with `croffle pair`, with per-node scopes, shell, file, and
 Computer Use actions, a screen relay, a checksum-verified installer, and
 a VM image definition. Milestone M4 adds
 the app: the engine serves the web client, which pairs, chats, approves
@@ -185,7 +185,7 @@ zoom) and check what its clicks did; the images go to the AI vendor
 [ADR 0058](docs/adr/0058-ai-screen-observation-through-cua-driver.md);
 not run against a real Cua Driver). For a Mac there is a bundle, one
 folder with a compiled `croffle` and the signed Cua Driver app:
-nothing to install, `./croffle node run --computer-use` turns AI control
+nothing to install, `./croffle pair --computer-use` turns AI control
 on, and Cua's own AI cursor shows where the AI acts (proposed
 [ADR 0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md);
 none is published, and it has not been built or run on a real Mac). An
@@ -1047,7 +1047,7 @@ On iPhone, Mac, and Windows, paste the whole
 link into ["Server address"](#choose-the-server-iphone-and-mac) instead;
 there is no separate field for a token. A node link is refused like
 an invalid or expired one and stays unused, so you can still give it to
-`croffle node pair` before it expires; likewise `croffle node pair`
+`croffle pair` before it expires; likewise `croffle pair`
 refuses a device link without using it. If the browser already holds a key for
 that address, the app asks
 before replacing it. Before it uses the link, the app checks that it can
@@ -2194,7 +2194,7 @@ cargo tauri build --bundles app --config tauri.node.conf.json
 `tauri.node.conf.json` builds `croffle` from the `croffle-node` package
 and bundles it with its licence notices. The app's private copy is named
 `croffle-node` to avoid a conflict with the app itself. The app starts
-that copy with `node managed`, not a program from your `PATH`. Without
+that copy with `croffle managed`, not a program from your `PATH`. Without
 that option, or with `cargo build` alone, the app has no node inside and cannot
 [share the computer](#share-this-computer-from-the-desktop-app). Cargo may
 download crates. The build stops if the notices cannot be made, for example
@@ -4056,11 +4056,11 @@ server still sees the engine's address.
 On a Mac or Windows computer with the desktop app you can let your bots use
 that computer without a terminal; see
 [Share this computer](#share-this-computer-from-the-desktop-app). The rest of
-this section is about running `croffle node` yourself.
+this section is about running a node yourself with `croffle`.
 
 A node is a computer the engine may control, as the OS user that runs
-`croffle node run`. Granting `shell` hands that user's rights to every paired
-device; it is not a sandbox. Read
+`croffle pair` or `croffle run`. Granting `shell` hands that user's rights
+to every paired device; it is not a sandbox. Read
 [docs/security.md](docs/security.md#m3-nodes) first, and run the node as a
 dedicated, unprivileged user.
 
@@ -4074,12 +4074,25 @@ croffle --help
 croffle --version                 # croffle 0.0.0
 ```
 
-**Upgrading?** The `croffle-node` Cargo package now installs `croffle`.
-Use `croffle node` in scripts and services; there is no old command alias.
-Stop the old process, update the binary and **review access before
-restarting**. Keep the state file and skip pairing if already paired.
-`croffle node --help`
-lists node commands; `croffle node --version` prints the same version.
+**Upgrading?** `croffle node ...` is gone, without an alias. The commands
+are now `croffle pair` and `croffle run`, and pairing also installs a
+[background service](#background-service) (proposed
+[ADR 0264](docs/adr/0264-direct-node-commands-and-background-service.md)).
+If this computer is already paired, keep the state file and don't pair again:
+
+1. Stop the old process. Remove your own unit, scheduled task or script
+   that calls `croffle node run`; croffle doesn't replace a `croffle.service`
+   it didn't write. If you want to keep yours instead of the new
+   service, change it to `croffle run` and skip step 3.
+2. Update the binary and **review access before restarting** (see "Before
+   you approve or restart" below).
+3. In a terminal, set the same `CROFFLE_*` settings as before, then run
+   `croffle daemon install` (on a Mac with AI control, add
+   `--computer-use`). **Without those settings the default scopes apply**,
+   which may offer more than before.
+
+After later updates of the binary, run `croffle daemon restart`.
+
 The other command group, [`croffle channel`](docs/ai-engines.md#channel-tools),
 is for AI turns only. [Operator commands](#pairing-and-operator-commands)
 still use `croffle-engine` (proposed [ADR 0189](docs/adr/0189-one-cli-for-node-and-channel.md)).
@@ -4126,26 +4139,29 @@ one-time node link (valid once for 5 minutes) and shows a command for
 Linux, macOS, or Windows that installs and pairs in one go. With
 "Clipboard" (the default) the link is never part of the command: paste
 the command into a terminal without pressing Enter, press "Copy link",
-then press Enter; the command pipes the clipboard into `croffle node pair`.
+then press Enter; the command pipes the clipboard into `croffle pair`.
 With "Terminal prompt" (SSH or no clipboard tool) the command runs
-`croffle node pair`, which asks for the link; paste it there. If the app
+`croffle pair`, which asks for the link; paste it there. If the app
 is open at `localhost` or `127.0.0.1`, the link points there too and
 works only for a node on the same computer: open the app at an address
-the node can reach first.
+the node can reach first. Pairing is the only step on that computer: it also
+starts the node in the background. Then approve the node in the app.
 
 **Pair from the command line.** The token never goes on a command line:
 
 ```sh
 dc exec engine croffle-engine pair node        # one-time link for http://localhost:8080
-croffle node pair          # paste the link at the prompt; prints the node <ID>
+croffle pair               # paste the link at the prompt; prints the node <ID>
 ```
 
-On a terminal, `croffle node pair` asks `Paste the node pairing link from
+On a terminal, `croffle pair` asks `Paste the node pairing link from
 the app and press Enter:` (the link is shown as you paste it); from a
 pipe it reads one link. On success it prints `paired node <ID> with
 <ORIGIN>; approve it in the app before it can act` and where it saved
-its state. An invalid, expired, used, or device link is refused with a
-hint to create a new node link in the app.
+its state, then installs and starts the
+[background service](#background-service). If that fails, the pairing still
+counts and a message says what to do next. An invalid, expired, used, or
+device link is refused with a hint to create a new node link in the app.
 
 The node keeps its key in a state file it creates on first pairing
 (`0600` in a `0700` directory on Linux and macOS):
@@ -4161,10 +4177,10 @@ overrides that path (absolute, in an existing directory). It refuses
 symlinks (and junctions on Windows), loose permissions, and overwriting
 an existing pairing; to
 pair again, remove the node in the app (or `croffle-engine revoke
-<ID>`), delete the state file, and run `croffle node pair` with a new
+<ID>`), delete the state file, and run `croffle pair` with a new
 link.
 
-**Before you approve or restart:** `croffle node run` always uses the
+**Before you approve or restart:** the node always uses the
 home folder of the OS user running it. Remove any old working folder
 setting from scripts and services. **Existing Files access may now cover
 personal documents outside the old folder**, without a new approval.
@@ -4179,11 +4195,10 @@ A paired device with Files access can also [import recognized bot files](docs/se
 from three hidden folders without a prompt on the node. If the home
 folder can't be used, the node won't start.
 
-Approve and run:
+Approve:
 
 ```sh
 dc exec engine croffle-engine grant <ID> shell,files   # or approve in the app; or: none
-croffle node run   # foreground; Ctrl-C stops
 ```
 
 A paired node is pending until a device approves it under "Review" in Settings →
@@ -4203,12 +4218,12 @@ ever offered when listed). In chat, `/run`,
 grant `shell` and `screen` only where that is acceptable.
 Plain `http` links are for a trusted LAN only; elsewhere use `https`.
 
-A node is shown by its computer's host name once `croffle node run` has
+A node is shown by its computer's host name once it has
 connected, and as "Unnamed node" before that. To give it another name, open
 Settings → Connections → Nodes or Devices, open the node's details, and
 type in its name field; Enter saves it, and an empty name goes back to
 the host name. Commands still take the number, as in `/run@2 ls`, which
-the app does not show: `croffle node pair` prints it, and
+the app does not show: `croffle pair` prints it, and
 `croffle-engine devices` lists the original workspace's devices and nodes. The
 engine and the node can be updated in either order; until both are, the
 host name does not show.
@@ -4223,6 +4238,60 @@ the node's `127.0.0.1`. [Windows](#screen-on-windows) and
 Separately, Cua Driver lets the AI agent act
 on and look at the screen
 ([below](#ai-control-and-vision-with-cua-driver)).
+
+#### Background service
+
+`croffle pair` installs a service for your own user, never as root or
+administrator, and starts it. After a failure it starts again in about
+30 seconds, after a clean stop it does not. **The macOS and Windows services
+have not been verified on real systems.**
+
+| | What it is | Runs | Log |
+|---|---|---|---|
+| Linux | systemd user unit `croffle.service` | From boot, also while you are signed out. If croffle can't turn that on (`loginctl enable-linger`), it says so and the node runs only while you are signed in. | `journalctl --user -u croffle` |
+| macOS | LaunchAgent `dev.croffle.node` | From sign-in at the Mac's desktop, not over SSH | `~/Library/Application Support/croffle/node.state.log` |
+| Windows | Scheduled task `croffle-<your user SID>`, without a window | From sign-in until sign-out | `%LOCALAPPDATA%\croffle\node.state.log` |
+
+```sh
+croffle daemon status      # is it running, and where is the log
+croffle daemon restart     # after updating croffle; keeps the saved settings
+croffle daemon install     # install again with the settings of this terminal
+croffle daemon uninstall   # stop and remove it; the pairing stays
+```
+
+- **Settings are saved when you pair.** The service uses `PATH`,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `AGENT_BROWSER_EXECUTABLE_PATH` and the
+  node's `CROFFLE_*` settings as they
+  were in that terminal. To change one, set **all** the variables you need
+  and run `croffle daemon install` again (with `--computer-use` if you use
+  it). They are in `<state file>.daemon`, which only you can read. Keep it
+  private: `CROFFLE_NODE_MCP_STDIO` can hold secrets.
+- **Updating on Windows.** Windows can't overwrite a running program. In
+  PowerShell, run `Get-ScheduledTask croffle-* | Stop-ScheduledTask`, update
+  `croffle`, then run `croffle daemon restart`. Don't uninstall the service
+  for this: that deletes the saved settings, and the default scopes would
+  apply.
+- **Only when you start it.** `croffle pair --no-daemon` installs no
+  service, nor does `croffle pair` with `CROFFLE_NODE_STATE` set. Start the
+  node with `croffle run` (Ctrl-C stops it) or, later, `croffle daemon
+  install`. Also use `croffle run` on a Linux system without a systemd user
+  manager.
+- **One at a time.** `croffle run` refuses to start while the service runs
+  the same node. Run `croffle daemon uninstall` first. The other way round,
+  stop `croffle run` before `croffle daemon install`.
+- **One service per user.** `croffle daemon install` for another state file
+  replaces the service and says so. `croffle pair` doesn't, as long as that
+  other state file exists.
+- **Moved the program?** The service starts `croffle` from where it was at
+  installation. After moving it, run `croffle daemon install` from the new
+  place, with your settings.
+- **Removed the node in the app?** Run `croffle daemon uninstall` on that
+  computer too. Otherwise the service keeps trying to connect about every
+  30 seconds. On Linux the uninstall leaves lingering on; turn it off with
+  `loginctl disable-linger` if nothing else needs it.
+
+What this means for access is in
+[docs/security.md](docs/security.md#node-background-service).
 
 #### Share this computer from the desktop app
 
@@ -4346,7 +4415,7 @@ stay where they are. The same review comes up if your home folder has changed.
 
 "Disconnect" in the app stops the node and forgets its key here, but both
 entries stay on the engine until you revoke the device. A node you set up with
-`croffle node pair` is separate: the app does not see, start, or stop it, and both
+`croffle pair` is separate: the app does not see, start, or stop it, and both
 can run on one computer. What to watch out for is in
 [docs/security.md](docs/security.md#node-in-the-desktop-app).
 
@@ -4495,7 +4564,8 @@ needs "Shell" too. The bots that will use the server also need
 all earlier permissions of the node, so add `screen` if it had that.
 
 If you set `CROFFLE_NODE_SCOPES` yourself, your list replaces the default:
-add `mcp` to it and restart the node once. The node of the OLLO VM image is
+add `mcp` to it and restart the node once (for the background service,
+[install it again](#background-service)). The node of the OLLO VM image is
 started with such a list, `shell,files`.
 
 **2. Add the server.** In Settings → Integrations → MCP servers, choose "Add
@@ -4515,7 +4585,8 @@ use it. Bots get its text answers, cut to 32 KiB, but not its images.
 
 Any `localhost` or loopback address works this way. For a server on another
 computer, list its exact URL on the node, several separated by commas, and
-restart it: `CROFFLE_NODE_MCP_ENDPOINTS=http://mcp.example:8000/mcp`.
+restart it: `CROFFLE_NODE_MCP_ENDPOINTS=http://mcp.example:8000/mcp`
+(for the background service, [install it again](#background-service)).
 
 **A stdio server.** Choose "Stdio" and fill in "Command" and "Arguments".
 For example, to share one folder of a Mac that has Node.js from Homebrew:
@@ -4587,23 +4658,25 @@ not yet run on a real Mac). You need macOS 14 or later and the bundle for
 your Mac's processor (see "Mac bundle" above):
 
 1. Unpack it where you like and keep `croffle` and `CuaDriver.app`
-   in the same folder. Open Terminal in that folder, in your desktop
+   in the same folder. Leave that folder in place: the background service
+   runs from it. Open Terminal in it, in your desktop
    session (not over SSH). `croffle` is not notarized by Apple, so
    macOS may block a copy you downloaded with a browser until you allow
    it in System Settings → Privacy & Security.
-2. The first time only, pair: in "Add node" choose macOS and "Let AI see
+2. Pair: in "Add node" choose macOS and "Let AI see
    and control this Mac", copy the link, and run
-   `pbpaste | ./croffle node pair`, or `./croffle node pair` to paste it
-   at a prompt. If this Mac is already paired, skip this step and stop
-   the running node; the bundle uses the same pairing.
+   `pbpaste | ./croffle pair --computer-use`, or
+   `./croffle pair --computer-use` to paste it at a prompt. This also starts
+   the node in the [background](#background-service). If this Mac is already
+   paired, stop a node you started yourself and run
+   `./croffle daemon install --computer-use` instead; the bundle uses the
+   same pairing.
 3. Grant the node Screen in the app. The agent's `/nodes capabilities`
    then lists `computer` and `computer_observe`, always together.
-4. Start it:
-   `./croffle node run --computer-use`
-5. The first time, Cua Driver's own window should ask for Accessibility
+4. The first time, Cua Driver's own window should ask for Accessibility
    and Screen Recording. Allow both for `CuaDriver` in System Settings →
-   Privacy & Security. They belong to Cua Driver, not to your terminal,
-   and are separate from the grants for the live screen ("Screen on a
+   Privacy & Security. They belong to Cua Driver, not to `croffle` or your
+   terminal, and are separate from the grants for the live screen ("Screen on a
    Mac" below). Until both are on, the AI's screen tools say that they
    are waiting; the rest of the node works.
 
@@ -4637,19 +4710,20 @@ not yet run on a real Mac):
    `DO_NOT_TRACK=1 /Applications/CuaDriver.app/Contents/MacOS/cua-driver permissions grant`,
    then switch on Accessibility and Screen & System Audio Recording for
    `CuaDriver.app` in System Settings → Privacy & Security. These are
-   the driver's own grants, separate from the terminal's grants for the
+   the driver's own grants, separate from the grants for the
    live screen in the app ("Screen on a Mac" below). Clicks need screen capture
    too, because coordinates come from a screenshot.
-3. Start the node from a terminal in your desktop session (not over
-   SSH):
-   `croffle node run --computer-use`.
+3. From a terminal in your desktop session (not over SSH), pair with
+   `croffle pair --computer-use`, or if this Mac is already paired run
+   `croffle daemon install --computer-use`. Either starts the node in the
+   [background](#background-service).
    With no `CuaDriver.app` beside `croffle`, it uses only
    `/Applications/CuaDriver.app` and checks its signature
    (Cua AI, team `YCK386LBJ7`, `com.trycua.driver`) once at start;
    `CROFFLE_CUA_DRIVER` is ignored with `--computer-use`. Without the
    flag the node starts as before: AI control only with a
    `CROFFLE_CUA_DRIVER` you set yourself, otherwise off; the app's plain
-   macOS start line empties it.
+   macOS pairing line empties it.
 4. Grant the node Screen in the app, as above.
 
 **On Linux and Windows (your own driver).**
@@ -4663,10 +4737,15 @@ not yet run on a real Mac):
 2. Start the node from a terminal in that desktop session with
    `CROFFLE_CUA_DRIVER` set to the driver's absolute path
    (`command -v cua-driver` prints it), for example
-   `CROFFLE_CUA_DRIVER="$HOME/.local/bin/cua-driver" croffle node run`.
+   `CROFFLE_CUA_DRIVER="$HOME/.local/bin/cua-driver" croffle run`.
    Keep that file writable only by you: the node runs whatever it
    names. The same still works on a Mac without `--computer-use`.
-3. Check the line `croffle node run` prints at start: AI control is on
+   To pair without the background service, use `croffle pair --no-daemon`.
+   If the service is already there, run `croffle daemon uninstall` first.
+   On Linux it can start before your desktop session and then doesn't know
+   its display. On Windows you can also set the variable and run
+   `croffle daemon install`.
+3. Check the line `croffle run` prints at start: AI control is on
    (with the driver's path) or off with the reason: Screen not among the
    node's own scopes, `CROFFLE_CUA_DRIVER` unset or empty, a relative
    path or bare name, a missing path or one that is not a file, or a
@@ -4677,7 +4756,8 @@ not yet run on a real Mac):
 
 **If the AI cannot see or act.**
 
-- `croffle node run --computer-use` stops at start with a message: it
+- `croffle run --computer-use` stops at start with a message (with the
+  background service it is in the [log](#background-service)): it
   names the next step. The `CuaDriver.app` beside `croffle` is
   modified, not signed by Cua, or too old: unpack the bundle again. No
   app there or at `/Applications/CuaDriver.app`: keep the bundle's two
@@ -4713,8 +4793,8 @@ not yet run on a real Mac):
   with the app in `/Applications` run
   `DO_NOT_TRACK=1 /Applications/CuaDriver.app/Contents/MacOS/cua-driver permissions status`
   (elsewhere `cua-driver permissions status`), allow what is missing for
-  the driver, and try again. Allowing Screen Recording for your
-  terminal does not cover the driver.
+  the driver, and try again. Allowing Screen Recording for `croffle` or
+  your terminal does not cover the driver.
 
 **Installer messages on a Mac.** The installer never replaces, moves,
 or deletes an app it did not just install. An `/Applications/CuaDriver.app`
@@ -4789,7 +4869,8 @@ is needed. This is for a **person** using the app, not
 1. In the desktop app, allow **Screen** for
    [This computer](#share-this-computer-from-the-desktop-app). For a
    standalone node, include `screen` in `CROFFLE_NODE_SCOPES` before
-   `croffle node run` (for example, `$env:CROFFLE_NODE_SCOPES = 'screen'`
+   `croffle pair` or, if already paired, `croffle daemon install`
+   (for example, `$env:CROFFLE_NODE_SCOPES = 'screen'`
    for Screen alone). In either case also grant Screen on the server.
    Leave `CROFFLE_VNC_PORT` unset.
 2. Open the screen from a chat on a paired device. Someone at the
@@ -4816,7 +4897,7 @@ than switching to built-in capture.
 
 ### Screen on a Mac
 
-On macOS (14 or later) `croffle node run` captures the main display itself
+On macOS (14 or later) the node captures the main display itself
 and posts your "Take over" input as mouse and keyboard events; no VNC
 server, port, or password is needed (proposed
 [ADR 0051](docs/adr/0051-built-in-screen-on-macos-nodes.md); not yet
@@ -4831,7 +4912,8 @@ does.
 **Update a node that is already paired.** Pairing and the node's
 approval stay as they are; the state file is not touched:
 
-1. Stop the running node with Ctrl-C.
+1. Stop a node you started yourself with Ctrl-C. The background service can
+   keep running until step 5.
 2. In your croffle checkout, rebuild and replace the binary:
    `MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --force --path node`,
    or, for AI control with the driver in `/Applications`,
@@ -4846,32 +4928,40 @@ approval stay as they are; the state file is not touched:
    Connections → Nodes), or run
    `dc exec engine croffle-engine grant <ID> shell,files,screen`.
 5. Start it again, from a terminal in your logged-in desktop session
-   (not over SSH): `croffle node run`,
-   or with `--computer-use` at the end if you use AI control.
+   (not over SSH). For the background service: `croffle daemon restart`. If it
+   isn't installed yet, you changed a setting in step 3 or unpacked a new
+   bundle: `croffle daemon install`, with the settings you need set and with
+   `--computer-use` at the end if you use AI control.
 
 **Permissions on first use.** The node asks macOS for nothing at start.
 
 Each viewer checks access silently. The running node asks macOS to prompt
 only the first time each permission is missing. If access is still missing
-on another attempt, use System Settings → Privacy & Security. Look for the
-app that started the node (Terminal, iTerm2, …), usually not `croffle`.
+on another attempt, use System Settings → Privacy & Security. With the
+[background service](#background-service), look for `croffle`. If you started
+the node yourself with `croffle run`, look for the terminal app (Terminal,
+iTerm2, …) instead. Grants for one don't cover the other.
 
 - *Screen Recording* is checked when you open Screen. Without it the
-  connection closes and the node prints a hint. Allow the terminal app
+  connection closes and the node logs a hint. Allow that program
   under Screen & System Audio Recording (Screen Recording on older versions).
 - *Accessibility* is checked on the first input in "Take over". Without it
-  nothing is sent and the screen closes. Allow the same app under Accessibility.
+  nothing is sent and the screen closes. Allow the same program under
+  Accessibility.
 
-Open Screen again. If a switch is already on but access still fails, quit
-and reopen the terminal app and start the node again.
+Open Screen again. If a switch is already on but access still fails, run
+`croffle daemon restart`, or quit and reopen the terminal app and start the
+node again. `croffle` has no developer signature, so after an update macOS may
+treat it as a new program: remove the old entry and allow it again.
 
-Both grants cover everything that terminal app runs. Turn them off in
-the same places when you no longer need them.
+The grants cover everything that program runs: for `croffle` also commands
+that bots run through Shell, for a terminal app everything in it. Turn them
+off in the same places when you no longer need them.
 
 **Take over versus AI control.** "Take over" is you: your mouse and
 keyboard from the app, posted by the node itself. The AI agent and
 `/computer` never use that path; they need Cua Driver
-(`croffle node run --computer-use` with the app from the Mac bundle or
+(`croffle pair --computer-use` with the app from the Mac bundle or
 `node/install-macos.sh`, or your own `CROFFLE_CUA_DRIVER`), which
 macOS asks to allow separately, and by
 default they act without asking, unless the bot's "Computer use"
@@ -4897,8 +4987,8 @@ to the built-in one.
 | What you see | What to check |
 |---|---|
 | "This node does not allow screen viewing." | The node's scopes in the app lack Screen (step 4). |
-| "The node is offline or does not offer its screen." | The node is not running, `CROFFLE_NODE_SCOPES` lacks `screen`, the binary predates this change, `CROFFLE_VNC_PORT` is set (wrong port or invalid), Screen Recording is not allowed yet (the node's terminal says so) or the node was not restarted after allowing it, macOS is older than 14, or the node was started outside your desktop session. |
-| The screen closes on your first click or key in "Take over" | Accessibility is not allowed for the app that started the node. |
+| "The node is offline or does not offer its screen." | The node is not running, `CROFFLE_NODE_SCOPES` lacks `screen`, the binary predates this change, `CROFFLE_VNC_PORT` is set (wrong port or invalid), Screen Recording is not allowed yet (the node's log or terminal says so) or the node was not restarted after allowing it, macOS is older than 14, or the node was started outside your desktop session. |
+| The screen closes on your first click or key in "Take over" | Accessibility is not allowed for `croffle` (background service) or the terminal app that started the node. |
 | The AI cannot see or click | See "If the AI cannot see or act" above; the macOS grants of the live screen do not cover Cua Driver. |
 | "Another device is viewing this screen." | One viewer per node: stop the other preview. |
 | The preview ends while the Mac's display sleeps or is blanked | Expected: wake the display and open Screen again. |
@@ -4984,8 +5074,9 @@ the bots another browser, on that computer. Install agent-browser 0.45.0
 and Chrome or Chromium there, list `browser` in `CROFFLE_NODE_SCOPES`, and
 set `CROFFLE_AGENT_BROWSER` to the program and `CROFFLE_BROWSER_PROFILES`
 to a private directory, both absolute; `AGENT_BROWSER_EXECUTABLE_PATH`
-names the browser. Then allow Browser for that node in Settings →
-Connections → Nodes, where it is preselected for a new node, or with
+names the browser. For the background service, set them before pairing or
+[install it again](#background-service). Then allow Browser for that node
+in Settings → Connections → Nodes, where it is preselected for a new node, or with
 `croffle-engine grant`. Only bots with
 [access to that node](#which-bots-may-use-a-node) can use it, and only when
 they name the node, as in `/browser@3`; tell the bot which browser you want.
@@ -5019,8 +5110,9 @@ Boot a Debian 13 cloud image verified against Debian's signed checksums
 with `seed.iso` attached. On the VM: `sudo croffle-compose exec engine
 croffle-engine pair node http://localhost:8080`, then
 `sudo croffle-node-session pair` (link on stdin), approve, and
-`sudo croffle-node-session run`. This VM wrapper runs `croffle node`
-as the unprivileged node user. The engine listens on loopback only;
+`sudo croffle-node-session run`. This VM wrapper runs `croffle`
+as the unprivileged node user and installs no background service. The
+engine listens on loopback only;
 reach it through an SSH tunnel or a trusted LAN address. The bundle ships
 the corresponding source of the AGPL engine and one local engine image
 shared by both services, without vendor CLIs. First boot sets

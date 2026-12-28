@@ -52,7 +52,7 @@ url = "2.5.9"
 zeroize = "1.9.1"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.6", default-features = false, features = ["fs", "std", "system"] }
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std", "system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = { version = "0.25.0", features = ["catalina", "highsierra"] }

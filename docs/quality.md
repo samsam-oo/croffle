@@ -286,9 +286,14 @@ prints a summary of the gates that passed. Gates, in order:
     or the separately operated gateway.
 - **Node tests.** Unit tests in `node/src/` and integration tests in
   `node/tests/` (`cli.rs`, `client.rs`) run in gate 10. The `croffle-node`
-  package builds `croffle`: check help and version, `croffle node pair`
-  and `croffle node run`, and that `croffle channel` cannot act without
+  package builds `croffle`: check help and version, `croffle pair`
+  and `croffle run`, and that `croffle channel` cannot act without
   a turn ([ADR 0189](adr/0189-one-cli-for-node-and-channel.md), proposed).
+  Tests of the [background service](adr/0264-direct-node-commands-and-background-service.md)
+  must use a cleared environment, a temporary `HOME` and stand-ins for
+  `systemctl` and `loginctl`; elsewhere pair with `--no-daemon` or
+  `CROFFLE_NODE_STATE`, so that no test installs a service on your computer.
+  They don't show that a real systemd, launchd or Task Scheduler starts it.
   The tests use mock
   engines, a mock VNC server, and throwaway directories on loopback; the
   Computer Use tests run a fake `cua-driver` executable on Unix only. The
@@ -359,7 +364,7 @@ prints a summary of the gates that passed. Gates, in order:
   and that a node that was started starts again with a new run of the app and a
   stopped one does not
   ([ADR 0149](adr/0149-desktop-node-starts-again-with-the-app.md)).
-  `node/tests/managed.rs` runs the real `croffle node managed` against a mock
+  `node/tests/managed.rs` runs the real `croffle managed` against a mock
   engine: only the chosen scopes whatever is granted, unsafe folders, and its
   end with the app; the node's unit tests cover what file actions leave out in
   the home folder. Web tests cover the approval's preselection and, against
@@ -426,7 +431,7 @@ prints a summary of the gates that passed. Gates, in order:
   them), copies the
   one-time node link with the dialog's button, checks that an unpaired
   browser refuses it as a device link without spending it, pairs the
-  node with it through `croffle node pair` on stdin without
+  node with it through `croffle pair --no-daemon` on stdin without
   `CROFFLE_NODE_STATE` (the state file lands on the default path, mode
   0600 in a 0700 directory), opens Settings → Connections → Nodes from the
   waiting node's badge, approves the node there in its "Review" dialog with every
@@ -1551,7 +1556,8 @@ real-provider verification separately; do not use production data.
   a local engine, node, and mock VNC server, the M5 services against
   loopback mocks, and the M6 AI engine against fake CLIs. Real Codex and
   Claude Code CLIs and vendor logins, a real desktop, VNC server, or Cua
-  Driver, Windows and macOS node runs (including building the macOS
+  Driver, Windows and macOS node runs (including their background services,
+  building the macOS
   screen code, its permission prompts, and takeover input), other
   browsers, the bots' default browser service or a browser on a node with a
   real Chromium or agent-browser

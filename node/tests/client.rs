@@ -166,7 +166,6 @@ impl Paths {
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_croffle"));
         command
-            .arg("node")
             .env_clear()
             .env("HOME", self.home.path())
             .env("USERPROFILE", self.home.path())
@@ -231,8 +230,9 @@ fn state_file_is_fresh_private_and_checked_on_load() {
     assert_eq!(
         State::check_new(&paths.state),
         Err(
-            "this node is already paired; to pair it again, remove the node in the app, delete \
-             the state file, and run `croffle node pair`"
+            "this node is already paired; run it in the background with `croffle daemon \
+             install`, or, to pair it again, remove the node in the app, delete the state file, \
+             and run `croffle pair`"
         )
     );
     let engine = Engine::parse("https://engine.example.com").expect("engine");
@@ -495,7 +495,11 @@ async fn run_refuses_an_unusable_home_instead_of_sharing_another_directory() {
 async fn run_starts_in_the_home_and_keeps_the_state_and_hidden_files_private() {
     let paths = paths();
     let home = paths.home.path();
-    std::fs::write(home.join(".env"), "private").expect("file");
+    // The node's own files beside its state file are as private as that.
+    let private = [".env", "node.state.daemon", "node.state.log"];
+    for name in private {
+        std::fs::write(home.join(name), "private").expect("file");
+    }
     let (listener, origin) = bind().await;
     let mut node = paths.run(&origin, Some("shell,files"));
     let mut socket = accept(&listener).await;
@@ -512,7 +516,7 @@ async fn run_starts_in_the_home_and_keeps_the_state_and_hidden_files_private() {
     assert_eq!(read["result"]["content"][0]["text"], note);
 
     let mut id = 3;
-    for path in ["node.state", ".env"] {
+    for path in private.into_iter().chain(["node.state", "node.state.lock"]) {
         for (name, args) in [
             ("read_file", json!({"path": path})),
             ("write_file", json!({"path": path, "content": "changed"})),
@@ -529,7 +533,9 @@ async fn run_starts_in_the_home_and_keeps_the_state_and_hidden_files_private() {
     }
     node.kill().await.expect("kill");
     assert_eq!(State::load(&paths.state).expect("state").id(), 4);
-    assert_eq!(std::fs::read(home.join(".env")).expect("file"), b"private");
+    for name in private {
+        assert_eq!(std::fs::read(home.join(name)).expect("file"), b"private");
+    }
 }
 
 #[tokio::test]

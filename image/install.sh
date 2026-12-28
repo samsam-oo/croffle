@@ -17,8 +17,10 @@
 #
 # What it never does: pair, start the node, install a service or autostart
 # entry, edit shell profiles or PATH, or follow plain-http, file, or
-# credential-bearing URLs. Pairing (`croffle node pair`) and running
-# (`croffle node run`) are separate, explicit steps for the operator.
+# credential-bearing URLs. Pairing is a separate, explicit step for the
+# operator: `croffle pair` also installs and starts a background service for
+# that user; with `croffle pair --no-daemon` it only runs when you start it
+# (`croffle run`).
 #
 # The hash protects the binary, not this script. Read this script before
 # running it; piping a download straight into `sh` runs whatever the server

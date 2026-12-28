@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use super::home::Home;
 use crate::ops::Root;
+use crate::paths::{STATE_ENV, own_files};
 
 pub(super) const MISSING: &str = "the shared folder is missing or cannot be opened";
 pub(super) const UNSAFE: &str = "the shared folder holds more than your home folder, reaches \
@@ -109,10 +110,11 @@ const SYSTEM: &[&str] = &[
 const SYSTEM: &[&str] = &[];
 
 /// A standalone node always uses the protected home, even if the state
-/// file was explicitly placed among the user's ordinary files.
+/// file, and so the node's other files beside it, was explicitly placed among
+/// the user's ordinary files.
 pub(crate) fn standalone_home(state: &Path) -> Result<Root, &'static str> {
     let home = canonical_home().map_err(|_| "could not locate the user's home folder")?;
-    share_home(home, [state.to_owned()])
+    share_home(home, own_files(state.to_owned()))
         .map_err(|_| "the user's home folder cannot be opened or is unsafe to share")
 }
 
@@ -122,7 +124,7 @@ pub(super) fn check(folder: &Path) -> Result<Root, &'static str> {
     if !is_exactly(folder, &home) {
         return check_in(folder, &home, protected()?).map(Root::new);
     }
-    share_home(home, named(&[crate::paths::STATE_ENV]))
+    share_home(home, named(&[STATE_ENV]).flat_map(own_files))
 }
 
 fn canonical_home() -> Result<PathBuf, &'static str> {

@@ -22,12 +22,13 @@
  * origin in them), and copies the one-time
  * node link with the dialog's button; checks that an unpaired browser
  * refuses that link as a device link without spending it; pairs the node
- * with it through `croffle node pair` on stdin with no state variable set,
- * so the state lands on the default path in a 0700 directory as a 0600
- * file; and grants the node from its review in Settings → Nodes, opened
- * straight from the pending badge beside Settings, after which Screen in the
- * chat header offers its Preview and nothing to manage nodes with. New bot
- * finds and previews a Hermes profile in the node's isolated home folder.
+ * with it through `croffle pair --no-daemon` on stdin with no state variable
+ * set, so the state lands on the default path in a 0700 directory as a 0600
+ * file and no service is installed on this computer; and grants the node
+ * from its review in Settings → Nodes, opened straight from the pending
+ * badge beside Settings, after which Screen in the chat header offers its
+ * Preview and nothing to manage nodes with. New bot finds and previews a
+ * Hermes profile in the node's isolated home folder.
  * Before that it checks the first run (no bots, chats, or draft on the
  * new account), creates croffle without a model, and checks the new draft
  * addressed to it (its unused General chat shows nowhere),
@@ -7272,8 +7273,8 @@ async function addNodeLink(page, nodes, context, origin, shots) {
   });
   await choose(ai, "Let AI see and control this Mac");
   for (const [way, expected] of [
-    ["Clipboard", "pbpaste | ./croffle node pair"],
-    ["Terminal prompt", "./croffle node pair"],
+    ["Clipboard", "pbpaste | ./croffle pair --computer-use"],
+    ["Terminal prompt", "./croffle pair --computer-use"],
   ]) {
     await choose(method, way);
     check(
@@ -7282,9 +7283,9 @@ async function addNodeLink(page, nodes, context, origin, shots) {
     );
   }
   check(
-    (await commandText(dialog, "Start the node with AI screen control")) ===
-      "./croffle node run --computer-use",
-    "Add node (Mac bundle): the start command does not run the bundled node",
+    (await commandText(dialog, "Already paired (no link needed)")) ===
+      "./croffle daemon install --computer-use",
+    "Add node (Mac bundle): the command for a paired Mac does not install the bundled node's service",
   );
   await countIs(
     "no install command for the Mac bundle",
@@ -7308,8 +7309,12 @@ async function addNodeLink(page, nodes, context, origin, shots) {
       );
       for (const command of [install, pairOnly]) {
         check(
-          command.includes("croffle node pair"),
-          `${stage}: a command does not pair`,
+          command.includes(
+            name === "macOS"
+              ? "CROFFLE_CUA_DRIVER= croffle pair"
+              : "croffle pair",
+          ),
+          `${stage}: a command does not pair, or leaves AI screen control to the shell`,
         );
         check(
           !HEX_KEY.test(command) &&
@@ -7322,15 +7327,12 @@ async function addNodeLink(page, nodes, context, origin, shots) {
           `${stage}: a command does not read the link the chosen way`,
         );
       }
-      const start = await commandText(dialog, "Start the node");
-      check(
-        start ===
-          (name === "macOS"
-            ? "CROFFLE_CUA_DRIVER= croffle node run"
-            : "croffle node run"),
-        `${stage}: the start command does not just run the node`,
-      );
     }
+    await visible(
+      dialog.getByText(
+        /runs in the background .* use croffle pair --no-daemon, then (CROFFLE_CUA_DRIVER= )?croffle run\./,
+      ),
+    );
   }
   await choose(method, "Clipboard");
   await assertNoKeyInDom(page, "the Add node dialog");
@@ -7394,7 +7396,7 @@ async function checkNodeImport(page, shots) {
   await gone(setup);
 }
 
-/** Where `croffle node` keeps its state when CROFFLE_NODE_STATE is unset. */
+/** Where `croffle pair` keeps its state when CROFFLE_NODE_STATE is unset. */
 function defaultNodeState() {
   switch (process.platform) {
     case "darwin":
@@ -7415,7 +7417,7 @@ function defaultNodeState() {
 /** The node state is a regular file only its owner can use (on Unix). */
 async function assertPrivateState(file) {
   const state = await fs.lstat(file).catch(() => {
-    throw new Error("croffle node pair wrote no state on the default path");
+    throw new Error("croffle pair wrote no state on the default path");
   });
   check(state.isFile(), "the node state is no regular file");
   if (process.platform === "win32") {
@@ -7604,9 +7606,10 @@ async function demo(work) {
 
   // Node: the app issues a one-time link in Add node on Settings → Nodes,
   // an unpaired browser refuses it as a device link without spending it,
-  // and `croffle node pair` redeems it on stdin with only HOME set, onto
-  // the default state path. The badge beside Settings then opens Nodes,
-  // where the node is granted.
+  // and `croffle pair` redeems it on stdin with only HOME set, onto the
+  // default state path. Always `--no-daemon`: without it, pairing would
+  // install a service for the developer's own user. The badge beside
+  // Settings then opens Nodes, where the node is granted.
   await countIs("pending nodes before one paired", pendingBadge(page), 0);
   const nodeSettings = await openSettings(page);
   const { dialog: addNode, link: nodeLink } = await addNodeLink(
@@ -7639,7 +7642,7 @@ async function demo(work) {
   log("an unpaired browser refused the app's node link");
 
   const nodeState = defaultNodeState();
-  const paired = await run("croffle node pair", NODE_BIN, ["node", "pair"], {
+  const paired = await run("croffle pair", NODE_BIN, ["pair", "--no-daemon"], {
     env: childEnv({}),
     input: `${nodeLink}\n`,
   });
@@ -7654,7 +7657,7 @@ async function demo(work) {
   );
   check(
     paired.includes(`state saved in ${nodeState}`),
-    "croffle node pair did not report the default state path",
+    "croffle pair did not report the default state path",
   );
   await assertPrivateState(nodeState);
   log("the node paired with the app's link; its state is private");
@@ -7670,9 +7673,9 @@ async function demo(work) {
   const keep = path.join(childHome, "e2e-keep.txt");
   await fs.writeFile(keep, "kept until an approved removal\n");
   const node = service(
-    "croffle node run",
+    "croffle run",
     NODE_BIN,
-    ["node", "run"],
+    ["run"],
     childEnv({
       CROFFLE_NODE_SCOPES: "shell,files,screen",
       CROFFLE_VNC_PORT: String(rfb.port),

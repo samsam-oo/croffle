@@ -17,6 +17,9 @@
 //! `croffle` directory must be a real directory, not a link or (on Windows)
 //! a junction or other reparse point; the state file checks in
 //! [`crate::client`] apply on top.
+//!
+//! What else a node keeps lies beside its state file, wherever that is; see
+//! [`own_files`].
 
 use std::ffi::OsString;
 use std::fs;
@@ -28,6 +31,27 @@ pub const STATE_ENV: &str = "CROFFLE_NODE_STATE";
 
 const FILE_NAME: &str = "node.state";
 const DIR_NAME: &str = "croffle";
+
+/// What the names of the other files add to that of the state file: the
+/// background service's saved settings and its log (see [`crate::daemon`]),
+/// and the lock of a running node.
+pub(crate) const SETTINGS: &str = ".daemon";
+pub(crate) const LOG: &str = ".log";
+pub(crate) const LOCK: &str = ".lock";
+
+/// The file beside `state` whose name adds `suffix`.
+pub(crate) fn beside(state: &Path, suffix: &str) -> PathBuf {
+    let mut path = state.as_os_str().to_owned();
+    path.push(suffix);
+    path.into()
+}
+
+/// The state file and everything beside it that is the node's own. The file
+/// tools must not reach any of them.
+pub(crate) fn own_files(state: PathBuf) -> [PathBuf; 4] {
+    let [settings, log, lock] = [SETTINGS, LOG, LOCK].map(|suffix| beside(&state, suffix));
+    [state, settings, log, lock]
+}
 
 /// The operating system family whose default location applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +129,11 @@ impl StatePath {
     /// The state file path.
     pub fn file(&self) -> &Path {
         &self.file
+    }
+
+    /// Whether this is the default location rather than an override.
+    pub fn is_default(&self) -> bool {
+        self.base.is_some()
     }
 
     /// Checks the default directory and, with `create`, makes the missing

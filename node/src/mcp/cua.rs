@@ -46,7 +46,7 @@
 //!   `move_cursor`. An input is never sent twice.
 //!
 //! The driver is either the operator's [`DRIVER_ENV`] or, with
-//! `croffle node run --computer-use` on macOS, the Cua-signed app beside
+//! `croffle run --computer-use` on macOS, the Cua-signed app beside
 //! `croffle` or in `/Applications` (see the `driver` module and
 //! [`Computer::signed_app`]). The signed app runs with
 //! `DO_NOT_TRACK=1`, so starting it through croffle never opts its user into
@@ -81,7 +81,7 @@ pub const DRIVER_ENV: &str = "CROFFLE_CUA_DRIVER";
 /// Why `run --computer-use` refuses to start.
 pub const NOT_MACOS: &str = "--computer-use is only available on macOS; elsewhere set \
                              CROFFLE_CUA_DRIVER to the absolute path of cua-driver and start \
-                             with `croffle node run`";
+                             with `croffle run`";
 const SIGNED_NEEDS_SCREEN: &str = "--computer-use needs the screen scope; leave \
                                    CROFFLE_NODE_SCOPES unset or add screen to it";
 
@@ -169,7 +169,7 @@ pub(super) struct Driver {
 
 /// Local Computer Use, checked once when the node starts: the cua-driver
 /// executable the computer tools use, or why they are off. Its `Display`
-/// is the one-line summary `croffle node run` prints; it names the driver
+/// is the one-line summary `croffle run` prints; it names the driver
 /// path (escaped) only when that path is absolute, and never claims
 /// operating system permissions or the engine's grant.
 #[derive(Debug)]
@@ -210,7 +210,7 @@ impl Computer {
         })
     }
 
-    /// Computer Use through the Cua-signed app, which `croffle node run
+    /// Computer Use through the Cua-signed app, which `croffle run
     /// --computer-use` asks for on macOS. [`DRIVER_ENV`] is ignored
     /// entirely. Fails, with the operator's next step, unless `scopes` offer
     /// `screen` and the app is verified (see [`super::driver::find`]). Each

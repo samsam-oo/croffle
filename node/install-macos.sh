@@ -401,11 +401,15 @@ main() {
     say "Note: croffle is not on PATH; cargo installs it in $bin. Add that directory to PATH."
   fi
   say "" "Done. Next steps:" \
-    "  If this node is not paired yet, pair it from the app." \
     "  Allow Cua Driver's macOS permissions (Accessibility, Screen Recording):" \
     "    DO_NOT_TRACK=1 $APP/Contents/MacOS/$EXECUTABLE permissions grant" \
-    "  Start the node with AI screen control (it uses your home folder):" \
-    "    croffle node run --computer-use"
+    "  If this Mac is not paired yet, pair it with a link from the app. This also" \
+    "  runs croffle in the background with AI screen control (it uses your home folder):" \
+    "    croffle pair --computer-use" \
+    "  If it is already paired, start or update the background service instead:" \
+    "    croffle daemon install --computer-use" \
+    "  To run a paired Mac in the terminal instead of the background:" \
+    "    croffle run --computer-use"
   if [ -n "${NOTICES_DIR:-}" ]; then
     say "Cua Driver's license and third-party notices: $NOTICES_DIR"
   fi

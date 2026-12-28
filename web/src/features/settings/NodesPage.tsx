@@ -783,7 +783,7 @@ function NodeDialogs({
     absent === "" ? null : (
       <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm wrap-anywhere">
         {owner === null
-          ? "This node is not offering MCP right now. If it stays so, update the node. If CROFFLE_NODE_SCOPES is set there, add mcp to it and restart the node."
+          ? "This node is not offering MCP right now. If it stays so, update the node. If CROFFLE_NODE_SCOPES was set there, add mcp to it and run croffle daemon install."
           : `Not allowed or not available on ${owner.current ? "this" : "that"} computer, so still off: ${absent}.`}
       </p>
     );

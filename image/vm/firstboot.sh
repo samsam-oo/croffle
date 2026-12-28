@@ -16,8 +16,8 @@
 #     the copy, then installs:
 #       - /usr/local/bin/croffle and the unprivileged user croffle-node
 #         (not paired, not started, no service);
-#       - /usr/local/sbin/croffle-node-session, which runs croffle node as
-#         that user with a fixed environment, for the operator;
+#       - /usr/local/sbin/croffle-node-session, which runs croffle as that
+#         user with a fixed environment, for the operator;
 #       - the Compose bundle in /opt/croffle, a fresh /etc/croffle/engine.env
 #         (0600, random secrets generated on this VM, engine on loopback),
 #         the loaded engine, PostgreSQL and Caddy images, and
@@ -180,10 +180,11 @@ install_node() {
 	done
 	cat >/usr/local/sbin/croffle-node-session <<EOF
 #!/bin/sh
-# Runs croffle node as the unprivileged croffle-node user with a fixed,
-# minimal environment. The operator starts it explicitly:
+# Runs croffle as the unprivileged croffle-node user with a fixed, minimal
+# environment. The operator starts it explicitly:
 #   croffle-node-session pair   (paste the pairing link on stdin)
 #   croffle-node-session run    (foreground; Ctrl-C stops it)
+# CROFFLE_NODE_STATE is set, so pair installs no background service.
 # Scopes offered: shell and files. Screen is not set up in this image.
 set -eu
 [ "\$(id -u)" -eq 0 ] || { printf 'croffle-node-session: run with sudo\n' >&2; exit 1; }
@@ -193,7 +194,7 @@ exec runuser -u croffle-node -- env -i \\
 	HOME=$node_home \\
 	CROFFLE_NODE_STATE=$node_home/state/node.state \\
 	CROFFLE_NODE_SCOPES=shell,files \\
-	/usr/local/bin/croffle node "\$@"
+	/usr/local/bin/croffle "\$@"
 EOF
 	chmod 0755 /usr/local/sbin/croffle-node-session
 }
