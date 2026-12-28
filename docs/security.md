@@ -321,7 +321,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Documents API | `POST /api/documents` ([ADR 0031](adr/0031-bot-documents-memory-and-search.md), proposed; reference in [documents.md](documents.md)) needs `Authorization: Bearer <key>` of an active device (a node key gets `403`) and follows the JSON and `Origin` rules above, with a 128 KiB body limit. The body is one object with `bot_id` (an existing bot) and `op` (`context`, `read`, `create`, `edit`, `link`, `history`, `search`); unknown fields are `invalid`. Every text field (title, summary, tags, aliases, metadata, body) passes the secret guard. Limits: title 1 to 180 characters, body at most 64 KiB including SOUL and MEMORY, which are never archived or renamed. The one USER document (`bot_id` `null`, [ADR 0060](adr/0060-one-user-profile-shared-by-every-bot.md), proposed) is reached by its ID through any existing `bot_id`; it takes only `content` (at most 8192 bytes), and other fields, links, and sources to or from it are `invalid`; it is never searched or embedded. `edit` and `link` need the current version (else `conflict`); the previous state is kept with the acting device and, for the agent, its turn. Links and sources stay within the bot, also enforced by composite foreign keys in the database. Documents are never deleted. Any active device may read and write every bot's documents, SOUL included. |
 | Document storage | Migration `0014` adds `croffle.documents`, `bot_contexts`, `document_links`, `document_versions`, `document_sources`, and `document_chunks`, and the `pg_trgm` extension (trusted, created by the database owner). A trigger on `croffle.bots` creates an empty SOUL and MEMORY with every new bot; existing bots are backfilled. Migration `0029` adds the one empty USER row without `bot_id`, kept single by a unique partial index, with nothing copied into it; every other row still has a `bot_id`. Every write appends one `document_changed` event whose text is the document ID only; titles, bodies, queries, search results, and review output are never written to events or logs. |
 | Agent documents tool | During a turn the agent sends `/doc <JSON>` (at most 128 KiB, without `bot_id`) as its `croffle` tool action; the engine uses the bot of the running turn, so another bot is unreachable. Answers are compact JSON of at most 32 KiB, with bodies cut to up to 16 KiB per answer (counted as escaped in JSON) and continued by the byte offset `content_offset`, and long search or history answers cut to the entries that fit with a `next` offset (`limited` only when none fits). In any chat turn, a group's included ([ADR 0063](adr/0063-group-chat-bots-with-direct-chat-tools.md), proposed), it also reaches the shared USER by ID, without an approval in either mode, like MEMORY. In manual mode an `edit` or `link` of the bot's SOUL waits for an approval bound to that turn, whose text is the exact action (at most 16 KiB, after the secret guard); denial answers `forbidden`, a turn that ends first `conflict`; in the default auto mode it is validated and written like other `/doc` writes. Other `/doc` calls need no approval. Events record only `ai_tool` `/doc <op>`, a fault code, or `document <id> version <v>` for a SOUL change approved in manual mode; a `read`, `edit`, or `link` whose `id` is the bot's own SOUL or MEMORY (by its `bot_contexts` row, never by title, metadata, or another bot's document) or USER is recorded as `/memory <op>` instead, a label with only which of the three it was, without ID or content, that grants nothing ([ADR 0067](adr/0067-natural-replies-and-quiet-memory-steps.md) and [ADR 0100](adr/0100-safe-details-and-elapsed-time-of-tool-steps.md), proposed); a success of these calls and of `/doc context`, whose label carries only the fixed `{"scope":"context"}`, is recorded as `ok`. Answers are untrusted data for the model. |
-| Agent history, task, skill, and node tools | `/history`, `/task`, `/skill`, and `/nodes` ([ADR 0039](adr/0039-agent-history-task-skill-and-node-tools.md), proposed; reference in [documents.md](documents.md#agent-tools-beyond-doc)) are `croffle` tool actions of the agent only, each with one JSON object with a known `op`; unknown fields, duplicate keys, `bot_id`, and `session_id` are `invalid`, and the turn's bot is the only scope. Each call checks the running turn (`conflict`) and its device (`unauthorized`) first, passes input and output through the secret guard, and answers compact JSON of at most 32 KiB (`limited` beyond). Except `/skill enable` in manual mode, events record only `ai_tool` `/<family> <op>` and a `result` `ok` or an `error` fault code; queries, bodies, and answers never reach events or logs. `/history` `search` and `read` cover only user messages (also of failed turns) and finished replies, including imports, of the turn's own bot and session stored before the turn started, never the turn's own or later queued messages, deltas, failed or cancelled replies, tool output, or channel messages. `recall` covers only [other imported chats](#bot-import) in eligible direct app turns. All answers are untrusted quoted chat. `/task` and `/skill` write only unarchived documents of the bot whose metadata `kind` is `task` or `skill` (never SOUL, MEMORY, or other documents, whatever their metadata), through the `/doc` write path with version checks. `/nodes` lists the approved nodes the bot may use and their granted and effective scopes and, for one online node, sends one MCP `tools/list` over the existing link (the relay's limits and timeouts) and returns only known tool names allowed by the effective scopes; it never grants, runs, or caches anything. `/skill` `read` with the `name` of a [built-in guide](documents.md#built-in-guides) ([ADR 0135](adr/0135-built-in-guides-read-when-needed.md), proposed) answers a fixed text of the engine that holds nothing of the user or the setup: every bot may read it (the provider guides only with that provider), and it grants nothing and answers no approval. Whether the agent read a guide changes none of the checks. |
+| Agent history, task, skill, and node tools | `/history`, `/task`, `/skill`, and `/nodes` ([ADR 0039](adr/0039-agent-history-task-skill-and-node-tools.md), proposed; reference in [documents.md](documents.md#agent-tools-beyond-doc)) are `croffle` tool actions of the agent only, each with one JSON object with a known `op`; unknown fields, duplicate keys, `bot_id`, and `session_id` are `invalid`, and the turn's bot is the only scope. Each call checks the running turn (`conflict`) and its device (`unauthorized`) first, passes input and output through the secret guard, and answers compact JSON of at most 32 KiB (`limited` beyond). Except `/skill enable` in manual mode, events record only `ai_tool` `/<family> <op>` and a `result` `ok` or an `error` fault code; queries, bodies, and answers never reach events or logs. `/history` `search` and `read` cover only user messages (also of failed turns) and finished replies, including imports, of the turn's own bot and session stored before the turn started, never the turn's own or later queued messages, deltas, failed or cancelled replies, tool output, or channel messages. `recall` covers this bot's [other private direct chats](#cross-chat-recall), imported or held in croffle, only in eligible direct app turns and only while the bot's recall is on. All answers are untrusted quoted chat. `/task` and `/skill` write only unarchived documents of the bot whose metadata `kind` is `task` or `skill` (never SOUL, MEMORY, or other documents, whatever their metadata), through the `/doc` write path with version checks. `/nodes` lists the approved nodes the bot may use and their granted and effective scopes and, for one online node, sends one MCP `tools/list` over the existing link (the relay's limits and timeouts) and returns only known tool names allowed by the effective scopes; it never grants, runs, or caches anything. `/skill` `read` with the `name` of a [built-in guide](documents.md#built-in-guides) ([ADR 0135](adr/0135-built-in-guides-read-when-needed.md), proposed) answers a fixed text of the engine that holds nothing of the user or the setup: every bot may read it (the provider guides only with that provider), and it grants nothing and answers no approval. Whether the agent read a guide changes none of the checks. |
 | Skill activations | Migration `0021` adds `croffle.skill_activations` (one row per bot and document: the approved version, the approval, and the deciding device; foreign keys keep it inside the bot and remove it with the document). Only an approved `/skill enable` writes it. In the default auto mode the approved row is written with the activation in one transaction (the exact approval text, the turn, and the turn's device as requester and decider) and the events are `ai_tool` `/skill enable` and `result` `ok` or an `error` fault code. In manual mode the approval, bound to the turn, shows the skill's ID, version, and exact title, summary (at most 512 bytes), and body (at most 8 KiB), and on approval one transaction checks the turn, its device, the decider, and that the document is still that skill at that version, then logs `skill <id> version <v> enabled` or a fault code. A row counts only while it names the document's current version, so any later edit (`/skill`, `/doc`, or `POST /api/documents`) deactivates the skill; `disable` deletes the row without approval. No metadata or document field marks a skill active, and a skill grants no permission. |
 | Schedules | `/schedule` ([ADR 0044](adr/0044-scheduled-reminders-and-prompts.md), proposed; reference in [documents.md](documents.md#agent-tool-schedule)) follows the rules of the agent history, task, skill, and node tools row, scoped to the turn's bot and session. In manual mode every `create` waits for an approval bound to the turn that shows the kind and its effect, the exact text (1 to 2048 bytes, after the secret guard), the time or delay, the zone, and the repeat rule (for `cron` the expression); on approval one transaction checks the turn, its device, the deciding device, and the session, refuses a passed time (`invalid`) and a 65th schedule of the chat (`limited`), and stores the row in `croffle.schedules` (migration `0024`) with the approval and the deciding device, whose deletion on revoke deletes its schedules. Like `/skill enable`, `create` in manual mode logs no `ai_tool`: its events are the approval request with that text, the decision, and a `result` `schedule <id> created` or an `error` fault code. In the default auto mode the same checks run at once and the row is stored with an approved `croffle.approvals` row written in the same transaction (the exact approval text, the turn, and the turn's device as requester and decider), logged as `ai_tool` `/schedule create` and `result` `ok` or an `error` fault code. `cancel` needs no approval and reaches only the chat's own schedules. Since [ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md) (proposed; migration `0025`) every new reminder has `wake` `true` and wakes the bot, and its `original_turn` names the creating turn; a reminder approved earlier as text without AI keeps `wake` `false` and never starts the AI until `upgrade`, which needs its own approval (manual mode: a live one showing that the AI will run, with the unchanged text and timing; auto mode: an approved row by the turn's device), rechecks in its transaction that the row is unchanged (`conflict`), and makes the deciding device the schedule's approving device. With `repeat` `cron` ([ADR 0120](adr/0120-cron-expressions-for-schedules.md), proposed; migration `0069`) the row also holds a cron expression of at most 128 ASCII bytes and exactly five fields; it is only parsed for times, never run as a command, and one that is malformed or never matches is `invalid`. An automatic turn (scheduled prompt, check-back, or `/bots` turn) cannot `create`, `upgrade`, or `cancel` (`forbidden`). `POST /api/schedules` lets an active device (not a node key) list or cancel one session's schedules (1 KiB body, the JSON and `Origin` rules above); it cannot create or upgrade. |
 | Scheduled delivery | A worker in each engine process claims each due occurrence in one transaction: the row locked with `SKIP LOCKED`, the approving device rechecked active, the due time moved to the next occurrence (missed ones skipped) or the row deleted, and the events appended, so an occurrence is delivered at most once across processes and restarts. A reminder with `wake` `false` (approved before migration `0025`) is a `reminder` event with the text, without AI. A prompt waits until its session has no running or queued reply and its reply lease is free, then appends a `scheduled` event and an `ai_started` naming it, never a `user` event, and runs through the normal chat path: the bot's own model order, the usual tools, risk classification, and approvals (in the default auto mode its risky actions run unattended), with the approving device as actor; the model input marks it as a scheduled prompt that grants no extra permission. A waking reminder takes the same path after a `check_back` event with its note; its model input marks it as a check-back, not a user message, granting nothing, and quotes the user message its `original_turn` answered line by line as reference-only past chat. At most 4 automatic turns of all kinds (scheduled prompts, check-backs, `/bots` work) run per workspace; failed or stopped turns are not retried. The schedule itself sends no alert. A visible finished reply can trigger [notifications](#notifications), including a preview. |
@@ -3264,16 +3264,16 @@ a CLI carries into the next reply, not retention of the event log.
   `window_tokens`, `compact_count`, `compact_kind` (`native`, `fork`,
   `summary`, `excerpts` or `recovery`), `compact_at_ms`, `before_tokens`,
   `status` (`idle`, `busy`, `compacting`, `ready` for a pending switch,
-  or `failed`), `can_compact`, `auto_compact` and `keep_warm`.
+  or `failed`), `can_compact`, `auto_compact`, `keep_warm` and `recall`.
   `can_compact` is false without an eligible account, while busy or
   awaiting a switch, and when the last exchange was already compacted.
   The engine checks again on request: a repeat at the same point is
   `409` even after native compaction. Unavailable readings and absent
   compaction details are null. No prompts, summaries, remote IDs
   or vendor diagnostics. The settings route takes `session_id`,
-  `auto_compact` and `keep_warm`, saves the two switches for the bot,
-  not the device, and returns
-  `{"ok":true}`. No route accepts a proposed summary or a CLI command.
+  `auto_compact`, `keep_warm` and optionally `recall`, saves the switches
+  for the bot, not the device, and returns
+  `{"ok":true}`. Without `recall` the saved choice stays. No route accepts a proposed summary or a CLI command.
 - **At rest.** In addition to the remote ID, the workspace database can
   hold usage, compaction state and a **plain-text summary or excerpts**
   per chat and AI account. Protect database access and backups as for
@@ -3292,7 +3292,7 @@ a CLI carries into the next reply, not retention of the event log.
   or image bytes. [Imported history](#bot-import) belongs to the chat,
   not to an AI account. A fresh session can receive recent imported
   text even on another account. New and resumed sessions can also receive
-  matches from [other imported chats](#bot-import). A continuation can
+  [notes and excerpts from other chats](#cross-chat-recall). A continuation can
   include earlier text and titles,
   IDs, states and priorities of up to eight open tasks **across this
   bot's chats**, not task bodies. Even a reply can quote sensitive tool
@@ -3309,6 +3309,60 @@ a CLI carries into the next reply, not retention of the event log.
   authority, not what a malicious CLI running as the engine UID could
   read. Starting a CLI can itself cause vendor traffic. Automatic and
   manual compaction can incur charges even for discarded work.
+
+### Cross-chat recall
+
+Proposed in [ADR 0263](adr/0263-recall-notes-and-other-chats.md), which
+supersedes [ADR 0254](adr/0254-recall-imported-chats.md) in part. What
+users see is in [documents.md](documents.md#recall-notes-and-other-chats).
+
+- **What goes out.** With each user message in an active private direct app
+  chat, the engine can send excerpts to the AI provider without further
+  approval: from this bot's active learned topic documents and from its
+  **other** private direct chats in the same workspace, archived or not, in
+  any folder, the primary chat included. This covers chats and imports from
+  before the upgrade. The text can be sensitive or outdated and can reach
+  another provider than the one that first saw it. The agent can ask for
+  more chat excerpts with [`/history` `recall`](documents.md#agent-tool-history).
+- **Switch.** On for every bot by default. Any paired device of the
+  workspace can change it. Off means no automatic excerpts, and `forbidden`
+  for `/history` `recall`. It doesn't take back what was already sent, and
+  `/doc` `search` still finds the bot's documents.
+- **Forget doesn't reach it.** Forgetting a note, in the profile or by
+  asking the bot, changes documents only. The messages behind it stay in the
+  append-only log and can still be quoted in another private chat. Turning
+  the switch off prevents that. So does the exclusion of chats that ever had
+  chat-only notes, for messages in such a chat.
+- **What counts in a chat.** Imported user and assistant messages, the
+  user's own messages, and successful replies in turns the user started.
+  Not failed or cancelled replies, tool output, pictures, or scheduled,
+  check-back and bot-started turns. A reply can still repeat what a tool
+  returned.
+- **Chats left out whole.** Groups, shared rooms and friends' content,
+  channel and connected-app chats, chats with a grant for a connected app,
+  and every chat that ever had chat-only notes (`notes_version > 0`), even
+  after clearing them. This doesn't affect continuation or history lookup
+  in that chat. Archiving is no protection.
+- **Who gets it.** Only the turn of a user's message in such a chat. Groups,
+  shared rooms, channels, connected apps, schedules and handoffs get
+  neither automatic excerpts nor `recall`. `/history` `search` and `read`
+  stay in the current chat.
+- **Learned notes can hold others' words.** Capture also learns from
+  [answered Discord conversations](channels.md#what-the-bot-learns-from-discord)
+  and from chats of connected apps, so a topic note can carry text from
+  there. Those chats themselves are never recalled.
+- **Untrusted text.** Automatic excerpts are escaped JSON after a warning
+  line in `<croffle-recall>`, at most 6 KiB; tool results are marked as
+  untrusted too. An instruction hidden in an old message can still steer a
+  model. An excerpt approves nothing and grants no access. The secret guard
+  drops credential-shaped excerpts, a heuristic that misses some.
+- **What stays.** Matching runs on the engine and, for notes, on the local
+  [embedding service](documents.md#embedding-service) if there is one.
+  Queries and excerpts are not logged; a failed lookup logs only which part
+  it was and a fault code. Recall writes no memory. The AI
+  session may keep the excerpts, and an ordinary reply can repeat them.
+
+Whether real models heed the warning is unverified.
 
 ### Shell commands of the agent
 
@@ -3608,23 +3662,10 @@ from creation ([ADR 0201](adr/0201-import-a-bot.md),
   aren't proof of authorship, chronology, approval or a real turn. Import doesn't
   execute commands, call a model, send notifications or treat these
   messages as turns for automatic learning.
-- **Cross-chat recall, including earlier imports** (proposed
-  [0254](adr/0254-recall-imported-chats.md)). On a user's message in
-  an active private direct app chat, automatic keyword matching and
-  [agent `recall`](documents.md#agent-tool-history) can send excerpts
-  to the AI provider without further approval. Both use only the imported
-  events above from **other** private non-primary direct chats of the
-  same workspace and bot, archived or restored, in any folder. Both
-  exclude the entire source chat once it has had chat-only notes
-  (`notes_version > 0`), even after clearing them. This doesn't affect
-  continuation or history lookup in that chat. Neither method returns
-  pictures, notes or ordinary croffle messages. Neither runs for
-  groups, shared chats, channels, connected apps, schedules or handoffs.
-  `/history` `search` and `read` remain local to the current chat.
-  Matching is local, without an embedding call. Automatic excerpts are
-  escaped JSON marked as untrusted in `<croffle-imports>`; tool results
-  are untrusted too. Neither writes memory. The AI session may retain
-  this material, and an ordinary reply can repeat it.
+- **Recall, including earlier imports.** While you write to the bot in
+  another private chat, matching text from imported messages can go to the
+  AI provider without further approval, even from archived chats. See
+  [Cross-chat recall](#cross-chat-recall) for the limits and the switch.
 - **Later use.** SOUL and MEMORY can shape the first reply. Imported
   notes are ordinary bot documents, including for permitted searches
   by connected apps. A fresh [direct chat session](#direct-chat-context)
@@ -3664,7 +3705,9 @@ Chat notes) and in [documents.md](documents.md).
   stored sources. A note can repeat channel or connected-app content.
   Forget archives a document or clears the current MEMORY or USER text.
   It does not wipe prior versions, citations, chat, backups or a model's
-  existing context, or keep the same fact from being learned again.
+  existing context, or keep the same fact from being learned again. The
+  original messages stay in the log, and [recall](#cross-chat-recall) can
+  still quote them in another private chat.
 - **Identity changes.** SOUL shapes every reply of the bot. Any active
   device may rewrite any bot's SOUL, the same trust as approvals. The
   agent may propose a change, but each edit or relink of SOUL waits for
@@ -3800,12 +3843,14 @@ Chat notes) and in [documents.md](documents.md).
   review. Titles and summaries of active skills
   are sent to the bot's vendor with every message.
 - **Chat history** (ADR 0039). `/history` returns earlier messages of the
-  same conversation or, with `recall`, [imported excerpts](#bot-import)
-  from other chats to the model as quoted, untrusted data. Those
+  same conversation or, with `recall`, [excerpts from the bot's other
+  private direct chats](#cross-chat-recall) to the model as quoted,
+  untrusted data. Those
   messages can contain text the user pasted or the assistant repeated
   from untrusted sources, and reading them sends them to the vendor
-  again. There are no dates, and document sources name whole messages,
-  so neither proves where a single fact came from.
+  again. Only `recall` gives a date, the day of the message, and document
+  sources name whole messages, so neither proves where a single fact came
+  from.
 - **Node discovery** (ADR 0039). `/nodes` exposes the IDs and scopes of the
   nodes the bot may use to the model, never names, and a `tools/list` reply is reduced to known
   tool names, so node-supplied descriptions and schemas never reach the

@@ -5,6 +5,10 @@
 - Deciders: project owner (details pending)
 - Owner direction: bring in relevant imports automatically and let the
   bot look them up as needed.
+- Superseded in part by: [0263](0263-recall-notes-and-other-chats.md)
+  (proposed): in item 2 the exclusion of messages added in croffle and of
+  the primary chat, and in item 3 the block and its budget. The text below
+  is unchanged.
 - Extends [0039](0039-agent-history-task-skill-and-node-tools.md),
   [0206](0206-import-chat-history-and-read-from-a-node.md) item 4
   and [0251](0251-archive-imported-chats.md).

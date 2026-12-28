@@ -916,11 +916,16 @@ is deleted. In **Settings → Other → Archived chats**, choose **Restore**
 beside a conversation to bring it back to **Chats**. Restarting the
 engine won't archive it again.
 
-**Review earlier imports before chatting.** In new and ongoing private
-app chats with that bot, its AI provider can now receive matching text
-from [previous imports](docs/security.md#bot-import) without asking,
-even if the chats or their folders are archived. Archiving isn't a way
-to keep that text private from the provider.
+**Review recall before chatting.** In new and ongoing private app chats,
+a bot's AI provider can now receive matching text from the bot's learned
+notes and its [other private chats](docs/security.md#cross-chat-recall)
+without asking, previous imports included, even if the chats or their
+folders are archived. Archiving isn't a way to keep that text private from
+the provider. This is on for every bot after the upgrade. To turn it off,
+open `/context` in a private chat with the bot before you send a message
+and turn off **Recall notes and other chats**. Migration `0126` indexes
+earlier messages, so with a long history this start can take longer and the
+database needs more disk space.
 
 **Browser change on upgrade:** every existing bot's default browser
 becomes [protected](docs/security.md#protected-browser-profiles), even
@@ -1196,7 +1201,8 @@ like tabs, in an order you set and your devices share (proposed
   Archived chats**, choose **Restore**, then open it in **Chats**.
   To ask about an old project in **New chat**, just mention its name
   in a private message to that bot. croffle looks for matching words in
-  the imported chats automatically, and the bot can try other keywords.
+  the bot's [other private chats](docs/documents.md#recall-notes-and-other-chats),
+  imported ones included, and the bot can try other keywords.
   If it misses, try a distinctive phrase from the original.
   Update all clients before importing. The copy includes supported text
   and inline PNG or JPEG images, not linked files or a running agent. See
@@ -3189,7 +3195,10 @@ without attachments.
 Neither command posts a message or deletes history. The bot may lose
 details, so repeat any critical correction. In `/context` you can turn off
 **Auto Compact** (preparing a shorter context while idle can use paid
-quota) or **Keep Warm** (starting a CLI early uses memory). Both start on
+quota), **Keep Warm** (starting a CLI early uses memory) or
+**Recall notes and other chats** (matching excerpts from the bot's learned
+notes and [other private chats](docs/documents.md#recall-notes-and-other-chats)
+go to the AI provider with your message). All three start on
 for the bot, across its chats and your devices. See [what carries over,
 costs and recovery](docs/ai-engines.md#context-in-long-chats).
 

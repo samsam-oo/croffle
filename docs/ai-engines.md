@@ -667,7 +667,7 @@ messages to the bot. They do not apply to groups, shared rooms, connected
 apps, channel replies or scheduled work.
 
 - **`/context`** or **Context** beside the model picker shows the last
-  reading, the last compaction when available, and the bot's two switches.
+  reading, the last compaction when available, and the bot's switches.
   If you picked an account for this chat, you see that account's context.
   Otherwise you see the last account that answered in this chat, which
   may be a fallback. Checking does not call a model. The numbers describe the last measured
@@ -684,7 +684,7 @@ apps, channel replies or scheduled work.
   to that account. If preparation fails, keep chatting or try again
   later; the original messages are still there.
 
-**Both switches start on.** They apply to this bot across your devices
+**All three switches start on.** They apply to this bot across your devices
 and its private direct chats. Unlike a model choice for one chat, they
 persist after a reload.
 
@@ -696,6 +696,12 @@ persist after a reload.
 - **Auto Compact** lets croffle prepare a shorter context during idle time.
   Turning it off does not prevent the CLI itself from compacting, disable
   manual compaction or prevent recovery of a lost or full session.
+- **Recall notes and other chats** lets croffle quote matching learned notes
+  and excerpts from this bot's other private chats before each message
+  ([what is recalled](documents.md#recall-notes-and-other-chats), proposed
+  [ADR 0263](adr/0263-recall-notes-and-other-chats.md)). Excerpts go to the
+  AI provider that answers. Turned off, imported chats aren't quoted either,
+  and the bot can't look in other chats with `/history` `recall`.
 
 **Cost.** Compaction can send earlier text to the same AI account and
 use its quota or paid credits, even if you leave the chat or interrupt
@@ -706,6 +712,10 @@ This is not the Helper model used to name chats. Automatic preparation
 can use the model options of the reply that triggered it. A temporary
 model choice is not saved for later manual requests; the CLI may use its
 default on that account.
+
+Recall makes no model call of its own, but adds up to 6 KiB of text to a
+message that has matches. Those tokens count like the rest of your message
+and stay in the AI session.
 
 #### When the engine prepares context
 

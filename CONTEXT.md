@@ -260,11 +260,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   **Restore** in Settings → Other → Archived chats to continue one
   with the same bounded context. Restores persist across restarts
   (proposed [0251](docs/adr/0251-archive-imported-chats.md)).
-  Without restoring anything, a message to that bot in a private direct
-  app chat can bring matching text from other imported chats to the AI
-  provider. This includes earlier imports. The engine matches keywords
-  automatically; the agent can [try other words](docs/documents.md#agent-tool-history)
-  (proposed [0254](docs/adr/0254-recall-imported-chats.md)).
+  Without restoring anything, the bot can
+  [recall](docs/documents.md#recall-notes-and-other-chats) matching text
+  from imported chats, earlier imports included (proposed
+  [0254](docs/adr/0254-recall-imported-chats.md) and
+  [0263](docs/adr/0263-recall-notes-and-other-chats.md)).
 - **Friends across engines** (proposed
   [0210](docs/adr/0210-friends-across-engines.md)): add a friend by exact
   `mina@chat.example.com`, with no leading `@`. Share an address, link or
@@ -1325,6 +1325,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   their original words as space allows, and open task references. This
   can use paid quota and is separate from learning. Real provider
   compaction and cache behavior are unverified.
+- **[Recall notes and other chats](docs/documents.md#recall-notes-and-other-chats)**
+  (the owner approved recalling other chats by default with a switch per
+  bot, 2026-12-28; details drafted in proposed
+  [0263](docs/adr/0263-recall-notes-and-other-chats.md)): with each message
+  the user sends in a private direct app chat, the engine quotes up to four
+  learned topic notes and up to four excerpts from this bot's other private
+  direct chats, up to 6 KiB in all. Imported chats, the primary chat and
+  archived chats are included. Groups, channels, connected apps, chats that
+  ever had notes of their own and automatic turns are not. **Older private
+  text can so reach the AI provider without a separate request.** Turn it
+  off per bot in a chat's **Context**. The agent can look further in those
+  chats with `/history` `recall`. Chats are matched by words, notes also by
+  meaning with local embeddings. Behavior with real AI providers is
+  unverified.
 - Bot documents (owner direction, 2026-12-20; defaults in
   the proposed
   [0031](docs/adr/0031-bot-documents-memory-and-search.md); reference in
@@ -3485,7 +3499,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Large Hermes history | proposed | [0249](docs/adr/0249-large-hermes-history.md) amends 0206, 0215 and 0233: prepare a compact preview on the source computer without raising transfer or creation limits. |
 | Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |
 | Archive imported chats | proposed | Owner direction, 2026-12-28: archive all imported conversations. [0251](docs/adr/0251-archive-imported-chats.md) amends 0206: start each imported chat archived and archive earlier imports once, including those continued in croffle. |
-| Recall imported chats | proposed | Owner direction, 2026-12-28: bring in relevant imported history automatically and let the bot look it up as needed. [0254](docs/adr/0254-recall-imported-chats.md) proposes bounded keyword matches in private direct app chats, including archived imports. |
+| Recall imported chats | proposed | Owner direction, 2026-12-28: bring in relevant imported history automatically and let the bot look it up as needed. [0254](docs/adr/0254-recall-imported-chats.md) proposes bounded keyword matches in private direct app chats, including archived imports. Superseded in part by 0263 (next row). |
+| Recall notes and other chats | proposed | Owner direction, 2026-12-28: improve memory in the manner of OpenMausBot (methodology reference only) and recall other chats by default, with a switch per bot. [0263](docs/adr/0263-recall-notes-and-other-chats.md) drafts the rest: learned topic notes, chats held in croffle and the primary chat, what is left out, the 6 KiB block and matching. Supersedes 0254 in part. Open: measured recall quality, and whether chats need matching by meaning. |
 | Long bot imports | proposed | Owner direction, 2026-12-28: import text beyond 8,192 bytes without shortening it first. [0255](docs/adr/0255-long-bot-imports.md) proposes 64 KiB each for SOUL, MEMORY and imported skill bodies, with no increase to skill activation limits. |
 | New bot page | proposed | Owner direction, 2026-12-28: move complex bot creation out of a modal. [0256](docs/adr/0256-new-bot-page.md) proposes a workspace page with separate setup and import review steps. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |

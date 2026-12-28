@@ -1060,11 +1060,50 @@ Use synthetic transcripts and isolated workspaces
   Other → Archived chats. Restart and check the restored chat stays
   visible and can continue with the same history.
 - Ask about a distinctive project in a new and a resumed private direct
-  chat. Check automatic matches and agent `recall` against both archived
-  and restored imports. Try Korean particles, mixed case, misleading
-  instructions, a miss and a full input budget. Check that `search` and
-  `read` stay in this chat, and that neither recall path crosses bots,
-  workspaces or audiences, or returns notes or later ordinary messages.
+  chat, against both archived and restored imports. See the
+  [recall checks](#recall-checks).
+
+### Recall checks
+
+For [recall of notes and other chats](documents.md#recall-notes-and-other-chats)
+([ADR 0263](adr/0263-recall-notes-and-other-chats.md), proposed), use
+invented people, projects and codes only, never real chats.
+
+- **Quality set.** `engine/tests/integration/recall_quality.rs` files the
+  topics and chats of `engine/tests/fixtures/recall.json` as the engine
+  stores them, asks every question as a real turn with a fake Codex CLI and
+  reads the prompt it got. It runs with the other engine integration tests.
+  Without `CROFFLE_EMBEDDING_URL` it covers matching by words alone: facts,
+  codes, Korean endings, small typos and changed facts must be found, the
+  newer fact first. Greetings, unrelated questions, questions that share a
+  common word and removed facts must bring no block. The set includes notes
+  a person wrote, archived topics and chats, imports, the primary chat,
+  failed, cancelled and scheduled turns, a group and a chat with notes of
+  its own. Each block must also keep its limits and order.
+- **With the real embedding model.** Set `CROFFLE_EMBEDDING_URL` and use a
+  PostgreSQL with pgvector, as for the
+  [semantic check](documents.md#verification-limits), and run the test with
+  `--nocapture`. It reports how many questions of each kind were right.
+  Questions that need the model, chats asked about in other words and known
+  false matches are reported, not asserted. The numbers describe this set,
+  not real use.
+- **Automatic recall.** `engine/tests/integration/ai/compact.rs` covers
+  imported, restored and primary chats, dates, a chat not recalling itself,
+  another bot and a group getting nothing, escaping, the block's limits and
+  a continuation that leaves no room. For notes it covers another bot's
+  topic, a document a person wrote, one common word in a longer message and
+  that quoting doesn't count for Dream. It also covers the switch, a request
+  without `recall` keeping the saved choice, and a reply that still comes
+  when both lookups fail. No test makes a lookup run out of time.
+- **Agent `recall`.** `engine/tests/integration/history_tools.rs` covers who
+  may ask, the switch, limits and malformed requests, and that no query or
+  text enters the event log. It also covers which messages count: live ones
+  with their finished replies, not scheduled, check-back, bot-started or
+  channel turns, failed or cancelled replies or tool output, nor chats of
+  connected apps, with a connect grant or that ever had notes of their own.
+- **By hand,** since only fake CLIs are used: whether a real Codex or Claude
+  Code uses relevant excerpts, ignores wrong ones and does not follow an
+  instruction in an old message.
 
 ### Hermes history checks
 

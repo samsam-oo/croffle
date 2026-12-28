@@ -34,7 +34,10 @@ engine (SOUL, MEMORY, linked knowledge, search with local embeddings,
 Capture and Consolidation of confirmed facts, nightly [Dream](documents.md#dream)
 and Skill Learning, all on by default, from direct chats and answered
 Discord conversations, and set per bot in the app, with actions on
-[ideas](documents.md#ideas) and notes for one chat), a private
+[ideas](documents.md#ideas) and notes for one chat), [recall of learned
+notes and other private chats](documents.md#recall-notes-and-other-chats)
+with each message in private direct chats (on by default with a switch per
+bot, not tried with a real AI CLI), a private
 [bot profile](documents.md#bot-profile) with an identity editor,
 searchable memories, a map of document links, skills and activity,
 one USER profile per local account shared by
@@ -502,7 +505,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0251](adr/0251-archive-imported-chats.md) | Archive imported chats | proposed; archive each imported conversation on creation and earlier imports once on upgrade. Amends 0206 |
 | [0252](adr/0252-bot-access-defaults.md) | Bot access defaults | proposed; all nine approvals Auto and Manage croffle on unless saved otherwise. Amends 0118, 0140, 0229 and 0241 |
 | [0253](adr/0253-delete-a-bot.md) | Delete a bot | proposed; retire all affected private chats, close affected shared rooms and retain history |
-| [0254](adr/0254-recall-imported-chats.md) | Recall imported chats | proposed; use matching excerpts automatically or by agent keyword lookup in private direct app chats. Extends 0039, 0206 and 0251 |
+| [0254](adr/0254-recall-imported-chats.md) | Recall imported chats | proposed; superseded in part by 0263 (proposed: also chats held in croffle, the primary chat and a new block and budget); use matching excerpts automatically or by agent keyword lookup in private direct app chats. Extends 0039, 0206 and 0251 |
 | [0255](adr/0255-long-bot-imports.md) | Long bot imports | proposed; keep up to 64 KiB each for SOUL, MEMORY and imported skill bodies. Extends 0201 and amends 0031 and 0039 in part |
 | [0256](adr/0256-new-bot-page.md) | New bot page | proposed; separate setup from import review on one workspace page. Amends 0092 and extends 0201 |
 | [0257](adr/0257-onepassword-usernames-and-item-edits.md) | 1Password usernames and item edits | proposed; show Login usernames to paired users and authorized bots. Only paired users edit originals after checking for passkeys. Amends 0240, 0243 and 0244 |
@@ -511,6 +514,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0260](adr/0260-trusted-sites-for-secure-input.md) | Trusted sites for secure input | proposed; optional, separately revocable consent to reuse one login on another exact HTTPS origin with Computer use on Auto. Amends 0248 and 0259 |
 | [0261](adr/0261-browser-answers-that-show-the-page.md) | Browser answers that show the page | proposed; on Auto each action answers with the page or what changed, more actions, several steps in one call, clicks at a pixel and long texts in pages. No scripts or uploads. Amends 0079, 0086, 0238, 0240, 0242 and 0258 in part |
 | [0262](adr/0262-one-desktop-identity-for-the-browser.md) | One desktop identity for the browser | proposed; `CROFFLE_BROWSER_PLATFORM` sets user agent, `navigator.platform` and client hints together. Automation is not hidden. Amends 0236 item 3 |
+| [0263](adr/0263-recall-notes-and-other-chats.md) | Recall notes and other chats | proposed; recalling other chats by default with a switch per bot owner-directed 2026-12-28; learned topic notes and this bot's other private direct chats quoted with each message in private direct app chats, up to 6 KiB. Supersedes 0254 in part; extends 0031, 0039, 0090 and 0191 |
 | [0264](adr/0264-direct-node-commands-and-background-service.md) | Direct node commands and a background service | proposed; `croffle pair` without `node` and the service installed automatically on macOS, Windows and Linux owner-directed 2026-12-28; a service per user without root, saved settings, `croffle daemon` commands and one run per state file drafted. macOS and Windows not verified. Supersedes 0189 and 0022 in part |
 | [0265](adr/0265-ask-for-the-account-first.md) | Ask for the account first | proposed; the bot asking first with an email it already knows owner-directed 2026-12-28; the card, lookup order and narrower 1Password search drafted. Not tried with a real 1Password account. Amends 0244, 0248 and 0259 in part; trusted sites (0260) still work |
 
