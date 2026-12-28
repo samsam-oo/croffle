@@ -83,15 +83,13 @@ export function FieldEditor({
       </FieldBar>
       {provider && (
         <p className="text-sm text-muted-foreground">
-          Vault encrypts references, not copies of provider values.{" "}
           {referenceHelp(provider.kind)}
         </p>
       )}
       {customize && (
         <p className="text-sm text-muted-foreground">
-          Use unique field IDs starting with a letter, then letters, digits,
-          underscores or hyphens. Labels and IDs are visible to allowed bots.
-          Keep secrets out of both.
+          Bots can see labels and IDs. Use unique IDs starting with a letter,
+          then letters, digits, _ or -.
         </p>
       )}
       {rows.map((row, index) => {
@@ -116,12 +114,17 @@ export function FieldEditor({
           source.original?.provider === null &&
           !provider &&
           field.kind === "password";
-        const placeholder = required ? "" : "Leave blank to keep saved entry";
+        const placeholder = required ? "" : "Blank keeps saved value";
         return (
           <div key={key} className="flex min-w-0 flex-col gap-2">
             {customize && (
               <div className="flex flex-col gap-2 rounded-xl bg-muted p-3">
-                <div className="grid min-w-0 grid-cols-2 gap-2">
+                <div
+                  className="
+                    grid min-w-0 grid-cols-1 gap-2
+                    sm:grid-cols-2
+                  "
+                >
                   <TextField
                     label="Label"
                     required
@@ -198,28 +201,18 @@ export function FieldEditor({
                 replace({ value: next, confirmed: false });
               }}
             />
-            {passwordEdit && (
-              <>
-                <p className="text-xs text-muted-foreground">
-                  Enter or generate a new password. Change it on the website
-                  separately before saving here. Vault never shows the saved
-                  password.
-                </p>
-                {value !== "" && (
-                  <Checkbox
-                    label={`Replace ${label} in Vault only`}
-                    checked={row.confirmed === true}
-                    onCheckedChange={(confirmed) => {
-                      replace({ confirmed });
-                    }}
-                  />
-                )}
-              </>
+            {passwordEdit && value !== "" && (
+              <Checkbox
+                label={`Replace ${label} in Vault only`}
+                checked={row.confirmed === true}
+                onCheckedChange={(confirmed) => {
+                  replace({ confirmed });
+                }}
+              />
             )}
             {!provider && field.kind === "otp" && (
               <p className="text-xs text-muted-foreground">
-                Enter the Base32 setup secret, not a code. Uses SHA-1, six
-                digits and a 30-second period.
+                Base32 setup key, not a code (SHA-1, 6 digits, 30 seconds).
               </p>
             )}
           </div>
