@@ -57,13 +57,31 @@ const login = {
 
 const dashlane = { ...login, id: "dcli:one", provider: "team" };
 
-function serve(pending: unknown, status = 200) {
+const browse = { action: "other_logins", id: request.id };
+const alternate = { ...login, id: "op:alternate", origin: "" };
+const saved = { ...item, origin: "https://example.com" };
+const otherSites = "Choose from other sites";
+
+function serve(
+  pending: unknown,
+  status = 200,
+  lookup?: () => Promise<Response>,
+) {
   const posts: unknown[] = [];
   const fetch = vi.fn((path: string, init: RequestInit) => {
     if (path !== "/api/vault/requests")
       return Promise.resolve(new Response(null, { status: 404 }));
     if (typeof init.body === "string") {
-      posts.push(JSON.parse(init.body));
+      const body: unknown = JSON.parse(init.body);
+      posts.push(body);
+      if (
+        lookup &&
+        typeof body === "object" &&
+        body &&
+        "action" in body &&
+        body.action === "other_logins"
+      )
+        return lookup();
       return Promise.resolve(Response.json({ ok: status === 200 }, { status }));
     }
     return Promise.resolve(
@@ -627,6 +645,204 @@ describe("private secure forms", () => {
     ]);
   });
 
+  it.each([
+    { account: alternate, source: `1Password · ${login.name}` },
+    {
+      account: { ...dashlane, origin: "" },
+      source: `Dashlane · ${dashlane.name}`,
+    },
+  ])(
+    "asks before filling a nonmatching $source with no exact choices",
+    async ({ account, source }) => {
+      const { posts } = serve({ ...direct, allow_save: true }, 200, () =>
+        Promise.resolve(
+          Response.json({ items: [account], unavailable: false }),
+        ),
+      );
+      render(<SecretRequest {...chat} />);
+      const { user, panel, submit } = await review("Fill once");
+      const manual = panel.getByLabelText(field.label);
+      await user.type(manual, "discard");
+      await user.click(panel.getByRole("checkbox", { name: "Save to Vault" }));
+      expect(posts).toEqual([]);
+      await user.click(panel.getByRole("button", { name: otherSites }));
+      expect(manual).toHaveValue("");
+      expect(posts).toEqual([browse]);
+      const picker = await panel.findByRole("combobox", {
+        name: "Other logins",
+      });
+      expect(picker).toHaveTextContent("Choose a login");
+      expect(panel.queryByRole("checkbox")).toBeNull();
+      expect(submit).toBeDisabled();
+      await pickOption(user, picker, source);
+      expect(panel.getByText(/different site or no site/)).toBeVisible();
+      expect(panel.getByText("Sign-in password")).toBeVisible();
+      expect(panel.getByText("#3 · password")).toBeVisible();
+      expect(submit).toHaveAccessibleDescription(/Site scripts can read/);
+      expect(submit).toBeDisabled();
+      const consent = panel.getByRole("checkbox", {
+        name: `Use this login once at ${request.origin}`,
+      });
+      expect(consent).not.toBeChecked();
+      await user.click(consent);
+      expect(posts).toEqual([browse]);
+      await user.click(submit);
+      expect(posts).toEqual([
+        browse,
+        {
+          id: request.id,
+          action: "submit",
+          direct: true,
+          once: true,
+          item_id: account.id,
+          other_site: request.origin,
+        },
+      ]);
+    },
+  );
+
+  it("searches incomplete results explicitly and binds POST consent to one saved login and destination", async () => {
+    const { posts } = serve({ ...request, items: [login] }, 200, () =>
+      Promise.resolve(
+        Response.json({ items: [alternate, saved], unavailable: true }),
+      ),
+    );
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review();
+    await user.click(panel.getByRole("button", { name: otherSites }));
+    expect(await panel.findByRole("status")).toHaveTextContent(
+      /may be missing/,
+    );
+    const picker = panel.getByRole("combobox");
+    await pickOption(user, picker, `1Password · ${login.name}`);
+    await user.click(panel.getByRole("checkbox"));
+    expect(submit).toBeEnabled();
+    const choice = `Vault · ${item.name} · ${saved.origin}`;
+    await pickOption(user, picker, choice);
+    expect(panel.getByRole("checkbox")).not.toBeChecked();
+    expect(submit).toBeDisabled();
+    await user.click(panel.getByRole("checkbox"));
+    const search = panel.getByRole("searchbox");
+    await user.type(search, "Work");
+    expect(panel.queryByRole("checkbox")).toBeNull();
+    expect(submit).toBeDisabled();
+    expect(posts).toEqual([browse]);
+    await user.keyboard("{Enter}");
+    const query = { ...browse, query: "Work" };
+    expect(posts).toEqual([browse, query]);
+    await pickOption(user, await panel.findByRole("combobox"), choice);
+    expect(panel.getByText(saved.origin)).toBeVisible();
+    expect(submit).toHaveAccessibleDescription(
+      /Saved for https:\/\/example.com/,
+    );
+    await user.click(panel.getByText("Field details"));
+    expect(panel.getByText("Work password")).toBeVisible();
+    expect(panel.getByText(field.target)).toBeVisible();
+    expect(submit).toBeDisabled();
+    await user.click(panel.getByRole("checkbox"));
+    await user.click(submit);
+    expect(posts).toEqual([
+      browse,
+      query,
+      {
+        id: request.id,
+        action: "submit",
+        item_id: saved.id,
+        once: true,
+        other_site: request.origin,
+      },
+    ]);
+  });
+
+  it("discards consent on refresh and lets the user return to exact matches after lookup errors or empty results", async () => {
+    const lookup = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(
+        Response.json({ items: [alternate], unavailable: false }),
+      )
+      .mockRejectedValueOnce(new Error("sensitive reader error"))
+      .mockResolvedValueOnce(
+        Response.json({
+          items: [
+            login,
+            item,
+            { ...saved, origin: "" },
+            { ...saved, origin: "http://example.com" },
+            { ...saved, bots: [] },
+            { ...alternate, fields: [] },
+          ],
+          unavailable: false,
+        }),
+      );
+    const { posts } = serve({ ...request, items: [login] }, 200, lookup);
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review();
+    await user.click(panel.getByRole("button", { name: otherSites }));
+    const choice = `1Password · ${login.name}`;
+    await pickOption(user, await panel.findByRole("combobox"), choice);
+    await user.click(panel.getByRole("checkbox"));
+    expect(submit).toBeEnabled();
+    const search = panel.getByRole("button", { name: "Search" });
+    await user.click(search);
+    expect(await panel.findByRole("alert")).not.toHaveTextContent(
+      "sensitive reader error",
+    );
+    expect(panel.queryByRole("checkbox")).toBeNull();
+    expect(submit).toBeDisabled();
+    await user.click(search);
+    expect(await panel.findByRole("status")).toHaveTextContent(
+      /No compatible logins/,
+    );
+    expect(panel.queryByRole("combobox")).toBeNull();
+    await user.click(panel.getByRole("button", { name: /Back to matches/ }));
+    expect(submit).toBeDisabled();
+    await pickOption(user, panel.getByRole("combobox"), choice);
+    await user.click(submit);
+    expect(posts).toEqual([
+      browse,
+      browse,
+      browse,
+      { id: request.id, action: "submit", item_id: login.id, once: true },
+    ]);
+  });
+
+  it("aborts an outstanding lookup on back or cancel and ignores late results", async () => {
+    const pending: ((response: Response) => void)[] = [];
+    const { fetch, posts } = serve(
+      request,
+      200,
+      () =>
+        new Promise<Response>((resolve) => {
+          pending.push(resolve);
+        }),
+    );
+    render(<SecretRequest {...chat} />);
+    const { user, panel, submit } = await review();
+    await user.click(panel.getByRole("button", { name: otherSites }));
+    const signal = fetch.mock.lastCall?.[1].signal;
+    expect(panel.getByRole("status")).toHaveTextContent(/Looking for logins/);
+    expect(submit).toBeDisabled();
+    await user.click(
+      panel.getByRole("button", { name: "Back to manual entry" }),
+    );
+    expect(signal?.aborted).toBe(true);
+    expect(panel.getByLabelText(field.label)).toHaveValue("");
+    await user.click(panel.getByRole("button", { name: otherSites }));
+    const retry = fetch.mock.lastCall?.[1].signal;
+    await user.click(panel.getByRole("button", { name: "Cancel request" }));
+    expect(retry?.aborted).toBe(true);
+    act(() => {
+      for (const resolve of pending)
+        resolve(Response.json({ items: [alternate], unavailable: false }));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(posts).toEqual([
+      browse,
+      browse,
+      { id: request.id, action: "cancel" },
+    ]);
+  });
+
   it("does not substitute manual entry or a different item for a named item", async () => {
     const { posts } = serve({
       ...request,
@@ -641,6 +857,7 @@ describe("private secure forms", () => {
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
     expect(panel.queryByLabelText(field.label)).toBeNull();
+    expect(panel.queryByRole("button", { name: otherSites })).toBeNull();
     expect(submit).toHaveAccessibleName("Submit once");
     expect(submit).toBeDisabled();
     const source = panel.getByRole("combobox", { name: "Fill from" });

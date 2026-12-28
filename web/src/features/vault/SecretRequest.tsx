@@ -11,6 +11,7 @@ import {
 import {
   Button,
   Checkbox,
+  composes,
   CreationDialogContent,
   Dialog,
   DialogDescription,
@@ -18,6 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
+  Input,
   SettingsSelect,
 } from "../../ui";
 import { HttpNote } from "../settings/HttpNote";
@@ -58,17 +60,28 @@ function sourceName(item: Item) {
   return kind ? providerName(kind) : "Vault";
 }
 
-// Keep the engine's ranking (fewest extra fields first). Never offer
-// accounts from a separate search or the workspace overview.
+function compatible(request: Pending, item: Item) {
+  return (
+    item.bots.includes(request.bot) &&
+    request.fields.every(({ id, kind }) =>
+      item.fields.some((field) => field.id === id && field.kind === kind),
+    )
+  );
+}
+
+interface OtherLogins {
+  readonly items: readonly Item[];
+  readonly unavailable: boolean;
+}
+
+// Keep the engine's ranking. Only the paired, request-scoped lookup can
+// supply nonmatches; never mix them into the ordinary picker.
 function matchingItems(request: Pending) {
   return request.items.filter(
     (item) =>
       item.origin === request.origin &&
-      item.bots.includes(request.bot) &&
       (!request.item_id || (!liveKind(item) && request.item_id === item.id)) &&
-      request.fields.every(({ id, kind }) =>
-        item.fields.some((field) => field.id === id && field.kind === kind),
-      ),
+      compatible(request, item),
   );
 }
 
@@ -236,6 +249,7 @@ function RequestForm({
   const destination = useId();
   const account = useId();
   const consequence = useId();
+  const warning = useId();
   const direct = request.direct === true;
   const hasLive = choices.some(liveKind);
   const [itemId, setItemId] = useState(() => {
@@ -247,6 +261,12 @@ function RequestForm({
     () => new Map<string, string>(),
   );
   const [save, setSave] = useState(false);
+  const [other, setOther] = useState<
+    OtherLogins | "loading" | "search" | "error"
+  >();
+  const [query, setQuery] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const lookup = useRef<AbortController | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -254,6 +274,7 @@ function RequestForm({
   useLayoutEffect(
     () => () => {
       active.current?.abort();
+      lookup.current?.abort();
     },
     [],
   );
@@ -279,9 +300,21 @@ function RequestForm({
       entry,
     ];
   }, [choices, hasLive, request.item_id]);
-  const manual = !request.item_id && itemId === "manual";
-  const selected = manual
-    ? undefined
+  const browsing = other !== undefined;
+  const results = typeof other === "object" ? other : undefined;
+  const otherOptions = useMemo(() => {
+    if (!results?.items.length) return;
+    return [
+      { value: "", label: "Choose a login", disabled: true },
+      ...results.items.map((item) => ({
+        value: item.id,
+        label: `${sourceName(item)} · ${item.name}${item.origin ? ` · ${item.origin}` : ""}`,
+      })),
+    ];
+  }, [results]);
+  const manual = !browsing && !request.item_id && itemId === "manual";
+  const selected = browsing
+    ? results?.items.find((item) => item.id === itemId)
     : choices.find((item) => item.id === itemId);
   const canSave =
     manual &&
@@ -290,13 +323,58 @@ function RequestForm({
   const showDetails = !direct && (manual || selected !== undefined);
   const complete = manual
     ? request.fields.every(({ id }) => values.get(id))
-    : selected !== undefined;
+    : selected !== undefined && (!browsing || confirmed);
 
   function choose(id: string) {
     setItemId(id);
-    setValues(new Map<string, string>());
+    if (values.size) setValues(new Map<string, string>());
     setSave(false);
+    setConfirmed(false);
     setProblem("");
+  }
+
+  function resetPicker() {
+    lookup.current?.abort();
+    setOther(undefined);
+    setQuery("");
+    choose(hasLive || request.item_id ? "" : "manual");
+  }
+
+  async function loadOther() {
+    if (request.item_id || other === "loading") return;
+    choose("");
+    setOther("loading");
+    const controller = new AbortController();
+    lookup.current = controller;
+    const { signal } = controller;
+    const search = query.trim();
+    try {
+      const { items, unavailable } = await vaultRequest<OtherLogins>(
+        engineKey,
+        PATH,
+        {
+          action: "other_logins",
+          id: request.id,
+          ...(search ? { query: search } : {}),
+        },
+        signal,
+      );
+      if (signal.aborted) return;
+      setOther({
+        unavailable,
+        items: items.filter(
+          (item) =>
+            compatible(request, item) &&
+            (liveKind(item)
+              ? item.origin === ""
+              : item.origin !== "" &&
+                item.origin !== request.origin &&
+                validOrigin(item.origin)),
+        ),
+      });
+    } catch {
+      if (!signal.aborted) setOther("error");
+    }
   }
 
   async function respond(action: "submit" | "cancel") {
@@ -306,7 +384,7 @@ function RequestForm({
     const { signal } = controller;
     setBusy(true);
     setAttempt((current) => current + 1);
-    choose(hasLive || request.item_id ? "" : "manual");
+    resetPicker();
     try {
       const { id } = request;
       if (action === "cancel") {
@@ -330,7 +408,11 @@ function RequestForm({
               values: Object.fromEntries(values),
               ...(canSave && save ? { save: true } : {}),
             }
-          : { item_id: itemId, once: true };
+          : {
+              item_id: itemId,
+              once: true,
+              ...(browsing ? { other_site: request.origin } : {}),
+            };
         await vaultRequest(
           engineKey,
           PATH,
@@ -412,12 +494,12 @@ function RequestForm({
             phone-stage:**:scroll-mb-16
           "
         >
-          {!busy && request.live_logins_unavailable === true && (
+          {!busy && !browsing && request.live_logins_unavailable === true && (
             <p role="status" className="text-sm text-muted-foreground">
               Couldn’t check all connected accounts.
             </p>
           )}
-          {!busy && choices.length > 0 && (
+          {!busy && !browsing && choices.length > 0 && (
             <SettingsSelect
               aria-label="Fill from"
               mobileField
@@ -426,11 +508,117 @@ function RequestForm({
               onValueChange={choose}
             />
           )}
+          {!busy && !request.item_id && (
+            <Button
+              className="max-w-full self-start wrap-anywhere whitespace-normal"
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                if (browsing) resetPicker();
+                else void loadOther();
+              }}
+            >
+              {browsing
+                ? choices.length
+                  ? "Back to matches or manual entry"
+                  : "Back to manual entry"
+                : "Choose from other sites"}
+            </Button>
+          )}
+          {!busy && browsing && (
+            <>
+              <p className="text-sm font-medium">Logins from other sites</p>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="search"
+                  enterKeyHint="search"
+                  aria-label="Search other logins"
+                  placeholder="Name or username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={query}
+                  disabled={other === "loading"}
+                  onChange={(event) => {
+                    choose("");
+                    setQuery(event.currentTarget.value);
+                    setOther("search");
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !composes(event.nativeEvent)) {
+                      event.preventDefault();
+                      void loadOther();
+                    }
+                  }}
+                />
+                <Button
+                  variant={otherOptions ? "secondary" : "default"}
+                  disabled={other === "loading"}
+                  onClick={() => {
+                    void loadOther();
+                  }}
+                >
+                  Search
+                </Button>
+              </div>
+              {other === "loading" && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Looking for logins from other sites…
+                </p>
+              )}
+              {other === "error" && (
+                <p role="alert" className="text-sm text-destructive">
+                  Couldn’t load other logins. Search again to retry.
+                </p>
+              )}
+              {results?.unavailable && (
+                <p role="status" className="text-sm text-warning">
+                  Some logins may be missing. Try a more specific search.
+                </p>
+              )}
+              {otherOptions && (
+                <SettingsSelect
+                  aria-label="Other logins"
+                  mobileField
+                  options={otherOptions}
+                  value={itemId}
+                  onValueChange={choose}
+                />
+              )}
+              {results && !otherOptions && !results.unavailable && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  No compatible logins found.
+                </p>
+              )}
+            </>
+          )}
           {!busy && selected && (
-            <bdi id={account} hidden>
-              {hasLive && `${sourceName(selected)} · `}
+            <bdi
+              id={account}
+              hidden={!browsing}
+              className="
+                text-sm font-medium wrap-anywhere
+                max-lg:sr-only
+              "
+            >
+              {(hasLive || browsing) && `${sourceName(selected)} · `}
               {selected.name}
             </bdi>
+          )}
+          {!busy && browsing && selected && (
+            <div id={warning} dir="ltr" className="text-sm wrap-anywhere">
+              <p className="font-medium text-warning">
+                {selected.origin ? (
+                  <>
+                    Saved for <bdi className="font-mono">{selected.origin}</bdi>
+                    , not this site.
+                  </>
+                ) : (
+                  "This login has a different site or no site listed."
+                )}
+              </p>
+              <p>Only continue if you trust the destination with this login.</p>
+            </div>
           )}
           {!busy && direct && (
             <div id={consequence} className="text-sm wrap-anywhere">
@@ -463,7 +651,7 @@ function RequestForm({
                 }}
               />
             ))
-          ) : choices.length === 0 ? (
+          ) : !browsing && choices.length === 0 ? (
             <p role="alert" className="text-sm text-destructive">
               Vault item unavailable.
             </p>
@@ -506,6 +694,15 @@ function RequestForm({
               )}
             </div>
           )}
+          {!busy && browsing && selected && (
+            <Checkbox
+              checked={confirmed}
+              onCheckedChange={setConfirmed}
+              aria-describedby={`${account} ${warning}`}
+              label={`Use this login once at ${request.origin}`}
+              className="wrap-anywhere"
+            />
+          )}
           {problem && (
             <p role="alert" className="text-sm text-destructive">
               {problem}
@@ -532,7 +729,7 @@ function RequestForm({
           <Button
             aria-describedby={
               selected
-                ? `${destination} ${account} ${consequence}`
+                ? `${destination} ${account} ${consequence}${browsing ? ` ${warning}` : ""}`
                 : manual && !busy
                   ? `${destination} ${consequence}`
                   : destination
