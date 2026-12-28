@@ -483,6 +483,8 @@ struct AttemptRun<'a> {
     bot: i64,
     session: i64,
     prompt: Cow<'a, str>,
+    /// User text alone, never asking preferences or an image-only placeholder.
+    query: &'a str,
     attempts: Vec<data::Attempt>,
     /// One-message tuning only applies to this provider in step zero.
     overridden: Option<Provider>,
@@ -603,6 +605,7 @@ impl Ai {
                 bot,
                 session,
                 prompt: prompt.into(),
+                query: "",
                 attempts: data::choices(pool, bot).await?,
                 overridden: None,
                 source: Source::Channel,
@@ -655,6 +658,11 @@ impl Ai {
         } else {
             String::new()
         };
+        let query = if !stream.images.is_empty() && prompt == crate::chat::IMAGES_ONLY {
+            ""
+        } else {
+            prompt
+        };
         let prompt: Cow<'_, str> = if asking.is_empty() {
             prompt.into()
         } else {
@@ -677,6 +685,7 @@ impl Ai {
                 bot,
                 session,
                 prompt,
+                query,
                 attempts,
                 overridden: model.map(|chosen| chosen.provider),
                 source,
@@ -696,6 +705,7 @@ impl Ai {
             bot,
             session,
             prompt,
+            query,
             attempts,
             overridden,
             source,
@@ -771,6 +781,7 @@ impl Ai {
                                 (bot, session, profile.id),
                                 context,
                                 &prompt,
+                                query,
                                 recovering,
                             )
                             .await?

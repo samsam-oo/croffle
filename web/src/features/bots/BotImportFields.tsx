@@ -620,7 +620,9 @@ function ImportPicker({ engineKey, value, onChange }: ImportProps) {
                     <p className="text-xs text-muted-foreground">
                       Each selected chat is private and starts archived. To
                       continue one, go to Settings → Archived chats → Restore.
-                      Chat history doesn’t fill in SOUL or MEMORY.
+                      Even while a chat is archived, this bot may automatically
+                      use relevant messages from it in other private chats. Chat
+                      history doesn’t fill in SOUL or MEMORY.
                     </p>
                     {!picked.hasProfile ? (
                       <p className="text-xs text-muted-foreground">

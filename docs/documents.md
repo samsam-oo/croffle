@@ -419,7 +419,7 @@ go to the AI provider with every message. It asks by name:
 |---|---|
 | `memory` | Remembering, correcting, or forgetting something with `/doc`; writing and [searching](#search) documents |
 | `thread` | Notes that stay in one direct chat, with [`/thread`](#agent-tool-thread) |
-| `history` | What was said earlier in the chat, with [`/history`](#agent-tool-history) |
+| `history` | Earlier messages in this chat and matching imported excerpts with [`/history`](#agent-tool-history) |
 | `task` | The to-do list, with [`/task`](#agent-tool-task) |
 | `schedule` | Reminders and routines, with [`/schedule`](#agent-tool-schedule) |
 | `bots` | Messages and work for your bots with [`/bots`](#agent-tool-bots), asking a friend's bot with [`/friends`](#agent-tool-friends), and [`/room call`](#agent-tool-room) in a group chat |
@@ -647,13 +647,32 @@ asking the bot to enable them.
 Each selected conversation starts as a separate **archived** private
 chat, not the empty draft for the new bot. To read or continue one,
 choose **Restore** beside its title in **Settings → Other → Archived chats**,
-then open it in **Chats**. **New chat** starts fresh.
+then open it in **Chats**. **New chat** starts a separate conversation.
 
 **Upgrading from an earlier import?** Migration `0122` archives all
 previously imported chats once, including any you continued in croffle.
 Later messages, folders and pins stay intact. If a folder is archived,
 restore it first, then restore the chat. The migration doesn't repeat
 on restart or after **Restore**. Other chats don't change.
+
+**Ask without restoring.** In a new or ongoing private app chat with
+that bot, mention a distinctive word from the original. For example,
+“지난번 해오름 프로젝트에서 정한 색상은 뭐였어?” can bring back a message
+about the 해오름 project. croffle matches your words locally against
+other chats you imported into that bot, including earlier imports in
+archived chats or folders. The bot can also [try different keywords](#agent-tool-history).
+Both can send excerpts to the AI provider without asking. Both skip
+any source chat that ever had [chat-only notes](#agent-tool-thread),
+even after you clear them. You can still continue that chat and look
+up its own history there. Neither method searches pictures or later
+messages written in croffle.
+
+Matching uses words, not meaning. It ignores English case and handles
+some Korean particles, but can miss paraphrases or find the wrong
+project. Check the original for important details. Automatic matches
+share the budget below: up to four matches with short neighboring
+replies, 4 KiB total, only if space remains after your message and
+continuation. This doesn't add anything to SOUL or MEMORY.
 
 Import doesn't answer old messages, execute commands, send notifications
 or trigger automatic learning. It doesn't restore the old model's state.
@@ -823,8 +842,9 @@ See [ADR 0201](adr/0201-import-a-bot.md),
 [ADR 0206](adr/0206-import-chat-history-and-read-from-a-node.md),
 [ADR 0213](adr/0213-discover-bot-folders.md),
 [ADR 0215](adr/0215-detect-local-bots-on-desktop.md),
-[ADR 0219](adr/0219-import-detected-node-bots.md) and
-[ADR 0251](adr/0251-archive-imported-chats.md) (proposed).
+[ADR 0219](adr/0219-import-detected-node-bots.md),
+[ADR 0251](adr/0251-archive-imported-chats.md) and
+[ADR 0254](adr/0254-recall-imported-chats.md) (proposed).
 
 ## Bot profile API
 
@@ -1081,7 +1101,7 @@ does [`/manage`](#agent-tool-manage). Common rules:
   and values out of range. JSON `null` counts as an omitted field.
 - Every call first checks that the turn is still running (`conflict`)
   and its device active (`unauthorized`). Answers are compact JSON of at
-  most 32 KiB; lists carry `next` (the `offset`, or for `/history`
+  most 32 KiB; paged lists carry `next` (the `offset`, or for `/history`
   search the `before`, to continue with; `null` at the end), and long
   text is paged by byte offsets instead of growing the answer.
 - Except, in manual mode, for `/skill enable`, `/schedule create` and
@@ -1098,7 +1118,7 @@ does [`/manage`](#agent-tool-manage). Common rules:
 
 ### Agent tool `/history`
 
-`/history` reads the messages of the turn's own conversation (its bot
+`/history` `search` and `read` cover the turn's own conversation (its bot
 and session): each `user` message and each finished reply, whose
 `assistant_part` texts and final `assistant` text are joined into one
 message whose ID is the `assistant` event's cursor (the `(#<cursor>)`
@@ -1117,6 +1137,15 @@ message that finished while this one waited in the queue is visible.
 |---|---|---|
 | `search` | `q` (1 to 8 words, at most 256 characters, no control characters), optional `limit` (1 to 20, 10 by default) and `before` (a message ID) | `{"results":[{id,role,reply_to,bytes,snippet}],"next","untrusted"}` |
 | `read` | `id`, optional `offset` (byte offset, 0 by default), `before` and `after` (0 to 5 neighbours each, 2 by default) | `{"message":{id,role,reply_to,text,offset,bytes,next},"before":[…],"after":[…],"untrusted"}` |
+| `recall` | `q` (1 to 8 whitespace-separated terms, at most 256 characters) | `{"results":[{role,snippet,reply?}],"untrusted":…}` |
+
+- **Recall** lets the agent look for up to four snippets from this bot's
+  other [imported chats](#review-and-continue), under the same restrictions
+  as automatic matching. Only a user's message in an active private direct
+  app chat allows this. Both paths match alphanumeric terms, favoring
+  more distinct matches, then newer source times and higher cursors.
+  An optional `reply` quotes the immediately following imported assistant
+  message, not proof that it answered the match. No paging or `read` by ID.
 
 - **Search** keeps messages that contain every word as a
   case-insensitive substring (Korean included, without particle
@@ -1154,17 +1183,14 @@ message that finished while this one waited in the queue is visible.
 - **Group chats.** In a group chat
   ([ADR 0047](adr/0047-chat-explorer-and-group-chats.md),
   [ADR 0063](adr/0063-group-chat-bots-with-direct-chat-tools.md),
-  proposed) `/history` reads that group's session across all members
-  with the same ops and limits. Every result, message, and neighbour
+  proposed) `/history` `search` and `read` cover that group's session
+  across all members. No `recall`. Every result, message, and neighbour
   adds `speaker` (`user`, or the answering bot's name) and, for
-  replies, `bot_id`. Every tool here and below works in a group turn as
-  in a direct one, for the bot running the turn and under its approval
-  policy: a schedule made there is delivered in that group and runs as
-  the bot that created it, and a `/bots` report returns to that group
-  as the bot that delegated. In a direct chat `/history` reads only
-  that chat, never another chat of the same bot. In a chat that ever had
-  [notes](#agent-tool-thread), it answers `forbidden` to a turn that
-  another bot started.
+  replies, `bot_id`. The acting bot's approval policy applies. A schedule
+  made there is delivered in that group and runs as the bot that created
+  it, and a `/bots` report returns to that group as the bot that delegated.
+- **Chat notes.** In a chat that ever had [notes](#agent-tool-thread),
+  `/history` answers `forbidden` to a turn that another bot started.
 
 ### Agent tool `/task`
 

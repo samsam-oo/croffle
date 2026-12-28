@@ -91,6 +91,18 @@ impl Setup {
         }
     }
 
+    async fn direct_chat(&self, bot: i64, archived: bool) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, archived) \
+             VALUES ($1, false, $2) RETURNING id",
+        )
+        .bind(bot)
+        .bind(archived)
+        .fetch_one(&self.pool)
+        .await
+        .expect("add private chat")
+    }
+
     /// Appends an event of the first bot's session; answers its cursor.
     async fn add(&self, kind: &str, text: &str) -> i64 {
         self.add_to(self.bot, self.session, kind, text).await
@@ -255,6 +267,158 @@ async fn imported_messages_join_only_their_own_parts_and_have_no_inferred_reply_
         assert_eq!(
             setup.call(json!({"op":"read", "id":hidden})).await,
             Err(Fault::Invalid)
+        );
+    }
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recall_finds_only_other_imported_chats_of_this_bot_and_logs_no_content() {
+    let mut setup = Setup::start().await;
+    let bot = setup.bot;
+    let archived = setup.direct_chat(bot, true).await;
+    let restored = setup.direct_chat(bot, false).await;
+    let foreign = setup.direct_chat(setup.other_bot, true).await;
+    setup
+        .add_to(bot, archived, "import_user", "Windmill has a copper roof")
+        .await;
+    setup
+        .add_to(bot, restored, "import_assistant", "Windmill by the orchard")
+        .await;
+    setup
+        .add_to(bot, archived, "import_user", "Unrelated lighthouse")
+        .await;
+    // Even a continuation of an imported chat is not imported history.
+    setup.add_to(bot, restored, "user", "Windmill live").await;
+    setup.add_to(bot, restored, "ai_started", "").await;
+    setup
+        .add_to(bot, restored, "assistant", "Windmill continuation")
+        .await;
+    setup.add("user", "Windmill primary").await;
+    setup
+        .add_to(setup.other_bot, foreign, "import_user", "Windmill foreign")
+        .await;
+    setup.session = setup.direct_chat(bot, false).await;
+    setup.add("import_user", "Windmill current").await;
+    let current = setup.add("user", "Where did we go?").await;
+    setup.run(&current.to_string()).await;
+
+    let found = setup
+        .search(json!({"op":"recall", "q":"  Windmill  "}))
+        .await;
+    let results = found["results"].to_string();
+    assert!(results.contains("copper roof"), "{results}");
+    assert!(results.contains("by the orchard"), "{results}");
+    for hidden in [
+        "lighthouse",
+        "Windmill live",
+        "continuation",
+        "primary",
+        "foreign",
+        "Windmill current",
+    ] {
+        assert!(!results.contains(hidden), "{results}");
+    }
+    let log: Vec<(String, String)> =
+        sqlx::query_as("SELECT kind, text FROM croffle.events WHERE cursor > $1 ORDER BY cursor")
+            .bind(setup.turn)
+            .fetch_all(&setup.pool)
+            .await
+            .expect("recall events");
+    assert_eq!(
+        log,
+        [
+            ("ai_tool".to_owned(), "/history recall".to_owned()),
+            ("result".to_owned(), "ok".to_owned()),
+        ]
+    );
+
+    // Clearing private thread notes must not make its transcript visible again.
+    sqlx::query("UPDATE croffle.sessions SET notes = '', notes_version = 2 WHERE id = $1")
+        .bind(archived)
+        .execute(&setup.pool)
+        .await
+        .expect("mark cleared thread notes");
+    let found = setup.search(json!({"op":"recall", "q":"Windmill"})).await;
+    let results = found["results"].to_string();
+    assert!(!results.contains("copper roof"), "{results}");
+    assert!(results.contains("by the orchard"), "{results}");
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recall_requires_a_private_user_turn_and_excludes_nonprivate_sources() {
+    let mut setup = Setup::start().await;
+    let private = setup.session;
+    let archived = setup.direct_chat(setup.bot, true).await;
+    setup
+        .add_to(setup.bot, archived, "import_user", "Apricot picnic")
+        .await;
+    for cause in ["group", "channel", "connected", "scheduled"] {
+        let members = if cause == "group" {
+            vec![setup.bot, setup.other_bot]
+        } else {
+            Vec::new()
+        };
+        setup.session = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, members, channel_only, connected_app) \
+             VALUES ($1, false, $2, $3, $4) RETURNING id",
+        )
+        .bind(setup.bot)
+        .bind(members)
+        .bind(cause == "channel")
+        .bind(cause == "connected")
+        .fetch_one(&setup.pool)
+        .await
+        .expect("add session");
+        let kind = if cause == "scheduled" {
+            "scheduled"
+        } else {
+            setup.add("import_user", &format!("Bluebell {cause}")).await;
+            "user"
+        };
+        let origin = setup.add(kind, "Find our picnic").await;
+        setup.run(&origin.to_string()).await;
+        assert_eq!(
+            setup.call(json!({"op":"recall", "q":"Apricot"})).await,
+            Err(Fault::Forbidden),
+            "{cause}"
+        );
+    }
+    setup.session = private;
+    let current = setup.add("user", "Find the flower").await;
+    setup.run(&current.to_string()).await;
+    let found = setup.search(json!({"op":"recall", "q":"Bluebell"})).await;
+    assert_eq!(found["results"], json!([]));
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recall_accepts_only_a_bounded_keyword_query() {
+    let mut setup = Setup::start().await;
+    let current = setup.add("user", "Look it up").await;
+    setup.run(&current.to_string()).await;
+    let boundary = format!("{} a b c d e f g", "한".repeat(242));
+    let found = setup
+        .search(json!({"op":"recall", "q":format!("  {boundary}  ")}))
+        .await;
+    assert_eq!(found["results"], json!([]));
+    for request in [
+        json!({"op":"recall"}),
+        json!({"op":"recall", "q":42}),
+        json!({"op":"recall", "q":"  "}),
+        json!({"op":"recall", "q":"one two three four five six seven eight nine"}),
+        json!({"op":"recall", "q":format!("{boundary}x")}),
+        json!({"op":"recall", "q":"one\ntwo"}),
+        json!({"op":"recall", "q":"one", "limit":1}),
+        json!({"op":"recall", "q":"one", "id":current}),
+        json!({"op":"recall", "q":"one", "session_id":setup.other_session}),
+        json!({"op":"recall", "q":"one", "bot_id":setup.other_bot}),
+    ] {
+        assert_eq!(
+            setup.call(request.clone()).await,
+            Err(Fault::Invalid),
+            "{request}"
         );
     }
     setup.finish().await;

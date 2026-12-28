@@ -50,7 +50,7 @@ static TOPICS: [Topic; 14] = [
     ),
     topic!(
         "history",
-        "Find earlier messages of this chat with /history.",
+        "Search this chat or recall imported private conversations with /history.",
         [history::HELP]
     ),
     topic!("task", "Track work to be done with /task.", [task::HELP]),

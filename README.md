@@ -906,6 +906,12 @@ is deleted. In **Settings → Other → Archived chats**, choose **Restore**
 beside a conversation to bring it back to **Chats**. Restarting the
 engine won't archive it again.
 
+**Review earlier imports before chatting.** In new and ongoing private
+app chats with that bot, its AI provider can now receive matching text
+from [previous imports](docs/security.md#bot-import) without asking,
+even if the chats or their folders are archived. Archiving isn't a way
+to keep that text private from the provider.
+
 **Browser change on upgrade:** every existing bot's default browser
 becomes [protected](docs/security.md#protected-browser-profiles), even
 if you never saved a password. Earlier takeovers and incomplete history
@@ -1169,7 +1175,10 @@ like tabs, in an order you set and your devices share (proposed
   Skills start disabled. Each selected conversation starts as a separate
   **archived** private chat. To continue one, go to **Settings → Other →
   Archived chats**, choose **Restore**, then open it in **Chats**.
-  **New chat** starts fresh.
+  To ask about an old project in **New chat**, just mention its name
+  in a private message to that bot. croffle looks for matching words in
+  the imported chats automatically, and the bot can try other keywords.
+  If it misses, try a distinctive phrase from the original.
   Update all clients before importing. The copy includes supported text
   and inline PNG or JPEG images, not linked files or a running agent. See
   [supported files, limits and what the AI sees](docs/documents.md#import-a-bot).

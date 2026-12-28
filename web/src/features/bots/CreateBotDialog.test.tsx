@@ -259,8 +259,10 @@ describe("CreateBotDialog", () => {
     const chat = await screen.findByRole("checkbox", {
       name: "Include chat: Hello",
     });
-    expect(screen.getByText(/starts archived/u)).toHaveTextContent(
-      "Settings → Archived chats → Restore",
+    const chatNotice = screen.getByText(/starts archived/u);
+    expect(chatNotice).toHaveTextContent("Settings → Archived chats → Restore");
+    expect(chatNotice).toHaveTextContent(
+      /Even while a chat is archived, this bot may automatically use relevant messages from it in other private chats/u,
     );
     expect(
       screen.getByText(/Chat history doesn’t fill in SOUL or MEMORY/u),

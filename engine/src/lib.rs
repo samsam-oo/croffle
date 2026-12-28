@@ -29,6 +29,7 @@ mod images;
 mod inbox;
 pub mod ingress;
 mod integrations;
+mod keywords;
 pub mod logging;
 mod mcp;
 pub mod node_wire;

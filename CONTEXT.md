@@ -188,6 +188,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   **Restore** in Settings → Other → Archived chats to continue one
   with the same bounded context. Restores persist across restarts
   (proposed [0251](docs/adr/0251-archive-imported-chats.md)).
+  Without restoring anything, a message to that bot in a private direct
+  app chat can bring matching text from other imported chats to the AI
+  provider. This includes earlier imports. The engine matches keywords
+  automatically; the agent can [try other words](docs/documents.md#agent-tool-history)
+  (proposed [0254](docs/adr/0254-recall-imported-chats.md)).
 - **Friends across engines** (proposed
   [0210](docs/adr/0210-friends-across-engines.md)): add a friend by exact
   `mina@chat.example.com`, with no leading `@`. Share an address, link or
@@ -1966,8 +1971,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   after a leading mention (`@Name /run ls`) is that member's, under its
   policy. Schedules made in a group are delivered there and
   run as the bot that made them; `/bots` briefs go to the target bots'
-  primary chats, and the report returns to the group. `/history` reads
-  only the current chat, a group included.
+  primary chats, and the report returns to the group. In groups,
+  `/history` reads only the current chat and `recall` is unavailable.
   On any screen, select a private group chat's title to see all bots
   with the lead marked. **Back to chat** restores the draft and reading
   position. On phones, Back from the thread returns to Chats unless
@@ -3394,6 +3399,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Large Hermes history | proposed | [0249](docs/adr/0249-large-hermes-history.md) amends 0206, 0215 and 0233: prepare a compact preview on the source computer without raising transfer or creation limits. |
 | Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |
 | Archive imported chats | proposed | Owner direction, 2026-12-28: archive all imported conversations. [0251](docs/adr/0251-archive-imported-chats.md) amends 0206: start each imported chat archived and archive earlier imports once, including those continued in croffle. |
+| Recall imported chats | proposed | Owner direction, 2026-12-28: bring in relevant imported history automatically and let the bot look it up as needed. [0254](docs/adr/0254-recall-imported-chats.md) proposes bounded keyword matches in private direct app chats, including archived imports. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |
 | Closed shared chats | proposed | [0221](docs/adr/0221-closed-shared-chats.md): read history in Archived chats without restoring access. |

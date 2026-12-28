@@ -54,9 +54,11 @@ pub(super) use private_chat;
 pub(crate) mod api;
 mod history;
 pub(super) mod jobs;
+pub(super) mod recall;
 
-/// Space for the continuation and current input together, before the
-/// ordinary document, skill and service blocks. Never cut the user's input.
+/// The current input and continuation get first claim on this space;
+/// related imports may use what's left. Documents, skills and services
+/// are separate. Never cut the user's input.
 const REPLAY_BYTES: usize = 48 * 1024;
 
 #[derive(Default, Clone, Copy)]
@@ -170,15 +172,19 @@ impl Resume {
         ids: (i64, i64, i64),
         context: &context::Context,
         input: &'a str,
+        query: &str,
         recovering: bool,
     ) -> Result<Cow<'a, str>, Fault> {
         let received = self.remote(recovering).map(|_| self.context.as_deref());
         let budget = REPLAY_BYTES.saturating_sub(input.len());
-        if !self.app || (self.pending.is_none() && received.is_some()) || budget == 0 {
+        if !self.app || budget == 0 {
             return Ok(context.prompt(input, received));
         }
         let (bot, session, account) = ids;
-        let mut block = if self.remote.is_none() {
+        let continuation = if self.pending.is_none() && received.is_some() {
+            // An ordinary resume already has this chat, not related imports.
+            String::new()
+        } else if self.remote.is_none() {
             history::initial(pool, bot, session, budget).await?
         } else {
             // A confirmed fork already has the compacted context. If that fork
@@ -198,17 +204,28 @@ impl Resume {
                 };
             history::replay(pool, bot, session, account, &summary, through, budget).await?
         };
-        if block.is_empty() {
+        let remaining = budget.saturating_sub(continuation.len()).min(4 * 1024);
+        let imports = if remaining > 0 && !query.is_empty() {
+            recall::block(pool, bot, session, query, remaining).await?
+        } else {
+            String::new()
+        };
+        if imports.is_empty() && continuation.is_empty() {
             return Ok(context.prompt(input, received));
         }
-        let prefix = context.prompt("", received);
-        if prefix.is_empty() {
-            block.push_str(input);
-            return Ok(Cow::Owned(block));
+        let mut text = context.prompt("", received).into_owned();
+        if text.is_empty() {
+            text = imports;
+        } else {
+            text.reserve(imports.len() + continuation.len() + input.len());
+            text.push_str(&imports);
         }
-        let mut text = prefix.into_owned();
-        text.reserve(block.len() + input.len());
-        text.push_str(&block);
+        if text.is_empty() {
+            text = continuation;
+        } else {
+            text.reserve(continuation.len() + input.len());
+            text.push_str(&continuation);
+        }
         text.push_str(input);
         Ok(Cow::Owned(text))
     }

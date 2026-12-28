@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use sqlx::types::Json;
 
+use crate::keywords::PARTICLES;
 use crate::{Fault, guard};
 
 /// The `search` operation, for the agent tool description.
@@ -51,12 +52,6 @@ pub(super) async fn set_threshold(db: &mut sqlx::PgConnection) -> Result<(), Fau
         .await?;
     Ok(())
 }
-
-/// Korean particles dropped from the end of a word, longest first.
-const PARTICLES: [&str; 21] = [
-    "에서", "으로", "에게", "까지", "부터", "처럼", "보다", "하고", "을", "를", "이", "가", "은",
-    "는", "의", "에", "로", "와", "과", "도", "만",
-];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

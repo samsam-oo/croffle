@@ -303,7 +303,7 @@ pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 /// Pieces buffered between the adapter and the turn.
 const PIECE_QUEUE: usize = 32;
 /// What the AI is asked when a message is images without text.
-const IMAGES_ONLY: &str = "Describe the attached images.";
+pub(crate) const IMAGES_ONLY: &str = "Describe the attached images.";
 /// The `ai_failed` code [`recover`] stores for a turn that the engine
 /// stopped in the middle of (restart, reload, crash, or stop), as opposed
 /// to a [`Fault`] of the turn itself.

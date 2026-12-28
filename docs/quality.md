@@ -941,7 +941,8 @@ understand a screen stays unverified until people are tested with it.
 ### Imported chat archive checks
 
 Use synthetic transcripts and isolated workspaces
-([0251](adr/0251-archive-imported-chats.md), proposed).
+([0251](adr/0251-archive-imported-chats.md) and
+[0254](adr/0254-recall-imported-chats.md), proposed).
 
 - Import several chats together, including Hermes history. Check the
   returned primary session is fresh and unarchived. Each selected
@@ -952,6 +953,12 @@ Use synthetic transcripts and isolated workspaces
   chats, primary chats and groups alone. Restore through Settings →
   Other → Archived chats. Restart and check the restored chat stays
   visible and can continue with the same history.
+- Ask about a distinctive project in a new and a resumed private direct
+  chat. Check automatic matches and agent `recall` against both archived
+  and restored imports. Try Korean particles, mixed case, misleading
+  instructions, a miss and a full input budget. Check that `search` and
+  `read` stay in this chat, and that neither recall path crosses bots,
+  workspaces or audiences, or returns notes or later ordinary messages.
 
 ### Hermes history checks
 

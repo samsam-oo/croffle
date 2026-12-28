@@ -651,7 +651,7 @@ async fn structured(
     let ops: &[&str] = match verb {
         "/doc" => &DOC_OPS,
         "/thread" => &["read", "write", "clear"],
-        "/history" => &["search", "read"],
+        "/history" => &["search", "read", "recall"],
         "/task" => &["create", "list", "read", "update", "complete"],
         "/schedule" => &["now", "create", "list", "cancel", "upgrade"],
         "/bots" => &["list", "send", "delegate", "status", "cancel"],
@@ -695,7 +695,7 @@ async fn structured(
         .ok_or(Fault::Invalid)?;
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
-    if verb == "/friends" {
+    if verb == "/friends" || (verb == "/history" && op == "recall") {
         private_app(context).await?;
     }
     if verb == "/doc" {
