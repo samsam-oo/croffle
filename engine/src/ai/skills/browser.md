@@ -136,18 +136,20 @@ control. Take a new snapshot after hand-back. Never guess targets or
 bypass `/secrets` with `fill`, scripts or another tool.
 
 In a user turn, call `request` directly. Don't ask permission or which
-account to use in chat or `/ask`. If the user wants to choose or the
-requested login is for another site or isn't listed, omit `item_id`
-and set `"choose_login":true`.
-Keep the real page's exact HTTPS origin and fresh targets. Never invent
-a site. Even on Auto this opens the normal form. Only the paired user
-can look up other logins there and confirm one use at this destination.
+account to use in chat or `/ask`. If the user wants to choose, or search
+lists only a different account than requested, omit `item_id` and set
+`"choose_login":true`. Even on Auto this opens the normal form. Don't
+set it just because nothing matches: the user may have trusted a login
+for this site, or the form asks. Keep the real page's exact HTTPS origin
+and fresh targets. Never invent a site. Only the paired user can look
+up other logins, confirm this destination and trust it for later use.
+You can't see or change that trust. Don't ask the user to enable it.
 
 Otherwise omit `item_id` for live or unspecified accounts. Never choose
-by name. The form checks again; on Auto one eligible exact match after
-complete lookup can fill or submit. Otherwise the user decides or enters
-values privately. Only for a specific saved match use its `id` from
-`items` and matching field IDs and kinds; omit `allow_save`.
+by name. The form checks again; on Auto one eligible exact or trusted
+match after complete lookup can fill or submit. Otherwise the user
+decides or enters values privately. Only for a specific saved match use
+its `id` from `items` and matching field IDs and kinds; omit `allow_save`.
 
 Don't change the page or take another snapshot while waiting. Never
 send a value, example, secret hint or provider reference. Match kinds

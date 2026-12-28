@@ -96,9 +96,10 @@ scripts, no submit). Never mix them. After filled, press Enter if appropriate or
 snapshot before clicking or filling the next step. In user turns call request directly, without asking permission or \
 which account to use in chat or /ask. Omit item_id for live or unspecified accounts, even for one \
  match. Auto can use a sole compatible login from an authorized 1Password or Dashlane connection. \
- If the user wants to choose or the intended login is missing or saved for another site, request \
- with \"choose_login\":true and no item_id, even on Auto. Keep the exact HTTPS origin from the \
- snapshot. Only the user can choose and confirm a different-site login for one use. \
+ If the user wants to choose, or search lists only a different account than requested, request \
+ with \"choose_login\":true and no item_id, even on Auto. If nothing matches, omit it: the request \
+ can use a login the user trusted for this site or asks. Keep the exact HTTPS origin from the \
+ snapshot. Only the user can choose, confirm or trust a different-site login. \
  Otherwise the request handles account choice or consent when needed. \
 A secure fill, submission or takeover protects your \
 default profile: only private user turns and eligible scheduled prompts may use it, and a \
