@@ -23,7 +23,7 @@ pub(crate) struct Site {
     id: String,
     pub(crate) bot: i64,
     pub(crate) origin: String,
-    name: String,
+    pub(crate) name: String,
     source: String,
     #[serde(skip)]
     identity: String,

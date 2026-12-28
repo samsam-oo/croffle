@@ -110,8 +110,10 @@
 //! room host, bounded by [`PEOPLE_TIMEOUT`], `POST /api/chat/tree`, whose Organize waits for
 //! the helper AI, bounded by [`TREE_TIMEOUT`], `POST /api/manage`, which may
 //! run any of these, bounded by [`MANAGE_TIMEOUT`], `POST /mcp`, bounded
-//! by [`CONNECT_TIMEOUT`], and `POST /api/chat/images`, whose picture can
-//! take long on a slow network, bounded by [`IMAGE_TIMEOUT`].
+//! by [`CONNECT_TIMEOUT`], `POST /api/vault/requests`, which can wait for
+//! password managers, bounded by [`SECRET_REQUESTS_TIMEOUT`], and
+//! `POST /api/chat/images`, whose picture can take long on a slow network,
+//! bounded by [`IMAGE_TIMEOUT`].
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -245,6 +247,11 @@ const _: () = assert!(
 /// Upper bound for `POST /mcp`, whose `ask` tool waits for one chat turn
 /// besides its own work. The turn goes on when the request ends.
 pub const CONNECT_TIMEOUT: Duration = connect::ASK_TIMEOUT.saturating_add(REQUEST_TIMEOUT);
+/// Upper bound for `POST /api/vault/requests`: finding a login takes up to
+/// two password manager lookups of 15 seconds, one after the other, besides
+/// its own work.
+pub const SECRET_REQUESTS_TIMEOUT: Duration =
+    Duration::from_secs(30).saturating_add(REQUEST_TIMEOUT);
 /// Upper bound for `POST /api/chat/images`: the largest picture arrives in
 /// time at 1 Mbit/s.
 pub const IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1046,7 +1053,8 @@ async fn harden(request: Request, next: Next) -> Response {
 /// [`PEOPLE_TIMEOUT`] for shared room changes,
 /// [`TREE_TIMEOUT`] for chat tree changes,
 /// [`MANAGE_TIMEOUT`] for approved management requests,
-/// [`CONNECT_TIMEOUT`] for the MCP endpoint, [`IMAGE_TIMEOUT`] for picture
+/// [`CONNECT_TIMEOUT`] for the MCP endpoint, [`SECRET_REQUESTS_TIMEOUT`] for
+/// secure form answers and login searches, [`IMAGE_TIMEOUT`] for picture
 /// uploads, [`REQUEST_TIMEOUT`] for every other request.
 fn time_limit(request: &Request) -> Duration {
     let path = request.uri().path();
@@ -1073,6 +1081,8 @@ fn time_limit(request: &Request) -> Duration {
         MANAGE_TIMEOUT
     } else if request.method() == Method::POST && path == connect::MCP_PATH {
         CONNECT_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/vault/requests" {
+        SECRET_REQUESTS_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/chat/images" {
         IMAGE_TIMEOUT
     } else {

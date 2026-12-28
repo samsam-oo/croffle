@@ -8,9 +8,11 @@ use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::num::NonZeroU64;
 use std::path::Path;
+use std::time::Duration;
 
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
+use tokio::time::Instant;
 
 use super::{Config, command, component};
 
@@ -48,10 +50,22 @@ pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 pub enum Browse {
     Test,
     Vaults,
-    Items { vault: String },
-    Fields { vault: String, item: String },
-    Logins { origin: String },
-    OtherLogins { origin: String },
+    Items {
+        vault: String,
+    },
+    Fields {
+        vault: String,
+        item: String,
+    },
+    Logins {
+        origin: String,
+    },
+    OtherLogins {
+        origin: String,
+        /// Narrows what `op` has to enrich. The engine still filters the result.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
 }
 
 // Internally tagged unit variants would otherwise silently accept extra keys.
@@ -65,19 +79,30 @@ struct Query {
     item: Option<String>,
     #[serde(default, deserialize_with = "present")]
     origin: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    query: Option<String>,
 }
 
 impl TryFrom<Object<Query>> for Browse {
     type Error = &'static str;
 
-    fn try_from(Object(query): Object<Query>) -> Result<Self, Self::Error> {
-        let action = match (query.action.as_str(), query.vault, query.item, query.origin) {
-            ("test", None, None, None) => Self::Test,
-            ("vaults", None, None, None) => Self::Vaults,
-            ("items", Some(vault), None, None) => Self::Items { vault },
-            ("fields", Some(vault), Some(item), None) => Self::Fields { vault, item },
-            ("logins", None, None, Some(origin)) => Self::Logins { origin },
-            ("other_logins", None, None, Some(origin)) => Self::OtherLogins { origin },
+    fn try_from(Object(input): Object<Query>) -> Result<Self, Self::Error> {
+        let Query {
+            action,
+            vault,
+            item,
+            origin,
+            query,
+        } = input;
+        let action = match (action.as_str(), vault, item, origin, query) {
+            ("test", None, None, None, None) => Self::Test,
+            ("vaults", None, None, None, None) => Self::Vaults,
+            ("items", Some(vault), None, None, None) => Self::Items { vault },
+            ("fields", Some(vault), Some(item), None, None) => Self::Fields { vault, item },
+            ("logins", None, None, Some(origin), None) => Self::Logins { origin },
+            ("other_logins", None, None, Some(origin), query) => {
+                Self::OtherLogins { origin, query }
+            }
             _ => return Err("invalid selection"),
         };
         action.valid().then_some(action).ok_or("invalid identifier")
@@ -112,6 +137,18 @@ fn item_id(kind: &str, id: &str) -> bool {
     }
 }
 
+fn site(origin: &str) -> bool {
+    origin.len() <= 512
+        && origin.starts_with("https://")
+        && !origin.contains('*')
+        && reqwest::Url::parse(origin)
+            .is_ok_and(|url| url.origin().ascii_serialization() == *origin)
+}
+
+fn search(text: &str) -> bool {
+    text.len() <= 1100 && !text.trim().is_empty() && !text.chars().any(char::is_control)
+}
+
 impl Browse {
     /// Deserialization precedes selection of a provider. Never accept mixed IDs.
     pub fn valid(&self) -> bool {
@@ -126,12 +163,9 @@ impl Browse {
             Self::Test | Self::Vaults => true,
             Self::Items { vault } => vault_id(kind, vault),
             Self::Fields { vault, item } => vault_id(kind, vault) && item_id(kind, item),
-            Self::Logins { origin } | Self::OtherLogins { origin } => {
-                origin.len() <= 512
-                    && origin.starts_with("https://")
-                    && !origin.contains('*')
-                    && reqwest::Url::parse(origin)
-                        .is_ok_and(|url| url.origin().ascii_serialization() == *origin)
+            Self::Logins { origin } => site(origin),
+            Self::OtherLogins { origin, query } => {
+                site(origin) && query.as_deref().is_none_or(search)
             }
         }
     }
@@ -362,7 +396,8 @@ impl Listing {
 }
 
 // These are projections, not a representation of the item. Unselected keys
-// are skipped by the JSON decoder, including additional_information and value.
+// are skipped by the JSON decoder, including value. Only the login search in
+// `identity` looks at additional_information, and never returns it.
 #[derive(Deserialize)]
 struct Vault {
     id: String,
@@ -502,8 +537,18 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<(Listing, identity::Pending)
 }
 
 pub(super) async fn discover_op(path: &Path, config: &Config, browse: &Browse) -> Option<Listing> {
-    // Leave time to return the validated inventory if optional enrichment stalls.
-    let deadline = tokio::time::Instant::now() + super::LIMIT - std::time::Duration::from_secs(1);
+    // The engine's own 15 s started earlier and covers every connection. Stop
+    // optional enrichment well before it, so stalled names don't lose the titles.
+    let deadline = Instant::now() + super::LIMIT - Duration::from_secs(5);
+    discover_until(path, config, browse, deadline).await
+}
+
+async fn discover_until(
+    path: &Path,
+    config: &Config,
+    browse: &Browse,
+    deadline: Instant,
+) -> Option<Listing> {
     let (mut cli, scratch) = command::isolated(path)?;
     command::op(&mut cli, scratch.path(), config.get("token")?);
     match browse {
@@ -563,13 +608,19 @@ mod tests {
                 json!({"action":action,"origin":ORIGIN,"vault":null}),
                 json!({"action":action,"origin":ORIGIN,"item":ITEM}),
                 json!({"action":action,"origin":ORIGIN,"vault":VAULT}),
-                json!({"action":action,"origin":ORIGIN,"query":"user"}),
             ] {
                 assert!(serde_json::from_value::<Browse>(request).is_err());
             }
         }
         for request in [
             json!({"action":"test","origin":null}),
+            json!({"action":"test","query":"user"}),
+            json!({"action":"vaults","query":"user"}),
+            json!({"action":"items","vault":VAULT,"query":"user"}),
+            json!({"action":"fields","vault":VAULT,"item":ITEM,"query":"user"}),
+            json!({"action":"logins","origin":ORIGIN,"query":"user"}),
+            json!({"action":"logins","origin":ORIGIN,"query":null}),
+            json!({"action":"other_logins","query":"user"}),
             json!({"action":"items","vault":VAULT,"origin":ORIGIN}),
             json!({"action":"fields","vault":VAULT,"item":ITEM,"origin":ORIGIN}),
         ] {
@@ -581,12 +632,82 @@ mod tests {
     }
 
     #[test]
+    fn other_logins_accept_one_bounded_printable_query() {
+        let limit = "é".repeat(550);
+        for query in [None, Some("alex@example.com"), Some(limit.as_str())] {
+            let mut wire = json!({"action":"other_logins","origin":ORIGIN});
+            if let Some(query) = query {
+                wire["query"] = json!(query);
+            }
+            let browse: Browse = serde_json::from_value(wire.clone()).expect("search");
+            assert!(browse.valid_for("op") && browse.valid_for("dcli"));
+            assert_eq!(json!(browse), wire);
+        }
+        for bad in [
+            json!(null),
+            json!(""),
+            json!(" \u{3000} "),
+            json!("alex\n"),
+            json!("a\0b"),
+            json!("a\u{85}b"),
+            json!(format!("{limit}a")),
+            json!(7),
+            json!(["alex"]),
+        ] {
+            let wire = json!({"action":"other_logins","origin":ORIGIN,"query":bad});
+            assert!(serde_json::from_value::<Browse>(wire).is_err());
+        }
+        assert!(
+            serde_json::from_str::<Browse>(
+                r#"{"action":"other_logins","origin":"https://example.com","query":"a","query":"b"}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn titles_survive_stalled_enrichment() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("fixture");
+        let program = dir.path().join("op");
+        let rows = json!([{
+            "id":ITEM,"vault":{"id":VAULT},"version":7,"category":"LOGIN","title":"Example",
+            "additional_information":"alex@example.com"
+        }]);
+        let script = format!(
+            "#!/bin/sh\n[ \"$2\" = list ] || exec sleep 60\ncat >/dev/null\nprintf '%s' '{rows}'\n"
+        );
+        std::fs::write(&program, script).expect("write fixture");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let config = Config::from([("token".into(), "fixture".into())]);
+        let others = Browse::OtherLogins {
+            origin: ORIGIN.into(),
+            query: Some("alex@example.com".into()),
+        };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let list = tokio::time::timeout(
+            Duration::from_secs(30),
+            discover_until(&program, &config, &others, deadline),
+        )
+        .await
+        .expect("enrichment must not outlive its deadline")
+        .expect("titles");
+        assert_eq!(
+            json!(list),
+            json!({"entries":[{"id":format!("{VAULT}/{ITEM}/7"),"label":"Example"}]})
+        );
+    }
+
+    #[test]
     fn active_logins_are_partitioned_by_any_matching_website() {
         let exact = Browse::Logins {
             origin: ORIGIN.into(),
         };
         let others = Browse::OtherLogins {
             origin: ORIGIN.into(),
+            query: None,
         };
         let mut login = json!({
             "id":ITEM,"vault":{"id":VAULT},"version":7,"category":"LOGIN","title":"Example",
@@ -657,6 +778,7 @@ mod tests {
             },
             Browse::OtherLogins {
                 origin: "https://other.example".into(),
+                query: None,
             },
         ];
         let login = json!({

@@ -221,7 +221,7 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<Listing> {
             .into_iter()
             .map(|Object(row)| Choice::named(row.id, name(row.title, &row.url)))
             .collect(),
-        Browse::Logins { origin } | Browse::OtherLogins { origin } => {
+        Browse::Logins { origin } | Browse::OtherLogins { origin, .. } => {
             let origin = reqwest::Url::parse(origin).ok()?;
             let exact = matches!(browse, Browse::Logins { .. });
             let rows = metadata()?;

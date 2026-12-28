@@ -3,6 +3,8 @@
 
 use super::*;
 
+#[path = "proposed_account.rs"]
+mod proposed_account;
 #[path = "trusted_sites.rs"]
 mod trusted_sites;
 
@@ -34,20 +36,25 @@ async fn exact_empty(link: &mut Node) {
     .await;
 }
 
-async fn others(link: &mut Node, rows: &Value) {
-    reply(
-        link,
-        &json!({"action":"other_logins","origin":SITE}),
-        rows,
-        async {},
-    )
-    .await;
+/// The reader wire has the search, if any, so that it can narrow the list.
+fn other_sites(query: Option<&str>) -> Value {
+    let mut action = json!({"action":"other_logins","origin":SITE});
+    if let Some(query) = query {
+        action["query"] = json!(query);
+    }
+    action
 }
 
+async fn others(link: &mut Node, query: Option<&str>, rows: &Value) {
+    reply(link, &other_sites(query), rows, async {}).await;
+}
+
+/// Both checks around the read ask by title, whatever search found the login.
 async fn resolve_other(link: &mut Node, version_after_read: u32) {
-    others(link, &account(1)).await;
+    let title = Some("Fixture Login");
+    others(link, title, &account(1)).await;
     read_credentials(link, &[("password", ONCE)]).await;
-    others(link, &account(version_after_read)).await;
+    others(link, title, &account(version_after_read)).await;
 }
 
 async fn idle(service: &BrowserService, link: &mut Node) {
@@ -86,11 +93,11 @@ async fn only_the_paired_picker_can_release_a_live_login_to_another_site() {
         })).collect();
         rows.push(account(1)["entries"][0].take());
         let inventory = json!({"entries":rows});
-        let (page, ()) = tokio::join!(device(setup, REQUESTS, Some(&browse)), others(&mut link, &inventory));
+        let (page, ()) = tokio::join!(device(setup, REQUESTS, Some(&browse)), others(&mut link, None, &inventory));
         assert_eq!(page["unavailable"], true);
         assert_eq!(page["items"].as_array().expect("limited choices").len(), 256);
-        browse["query"] = json!("FiRsT@");
-        let (found, ()) = tokio::join!(device(setup, REQUESTS, Some(&browse)), others(&mut link, &inventory));
+        browse["query"] = json!(" FiRsT@ ");
+        let (found, ()) = tokio::join!(device(setup, REQUESTS, Some(&browse)), others(&mut link, Some("FiRsT@"), &inventory));
         let id = &found["items"][0]["id"];
         assert!(id.as_str().is_some_and(|id| id.starts_with("op:") && !id.contains(LOGIN) && !id.contains(TEAM)));
         assert_eq!(found, json!({"unavailable":false,"items":[{
@@ -130,7 +137,7 @@ async fn only_the_paired_picker_can_release_a_live_login_to_another_site() {
         let (post, ()) = tokio::join!(Form::request(setup, false, None), exact_empty(&mut link));
         let request = browse_others(&post);
         let entries = account(1);
-        let (new, ()) = tokio::join!(device(setup, REQUESTS, Some(&request)), others(&mut link, &entries));
+        let (new, ()) = tokio::join!(device(setup, REQUESTS, Some(&request)), others(&mut link, None, &entries));
         let next = &new["items"][0]["id"];
         assert_ne!(next, id);
         denied(setup, key, REQUESTS, &approve(&post, id)).await;
@@ -162,7 +169,7 @@ async fn live_alternatives_recheck_revision_and_connection_grant() {
                 let browse = browse_others(&form);
                 let (found, ()) = tokio::join!(
                     device(setup, REQUESTS, Some(&browse)),
-                    others(&mut link, &entries)
+                    others(&mut link, None, &entries)
                 );
                 let id = &found["items"][0]["id"];
                 assert!(id.is_string());

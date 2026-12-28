@@ -153,7 +153,7 @@ set -eu
 [ "$OP_CACHE" = false ] && [ "$OP_BIOMETRIC_UNLOCK_ENABLED" = false ] || exit 1
 printf '%s' "$OP_SERVICE_ACCOUNT_TOKEN" >&2
 case "$OP_SERVICE_ACCOUNT_TOKEN" in
-    fixture-token) ;;
+    fixture-token|search-token) ;;
     echoed-login) printf '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"category":"LOGIN","version":2,"title":"echoed-login","urls":[{"href":"https://example.com:8443"}]}]'; exit 0 ;;
     echoed) printf '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"echoed credential"}]'; exit 0 ;;
     failed) printf '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"discard"}]'; exit 1 ;;
@@ -172,6 +172,10 @@ case "$*" in
         printf '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"보관함 / Work","description":"private"}]' ;;
     'item list --categories Login --format=json')
         [ "$#" -eq 5 ] && [ -z "$(cat)" ] || exit 1
+        [ "$OP_SERVICE_ACCOUNT_TOKEN" = fixture-token ] || {
+            printf '[{"id":"cccccccccccccccccccccccccc","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"title":"Other","category":"LOGIN","version":3,"additional_information":"sam@example.com"},{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa"},"title":"Équipe","category":"LOGIN","version":17,"additional_information":"alex@example.com"}]'
+            exit 0
+        }
         printf '[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","vault":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","name":"private vault"},"title":"Équipe","category":"LOGIN","version":17,"additional_information":"private summary","urls":[{"href":"https://example.com:8443/login?token=private"}]}]' ;;
     'item list --vault aaaaaaaaaaaaaaaaaaaaaaaaaa --format=json')
         [ -z "$(cat)" ] || exit 1
@@ -282,7 +286,7 @@ esac
                 let items = Browse::Items { vault: VAULT.into() };
                 let fields = Browse::Fields { vault: VAULT.into(), item: ITEM.into() };
                 let logins = Browse::Logins { origin: "https://example.com:8443".into() };
-                let others = Browse::OtherLogins { origin: "https://example.com".into() };
+                let others = Browse::OtherLogins { origin: "https://example.com".into(), query: None };
                 let login_frame = json!({"kind":"op","config":config,"browse":logins}).to_string();
                 let frame = json!({"kind":"op","config":config,"browse":fields}).to_string();
                 if restricted {
@@ -309,7 +313,10 @@ esac
                 assert!(registry.browse("op", &echoed, &logins).await.is_none());
                 let other_frame = json!({"kind":"op","config":config,"browse":others}).to_string();
                 let expected = json!({"entries":[{"id":format!("{VAULT}/{ITEM}/17"),"label":"Équipe","username":"actual-user"}]});
-                for request in [login_frame, other_frame] {
+                // The fixture answers `item get` only for the one matching login.
+                let search = Browse::OtherLogins { origin: "https://example.com".into(), query: Some("Alex@example.com".into()) };
+                let search_frame = json!({"kind":"op","config":{"token":"search-token"},"browse":search}).to_string();
+                for request in [login_frame, other_frame, search_frame] {
                     let reply = registry.resolve_frame(request.into_bytes()).await.expect("login names");
                     assert_eq!(serde_json::from_str::<serde_json::Value>(&reply).expect("metadata"), expected);
                 }
@@ -389,7 +396,8 @@ esac
                 let items = Browse::Items { vault: "dashlane".into() };
                 let fields = Browse::Fields { vault: "dashlane".into(), item: UUID.into() };
                 let logins = Browse::Logins { origin: "https://example.com:8443".into() };
-                let others = Browse::OtherLogins { origin: "https://example.com".into() };
+                // The engine filters Dashlane titles, not the reader.
+                let others = Browse::OtherLogins { origin: "https://example.com".into(), query: Some("alex@example.com".into()) };
                 let password = format!("dl://{UUID}/password");
                 let otp = format!("dl://{UUID}/otp");
                 assert!(registry.resolve("dcli", &config, &password).await.as_deref() == Some("private password"));

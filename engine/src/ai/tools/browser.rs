@@ -136,9 +136,13 @@ scripts, no submit). Never mix them. After filled, press Enter if appropriate or
 snapshot before clicking or filling the next step. In user turns call request directly, without asking permission or \
 which account to use in chat or /ask. Omit item_id for live or unspecified accounts, even for one \
  match. Auto can use a sole compatible login from an authorized 1Password or Dashlane connection. \
- If the user wants to choose, or search lists only a different account than requested, request \
- with \"choose_login\":true and no item_id, even on Auto. If nothing matches, omit it: the request \
- can use a login the user trusted for this site or asks. Keep the exact HTTPS origin from the \
+ If the user wants a particular or different account, or search shows none, several or was \
+ incomplete, add \"account\":s with the email or username you already know from the chat, USER, \
+ MEMORY or search, the same on each step: the card opens at once and asks the user about it. It \
+ is only a proposal: only a login the user already trusts for this site under that name can be \
+ used without asking. Never invent one, and do not browse catalog \
+ or repeat search to find one. If you know none, omit it, or use \"choose_login\":true if the \
+ user wants to choose. Keep the exact HTTPS origin from the \
  snapshot. Only the user can choose, confirm or trust a different-site login. \
  Otherwise the request handles account choice or consent when needed. \
 A secure fill, submission or takeover protects your \

@@ -1,5 +1,6 @@
 //! `additional_information` is a display summary, not proof of a Login's
-//! username. Select only the built-in field, never a label or a custom field.
+//! username. It can only rule a row out of a search, and never leaves here.
+//! Select only the built-in field, never a label or a custom field.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
@@ -61,6 +62,21 @@ fn canonical(fields: &RawValue) -> Option<String> {
         .filter(|name| username(name))
 }
 
+// Match the text the engine later filters: "title · username". A row without
+// a summary may still match once its username is known, so it stays.
+fn candidate(query: &str, title: &str, username: Option<&str>, summary: Option<&RawValue>) -> bool {
+    let matches = |account: &str| {
+        format!("{title} · {account}")
+            .to_lowercase()
+            .contains(query)
+    };
+    username.is_some_and(matches)
+        || summary
+            .and_then(|text| serde_json::from_str::<String>(text.get()).ok())
+            .filter(|text| !text.trim().is_empty())
+            .is_none_or(|text| matches(&text))
+}
+
 #[derive(Deserialize)]
 struct Item<'a> {
     id: String,
@@ -72,6 +88,8 @@ struct Item<'a> {
     // op excludes the archive by default and can omit state for active items.
     #[serde(default, deserialize_with = "present")]
     state: Option<&'a str>,
+    #[serde(borrow, rename = "additional_information")]
+    summary: Option<&'a RawValue>,
     #[serde(borrow)]
     urls: Option<&'a RawValue>,
     #[serde(borrow)]
@@ -112,7 +130,7 @@ impl Pending {
                 }
                 None
             }
-            Browse::Logins { origin } | Browse::OtherLogins { origin } => {
+            Browse::Logins { origin } | Browse::OtherLogins { origin, .. } => {
                 // A second, unrelated origin must not hide a duplicate identity.
                 let mut seen = HashSet::new();
                 if items.iter().any(|Object(i)| {
@@ -125,6 +143,10 @@ impl Pending {
                 Some(reqwest::Url::parse(origin).ok()?)
             }
             _ => return None,
+        };
+        let query = match browse {
+            Browse::OtherLogins { query, .. } => query.as_ref().map(|q| q.trim().to_lowercase()),
+            _ => None,
         };
         let mut entries = Vec::new();
         for Object(item) in items {
@@ -157,9 +179,15 @@ impl Pending {
                 (row, None)
             };
             if login {
-                if let Some(fields) = item.fields {
-                    row.username = canonical(fields);
-                } else if let Some(version) = item.version {
+                row.username = item.fields.and_then(canonical);
+                if query.as_ref().is_some_and(|query| {
+                    !candidate(query, &row.label, row.username.as_deref(), item.summary)
+                }) {
+                    continue;
+                }
+                if item.fields.is_none()
+                    && let Some(version) = item.version
+                {
                     self.0.push(Target {
                         id: login_id.unwrap_or_else(|| row.id.clone()),
                         vault: item.vault.0,

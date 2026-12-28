@@ -167,6 +167,12 @@ fn provider_codes_are_not_seeds_or_uris() {
     }
 }
 
+/// Rechecks ask by the login's own title, not by the search that found it.
+fn asks_by_title(lookup: Result<Browse, Fault>, title: &str) -> bool {
+    matches!(lookup, Ok(Browse::OtherLogins { origin, query: Some(query) })
+        if origin == "https://example.com" && query == title)
+}
+
 fn choice(item: &str, version: u64, title: &str) -> Choice {
     Choice {
         id: format!("{VAULT}/{item}/{version}"),
@@ -205,6 +211,7 @@ fn other_sites_require_consent_and_pin_the_destination_privately() {
     let mut logins = Logins::default();
     let lookup = Arc::new(Browse::OtherLogins {
         origin: "https://example.com".into(),
+        query: Some("alex@".into()),
     });
     let provider = connection("op");
     let add = |logins: &mut Logins, row| {
@@ -218,6 +225,7 @@ fn other_sites_require_consent_and_pin_the_destination_privately() {
             choice(&format!("{index:026}"), 3, "Example")
         ));
     }
+    assert!(!logins.unnamed);
     assert!(add(
         &mut logins,
         Choice {
@@ -225,6 +233,7 @@ fn other_sites_require_consent_and_pin_the_destination_privately() {
             ..choice(ITEM, 3, "Example")
         }
     ));
+    assert!(logins.unnamed);
     assert!(!logins.unavailable);
     assert!(!add(&mut logins, choice(ITEM, 3, "Example")));
     assert!(logins.unavailable);
@@ -235,9 +244,8 @@ fn other_sites_require_consent_and_pin_the_destination_privately() {
         login.lookup(7, Selection::SoleMatch),
         Err(Fault::Forbidden)
     ));
-    assert!(
-        matches!(login.lookup(7, Selection::Paired), Ok(Browse::OtherLogins { origin }) if origin == "https://example.com")
-    );
+    assert!(!login.exact());
+    assert!(asks_by_title(login.lookup(7, Selection::Paired), "Example"));
     let same = "0".repeat(26);
     assert_eq!(
         login.confirm(
@@ -267,6 +275,7 @@ fn trusted_lookup_requires_the_same_bot_destination_and_versioned_account() {
         let mut logins = Logins::default();
         let lookup = Arc::new(Browse::OtherLogins {
             origin: origin.into(),
+            query: Some("alex@example.com".into()),
         });
         logins
             .add(row, &connection("op"), &lookup, 7, &fields, "")
@@ -277,10 +286,7 @@ fn trusted_lookup_requires_the_same_bot_destination_and_versioned_account() {
     let site = trust::Site::live(&approved, 7, origin).expect("trust");
     let trusted = Selection::Trusted(&site);
     let mut login = discover(origin, choice(ITEM, 3, "Example"));
-    assert!(matches!(
-        login.lookup(7, trusted),
-        Ok(Browse::OtherLogins { .. })
-    ));
+    assert!(asks_by_title(login.lookup(7, trusted), "Example"));
     assert_eq!(
         login.confirm(
             Listing {
@@ -337,10 +343,30 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
     assert_eq!(login.item.name, "Example · alex@example.com");
     assert!(!crate::vault::permitted(&login.item, &fields, true));
     assert_eq!(login.revision(8), Err(Fault::Forbidden));
+    assert!(login.exact());
     for selection in [Selection::Paired, Selection::SoleMatch] {
+        assert!(matches!(
+            login.lookup(7, selection),
+            Ok(Browse::Logins { origin }) if origin == "https://example.com"
+        ));
         let confirm = |entries| login.confirm(Listing { entries }, selection);
         assert_eq!(confirm(vec![choice(ITEM, 3, "Example")]), Ok(()));
         assert_eq!(confirm(vec![]), Err(Fault::Conflict));
+        // A slow reader may leave the username out of either listing.
+        let unnamed = |version, title| Choice {
+            username: None,
+            ..choice(ITEM, version, title)
+        };
+        assert_eq!(confirm(vec![unnamed(3, "Example")]), Ok(()));
+        for other in [unnamed(4, "Example"), unnamed(3, "Renamed")] {
+            assert_eq!(confirm(vec![other]), Err(Fault::Conflict));
+        }
+        let entries = vec![choice(ITEM, 3, "Example")];
+        let found_unnamed = exact_login(unnamed(3, "Example"), "op", &fields);
+        assert_eq!(
+            found_unnamed.confirm(Listing { entries }, selection),
+            Ok(())
+        );
         for other in [
             choice(ITEM, 3, "Renamed"),
             Choice {

@@ -20,6 +20,22 @@ fn logins() -> Browse {
     }
 }
 
+fn others(query: Option<&str>) -> Browse {
+    Browse::OtherLogins {
+        origin: ORIGIN.into(),
+        query: query.map(Into::into),
+    }
+}
+
+fn elsewhere(id: &str, title: &str, summary: Value) -> Value {
+    let mut row = login();
+    row["id"] = json!(id);
+    row["title"] = json!(title);
+    row["additional_information"] = summary;
+    row["urls"] = json!([{"href":"https://elsewhere.example"}]);
+    row
+}
+
 fn login() -> Value {
     json!({
         "id":ITEM,"vault":{"id":VAULT,"name":"private vault"},"title":"Example",
@@ -149,9 +165,7 @@ fn bulk_get_uses_only_selected_login_ids_and_binds_results_by_version() {
     assert_eq!(list.entries[1].username.as_deref(), Some("another"));
     assert!(!json!(list).to_string().contains("private"));
 
-    let others = Browse::OtherLogins {
-        origin: ORIGIN.into(),
-    };
+    let others = others(None);
     let (list, pending) = project(&others, &bytes).expect("other logins");
     assert_eq!(json!(pending.0), json!([{"id":VAULT,"vault":{"id":VAULT}}]));
     assert_eq!(
@@ -164,6 +178,122 @@ fn bulk_get_uses_only_selected_login_ids_and_binds_results_by_version() {
     let duplicate = serde_json::to_vec(&[details, unrelated]).expect("fixture");
     for query in [logins(), others] {
         assert!(project(&query, &duplicate).is_none());
+    }
+}
+
+#[test]
+fn a_query_lists_and_enriches_only_candidates() {
+    let mut absent = elsewhere(VAULT, "Unknown", json!(null));
+    let mail = elsewhere(ITEM, "Work mail", json!("Alex@example.com"));
+    let team = elsewhere(OTHER, "ÉQUIPE", json!("sam@example.com"));
+    for (query, expected) in [
+        (None, vec![ITEM, OTHER, VAULT]),
+        (Some("example.com"), vec![ITEM, OTHER, VAULT]),
+        (Some("aLEX@example.com"), vec![ITEM, VAULT]),
+        (Some("WORK"), vec![ITEM, VAULT]),
+        (Some("Mail · alex"), vec![ITEM, VAULT]),
+        (Some(" équipe "), vec![OTHER, VAULT]),
+        (Some("work sam"), vec![VAULT]),
+    ] {
+        let bytes = serde_json::to_vec(&[&mail, &team, &absent]).expect("fixture");
+        let (list, pending) = project(&others(query), &bytes).expect("other logins");
+        let ids: Vec<_> = list.entries.iter().map(|row| row.id.clone()).collect();
+        let listed: Vec<_> = expected
+            .iter()
+            .map(|id| format!("{VAULT}/{id}/7"))
+            .collect();
+        assert_eq!(ids, listed);
+        let targets: Vec<_> = expected
+            .iter()
+            .map(|id| json!({"id":id,"vault":{"id":VAULT}}))
+            .collect();
+        assert_eq!(json!(pending.0), json!(targets));
+        assert!(!json!(list).to_string().contains("@example.com"));
+        assert!(list.entries.iter().all(|row| row.username.is_none()));
+    }
+    // Nothing usable to compare is the same as no summary.
+    for unusable in [json!(""), json!(" "), json!(7)] {
+        absent["additional_information"] = unusable;
+        let bytes = serde_json::to_vec(&[&absent]).expect("fixture");
+        let (list, _) = project(&others(Some("alex")), &bytes).expect("other logins");
+        assert_eq!(list.entries.len(), 1);
+    }
+    absent
+        .as_object_mut()
+        .expect("item")
+        .remove("additional_information");
+    let bytes = serde_json::to_vec(&[&absent]).expect("fixture");
+    let (list, _) = project(&others(Some("alex")), &bytes).expect("other logins");
+    assert_eq!(list.entries.len(), 1);
+}
+
+#[test]
+fn a_matching_summary_never_stands_in_for_the_username() {
+    let mut row = elsewhere(OTHER, "Example", json!("alex@example.com"));
+    let other = elsewhere(ITEM, "Example", json!("sam@example.com"));
+    let bytes = serde_json::to_vec(&[&other, &row]).expect("fixture");
+    let search = others(Some("alex@example.com"));
+    let title = json!({"entries":[{"id":format!("{VAULT}/{OTHER}/7"),"label":"Example"}]});
+    let (mut list, pending) = project(&search, &bytes).expect("other logins");
+    row["fields"] = json!([]);
+    Pending::apply(&pending.0, &mut list, json!([row]).to_string().as_bytes()).expect("bulk");
+    assert_eq!(json!(list), title);
+    // The index of a kept row counts kept rows only.
+    row["fields"] = json!([field()]);
+    Pending::apply(&pending.0, &mut list, json!([row]).to_string().as_bytes()).expect("bulk");
+    assert_eq!(
+        list.entries[0].username.as_deref(),
+        Some("사용자@example.org")
+    );
+    // The same holds for fields that op included in the list.
+    row["fields"] = json!([]);
+    let (list, pending) =
+        project(&search, json!([row]).to_string().as_bytes()).expect("other logins");
+    assert!(pending.is_empty());
+    assert_eq!(json!(list), title);
+}
+
+#[test]
+fn a_query_also_matches_an_inline_username() {
+    let mut row = elsewhere(ITEM, "Example", json!("private summary"));
+    row["fields"] = json!([field()]);
+    let bytes = serde_json::to_vec(&[row]).expect("fixture");
+    for (query, count) in [
+        ("사용자@EXAMPLE.org", 1),
+        ("example · 사용자", 1),
+        ("alex", 0),
+    ] {
+        let (list, pending) = project(&others(Some(query)), &bytes).expect("other logins");
+        assert!(pending.is_empty());
+        assert_eq!(list.entries.len(), count);
+        assert!(
+            list.entries
+                .iter()
+                .all(|row| row.username.as_deref() == Some("사용자@example.org"))
+        );
+    }
+}
+
+#[test]
+fn a_query_does_not_hide_a_broken_inventory() {
+    let wanted = elsewhere(ITEM, "Example", json!("alex@example.com"));
+    let unrelated = elsewhere(OTHER, "Other", json!("sam@example.com"));
+    let search = others(Some("alex@example.com"));
+    let accepts = |row: &Value| {
+        let bytes = serde_json::to_vec(&[&wanted, row]).expect("fixture");
+        project(&search, &bytes).is_some_and(|(list, _)| list.entries.len() == 1)
+    };
+    assert!(accepts(&unrelated));
+    for (key, bad) in [
+        ("id", json!(ITEM)),
+        ("version", json!(null)),
+        ("version", json!(0)),
+        ("category", json!(null)),
+        ("urls", json!([{"href":null}])),
+    ] {
+        let mut row = unrelated.clone();
+        row[key] = bad;
+        assert!(!accepts(&row));
     }
 }
 

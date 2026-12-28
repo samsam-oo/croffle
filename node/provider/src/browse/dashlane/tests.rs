@@ -23,6 +23,7 @@ fn logins() -> Browse {
 fn other_logins() -> Browse {
     Browse::OtherLogins {
         origin: ORIGIN.into(),
+        query: None,
     }
 }
 

@@ -5,14 +5,15 @@ use super::*;
 
 // The registry keeps the shown name. Avoid the fixture's private metadata so
 // every other provider detail is still checked against the whole database.
-const PORTAL: &str = "Team Portal";
+const TITLE: &str = "Team Portal";
+const PORTAL: &str = "Team Portal · alex@example.com";
 const OTHER_PORT: &str = "https://signin.example.com:8443";
 
 /// The account is never alone: an unrelated login must not block its reuse.
 fn portal(version: u32) -> Value {
     json!({"entries":[
         {"id":format!("{TEAM}/{SECOND_LOGIN}/9"),"label":"Unrelated"},
-        {"id":format!("{TEAM}/{LOGIN}/{version}"),"label":PORTAL}
+        {"id":format!("{TEAM}/{LOGIN}/{version}"),"label":TITLE,"username":"alex@example.com"}
     ]})
 }
 
@@ -113,15 +114,17 @@ async fn asks_here(setup: &Setup, service: &BrowserService, prompt: &Value) -> V
 /// Opens the other logins of a pending form and answers the portal's ID.
 async fn pick(setup: &Setup, form: &Form, link: &mut Node) -> Value {
     let (browse, rows) = (browse_others(form), portal(1));
-    let (found, ()) = tokio::join!(device(setup, REQUESTS, Some(&browse)), others(link, &rows));
+    let (found, ()) = tokio::join!(
+        device(setup, REQUESTS, Some(&browse)),
+        others(link, None, &rows)
+    );
     named(&found["items"], PORTAL)["id"].clone()
 }
 
 async fn read_portal(link: &mut Node, after: &Value, before_reply: impl Future<Output = ()>) {
-    others(link, &portal(1)).await;
+    others(link, Some(TITLE), &portal(1)).await;
     read_credentials(link, &[("password", ONCE)]).await;
-    let action = json!({"action":"other_logins","origin":SITE});
-    reply(link, &action, after, before_reply).await;
+    reply(link, &other_sites(Some(TITLE)), after, before_reply).await;
 }
 
 /// Approves the portal once. Nothing may be trusted yet.
@@ -145,12 +148,14 @@ async fn reuse_portal(
     setup: &Setup,
     service: &BrowserService,
     link: &mut Node,
+    prompt: &Value,
     before_dispatch: impl Future<Output = ()>,
 ) -> JoinHandle<Result<String, Fault>> {
     snapshot(setup, service, BINDING).await;
-    let call = setup.spawn(setup.turn, &format!("/secrets {}", password_request()));
+    let call = setup.spawn(setup.turn, &format!("/secrets {prompt}"));
     exact_empty(link).await;
-    others(link, &portal(1)).await;
+    // The record already names the login, so don't load the whole account.
+    others(link, Some(PORTAL), &portal(1)).await;
     read_portal(link, &portal(1), before_dispatch).await;
     call
 }
@@ -254,8 +259,9 @@ async fn a_trusted_live_login_is_reused_unless_access_changes_before_dispatch() 
             let (_, mut link, _) = reader(setup, &[setup.bot]).await;
             use_portal(setup, &service, &mut link, true).await;
             let sites = trusted(setup).await;
+            let prompt = password_request();
 
-            let call = reuse_portal(setup, &service, &mut link, async {
+            let call = reuse_portal(setup, &service, &mut link, &prompt, async {
                 assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
             })
             .await;
@@ -270,12 +276,11 @@ async fn a_trusted_live_login_is_reused_unless_access_changes_before_dispatch() 
 
             // An exact login added during the read makes the choice ambiguous.
             let exact = local(setup, "Exact", SITE, SAVED);
-            let call = reuse_portal(setup, &service, &mut link, async {
+            let call = reuse_portal(setup, &service, &mut link, &prompt, async {
                 device(setup, VAULT, Some(&exact)).await;
             })
             .await;
             assert_outcome(setup, call, "failed").await;
-            let prompt = password_request();
             let (card, ()) = tokio::join!(
                 asks_here(setup, &service, &prompt),
                 exact_empty(&mut link)
@@ -286,7 +291,7 @@ async fn a_trusted_live_login_is_reused_unless_access_changes_before_dispatch() 
 
             // Revoked after the password was read, but before the browser
             // could receive it.
-            let call = reuse_portal(setup, &service, &mut link, async {
+            let call = reuse_portal(setup, &service, &mut link, &prompt, async {
                 assert_eq!(revoke(setup, &sites[0]).await, json!([]));
             })
             .await;
@@ -296,6 +301,70 @@ async fn a_trusted_live_login_is_reused_unless_access_changes_before_dispatch() 
                 asks_here(setup, &service, &prompt),
                 exact_empty(&mut link)
             );
+            idle(&service, &mut link).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_proposed_account_is_used_without_a_card_only_where_it_is_the_trusted_login() {
+    isolated(
+        "catalog::logins::other_logins::trusted_sites::a_proposed_account_is_used_without_a_card_only_where_it_is_the_trusted_login",
+        async |setup| {
+            let service = setup.browser.serve();
+            let (_, mut link, _) = reader(setup, &[setup.bot]).await;
+            use_portal(setup, &service, &mut link, true).await;
+            let mut prompt = password_request();
+            prompt["account"] = json!("Alex@Example.com");
+            let call = reuse_portal(setup, &service, &mut link, &prompt, async {
+                assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
+            })
+            .await;
+            service.submission(&inputs(setup, ONCE), None).await;
+            assert_outcome(setup, call, "submitted").await;
+            let uses = [
+                (false, "submitted".to_owned()),
+                (true, "submitted".to_owned()),
+            ];
+            assert_eq!(flow::uses(setup).await, uses);
+
+            // An exact match makes the choice unclear. It is neither used nor
+            // shown before the user's own search.
+            let rows = json!({"entries":[{"id":format!("{TEAM}/{SECOND_LOGIN}/9"),"label":"Exact"}]});
+            let exact = json!({"action":"logins","origin":SITE});
+            let (card, ()) = tokio::join!(
+                asks_here(setup, &service, &prompt),
+                reply(&mut link, &exact, &rows, async {})
+            );
+            assert_eq!(card["items"], json!([]));
+            assert_eq!(card["account"], prompt["account"]);
+
+            // The rest asks at once, without a reader.
+            let mut other = prompt.clone();
+            other["account"] = json!("sam@example.com");
+            let mut forced = prompt.clone();
+            forced["choose_login"] = json!(true);
+            for asking in [&other, &forced] {
+                asks_here(setup, &service, asking).await;
+                idle(&service, &mut link).await;
+            }
+            snapshot(setup, &service, BINDING).await;
+            setup.store_approvals(setup.bot, &["computer"]).await;
+            let (form, _) = Form::pending(setup, &prompt).await;
+            let cancel = json!({"action":"cancel","id":form.id});
+            device(setup, REQUESTS, Some(&cancel)).await;
+            assert_outcome(setup, form.call, "cancelled").await;
+            setup.store_approvals(setup.bot, &[]).await;
+
+            device(setup, VAULT, Some(&local(setup, "Second", OTHER, SAVED))).await;
+            let none = json!({"entries":[]});
+            tokio::join!(trust_saved(setup, &service, "Second", SAVED), async {
+                exact_empty(&mut link).await;
+                others(&mut link, None, &none).await;
+            });
+            assert_eq!(trusted(setup).await.as_array().expect("sites").len(), 2);
+            asks_here(setup, &service, &prompt).await;
             idle(&service, &mut link).await;
         },
     )
@@ -332,7 +401,7 @@ async fn unclear_live_trust_asks_and_can_be_revoked_offline_while_locked() {
             for rows in [broken, portal(2), json!({"entries":[]})] {
                 tokio::join!(asks_here(setup, &service, &prompt), async {
                     exact_empty(&mut link).await;
-                    others(&mut link, &rows).await;
+                    others(&mut link, Some(PORTAL), &rows).await;
                 });
             }
             let exact = json!({"action":"logins","origin":SITE});
@@ -350,7 +419,7 @@ async fn unclear_live_trust_asks_and_can_be_revoked_offline_while_locked() {
             let rows = portal(1);
             tokio::join!(asks_here(setup, &service, &prompt), async {
                 exact_empty(&mut link).await;
-                others(&mut link, &rows).await;
+                others(&mut link, Some(PORTAL), &rows).await;
             });
             assert_eq!(flow::uses(setup).await, [(false, "submitted".to_owned())]);
 

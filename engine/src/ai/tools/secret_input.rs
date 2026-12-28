@@ -188,6 +188,8 @@ enum Action {
         #[serde(default)]
         choose_login: bool,
         #[serde(default, deserialize_with = "present")]
+        account: Option<String>,
+        #[serde(default, deserialize_with = "present")]
         item_id: Option<String>,
     },
 }
@@ -208,6 +210,9 @@ struct Form {
     fields: Vec<Field>,
     targets: Vec<String>,
     allow_save: bool,
+    /// The email or username the bot proposes to sign in with. The user
+    /// decides on the card, unless they already trust that login here.
+    account: Option<String>,
     item_id: Option<String>,
 }
 
@@ -223,13 +228,21 @@ impl Form {
         title: String,
         inputs: Vec<Input>,
         allow_save: bool,
+        account: Option<String>,
         item_id: Option<String>,
     ) -> Result<Self, Fault> {
         if title.trim() != title
             || title.is_empty()
             || title.chars().count() > 120
             || title.chars().any(char::is_control)
-            || item_id.as_ref().is_some_and(|id| allow_save || live_id(id))
+            || item_id
+                .as_ref()
+                .is_some_and(|id| allow_save || account.is_some() || live_id(id))
+            || account.as_ref().is_some_and(|account| {
+                account.trim() != account
+                    || !(1..=200).contains(&account.chars().count())
+                    || account.chars().any(char::is_control)
+            })
         {
             return Err(Fault::Invalid);
         }
@@ -263,6 +276,7 @@ impl Form {
             fields,
             targets,
             allow_save,
+            account,
             item_id,
         })
     }
@@ -305,6 +319,30 @@ impl Form {
         }
     }
 
+    /// Whether any proposed account is the one this record's login has.
+    fn proposes(&self, site: &Site) -> bool {
+        self.account.as_ref().is_none_or(|account| {
+            site.name
+                .to_lowercase()
+                .strip_suffix(&account.to_lowercase())
+                .is_some_and(|title| title.is_empty() || title.ends_with(" · "))
+        })
+    }
+
+    /// Only the user's earlier trust in the proposed account is worth asking
+    /// readers for before the card opens.
+    async fn trusts_account(
+        &self,
+        context: &Context<'_>,
+        bound: &FormBinding,
+    ) -> Result<bool, Fault> {
+        if !bound.compatible || !can_auto(context).await? {
+            return Ok(false);
+        }
+        let sites = trust::for_origin(context.pool, self.caller.bot, &self.origin).await?;
+        Ok(matches!(sites.as_slice(), [site] if self.proposes(site)))
+    }
+
     /// Count all choices, including Ask items, before testing automatic
     /// grants. Leave every live choice on the card if we need a decision.
     async fn automatic_login(
@@ -327,7 +365,11 @@ impl Form {
             // A second record is either another account or stale. Neither
             // it nor an exact match may be chosen over the trusted login.
             // Settle that before asking readers for other sites' logins.
-            if !sites.is_empty() || !saved.is_empty() || !logins.entries.is_empty() {
+            if !sites.is_empty()
+                || !saved.is_empty()
+                || !logins.entries.is_empty()
+                || !self.proposes(&site)
+            {
                 return Ok(None);
             }
             let (saved, live) = vault::other_logins(
@@ -337,12 +379,16 @@ impl Form {
                 caller.bot,
                 &self.origin,
                 &self.fields,
-                "",
+                &site.name,
             )
             .await?;
             return Ok(self
                 .trusted_login(&site, saved, live, bound)
                 .map(|selection| (selection, Permission::Trusted(Box::new(site)))));
+        }
+        // A sole match is no consent to the account the bot proposes.
+        if self.account.is_some() {
+            return Ok(None);
         }
         let selection = match (saved.len(), logins.entries.len()) {
             (1, 0) => saved
@@ -358,7 +404,8 @@ impl Form {
         Ok(selection.map(|selection| (selection, Permission::Automatic(Source::User))))
     }
 
-    /// The one current login the record still names, from a complete list.
+    /// The one current login the record still names, from a complete list of
+    /// those with its name.
     fn trusted_login(
         &self,
         site: &Site,
@@ -502,8 +549,10 @@ impl Form {
     }
 }
 
-/// Only the device that opened the latest list can use it. Keep the original
-/// saved metadata with its immutable revision, never take it from the client.
+/// Choices found on the user's request: other sites' logins or, on a card
+/// with a proposed account, live ones for its own origin. Only the device
+/// that opened the latest list can use it. Keep the original saved metadata
+/// with its immutable revision, never take it from the client.
 struct OtherLogins {
     device: i64,
     saved: HashMap<String, Item>,
@@ -511,12 +560,20 @@ struct OtherLogins {
 }
 
 impl OtherLogins {
-    fn select(&self, device: i64, id: String) -> Result<Selection, Fault> {
+    /// Only a login for the request's own origin goes without the user's
+    /// confirmation of another site, and only another site's goes with it.
+    fn select(&self, device: i64, id: String, other_site: bool) -> Result<Selection, Fault> {
         if device != self.device {
             return Err(Fault::Invalid);
         }
         if live_id(&id) {
-            return Selection::login(&self.live, &id);
+            return match Selection::login(&self.live, &id)? {
+                Selection::Login(login) if login.exact() == other_site => Err(Fault::Invalid),
+                selection => Ok(selection),
+            };
+        }
+        if !other_site {
+            return Err(Fault::Invalid);
         }
         let origin = self.saved.get(&id).ok_or(Fault::Invalid)?.origin.clone();
         Ok(Selection::OtherSaved { id, origin })
@@ -710,6 +767,8 @@ struct View<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     direct: bool,
     allow_save: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<&'a str>,
     item_id: Option<&'a str>,
     items: Items<'a>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -770,6 +829,7 @@ async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
             fields,
             direct: !card.direct.is_empty(),
             allow_save: form.allow_save,
+            account: form.account.as_deref(),
             item_id: form.item_id.as_deref(),
             items: Items { saved, live },
             live_logins_unavailable: card.logins.unavailable,
@@ -798,6 +858,7 @@ async fn other_logins(
     card: &Arc<Card>,
     query: &str,
 ) -> Result<Response, Fault> {
+    guard::check(query)?;
     let mut choices = card.other_choices()?;
     let form = &card.form;
     let caller = form.caller;
@@ -806,20 +867,50 @@ async fn other_logins(
     }
     let pending = state.events.secret_input();
     pending.find(&card.id)?;
-    let (saved, logins) = time::timeout_at(
-        card.deadline,
-        vault::other_logins(
+    let device_epoch = (device, caller.epoch);
+    let lookup = async {
+        let mut incomplete = false;
+        let mut unnamed = false;
+        if form.account.is_some() {
+            // This card opened without asking any reader, so its own site
+            // comes first. Readers have few slots: never ask both at once.
+            let exact = vault::logins(
+                &state.pool,
+                &state.nodes,
+                device_epoch,
+                caller.bot,
+                &form.origin,
+                &form.fields,
+                query,
+            )
+            .await?;
+            if !exact.entries.is_empty() {
+                return Ok((Vec::new(), exact));
+            }
+            incomplete = exact.unavailable;
+            unnamed = exact.unnamed;
+            pending.find(&card.id)?;
+        }
+        let (saved, mut others) = vault::other_logins(
             &state.pool,
             &state.nodes,
-            (device, caller.epoch),
+            device_epoch,
             caller.bot,
             &form.origin,
             &form.fields,
             query,
-        ),
-    )
-    .await
-    .map_err(|_| Fault::Conflict)??;
+        )
+        .await?;
+        // A login without its username may be the one searched for. Don't
+        // claim that there is none.
+        unnamed |= others.unnamed;
+        others.unavailable |=
+            incomplete || (unnamed && saved.is_empty() && others.entries.is_empty());
+        Ok::<_, Fault>((saved, others))
+    };
+    let (saved, logins) = time::timeout_at(card.deadline, lookup)
+        .await
+        .map_err(|_| Fault::Conflict)??;
     // Reader I/O may outlive the turn, either device, the Vault epoch or
     // a connection grant. Never issue IDs for a stale or cancelled list.
     let live = caller.visible(&state.pool, device, &logins).await?;
@@ -888,13 +979,22 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                 }
                 let form = &card.form;
                 let mut remember = None;
-                let decision = if let Some(destination) = other_site {
-                    if destination != form.origin || !once || save || values.is_some() {
+                // A card with a proposed account opened without live choices.
+                // Any it has now were listed for one device, like other sites'.
+                let listed = other_site.is_some()
+                    || (form.account.is_some() && item_id.as_deref().is_some_and(live_id));
+                let decision = if listed {
+                    if other_site.as_ref().is_some_and(|site| *site != form.origin)
+                        || !once
+                        || save
+                        || values.is_some()
+                    {
                         return Err(Fault::Invalid);
                     }
                     choices = card.other_choices()?;
                     let listed = choices.as_ref().ok_or(Fault::Invalid)?;
-                    let selection = listed.select(device, item_id.ok_or(Fault::Invalid)?)?;
+                    let id = item_id.ok_or(Fault::Invalid)?;
+                    let selection = listed.select(device, id, other_site.is_some())?;
                     if trust_site.is_some() {
                         remember = Some(Box::new(listed.trust(&selection, form)?));
                     }
@@ -999,11 +1099,11 @@ async fn search(
         vault::logins(
             context.pool,
             context.nodes,
-            caller.device,
-            caller.epoch,
+            (caller.device, caller.epoch),
             caller.bot,
             origin,
             &[],
+            "",
         )
         .await?
     } else {
@@ -1318,20 +1418,29 @@ async fn request(
     }
     // Only an unpinned, bound request from a user turn can discover live
     // logins. Reuse that listing if the user needs to choose an account.
+    // Don't keep the user waiting to choose a proposed one, unless they
+    // already trust it here.
     let mut logins = vault::Logins::default();
-    if form.item_id.is_none() {
+    if form.item_id.is_none()
+        && (form.account.is_none()
+            || (!choose_login && form.trusts_account(context, &bound).await?))
+    {
         logins = vault::logins(
             context.pool,
             context.nodes,
-            form.caller.device,
-            form.caller.epoch,
+            (form.caller.device, form.caller.epoch),
             form.caller.bot,
             &form.origin,
             &form.fields,
+            "",
         )
         .await?;
         if !choose_login {
             auto = form.automatic_login(context, &mut logins, &bound).await?;
+        }
+        // That card's live choices come only from the user's own search.
+        if form.account.is_some() {
+            logins = vault::Logins::default();
         }
     }
     let submission = match auto {
@@ -1428,13 +1537,14 @@ pub(super) async fn execute(
             title,
             fields,
             allow_save,
+            account,
             item_id,
             choose_login,
         } => {
             if choose_login && item_id.is_some() {
                 return Err(Fault::Invalid);
             }
-            let form = Form::new(caller, origin, title, fields, allow_save, item_id)?;
+            let form = Form::new(caller, origin, title, fields, allow_save, account, item_id)?;
             (Arc::new(form), choose_login)
         }
     };

@@ -28,8 +28,56 @@ fn form(kind: &str, allow_save: bool) -> Form {
         vec![input(kind)],
         allow_save,
         None,
+        None,
     )
     .expect("form")
+}
+
+fn proposing(account: &str, allow_save: bool, item_id: Option<String>) -> Result<Form, Fault> {
+    Form::new(
+        CALLER,
+        ORIGIN.into(),
+        "Sign in".into(),
+        vec![input("password")],
+        allow_save,
+        Some(account.into()),
+        item_id,
+    )
+}
+
+#[test]
+fn a_proposed_account_is_short_trimmed_text_and_never_names_an_item() {
+    let longest = "é".repeat(200);
+    for account in ["alex@example.com", "alex", "Alex Example", &longest] {
+        for allow_save in [false, true] {
+            let form = proposing(account, allow_save, None).expect("account");
+            assert_eq!(form.account.as_deref(), Some(account));
+        }
+        assert!(matches!(
+            proposing(account, false, Some("saved".into())),
+            Err(Fault::Invalid)
+        ));
+    }
+    let long = "a".repeat(201);
+    for account in ["", " ", " alex", "alex ", "alex\n", "al\u{7}ex", &long] {
+        assert!(matches!(
+            proposing(account, false, None),
+            Err(Fault::Invalid)
+        ));
+    }
+    let mut request = json!({
+        "op":"request", "origin":ORIGIN, "title":"Sign in",
+        "fields":[{"id":"login", "label":"Sign in", "kind":"password", "target":"login"}],
+        "account":"alex@example.com", "choose_login":true, "allow_save":true
+    });
+    assert!(matches!(
+        serde_json::from_value(request.clone()),
+        Ok(Action::Request { account: Some(account), .. }) if account == "alex@example.com"
+    ));
+    for account in [Value::Null, json!(1), json!(["alex@example.com"])] {
+        request["account"] = account;
+        assert!(serde_json::from_value::<Action>(request.clone()).is_err());
+    }
 }
 
 fn values() -> Values {
@@ -199,6 +247,7 @@ fn github_login_can_map_a_username_to_login_but_not_a_password_to_text() {
             ],
             true,
             None,
+            None,
         )
         .expect("login");
         let bound = bind(
@@ -226,6 +275,7 @@ fn model_cannot_supply_values_or_ambiguous_targets() {
             "Login".into(),
             vec![input("password"), second],
             false,
+            None,
             None
         ),
         Err(Fault::Invalid)
@@ -243,6 +293,7 @@ fn model_cannot_supply_values_or_ambiguous_targets() {
                 "Login".into(),
                 vec![input("password")],
                 false,
+                None,
                 None
             ),
             Err(Fault::Invalid)
@@ -300,6 +351,7 @@ fn live_choices_cannot_be_named_by_the_bot_or_replayed_on_another_card() {
                 "Sign in".into(),
                 vec![input("password")],
                 false,
+                None,
                 Some(id.into())
             ),
             Err(Fault::Invalid)
@@ -337,7 +389,7 @@ fn trust_comes_only_from_a_listed_login_that_is_already_automatic() {
     let form = form("password", false);
     let id = "0123456789abcdef0123456789abcdef";
     let choices = listed(other_item(id));
-    let selection = choices.select(5, id.into()).expect("listed");
+    let selection = choices.select(5, id.into(), true).expect("listed");
     let site = choices.trust(&selection, &form).expect("trust");
     assert!(site.matches_saved(&other_item(id)));
     assert!(matches!(
@@ -348,8 +400,27 @@ fn trust_comes_only_from_a_listed_login_that_is_already_automatic() {
     let mut ask = other_item(id);
     ask.approval = "ask".into();
     let choices = listed(ask);
-    let selection = choices.select(5, id.into()).expect("one-time use");
+    let selection = choices.select(5, id.into(), true).expect("one-time use");
     assert!(choices.trust(&selection, &form).is_err());
+}
+
+#[test]
+fn a_proposal_names_a_trusted_login_only_by_its_whole_account_or_name() {
+    let mut item = other_item("0123456789abcdef0123456789abcdef");
+    item.name = "Example · Alex@example.com".into();
+    let site = Site::saved(&item, CALLER.bot, ORIGIN).expect("trust");
+    for (account, same) in [
+        ("alex@EXAMPLE.com", true),
+        ("example · alex@example.com", true),
+        ("Example", false),
+        ("example.com", false),
+        ("lex@example.com", false),
+        ("sam@example.com", false),
+    ] {
+        let form = proposing(account, false, None).expect("account");
+        assert_eq!(form.proposes(&site), same, "{account}");
+    }
+    assert!(form("password", false).proposes(&site));
 }
 
 #[test]
@@ -368,8 +439,8 @@ fn trusted_use_needs_a_complete_list_with_the_same_automatic_revision() {
     let site = Site::saved(&other_item(id), CALLER.bot, ORIGIN).expect("trust");
     let choose = |saved, unavailable, bound: &FormBinding| {
         let live = vault::Logins {
-            entries: vec![],
             unavailable,
+            ..Default::default()
         };
         form.trusted_login(&site, saved, live, bound)
     };
@@ -390,14 +461,20 @@ fn trusted_use_needs_a_complete_list_with_the_same_automatic_revision() {
 #[test]
 fn only_the_listing_device_can_approve_the_issued_saved_revision_at_its_original_origin() {
     let listed = listed(other_item("other"));
-    for (device, id) in [(CALLER.device, "other"), (5, "exact"), (5, "op:other-card")] {
+    for (device, id, other_site) in [
+        (CALLER.device, "other", true),
+        (5, "other", false),
+        (5, "exact", true),
+        (5, "op:other-card", true),
+        (5, "op:other-card", false),
+    ] {
         assert!(matches!(
-            listed.select(device, id.into()),
+            listed.select(device, id.into(), other_site),
             Err(Fault::Invalid)
         ));
     }
     assert!(matches!(
-        listed.select(5, "other".into()),
+        listed.select(5, "other".into(), true),
         Ok(Selection::OtherSaved { id, origin })
             if id == "other" && origin == "https://accounts.example.com"
     ));
