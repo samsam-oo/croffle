@@ -400,7 +400,7 @@ async fn a_blocked_page_ends_with_what_to_do_and_asks_for_nothing() {
             assert_eq!(answer["status"], "needs_user");
             let next = answer["next"].as_str().expect("what to do");
             assert!(
-                next.starts_with("Sign-in blocked, from croffle: "),
+                next.starts_with("Sign-in blocked, from Croffle: "),
                 "{next}"
             );
             assert!(page.starts_with(&blocked), "{page}");

@@ -934,7 +934,7 @@ fn named(node: i64, window: Window) -> String {
 
 /// Adds the engine's own `note` after the node's `text`.
 pub(super) fn remind(text: &mut String, note: &str) {
-    text.push_str("\n\n[croffle] ");
+    text.push_str("\n\n[Croffle] ");
     text.push_str(note);
 }
 
@@ -1154,7 +1154,7 @@ mod tests {
         assert!(
             answer
                 .text
-                .starts_with("error: action failed\n\n[croffle] ")
+                .starts_with("error: action failed\n\n[Croffle] ")
         );
         assert!(turn.refuses(1, TYPE) && turn.refuses(1, CLICK) && turn.refuses(1, PLAIN));
 
@@ -1196,7 +1196,7 @@ mod tests {
         assert!(
             again
                 .text
-                .starts_with(&format!("two\n\n[croffle] {UNCHANGED}"))
+                .starts_with(&format!("two\n\n[Croffle] {UNCHANGED}"))
         );
         assert!(!turn.refuses(1, CLICK), "the turn has these pixels");
 
@@ -1281,7 +1281,7 @@ mod tests {
         assert_eq!(focus.screenshot(0), Err(Fault::Conflict));
 
         let desktop = captured(&focus, SHOT, 40, "image/png", PNG);
-        assert!(desktop.text.starts_with("{}\n\n[croffle] "));
+        assert!(desktop.text.starts_with("{}\n\n[Croffle] "));
         assert_eq!(
             offered(&desktop),
             json!({ "name": "screen.png", "screenshot": 40 })
@@ -1783,7 +1783,7 @@ mod tests {
         assert!(turn.refuses_browser(Relies::Refs));
 
         let tabs = turn.browsed("tabs", "tabs").text;
-        assert!(tabs.starts_with("tabs\n\n[croffle] ") && tabs.contains("index 3"));
+        assert!(tabs.starts_with("tabs\n\n[Croffle] ") && tabs.contains("index 3"));
         assert!(!tabs.contains("secret"), "{tabs}");
         assert_eq!(turn.browsed("tabs", "tabs").text, "tabs", "said once");
     }

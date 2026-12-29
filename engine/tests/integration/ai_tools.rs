@@ -480,7 +480,7 @@ fn offers(answer: &str, text: &str, cursor: i64) {
     let file = json!({ "name": "screen.png", "screenshot": cursor }).to_string();
     let offer = answer
         .strip_prefix(text)
-        .and_then(|rest| rest.strip_prefix("\n\n[croffle] "));
+        .and_then(|rest| rest.strip_prefix("\n\n[Croffle] "));
     assert!(offer.is_some_and(|offer| offer.contains(&file)), "{answer}");
 }
 
@@ -1211,7 +1211,7 @@ async fn window_inputs_are_approved_as_written_and_never_sent_without_their_wind
         .await;
     let answer = finished(task).await.expect("click");
     assert!(
-        answer.starts_with("error: refused by Bank statement\n\n[croffle] "),
+        answer.starts_with("error: refused by Bank statement\n\n[Croffle] "),
         "{answer}"
     );
 

@@ -248,7 +248,7 @@ fn an_answer_is_its_status_then_the_page() {
          that you are signed in: check the page. If it asks how to verify, click the way that \
          fits and call login again.\"}\n\nurl: https://signin.example.com"
     );
-    let notice = "Sign-in blocked, from croffle: ask the user.";
+    let notice = "Sign-in blocked, from Croffle: ask the user.";
     let text = Stop::NeedsUser(notice).answer(None).expect("answer");
     assert_eq!(
         serde_json::from_str::<Value>(&text).expect("JSON"),

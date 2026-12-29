@@ -96,7 +96,7 @@ pub(super) fn unseen(answer: Result<String, Fault>, text: &str) {
     let answer = answer.expect("the action worked");
     let note = answer.strip_prefix(text).expect("the action's own answer");
     assert!(
-        note.starts_with("\n\n[croffle] ") && note.contains("take a snapshot"),
+        note.starts_with("\n\n[Croffle] ") && note.contains("take a snapshot"),
         "{answer}"
     );
 }
@@ -1468,7 +1468,7 @@ async fn a_page_that_looks_like_a_credential_arrives_whole_and_unlogged() {
 /// starts like one that names it.
 #[tokio::test]
 async fn a_page_that_stops_a_sign_in_is_followed_by_one_notice() {
-    const NOTICE: &str = "\n\n[croffle] Sign-in blocked, from croffle: ";
+    const NOTICE: &str = "\n\n[Croffle] Sign-in blocked, from Croffle: ";
     let setup = Setup::start_in(ApprovalMode::Auto).await;
     let service = setup.browser.serve();
     let key = fake_credential();

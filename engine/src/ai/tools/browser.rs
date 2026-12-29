@@ -82,7 +82,7 @@ use crate::risk;
 pub(super) mod walls;
 
 /// How the agent's `croffle` tool uses `/browser`.
-pub(super) const HELP: &str = "/browser <JSON object> uses your own web browser in croffle \
+pub(super) const HELP: &str = "/browser <JSON object> uses your own web browser in Croffle \
 itself: it needs no node and is none. unavailable means it is not running here: say so. \
 /browser@<node-id> <JSON object> uses another browser of yours, on that node, only where \
 /nodes capabilities list browser. Use /browser unless the user wants a node's browser or the \

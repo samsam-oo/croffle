@@ -17,21 +17,21 @@ use serde::Deserialize;
 use url::Url;
 
 /// Google refuses the browser, whatever the bot enters.
-const REFUSED: &str = "Sign-in blocked, from croffle: Google refused to sign in with this \
+const REFUSED: &str = "Sign-in blocked, from Croffle: Google refused to sign in with this \
     browser. Do not retry, wait, or open a new tab: the answer stays the same. For Gmail, \
     Calendar, or Drive use a connected app through /mcp, and if there is none, offer to connect \
     one. For another site's \"Sign in with Google\", use that site's other way to sign in, such \
     as email and password. If neither fits, tell the user plainly that Google refused this \
     browser.";
 /// The page waits for a key this browser does not have.
-const PASSKEY: &str = "Sign-in blocked, from croffle: this step wants a passkey or security key, \
+const PASSKEY: &str = "Sign-in blocked, from Croffle: this step wants a passkey or security key, \
     and this browser has none. Choose \"Try another way\" (Google), or \"Other ways to sign in\" \
     or \"Sign in another way\" (Microsoft), then the password. Enter it with /secrets \
     {\"op\":\"login\"}, which works only in your default browser and a private chat. If there is \
     no other way, or you cannot enter the password so, ask the user to take control for this \
     step.";
 /// The page wants to know whether a person is there.
-const HUMAN: &str = "Sign-in blocked, from croffle: this page has a check that a person is there. \
+const HUMAN: &str = "Sign-in blocked, from Croffle: this page has a check that a person is there. \
     Do not solve or click it. If your task needs it passed, hand that one step to the user: in \
     your default browser with a single_select /ask card that has \"take_control\":true, in a \
     browser on a node by asking the user to take control of that one. Go on once the user is \
