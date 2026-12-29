@@ -3076,6 +3076,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   question: the newest unread one, otherwise
   the newest still pending (proposed
   [0184](docs/adr/0184-inbox-ideas-and-chat-blockers.md)).
+- **Read chats on every device** (owner direction, 2026-12-29; details drafted
+  in proposed [0287](docs/adr/0287-chats-read-on-one-device-are-read-on-all.md)):
+  reading a chat or shared room on one device clears its unread count in the
+  chat lists, folders and running app icons of the account's other devices.
+  Other members of a shared room aren't told. A new page still starts at
+  zero, and a closed app keeps its icon count and alerts until it is opened.
+  Update the engine first; an older web page just doesn't share. Not tried on
+  a real iPhone and Mac.
 - Notifications (owner direction, 2026-12-23; proposed
   [0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md),
   [0130](docs/adr/0130-notification-previews-and-opening-the-chat.md) and

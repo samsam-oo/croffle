@@ -2851,6 +2851,13 @@ requester's confirmation can create an item or alert for the bot owner.
 That request can count as pending even though the conversation never
 appears among the owner's chats or unread messages.
 
+`POST /api/chat/read` ([ADR 0287](adr/0287-chats-read-on-one-device-are-read-on-all.md),
+proposed) lets an active paired device record how far a chat or shared room
+of its own account was read. The `chat_read` event shows the account's
+devices which device read which chat and when. It has no message text, stays
+out of history and the AI's context, and is not sent to other members of a
+shared room or their engines.
+
 ## Notifications
 
 [ADR 0127](adr/0127-notifications-on-mac-iphone-and-web.md),

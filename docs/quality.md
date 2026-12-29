@@ -1254,6 +1254,10 @@ cannot establish what the icon shows. On Android 7 expect alerts only.
    allow badges. Compare the icon with Chats for direct, group and shared
    messages. Include pinned chats once; exclude archived and inaccessible
    chats, initial history and this device's own messages. Read down to zero.
+   For proposed [ADR 0287](adr/0287-chats-read-on-one-device-are-read-on-all.md),
+   read a chat and a shared room on a second device: the count and the icon of
+   the running app clear, a later message stays unread, and a phone that slept
+   meanwhile catches up when it is opened.
 2. With the page asleep and again with the app closed, deliver an
    authenticated reply push. Check that it increases the estimate, unlike
    a question, approval, generic alert or tampered push. Resume and check
