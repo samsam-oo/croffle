@@ -11,9 +11,9 @@
 //! threads, and direct messages look alike, so a connection open to all
 //! rooms also asks what a channel is before it writes there.
 //!
-//! What other bots and webhooks post, embeds included, and edits are read
-//! only where the rules say so. An edit that Discord reports in part is read
-//! again as a whole.
+//! What other bots and webhooks post, embeds and components included, and
+//! edits are read only where the rules say so. An edit that Discord reports
+//! in part is read again as a whole.
 //!
 //! [`registry`]: crate::channels::registry
 
@@ -68,6 +68,8 @@ const UNTITLED: &str = "대화";
 const DIRECT: u64 = 1;
 /// The types of what a bot answers to a command, beside [`TEXT_TYPES`].
 const COMMAND_TYPES: [u64; 2] = [20, 23];
+/// The flag of a message that consists of components alone.
+const COMPONENTS_V2: u64 = 1 << 15;
 /// What an edit event has unless it holds only a part of the message.
 const WHOLE: [&str; 6] = [
     "author",
@@ -253,14 +255,18 @@ impl<'a> Intake<'a> {
         let (Some(id), Some(channel)) = (id(&data["id"]), id(&data["channel_id"])) else {
             return Ok(None);
         };
-        // Without either, nothing that is read here changed.
-        let changed = ["content", "embeds"]
+        // Without any, nothing that is read here changed.
+        let changed = ["content", "embeds", "components"]
             .iter()
             .any(|key| data.get(key).is_some());
         if !changed || !self.any(|rules| rules.read_edits) {
             return Ok(None);
         }
-        let whole = WHOLE.iter().all(|key| !data[*key].is_null());
+        let composed = data["flags"]
+            .as_u64()
+            .is_some_and(|flags| flags & COMPONENTS_V2 != 0);
+        let whole = WHOLE.iter().all(|key| !data[*key].is_null())
+            && (!composed || !data["components"].is_null());
         if whole && !data["guild_id"].is_null() {
             return self.read(data, true).await;
         }
@@ -476,7 +482,7 @@ struct Post<'a> {
     id: &'a str,
     author: &'a str,
     content: &'a str,
-    /// The content and, of a bot or webhook, its embeds.
+    /// The content and, of a bot or webhook, its embeds and components.
     text: Cow<'a, str>,
     /// Bytes of provider-authored text before file metadata was appended.
     trigger_bytes: Option<usize>,
@@ -512,7 +518,7 @@ impl<'a> Post<'a> {
             return None;
         }
         let source = if automated {
-            with_embeds(content, &data["embeds"])
+            with_rich(content, data)
         } else {
             Cow::Borrowed(content)
         };
@@ -587,9 +593,9 @@ fn with_files<'a>(text: Cow<'a, str>, attachments: &Value) -> Cow<'a, str> {
     Cow::Owned(out)
 }
 
-/// `content` followed by the text of the `embeds` its author wrote, one part
-/// per line; link previews are left out.
-fn with_embeds<'a>(content: &'a str, embeds: &Value) -> Cow<'a, str> {
+/// `content` followed by the text of the embeds and components in `data`
+/// that its author wrote, one part per line; link previews are left out.
+fn with_rich<'a>(content: &'a str, data: &Value) -> Cow<'a, str> {
     let mut text = Cow::Borrowed(content);
     let mut add = |part: &str| {
         let part = part.trim();
@@ -602,7 +608,8 @@ fn with_embeds<'a>(content: &'a str, embeds: &Value) -> Cow<'a, str> {
         }
     };
     let written = |embed: &&Value| embed["type"].is_null() || embed["type"] == "rich";
-    for embed in embeds.as_array().into_iter().flatten().filter(written) {
+    let embeds = data["embeds"].as_array().into_iter().flatten();
+    for embed in embeds.filter(written) {
         for part in [
             &embed["author"]["name"],
             &embed["title"],
@@ -618,7 +625,23 @@ fn with_embeds<'a>(content: &'a str, embeds: &Value) -> Cow<'a, str> {
         }
         add(embed["footer"]["text"].as_str().unwrap_or_default());
     }
+    displayed(&data["components"], &mut add);
     text
+}
+
+/// Hands `add` the text shown in `components`, also in nested ones, and what
+/// describes the parts of a gallery or a list to unfold: no buttons or menus.
+fn displayed(components: &Value, add: &mut dyn FnMut(&str)) {
+    for component in components.as_array().into_iter().flatten() {
+        add(component["content"].as_str().unwrap_or_default());
+        displayed(&component["components"], add);
+        for item in component["items"].as_array().into_iter().flatten() {
+            for key in ["label", "description"] {
+                add(item[key].as_str().unwrap_or_default());
+            }
+            displayed(&item["components"], add);
+        }
+    }
 }
 
 fn id(value: &Value) -> Option<&str> {
@@ -1463,6 +1486,56 @@ pub(super) mod tests {
             assert!(heard.expect("ignored").is_none(), "{ignored}");
         }
         assert!(mock.take().is_empty());
+    }
+
+    #[tokio::test]
+    async fn components_are_read_as_their_text_like_embeds() {
+        let (mock, api) = mock().await;
+        let link = linked(&api).await;
+        let mut c = connection();
+        c.config.users.push("55".to_owned());
+        let shown = |text: &str| {
+            json!([
+                {"type": 10, "content": text},
+                {"type": 17, "components": [
+                    {"type": 9, "components": [{"type": 10, "content": "x is undefined <@900>"}],
+                     "accessory": {"type": 2, "style": 5, "label": "Open", "url": "https://a.example"}},
+                    {"type": 14},
+                    {"type": 12, "items": [{"media": {"url": "https://a.example/b"}, "description": "A graph"}]},
+                    {"type": 24, "items": [{"label": "Trace", "components": [{"type": 10, "content": "main"}]}]},
+                    {"type": 1, "components": [{"type": 2, "custom_id": "a", "label": "Resolve"}]},
+                ]},
+            ])
+        };
+        let message = |author: Value| {
+            event(json!({
+                "content": "", "embeds": [], "flags": COMPONENTS_V2, "author": author,
+                "components": shown("## TypeError"),
+            }))
+        };
+        let bot = message(json!({"id": "55", "bot": true}));
+        let intake = Intake::new(&link, &c);
+        assert!(intake.incoming(&bot).await.expect("rules").is_none());
+
+        c.config.rules.read_bots = true;
+        c.config.rules.read_edits = true;
+        let intake = Intake::new(&link, &c);
+        let heard = intake.incoming(&bot).await.expect("lookup");
+        let heard = heard.expect("message");
+        let rest = "x is undefined <@900>\nA graph\nTrace\nmain";
+        assert_eq!(heard.text, format!("## TypeError\n{rest}"));
+        assert!(heard.bot && !heard.mentioned);
+        let person = message(json!({"id": USER}));
+        assert!(intake.incoming(&person).await.expect("person").is_none());
+
+        // An edit that leaves the components out is read again as a whole.
+        let mut stored = bot.clone();
+        stored["components"] = shown("## Resolved");
+        mock.answer("GET /channels/100/messages/200", 200, stored);
+        let mut part = bot;
+        part["components"] = Value::Null;
+        let edited = intake.edited(&part).await.expect("lookup").expect("edit");
+        assert_eq!(edited.text, format!("## Resolved\n{rest}"));
     }
 
     #[tokio::test]

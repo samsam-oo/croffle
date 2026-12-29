@@ -730,12 +730,28 @@ mod tests {
             ],
         });
         let own = json!({"webhook_id": "57", "application_id": BOT, "author": {"id": "57"}});
-        let found = json!([said(ROOM, 202, "57", own), said(ROOM, 201, "56", alert)]);
-        list(&mock, ROOM, "limit=3", found);
-        let page = read(&connection(), &api, room(ROOM), &query("history")).await;
+        // What the bot posted itself, as components.
+        let status = json!({
+            "content": "", "author": {"id": BOT, "bot": true}, "flags": 1 << 15,
+            "components": [{"type": 17, "components": [{"type": 10, "content": "All good"}]}],
+        });
+        let found = json!([
+            said(ROOM, 202, "57", own),
+            said(ROOM, 201, "56", alert),
+            said(ROOM, 200, BOT, status),
+        ]);
+        list(&mock, ROOM, "limit=4", found);
+        let mut q = query("history");
+        q.limit = 3;
+        let page = read(&connection(), &api, room(ROOM), &q).await;
         let page = page.expect("page");
-        assert_eq!(ids(&page), ["201"], "not a webhook of the bot itself");
-        let alert = &page.messages[0];
+        assert_eq!(
+            ids(&page),
+            ["200", "201"],
+            "not a webhook of the bot itself"
+        );
+        assert_eq!(page.messages[0].text, "All good");
+        let alert = &page.messages[1];
         assert_eq!(alert.text, "TypeError\nSHOP-1");
         assert!(alert.webhook && !alert.bot);
     }
