@@ -1,6 +1,7 @@
 # 0151 — Built-in guides for Discord and Slack answers
 
 - Status: proposed
+- Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): `manage` replaces `channel-setup`.
 - Date: 2026-12-24
 - Deciders: project owner
 - User direction, 2026-12-24: answers in Discord and Slack should also stop

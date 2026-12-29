@@ -1,6 +1,7 @@
 # 0237 — Vault and secure forms
 
 - Status: proposed
+- Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): also in Discord and Slack, without a form.
 - Date: 2026-12-28
 - Deciders: project owner (pending review)
 - Owner direction: support Vault with the user's PC off, never sync or

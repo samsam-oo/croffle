@@ -1,6 +1,7 @@
 # 0115 — Read older Discord and Slack messages
 
 - Status: proposed
+- Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): an answer may name another channel.
 - Date: 2026-12-22
 - Deciders: project owner
 - Owner direction, 2026-12-22 (summarized from Korean): the AI has to be

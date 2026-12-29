@@ -1,6 +1,7 @@
 # 0129 — Open memory and full context by default for new Discord and Slack connections
 
 - Status: proposed
+- Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): which app actions an answer to a person has.
 - Date: 2026-12-23
 - Deciders: project owner
 - Supersedes in part: [0097](0097-open-defaults-and-live-context-in-channels.md), its memory scope, no-tool answer boundary, and unchanged-existing-connections rule; [0089](0089-change-the-answering-bot-and-opt-in-memory-in-channels.md), its memory/profile scope defaults and unchanged-existing-connection rule. Other parts remain unchanged.

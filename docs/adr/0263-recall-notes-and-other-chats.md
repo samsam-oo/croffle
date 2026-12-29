@@ -1,6 +1,7 @@
 # 0263 — Recall notes and other chats
 
 - Status: proposed
+- Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): `recall` also in Discord and Slack answers.
 - Date: 2026-12-28
 - Deciders: project owner (details pending)
 - Owner direction, 2026-12-28: improve memory in the manner of

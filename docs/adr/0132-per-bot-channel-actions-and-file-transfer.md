@@ -1,6 +1,7 @@
 # 0132 — Per-bot channel actions and file transfer
 
 - Status: proposed
+- Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): an answer may name another channel.
 - Date: 2026-12-24
 - Deciders: project owner
 - Drafted for this change and not approved by the owner: permission node names,

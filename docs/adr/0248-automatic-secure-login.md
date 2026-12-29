@@ -1,6 +1,7 @@
 # 0248 — Automatic secure login
 
 - Status: proposed
+- Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): also in Discord and Slack answers.
 - Date: 2026-12-28
 - Deciders: project owner (details pending review)
 - Owner direction: don't ask permission to use a single matching login

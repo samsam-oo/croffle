@@ -1,6 +1,7 @@
 # 0140 — MCP approvals of their own, setup from Discord and Slack, and alerts for approvals
 
 - Status: proposed
+- Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): item 4, more than two requests and the notice.
 - MCP setup default superseded by [0252](0252-bot-access-defaults.md)
   (proposed): Auto without a saved policy.
 - Amended in part by [0241](0241-approval-mode-for-all-nine-categories.md)
