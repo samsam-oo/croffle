@@ -37,6 +37,11 @@
 //!   either. Even on Auto
 //!   an active device must approve the exact question and both identities.
 //!   Only the public reply or offer is returned, never as an instruction.
+//!   A guest, a bot that answers one message in a chat it is no part of, may
+//!   use none of what needs a chat of its own or comes back to one: neither
+//!   that, `/thread`, `/secrets`, nor any `/bots` and `/notify` request, nor a
+//!   `/schedule` one that changes anything, all [`Fault::Forbidden`] before
+//!   anyone is asked.
 //! - `/browser` with a JSON action, the turn's bot's own browser in the
 //!   engine's default browser service, or `/browser@<node-id>`, its own
 //!   browser on that node (see [`browser`]), decided by the policy's
@@ -653,6 +658,25 @@ async fn private_app(context: &Context<'_>) -> Result<(), Fault> {
     }
 }
 
+/// `Forbidden` for a guest: a bot that answers a message in a chat it is no
+/// part of. What starts on its own later, or comes back to the chat, would
+/// find the bot gone from it.
+async fn resident(context: &Context<'_>) -> Result<(), Fault> {
+    let resident: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.sessions \
+         WHERE id = $1 AND (bot_id = $2 OR $2 = ANY (members)))",
+    )
+    .bind(context.session)
+    .bind(context.bot)
+    .fetch_one(context.pool)
+    .await?;
+    if resident {
+        Ok(())
+    } else {
+        Err(Fault::Forbidden)
+    }
+}
+
 /// Only known operation names may reach the event log. The turn supplies
 /// the identity and scope, never fields supplied by the model.
 async fn structured(
@@ -724,6 +748,14 @@ async fn structured(
     auth.check(context.device, Kind::Device).await?;
     if verb == "/friends" || (verb == "/history" && op == "recall") {
         private_app(context).await?;
+    }
+    if matches!(
+        (verb, op),
+        ("/bots" | "/notify", _) | ("/schedule", "create" | "cancel" | "upgrade")
+    ) && let Err(fault) = resident(context).await
+    {
+        refused(context, &format!("{verb} {op}"), fault).await?;
+        return Err(fault);
     }
     if verb == "/doc" {
         if let Some(name) = request.get("bot_name") {
@@ -1221,8 +1253,8 @@ pub async fn expire(
     turn: i64,
 ) -> Result<(), Fault> {
     asking::end(tx, session, turn, asking::INTERRUPTED).await?;
-    // Named for the bot that asked, as its `approval_requested` event is: in
-    // a group, the member whose turn it was.
+    // Named for the bot that asked, as its `approval_requested` event is: the
+    // member or guest whose turn it was.
     let closed: Vec<Closed> = sqlx::query_as(
         "UPDATE croffle.approvals a \
          SET state = 'denied', decided_by = a.requested_by, decided_at = now() \
@@ -1340,10 +1372,10 @@ pub(super) async fn running<'e>(
 
 /// `Ok` while `turn` is a running turn of `session` (its `ai_turn` or one
 /// of its `parallel_turns`), the session's batch is not cancelled, and its
-/// lease is live; run by `bot`: in a direct chat the chat's bot; in a group
-/// chat a current member that the turn's `ai_started` event names, so no
-/// other member, nor a removed one, acts in it, also while siblings of the
-/// batch run. `Conflict` otherwise. Inside a transaction the session row
+/// lease is live; run by `bot`: the one its `ai_started` event names, the
+/// chat's own bot, a member, or a guest the message named, so no other bot
+/// acts in it, also while siblings of the batch run. `Conflict` otherwise.
+/// Inside a transaction the session row
 /// stays share-locked, so a cancellation commits either before the check or
 /// after the writes.
 pub(crate) async fn turn_runs<'e>(
@@ -1356,10 +1388,9 @@ pub(crate) async fn turn_runs<'e>(
         "SELECT 1 FROM croffle.sessions s \
          WHERE s.id = $1 AND (s.ai_turn = $3 OR $3 = ANY (s.parallel_turns)) \
            AND NOT s.cancel_requested AND s.lease_expires > now() \
-           AND CASE WHEN cardinality(s.members) = 0 THEN s.bot_id = $2 \
-               ELSE $2 = ANY (s.members) AND EXISTS (SELECT 1 FROM croffle.events t \
-                   WHERE t.cursor = $3 AND t.session_id = s.id AND t.kind = 'ai_started' \
-                     AND t.bot_id = $2) END \
+           AND EXISTS (SELECT 1 FROM croffle.events t \
+               WHERE t.cursor = $3 AND t.session_id = s.id AND t.kind = 'ai_started' \
+                 AND t.bot_id = $2) \
          FOR SHARE OF s",
     )
     .bind(session)

@@ -204,7 +204,13 @@ async fn remembered_answers_reach_only_direct_app_chats_of_their_bot() {
         (app, false),
         (i64::MAX, false),
     ] {
-        assert_eq!(eligible(pool, session).await, Ok(allowed), "{session}");
+        // The members of a group may keep an answer, but none is quoted there.
+        let shared = session == group;
+        let own = eligible(pool, engine.bot, session).await;
+        assert_eq!(own, Ok(allowed || shared), "{session}");
+        // Anywhere else another bot answers only as a guest.
+        let other = eligible(pool, other_bot, session).await;
+        assert_eq!(other, Ok(shared), "{session}");
         let expected = if allowed {
             vec![json!("PDF")]
         } else {
