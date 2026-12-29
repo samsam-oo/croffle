@@ -5190,12 +5190,12 @@ describe("dropping chats before the engine answers", () => {
       );
     const chat = (id: number) =>
       screen.getByRole("button", {
-        name: new RegExp(`^Chat ${String(id)},`, "u"),
+        name: new RegExp(`,\\s*Chat ${String(id)}$`, "u"),
       });
     const inFolder = () =>
       within(
         screen.getByRole("group", { name: "Folder 5 contents" }),
-      ).queryByRole("button", { name: /^Chat 9,/u });
+      ).queryByRole("button", { name: /,\s*Chat 9$/u });
 
     serve("c4 f5 c9/5");
     vi.mocked(loadKey).mockResolvedValue(KEY);
