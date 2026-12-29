@@ -5,6 +5,7 @@ import type { SharedThread } from "../people/threads";
 import {
   archiveIndex,
   explore,
+  folderFaces,
   isUnusedPrimary,
   itemKey,
   keyItem,
@@ -353,6 +354,41 @@ describe("shared rooms", () => {
     order: [first, { kind: "folder", id: 3 }, { kind: "chat", id: 1 }, second],
   };
   const filed = explore(nested, bots, new Map(), threads);
+
+  it("shows a folder's first three bots, each once, at any depth", () => {
+    const shared = [
+      // The user's own bot, also in a chat here, and one of someone else.
+      {
+        ...thread("group-a"),
+        bots: ["Inbox", "Maple"],
+        botIds: [2, undefined],
+      },
+      thread("group-b"),
+    ];
+    const keys = (rooms: readonly SharedThread[], id: number) =>
+      folderFaces(explore(nested, bots, new Map(), rooms), names, id).map(
+        ({ key }) => key,
+      );
+    expect(keys(shared, 1)).toEqual(["b:2", "n:Maple", "b:1"]);
+    expect(keys([], 1)).toEqual(["b:1"]);
+    expect(keys(shared, 3)).toEqual([]);
+  });
+
+  it("shows a shared room without a bot by its first person", () => {
+    const room = {
+      ...thread("group-a"),
+      peers: [
+        { id: "r1", name: "Robin", avatar: "" },
+        { id: "k1", name: "Kim", avatar: "" },
+      ],
+    };
+    expect(
+      folderFaces(explore(nested, bots, new Map(), [room]), names, 2),
+    ).toEqual([
+      { key: "p:r1", name: "Robin", avatar: "" },
+      { key: "b:1", name: "Research", botId: 1 },
+    ]);
+  });
 
   it("keeps the mixed sibling order in subfolders and hides archived branches", () => {
     expect(filed.items("loose")).toEqual([parent]);

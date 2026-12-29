@@ -1749,22 +1749,25 @@ longer than the 10 seconds of `/run`.
 A schedule made with this tool belongs to the turn's own chat and is
 either a **reminder**, whose text is a note that later wakes the bot
 there for a [check-back](#delivery) turn, or a **prompt**, whose text
-later starts a normal AI turn there. Schedules are stored in
-`croffle.schedules` (migrations `0024`, `0025`, `0062`, `0069`, and `0128`), active
+later starts a normal AI turn there or, with `new_chat`, in a
+[new chat for each run](#a-new-chat-for-each-run). Schedules are stored in
+`croffle.schedules` (migrations `0024`, `0025`, `0062`, `0069`, `0128`, and
+`0143`), active
 ones only: a schedule that ends or is cancelled is deleted. A schedule
-answer is `{id,kind,text,at,zone,repeat,every_seconds,wake}`: `at` is the
+answer is `{id,kind,text,at,zone,repeat,every_seconds,wake,new_chat}`: `at` is the
 next due time as local wall time `YYYY-MM-DDTHH:MM:SS` (no offset) in
 `zone`, `every_seconds` is `null` unless `repeat` is `interval`, a schedule
 with `repeat` `cron` also has `cron`, its expression as given, and `wake` is
 `true` for a prompt and a waking reminder and `false` only for a
 reminder created before `0025`
 ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md)),
-which still posts its text without AI until it is upgraded.
+which still posts its text without AI until it is upgraded. `new_chat` is
+always there, `true` only for a prompt that opens a chat for each run.
 
 | `op` | Fields | Answer |
 |---|---|---|
 | `now` | optional `zone` | `{"now","zone"}`, `now` the local wall time to the second |
-| `create` | `kind` (`reminder` or `prompt`), `text` (1 to 2048 bytes, not blank), `at` or `after_seconds` (1 to 31536000), optional `zone`, `repeat`, `every_seconds`; or, with `repeat` `cron`, `cron` and optional `zone` instead | the schedule, at once in auto mode or after the user's approval in manual mode |
+| `create` | `kind` (`reminder` or `prompt`), `text` (1 to 2048 bytes, not blank), `at` or `after_seconds` (1 to 31536000), optional `zone`, `repeat`, `every_seconds`; or, with `repeat` `cron`, `cron` and optional `zone` instead; for a prompt optional `new_chat` (`false` by default) | the schedule, at once in auto mode or after the user's approval in manual mode |
 | `list` | optional `limit` (1 to 10, 10 by default), `offset` | `{"schedules":[…],"next"}`, soonest first |
 | `upgrade` | `id` of a reminder with `wake` `false` | the schedule with `wake` `true`, at once in auto mode or after the user's approval in manual mode |
 | `cancel` | `id` | `{"id","cancelled":true}` |
@@ -1797,7 +1800,8 @@ which still posts its text without AI until it is upgraded.
   `ok` or an `error` fault code.
 - **Create** with the bot's "Schedules" approval at Manual waits for an approval
   in the app bound to the turn, whose
-  text names the kind and what it will do, the exact text and its byte
+  text names the kind and what it will do, in this chat or in a new chat
+  opened for each run, the exact text and its byte
   length, `at` or `after` seconds, the zone, and the repeat rule (for
   `cron` the expression). The
   agent is told to create only on the user's explicit request. A time
@@ -1831,7 +1835,8 @@ which still posts its text without AI until it is upgraded.
   denial is `forbidden`. Manual mode logs a `result`
   `schedule <id> upgraded` with the approval ID.
 - **Cancel** needs no approval; an ID that is not an active schedule of
-  this chat is `invalid`. It stops later occurrences only; a running
+  this chat, or the one that [opened it](#a-new-chat-for-each-run), is
+  `invalid`. It stops later occurrences only; a running
   scheduled turn is stopped with the usual Stop.
 - **Automatic turns** (scheduled prompts, check-backs, turns after a
   [background command](#agent-tool-job), and those of
@@ -1845,6 +1850,40 @@ which still posts its text without AI until it is upgraded.
 - **Guests.** A [guest](security.md#guest-bots) may use `now` and `list`;
   `create`, `upgrade` and `cancel` are `forbidden`. Ask the chat's own bot, or
   the guest in its own chat.
+
+#### A new chat for each run
+
+By default a schedule runs in the chat it was made in, its home chat. A
+prompt with `new_chat` `true` opens a new chat for every run instead, also
+when it runs only once ([ADR 0329](adr/0329-schedules-in-a-new-chat.md),
+proposed). Ask for it, for example "every morning at 9, sum up the news in a
+new chat".
+
+```json
+{"op":"create","kind":"prompt","text":"Find today's main tech news and sum it up in five lines with sources.","at":"2027-01-04T09:00:00","zone":"Asia/Seoul","repeat":"daily","new_chat":true}
+```
+
+- **The chat** has the home chat's bots and folder. If that folder or one
+  around it is archived, the chat is at the top level. Its title is the start
+  of the prompt and the local time the run was due, such as
+  "Sum up the news · 01-04 09:00". Afterwards it is a chat like any other:
+  write in it, rename, move or archive it.
+- **The home chat** gets no event and stays archived if it was. It may be busy.
+- **What the bot sees.** The prompt, a note that the chat was opened for this
+  run, and its usual memory, but no message of the home chat. So the text has
+  to say everything the run needs.
+- **One run at a time.** While the last run still goes on, the next one waits.
+- **Limit.** Chats are not deleted, and a workspace lists at most 4096. With
+  fewer than 1024 places left, runs happen in the home chat, as without
+  `new_chat`.
+- **Manage it from a run's chat.** While the schedule repeats, `list` and
+  `cancel` in a chat it opened also cover this schedule, but no other of the
+  home chat. The home chat alone counts it towards its 64.
+- **Failures.** Only the last failed run waits for you in the Inbox: the next
+  run resolves the failure of the one before.
+- **Not possible** for a reminder (`invalid`), which checks back on its own
+  chat, and in the chat of a channel or a connected app (`forbidden`), as
+  such a run would have the rights of a private chat.
 
 #### When the work is over
 
@@ -1985,7 +2024,11 @@ engine stops right after, that occurrence is lost, not repeated.
   of, to remind them conversationally in its own words; nothing grants
   an extra permission. The turn of a repeating schedule, reminder or prompt,
   also reads the schedule's ID and how to cancel it once its work is over.
-- A **prompt** waits while its chat runs or holds a reply (it is not
+- A **prompt** with `new_chat` opens its [chat](#a-new-chat-for-each-run) in the
+  same transaction, announced by a `chat_tree` event, and starts there at
+  once, whatever its home chat is doing. If anything fails, no chat is left
+  and the occurrence stays due. The rest is as for any other prompt.
+- Any other **prompt** waits while its chat runs or holds a reply (it is not
   put in the follow-up queue and does not count toward its limit of 8)
   and is consumed only when its turn starts: a `scheduled` event with
   the text, then `ai_started` whose text is that event's cursor in
@@ -2006,7 +2049,7 @@ engine stops right after, that occurrence is lost, not repeated.
   time or, with `cron`, the next match of the expression: missed
   repetitions are skipped, not replayed, and do not drift.
 - **Archived chats.** Archiving a chat doesn't stop its schedules. When one
-  runs, the same transaction brings the chat back into the list, announced by
+  runs in it, the same transaction brings the chat back into the list, announced by
   a `chat_tree` event; from an archived folder it moves to the top level and
   the folder stays archived. An occurrence that doesn't run changes nothing
   ([ADR 0295](adr/0295-schedules-bring-archived-chats-back.md), proposed).
@@ -2023,7 +2066,9 @@ To check or stop schedules without the AI, an active device sends
 `{"session_id","op":"cancel","id"}` with `Authorization: Bearer <key>`
 (a node key gets `403`), under the JSON and `Origin` rules of
 `POST /api/documents` with a 1 KiB body limit. Answers have the tool's
-shapes, `wake` included; an unknown `session_id` or field is `invalid`
+shapes, `wake` and `new_chat` included, and in a chat that a repeating
+schedule opened they cover that schedule too; an unknown `session_id` or
+field is `invalid`
 (`400`), and the other faults map to their usual status codes. There is
 no `create` or `upgrade` here. Use `/schedule create` in chat. A paired
 device can also confirm a recurring prompt from a [Dream idea](#ideas).
@@ -3922,13 +3967,14 @@ takes a JSON object (up to 64 KiB) with `bot_id`, `idea` (exact text),
 |---|---|---|
 | Later | `later` | Hide for one hour, only with at least 75 minutes left. Does not extend the lifetime. |
 | Don’t suggest again | `dismiss` | Suppress the same text for this bot, ignoring case and spacing, including in future reviews. |
-| Create automation | `schedule` | Write `text` (AI prompt, 1 to 2048 bytes). Check `cron` ([five fields](#cron-expressions), initially 09:00 on weekdays) and `zone` (initially the bot's Dream zone), then choose "Confirm automation". |
+| Create automation | `schedule` | Write `text` (AI prompt, 1 to 2048 bytes). Check `cron` ([five fields](#cron-expressions), initially 09:00 on weekdays), `zone` (initially the bot's Dream zone) and "Runs in" (`new_chat`, optional: `false` for "Existing chat", the default, or `true` for "New chat each time"), then choose "Confirm automation". |
 | Save skill draft | `skill` | Supply `title` and `summary`, review the idea in `content` ([skill limits](#agent-tool-skill)), then choose "Save disabled draft". |
 
 Opening a form or cancelling creates nothing. The final schedule request
 **is the approval**, even with "Schedules" on Manual. It records the exact
-recurring prompt and timing for the confirming device in this bot's primary
-direct chat. Normal [delivery, tool approvals and revocation](#delivery)
+recurring prompt, timing and place for the confirming device. The schedule
+belongs to this bot's primary direct chat and runs there or, with `new_chat`
+`true`, in a [new chat for each run](#a-new-chat-for-each-run). Normal [delivery, tool approvals and revocation](#delivery)
 apply. Each run can cost a model call. The draft stays disabled even with
 "Turn on new skills"; enabling it is a separate action.
 

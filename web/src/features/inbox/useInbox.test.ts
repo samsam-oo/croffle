@@ -29,6 +29,10 @@ const reply: Item = {
   cursor: "42",
   room: null,
   target: null,
+  sender: { kind: "bot", id: "7", name: "Scout" },
+  chat: "Plans",
+  unread: 2,
+  action: null,
 };
 const failure: Item = {
   ...reply,
@@ -36,6 +40,15 @@ const failure: Item = {
   cursor: "43",
   kind: "failure",
   pending: true,
+};
+const approval: Item = {
+  ...reply,
+  id: "approval:2",
+  kind: "approval",
+  count: 1,
+  unread: 1,
+  pending: true,
+  target: "2",
 };
 const mention: Item = {
   ...reply,
@@ -45,7 +58,10 @@ const mention: Item = {
   cursor: null,
   room,
   target,
+  sender: { kind: "person", id: "ab".repeat(16), name: "Jo" },
 };
+
+const NO_CARDS: readonly string[] = [];
 
 function response(items: readonly unknown[], etag = '"feed"') {
   return Response.json({ items }, { headers: { ETag: etag } });
@@ -87,21 +103,53 @@ describe("Inbox", () => {
       [{ ...reply, at: 8_640_000_000_000_001 }],
       [{ ...reply, count: 0 }],
       [{ ...reply, pending: 1 }],
+      [{ ...reply, unread: 0 }],
+      [{ ...reply, unread: 3 }],
+      [{ ...reply, read: true }],
+      [{ ...reply, sender: { ...reply.sender, id: "ab".repeat(16) } }],
+      [{ ...reply, sender: { kind: "person", id: null, name: "Jo" } }],
+      [{ ...mention, sender: reply.sender }],
+      [{ ...mention, sender: { ...mention.sender, id: "7" } }],
+      // Nothing but a pending approval of a visible chat can be decided.
+      [{ ...reply, action: "/run date" }],
+      [{ ...approval, action: "/run date", session: "0" }],
+      [{ ...approval, action: "/run date", pending: false }],
+      [{ ...approval, action: "/run date", target: "x2" }],
     ]) {
       fetch.mockResolvedValueOnce(response(items));
       await expect(load(key, null)).rejects.toMatchObject({ code: "invalid" });
     }
-    const approval = {
-      ...reply,
-      id: "approval:2",
+    const hidden = {
+      ...approval,
       session: "0",
-      kind: "approval",
       cursor: "9223372036854775807",
-      pending: true,
-      target: "2",
+      sender: null,
+      chat: null,
     };
-    fetch.mockResolvedValueOnce(response([approval]));
-    expect((await load(key, null))?.items).toEqual([approval]);
+    const shown = { ...approval, action: "/run date" };
+    fetch.mockResolvedValueOnce(response([hidden]));
+    expect((await load(key, null))?.items).toEqual([hidden]);
+    fetch.mockResolvedValueOnce(response([shown]));
+    expect((await load(key, null))?.items).toEqual([shown]);
+  });
+
+  it("reads an engine that names neither sender, chat, unread count nor action", async () => {
+    // JSON leaves these out.
+    const older = {
+      ...reply,
+      sender: undefined,
+      chat: undefined,
+      unread: undefined,
+      action: undefined,
+    };
+    server().mockResolvedValueOnce(
+      response([older, { ...older, id: "reply:43", read: true }]),
+    );
+    const bare = { ...reply, sender: null, chat: null };
+    expect((await load(key, null))?.items).toEqual([
+      { ...bare, unread: 1 },
+      { ...bare, id: "reply:43", read: true, unread: 0 },
+    ]);
   });
 
   it("announces a new secure form without a chat or quick action, never a replay", async () => {
@@ -114,6 +162,9 @@ describe("Inbox", () => {
       session: null,
       cursor: null,
       count: 1,
+      sender: null,
+      chat: null,
+      unread: 1,
     };
     const earlier = { ...dispatch, id: "vault:1" };
     const fetch = server()
@@ -161,7 +212,9 @@ describe("Inbox", () => {
         const change = JSON.parse(init.body) as { read: string[] };
         writes.push(change);
         items = items.map((item) =>
-          change.read.includes(item.id) ? { ...item, read: true } : item,
+          change.read.includes(item.id)
+            ? { ...item, read: true, unread: 0 }
+            : item,
         );
         return Promise.resolve(Response.json({ ok: true }));
       }
@@ -196,6 +249,42 @@ describe("Inbox", () => {
     expect(result.current.items.at(-1)?.pending).toBe(true);
   });
 
+  it("reads the chat open beside the list, keeps new items quiet and checks for them often", async () => {
+    const alert = vi.fn();
+    const unsubscribe = subscribeInboxNotifications(alert);
+    const writes: unknown[] = [];
+    let items = [reply, mention];
+    const fetch = server().mockImplementation((_path, init) => {
+      if (typeof init.body !== "string")
+        return Promise.resolve(response(items, `"${String(items.length)}"`));
+      writes.push(JSON.parse(init.body));
+      return Promise.resolve(Response.json({ ok: true }));
+    });
+    try {
+      const { rerender } = renderHook(
+        ({ listed }) => useInbox(engine, "chat:12", NO_CARDS, listed),
+        { initialProps: { listed: true } },
+      );
+      await tick();
+      expect(writes).toEqual([{ read: [reply.id] }]);
+      items = [approval, { ...reply, read: true, unread: 0 }, mention];
+      const before = fetch.mock.calls.length;
+      await tick(3_000);
+      expect(fetch.mock.calls.length).toBeGreaterThan(before);
+      expect(alert).not.toHaveBeenCalled();
+      rerender({ listed: false });
+      items = [{ ...mention, id: "mention:2" }, ...items];
+      await tick(15_000);
+      expect(alert).toHaveBeenCalledExactlyOnceWith(
+        key,
+        "mention:2",
+        `room:${room}`,
+      );
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("keeps successful read batches and rolls back only the failed change", async () => {
     const items = Array.from({ length: 101 }, (_, i) => ({
       ...reply,
@@ -208,7 +297,7 @@ describe("Inbox", () => {
       writes.push(JSON.parse(init.body));
       return Promise.resolve(Response.json({ ok: writes.length === 1 }));
     });
-    const { result } = renderHook(() => useInbox(engine, "inbox"));
+    const { result } = renderHook(() => useInbox(engine, null, NO_CARDS, true));
     await tick();
     expect(writes).toEqual([]);
     const ids = items.map((item) => item.id);
@@ -239,7 +328,7 @@ describe("Inbox", () => {
       .mockResolvedValueOnce(response([]))
       .mockResolvedValueOnce(response([mention]));
     const { result, rerender } = renderHook(
-      (current) => useInbox(current, "inbox"),
+      (current) => useInbox(current, null, NO_CARDS, true),
       { initialProps: engine },
     );
     await tick();

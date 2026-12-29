@@ -16,6 +16,7 @@ const WIDTHS = {
   xl: [80, 80],
   thread: [32, 24],
   header: [40, 24],
+  row: [40, 36],
 } as const;
 const WIDE = "(min-width: 64rem)";
 

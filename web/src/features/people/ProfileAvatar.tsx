@@ -14,7 +14,7 @@ export function ProfileAvatar({
   avatar,
   size = "md",
 }: Pick<Person, "name" | "avatar"> & {
-  readonly size?: "sm" | "md" | "lg" | "profile" | "xl" | "thread";
+  readonly size?: "sm" | "md" | "lg" | "profile" | "xl" | "thread" | "row";
 }) {
   return (
     <span
@@ -35,6 +35,7 @@ export function ProfileAvatar({
         size === "lg" && "h-10 w-10 text-lg",
         size === "profile" && "h-12 w-12 text-xl",
         size === "xl" && "h-20 w-20 text-3xl",
+        size === "row" && "avatar-row text-base",
       )}
     >
       {/^data:image\/(?:jpeg|png);base64,/.test(avatar) ? (

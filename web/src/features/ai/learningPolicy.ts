@@ -152,7 +152,14 @@ export function subscribeIdeaChanges(
 
 export type IdeaAction =
   | { op: "later" | "dismiss" }
-  | { op: "schedule"; text: string; cron: string; zone: string }
+  | {
+      op: "schedule";
+      text: string;
+      cron: string;
+      zone: string;
+      /** Every run opens its own new chat, not the bot's primary direct chat. */
+      new_chat: boolean;
+    }
   | { op: "skill"; title: string; summary: string; content: string };
 
 /** Bind approval to the exact suggestion and batch shown on this device. */

@@ -4,6 +4,8 @@
 - Date: 2026-12-27
 - Deciders: project owner (details proposed)
 - Supersedes only the unread dot in [0172](0172-personal-inbox.md) item 1.
+- Amended in part by [0327](0327-the-inbox-beside-the-chat.md) (proposed): on
+  wide screens the bell also closes the Inbox it opened. The count stays.
 
 ## Context
 

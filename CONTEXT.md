@@ -1107,8 +1107,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   16 CSS pixels with Left and Right, Home and End for the narrowest and
   widest width, and a double click back to the default, 17.5rem since the
   proposed [0300](docs/adr/0300-calm-floating-chat-layout.md). The
-  bot list is at least 14rem, the screen panel 17rem, and the
-  conversation 23rem; a saved width is kept while the window is too
+  bot list is at least 14rem (22rem with the Inbox in its place, proposed
+  [0327](docs/adr/0327-the-inbox-beside-the-chat.md)), the screen panel 17rem,
+  and the conversation 23rem; a saved width is kept while the window is too
   narrow for it. Changed sides are kept in one `localStorage` entry,
   `croffle.pane-widths` (optional `roster` and `screen`, positive
   integer CSS pixels), written only on a change or reset and removed
@@ -1817,10 +1818,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   (owner direction, 2026-12-29), out of an archived folder to the top level
   without the folder's other chats (drafted in the proposed
   [0295](docs/adr/0295-schedules-bring-archived-chats-back.md)).
+  A prompt may instead open a new chat for each run (owner direction,
+  2026-12-30: a choice between the existing chat and a new one; `new_chat`,
+  migration `0143`, and all details drafted in the proposed
+  [0329](docs/adr/0329-schedules-in-a-new-chat.md), not tried with a real AI
+  CLI): with the same bots and folder, one run at a time, and in the
+  existing chat while fewer than 1024 places for chats are left.
   `POST /api/schedules` lists or cancels a chat's schedules from a
   device without the AI but never creates. For a Dream idea only,
   a paired device can approve a new recurring prompt in the bot's
-  primary direct chat through `POST /api/ai/dreams`. The app shows
+  primary direct chat, or in a new chat for each run, through
+  `POST /api/ai/dreams`. The app shows
   `reminder` and `scheduled` events as its generic small event line.
 - Check-back reminders and work between bots, engine only (asked for by
   the user on 2026-12-20 as the third phase: messages between bots,
@@ -2082,9 +2090,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   its bots' avatars, names, title, and live state, "Pinned" ones first. A
   chat with one bot goes by the bot, and its own title follows unless it is
   "General". "Pinned" is the only heading that is not a folder. Below it,
-  chats and folders stand in the user's order, an open folder as a card
-  around its contents (owner direction, 2026-12-29; proposed
-  [0300](docs/adr/0300-calm-floating-chat-layout.md)). An
+  chats and folders stand in the user's order (owner direction, 2026-12-29;
+  proposed [0300](docs/adr/0300-calm-floating-chat-layout.md)), after a thin
+  line. An open folder is a card around its contents. A closed one is only
+  its head, with up to three faces of the bots inside, and has no fill
+  unless it holds the open chat (line and folders directed by the owner,
+  2026-12-30; proposed
+  [0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md)). An
   archive icon archives a chat, on mobile (narrower than 64rem, or touch)
   only "Archive" in "Actions for <title>" (owner direction, 2026-12-22;
   proposed [0103](docs/adr/0103-compact-mode-for-the-chat-list.md));
@@ -2105,10 +2117,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0224](docs/adr/0224-private-folders-for-shared-rooms.md), proposed).
   Move private chats and folders by dragging or Ctrl+X/⌘X and Ctrl+V/⌘V, and
   Alt+Up and Alt+Down reorder; there is still no Move button, menu
-  item, or dialog. While a private chat is dragged, a line divides "Pinned"
-  from the other chats; with nothing pinned, both appear only then. Dropping
-  a private chat just above the line pins it and just below
-  unpins it, without changing its folder or order (asked for by the user,
+  item, or dialog. The line that divides "Pinned" from the other chats is
+  stronger while a private chat is dragged; with nothing pinned, both appear
+  only then. Dropping a private chat just above the line pins it and just
+  below unpins it, without changing its folder or order (asked for by the user,
   2026-12-22). A move, pin, or unpin shows at once, without waiting for
   the engine, and the rows glide to their new places, or jump there with
   reduced motion (asked for by the user, 2026-12-22). Moves are sent in
@@ -3269,7 +3281,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0218](docs/adr/0218-inbox-bell-count.md)). Read marks sync across
   that account's devices. A focused conversation counts as read; Inbox
   itself does not mark the list read. Neither view needs alerts enabled.
-  On phones, Unread only sits beside the Inbox title and filters any view.
+  From 64rem it takes the chat list's place in the rail, at least 22rem wide,
+  and an item's chat opens beside it with its message field (chosen by the
+  owner from rendered variants, 2026-12-30; proposed
+  [0327](docs/adr/0327-the-inbox-beside-the-chat.md)). The history entry
+  remembers that a chat was opened from Inbox, so Back, Forward and a reload
+  keep both; the arrow, the bell and the search shortcut bring back the chat
+  list as it was. Rows name who wrote, the chat and the unread number. Simple
+  questions, friend requests, failures and approvals whose complete action
+  the feed gives (`action`, at most 2000 characters) can be settled in the
+  list; `/manage` requests and the rest only open.
+  Unread only sits beside the Inbox title and filters any view.
   Coming back from a conversation keeps the view and Unread only setting.
   In All with Unread only off, Ideas sit between Needs attention and
   recent activity, without alerts, badges, read marks or pending counts.
@@ -4098,6 +4120,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Automatic learning set per bot | proposed | Directed by the owner on 2026-12-22 ([0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)): no environment variables for automatic learning, everything on by default, settings per bot for whoever does not want that, and a setting for whether a learned skill starts disabled or active. Drafted, not owner-approved: separate switches for memory and skills, 10 steps and the range 3 to 100, automatic activation on by default, a Manual "Skills" approval (no longer, per 0275) and proposed updates keeping a skill disabled, never sending turns from while a review was off, starting Capture anew at the upgrade without taking old values over (migration `0063`), `bot.<id>.learning`, `GET`/`POST /api/ai/learning`, the `/manage` operations, and the labels. Open: whether "everything" was meant to include automatic activation, a notice when a skill becomes active, a default for new bots, and a cap on calls. Supersedes 0090 items 2, 6, 8, and 9 in part; amends 0039, 0053, and 0104 in part. |
 | Theme on this device | proposed | Asked for on 2026-12-20 as a bug fix: a chosen theme survives a reload on this browser or device ([0033](docs/adr/0033-remember-theme-on-this-device.md)). Drafted, not owner-approved: the `localStorage` entry `croffle.theme`, light without a valid entry, kept through Disconnect, and never sent to the engine. Amends the session-only theme of 0014 and 0026 and, for this one entry, the web storage rule of 0007. Since 2026-12-29 (owner direction: the theme must survive a restart on phones, a mode that follows the system, and a smooth change) [0297](docs/adr/0297-light-dark-and-system-on-every-device.md) drafts Light, Dark and System on every device, with System as the start, and every app keeping the choice in its own file. Open: acceptance, and real iPhones, Android phones, Macs and Windows PCs. |
 | Calm floating chat layout, pastry avatars and a Korean font | proposed | Owner direction, 2026-12-29: the app should feel more premium. Chosen by the owner from rendered variants: the floating layout, croffle-shaped avatars, folders as grouped cards with tight spacing, no "Chats" heading, Pretendard for Korean and two-line previews by default at every width. [0300](docs/adr/0300-calm-floating-chat-layout.md) drafts the rest, above all tones and sizes, an open top-level folder as a card, and phones keeping their structure. Open: acceptance, where the licence texts of the bundled fonts go, and real iPhones, Android phones, Mac windows and Safari. Supersedes parts of 0027, 0040, 0103, 0126, 0162, 0182 and 0200, among others. |
+| Folder heads with faces and a line under pinned chats | proposed | Owner direction, 2026-12-30: closed folders with small faces, picked from rendered variants, but without a fill unless selected, and a visible divider under the pinned chats. [0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md) drafts the rest, above all sizes and gaps, which faces show, and the fill of a folder closed over the open chat. Open: acceptance, real phones and Safari. Supersedes 0300 items 7 and 8 in part. |
+| Inbox beside the chat | proposed | Chosen by the owner from rendered variants, 2026-12-30: on wide screens the Inbox takes the chat list's place in the rail and the real chat opens beside it. [0327](docs/adr/0327-the-inbox-beside-the-chat.md) drafts the rows, approving and denying in the list, what a reload and leaving it do, and the fields `sender`, `chat`, `unread` and `action` of `GET /api/inbox`. Not tried on a real phone or in Safari. |
 | Resizable workspace panes | proposed | Asked for by the user on 2026-12-20: the left and right workspace panes can be made wider or narrower freely and are remembered like the theme ([0043](docs/adr/0043-resizable-workspace-panes.md)). Drafted, not owner-approved: desktop only, the dividers and their keys, the width limits that keep the conversation at least 23rem, the `localStorage` entry `croffle.pane-widths` with only changed sides, kept through Disconnect, and never sent to the engine. Amends the web storage rule of 0007 and 0018 item 4 for this entry, and 0027 item 2 where the conversation is always the widest column; the two widths are the only inline `style` allowlist entries, `--workspace-roster` and `--workspace-screen`, amending the empty allowlist of 0014 item 11. The screen divider and its width go away with [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) (proposed). |
 | At-a-glance UI | proposed | Directed by the owner on 2026-12-20 ([0032](docs/adr/0032-at-a-glance-ui-and-first-view-review.md)): every UI is understandable at a glance, and each one is reviewed after it is built to check that. Drafted defaults: the [first-view review](docs/quality.md#first-view-review) steps and evidence, the review not counted as user testing or replaced by lint, and the Connect AI card leading with one task (amends [0025](docs/adr/0025-m7-ai-sign-in-from-chat.md) item 1; the card is removed by 0092). Open: usability tests with people, and whether a second reviewer is required. |
 | Ordered account and model steps | proposed | Directed by the owner on 2026-12-20 ([0034](docs/adr/0034-ordered-account-and-model-steps.md)): models are registered in order (first, second, third) instead of one provider and model above an unrelated account order. Drafted defaults: each step one account with one model, the automatic step only on its own, `[]` as a savable "not connected", refusing identical repeats, the `{bot_id, steps}` API without the old shape, migration `0018`, 512 steps and the 96 KiB limits, removal dropping steps, the chat override on the first step only, the quick switch, and the "Model order" list in Settings. Later owner directions the same day: an effort setting, Fast mode where a model supports it, and compact choices instead of wide selects; drafted are effort per step and for one chat with fixed provider levels, Fast mode on a fixed model list, the `ChatModel` fields `effort`, `use_saved_model`, and `fast`, and the model as the only select (account and effort as buttons with inline choices). Amends 0021 items 4, 6, and 7, 0025 item 5, 0029 items 2 to 4, 0030 items 2 and 5, and, for those choices, 0024 item 1. |
@@ -4121,6 +4145,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Cron expressions for schedules | proposed | Asked for by the user on 2026-12-22 ([0120](docs/adr/0120-cron-expressions-for-schedules.md)): cron jobs, after a comparison with OpenMausBot. Drafted, not owner-approved: prompts and reminders in the same chat only, no shell commands and no UI, `repeat` `cron` with `cron` in `/schedule`, exactly five fields in at most 128 ASCII bytes with `L`, `W`, and `#`, either day field matching, UTC unless a zone is given, daylight saving as in `croner`, missed runs delivered once, and migration `0069`. Open: shell commands or an app view for cron jobs, showing the next runs in words, and a limit or end for frequent runs. Amends 0044 items 3, 5, and 8 in part. |
 | Cancel reminders of finished work | proposed | Owner direction, 2026-12-29: reminders come, but the bot does not cancel them for work already finished; put clear rules into the built-in skills. [0286](docs/adr/0286-cancel-reminders-of-finished-work.md) drafts the rules and lets the turn of a repeating schedule cancel that one schedule. Not tried with a real AI CLI. Open: acceptance, and an end date or number of runs. Supersedes 0044 item 6, 0045 item 7 and 0046 item 4 in part. |
 | Schedules bring archived chats back | proposed | Owner direction, 2026-12-29: a schedule that runs in an archived chat unarchives it. [0295](docs/adr/0295-schedules-bring-archived-chats-back.md) drafts the rest: in the same transaction, announced only on a change, and out of an archived folder to the top level while the folder stays archived. Open: acceptance, and a hint when archiving a chat with schedules. Amends 0044 item 7 and 0057 items 4 and 6 in part. |
+| Schedules in a new chat | proposed | Owner direction, 2026-12-30: when scheduling an automation, a flag chooses between the existing chat and a new chat that is created and goes on by itself. [0329](docs/adr/0329-schedules-in-a-new-chat.md) drafts the rest: `new_chat`, off by default and for prompts only, a new chat for every run with the same bots and folder and a dated title, one run at a time, the existing chat with fewer than 1024 places left, cancelling from a run's chat, and none for channel and connected app chats. Open: acceptance, how long to keep the chats of runs, and alerts of a muted chat. Amends 0044, 0120, 0286 and 0295 in part. |
+| A page to manage schedules | proposed | Owner direction, 2026-12-30: managing schedules without a page is inconvenient; propose how, with a first draft design. On seeing it: "New schedule" must not be too complicated. [0330](docs/adr/0330-a-page-to-manage-schedules.md) drafts "Schedules" in Settings, one list over all chats, details with recent runs, and a form that asks only what, when and where. **Not implemented:** a draft on made-up data in the development preview. Open: acceptance, the place in Settings, direct chats, the approving device after an edit, and how long to keep runs. |
 | Check-back reminders and work between bots | proposed | Asked for by the user on 2026-12-20 as the third phase ([0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md)): messages between bots, delegation, parallel work and gathering the results, and reminders that come back to the work instead of only posting their text. Drafted, not owner-approved: `wake` and `original_turn` (migration `0025`), `check_back` turns with the original request quoted as reference, earlier reminders left without AI until an approved `/schedule upgrade`, the `/bots` ops and limits (1 to 4 distinct other bots, briefs up to 2048 bytes, 4 open handoffs per chat), one approval per handoff in manual mode with the approving device as actor, `bot_message`, `assignment`, and `report` turns in the targets' primary chats and the source chat, no handoffs or schedule changes from automatic turns, one shared launcher of at most 4 automatic turns per engine process, and the report's bounds. Open: acceptance, the limits, and an app view. Amends 0044 items 2, 5, 7, and 10; amended in part by 0304 (proposed): one more start after a restart, and delegation from a delegated job. |
 | Notices between chats | proposed | Owner direction, 2026-12-29: a chat's AI can tell another chat a fact as agents do in Paseo, on its own, also from scheduled turns, and it looks light and never like the user's message. [0278](docs/adr/0278-notices-between-chats.md) drafts the rest, except that member bots may send from private groups, which never receive notices (owner decision, 2026-12-29): `/notify`, both chats having to qualify at sending and at delivery, the recall switch stopping notices too, no approval for the same bot and "Bot handoffs" for another, queued delivery with `wake` as the exception, the limits, and the `notice` and `notice_sent` events. The owner chose the look in the app the same day: one faint row that folds consecutive notices. Open: subscribing to a chat's completion, failure or waiting approval, whether the recall switch's name should mention notices, and the limits. Amends 0045, 0053 and 0263 in part. |
 | Chat explorer and group chats | proposed | Directed by the owner on 2026-12-20 ([0047](docs/adr/0047-chat-explorer-and-group-chats.md)): several conversations per bot with bots opening their chats like folders, folders inside folders, group chats, and a left pane like VS Code's Explorer without the Activity Bar; from the offered scopes the owner chose several chats per bot, nested folders, search, pins, archiving, and moving plus group chats where a lead bot answers by default and an `@` mention names another bot, with private memory never shared into a group automatically, no top tabs, and real engine changes. The owner agreed to archiving instead of deleting, and later that day asked for a simpler folder design with no Move button, menu, or dialog, chats and folders dragged directly on desktop and mobile. Drafted, not owner-approved: migration `0026` with one primary "General" chat per bot, `GET`/`POST /api/chat/tree` and the `chat_tree` event, titles of 1 to 80 characters and "New chat" shown as the first message, 8 folder levels, fixed scopes, 4096 chats and 1024 folders, 2 to 64 fixed members, case-sensitive longest-name and `@#<id>` mentions, one answer per message, a fresh session per group turn with SOUL and at most 40 room messages (24 KiB) but no MEMORY, documents, skills, or tools other than group `/history`, no chat model choice in groups, the explorer layout, menus, keys, and drag rules, and stopping older engines before use. Open: bots answering each other beyond the one question of [0054](docs/adr/0054-one-visible-question-between-group-members.md), changing members, opting a group in to a bot's memory, deleting chats, and the transcript bounds. Amends 0016 item 2, 0023, 0027 items 2 and 3, 0029, 0031 items 10 and 11, 0035 items 2 and 4, 0038, 0039 items 1 and 2, 0040, and 0044. Group turn tools, approvals, and typed commands amended by the proposed [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md); the lead bringing in others and the SOUL excerpts it gets for that by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md), which also keeps groups without a model choice, undoing 0063 there; the tree of bots and nested folders superseded by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). |
@@ -4693,7 +4719,9 @@ These items are not decided. Do not treat any of them as a requirement.
   for a **check-back** turn in that chat on its note (one from before
   [0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md)
   posts its text without AI until upgraded); a **scheduled prompt**
-  runs a turn of the bot on its text, without a user message. It acts
+  runs a turn of the bot on its text, without a user message, in that chat
+  or in a new one for each run
+  ([0329](docs/adr/0329-schedules-in-a-new-chat.md), proposed). It acts
   with the approving device and ends with that
   device's revocation
   ([0044](docs/adr/0044-scheduled-reminders-and-prompts.md), proposed).

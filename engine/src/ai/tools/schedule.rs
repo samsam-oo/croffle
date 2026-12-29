@@ -13,8 +13,9 @@
 //! schedules per chat (serialized by a lock on the session row). The
 //! approving device owns the schedule: revoking it deletes the schedule. A
 //! denied, expired, or failed approval registers nothing. `cancel` deletes
-//! a schedule of the chat without a new approval. `create`, `upgrade`, and
-//! `cancel` never run in an automatic turn: one whose `ai_started` names
+//! a schedule of the chat without a new approval; its locks come in the
+//! order chats, by ID, then device, then schedule ([`lock_chats`]).
+//! `create`, `upgrade`, and `cancel` never run in an automatic turn: one whose `ai_started` names
 //! anything but a `user` message, such as a `scheduled`, `check_back`, or
 //! bot work event, is `Forbidden` ([`interactive`]). The one exception:
 //! the turn a repeating schedule started may cancel that schedule, and no
@@ -38,6 +39,15 @@
 //! become the upgrade's, and `original_turn` keeps the turn of its original
 //! approval. A scheduled prompt always runs AI. Every Schedule answer
 //! carries `wake`: whether a due occurrence starts an AI turn.
+//!
+//! A schedule belongs to the chat it was created in, its home chat, which
+//! alone counts it towards [`MAX_ACTIVE`]. A prompt created with `new_chat`,
+//! which its approval names, runs in a new chat of the same bots each time
+//! ([`crate::chat::schedule`]). While such a schedule repeats, `list` and
+//! `cancel` in a chat it opened (`sessions.schedule_id`) reach it too, and
+//! nothing else of the home chat. The chats of a channel connection and of a
+//! connected app never get one: its runs would have the rights of a private
+//! chat, which those chats do not have.
 //!
 //! Times are local wall times `YYYY-MM-DDTHH:MM:SS` in an IANA zone (UTC
 //! unless given), parsed and printed by the database
@@ -80,7 +90,8 @@ this chat; never add bot_id or session_id. op is one of: \
 {\"op\":\"now\",\"zone\"?:z} answers {\"now\":\"YYYY-MM-DDTHH:MM:SS\",\"zone\":z}, the current \
 local time; \
 {\"op\":\"create\",\"kind\":\"reminder\"|\"prompt\",\"text\":\"…\",\"at\"?:\"YYYY-MM-DDTHH:MM:SS\",\
-\"after_seconds\"?:n,\"zone\"?:z,\"repeat\"?:r,\"every_seconds\"?:n,\"cron\"?:c} registers \
+\"after_seconds\"?:n,\"zone\"?:z,\"repeat\"?:r,\"every_seconds\"?:n,\"cron\"?:c,\
+\"new_chat\"?:bool} registers \
 exactly that schedule, after the user's approval where the engine requires one, and answers a \
 Schedule; \
 {\"op\":\"list\",\"limit\"?:1-10 (10),\"offset\"?:n} answers \
@@ -89,15 +100,19 @@ Schedule; \
 {\"op\":\"upgrade\",\"id\":n} makes an older reminder with wake false wake this bot's AI, \
 keeping its text and timing, after the user's approval where the engine requires one, and \
 answers a Schedule. \
-A Schedule is {id,kind,text,at,zone,repeat,every_seconds,wake}, at its next due local time, \
-plus cron when repeat is cron. \
+A Schedule is {id,kind,text,at,zone,repeat,every_seconds,wake,new_chat}, at its next due local \
+time, plus cron when repeat is cron. \
 Create or upgrade only when the user explicitly asked for this reminder, scheduled prompt, or \
 upgrade, with its text and time; never on your own initiative. A reminder with wake true starts \
 this bot's AI in this chat at each due time to check back on the request it was created in, \
 with its text as your own note, not a user message, and lets you continue that work with the \
 usual permissions and approvals; an older reminder with wake false only posts its text without \
 AI. A prompt runs its text for this bot's AI in this chat as a scheduled prompt, not a user \
-message. Unless repeat is cron, give \
+message; with new_chat true, only for a prompt and only when the user asks for a new or separate \
+chat for each run, each run opens its own new chat with the same bots, which does not see this \
+chat, so the text must stand on its own. In a chat a repeating schedule opened, list and cancel \
+include that schedule. new_chat is forbidden in the chat of a channel or connected app. \
+Unless repeat is cron, give \
 exactly one of at, a local wall time without offset in zone z, or after_seconds, 1 to 31536000 \
 seconds after it is registered. z is an IANA time zone name such as Asia/Seoul; it is UTC unless \
 given. A time that has passed, or does not exist in z, is invalid. repeat r is once (default), \
@@ -135,7 +150,21 @@ const REPEATS: [&str; 6] = ["once", "daily", "weekdays", "weekly", "interval", "
 macro_rules! entry {
     () => {
         "s.id, s.kind, s.body, croffle.schedule_local(s.due_at, s.zone), s.zone, s.recurrence, \
-         s.every_seconds, (s.kind = 'prompt' OR s.wake), s.cron"
+         s.every_seconds, (s.kind = 'prompt' OR s.wake), s.cron, s.new_chat"
+    };
+}
+
+/// Whether schedule `s` belongs to the chat `$chat` or is the repeating one
+/// that opened it.
+macro_rules! reached {
+    ($chat:literal) => {
+        concat!(
+            "(s.session_id = ",
+            $chat,
+            " OR s.id = (SELECT c.schedule_id FROM croffle.sessions c WHERE c.id = ",
+            $chat,
+            "))"
+        )
     };
 }
 
@@ -154,7 +183,7 @@ macro_rules! due {
 }
 
 /// A schedule as listed: id, kind, text, local due time, zone, repeat rule,
-/// interval, wake, cron expression.
+/// interval, wake, cron expression, whether each run opens a chat.
 type Row = (
     i64,
     String,
@@ -165,6 +194,7 @@ type Row = (
     Option<i32>,
     bool,
     Option<String>,
+    bool,
 );
 
 /// A legacy reminder as observed before its upgrade is approved: id, text,
@@ -208,6 +238,7 @@ struct Create {
     repeat: Option<String>,
     every_seconds: Option<i64>,
     cron: Option<String>,
+    new_chat: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -245,7 +276,8 @@ struct Legacy {
 }
 
 /// A checked `create` request, as shown for approval and inserted. Exactly
-/// one of `at`, `after`, and `cron` is set, `cron` only for that repeat.
+/// one of `at`, `after`, and `cron` is set, `cron` only for that repeat, and
+/// `new_chat` only for a prompt.
 struct Plan {
     kind: &'static str,
     text: String,
@@ -255,14 +287,17 @@ struct Plan {
     repeat: &'static str,
     every: Option<i32>,
     cron: Option<String>,
+    new_chat: bool,
 }
 
 /// Runs the `/schedule` request of the turn's chat. `Invalid` for unknown
 /// fields, out-of-range values, unknown zones, times that passed or do not
-/// exist, cron expressions that are malformed or never match, and ids that
-/// are no schedule of the chat; `Limited` for a chat with [`MAX_ACTIVE`]
-/// schedules; `Forbidden` for a denied create and for a create or cancel in
-/// an automatic turn, unless it cancels the schedule that started it.
+/// exist, cron expressions that are malformed or never match, a reminder with
+/// `new_chat`, and ids that are no schedule of the chat; `Limited` for a chat
+/// with [`MAX_ACTIVE`] schedules; `Forbidden` for a denied create, for
+/// `new_chat` in a chat that is not a private one of the app, and for a create
+/// or cancel in an automatic turn, unless it cancels the schedule that started
+/// it.
 pub(super) async fn execute(
     context: &super::Context<'_>,
     op: &str,
@@ -277,6 +312,7 @@ pub(super) async fn execute(
             let request: Cancel = parse(body)?;
             may_cancel(context, request.id).await?;
             let mut tx = context.pool.begin().await?;
+            lock_chats(&mut tx, context.session, request.id).await?;
             super::running(&mut *tx, context).await?;
             let answer = cancel(&mut tx, context.device, context.session, request).await?;
             tx.commit().await?;
@@ -330,8 +366,9 @@ async fn manage(
     match op {
         "list" => list(pool, session, parse(body)?).await,
         "cancel" => {
-            let request = parse(body)?;
+            let request: Cancel = parse(body)?;
             let mut tx = pool.begin().await?;
+            lock_chats(&mut tx, session, request.id).await?;
             let answer = cancel(&mut tx, device, session, request).await?;
             tx.commit().await?;
             Ok(answer)
@@ -390,11 +427,16 @@ async fn create(context: &super::Context<'_>, body: Value) -> Result<Value, Faul
 /// Checks a `create` request and refuses, before asking anyone, what could
 /// not be inserted now: a malformed request, an automatic turn, a time that
 /// passed or does not exist, a weekend start of `weekdays`, a cron
-/// expression without a next match, or a full chat.
+/// expression without a next match, runs in new chats from a chat with fewer
+/// rights than those would have, or a full chat.
 async fn prepare(context: &super::Context<'_>, body: Value) -> Result<Plan, Fault> {
     let request: Create = parse(body)?;
     interactive(context).await?;
     let kind = choice(&request.kind, &KINDS)?;
+    let new_chat = request.new_chat.unwrap_or_default();
+    if new_chat && kind != "prompt" {
+        return Err(Fault::Invalid);
+    }
     let text = request.text;
     check_text(&text)?;
     let repeat = match request.repeat.as_deref() {
@@ -423,7 +465,20 @@ async fn prepare(context: &super::Context<'_>, body: Value) -> Result<Plan, Faul
         repeat,
         every,
         cron: request.cron,
+        new_chat,
     };
+    // A chat keeps both marks for good, so this needs no second look.
+    if new_chat {
+        let private: bool = sqlx::query_scalar(
+            "SELECT NOT channel_only AND NOT connected_app FROM croffle.sessions WHERE id = $1",
+        )
+        .bind(context.session)
+        .fetch_one(context.pool)
+        .await?;
+        if !private {
+            return Err(Fault::Forbidden);
+        }
+    }
     if let Some(cron) = &plan.cron {
         // No row for an unknown zone.
         let now: Option<i64> = sqlx::query_scalar(
@@ -478,6 +533,11 @@ impl Plan {
              request this reminder was created in: it reads the text below as its own note, not \
              a new message from the user, and may continue that work with the usual permissions \
              and approvals."
+        } else if self.new_chat {
+            "At each due time this bot's AI runs the text below as a scheduled prompt, not a \
+             user message, with the usual permissions and approvals, in a new chat opened for \
+             each run, with the same bots. Only when little room for new chats is left does it \
+             run in this chat."
         } else {
             "At each due time this bot's AI runs the text below in this chat as a scheduled \
              prompt, not a user message, with the usual permissions and approvals."
@@ -491,8 +551,13 @@ impl Plan {
             Some(cron) => format!("cron {cron}"),
             None => repeat_text(self.repeat, self.every),
         };
+        let place = if self.new_chat {
+            "from this chat, in a new chat for each run"
+        } else {
+            "in this chat"
+        };
         format!(
-            "/schedule create {kind} in this chat. Approve only this exact schedule. {effect} \
+            "/schedule create {kind} {place}. Approve only this exact schedule. {effect} \
              It stays active until done or cancelled; revoking the approving device cancels it.\n\
              kind: {kind}\n\
              {when}\n\
@@ -589,6 +654,7 @@ async fn insert(
 /// The device's final confirmation supplies every field. No text or timing
 /// is taken from the suggestion. The caller holds the active device and
 /// consumes the idea in this transaction, or rolls back on any failure.
+/// With `new_chat` each run opens a chat instead of using the primary one.
 pub(in crate::ai) async fn confirmed_prompt(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
@@ -596,6 +662,7 @@ pub(in crate::ai) async fn confirmed_prompt(
     text: String,
     cron: String,
     zone: String,
+    new_chat: bool,
 ) -> Result<i64, Fault> {
     check_text(&text)?;
     let plan = Plan {
@@ -607,6 +674,7 @@ pub(in crate::ai) async fn confirmed_prompt(
         repeat: "cron",
         every: None,
         cron: Some(cron),
+        new_chat,
     };
     let session = sqlx::query_scalar(
         "SELECT id FROM croffle.sessions WHERE bot_id = $1 AND is_primary \
@@ -652,11 +720,11 @@ async fn register(
     let row: Option<Row> = sqlx::query_as(concat!(
         "WITH s AS (INSERT INTO croffle.schedules \
              (session_id, device_id, approval_id, kind, body, due_at, zone, recurrence, \
-              every_seconds, local_time, wake, original_turn, cron) \
+              every_seconds, local_time, wake, original_turn, cron, new_chat) \
          SELECT $4, $5, a.id, $7, $8, x.due, $2::text, $9, $10, \
              CASE WHEN $9 IN ('daily', 'weekdays', 'weekly') \
                  THEN (x.due AT TIME ZONE $2::text)::time END, \
-             true, CASE WHEN $7::text = 'reminder' THEN $11::bigint END, $13::text \
+             true, CASE WHEN $7::text = 'reminder' THEN $11::bigint END, $13::text, $14 \
          FROM croffle.approvals a \
          CROSS JOIN LATERAL (SELECT coalesce(to_timestamp($12::bigint), ",
         due!("a.decided_at"),
@@ -683,6 +751,7 @@ async fn register(
     .bind(turn)
     .bind(first)
     .bind(&plan.cron)
+    .bind(plan.new_chat)
     .fetch_optional(&mut **tx)
     .await?;
     row.ok_or(Fault::Invalid)
@@ -824,7 +893,7 @@ async fn rewake(
     Ok(row)
 }
 
-/// Answers a page of the chat's schedules, soonest first, within
+/// Answers a page of the chat's schedules (`reached!`), soonest first, within
 /// [`super::MAX_DOC_ANSWER`] bytes however their text escapes.
 async fn list(pool: &PgPool, session: i64, request: List) -> Result<Value, Fault> {
     let limit = request.limit.unwrap_or(MAX_LIST);
@@ -835,8 +904,9 @@ async fn list(pool: &PgPool, session: i64, request: List) -> Result<Value, Fault
     let rows: Vec<Row> = sqlx::query_as(concat!(
         "SELECT ",
         entry!(),
-        " FROM croffle.schedules s WHERE s.session_id = $1 \
-         ORDER BY s.due_at, s.id LIMIT $2 OFFSET $3"
+        " FROM croffle.schedules s WHERE ",
+        reached!("$1"),
+        " ORDER BY s.due_at, s.id LIMIT $2 OFFSET $3"
     ))
     .bind(session)
     .bind(limit + 1)
@@ -866,7 +936,27 @@ async fn list(pool: &PgPool, session: i64, request: List) -> Result<Value, Fault
     Ok(json!({"schedules": schedules, "next": next}))
 }
 
-/// Deletes schedule `id` of `session` while `device` stays active.
+/// Locks `session` and every chat that schedule `id` opened, by ID. Deleting
+/// the schedule clears their links to it, and their turns hold their chat
+/// while they wait for the schedule's row, so the chats come first.
+async fn lock_chats(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    id: i64,
+) -> Result<(), Fault> {
+    sqlx::query(
+        "SELECT 1 FROM croffle.sessions WHERE id = $1 OR schedule_id = $2 \
+         ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(session)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Deletes schedule `id`, one `session` reaches (`reached!`), while `device`
+/// stays active. The caller called [`lock_chats`].
 async fn cancel(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
@@ -874,9 +964,11 @@ async fn cancel(
     request: Cancel,
 ) -> Result<Value, Fault> {
     lock_devices(tx, &[device]).await?;
-    let id: Option<i64> = sqlx::query_scalar(
-        "DELETE FROM croffle.schedules WHERE id = $1 AND session_id = $2 RETURNING id",
-    )
+    let id: Option<i64> = sqlx::query_scalar(concat!(
+        "DELETE FROM croffle.schedules s WHERE s.id = $1 AND ",
+        reached!("$2"),
+        " RETURNING s.id",
+    ))
     .bind(request.id)
     .bind(session)
     .fetch_optional(&mut **tx)
@@ -886,17 +978,19 @@ async fn cancel(
 }
 
 /// `Forbidden` unless the turn answers a user's message ([`interactive`]) or
-/// is the latest one schedule `id` of the chat started (`last_turn`, which
-/// the schedule worker writes as it starts that turn).
+/// is the latest one schedule `id` started (`last_turn`, which the schedule
+/// worker writes as it starts that turn), in its home chat or one it opened.
 async fn may_cancel(context: &super::Context<'_>, id: i64) -> Result<(), Fault> {
     match interactive(context).await {
         Err(Fault::Forbidden) => {}
         decided => return decided,
     }
-    let own: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM croffle.schedules \
-             WHERE id = $1 AND session_id = $2 AND last_turn = $3)",
-    )
+    let own: bool = sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM croffle.schedules s \
+             WHERE s.id = $1 AND s.last_turn = $3 AND ",
+        reached!("$2"),
+        ")"
+    ))
     .bind(id)
     .bind(context.session)
     .bind(context.turn)
@@ -972,7 +1066,7 @@ pub(super) async fn interactive(context: &super::Context<'_>) -> Result<(), Faul
     if user { Ok(()) } else { Err(Fault::Forbidden) }
 }
 
-/// Schedules of `session`.
+/// Schedules whose home chat is `session`.
 async fn count<'e>(db: impl sqlx::PgExecutor<'e>, session: i64) -> Result<i64, Fault> {
     Ok(
         sqlx::query_scalar("SELECT count(*) FROM croffle.schedules WHERE session_id = $1")
@@ -983,7 +1077,7 @@ async fn count<'e>(db: impl sqlx::PgExecutor<'e>, session: i64) -> Result<i64, F
 }
 
 /// The Schedule answer of `row`, with `cron` only for a cron schedule.
-fn view((id, kind, text, at, zone, repeat, every, wake, cron): Row) -> Value {
+fn view((id, kind, text, at, zone, repeat, every, wake, cron, new_chat): Row) -> Value {
     let mut schedule = json!({
         "id": id,
         "kind": kind,
@@ -993,6 +1087,7 @@ fn view((id, kind, text, at, zone, repeat, every, wake, cron): Row) -> Value {
         "repeat": repeat,
         "every_seconds": every,
         "wake": wake,
+        "new_chat": new_chat,
     });
     if let Some(cron) = cron {
         schedule["cron"] = Value::String(cron);
@@ -1024,9 +1119,14 @@ mod tests {
             repeat: "interval",
             every: Some(900),
             cron: None,
+            new_chat: true,
         };
         let text = plan.approval_text();
         assert!(text.len() <= croffle_proto::MAX_CHAT_TEXT_BYTES);
+        assert!(
+            text.contains("in a new chat opened for each run, with the same bots"),
+            "{text}"
+        );
         assert!(text.contains("\nat: 2026-12-24T09:00:00\n"), "{text}");
         assert!(
             text.contains("\nrepeat: interval every 900 seconds\n"),
@@ -1049,6 +1149,7 @@ mod tests {
             repeat: "cron",
             every: None,
             cron: Some(cron),
+            new_chat: false,
         };
         let text = plan.approval_text();
         assert!(text.len() <= croffle_proto::MAX_CHAT_TEXT_BYTES);
@@ -1106,6 +1207,7 @@ mod tests {
                 Some(i32::MAX),
                 true,
                 Some("*".repeat(128)),
+                false,
             )
         };
         let one = super::super::size(&view(row())) + 1;

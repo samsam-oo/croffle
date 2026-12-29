@@ -1,0 +1,548 @@
+import {
+  AtSign,
+  Check,
+  CircleAlert,
+  Clock,
+  LockKeyhole,
+  MessageCircleQuestionMark,
+  MessagesSquare,
+  ShieldAlert,
+  UserPlus,
+  type LucideIcon,
+} from "lucide-react";
+import { memo, useId, useRef, useState, type ReactNode } from "react";
+
+import { Badge, Button, cn } from "../../ui";
+import { BotAvatar } from "../bots/BotAvatar";
+import { ActionDetails, actionWords } from "../chat/ApprovalCard";
+import type { AskingView } from "../chat/asking/useAsking";
+import { manageOp, manageText } from "../chat/manage";
+import { PlainText } from "../chat/PlainText";
+import { useDecision } from "../chat/useDecision";
+import { PRIMARY_TITLE, type Engine } from "../connection";
+import { ProfileAvatar } from "../people/ProfileAvatar";
+import type { PeopleApi } from "../people/types";
+import { chatTime } from "../roster/chatTime";
+import type { Item } from "./api";
+import { inlineQuestion, QuickAnswer } from "./QuickAnswer";
+import type { InboxState } from "./useInbox";
+
+/** What an item is, marked on its avatar. A plain reply needs no mark. */
+const kinds: Readonly<
+  Partial<
+    Record<Item["kind"], { readonly Icon: LucideIcon; readonly label: string }>
+  >
+> = {
+  mention: { Icon: AtSign, label: "Mention" },
+  scheduled: { Icon: Clock, label: "Scheduled result" },
+  question: { Icon: MessageCircleQuestionMark, label: "Question" },
+  failure: { Icon: CircleAlert, label: "Failed task" },
+  approval: { Icon: ShieldAlert, label: "Approval" },
+  friend: { Icon: UserPlus, label: "Friend request" },
+  request: { Icon: LockKeyhole, label: "Private request" },
+  offer: { Icon: MessagesSquare, label: "Follow-up request" },
+};
+
+const fullDate = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+/** What the rows under it have in common. */
+export function ListHeading({ children }: { readonly children: string }) {
+  return (
+    <h3
+      className="
+        roster-label text-xs font-medium text-muted-foreground
+        max-lg:text-sm
+      "
+    >
+      {children}
+    </h3>
+  );
+}
+
+/** Stands in for an avatar where nobody in particular wrote. */
+export function RowMark({ icon: Icon }: { readonly icon: LucideIcon }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="
+        flex avatar-row shrink-0 items-center justify-center rounded-full
+        bg-secondary text-muted-foreground
+      "
+    >
+      <Icon className="size-4" />
+    </span>
+  );
+}
+
+/** What every row of the list looks like: the same for an item as for ideas. */
+export function RowLayout({
+  avatar,
+  labelId,
+  before,
+  name,
+  strong = false,
+  beside,
+  end,
+  mark,
+  quiet = false,
+  whole = false,
+  children,
+}: {
+  readonly avatar: ReactNode;
+  readonly labelId?: string;
+  /** Said before the name, not shown. */
+  readonly before?: ReactNode;
+  readonly name: string;
+  readonly strong?: boolean;
+  /** Where it was, muted after the name. */
+  readonly beside?: string | null;
+  readonly end?: ReactNode;
+  readonly mark?: ReactNode;
+  readonly quiet?: boolean;
+  /** Shows all of the text, which else ends after two lines. */
+  readonly whole?: boolean;
+  readonly children: ReactNode;
+}) {
+  return (
+    <>
+      {avatar}{" "}
+      <span id={labelId} className="flex min-w-0 flex-1 flex-col">
+        <span className="flex items-baseline gap-2">
+          {before}{" "}
+          <bdi
+            className={cn(
+              `
+                truncate text-sm
+                max-lg:text-lg
+              `,
+              beside && "max-w-2/3 shrink-0",
+              strong ? "font-semibold" : "font-medium",
+            )}
+          >
+            <PlainText text={name} strict />
+          </bdi>{" "}
+          {beside ? (
+            <bdi className="min-w-0 truncate text-xs text-muted-foreground">
+              <PlainText text={beside} strict />
+            </bdi>
+          ) : null}{" "}
+          {end}
+        </span>{" "}
+        <span className="flex items-end gap-2">
+          <bdi
+            className={cn(
+              `
+                min-w-0 flex-1 text-sm leading-snug wrap-anywhere
+                max-lg:text-base max-lg:leading-snug
+              `,
+              !whole && "line-clamp-2",
+              quiet && "text-muted-foreground",
+            )}
+          >
+            {children}
+          </bdi>
+          {mark}
+        </span>
+      </span>
+    </>
+  );
+}
+
+// Streaming a reply elsewhere changes Workspace's callbacks but not the
+// timestamps or untrusted text that the activity list needs to format.
+const Summary = memo(function Summary({
+  item,
+  day,
+  labelId,
+  name,
+  avatar,
+  line,
+  whole,
+}: {
+  readonly item: Item;
+  readonly day: number;
+  readonly labelId: string;
+  readonly name: string;
+  /** Of a person, as their own profile has it. */
+  readonly avatar: string;
+  readonly line: string;
+  readonly whole: boolean;
+}) {
+  const { kind, at, pending, read, unread, sender, session, chat } = item;
+  const type = kinds[kind];
+  const time = chatTime(at, day);
+  const id = sender?.id ?? null;
+  return (
+    <RowLayout
+      labelId={labelId}
+      avatar={
+        <span className="relative flex shrink-0">
+          {kind === "vault" ? (
+            <RowMark icon={LockKeyhole} />
+          ) : sender?.kind === "person" ? (
+            <ProfileAvatar name={name} avatar={avatar} size="row" />
+          ) : (
+            <BotAvatar
+              name={name}
+              botId={id === null ? undefined : Number(id)}
+              size="row"
+            />
+          )}
+          {type === undefined ? null : (
+            <span
+              title={type.label}
+              className={cn(
+                `
+                  absolute -right-1 -bottom-1 flex h-5 w-5 items-center
+                  justify-center rounded-full cut-fill
+                `,
+                !pending
+                  ? "text-muted-foreground"
+                  : kind === "failure"
+                    ? "text-destructive"
+                    : "text-waiting",
+              )}
+            >
+              <type.Icon aria-hidden="true" className="size-4 scale-90" />
+            </span>
+          )}
+        </span>
+      }
+      before={
+        <span className="sr-only">
+          {read ? null : unread > 1 ? `${String(unread)} unread. ` : "Unread. "}
+          {type === undefined ? null : `${type.label}. `}
+        </span>
+      }
+      name={name}
+      strong={!read}
+      // A chat still called "General" goes by its bot, as in the chat list.
+      beside={session !== null && chat === PRIMARY_TITLE ? null : chat}
+      end={
+        time === null ? null : (
+          <time
+            dateTime={new Date(at).toISOString()}
+            title={fullDate.format(at)}
+            className="
+              ml-auto shrink-0 text-xs font-normal text-muted-foreground
+              tabular-nums
+            "
+          >
+            {time}
+          </time>
+        )
+      }
+      mark={
+        read ? null : (
+          <span aria-hidden="true" className="-my-0.5 flex h-5 items-center">
+            {unread > 1 ? (
+              <Badge
+                className="
+                  min-w-5 justify-center rounded-full px-1 tabular-nums
+                "
+              >
+                {unread > 99 ? "99+" : unread}
+              </Badge>
+            ) : (
+              <span
+                className="
+                  h-2 w-2 rounded-full bg-primary
+                  forced-colors:border forced-colors:border-current
+                "
+              />
+            )}
+          </span>
+        )
+      }
+      quiet={read && !pending}
+      whole={whole}
+    >
+      <PlainText text={line} />
+    </RowLayout>
+  );
+});
+
+interface Answering {
+  readonly item: Item;
+  readonly state: InboxState;
+  readonly labelId: string;
+}
+
+/** Approves or denies the action shown, by the way the chat's card does. */
+function Decide({
+  item,
+  action,
+  approvalId,
+  engine,
+  state,
+  labelId,
+}: Answering & {
+  readonly action: string;
+  readonly approvalId: string;
+  readonly engine: Engine;
+}) {
+  const { sent, disabled, decide } = useDecision(engine, BigInt(approvalId));
+  const status = useRef<HTMLParagraphElement>(null);
+  const answer = (approve: boolean) => {
+    decide(approve);
+    if (!item.read) state.markRead([item.id]);
+    // The buttons are off now, and would drop the focus.
+    status.current?.focus({ preventScroll: true });
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <ActionDetails text={action} compact />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          aria-describedby={labelId}
+          disabled={disabled}
+          className="
+            rounded-lg
+            max-lg:text-base
+          "
+          onClick={() => {
+            answer(true);
+          }}
+        >
+          Approve
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          aria-describedby={labelId}
+          disabled={disabled}
+          className="
+            rounded-lg
+            max-lg:text-base
+          "
+          onClick={() => {
+            answer(false);
+          }}
+        >
+          Deny
+        </Button>
+        <p
+          ref={status}
+          role="status"
+          tabIndex={-1}
+          className="
+            text-xs text-muted-foreground
+            focus-visible:outline-none
+          "
+        >
+          {sent ? "Decision sent." : null}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** Accepts or declines a friend request, as Friends does. */
+function Befriend({
+  item,
+  user,
+  people,
+  state,
+  labelId,
+}: Answering & {
+  readonly user: string;
+  /** Null until the user's contacts are known. */
+  readonly people: PeopleApi | null;
+}) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const answer = (op: "accept" | "reject") => {
+    if (people === null) return;
+    setProblem(null);
+    if (!item.read) state.markRead([item.id]);
+    // A refusal can also mean it was answered on another device.
+    people
+      .social({ op, user }, setProblem)
+      .catch(() => undefined)
+      .finally(state.refresh);
+  };
+  const disabled = people === null || people.busy;
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          aria-describedby={labelId}
+          disabled={disabled}
+          className="
+            rounded-lg
+            max-lg:text-base
+          "
+          onClick={() => {
+            answer("accept");
+          }}
+        >
+          Accept
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          aria-describedby={labelId}
+          disabled={disabled}
+          className="
+            rounded-lg
+            max-lg:text-base
+          "
+          onClick={() => {
+            answer("reject");
+          }}
+        >
+          Decline
+        </Button>
+      </div>
+      {problem === null ? null : (
+        <p role="alert" className="text-sm wrap-anywhere text-destructive">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export interface RowSource {
+  readonly state: InboxState;
+  readonly engine: Engine;
+  readonly asking: AskingView;
+  readonly people: PeopleApi | null;
+}
+
+export function InboxRow({
+  item,
+  day,
+  name,
+  avatar,
+  chosen,
+  answered,
+  onOpen,
+  state,
+  engine,
+  asking,
+  people,
+}: RowSource & {
+  readonly item: Item;
+  /** The day the times under its heading are read on. */
+  readonly day: number;
+  /** Who it is from, or what the engine calls it. */
+  readonly name: string;
+  readonly avatar: string;
+  /** Its chat is open beside the list because of it. */
+  readonly chosen: boolean;
+  /** Its answers stand somewhere else on the screen, or it takes none now. */
+  readonly answered: boolean;
+  readonly onOpen: (item: Item) => void;
+}) {
+  const labelId = useId();
+  const { kind, pending, target } = item;
+  const question = inlineQuestion(item, asking.requests);
+  const { action } = item;
+  const managed = action === null ? null : manageOp(action);
+  let line = item.body;
+  if (kind === "vault") line = item.title;
+  else if (question !== null) line = question.body;
+  else if (managed !== null) line = manageText(managed, null).label;
+  else if (action !== null) {
+    const words = actionWords(action, engine.nodes);
+    if (words !== null) line = `${words.label} ${words.where}`;
+  }
+
+  let answers: ReactNode = null;
+  if (kind === "failure" && pending) {
+    // Its chat offers nothing like it, so this stays beside it.
+    answers = (
+      <Button
+        size="sm"
+        variant="outline"
+        aria-describedby={labelId}
+        disabled={engine.status !== "online"}
+        className="
+          rounded-lg
+          max-lg:text-base
+        "
+        onClick={() => {
+          state.resolve(item.id);
+        }}
+      >
+        <Check aria-hidden="true" className="size-4" />
+        Mark resolved
+      </Button>
+    );
+  } else if (answered) {
+    answers = null;
+  } else if (question !== null) {
+    answers = (
+      <QuickAnswer
+        key={question.requestId}
+        requestId={question.requestId}
+        question={question.question}
+        labelId={labelId}
+        item={item}
+        state={state}
+        submit={asking.submit}
+        online={engine.status === "online"}
+      />
+    );
+  } else if (action !== null && managed === null && target !== null) {
+    // A change of croffle itself is read and approved only on its card.
+    answers = (
+      <Decide
+        key={target}
+        item={item}
+        action={action}
+        approvalId={target}
+        engine={engine}
+        state={state}
+        labelId={labelId}
+      />
+    );
+  } else if (kind === "friend" && pending && target !== null) {
+    answers = (
+      <Befriend
+        key={target}
+        item={item}
+        user={target}
+        people={people}
+        state={state}
+        labelId={labelId}
+      />
+    );
+  }
+  return (
+    <li
+      data-chosen={chosen ? "" : undefined}
+      className={cn("rounded-xl inbox-item", pending && "nest-card-1")}
+    >
+      <Button
+        variant="ghost"
+        aria-current={chosen ? "true" : undefined}
+        className="
+          w-full items-start justify-start inbox-row rounded-xl text-left
+          font-normal whitespace-normal text-foreground
+          hover:bg-transparent
+          active:bg-transparent
+        "
+        onClick={() => {
+          onOpen(item);
+        }}
+      >
+        <Summary
+          item={item}
+          day={day}
+          labelId={labelId}
+          name={name}
+          avatar={avatar}
+          line={line}
+          whole={question !== null}
+        />
+      </Button>
+      {answers === null ? null : <div className="inbox-answers">{answers}</div>}
+    </li>
+  );
+}

@@ -617,6 +617,19 @@ impl Auth {
     /// concurrently, succeeds again; an ID that was never paired is
     /// `Invalid`.
     pub async fn revoke(&self, device_id: i64) -> Result<(), Fault> {
+        // Its schedules go with it, which unlinks the chats they opened.
+        // Unlink those before, on their own: a turn holds its chat while it
+        // waits for its device, others the device while they wait for a chat,
+        // so holding both kinds of rows here could deadlock either way.
+        sqlx::query(
+            "UPDATE croffle.session_records SET schedule_id = NULL WHERE id IN (\
+                 SELECT s.id FROM croffle.session_records s \
+                 JOIN croffle.schedules c ON c.id = s.schedule_id \
+                 WHERE c.device_id = $1 ORDER BY s.id FOR NO KEY UPDATE OF s)",
+        )
+        .bind(device_id)
+        .execute(&self.pool)
+        .await?;
         let known: bool = sqlx::query_scalar(
             "WITH gone AS (DELETE FROM croffle.devices WHERE id = $1 RETURNING id) \
              SELECT EXISTS (SELECT 1 FROM gone) \

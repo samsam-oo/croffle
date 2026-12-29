@@ -34,9 +34,10 @@ export function BotAvatar({
   readonly look?: string;
   /**
    * `tile` has a word below it in a choice, `thread` stands beside a message,
-   * `header` above the chat.
+   * `header` above the chat, `row` before an item of the Inbox.
    */
-  readonly size?: "sm" | "tile" | "md" | "lg" | "xl" | "thread" | "header";
+  readonly size?:
+    "sm" | "tile" | "md" | "lg" | "xl" | "thread" | "header" | "row";
 }) {
   const target = useRef<HTMLSpanElement>(null);
   const own = useBotPicture(
@@ -59,6 +60,7 @@ export function BotAvatar({
         size === "md" && "h-8 w-8",
         size === "lg" && "h-10 w-10",
         size === "xl" && "h-20 w-20",
+        size === "row" && "avatar-row",
         size === "thread" &&
           `
             h-8 w-8

@@ -19,6 +19,10 @@ function item(kind: Item["kind"], at: number): Item {
     cursor: "20",
     room: null,
     target: "30",
+    sender: { kind: "bot", id: "1", name: "Ada" },
+    chat: "Release",
+    unread: 1,
+    action: kind === "approval" ? "/run private-command" : null,
   };
 }
 

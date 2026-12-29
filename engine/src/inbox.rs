@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::TryStreamExt as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
 
 use crate::auth::Kind;
 use crate::http::{self, AppState};
@@ -41,6 +42,19 @@ pub(crate) struct Item {
     pub(crate) cursor: Option<String>,
     pub(crate) room: Option<String>,
     pub(crate) target: Option<String>,
+    // Only for the feed. Notifications also read items, but these fields
+    // are out of their reach: no alert may name or quote them.
+    sender: Option<Sender>,
+    chat: Option<String>,
+    unread: i64,
+    action: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Sender {
+    kind: &'static str,
+    id: Option<String>,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -164,6 +178,10 @@ async fn other_activity(state: &AppState, items: &mut Vec<Item>) -> Result<(), F
             cursor: None,
             room: None,
             target: None,
+            sender: None,
+            chat: None,
+            unread: 1,
+            action: None,
         });
     }
     Ok(())
@@ -185,6 +203,7 @@ async fn apply_reads(state: &AppState, items: &mut [Item]) -> Result<(), Fault> 
     for (item, read) in items.iter_mut().zip(reads) {
         if let Some(resolved) = read {
             item.read = true;
+            item.unread = 0;
             item.pending &= !resolved;
         }
     }
@@ -212,6 +231,33 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Ok(()) => http::json(StatusCode::OK, r#"{"ok":true}"#),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// Resolves the failure of the last run (`last_turn`) of the schedule
+/// `schedule`, as its next run starts, when each run has a chat of its own:
+/// no later reply in that chat would clear it, so every failed run would stay
+/// pending. The caller appends events in `tx`, which invalidates the feed.
+pub(crate) async fn supersede(
+    tx: &mut Transaction<'_, Postgres>,
+    schedule: i64,
+) -> Result<(), Fault> {
+    sqlx::query(
+        "INSERT INTO croffle.inbox_reads (id, resolved) \
+         SELECT 'failure:' || e.cursor, true FROM croffle.schedules sc \
+         JOIN croffle.events t ON t.cursor = sc.last_turn \
+         CROSS JOIN LATERAL ( \
+             SELECT o.cursor, o.kind FROM croffle.events o \
+             WHERE o.session_id = t.session_id AND o.bot_id = t.bot_id AND o.cursor > t.cursor \
+                 AND o.kind IN ('assistant', 'ai_failed', 'ai_cancelled') \
+             ORDER BY o.cursor LIMIT 1 \
+         ) e \
+         WHERE sc.id = $1 AND sc.new_chat AND e.kind = 'ai_failed' \
+         ON CONFLICT (id) DO UPDATE SET resolved = true",
+    )
+    .bind(schedule)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 async fn record(state: &AppState, device: i64, change: Change) -> Result<(), Fault> {

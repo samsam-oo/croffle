@@ -1,6 +1,6 @@
 /*
  * Dev-only design preview: the phone width the mobile layout is checked at.
- * Only DesignPreview imports this file, so it never reaches a production build.
+ * Only PreviewFrame imports this file, so it never reaches a production build.
  */
 [data-preview-width="mobile"] {
   --preview-mobile-width: 390px;

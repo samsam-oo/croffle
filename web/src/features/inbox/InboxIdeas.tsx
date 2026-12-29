@@ -1,4 +1,4 @@
-import { ChevronRight, Lightbulb } from "lucide-react";
+import { Lightbulb } from "lucide-react";
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import {
@@ -10,7 +10,7 @@ import {
   DialogTrigger,
 } from "../../ui";
 import {
-  CONFIRMED,
+  confirmed,
   LATER_WINDOW,
   STALE_IDEA,
   Suggestions,
@@ -28,6 +28,7 @@ import type { Bot, Engine } from "../connection";
 import { botLabels } from "../labels";
 import { oneLine } from "../roster/summary";
 import { Problem } from "../settings/Problem";
+import { ListHeading, RowLayout, RowMark } from "./InboxRow";
 
 const REFRESH_MS = 5 * 60_000;
 
@@ -159,55 +160,27 @@ const AvailableIdeas = memo(function AvailableIdeas({
     <Dialog>
       {first !== undefined ? (
         <div>
-          <h3
-            className="
-              px-2 py-2 text-sm font-semibold text-muted-foreground
-              max-lg:text-base max-lg:font-medium
-            "
-          >
-            Ideas
-          </h3>
+          <ListHeading>Ideas</ListHeading>
           <DialogTrigger asChild>
             <Button
               variant="ghost"
               className="
-                w-full rounded-xl p-3 text-left text-foreground
-                max-lg:text-base
+                w-full items-start justify-start inbox-row rounded-xl text-left
+                font-normal whitespace-normal text-foreground
               "
             >
-              <span
-                aria-hidden="true"
-                className="
-                  flex h-8 w-8 shrink-0 items-center justify-center rounded-full
-                  bg-muted text-muted-foreground
-                "
-              >
-                <Lightbulb className="size-4" />
-              </span>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span
-                  className="
-                    text-base
-                    max-lg:text-lg max-lg:whitespace-normal
-                  "
-                >
-                  {count === 1
+              <RowLayout
+                avatar={<RowMark icon={Lightbulb} />}
+                name={
+                  count === 1
                     ? "Review 1 idea"
-                    : `Review ${String(count)} ideas`}
-                </span>
-                <span className="flex font-normal text-muted-foreground">
-                  <bdi className="max-w-1/3 shrink-0 truncate">
-                    {first.name}
-                  </bdi>
-                  <bdi className="truncate">
-                    : {oneLine(first.batch.ideas[0] ?? "")}
-                  </bdi>
-                </span>
-              </span>
-              <ChevronRight
-                aria-hidden="true"
-                className="size-4 shrink-0 text-muted-foreground"
-              />
+                    : `Review ${String(count)} ideas`
+                }
+                beside={first.name}
+                quiet
+              >
+                {oneLine(first.batch.ideas[0] ?? "")}
+              </RowLayout>
             </Button>
           </DialogTrigger>
         </div>
@@ -328,7 +301,7 @@ function Review({
                     setNotice(null);
                     await applyIdea(engineKey, id, idea, batch.expires, action);
                     remove(id, batch.expires, idea);
-                    setNotice(`${name}: ${CONFIRMED[action.op]}`);
+                    setNotice(`${name}: ${confirmed(action)}`);
                   }}
                   onStale={() => {
                     setNotice(STALE_IDEA);

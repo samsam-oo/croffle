@@ -463,6 +463,22 @@ describe("Roster", () => {
     expect(work()).toHaveFocus();
   });
 
+  it("says which closed folder holds the open chat, down to the innermost shown", async () => {
+    const user = userEvent.setup();
+    const { update } = show(undefined, nested);
+    const holds = "Holds the open chat";
+    await user.click(row("Projects"));
+    expect(row("Projects")).not.toHaveAccessibleDescription();
+    update(nested, [], "online", 40);
+    expect(row("Projects")).toHaveAttribute("aria-expanded", "true");
+    expect(row("Projects")).not.toHaveAccessibleDescription();
+    await user.click(row("Projects"));
+    expect(row("Projects")).toHaveAccessibleDescription(holds);
+    expect(work()).not.toHaveAccessibleDescription();
+    await user.click(work());
+    expect(work()).toHaveAccessibleDescription(holds);
+  });
+
   it("finds chats by recipient and names their folder", async () => {
     const user = userEvent.setup();
     show();
@@ -2239,7 +2255,7 @@ describe("Roster pinned divider", () => {
       (each) => each.dataset["treeRow"] ?? each.dataset["pinTarget"],
     );
 
-  it("parts the pinned chats from the rest only while some are pinned", () => {
+  it("parts the pinned chats from the rest only while there are both", () => {
     const { update } = show();
     expect(divider()).toBeInTheDocument();
     expect(layout().join(" ")).toBe(
@@ -2248,7 +2264,7 @@ describe("Roster pinned divider", () => {
 
     update({ ...pinning(20, 30, 31, 40, 41), folders: [] });
     expect(screen.queryByRole("list", { name: "Open chats" })).toBeNull();
-    expect(divider()).toBeInTheDocument();
+    expect(divider()).toBeNull();
 
     update(pinning());
     expect(divider()).toBeNull();
@@ -2322,6 +2338,7 @@ describe("Roster pinned divider", () => {
       });
       for (const area of areas(false)) {
         const drag = lift(trip());
+        expect(divider()).toBeInTheDocument();
         drag.over(area);
         drag.drop();
       }

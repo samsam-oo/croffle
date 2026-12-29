@@ -12,6 +12,8 @@
   sent, per [0267](0267-show-sent-messages-at-once.md) (proposed). The chat
   under **Chat details** stays rendered and is no longer `inert`, per
   [0291](0291-motion-that-holds-in-webkit.md) (proposed).
+- Item 2 amended in part by [0327](0327-the-inbox-beside-the-chat.md)
+  (proposed): a reload keeps the way back to Inbox.
 - Date: 2026-12-27
 - Deciders: project owner (pending)
 - Extends [0200](0200-mobile-messenger-navigation.md) and

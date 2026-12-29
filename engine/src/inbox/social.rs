@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use super::Item;
+use super::{Item, Sender};
 use crate::http::AppState;
 use crate::{Fault, notifications, people};
 
@@ -81,7 +81,8 @@ pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
 // identity; a mention is not buried by a subsequent ordinary DM. Use the
 // host's append order even when a poll delivered several posts together.
 // A direct owner sees the confirmed bot's name, not a title that can
-// identify other bots the requester chose.
+// identify other bots the requester chose, nor the requester's account ID.
+// Cleanup keeps a read for as long as its post is a candidate.
 const POSTS: &str = "\
     WITH candidates AS ( \
         SELECT room, target, pos, received_at, \
@@ -89,9 +90,16 @@ const POSTS: &str = "\
         FROM croffle.inbox_posts \
         WHERE kind IN ('request', 'offer') OR (received_at >= now() - interval '168 hours' \
             AND (kind = 'reply' OR $2 = ANY(mentions))) \
+    ), marked AS ( \
+        SELECT c.*, max(c.pos) FILTER (WHERE v.id IS NOT NULL) OVER (PARTITION BY c.room, c.activity, \
+            CASE WHEN c.activity IN ('request', 'offer') THEN c.target END) AS seen \
+        FROM candidates c LEFT JOIN croffle.inbox_reads v \
+            ON v.id = 'room:' || c.room || ':' || c.target \
     ), ranked AS ( \
-        SELECT *, count(*) OVER thread AS total, row_number() OVER (thread ORDER BY pos DESC) AS rank \
-        FROM candidates WINDOW thread AS (PARTITION BY room, activity, \
+        SELECT *, count(*) OVER thread AS total, \
+            count(*) FILTER (WHERE seen IS NULL OR pos > seen) OVER thread AS unread, \
+            row_number() OVER (thread ORDER BY pos DESC) AS rank \
+        FROM marked WINDOW thread AS (PARTITION BY room, activity, \
             CASE WHEN activity IN ('request', 'offer') THEN target END) \
     ), latest AS MATERIALIZED ( \
         SELECT a.*, r.timeline->>'title' AS title, r.timeline->'members' AS members, \
@@ -100,7 +108,7 @@ const POSTS: &str = "\
         WHERE a.rank = 1 AND r.me = $1 AND r.status = 'active' \
           AND (NOT r.direct_owner OR a.activity = 'request') \
     ) \
-    SELECT a.room, a.target, a.activity, a.total, \
+    SELECT a.room, a.target, a.activity, a.total, a.unread, \
            CASE WHEN a.direct_owner THEN ( \
                SELECT coalesce(o->>'bot', b->>'name') FROM jsonb_array_elements(a.members) o \
                LEFT JOIN LATERAL jsonb_array_elements(o->'bots') b ON b->'id' = p.question->'target_bot' \
@@ -113,6 +121,8 @@ const POSTS: &str = "\
                    WHERE b->'id' = a.post->'author_bot' \
                ) ELSE m->>'bot' END \
            ELSE m->>'name' END AS sender, \
+           a.post->>'via_bot' IS NOT DISTINCT FROM 'true' AS bot, \
+           CASE WHEN NOT a.direct_owner THEN a.post->>'author' END AS author, \
            CASE WHEN a.activity IN ('reply', 'mention') THEN a.post->>'text' ELSE '' END AS body \
     FROM latest a JOIN LATERAL jsonb_array_elements(a.members) m ON m->>'id' = a.post->>'author' \
     LEFT JOIN croffle.people_requests p ON a.activity = 'request' AND p.room = a.room \
@@ -131,8 +141,11 @@ struct Post {
     activity: String,
     title: String,
     total: i64,
+    unread: i64,
     at: i64,
     sender: String,
+    bot: bool,
+    author: Option<String>,
     body: String,
 }
 
@@ -147,10 +160,11 @@ pub(crate) async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
         .await?;
     let mut items = Vec::with_capacity(friends.len() + posts.len());
     for friend in friends {
+        let name = notifications::title(&friend.name, None, None);
         items.push(Item {
             id: format!("friend:{}", friend.request),
             kind: "friend",
-            title: notifications::title(&friend.name, None, None),
+            title: name.clone(),
             body: format!(
                 "{}{} sent you a friend request.",
                 crate::accounts::social::handle_prefix(&friend.username),
@@ -163,7 +177,15 @@ pub(crate) async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
             session: None,
             cursor: None,
             room: None,
-            target: Some(friend.id),
+            target: Some(friend.id.clone()),
+            sender: Some(Sender {
+                kind: "person",
+                id: Some(friend.id),
+                name,
+            }),
+            chat: None,
+            unread: 1,
+            action: None,
         });
     }
     for post in posts {
@@ -187,6 +209,15 @@ pub(crate) async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
             cursor: None,
             room: Some(post.room),
             target: Some(post.target),
+            // The author of a bot's post is the bot's owner.
+            sender: Some(Sender {
+                kind: if post.bot { "bot" } else { "person" },
+                id: post.author.filter(|_| !post.bot),
+                name: notifications::title(&post.sender, None, None),
+            }),
+            chat: Some(notifications::title(&post.title, None, None)),
+            unread: post.unread,
+            action: None,
         });
     }
     items.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));

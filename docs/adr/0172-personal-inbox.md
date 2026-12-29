@@ -5,6 +5,11 @@
   [0235](0235-use-assigned-app-accounts-by-id.md) (proposed).
 - Unread dot in item 1 superseded by [0218](0218-inbox-bell-count.md)
   (proposed).
+- Superseded in part by [0327](0327-the-inbox-beside-the-chat.md) (proposed;
+  the layout chosen by the owner 2026-12-30): approvals whose complete action
+  is known can also be decided in the list (item 1), rows and the feed say who
+  wrote, where and how many are unread (items 1 and 3), and on wide screens the
+  Inbox stands beside the open chat and keeps alerts quiet there too (item 5).
 - Date: 2026-12-26
 - Deciders: project owner (direction agreed, details proposed)
 - Amends [0127](0127-notifications-on-mac-iphone-and-web.md) items 1 and 2

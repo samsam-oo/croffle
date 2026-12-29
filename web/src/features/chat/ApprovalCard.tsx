@@ -1,5 +1,5 @@
 import { Image as ImageIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 
 import type { NodeInfo } from "../connection";
 import { displayLabels } from "../labels";
@@ -34,6 +34,7 @@ import {
 } from "./text";
 import type { Item } from "./timeline";
 import { mcpFailed } from "./tool";
+import { useDecision } from "./useDecision";
 
 type Approval = Extract<Item, { type: "approval" }>;
 
@@ -53,6 +54,32 @@ function placeOf(action: Action, nodes: readonly NodeInfo[]): string {
 }
 
 /** What the action does and where, in words, or null for unknown text. */
+export function actionWords(
+  text: string,
+  nodes: readonly NodeInfo[],
+): { readonly label: string; readonly where: string } | null {
+  const job = parseJobStart(text);
+  const action = job ?? parseCall(text);
+  if (action) {
+    return {
+      label:
+        job === null
+          ? actionLabels[action.verb]
+          : "Run command in the background",
+      where: placeOf(action, nodes),
+    };
+  }
+  const write = parseConnectionWrite(text);
+  if (write !== null) return write;
+  const channel = parseChannelCommand(text);
+  return channel
+    ? {
+        label: channelLabels[channel.verb],
+        where: `to the linked ${platformNames[channel.platform]} room`,
+      }
+    : null;
+}
+
 function ActionSummary({
   text,
   nodes,
@@ -60,42 +87,24 @@ function ActionSummary({
   readonly text: string;
   readonly nodes: readonly NodeInfo[];
 }) {
-  const job = parseJobStart(text);
-  const action = job ?? parseCall(text);
-  if (action) {
-    return (
-      <p className="text-sm wrap-anywhere text-muted-foreground">
-        <span className="font-medium text-foreground">
-          {job === null
-            ? actionLabels[action.verb]
-            : "Run command in the background"}
-        </span>{" "}
-        <PlainText text={placeOf(action, nodes)} strict />
-      </p>
-    );
-  }
-  const write = parseConnectionWrite(text);
-  if (write !== null) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        <span className="font-medium text-foreground">{write.label}</span>{" "}
-        {write.where}
-      </p>
-    );
-  }
-  const channel = parseChannelCommand(text);
-  return channel ? (
-    <p className="text-sm text-muted-foreground">
-      <span className="font-medium text-foreground">
-        {channelLabels[channel.verb]}
-      </span>{" "}
-      to the linked {platformNames[channel.platform]} room
+  const words = actionWords(text, nodes);
+  return words === null ? null : (
+    <p className="text-sm wrap-anywhere text-muted-foreground">
+      <span className="font-medium text-foreground">{words.label}</span>{" "}
+      <PlainText text={words.where} strict />
     </p>
-  ) : null;
+  );
 }
 
 /** The action awaiting a decision, exactly as it will run, hidden characters shown. */
-function ActionDetails({ text }: { readonly text: string }) {
+export function ActionDetails({
+  text,
+  compact = false,
+}: {
+  readonly text: string;
+  /** For a row of a list. */
+  readonly compact?: boolean;
+}) {
   const job = parseJobStart(text);
   const action = job ?? parseCall(text);
   // JSON spells control characters out; the command shows them itself.
@@ -104,7 +113,7 @@ function ActionDetails({ text }: { readonly text: string }) {
   );
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <ExactText>{action ? action.target : text}</ExactText>
+      <ExactText compact={compact}>{action ? action.target : text}</ExactText>
       {action === null || action.contents === null ? null : (
         <>
           <p className="text-xs text-muted-foreground">Contents</p>
@@ -118,7 +127,7 @@ function ActionDetails({ text }: { readonly text: string }) {
               Empty file
             </p>
           ) : (
-            <ExactText>{action.contents}</ExactText>
+            <ExactText compact={compact}>{action.contents}</ExactText>
           )}
         </>
       )}
@@ -190,14 +199,7 @@ function ActionCard({
   channelRequest = false,
 }: Props) {
   const card = useRef<HTMLElement>(null);
-  const [sent, setSent] = useState(false);
-  const [seenStatus, setSeenStatus] = useState(engine.status);
-  // A decision sent before a reconnect may have been lost: allow it again.
-  if (seenStatus !== engine.status) {
-    setSeenStatus(engine.status);
-    setSent(false);
-  }
-
+  const { sent, disabled, decide } = useDecision(engine, approval.approvalId);
   const { decision, outcome } = approval;
   const connection = parseConnectionWrite(approval.action) !== null;
   const defaultBrowser = onDefaultBrowser(parseCall(approval.action));
@@ -216,12 +218,10 @@ function ActionCard({
     : approval.byBot
       ? `Requested by the bot for ${requester}`
       : `Requested by ${requester}`;
-  const decide = (approve: boolean) => {
-    engine.decide(approval.approvalId, approve);
-    setSent(true);
+  const answer = (approve: boolean) => {
+    decide(approve);
     card.current?.focus();
   };
-  const disabled = sent || engine.status !== "online";
 
   return (
     <ApprovalFrame
@@ -260,7 +260,7 @@ function ActionCard({
               variant="outline"
               disabled={disabled}
               onClick={() => {
-                decide(false);
+                answer(false);
               }}
             >
               Deny
@@ -268,7 +268,7 @@ function ActionCard({
             <Button
               disabled={disabled}
               onClick={() => {
-                decide(true);
+                answer(true);
               }}
             >
               Approve
