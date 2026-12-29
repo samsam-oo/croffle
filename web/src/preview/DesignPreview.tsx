@@ -1,4 +1,3 @@
-import { Monitor, Smartphone } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 
 import { useAiState } from "../features/ai/ChatAi";
@@ -10,10 +9,9 @@ import { Controls } from "../features/shell/Controls";
 import { useCleanAddress } from "../features/shell/navigation";
 import { Workspace, useOpenChat } from "../features/shell/Workspace";
 import { useTheme } from "../features/theme/useTheme";
-import { Button, cn } from "../ui";
 import { aiRevision, subscribeAi } from "./ai";
 import { useFixtureEngine } from "./fixtures";
-import "./preview.css";
+import { PreviewFrame } from "./PreviewFrame";
 
 /** The telemetry choice kept in memory: nothing is read, saved, or reported. */
 function useLocalTelemetry(): Telemetry {
@@ -122,67 +120,12 @@ export function DesignPreviewApp() {
   );
 }
 
-type Width = "desktop" | "mobile";
-
 /**
- * Dev-only design preview at `#design-preview`: a slim width switch over a
- * frame holding the app shell, so media queries see the true width. The
- * frame stays mounted, so switching keeps its state. The frame shares this
- * origin's saved theme, so a reload of either page restores the choice.
+ * Dev-only design preview at `#design-preview`: the app shell in a frame
+ * whose width can be switched.
  */
 export function DesignPreview() {
-  const [width, setWidth] = useState<Width>("desktop");
   return (
-    <div
-      className="
-        app-viewport flex flex-col edge-top edge-right edge-bottom edge-left
-        bg-muted
-      "
-    >
-      <div className="flex shrink-0 items-center gap-2 px-3 py-1">
-        <span className="text-xs font-medium text-muted-foreground">
-          Design preview · fixture data
-        </span>
-        <div
-          role="group"
-          aria-label="Preview width"
-          className="ml-auto flex items-center gap-1"
-        >
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-pressed={width === "desktop"}
-            onClick={() => {
-              setWidth("desktop");
-            }}
-          >
-            <Monitor aria-hidden="true" className="size-4" />
-            Desktop
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-pressed={width === "mobile"}
-            onClick={() => {
-              setWidth("mobile");
-            }}
-          >
-            <Smartphone aria-hidden="true" className="size-4" />
-            Mobile 390
-          </Button>
-        </div>
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col items-center">
-        <iframe
-          title="Croffle design preview"
-          src="/#design-preview-app"
-          data-preview-width={width}
-          className={cn(
-            "flex-1 bg-background",
-            width === "desktop" ? "w-full" : "mb-3 rounded-2xl",
-          )}
-        />
-      </div>
-    </div>
+    <PreviewFrame title="Croffle design preview" src="/#design-preview-app" />
   );
 }

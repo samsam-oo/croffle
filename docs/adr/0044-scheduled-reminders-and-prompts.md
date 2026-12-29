@@ -47,6 +47,9 @@
 - Amended in part by:
   [0295](0295-schedules-bring-archived-chats-back.md) (proposed), only item 7:
   delivery also brings an archived chat back into the list.
+- Amended in part by:
+  [0329](0329-schedules-in-a-new-chat.md) (proposed), items 1, 2, 4, 5, 7
+  and 11: a prompt may open a new chat for each run (`new_chat`).
 
 ## Context
 

@@ -1,4 +1,4 @@
-# 0317 — Lookups without a card
+# 0331 — Lookups without a card
 
 - Status: proposed
 - Date: 2026-12-30

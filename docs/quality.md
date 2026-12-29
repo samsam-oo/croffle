@@ -1069,7 +1069,7 @@ understand a screen stays unverified until people are tested with it.
   counting for another in a group; permitted changes still waiting for
   approval outside the exceptions below, and lookups needing the permission
   alone, also with every approval on Manual
-  ([ADR 0317](adr/0317-lookups-without-a-card.md), proposed);
+  ([ADR 0331](adr/0331-lookups-without-a-card.md), proposed);
   and a waiting request that cannot be opened or approved after
   the permission was turned off, or off and on again, while an approved one
   runs to its end. Since ADR 0140 it also means `mcp_setup` on Auto running

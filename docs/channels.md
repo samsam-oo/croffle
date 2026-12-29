@@ -36,7 +36,7 @@ this up in the app under Settings → Connections → Channels, or
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md),
   [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md),
   [ADR 0311](adr/0311-content-blocks-on-slack-and-discord.md), and
-  [ADR 0318](adr/0318-channel-send-and-limit-defaults.md)).
+  [ADR 0332](adr/0332-channel-send-and-limit-defaults.md)).
   It has not been run against real Discord or Slack or a real webhook
   sender; the steps for their sites follow their public documentation.
 - Risks: [security.md](security.md#channel-connections). Read it before
@@ -112,7 +112,7 @@ Such a person can have the bot, as far as it has access:
 - look up what is set up in croffle: device and node names, your chats, AI
   accounts, and all channel connections with the IDs of people in them. This
   never asks, also on Manual (proposed
-  [ADR 0317](adr/0317-lookups-without-a-card.md));
+  [ADR 0331](adr/0331-lookups-without-a-card.md));
 - search the web, plan schedules and give work to your other bots.
 
 **Everyone who reads the channel sees the answer,** also when it repeats
@@ -1347,7 +1347,7 @@ If it fails, the AI gets one of these:
 With **Send**, **React**, or **[Read history](#read-older-messages)**, a
 croffle bot can use the channel from the app, without being addressed there.
 On a new connection all three are on for the answering bot, and other bots have
-nothing (proposed [ADR 0318](adr/0318-channel-send-and-limit-defaults.md)).
+nothing (proposed [ADR 0332](adr/0332-channel-send-and-limit-defaults.md)).
 Change them on the **Bots** tab. Connections from before this default keep what
 was set. The answering bot can also use them when a person asks it in another
 channel, so everyone who may write to it can have it post in any channel the

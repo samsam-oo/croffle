@@ -1811,10 +1811,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   (owner direction, 2026-12-29), out of an archived folder to the top level
   without the folder's other chats (drafted in the proposed
   [0295](docs/adr/0295-schedules-bring-archived-chats-back.md)).
+  A prompt may instead open a new chat for each run (owner direction,
+  2026-12-30: a choice between the existing chat and a new one; `new_chat`,
+  migration `0143`, and all details drafted in the proposed
+  [0329](docs/adr/0329-schedules-in-a-new-chat.md), not tried with a real AI
+  CLI): with the same bots and folder, one run at a time, and in the
+  existing chat while fewer than 1024 places for chats are left.
   `POST /api/schedules` lists or cancels a chat's schedules from a
   device without the AI but never creates. For a Dream idea only,
   a paired device can approve a new recurring prompt in the bot's
-  primary direct chat through `POST /api/ai/dreams`. The app shows
+  primary direct chat, or in a new chat for each run, through
+  `POST /api/ai/dreams`. The app shows
   `reminder` and `scheduled` events as its generic small event line.
 - Check-back reminders and work between bots, engine only (asked for by
   the user on 2026-12-20 as the third phase: messages between bots,
@@ -3032,7 +3039,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   one can be set per person and in total, as a number of messages in a number
   of minutes, and the answering bot of a new connection may send and react on
   its own (owner direction, 2026-12-30, in the proposed
-  [0318](docs/adr/0318-channel-send-and-limit-defaults.md); existing
+  [0332](docs/adr/0332-channel-send-and-limit-defaults.md); existing
   connections keep theirs). Up to 30 earlier messages count as context, those
   that start nothing for an hour, and so do messages of other bots and
   platform webhooks and edits; none of these starts an answer, except a
@@ -3209,7 +3216,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   Lookups need only the permission, in the app and from Discord or Slack
   (owner directions, 2026-12-29 for the bot list and 2026-12-30 for cards like
   "Read the channels"; that it covers every lookup is drafted in the proposed
-  [0317](docs/adr/0317-lookups-without-a-card.md)). Every change waits for one
+  [0331](docs/adr/0331-lookups-without-a-card.md)). Every change waits for one
   approval on an active paired device, also in Auto, but for the MCP
   setup of the next item. Tokens, API keys, and codes are
   typed in the approval card, never in the chat, and sign-in links and codes
@@ -3232,7 +3239,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   settings snapshot and `change_integrations` `rename`, with the device's
   settings access, not limited to accounts assigned for tool use
   ([0235](docs/adr/0235-use-assigned-app-accounts-by-id.md), proposed), and
-  looking up apps and existing connections at Composio (proposed 0317).
+  looking up apps and existing connections at Composio (proposed 0331).
   Manual asks for each. Account assignment, removal, credentials and
   sign-in stay outside Auto. For MCP servers,
   editing, removing, anything on a node, and disconnecting still ask, and the
@@ -3853,7 +3860,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   having them on in new connections in the proposed
   [0122](docs/adr/0122-older-messages-readable-in-new-connections.md);
   sending and reacting on, and no limits, in new connections are in the proposed
-  [0318](docs/adr/0318-channel-send-and-limit-defaults.md);
+  [0332](docs/adr/0332-channel-send-and-limit-defaults.md);
   finding channels without an ID is in the proposed
   [0125](docs/adr/0125-find-discord-and-slack-channels.md);
   Discord and Slack messages with the permissions of the app are in the proposed
@@ -4001,8 +4008,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
 | Certificate provisioning | open | For public exposure: DNS-01 or provisioning by the OLLO platform, since HTTP-01 needs ports 80/443 ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
 | Local network transport | proposed | Directed by the owner on 2026-12-19 ([0015](docs/adr/0015-local-network-transport-and-ingress.md)): Compose serves plain HTTP (`ws://` for clients) on `127.0.0.1:8080` or a LAN address from `CROFFLE_BIND_ADDR`, HTTPS only as the `https` profile; the engine admits only loopback, private, ULA, and link-local addresses unless `CROFFLE_ALLOW_PUBLIC=1`, and trusts `X-Forwarded-For` only with the Caddy proxy key. Not safe on a hostile LAN. Open: DNS-rebinding checks, iOS connection by IP or `.local` name. |
-| Bot list without a card | proposed | Owner direction, 2026-12-29: with "Manage croffle" on, reading the bot list just works. [0274](docs/adr/0274-read-the-bot-list-without-a-card.md): `/manage` `bots` needs the permission alone. Extended by 0317. Amends 0104 and 0118. |
-| Lookups without a card | proposed | Owner direction, 2026-12-30: Slack and Discord should stop asking for approval like the card "Read the channels". [0317](docs/adr/0317-lookups-without-a-card.md) drafts that every pure `/manage` lookup needs the permission alone, in the app too and on Manual, that those about MCP servers and app accounts follow "MCP setup", and that every change still asks. Everyone the bot answers can then have it read device names, chats, and channel settings, unless MEMORY or the profile is withheld from them (chats only). Open: acceptance, and a switch for lookups alone. Amends 0104 and 0118, extends 0274. |
+| Bot list without a card | proposed | Owner direction, 2026-12-29: with "Manage croffle" on, reading the bot list just works. [0274](docs/adr/0274-read-the-bot-list-without-a-card.md): `/manage` `bots` needs the permission alone. Extended by 0331. Amends 0104 and 0118. |
+| Lookups without a card | proposed | Owner direction, 2026-12-30: Slack and Discord should stop asking for approval like the card "Read the channels". [0331](docs/adr/0331-lookups-without-a-card.md) drafts that every pure `/manage` lookup needs the permission alone, in the app too and on Manual, that those about MCP servers and app accounts follow "MCP setup", and that every change still asks. Everyone the bot answers can then have it read device names, chats, and channel settings, unless MEMORY or the profile is withheld from them (chats only). Open: acceptance, and a switch for lookups alone. Amends 0104 and 0118, extends 0274. |
 | Dokploy ingress | proposed | [0230](docs/adr/0230-direct-traefik-ingress-on-dokploy.md): on Dokploy only, use Traefik as the sole TLS proxy on a trusted network instead of the keyed Caddy path. Other Compose defaults stay unchanged. |
 | Mac screen permission checks | proposed | [0231](docs/adr/0231-mac-screen-permission-checks.md): check each viewer, request each missing permission once per node run, recheck silently after setup and distinguish Cua Driver permissions from successful capture. Amends 0051 and 0153. |
 | AI sign-in from the app window | proposed | [0232](docs/adr/0232-ai-sign-in-from-the-app-window.md): open official ChatGPT and Claude links in the system browser on a click; copy the link in older shells. Amends 0018 item 6. |
@@ -4045,7 +4052,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Token use of every AI run | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0314](docs/adr/0314-token-use-of-every-ai-run.md) drafts one row per CLI run in `croffle.ai_usage` (migration `0139`) with its kind, outcome and token counts, no content, unknown counts empty, read with SQL only. Open: acceptance, how long to keep rows, a view in the app, and counts of real CLIs. |
 | Bounded MCP results that can be queried | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0315](docs/adr/0315-bounded-mcp-results-with-queries.md): one `/mcp call` answer has at most 8,000 characters, cut at whole records. Drafted: the engine holds the whole result in memory for an hour, for that bot and chat alone, and `/mcp query` reads the rest without calling the server again. Open: acceptance, and real MCP servers and AI CLIs. |
 | Compact Claude turns at a set size | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0316](docs/adr/0316-compact-claude-turns-at-a-set-size.md): Claude Code compacts during a turn at a window of 200,000 tokens, or 1,000,000 for Opus 5.6 and the `[1m]` picks. Drafted: the environment variable instead of the flag, `CROFFLE_CLAUDE_AUTOCOMPACT`, and idle delays counted from the smaller window. Codex is left to its CLI. Amends 0191 in part. Open: acceptance, a real CLI, and `[1m]` names, which cannot be chosen yet. |
-| Send and React on, and no limits, in new channel connections | proposed | Owner direction, 2026-12-30: Send, React and the like on by default, limits at "No limit" first and set as n messages in n minutes. [0318](docs/adr/0318-channel-send-and-limit-defaults.md) drafts the bounds (1000 messages, 1440 minutes), the grants for the answering bot alone, the same default for incoming webhooks, stored connections left as they are, and 5 answers a minute for other bots as before. With Everyone on, nothing bounds the cost until a limit is set. Open: acceptance. Amends 0076, 0097 and 0122 in part. |
+| Send and React on, and no limits, in new channel connections | proposed | Owner direction, 2026-12-30: Send, React and the like on by default, limits at "No limit" first and set as n messages in n minutes. [0332](docs/adr/0332-channel-send-and-limit-defaults.md) drafts the bounds (1000 messages, 1440 minutes), the grants for the answering bot alone, the same default for incoming webhooks, stored connections left as they are, and 5 answers a minute for other bots as before. With Everyone on, nothing bounds the cost until a limit is set. Open: acceptance. Amends 0076, 0097 and 0122 in part. |
 | Previews show the last message | proposed | Owner direction, 2026-12-29: previews show only the last message instead of a merged reply. [0309](docs/adr/0309-previews-show-the-last-message.md) drafts what counts as the last message and one splitting rule for all previews. Open: acceptance, and what a reply that ends with images shows. Amends 0103 item 6 in part. |
 | End unused live browser views | proposed | Owner direction, 2026-12-29: a browser without activity for some minutes becomes inactive by itself. [0310](docs/adr/0310-end-unused-live-browser-views.md) drafts the 10 minutes, what counts as activity, the small view closing and the large one offering "Reconnect". Open: acceptance. Amends 0079 items 7 and 8, 0082 and 0305 in part. |
 | Content blocks on Slack and Discord | proposed | Owner direction, 2026-12-29: provide the use of content blocks. [0311](docs/adr/0311-content-blocks-on-slack-and-discord.md) drafts Block Kit with a required `text`, Discord components beside embeds, and only links to click. Open: acceptance, buttons the bot can react to, and real workspaces. Amends 0132 item 2 in part. |
@@ -4124,6 +4131,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Cron expressions for schedules | proposed | Asked for by the user on 2026-12-22 ([0120](docs/adr/0120-cron-expressions-for-schedules.md)): cron jobs, after a comparison with OpenMausBot. Drafted, not owner-approved: prompts and reminders in the same chat only, no shell commands and no UI, `repeat` `cron` with `cron` in `/schedule`, exactly five fields in at most 128 ASCII bytes with `L`, `W`, and `#`, either day field matching, UTC unless a zone is given, daylight saving as in `croner`, missed runs delivered once, and migration `0069`. Open: shell commands or an app view for cron jobs, showing the next runs in words, and a limit or end for frequent runs. Amends 0044 items 3, 5, and 8 in part. |
 | Cancel reminders of finished work | proposed | Owner direction, 2026-12-29: reminders come, but the bot does not cancel them for work already finished; put clear rules into the built-in skills. [0286](docs/adr/0286-cancel-reminders-of-finished-work.md) drafts the rules and lets the turn of a repeating schedule cancel that one schedule. Not tried with a real AI CLI. Open: acceptance, and an end date or number of runs. Supersedes 0044 item 6, 0045 item 7 and 0046 item 4 in part. |
 | Schedules bring archived chats back | proposed | Owner direction, 2026-12-29: a schedule that runs in an archived chat unarchives it. [0295](docs/adr/0295-schedules-bring-archived-chats-back.md) drafts the rest: in the same transaction, announced only on a change, and out of an archived folder to the top level while the folder stays archived. Open: acceptance, and a hint when archiving a chat with schedules. Amends 0044 item 7 and 0057 items 4 and 6 in part. |
+| Schedules in a new chat | proposed | Owner direction, 2026-12-30: when scheduling an automation, a flag chooses between the existing chat and a new chat that is created and goes on by itself. [0329](docs/adr/0329-schedules-in-a-new-chat.md) drafts the rest: `new_chat`, off by default and for prompts only, a new chat for every run with the same bots and folder and a dated title, one run at a time, the existing chat with fewer than 1024 places left, cancelling from a run's chat, and none for channel and connected app chats. Open: acceptance, how long to keep the chats of runs, and alerts of a muted chat. Amends 0044, 0120, 0286 and 0295 in part. |
+| A page to manage schedules | proposed | Owner direction, 2026-12-30: managing schedules without a page is inconvenient; propose how, with a first draft design. On seeing it: "New schedule" must not be too complicated. [0330](docs/adr/0330-a-page-to-manage-schedules.md) drafts "Schedules" in Settings, one list over all chats, details with recent runs, and a form that asks only what, when and where. **Not implemented:** a draft on made-up data in the development preview. Open: acceptance, the place in Settings, direct chats, the approving device after an edit, and how long to keep runs. |
 | Check-back reminders and work between bots | proposed | Asked for by the user on 2026-12-20 as the third phase ([0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md)): messages between bots, delegation, parallel work and gathering the results, and reminders that come back to the work instead of only posting their text. Drafted, not owner-approved: `wake` and `original_turn` (migration `0025`), `check_back` turns with the original request quoted as reference, earlier reminders left without AI until an approved `/schedule upgrade`, the `/bots` ops and limits (1 to 4 distinct other bots, briefs up to 2048 bytes, 4 open handoffs per chat), one approval per handoff in manual mode with the approving device as actor, `bot_message`, `assignment`, and `report` turns in the targets' primary chats and the source chat, no handoffs or schedule changes from automatic turns, one shared launcher of at most 4 automatic turns per engine process, and the report's bounds. Open: acceptance, the limits, and an app view. Amends 0044 items 2, 5, 7, and 10; amended in part by 0304 (proposed): one more start after a restart, and delegation from a delegated job. |
 | Notices between chats | proposed | Owner direction, 2026-12-29: a chat's AI can tell another chat a fact as agents do in Paseo, on its own, also from scheduled turns, and it looks light and never like the user's message. [0278](docs/adr/0278-notices-between-chats.md) drafts the rest, except that member bots may send from private groups, which never receive notices (owner decision, 2026-12-29): `/notify`, both chats having to qualify at sending and at delivery, the recall switch stopping notices too, no approval for the same bot and "Bot handoffs" for another, queued delivery with `wake` as the exception, the limits, and the `notice` and `notice_sent` events. The owner chose the look in the app the same day: one faint row that folds consecutive notices. Open: subscribing to a chat's completion, failure or waiting approval, whether the recall switch's name should mention notices, and the limits. Amends 0045, 0053 and 0263 in part. |
 | Chat explorer and group chats | proposed | Directed by the owner on 2026-12-20 ([0047](docs/adr/0047-chat-explorer-and-group-chats.md)): several conversations per bot with bots opening their chats like folders, folders inside folders, group chats, and a left pane like VS Code's Explorer without the Activity Bar; from the offered scopes the owner chose several chats per bot, nested folders, search, pins, archiving, and moving plus group chats where a lead bot answers by default and an `@` mention names another bot, with private memory never shared into a group automatically, no top tabs, and real engine changes. The owner agreed to archiving instead of deleting, and later that day asked for a simpler folder design with no Move button, menu, or dialog, chats and folders dragged directly on desktop and mobile. Drafted, not owner-approved: migration `0026` with one primary "General" chat per bot, `GET`/`POST /api/chat/tree` and the `chat_tree` event, titles of 1 to 80 characters and "New chat" shown as the first message, 8 folder levels, fixed scopes, 4096 chats and 1024 folders, 2 to 64 fixed members, case-sensitive longest-name and `@#<id>` mentions, one answer per message, a fresh session per group turn with SOUL and at most 40 room messages (24 KiB) but no MEMORY, documents, skills, or tools other than group `/history`, no chat model choice in groups, the explorer layout, menus, keys, and drag rules, and stopping older engines before use. Open: bots answering each other beyond the one question of [0054](docs/adr/0054-one-visible-question-between-group-members.md), changing members, opting a group in to a bot's memory, deleting chats, and the transcript bounds. Amends 0016 item 2, 0023, 0027 items 2 and 3, 0029, 0031 items 10 and 11, 0035 items 2 and 4, 0038, 0039 items 1 and 2, 0040, and 0044. Group turn tools, approvals, and typed commands amended by the proposed [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md); the lead bringing in others and the SOUL excerpts it gets for that by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md), which also keeps groups without a model choice, undoing 0063 there; the tree of bots and nested folders superseded by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). |
@@ -4548,7 +4557,7 @@ These items are not decided. Do not treat any of them as a requirement.
   proposed).
 - **management request**: One `/manage` request with which the AI uses a
   feature of the app itself, such as adding an MCP server. The bot needs the
-  **manage permission** for it. A lookup runs at once (0317, proposed), and so
+  **manage permission** for it. A lookup runs at once (0331, proposed), and so
   do [specific MCP server and
   app account requests](docs/documents.md#mcp-setup-without-a-card)
   with "MCP setup" on Auto. Any other waits for an approval on an active paired
@@ -4697,7 +4706,9 @@ These items are not decided. Do not treat any of them as a requirement.
   for a **check-back** turn in that chat on its note (one from before
   [0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md)
   posts its text without AI until upgraded); a **scheduled prompt**
-  runs a turn of the bot on its text, without a user message. It acts
+  runs a turn of the bot on its text, without a user message, in that chat
+  or in a new one for each run
+  ([0329](docs/adr/0329-schedules-in-a-new-chat.md), proposed). It acts
   with the approving device and ends with that
   device's revocation
   ([0044](docs/adr/0044-scheduled-reminders-and-prompts.md), proposed).

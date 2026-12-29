@@ -5,7 +5,7 @@
   (proposed): on without a saved permission.
 - Item 1 amended by [0274](0274-read-the-bot-list-without-a-card.md)
   (proposed): for `bots` the permission alone is enough.
-- Item 1 amended by [0317](0317-lookups-without-a-card.md) (proposed): the
+- Item 1 amended by [0331](0331-lookups-without-a-card.md) (proposed): the
   same for every pure lookup.
 - Item 1 amended by [0235](0235-use-assigned-app-accounts-by-id.md)
   (proposed): the permission is still required, but MCP setup Auto also

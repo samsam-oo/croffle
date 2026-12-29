@@ -15,7 +15,9 @@
 //! includes its `parent_id` in the response; roots omit it.
 //! `archived` marks only the item itself: clients hide what lies in an
 //! archived folder, and an archived chat stays usable. Nothing is deleted.
-//! A schedule that runs in a hidden chat brings it back ([`unhide`]).
+//! A schedule that runs in a hidden chat brings it back ([`unhide`]). One that
+//! opens a chat for each run ([`scheduled_chat`]) leaves [`RESERVED_CHATS`]
+//! places for the chats people make.
 //!
 //! A chat that only holds the conversation of a channel connection
 //! (`sessions.channel_only`) is internal: it is in no list below, counts
@@ -146,6 +148,9 @@ pub const MIN_MEMBERS: usize = 2;
 pub const MAX_MEMBERS: usize = 64;
 /// Most chats one engine lists.
 pub const MAX_CHATS: i64 = 4096;
+/// Places in [`MAX_CHATS`] that scheduled runs never take. Chats are not
+/// deleted, so a frequent schedule would otherwise use up all of them.
+pub(super) const RESERVED_CHATS: i64 = 1024;
 /// Most folders one engine holds.
 pub const MAX_FOLDERS: i64 = 1024;
 
@@ -584,6 +589,57 @@ fn connected_title(app: &str) -> String {
     title
 }
 
+/// Opens the chat for one run of a schedule of chat `home`, with the same bots
+/// and in the same folder, or at the root when that one or a folder around it
+/// is archived, and with the `chat_tree` event stored as `device`. `title` is
+/// a [`scheduled_title`]; `schedule` is the schedule while it goes on
+/// repeating. The caller holds [`lock`], found at least [`RESERVED_CHATS`]
+/// [`places`], and commits and notifies.
+pub(super) async fn scheduled_chat(
+    tx: &mut Transaction<'_, Postgres>,
+    home: i64,
+    schedule: Option<i64>,
+    title: &str,
+    device: i64,
+) -> Result<i64, Fault> {
+    let (bot, members, folder): (i64, Vec<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT s.bot_id, s.members, CASE WHEN NOT EXISTS ( \
+             SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id \
+         ) THEN s.folder_id END FROM croffle.sessions s WHERE s.id = $1",
+    )
+    .bind(home)
+    .fetch_one(&mut **tx)
+    .await?;
+    let chat = create_chat(tx, bot, &members, title, folder).await?;
+    if let Some(schedule) = schedule {
+        sqlx::query("UPDATE croffle.sessions SET schedule_id = $2 WHERE id = $1")
+            .bind(chat)
+            .bind(schedule)
+            .execute(&mut **tx)
+            .await?;
+    }
+    events::append_in(tx, device, notice()).await?;
+    Ok(chat)
+}
+
+/// Title of the chat for one run of the scheduled `prompt`, due at the local
+/// wall time `due` (`YYYY-MM-DDTHH:MM:SS`): the start of the prompt on one
+/// line, then the date and time. A start that makes no valid title is
+/// replaced.
+pub(super) fn scheduled_title(prompt: &str, due: &str) -> String {
+    let when = format!(" · {} {}", &due[5..10], &due[11..16]);
+    let room = MAX_TITLE_CHARS - when.chars().count();
+    let mut start = latest::one_line(prompt, room + 1);
+    if start.chars().count() > room {
+        start = start.chars().take(room - 1).chain(['…']).collect();
+    }
+    let title = format!("{start}{when}");
+    if start.is_empty() || checked(&title).is_err() {
+        return format!("Scheduled{when}");
+    }
+    title
+}
+
 /// Shows chat `$1` again when it or a folder around it is archived. Clearing
 /// its own flag is not enough in an archived folder, so it leaves that one
 /// for the root; the folder and everything else in it stay hidden. Its pin,
@@ -713,13 +769,19 @@ pub(super) async fn bot_chats(
     Ok((primary, ids))
 }
 
-/// All writers of listed sessions hold the tree lock through commit.
-async fn capacity(tx: &mut Transaction<'_, Postgres>, count: usize) -> Result<(), Fault> {
+/// How many more chats [`MAX_CHATS`] allows. All writers of listed sessions
+/// hold the tree lock through commit.
+pub(super) async fn places(tx: &mut Transaction<'_, Postgres>) -> Result<i64, Fault> {
     let chats: i64 =
         sqlx::query_scalar("SELECT count(*) FROM croffle.sessions WHERE NOT channel_only")
             .fetch_one(&mut **tx)
             .await?;
-    if chats + count as i64 > MAX_CHATS {
+    Ok(MAX_CHATS - chats)
+}
+
+/// `Limited` without [`places`] for `count` more chats.
+async fn capacity(tx: &mut Transaction<'_, Postgres>, count: usize) -> Result<(), Fault> {
+    if places(tx).await? < count as i64 {
         return Err(Fault::Limited);
     }
     Ok(())
@@ -891,6 +953,22 @@ mod tests {
         assert!(cut.starts_with("MCP · 가") && cut.ends_with("가…"), "{cut}");
         for hostile in ["a\nb", "a\u{202E}b", "password: hunter22x"] {
             assert_eq!(connected_title(hostile), "MCP");
+        }
+    }
+
+    #[test]
+    fn a_scheduled_chat_is_titled_by_its_prompt_and_due_time() {
+        const DUE: &str = "2026-12-31T09:05:00";
+        let title = |prompt: &str| scheduled_title(prompt, DUE);
+        assert_eq!(title(" 뉴스\n 정리해 줘 "), "뉴스 정리해 줘 · 12-31 09:05");
+        let room = MAX_TITLE_CHARS - " · 12-31 09:05".chars().count();
+        let fits = "가".repeat(room);
+        assert_eq!(title(&fits), format!("{fits} · 12-31 09:05"));
+        let cut = title(&format!("{fits}가"));
+        assert_eq!(cut.chars().count(), MAX_TITLE_CHARS);
+        assert!(cut.ends_with("가… · 12-31 09:05"), "{cut}");
+        for bare in ["\u{1}", "password: hunter22x"] {
+            assert_eq!(title(bare), "Scheduled · 12-31 09:05");
         }
     }
 }

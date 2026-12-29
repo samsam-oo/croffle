@@ -439,8 +439,8 @@ In [Inbox](#inbox) → **All**, turn off **Unread only** and open
 An idea does nothing on its own. Put it off for an hour, dismiss it,
 or edit and confirm a disabled skill draft or a
 recurring AI prompt. Check the prompt, times and zone before confirming:
-it will run in the bot's primary direct chat and can use tools under that
-bot's usual approvals.
+it will run in the bot's primary direct chat, or in a new chat each time if
+you choose so, and can use tools under that bot's usual approvals.
 
 Upgrading: `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
 `CROFFLE_SKILL_REVIEW_STEPS` no longer do anything. If you had turned
@@ -531,7 +531,7 @@ MCP server see
 ([ADR 0104](docs/adr/0104-the-ai-manages-croffle-itself.md),
 [ADR 0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md),
 [ADR 0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
-[ADR 0317](docs/adr/0317-lookups-without-a-card.md)), and not
+[ADR 0331](docs/adr/0331-lookups-without-a-card.md)), and not
 run with a real AI CLI; what it can do is in
 [docs/documents.md](docs/documents.md#agent-tool-manage), and what to watch
 out for in [docs/security.md](docs/security.md#the-ai-managing-croffle).
@@ -4272,7 +4272,7 @@ proposed
 [ADR 0129](docs/adr/0129-open-memory-and-full-context-by-default.md),
 [ADR 0144](docs/adr/0144-discord-learning-without-account-linking.md),
 [ADR 0279](docs/adr/0279-channel-messages-with-the-apps-permissions.md), and
-[ADR 0318](docs/adr/0318-channel-send-and-limit-defaults.md))
+[ADR 0332](docs/adr/0332-channel-send-and-limit-defaults.md))
 and has not been run against real Discord or Slack or a real webhook sender.
 
 ### Connected apps: other AI apps talking to a bot

@@ -54,6 +54,11 @@ impl Thread {
         .fetch_one(setup.pool())
         .await
         .expect("add chat");
+        Self::running(setup, bot, session).await
+    }
+
+    /// A running turn of `bot` in `session` for `device`.
+    async fn running(setup: &Setup, bot: i64, session: i64) -> Self {
         let turn = appended(setup, bot, session, "ai_started", "").await;
         sqlx::query(
             "UPDATE croffle.sessions SET ai_turn = $2, \
@@ -440,7 +445,7 @@ async fn schedules_hold_exactly_what_was_approved() {
     assert_eq!(
         created,
         json!({"id": id, "kind": "reminder", "text": TEXT, "at": at, "zone": "Asia/Seoul",
-               "repeat": "once", "every_seconds": null, "wake": true})
+               "repeat": "once", "every_seconds": null, "wake": true, "new_chat": false})
     );
     assert_eq!(
         woken(&setup, id).await,
@@ -524,7 +529,7 @@ async fn schedules_hold_exactly_what_was_approved() {
         created,
         json!({"id": interval, "kind": "prompt", "text": "Summarize the build failures.",
                "at": start, "zone": "America/New_York", "repeat": "interval",
-               "every_seconds": 60, "wake": true})
+               "every_seconds": 60, "wake": true, "new_chat": false})
     );
     assert_eq!(woken(&setup, interval).await, Some((true, None)));
     assert_eq!(
@@ -606,7 +611,7 @@ async fn cron_schedules_start_at_the_first_match_after_approval() {
         created,
         json!({"id": id, "kind": "reminder", "text": TEXT, "at": at, "zone": "Asia/Seoul",
                "repeat": "cron", "cron": "0 9 * * MON,WED,FRI", "every_seconds": null,
-               "wake": true})
+               "wake": true, "new_chat": false})
     );
     assert_eq!(sponsor(&setup, id).await, Some((other, approval)));
     assert_eq!(woken(&setup, id).await, Some((true, Some(setup.turn))));
@@ -653,7 +658,8 @@ async fn auto_mode_stores_cron_prompts_at_once() {
     assert_eq!(
         created,
         json!({"id": id, "kind": "prompt", "text": "Report the costs.", "at": at, "zone": "UTC",
-               "repeat": "cron", "cron": "0 9 * * 1,3,5", "every_seconds": null, "wake": true})
+               "repeat": "cron", "cron": "0 9 * * 1,3,5", "every_seconds": null, "wake": true,
+               "new_chat": false})
     );
     shows(
         &requested(&setup, approval).await,
@@ -880,7 +886,7 @@ async fn schedules_page_soonest_first_up_to_the_cap() {
         first["schedules"][0],
         json!({"id": soonest[0], "kind": "reminder", "text": "r1",
                "at": first["schedules"][0]["at"], "zone": "UTC", "repeat": "once",
-               "every_seconds": null, "wake": true})
+               "every_seconds": null, "wake": true, "new_chat": false})
     );
     let (mut listed, mut ats) = (Vec::new(), Vec::new());
     let mut next = json!(0);
@@ -1020,6 +1026,9 @@ async fn foreign_and_malformed_requests_change_nothing() {
         create(json!({"at": at, "zone": "Asia/Seoul", "every_seconds": 900})),
         create(json!({"at": saturday, "zone": "Asia/Seoul", "repeat": "weekdays"})),
         create(json!({"after_seconds": 60, "approved": true})),
+        create(json!({"after_seconds": 60, "new_chat": true})),
+        json!({"op": "create", "kind": "prompt", "text": "x", "after_seconds": 60,
+               "new_chat": "true"}),
         json!({"op": "list", "limit": 0}),
         json!({"op": "list", "limit": 11}),
         json!({"op": "list", "offset": -1}),
@@ -1461,6 +1470,151 @@ async fn devices_list_and_cancel_without_the_ai() {
         croffle_engine::chat::schedule::pass(&setup.chat, &setup.channels).await,
         Ok(0)
     );
+    setup.harness.finish().await;
+}
+
+/// The approval of a prompt that opens a chat for each run says so, and
+/// every answer tells which of the two a schedule does.
+#[tokio::test]
+async fn a_new_chat_for_each_run_is_shown_for_approval_and_listed() {
+    let setup = Setup::start().await;
+    let main = Thread::main(&setup);
+    let prompt = |new_chat: Value| {
+        json!({"op": "create", "kind": "prompt", "text": "Sum up the news.",
+               "after_seconds": 3600, "new_chat": new_chat})
+    };
+    let (task, approval) = asking(&setup, main, &prompt(json!(true))).await;
+    shows(
+        &requested(&setup, approval).await,
+        &["in a new chat opened for each run, with the same bots"],
+    );
+    assert_eq!(
+        setup.chat.decide(setup.other.id, approval, true).await,
+        Ok(None)
+    );
+    let apart = parsed(finished(task).await).expect("created");
+    assert_eq!(apart["new_chat"], true);
+
+    let (task, approval) = asking(&setup, main, &prompt(Value::Null)).await;
+    assert!(!requested(&setup, approval).await.contains("new chat"));
+    assert_eq!(
+        setup.chat.decide(setup.other.id, approval, true).await,
+        Ok(None)
+    );
+    let here = parsed(finished(task).await).expect("created");
+    assert_eq!(here["new_chat"], false);
+
+    let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    assert_eq!(listed["schedules"], json!([apart, here]));
+    setup.harness.finish().await;
+}
+
+/// The chat of a channel connection or of a connected app may schedule
+/// prompts for itself but never into a private chat, which has rights those
+/// do not have.
+#[tokio::test]
+async fn channel_and_connected_app_chats_get_no_private_runs() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let request = json!({"op": "create", "kind": "prompt", "text": "Sum up the news.",
+                         "after_seconds": 3600});
+    let mut apart = request.clone();
+    apart["new_chat"] = json!(true);
+    for (channel_only, connected_app) in [(true, false), (false, true)] {
+        let session: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, channel_only, connected_app) \
+             VALUES ($1, false, $2, $3) RETURNING id",
+        )
+        .bind(setup.bot)
+        .bind(channel_only)
+        .bind(connected_app)
+        .fetch_one(setup.pool())
+        .await
+        .expect("add chat");
+        let thread = Thread::running(&setup, setup.bot, session).await;
+        let kept = (schedules(&setup).await, approvals(&setup).await);
+        assert_eq!(
+            unasked(&setup, thread, &apart).await,
+            Err(Fault::Forbidden),
+            "channel {channel_only}"
+        );
+        assert_eq!((schedules(&setup).await, approvals(&setup).await), kept);
+        unasked(&setup, thread, &request)
+            .await
+            .expect("in its own chat");
+    }
+    setup.harness.finish().await;
+}
+
+/// In a chat a repeating schedule opened, the user lists and cancels that
+/// schedule, and no other of its home chat. It takes no place there.
+#[tokio::test]
+async fn a_chat_a_schedule_opened_manages_that_schedule_alone() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let daily = json!({"op": "create", "kind": "prompt", "text": "Sum up the news.",
+                       "after_seconds": 3600, "repeat": "daily", "new_chat": true});
+    let news = schedule(&setup, daily.clone()).await.expect("created");
+    let other = schedule(&setup, daily).await.expect("created");
+    let run = Thread::second(&setup).await;
+    let stranger: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary) VALUES ($1, false) RETURNING id",
+    )
+    .bind(setup.bot)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add chat");
+    sqlx::query("UPDATE croffle.sessions SET schedule_id = $2 WHERE id = $1")
+        .bind(run.session)
+        .bind(news["id"].as_i64())
+        .execute(setup.pool())
+        .await
+        .expect("link chat");
+
+    let listed = unasked(&setup, run, &json!({"op": "list"})).await;
+    let expected = json!({"schedules": [news], "next": null});
+    assert_eq!(listed, Ok(expected.clone()));
+    let key = Some(setup.device.key.as_str());
+    let list = |session: i64| json!({"session_id": session, "op": "list"});
+    assert_eq!(body(&post(&setup, key, &list(run.session)).await), expected);
+    assert_eq!(
+        body(&post(&setup, key, &list(stranger)).await),
+        json!({"schedules": [], "next": null})
+    );
+
+    let cancel = json!({"op": "cancel", "id": news["id"]});
+    assert_eq!(
+        unasked(&setup, run, &json!({"op": "cancel", "id": other["id"]})).await,
+        Err(Fault::Invalid)
+    );
+    let mut foreign = cancel.clone();
+    foreign["session_id"] = json!(stranger);
+    post(&setup, key, &foreign)
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    assert_eq!(schedules(&setup).await, 2);
+    unasked(&setup, run, &cancel).await.expect("cancelled");
+    let left = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    assert_eq!(left["schedules"], json!([other]));
+    let link: Option<i64> =
+        sqlx::query_scalar("SELECT schedule_id FROM croffle.sessions WHERE id = $1")
+            .bind(run.session)
+            .fetch_one(setup.pool())
+            .await
+            .expect("the chat stays");
+    assert_eq!(link, None);
+
+    // The same through the route.
+    sqlx::query("UPDATE croffle.sessions SET schedule_id = $2 WHERE id = $1")
+        .bind(run.session)
+        .bind(other["id"].as_i64())
+        .execute(setup.pool())
+        .await
+        .expect("link chat");
+    let cancel = json!({"session_id": run.session, "op": "cancel", "id": other["id"]});
+    assert_eq!(
+        body(&post(&setup, key, &cancel).await),
+        json!({"id": other["id"], "cancelled": true})
+    );
+    assert_eq!(schedules(&setup).await, 0);
     setup.harness.finish().await;
 }
 

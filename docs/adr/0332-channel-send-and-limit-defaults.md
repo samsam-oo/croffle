@@ -1,4 +1,4 @@
-# 0318 — Send and React on, and no limits, in new channel connections
+# 0332 — Send and React on, and no limits, in new channel connections
 
 - Status: proposed
 - Date: 2026-12-30

@@ -1,7 +1,7 @@
 # 0235 — Use assigned app accounts by ID
 
 - Status: proposed
-- Extended by [0317](0317-lookups-without-a-card.md) (proposed): MCP setup
+- Extended by [0331](0331-lookups-without-a-card.md) (proposed): MCP setup
   Auto also covers looking up apps and existing connections at the provider.
 - Date: 2026-12-28
 - Deciders: project owner

@@ -4373,6 +4373,9 @@ describe("automatic learning", () => {
     expect(prompt).toHaveValue("Summarize progress.");
     await user.clear(cron);
     await user.type(cron, "0 11 * * 1");
+    expect(
+      section.getByRole("combobox", { name: "Runs in" }),
+    ).toHaveTextContent("Existing chat");
     await user.click(confirm);
     await section.findByText(
       "Automation created for this bot’s primary direct chat.",
@@ -4385,6 +4388,7 @@ describe("automatic learning", () => {
       text: "Summarize progress.",
       cron: "0 11 * * 1",
       zone: "UTC",
+      new_chat: false,
     });
   });
 

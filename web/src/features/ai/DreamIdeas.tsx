@@ -15,6 +15,11 @@ const ZONES = ["UTC", ...Intl.supportedValuesOf("timeZone")].map((value) => ({
   label: value,
 }));
 
+const PLACES = [
+  { value: "existing", label: "Existing chat" },
+  { value: "new", label: "New chat each time" },
+];
+
 /** A zone chosen on another device may have a different IANA spelling. */
 export function ZoneSelect({
   label,
@@ -143,7 +148,7 @@ export function Ideas({
               onApply={async (idea, action) => {
                 setNotice(null);
                 await applyIdea(engineKey, botId, idea, batch.expires, action);
-                refresh(CONFIRMED[action.op]);
+                refresh(confirmed(action));
               }}
               onStale={() => {
                 refresh(STALE_IDEA);
@@ -159,12 +164,21 @@ export function Ideas({
 export const STALE_IDEA =
   "That idea changed or expired. Check the latest suggestions.";
 
-export const CONFIRMED = {
-  later: "Hidden for one hour.",
-  dismiss: "This bot won’t suggest that idea again.",
-  schedule: "Automation created for this bot’s primary direct chat.",
-  skill: "Skill draft saved and disabled.",
-};
+/** What `action` did, once the engine confirmed it. */
+export function confirmed(action: IdeaAction): string {
+  switch (action.op) {
+    case "later":
+      return "Hidden for one hour.";
+    case "dismiss":
+      return "This bot won’t suggest that idea again.";
+    case "schedule":
+      return action.new_chat
+        ? "Automation created. Each run opens a new chat."
+        : "Automation created for this bot’s primary direct chat.";
+    case "skill":
+      return "Skill draft saved and disabled.";
+  }
+}
 
 export function Suggestions({
   batch,
@@ -264,6 +278,7 @@ export function Suggestions({
                         text: "",
                         cron: "0 9 * * MON-FRI",
                         zone,
+                        new_chat: false,
                       },
                     });
                   }}
@@ -374,6 +389,18 @@ function IdeaEditor({
               zone={draft.zone}
               onChange={(zone) => {
                 onChange({ ...draft, zone });
+              }}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            Runs in
+            <SettingsSelect
+              aria-label="Runs in"
+              disabled={disabled}
+              value={draft.new_chat ? "new" : "existing"}
+              options={PLACES}
+              onValueChange={(place) => {
+                onChange({ ...draft, new_chat: place === "new" });
               }}
             />
           </div>

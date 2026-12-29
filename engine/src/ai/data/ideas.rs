@@ -33,6 +33,8 @@ enum Choice {
         text: String,
         cron: String,
         zone: String,
+        #[serde(default)]
+        new_chat: bool,
     },
     Skill {
         title: String,
@@ -130,11 +132,17 @@ async fn apply(state: &AppState, device: i64, body: Value) -> Result<Option<i64>
             .await?;
             None
         }
-        Choice::Schedule { text, cron, zone } => {
+        Choice::Schedule {
+            text,
+            cron,
+            zone,
+            new_chat,
+        } => {
             if cron.contains('\0') || zone.contains('\0') {
                 return Err(Fault::Invalid);
             }
-            Some(schedule::confirmed_prompt(&mut tx, bot, device, text, cron, zone).await?)
+            let id = schedule::confirmed_prompt(&mut tx, bot, device, text, cron, zone, new_chat);
+            Some(id.await?)
         }
         Choice::Skill {
             title,

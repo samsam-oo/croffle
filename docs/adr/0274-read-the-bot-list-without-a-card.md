@@ -1,7 +1,7 @@
 # 0274 — Read the bot list without a card
 
 - Status: proposed
-- Extended by [0317](0317-lookups-without-a-card.md) (proposed): every pure
+- Extended by [0331](0331-lookups-without-a-card.md) (proposed): every pure
   lookup, also in Discord and Slack.
 - Date: 2026-12-29
 - Deciders: project owner
@@ -48,4 +48,4 @@ bot. The log keeps `/manage bots` and `ok` or a fault code.
 
 - Whether other lookups, such as `nodes`, `devices`, `chats`, `ai`, or
   `channels`, should run at once too. Answered by
-  [0317](0317-lookups-without-a-card.md) (proposed): yes.
+  [0331](0331-lookups-without-a-card.md) (proposed): yes.
