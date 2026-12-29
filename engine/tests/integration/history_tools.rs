@@ -497,11 +497,12 @@ async fn recall_requires_a_private_user_turn_and_excludes_nonprivate_sources() {
     setup
         .add_to(setup.bot, archived, "import_user", "Apricot picnic")
         .await;
-    for cause in ["group", "channel", "connected", "scheduled"] {
-        let members = if cause == "group" {
-            vec![setup.bot, setup.other_bot]
-        } else {
-            Vec::new()
+    for cause in ["group", "guest", "channel", "connected", "scheduled"] {
+        // A group recalls for its members, not for a bot named there once.
+        let members = match cause {
+            "group" => vec![setup.bot, setup.other_bot],
+            "guest" => vec![setup.other_bot, setup.other_bot + 1],
+            _ => Vec::new(),
         };
         setup.session = sqlx::query_scalar(
             "INSERT INTO croffle.sessions (bot_id, is_primary, members, channel_only, connected_app) \
@@ -522,11 +523,13 @@ async fn recall_requires_a_private_user_turn_and_excludes_nonprivate_sources() {
         };
         let origin = setup.add(kind, "Bluebell: find our picnic").await;
         setup.run(&origin.to_string()).await;
-        assert_eq!(
-            setup.call(json!({"op":"recall", "q":"Apricot"})).await,
-            Err(Fault::Forbidden),
-            "{cause}"
-        );
+        let answer = setup.call(json!({"op":"recall", "q":"Apricot"})).await;
+        if cause == "group" {
+            let found = answer.expect("a member recalls its own chats");
+            assert_eq!(found["results"][0]["snippet"], "Apricot picnic");
+        } else {
+            assert_eq!(answer, Err(Fault::Forbidden), "{cause}");
+        }
     }
     setup.session = private;
     let current = setup.add("user", "Find the flower").await;

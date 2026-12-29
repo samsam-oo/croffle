@@ -94,10 +94,15 @@ WITH ranked AS (
                 AND u.cursor = CASE WHEN t.text !~ '^[1-9][0-9]{0,18}$' THEN NULL
                                     WHEN t.text::numeric <= 9223372036854775807
                                     THEN t.text::bigint END)))
-      AND EXISTS (SELECT 1 FROM croffle.sessions s
-                  WHERE s.id = $2 AND s.bot_id = $1 AND s.ai_turn IS NOT NULL AND "#,
+      AND (EXISTS (SELECT 1 FROM croffle.sessions s
+                   WHERE s.id = $2 AND s.ai_turn IS NOT NULL AND "#,
+    private_chat!(group "$1"),
+    r#") OR EXISTS (SELECT 1 FROM croffle.sessions s
+                  WHERE s.id = $2 AND s.bot_id = $1 AND s.ai_turn IS NOT NULL
+                    AND (s.channel_only AND s.members = '{}' AND NOT s.connected_app OR "#,
     private_chat!(scope),
-    r#")
+    r#"))
+      )
     ORDER BY r.score DESC, e.created_at_ms DESC, e.cursor DESC LIMIT 12
 )
 SELECT h.score, m.cursor AS id,
