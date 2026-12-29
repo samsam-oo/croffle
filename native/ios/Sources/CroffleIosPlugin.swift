@@ -7,8 +7,9 @@ private struct AppStoreArgs: Decodable {
   let id: String
 }
 
+/// Null follows the system.
 private struct ThemeArgs: Decodable {
-  let dark: Bool
+  let dark: Bool?
 }
 
 private struct HapticArgs: Decodable {
@@ -202,9 +203,9 @@ class CroffleIosPlugin: Plugin {
 @MainActor
 private final class WebViewHost: NSObject, UIScrollViewDelegate {
   /// `--background` of the light and the dark theme in web/src/tokens.css:
-  /// oklch(1 0 0) and oklch(0.209 0 0), in sRGB.
+  /// oklch(1 0 0) and oklch(0.194 0 0), in sRGB.
   private static let light = UIColor(red: 1, green: 1, blue: 1, alpha: 1)
-  private static let dark = UIColor(red: 24 / 255, green: 24 / 255, blue: 24 / 255, alpha: 1)
+  private static let dark = UIColor(red: 21 / 255, green: 21 / 255, blue: 21 / 255, alpha: 1)
 
   /// Shortest time between two haptics, in seconds; one asked for sooner is
   /// dropped, not queued.
@@ -213,8 +214,8 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
   private weak var webView: WKWebView?
   private weak var viewController: UIViewController?
   private var pendingListing: URL?
-  /// The last theme a server's page reported. Until one has, the app follows
-  /// the system, as the launcher does.
+  /// The theme the user pinned. Without one the app follows the system. The
+  /// web view takes it for the system's, and so do its pages.
   private var isDark: Bool?
 
   private let selection = UISelectionFeedbackGenerator()
@@ -282,7 +283,7 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
     presenter.present(alert, animated: true)
   }
 
-  func show(dark: Bool) {
+  func show(dark: Bool?) {
     isDark = dark
     applyTheme()
   }

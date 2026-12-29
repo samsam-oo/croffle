@@ -14,22 +14,10 @@ use crate::notifications::{
 
 const REGISTRATION: &str = "notifications";
 
-// A document-start script may run before Chromium has created the root.
-// Set the markers as soon as it exists, before the engine's modules run.
-pub(crate) const MARKER: &str = r#"(() => {
-  if (window !== window.top) return;
-  const mark = () => {
-    document.documentElement.dataset.croffleAndroid = 'true';
-    document.documentElement.dataset.croffleMcp = 'true';
-  };
-  if (document.documentElement) return mark();
-  const observer = new MutationObserver(() => {
-    if (!document.documentElement) return;
-    observer.disconnect();
-    mark();
-  });
-  observer.observe(document, {childList: true});
-})();"#;
+/// Marks the page as shown in the Android app, which has `mcp_sign_in`.
+pub(crate) const MARKER: &str = r"document.documentElement.dataset.croffleAndroid = 'true';
+document.documentElement.dataset.croffleMcp = 'true';
+";
 
 #[derive(Clone)]
 pub(crate) struct AndroidPlugin(PluginHandle<Wry>);
@@ -68,6 +56,12 @@ pub(crate) fn http_client() -> reqwest::ClientBuilder {
 impl AndroidPlugin {
     pub(crate) async fn offer_update(&self) {
         let _ = self.call::<()>("offerUpdate", json!({})).await;
+    }
+
+    /// Pins the app to the light or dark theme; `None` has it follow the
+    /// system.
+    pub(crate) async fn set_theme(&self, dark: Option<bool>) -> Result<(), Failure> {
+        self.call("setTheme", json!({ "dark": dark })).await
     }
 
     // Device-key commands call these inside spawn_blocking. For notification

@@ -2,12 +2,18 @@ package app.croffle.client
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.UiModeManager
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.os.Build
 import android.os.BadParcelableException
 import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
@@ -46,6 +52,7 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
                 .show()
             return
         }
+        surroundPage()
         // A plugin can load after onResume. Cold launches do not call onNewIntent.
         foreground = host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         if (foreground) updates.resume(host)
@@ -85,6 +92,57 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
                 }
             }
         }
+    }
+
+    /**
+     * Pins the app to a theme; null follows the system. Android 12 and later remember it for the
+     * next start, launch screen included. MainActivity handles uiMode, so nothing restarts.
+     */
+    @Command
+    fun setTheme(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val dark = if (args.isNull("dark")) null else args.getBoolean("dark")
+        main.post {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(UiModeManager::class.java).setApplicationNightMode(
+                    when (dark) {
+                        null -> UiModeManager.MODE_NIGHT_AUTO
+                        true -> UiModeManager.MODE_NIGHT_YES
+                        false -> UiModeManager.MODE_NIGHT_NO
+                    },
+                )
+            } else {
+                AppCompatDelegate.setDefaultNightMode(
+                    when (dark) {
+                        null -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+                        true -> AppCompatDelegate.MODE_NIGHT_YES
+                        false -> AppCompatDelegate.MODE_NIGHT_NO
+                    },
+                )
+            }
+            surroundPage()
+        }
+        invoke.resolve()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) = surroundPage()
+
+    /** Matches the area behind the page and the system bars' icons to the app's theme of now. */
+    private fun surroundPage() {
+        val view = window?.get() ?: return
+        val host = view.context as AppCompatActivity
+        val config = host.resources.configuration
+        val dark = config.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val color = if (dark) DARK else Color.WHITE
+        host.window.decorView.setBackgroundColor(color)
+        view.setBackgroundColor(color)
+        WindowCompat.getInsetsController(host.window, view).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+        // The WebView reads prefers-color-scheme off the activity's theme, which AppCompat may
+        // have changed without telling the views, or only after them.
+        view.dispatchConfigurationChanged(config)
     }
 
     @Command
@@ -164,6 +222,8 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
     }
 
     internal companion object {
+        /** `--background` of the dark theme in web/src/tokens.css: oklch(0.194 0 0), in sRGB. */
+        private val DARK = Color.rgb(21, 21, 21)
         private val main = Handler(Looper.getMainLooper())
         private var window: WeakReference<WebView>? = null
         private val proofs = RegistrationProof(

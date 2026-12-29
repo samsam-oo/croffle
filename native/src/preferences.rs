@@ -1,7 +1,8 @@
-//! How the engine's page looks on this computer: its theme, Compact Mode, and
+//! How the engine's page looks on this device: its theme, Compact Mode, and
 //! the width of the bot list. The webview is private and forgets its own
-//! storage when the app ends, so the shell keeps these three values, and
-//! nothing else, for each engine origin.
+//! storage when the app ends; Android's keeps it, but may write a change down
+//! only a minute later. So the shell keeps these three values, and nothing
+//! else, for each engine origin.
 //!
 //! They are in one JSON file in the app's configuration directory, an object
 //! with the origins as its keys. The page never names an origin: it gets and
@@ -18,13 +19,18 @@ use serde_json::{Map, Value};
 use tauri::{AppHandle, State};
 use tokio::sync::Mutex;
 
-use crate::{EngineCaller, INVALID, UNAVAILABLE, config_dir, file};
+use crate::{EngineCaller, INVALID, UNAVAILABLE, config_dir, file, surroundings};
 
 /// The permissions of the engine page for the commands here.
 pub(crate) const PERMISSIONS: [&str; 2] = ["allow-load-preferences", "allow-save-preferences"];
 
-/// Marks the page as shown in an app that has the commands here.
-pub(crate) const MARKER: &str = "document.documentElement.dataset.crofflePreferences = 'true';";
+/// Marks the page as shown in an app that has the commands here, keeps System,
+/// and shows a page the chosen theme as the system's; see [`surroundings`].
+/// The class shows it from the start, also to pages from before that.
+pub(crate) const MARKER: &str = r"document.documentElement.dataset.crofflePreferences = 'true';
+document.documentElement.dataset.croffleSystemTheme = 'true';
+if (matchMedia('(prefers-color-scheme: dark)').matches)
+  document.documentElement.classList.add('dark');";
 
 const FILE: &str = "preferences.json";
 
@@ -34,17 +40,15 @@ const MAX_ROSTER: u32 = 1_000_000;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Theme {
-    #[cfg_attr(not(windows), default)]
     Light,
     Dark,
-    #[cfg(windows)]
     #[default]
     System,
 }
 
-#[cfg(windows)]
 impl Theme {
-    fn window_theme(self) -> Option<tauri::Theme> {
+    /// `None` follows the system.
+    fn pinned(self) -> Option<tauri::Theme> {
         match self {
             Self::Light => Some(tauri::Theme::Light),
             Self::Dark => Some(tauri::Theme::Dark),
@@ -54,22 +58,51 @@ impl Theme {
 }
 
 /// Every field is required, and no other is accepted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Preferences {
     theme: Theme,
-    compact: bool,
+    /// `None` leaves it to the page.
+    #[serde(deserialize_with = "Option::deserialize")]
+    compact: Option<bool>,
     /// The width of the bot list in CSS pixels; `None` for its default.
     #[serde(deserialize_with = "roster")]
     roster: Option<u32>,
 }
 
-impl Default for Preferences {
-    fn default() -> Self {
+/// What the page gets.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Answer {
+    #[serde(flatten)]
+    preferences: Preferences,
+    /// Whether these were chosen here, and are not just the defaults.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved: Option<bool>,
+}
+
+impl Answer {
+    /// Without a `format` the page is from before 2, which added System
+    /// outside Windows, an open Compact Mode, and `saved`. It refuses the
+    /// values that it does not know.
+    fn new(saved: Option<Preferences>, format: Option<u32>) -> Self {
+        let preferences = saved.unwrap_or_default();
+        if format.is_some_and(|format| format >= 2) {
+            return Self {
+                preferences,
+                saved: Some(saved.is_some()),
+            };
+        }
+        let theme = match preferences.theme {
+            Theme::System if !cfg!(windows) => Theme::Light,
+            theme => theme,
+        };
         Self {
-            theme: Theme::default(),
-            compact: true,
-            roster: None,
+            preferences: Preferences {
+                theme,
+                compact: Some(preferences.compact.unwrap_or(cfg!(desktop))),
+                ..preferences
+            },
+            saved: None,
         }
     }
 }
@@ -107,17 +140,21 @@ impl Turns {
     }
 }
 
-/// The preferences for the engine of the page, or the defaults.
+/// The preferences for the engine of the page, or the defaults, in the
+/// `format` that the page asks for; see [`Answer`].
 #[tauri::command]
 pub(crate) async fn load_preferences(
     caller: EngineCaller,
     app: AppHandle,
     turns: State<'_, Turns>,
-) -> Result<Preferences, &'static str> {
-    turns.run(&app, &caller, load).await
+    format: Option<u32>,
+) -> Result<Answer, &'static str> {
+    let saved = turns.run(&app, &caller, load).await?;
+    Ok(Answer::new(saved, format))
 }
 
-/// Replaces the preferences for the engine of the page.
+/// Replaces the preferences for the engine of the page. What is around the
+/// page follows, also when they cannot be saved: the page shows them anyway.
 #[tauri::command]
 pub(crate) async fn save_preferences(
     caller: EngineCaller,
@@ -127,31 +164,27 @@ pub(crate) async fn save_preferences(
 ) -> Result<(), &'static str> {
     let preferences: Preferences = serde_json::from_value(preferences).map_err(|_| INVALID)?;
     let save = move |dir: &Path, origin: &str| save(dir, origin, preferences);
-    turns.run(&app, &caller, save).await?;
-    #[cfg(windows)]
-    crate::windows_window::apply(&app, preferences.theme.window_theme());
-    Ok(())
+    let saved = turns.run(&app, &caller, save).await;
+    if caller.0.is_open() {
+        surroundings::apply(&app, preferences.theme.pinned()).await;
+    }
+    saved
 }
 
-/// What `dir` holds for `origin`. Missing or damaged values count as the
-/// defaults.
-fn load(dir: &Path, origin: &str) -> io::Result<Preferences> {
+/// What `dir` holds for `origin`. Damaged values count as missing.
+fn load(dir: &Path, origin: &str) -> io::Result<Option<Preferences>> {
     let saved = read(dir)?.remove(origin);
-    Ok(saved
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default())
+    Ok(saved.and_then(|value| serde_json::from_value(value).ok()))
 }
 
-/// The Windows window follows the system unless this origin pins a theme.
-#[cfg(windows)]
-pub(crate) fn windows_theme(dir: &Path, origin: &str) -> Option<tauri::Theme> {
-    load(dir, origin).unwrap_or_default().theme.window_theme()
+/// The theme that the user pinned for `origin`. `None` follows the system,
+/// as when the file cannot be read.
+pub(crate) fn pinned(app: &AppHandle, origin: &str) -> Option<tauri::Theme> {
+    pinned_in(&config_dir(app).ok()?, origin)
 }
 
-/// Called before the first webview exists, so no command can be saving yet.
-#[cfg(any(not(windows), test))]
-pub(crate) fn starts_dark(dir: &Path, origin: &str) -> bool {
-    load(dir, origin).is_ok_and(|preferences| preferences.theme == Theme::Dark)
+fn pinned_in(dir: &Path, origin: &str) -> Option<tauri::Theme> {
+    load(dir, origin).ok()??.theme.pinned()
 }
 
 /// Saves `preferences` for `origin` and leaves those of other origins alone.
@@ -182,33 +215,52 @@ mod tests {
     const HERE: &str = "https://engine.example.com";
     const CHOSEN: Preferences = Preferences {
         theme: Theme::Dark,
-        compact: false,
+        compact: Some(false),
         roster: Some(320),
     };
 
-    fn loaded(dir: &Path, origin: &str) -> Preferences {
+    fn loaded(dir: &Path, origin: &str) -> Option<Preferences> {
         load(dir, origin).expect("load")
+    }
+
+    fn answer(saved: Option<Preferences>, format: Option<u32>) -> Value {
+        serde_json::to_value(Answer::new(saved, format)).expect("value")
     }
 
     #[test]
     fn without_a_file_the_page_gets_the_defaults() {
         let root = tempfile::tempdir().expect("directory");
-        let preferences = loaded(&root.path().join("new"), HERE);
-        let theme = if cfg!(windows) { "system" } else { "light" };
+        let saved = loaded(&root.path().join("new"), HERE);
         assert_eq!(
-            serde_json::to_value(preferences).expect("value"),
-            json!({"theme": theme, "compact": true, "roster": null})
+            answer(saved, Some(2)),
+            json!({"theme": "system", "compact": null, "roster": null, "saved": false})
+        );
+        assert_eq!(
+            answer(Some(CHOSEN), Some(2)),
+            json!({"theme": "dark", "compact": false, "roster": 320, "saved": true})
         );
     }
 
-    #[cfg(windows)]
     #[test]
-    fn windows_starts_with_each_servers_choice_including_explicit_light() {
+    fn an_older_page_gets_only_values_that_it_knows() {
+        let theme = if cfg!(windows) { "system" } else { "light" };
+        assert_eq!(
+            answer(None, None),
+            json!({"theme": theme, "compact": true, "roster": null})
+        );
+        assert_eq!(
+            answer(Some(CHOSEN), None),
+            json!({"theme": "dark", "compact": false, "roster": 320})
+        );
+    }
+
+    #[test]
+    fn the_app_starts_with_each_servers_choice_including_explicit_light() {
         let root = tempfile::tempdir().expect("directory");
         let dir = root.path();
         let other = "https://other.example.com";
         save(dir, HERE, CHOSEN).expect("save dark");
-        assert_eq!(windows_theme(dir, other), None);
+        assert_eq!(pinned_in(dir, other), None);
         save(
             dir,
             other,
@@ -218,8 +270,8 @@ mod tests {
             },
         )
         .expect("save light");
-        assert_eq!(windows_theme(dir, HERE), Some(tauri::Theme::Dark));
-        assert_eq!(windows_theme(dir, other), Some(tauri::Theme::Light));
+        assert_eq!(pinned_in(dir, HERE), Some(tauri::Theme::Dark));
+        assert_eq!(pinned_in(dir, other), Some(tauri::Theme::Light));
         save(
             dir,
             HERE,
@@ -229,9 +281,9 @@ mod tests {
             },
         )
         .expect("save system");
-        assert_eq!(windows_theme(dir, HERE), None);
-        assert_eq!(loaded(dir, HERE).roster, CHOSEN.roster);
-        assert_eq!(windows_theme(dir, other), Some(tauri::Theme::Light));
+        assert_eq!(pinned_in(dir, HERE), None);
+        assert_eq!(loaded(dir, HERE).expect("saved").roster, CHOSEN.roster);
+        assert_eq!(pinned_in(dir, other), Some(tauri::Theme::Light));
     }
 
     #[test]
@@ -239,9 +291,9 @@ mod tests {
         let root = tempfile::tempdir().expect("directory");
         let dir = root.path().join("new");
         save(&dir, HERE, CHOSEN).expect("save");
-        assert_eq!(loaded(&dir, HERE), CHOSEN);
+        assert_eq!(loaded(&dir, HERE), Some(CHOSEN));
         save(&dir, HERE, Preferences::default()).expect("save");
-        assert_eq!(loaded(&dir, HERE), Preferences::default());
+        assert_eq!(loaded(&dir, HERE), Some(Preferences::default()));
     }
 
     #[test]
@@ -250,16 +302,14 @@ mod tests {
         let dir = root.path();
         let other = "https://engine.example.com:8443";
         save(dir, HERE, CHOSEN).expect("save");
-        assert!(starts_dark(dir, HERE));
-        assert!(!starts_dark(dir, other));
-        assert_eq!(loaded(dir, other), Preferences::default());
+        assert_eq!(loaded(dir, other), None);
         let wide = Preferences {
             roster: Some(MAX_ROSTER),
             ..Preferences::default()
         };
         save(dir, other, wide).expect("save");
-        assert_eq!(loaded(dir, other), wide);
-        assert_eq!(loaded(dir, HERE), CHOSEN);
+        assert_eq!(loaded(dir, other), Some(wide));
+        assert_eq!(loaded(dir, HERE), Some(CHOSEN));
     }
 
     #[test]
@@ -269,6 +319,10 @@ mod tests {
             parsed(json!({"theme": "dark", "compact": false, "roster": 320})),
             Some(CHOSEN)
         );
+        assert_eq!(
+            parsed(json!({"theme": "system", "compact": null, "roster": null})),
+            Some(Preferences::default())
+        );
         for refused in [
             json!(null),
             json!({}),
@@ -276,8 +330,6 @@ mod tests {
             json!({"theme": "dark", "roster": null}),
             json!({"theme": "dark", "compact": true}),
             json!({"theme": "Dark", "compact": true, "roster": null}),
-            #[cfg(not(windows))]
-            json!({"theme": "system", "compact": true, "roster": null}),
             json!({"theme": "blue", "compact": true, "roster": null}),
             json!({"theme": "dark", "compact": "true", "roster": null}),
             json!({"theme": "dark", "compact": true, "roster": 0}),
@@ -297,16 +349,16 @@ mod tests {
         let dir = root.path();
         for damaged in ["", "{", "[]"] {
             fs::write(dir.join(FILE), damaged).expect("write");
-            assert_eq!(loaded(dir, HERE), Preferences::default(), "{damaged:?}");
+            assert_eq!(loaded(dir, HERE), None, "{damaged:?}");
             save(dir, HERE, CHOSEN).expect("save");
-            assert_eq!(loaded(dir, HERE), CHOSEN, "{damaged:?}");
+            assert_eq!(loaded(dir, HERE), Some(CHOSEN), "{damaged:?}");
         }
         // The damage of one origin is not the damage of another.
         let other = "https://other.example.com";
         let mixed = json!({HERE: CHOSEN, other: {"theme": 1}}).to_string();
         fs::write(dir.join(FILE), mixed).expect("write");
-        assert_eq!(loaded(dir, HERE), CHOSEN);
-        assert_eq!(loaded(dir, other), Preferences::default());
+        assert_eq!(loaded(dir, HERE), Some(CHOSEN));
+        assert_eq!(loaded(dir, other), None);
     }
 
     #[test]
@@ -315,7 +367,7 @@ mod tests {
         let dir = root.path();
         fs::create_dir(dir.join(FILE)).expect("directory");
         assert!(load(dir, HERE).is_err());
-        assert!(!starts_dark(dir, HERE));
+        assert_eq!(pinned_in(dir, HERE), None);
         assert!(save(dir, HERE, CHOSEN).is_err());
         assert!(dir.join(FILE).is_dir());
     }

@@ -34,6 +34,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tauri = { version = "2.13.1", default-features = false, features = ["common-controls-v6", "custom-protocol", "dynamic-acl", "wry", "x11"] }
 tauri-plugin-opener = "2.7.3"
+# Replaces the shell's own files as a whole.
+tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 url = "2.5.9"
 zeroize = "1.9.1"
@@ -47,10 +49,6 @@ cap-fs-ext = "4.0.3"
 cap-std = "4.0.3"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "serialize", "limits", "hooks"] }
 sqlite-vfs = "0.2.0"
-
-# Saves the server address chosen in the app, and on desktop the view settings.
-[target.'cfg(any(target_os = "macos", target_os = "ios", windows))'.dependencies]
-tempfile = "3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19.0"
@@ -103,7 +101,6 @@ rfd = { version = "0.18.0", default-features = false, features = ["gtk3"] }
 tauri = { version = "2.13.1", default-features = false, features = ["tray-icon"] }
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = { version = "2.14.1", default-features = false }
-tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["process"] }
 
 [target.'cfg(unix)'.dev-dependencies]

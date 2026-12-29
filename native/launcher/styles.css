@@ -1,7 +1,7 @@
 /*
  * The app's own server screen. Colors, type, and controls repeat the web
  * UI's tokens (web/src/tokens.css), which this page cannot load; the theme is
- * the system's, since a chosen one is kept by the server's page.
+ * the system's, or the one the app pins its window to (surroundings.rs).
  */
 
 :root {
@@ -30,7 +30,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: oklch(0.209 0 0);
+    --background: oklch(0.194 0 0);
     --foreground: oklch(0.945 0 0);
     --brand: #d79469;
     --surface-raised: oklch(0.26 0 0);

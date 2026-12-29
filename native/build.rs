@@ -14,6 +14,8 @@ fn main() {
         "open_ai_sign_in",
         "mcp_sign_in",
         "cancel_mcp_sign_in",
+        "load_preferences",
+        "save_preferences",
     ];
     if matches!(os.as_str(), "ios" | "macos" | "windows") {
         stage_scanner();
@@ -36,8 +38,6 @@ fn main() {
             "computer_cancel",
             "node_prompt",
             "node_answer",
-            "load_preferences",
-            "save_preferences",
         ]);
     }
     if matches!(os.as_str(), "macos" | "windows" | "linux") {

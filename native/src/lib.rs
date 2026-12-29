@@ -8,12 +8,14 @@
 //! camera access. The page gets no
 //! Tauri API except three commands
 //! that keep the device key in the credential store of [`keystore`], two
+//! that keep how the page looks, two
 //! that open Composio and AI sign-in pages in the system browser, two that start and
 //! cancel signing in to an MCP server there, on macOS, iOS and Windows two
 //! that ask for the launcher and report that the page has started, on macOS
 //! two that drag and zoom the window, one that presents a local alert, and
 //! one that shows and helps to allow what the screen needs,
-//! on iOS two that match the window to the page's theme and play a haptic,
+//! on iOS one that plays a haptic and one that matches the window to the
+//! theme of a page from before the shell kept it,
 //! on Windows commands for live alerts, taps, and the taskbar badge,
 //! and on Apple platforms and Android commands for registration, sharing a
 //! preview key with the engine, setting the app icon's unread count, and
@@ -22,8 +24,9 @@
 //!
 //! On macOS and Windows the app stays in the menu bar or tray, and the page
 //! shows, stops, and proposes to start or change the node on this computer,
-//! which the user confirms in a separate, local-only window. The shell also
-//! keeps how the page looks; see `preferences`. On both platforms and Linux,
+//! which the user confirms in a separate, local-only window. Everywhere the
+//! shell keeps how the page looks and shows what is around it in the same
+//! theme; see `preferences` and `surroundings`. On both platforms and Linux,
 //! the page can discover standard bot installations and request their files
 //! with a separate confirmation for each load; see `desktop`.
 //!
@@ -42,7 +45,6 @@ mod desktop;
 mod desktop;
 #[cfg(any(target_os = "macos", windows, test))]
 mod desktop_update;
-#[cfg(any(target_vendor = "apple", windows, test))]
 mod file;
 #[cfg(target_os = "ios")]
 pub mod ios;
@@ -56,11 +58,11 @@ pub mod mcp;
 mod mobile_update;
 pub mod notifications;
 pub mod origin;
-#[cfg(any(target_os = "macos", windows, test))]
 mod preferences;
 #[cfg(any(target_vendor = "apple", windows, test))]
 mod server;
 pub mod shell;
+mod surroundings;
 #[cfg(any(windows, test))]
 mod windows_alerts;
 #[cfg(windows)]
@@ -199,9 +201,32 @@ const SERVER_MARKER: &str = "document.documentElement.dataset.croffleServer = 't
 #[cfg(any(target_vendor = "apple", windows))]
 const PAIRING_MARKER: &str = "document.documentElement.dataset.crofflePairingAddress = 'true';";
 
-/// WebView2, like Android's Chromium, can run the initialization script
-/// before there is a root element. Mark it and seed the theme as soon as
-/// it appears, before the page's modules run.
+/// Runs `script` in the main frame as soon as there is a root element, before
+/// the page's own scripts. WebView2 and Android's Chromium can run an
+/// initialization script before that.
+#[cfg(any(windows, target_os = "android"))]
+fn at_root(script: &[&str]) -> String {
+    [
+        r"(() => {
+  if (window !== window.top) return;
+  const mark = () => {
+",
+        &script.concat(),
+        r"
+  };
+  if (document.documentElement) return mark();
+  const observer = new MutationObserver(() => {
+    if (!document.documentElement) return;
+    observer.disconnect();
+    mark();
+  });
+  observer.observe(document, {childList: true});
+})();",
+    ]
+    .concat()
+}
+
+/// Everything that marks the page as shown in the Windows app.
 #[cfg(windows)]
 fn windows_markers(origin: Option<&str>, theme: Option<tauri::Theme>) -> String {
     // WebView2 follows the native window's resolved theme, also on later
@@ -221,13 +246,9 @@ fn windows_markers(origin: Option<&str>, theme: Option<tauri::Theme>) -> String 
         }
         _ => String::new(),
     };
-    [
-        r"(() => {
-  if (window !== window.top) return;
-  const mark = () => {
-    document.documentElement.dataset.croffleWindows = 'true';
-    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-    if (dark) document.documentElement.classList.add('dark');",
+    at_root(&[
+        r"document.documentElement.dataset.croffleWindows = 'true';
+const dark = matchMedia('(prefers-color-scheme: dark)').matches;",
         &seed,
         MCP_MARKER,
         SERVER_MARKER,
@@ -235,17 +256,7 @@ fn windows_markers(origin: Option<&str>, theme: Option<tauri::Theme>) -> String 
         desktop::MARKER,
         desktop::import::MARKER,
         preferences::MARKER,
-        r"};
-  if (document.documentElement) return mark();
-  const observer = new MutationObserver(() => {
-    if (!document.documentElement) return;
-    observer.disconnect();
-    mark();
-  });
-  observer.observe(document, {childList: true});
-})();",
-    ]
-    .concat()
+    ])
 }
 
 /// How long an engine's page may take from its address to `server_ready`
@@ -619,8 +630,7 @@ async fn connect_server(
     let session = shell
         .open(attempt, address.origin, offer, grant)
         .ok_or(UNAVAILABLE)?;
-    #[cfg(windows)]
-    windows_window::select(&app, &session).await;
+    surroundings::select(&app, &session).await;
     if !show(&app, page.as_str()) {
         expire(&app, &session);
         return Err(UNAVAILABLE);
@@ -697,7 +707,6 @@ fn adopt(app: &AppHandle, session: &Session) {
 /// Where the saved server and the page's preferences are. A Mac signed for
 /// the shared iOS APNs topic has a different bundle ID, but must find what the
 /// original Mac app saved.
-#[cfg(any(target_vendor = "apple", windows, test))]
 fn config_dir(app: &AppHandle) -> tauri::Result<std::path::PathBuf> {
     #[cfg(target_os = "macos")]
     if app.config().identifier == "app.croffle.client" {
@@ -717,15 +726,12 @@ fn show(app: &AppHandle, url: &str) -> bool {
 }
 
 /// The node stops before the window can open another engine. The launcher
-/// has no unread count or alerts and always follows the system theme.
+/// has no unread count or alerts, and stays in the theme of the engine left.
 #[cfg(any(target_os = "macos", windows))]
 fn leave_engine(app: &AppHandle) {
     desktop::revoke(app);
     #[cfg(windows)]
-    {
-        windows_alerts::reset(app);
-        windows_window::apply(app, None);
-    }
+    windows_alerts::reset(app);
 }
 
 /// Ends `session` if its page has not started, and the node with it.
@@ -786,7 +792,8 @@ fn recover(webview: &Webview) {
     }
 }
 
-/// Matches the window, its background, and the keyboard to the page's theme.
+/// Matches the window, its background, and the keyboard to the theme of a page
+/// from before `save_preferences` did that on iOS.
 #[cfg(target_os = "ios")]
 #[tauri::command]
 async fn ios_theme(
@@ -794,7 +801,7 @@ async fn ios_theme(
     plugin: State<'_, ios::IosPlugin>,
     dark: bool,
 ) -> Result<(), &'static str> {
-    plugin.set_theme(dark).await.map_err(|_| UNAVAILABLE)
+    plugin.set_theme(Some(dark)).await.map_err(|_| UNAVAILABLE)
 }
 
 /// Plays one of the haptics in [`ios::HAPTICS`].
@@ -1003,13 +1010,14 @@ fn engine_capability(origin: &EngineOrigin) -> CapabilityBuilder {
     #[cfg(any(target_os = "macos", windows, test))]
     let capability = desktop::PERMISSIONS
         .into_iter()
-        .chain(preferences::PERMISSIONS)
         .fold(capability, CapabilityBuilder::permission);
     #[cfg(target_os = "ios")]
     let capability = IOS_PERMISSIONS
         .into_iter()
         .fold(capability, CapabilityBuilder::permission);
-    capability
+    preferences::PERMISSIONS
+        .into_iter()
+        .fold(capability, CapabilityBuilder::permission)
 }
 
 /// The capability of the launcher, and of no page from an engine. Names no
@@ -1089,9 +1097,9 @@ fn start() -> Result<(), String> {
         desktop::show(app);
     }));
     #[cfg(windows)]
-    let builder = builder
-        .manage(windows_alerts::Alerts::default())
-        .on_window_event(windows_window::on_event);
+    let builder = builder.manage(windows_alerts::Alerts::default());
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(surroundings::on_event);
     #[cfg(target_vendor = "apple")]
     let builder = builder.on_web_content_process_terminate(recover);
     // Register before UIApplicationMain: a cold tap arrives with the scene
@@ -1178,18 +1186,14 @@ fn start() -> Result<(), String> {
             desktop::prompt::node_prompt,
             #[cfg(any(target_os = "macos", windows, test))]
             desktop::prompt::node_answer,
-            #[cfg(any(target_os = "macos", windows, test))]
             preferences::load_preferences,
-            #[cfg(any(target_os = "macos", windows, test))]
             preferences::save_preferences
         ])
         .setup(move |app| {
-            #[cfg(any(target_vendor = "apple", windows, test))]
-            let dir = config_dir(app.handle())?;
             #[cfg(any(target_vendor = "apple", windows))]
             let shell = {
                 app.add_capability(launcher_capability())?;
-                let saved = server::load(&dir);
+                let saved = server::load(&config_dir(app.handle())?);
                 Shell::launcher(chosen.as_ref(), saved, hint.as_ref())
             };
             let shell = Arc::new(shell);
@@ -1229,10 +1233,13 @@ fn start() -> Result<(), String> {
             #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
             app.manage(desktop::Desktop::new());
             #[cfg(any(target_os = "macos", windows, test))]
-            {
-                app.add_capability(desktop::prompt::capability())?;
-                app.manage(preferences::Turns::default());
-            }
+            app.add_capability(desktop::prompt::capability())?;
+            app.manage(preferences::Turns::default());
+            // Without an engine the launcher follows the system.
+            let origin = initial
+                .as_ref()
+                .map(|session| session.engine().origin.as_str());
+            let theme = origin.and_then(|origin| preferences::pinned(app.handle(), origin));
             let window = WebviewWindowBuilder::new(app, MAIN, page)
                 .title("Croffle")
                 .incognito(true)
@@ -1274,7 +1281,8 @@ fn start() -> Result<(), String> {
             #[cfg(not(any(target_os = "android", windows)))]
             let window = window.initialization_script(MCP_MARKER);
             #[cfg(target_os = "android")]
-            let window = window.initialization_script(android::MARKER);
+            let window =
+                window.initialization_script(at_root(&[android::MARKER, preferences::MARKER]));
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             let window = window.initialization_script(desktop::import::MARKER);
             #[cfg(all(target_os = "linux", not(test)))]
@@ -1289,49 +1297,27 @@ fn start() -> Result<(), String> {
             let window = window
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(360.0, 560.0);
-            // Before the saved engine paints, match --background in
-            // web/src/tokens.css (sRGB). The launcher follows the system.
+            // Before the saved engine paints. The effects are for Windows:
+            // keep the native caption, resize handles, and Snap menu. Mica is
+            // best effort; the content stays opaque on every OS.
+            #[cfg(desktop)]
+            let window = window.theme(theme);
             #[cfg(windows)]
             let window = {
                 use tauri::window::{Effect, EffectsBuilder};
 
-                let origin = initial
-                    .as_ref()
-                    .map(|session| session.engine().origin.as_str());
-                let theme = origin.and_then(|origin| preferences::windows_theme(&dir, origin));
-                // Keep the native caption, resize handles, and Snap menu.
-                // Mica is best effort; the content stays opaque on every OS.
                 window
-                    .theme(theme)
                     .effects(EffectsBuilder::new().effect(Effect::Mica).build())
                     .background_color(windows_window::background(theme))
                     .initialization_script(windows_markers(origin, theme))
             };
-            #[cfg(any(target_os = "macos", all(test, not(windows))))]
-            let window = {
-                use tauri::webview::Color;
-
-                let origin = initial
-                    .as_ref()
-                    .map(|session| session.engine().origin.as_str());
-                let (window, theme) = match origin {
-                    Some(origin) if preferences::starts_dark(&dir, origin) => {
-                        // Initialization scripts also run on later navigations.
-                        // Only seed this origin's class; restoreTheme owns it.
-                        let theme = format!(
-                            "if (location.origin === '{origin}') \
-                             document.documentElement.classList.add('dark');"
-                        );
-                        (window.background_color(Color(24, 24, 24, 255)), Some(theme))
-                    }
-                    Some(_) => (window.background_color(Color(255, 255, 255, 255)), None),
-                    None => (window, None),
-                };
-                match theme {
-                    Some(script) => window.initialization_script(script),
-                    None => window,
-                }
+            #[cfg(all(desktop, not(windows)))]
+            let window = match theme {
+                Some(theme) => window.background_color(surroundings::background(theme)),
+                None => window,
             };
+            #[cfg(not(any(windows, target_os = "android")))]
+            let window = window.initialization_script(preferences::MARKER);
             // The page fills the whole window; the system still draws the
             // window buttons and handles resizing and full screen.
             #[cfg(target_os = "macos")]
@@ -1347,9 +1333,7 @@ fn start() -> Result<(), String> {
             #[cfg(any(target_os = "macos", windows, test))]
             let window = {
                 #[cfg(not(windows))]
-                let window = window
-                    .initialization_script(desktop::MARKER)
-                    .initialization_script(preferences::MARKER);
+                let window = window.initialization_script(desktop::MARKER);
                 window.on_page_load(|window, page| desktop::loaded(window.as_ref(), &page))
             };
             // No bar with arrows and a check mark above the keyboard.
@@ -1361,8 +1345,18 @@ fn start() -> Result<(), String> {
             if tauri::webview_version().is_err() || window.build().is_err() {
                 windows_window::recover(app.handle());
             }
-            #[cfg(not(windows))]
-            window.build()?;
+            // Only the window knows the system's theme.
+            #[cfg(all(desktop, not(windows)))]
+            surroundings::fill(&window.build()?);
+            #[cfg(mobile)]
+            {
+                window.build()?;
+                // The plugin has the webview now.
+                let app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    surroundings::apply(&app, theme).await;
+                });
+            }
             #[cfg(target_os = "android")]
             if let Some(session) = &initial {
                 mobile_update::check(app.handle(), session);

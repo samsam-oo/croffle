@@ -52,8 +52,9 @@ impl IosPlugin {
             .await;
     }
 
-    /// Matches the native side to the page's light or dark theme.
-    pub async fn set_theme(&self, dark: bool) -> Result<(), PluginInvokeError> {
+    /// Pins the native side to the light or dark theme; `None` has it follow
+    /// the system.
+    pub async fn set_theme(&self, dark: Option<bool>) -> Result<(), PluginInvokeError> {
         self.0
             .run_mobile_plugin_async("setTheme", HashMap::from([("dark", dark)]))
             .await
