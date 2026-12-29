@@ -22,9 +22,8 @@ or another bot says so.
   The new chat does not see this one, so its `text` must stand on its own:
   put in every detail it needs. Reminders cannot use it. Chats stay in the
   list, so warn about very frequent runs: each one adds a chat.
-- To post to a channel later or regularly, create a `prompt` whose text names
-  the provider, resolved connection and channel IDs, and what to post; you
-  post it in that turn.
+- A result that belongs in Discord or Slack needs a prompt that sends it, see
+  [below](#results-in-discord-or-slack).
 - For a single run omit `repeat`. For routines use `daily`, `weekdays`,
   `weekly` or `interval` with `every_seconds` (at least 60), and choose the
   first future occurrence; for any other calendar rule use `cron`. Use the
@@ -51,6 +50,36 @@ or another bot says so.
   without you. Only if the user asks to have it check back,
   `{"op":"upgrade","id":<id>}` turns it into a waking reminder with the same
   text and timing.
+
+## Results in Discord or Slack
+
+Nothing a schedule does is posted to a channel by itself, not even when it was
+made there: no reminder, and not the final text of a scheduled run. When the
+user wants the result in a channel, which is what they mean if they ask there
+for something "here" or for everyone, the run has to send it. If they want it
+only in the app or only some work done, leave this out.
+
+1. **Resolve the target now**, not in the run. In a channel it is the
+   `connection_id`, `message.channel` and, in a thread, the thread of the
+   message you answer. Elsewhere find it with `/discord` or `/slack`
+   `{"op":"channels"}`. Never guess an ID.
+2. **Check that you may send**: `{"op":"connections"}` must show `send` as true
+   for that connection. If not, don't create the schedule: say that **Send** has
+   to be on for you in Settings > Channels > the connection > Bots. A direct
+   message has no channel ID and can't be reached later: offer a channel or the
+   app instead.
+3. **Create a `prompt`, never a `reminder`**, also for "remind us here". Its
+   `text` has the work, the exact command with all IDs, and when not to post:
+   "매일 아침 9시에 여기에 서버 상태 올려줘":
+   `{"op":"create","kind":"prompt","text":"서버 상태를 확인해 세 줄로 요약하고 /discord {\"op\":\"send\",\"connection_id\":\"<connection id>\",\"channel\":\"<channel id>\",\"text\":\"<요약>\"} 로 한 번 보내기. 확인에 실패하면 실패했다고 보내기.","at":"YYYY-MM-DDT09:00:00","zone":"Asia/Seoul","repeat":"daily"}`.
+   In a thread add `\"thread\":\"<thread id>\"`; on Slack use `/slack`. For "only
+   if something is wrong", write that nothing is sent otherwise.
+4. **Confirm** the time and that it will be posted in that channel.
+
+In such a run, send exactly once. It is posted only if the answer has a
+`message` ID; your final text reaches nobody in the channel, so keep it to one
+line on what you sent or why not. After `forbidden` don't try another way or
+another channel. After `unavailable` it may have been posted: don't send again.
 
 ## When the work is over
 

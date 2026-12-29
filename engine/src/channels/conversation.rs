@@ -247,9 +247,11 @@ server or a service like Notion, do it with `/manage`, after reading its guide w
 secrets, and sign-ins happen in the Croffle app on a paired device, never here; the call waits \
 for them, so go on with the request in this same answer afterwards. \
 `/ask`, `/thread`, `/images`, `/notify`, and `/room` work only in the app. What a schedule brings \
-later is not posted here by itself: its prompt must say to post with `send` to this \
-`connection_id` and \
-`message.channel`, for which `{\"op\":\"connections\"}` must show `send`; say so if it does not. \
+later is not posted here by itself. When its result belongs here, read the `schedule` guide and \
+create a `prompt`, not a `reminder`, whose text says to post it with `send` and holds the values \
+of this `connection_id`, `message.channel`, and any `message.thread`. \
+`{\"op\":\"connections\"}` must show `send`; if it does not, or in a direct message, say that it \
+cannot be posted later. \
 If you have web search, use it for current public facts and give the links. \
 Do not add another confirmation or permission prompt beyond the configured tool policy. A refusal \
 or missing permission is a real limit: state it accurately, and do not claim an action succeeded \

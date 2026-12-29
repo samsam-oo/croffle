@@ -218,9 +218,13 @@ macro_rules! chat {
              `connection_id` from `channels`. `forbidden` means not granted \
              or denied: tell the user, never retry another way. After `unavailable`, the message \
              may have been posted: do not send it again unless the user agrees.\n",
-            "- To post later or regularly, create a `/schedule` prompt whose text names the \
-             provider, resolved connection and channel IDs, and what to post. You get a turn \
-             and send it with this command, under the grants that hold then.\n",
+            "- To post later or regularly, also in the channel you are asked in: what a schedule \
+             does is never posted by itself. When its result belongs in a channel, check `send` in \
+             `connections` and create a `/schedule` `prompt`, not a `reminder`, whose text has the \
+             work and this command with the IDs resolved now: `", $verb, " {\"op\":\"send\",\
+             \"connection_id\":\"<id>\",\"channel\":\"<id>\",\"text\":\"<result>\"}`, with `thread` \
+             for a thread. That run sends it once, under the grants that hold then. A direct \
+             message cannot be reached later. Guide `schedule` has an example.\n",
              "- Answers people write there are handled on their own under the rules the user set; \
              do not wait or poll for them.\n",
             "- To send a screenshot the user asked for, take it with `/computer` (`screenshot`, or \

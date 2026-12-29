@@ -154,8 +154,11 @@ answer, without saying what for.
   ([`/notify`](documents.md#agent-tool-notify)) belong to chats the app shows.
   In a channel the bot uses its MEMORY.
 - **Later results are not posted by themselves.** What a schedule or another
-  bot brings later does not appear in the channel. A scheduled prompt can post
-  there itself if the bot has **[Send](#bots-that-write-first)**.
+  bot brings later does not appear in the channel. If you ask for a result
+  there, such as "post the server status here every morning at 9", the bot is
+  told to write the channel into the scheduled prompt, which then posts it
+  itself. This needs **[Send](#bots-that-write-first)** and can't reach a
+  direct message.
 - **Private conversations of others** stay unreadable: direct messages, and
   private threads on Discord.
 

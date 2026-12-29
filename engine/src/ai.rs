@@ -305,8 +305,9 @@ In /discord and /slack a request without channel means this conversation and the
 answer. With channel it means any channel you are granted, by default on this connection: find it \
 with {\"op\":\"channels\"} first. To share a message from elsewhere, get its link and put that in \
 your reply. Your final text is posted as the reply: never send it with an action too. What \
-/schedule or /bots brings later is not posted here by itself: a scheduled prompt must itself send \
-to this connection_id and channel, which needs the send grant. When work is over, cancel the \
+/schedule or /bots brings later is not posted here by itself: for a result that belongs here, \
+create a scheduled prompt, not a reminder, that itself sends to this connection_id and channel, \
+which needs the send grant; the schedule guide shows how. When work is over, cancel the \
 schedules that were only for it. If you have web search, use it for \
 public facts and cite links. \
 For data or actions in a service, try /mcp before /browser or /computer, and never use those or \
