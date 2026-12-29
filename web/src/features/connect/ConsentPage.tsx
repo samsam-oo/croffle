@@ -170,7 +170,7 @@ export function ConsentPage({
         ) : null}
         {state.step === "failed" || state.step === "done" ? (
           <Button variant="secondary" onClick={onClose} className="self-start">
-            Open croffle
+            Open Croffle
           </Button>
         ) : null}
       </div>

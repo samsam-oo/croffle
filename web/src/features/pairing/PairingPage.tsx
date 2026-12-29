@@ -91,7 +91,7 @@ export function PairingPage({
             <CroffleMark />
             <div className="flex flex-col gap-2">
               <h1 className="text-2xl font-semibold tracking-tight">
-                Sign in to croffle
+                Sign in to Croffle
               </h1>
               {changeable ? null : (
                 <p className="text-sm wrap-anywhere text-muted-foreground">

@@ -288,7 +288,7 @@ describe("ConsentPage", () => {
     expect(
       screen.queryByRole("button", { name: "Try again" }),
     ).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Open croffle" }));
+    await user.click(screen.getByRole("button", { name: "Open Croffle" }));
     expect(onClose).toHaveBeenCalledOnce();
   });
 

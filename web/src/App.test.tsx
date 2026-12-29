@@ -403,7 +403,7 @@ afterEach(() => {
 });
 
 function signInPage() {
-  return screen.getByRole("heading", { name: "Sign in to croffle" });
+  return screen.getByRole("heading", { name: "Sign in to Croffle" });
 }
 
 describe("pairing", () => {
@@ -730,7 +730,7 @@ describe("an app's connection request", () => {
     );
     expect(asked).toEqual([`Bearer ${FAKE_KEY}`]);
 
-    await user.click(screen.getByRole("button", { name: "Open croffle" }));
+    await user.click(screen.getByRole("button", { name: "Open Croffle" }));
     expect(explorer()).toBeInTheDocument();
 
     // Dropped for good: another device never sees it.
