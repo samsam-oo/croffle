@@ -16,6 +16,8 @@
   [0039](0039-agent-history-task-skill-and-node-tools.md),
   [0090](0090-capture-consolidation-and-skill-learning.md) and
   [0191](0191-context-compaction-in-direct-chats.md).
+- Amended in part by: [0278](0278-notices-between-chats.md) (proposed): the
+  switch per bot also stops the notices that bot sends and those to its chats.
 
 ## Context
 

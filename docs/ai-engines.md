@@ -676,9 +676,16 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   proposed). A turn cut by an engine restart is run once more
   unless it may have sent something outside. At most 4
   automatic turns of all kinds (scheduled prompts,
-  check-backs, bot work, and ended
+  check-backs, bot work, wake notices, and ended
   [background commands](documents.md#agent-tool-job)) run at once per
   workspace.
+- **Notices between chats.** From a private direct or group chat the agent can
+  tell another private direct chat a
+  fact with `/notify` ([documents.md](documents.md#agent-tool-notify),
+  proposed [ADR 0278](adr/0278-notices-between-chats.md)), also without being
+  asked. A notice normally waits for that chat's next turn and costs only the
+  tokens of its text there. With `wake` it starts one turn on the target bot's
+  accounts, at most 6 in any 60 minutes per chat.
 
 ### Context in long chats
 
@@ -728,7 +735,9 @@ persist after a reload.
   ([what is recalled](documents.md#recall-notes-and-other-chats), proposed
   [ADR 0263](adr/0263-recall-notes-and-other-chats.md)). Excerpts go to the
   AI provider that answers. Turned off, imported chats aren't quoted either,
-  and the bot can't look in other chats with `/history` `recall`.
+  the bot can't look in other chats with `/history` `recall`, it sends no
+  [notices](documents.md#agent-tool-notify), from a group neither, and its chats
+  get none.
 
 **Cost.** Compaction can send earlier text to the same AI account and
 use its quota or paid credits, even if you leave the chat or interrupt
@@ -1362,7 +1371,8 @@ when you press Enter or leave it
    "Channel messages"
    (risky `/say`, `/react`), "SOUL changes", "Skills" (`/skill
    enable`), "Schedules" (`/schedule create`, `upgrade`), and "Bot
-   handoffs" (`/bots send`, `delegate`). Each choice saves the bot's
+   handoffs" (`/bots send`, `delegate`, and `/notify send` to another bot's
+   chat). Each choice saves the bot's
    whole policy at once with `POST /api/ai/approvals`; a failed save is
    shown on the page with a retry, and other devices update on the
    `settings_changed` event. Approvals are independent of the model
@@ -1624,7 +1634,7 @@ Every turn writes events to `croffle.events`, which every device receives:
 | Kind | Text | When |
 | --- | --- | --- |
 | `user` | your message; empty for images without text (`image_count` is their number) | you send |
-| `ai_started` | empty, the cursor of its `user` event for a follow-up, a group batch, or a group member brought in or asked by a reply, or of the event that started an automatic turn (`scheduled`, `check_back`, `bot_message`, `assignment`, `report`, or `job_done`) | the turn starts; its cursor identifies the turn |
+| `ai_started` | empty, the cursor of its `user` event for a follow-up, a group batch, or a group member brought in or asked by a reply, or of the event that started an automatic turn (`scheduled`, `check_back`, `bot_message`, `assignment`, `report`, `notice`, or `job_done`) | the turn starts; its cursor identifies the turn |
 | `job_done` | `Background command <id> succeeded`, `… failed`, `… was stopped`, or `… was lost` | a background command ended and its bot had not read that yet; an automatic turn follows |
 | `ai_fallback` | `codex:<id>` or `claude:<id>` | the engine starts the next step's account (a step skipped as signed out writes none) |
 | `ai_delta` | a piece of the reply (≤ 16 KiB) | while the CLI writes |
@@ -1694,6 +1704,23 @@ text of bot work that starts once more after a restart begins with the line
 The end of a background command that the bot has not read writes
 `job_done`, then its turn's `ai_started`, with the device the command ran
 for as actor ([0303](adr/0303-background-commands.md), proposed).
+
+A notice between chats
+([0278](adr/0278-notices-between-chats.md), proposed) writes one event in
+each chat, never a `user` event, in English:
+
+| Kind | Chat | Text |
+| --- | --- | --- |
+| `notice` | target | `Notice from bot <name> (#<bot id>), chat "<title>" (#<chat id>):`, an empty line, and the text |
+| `notice_sent` | source | `Notice to bot <name> (#<bot id>), chat "<title>" (#<chat id>):`, an empty line, and the text |
+
+Each names the bot and chat at the other end. For a notice from a group the bot
+is the member that sent it. `"<title>"` is a JSON string.
+A chat without a title is `chat (#<chat id>)`. `notice_sent` is stored in one
+transaction with the notice and stands for the whole call: without an
+approval there is no `ai_tool` or `result`. A `notice` starts no turn, except
+for a wake notice: its event is stored together with the `ai_started` that
+names it.
 
 croffle tool calls interleave with these:
 

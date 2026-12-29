@@ -1504,7 +1504,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   0279). Groups, webhooks, connected apps, chats that
   ever had notes of their own and automatic turns are not. **Older private
   text can so reach the AI provider without a separate request.** Turn it
-  off per bot in a chat's **Context**. The agent can look further in those
+  off per bot in a chat's **Context**, which also stops notices between chats
+  (below). The agent can look further in those
   chats with `/history` `recall`. Chats are matched by words, notes also by
   meaning with local embeddings. Behavior with real AI providers is
   unverified.
@@ -1776,6 +1777,27 @@ tied to a single bot: one node holds separate sessions for several bots.
   at once per workspace; the app shows the four event kinds as
   expandable plain-text entries ("Reminder", "Message from another
   bot", "Delegated task", "Task results").
+- Notices between chats (owner direction, 2026-12-29: a chat's AI tells
+  another chat a fact as agents do in Paseo, without being asked, also from
+  scheduled turns, shown lightly and never like the user's own message;
+  details drafted in the proposed
+  [0278](docs/adr/0278-notices-between-chats.md); reference in
+  [docs/documents.md](docs/documents.md#agent-tool-notify)). The agent's
+  `/notify` lists the other chats that qualify and sends one a text of up to
+  1024 bytes. The target is always a private direct app chat. The source is one
+  too, or a private group in which the sending bot is a member; a group never
+  receives notices (owner decision, 2026-12-29). Neither may be archived,
+  connected to an app or have notes of its own, and recall must be on for the
+  sending bot and the target's bot. This is checked at
+  sending and again before the target's AI gets the text. No approval between
+  chats of the same bot; "Bot handoffs" decides for another bot's chat. In a
+  group the member that sends counts, not the lead. A
+  notice shows at once and reaches the AI with that chat's next turn. Only a
+  turn that answers the user may wake the target instead, and a woken turn
+  can send no notices or work. The text is untrusted data, and a notice causes
+  no alert or unread mark. In the app it is one faint row in the bot's lane
+  that opens to the full text, and consecutive notices fold into one row
+  (chosen by the owner, 2026-12-29). Nothing was run with a real AI CLI.
 - Several tool calls at once, background commands, and resumed and nested
   delegation (all directed by the owner on 2026-12-29; every number and
   detail drafted in the proposed
@@ -1825,7 +1847,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   `channels` (risky `/say`, `/react`), `soul`
   (SOUL `edit`, `link`), `skills` (`/skill enable`), `schedules`
   (`/schedule create`, `upgrade`), and `bots` (`/bots send`,
-  `delegate`). It is stored as `bot.<id>.approvals` through the
+  `delegate`, and `/notify send` to another bot's chat, 0278, proposed). It is
+  stored as `bot.<id>.approvals` through the
   settings registry with a `settings_changed` event, separate from
   `bot.<id>.ai`. Without a saved policy, all nine categories are `auto`,
   including `mcp_setup`. Independently, without saved permissions, `manage`
@@ -3613,7 +3636,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   expressions in the proposed
   [0120](docs/adr/0120-cron-expressions-for-schedules.md); check-back
   reminders and work between bots are in the proposed
-  [0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md); automatic
+  [0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md);
+  notices between chats are in the proposed
+  [0278](docs/adr/0278-notices-between-chats.md); automatic
   approval by default is in the proposed
   [0046](docs/adr/0046-automatic-approval-by-default.md), and approval
   settings per bot with Bot settings in the proposed
@@ -4008,6 +4033,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Cron expressions for schedules | proposed | Asked for by the user on 2026-12-22 ([0120](docs/adr/0120-cron-expressions-for-schedules.md)): cron jobs, after a comparison with OpenMausBot. Drafted, not owner-approved: prompts and reminders in the same chat only, no shell commands and no UI, `repeat` `cron` with `cron` in `/schedule`, exactly five fields in at most 128 ASCII bytes with `L`, `W`, and `#`, either day field matching, UTC unless a zone is given, daylight saving as in `croner`, missed runs delivered once, and migration `0069`. Open: shell commands or an app view for cron jobs, showing the next runs in words, and a limit or end for frequent runs. Amends 0044 items 3, 5, and 8 in part. |
 | Cancel reminders of finished work | proposed | Owner direction, 2026-12-29: reminders come, but the bot does not cancel them for work already finished; put clear rules into the built-in skills. [0286](docs/adr/0286-cancel-reminders-of-finished-work.md) drafts the rules and lets the turn of a repeating schedule cancel that one schedule. Not tried with a real AI CLI. Open: acceptance, and an end date or number of runs. Supersedes 0044 item 6, 0045 item 7 and 0046 item 4 in part. |
 | Check-back reminders and work between bots | proposed | Asked for by the user on 2026-12-20 as the third phase ([0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md)): messages between bots, delegation, parallel work and gathering the results, and reminders that come back to the work instead of only posting their text. Drafted, not owner-approved: `wake` and `original_turn` (migration `0025`), `check_back` turns with the original request quoted as reference, earlier reminders left without AI until an approved `/schedule upgrade`, the `/bots` ops and limits (1 to 4 distinct other bots, briefs up to 2048 bytes, 4 open handoffs per chat), one approval per handoff in manual mode with the approving device as actor, `bot_message`, `assignment`, and `report` turns in the targets' primary chats and the source chat, no handoffs or schedule changes from automatic turns, one shared launcher of at most 4 automatic turns per engine process, and the report's bounds. Open: acceptance, the limits, and an app view. Amends 0044 items 2, 5, 7, and 10; amended in part by 0304 (proposed): one more start after a restart, and delegation from a delegated job. |
+| Notices between chats | proposed | Owner direction, 2026-12-29: a chat's AI can tell another chat a fact as agents do in Paseo, on its own, also from scheduled turns, and it looks light and never like the user's message. [0278](docs/adr/0278-notices-between-chats.md) drafts the rest, except that member bots may send from private groups, which never receive notices (owner decision, 2026-12-29): `/notify`, both chats having to qualify at sending and at delivery, the recall switch stopping notices too, no approval for the same bot and "Bot handoffs" for another, queued delivery with `wake` as the exception, the limits, and the `notice` and `notice_sent` events. The owner chose the look in the app the same day: one faint row that folds consecutive notices. Open: subscribing to a chat's completion, failure or waiting approval, whether the recall switch's name should mention notices, and the limits. Amends 0045, 0053 and 0263 in part. |
 | Chat explorer and group chats | proposed | Directed by the owner on 2026-12-20 ([0047](docs/adr/0047-chat-explorer-and-group-chats.md)): several conversations per bot with bots opening their chats like folders, folders inside folders, group chats, and a left pane like VS Code's Explorer without the Activity Bar; from the offered scopes the owner chose several chats per bot, nested folders, search, pins, archiving, and moving plus group chats where a lead bot answers by default and an `@` mention names another bot, with private memory never shared into a group automatically, no top tabs, and real engine changes. The owner agreed to archiving instead of deleting, and later that day asked for a simpler folder design with no Move button, menu, or dialog, chats and folders dragged directly on desktop and mobile. Drafted, not owner-approved: migration `0026` with one primary "General" chat per bot, `GET`/`POST /api/chat/tree` and the `chat_tree` event, titles of 1 to 80 characters and "New chat" shown as the first message, 8 folder levels, fixed scopes, 4096 chats and 1024 folders, 2 to 64 fixed members, case-sensitive longest-name and `@#<id>` mentions, one answer per message, a fresh session per group turn with SOUL and at most 40 room messages (24 KiB) but no MEMORY, documents, skills, or tools other than group `/history`, no chat model choice in groups, the explorer layout, menus, keys, and drag rules, and stopping older engines before use. Open: bots answering each other beyond the one question of [0054](docs/adr/0054-one-visible-question-between-group-members.md), changing members, opting a group in to a bot's memory, deleting chats, and the transcript bounds. Amends 0016 item 2, 0023, 0027 items 2 and 3, 0029, 0031 items 10 and 11, 0035 items 2 and 4, 0038, 0039 items 1 and 2, 0040, and 0044. Group turn tools, approvals, and typed commands amended by the proposed [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md); the lead bringing in others and the SOUL excerpts it gets for that by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md), which also keeps groups without a model choice, undoing 0063 there; the tree of bots and nested folders superseded by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). |
 | Questions between group members | proposed | Asked for by the user on 2026-12-20 ([0054](docs/adr/0054-one-visible-question-between-group-members.md)) after a group chat's bot said it could not ask another member: a bot in a group can ask another member there itself. Drafted, not owner-approved: the answering bot asks by starting its finished reply with the member's `@Name` or `@#<id>` and a question (anything else, including its own name or a bare mention, is ordinary text); exactly one asked member's turn per user message, which asks nobody further; the same room, device, prompt, and group limits, with the question as the newest transcript entry; `ai_started` naming the user's `user` event under the asked member's `bot_id`, no new event, wire field, or migration. Open: asking back, several members, longer exchanges, and turning it off per group. Amends 0047 items 9 and 12 and 0037 item 4. |
 | Group chat bots with direct chat tools | proposed | Directed by the owner on 2026-12-20 ([0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md)) after group chat bots had almost no features: a bot in a group has exactly the permissions it has in a direct chat, with no separate handling; the owner's earlier direction that private memory never enters a group automatically stands. Drafted, not owner-approved: one turn path with every `croffle` tool, the built-in guidance, memory skill, and active skill index; each acting bot's own approval policy, never blanket approval; typed commands after a leading mention for that member; an account and model choice for the addressed bot, removed again by the owner's direction in the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md); schedules delivered in the group as the bot that made them and `/bots` handoffs reporting back as the delegating bot, separate from the visible question of 0054; a fresh session with SOUL, members, and the room transcript but no MEMORY, USER, other documents, or direct chats as context, with explicit tool use still possible and visible; no migration. Open: whether a group may restrict a member below its direct chat policy. Amends 0047 items 10, 12, and 13, 0054 item 5, 0060 items 5 and 7, 0023, 0029, 0031, 0038, 0039, 0040, 0044, 0045, 0053 item 4, 0055 item 5, and 0062 item 8. |
@@ -4286,7 +4312,7 @@ These items are not decided. Do not treat any of them as a requirement.
   several answering the same group message, names that
   message's `user` cursor in its `ai_started` text, and an automatic
   turn the cursor of the event that caused it (`scheduled`,
-  `check_back`, `bot_message`, `assignment`, `report`, or `job_done`). The app
+  `check_back`, `bot_message`, `assignment`, `report`, `job_done`, or `notice`). The app
   shows a turn that called tools or took in steering as several
   messages with its tool steps or the steering message between them;
   it is still one turn.
@@ -4336,8 +4362,8 @@ These items are not decided. Do not treat any of them as a requirement.
   [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
   proposed).
 - **automatic turn**: A turn no user message started: a scheduled
-  prompt, a check-back, a bot message, an assignment, a report, or the
-  end of a **background command**. It
+  prompt, a check-back, a bot message, an assignment, a report, a wake
+  notice, or the end of a **background command**. It
   cannot create, upgrade, or cancel schedules or start or cancel
   handoffs, except that the turn that starts a delegated job may delegate
   parts of it and cancel those
@@ -4345,6 +4371,9 @@ These items are not decided. Do not treat any of them as a requirement.
   [0304](docs/adr/0304-resumed-and-nested-delegation.md),
   proposed), except cancel the repeating schedule that started it
   ([0286](docs/adr/0286-cancel-reminders-of-finished-work.md), proposed).
+  Of these, only a scheduled prompt and a check-back may send
+  **notices**, without waking a chat
+  ([0278](docs/adr/0278-notices-between-chats.md), proposed).
 - **follow-up**: A chat message sent while an earlier message of the
   same conversation is still unanswered; the engine answers it after
   the earlier ones, in order
@@ -4593,6 +4622,11 @@ These items are not decided. Do not treat any of them as a requirement.
   `/job`. It goes on after the turn, for up to 60 minutes, and ends with
   the croffle program on that node. Not a **handoff** job
   ([0303](docs/adr/0303-background-commands.md), proposed).
+- **notice**: A fact that the AI of a private direct or group chat told another
+  private direct chat with `/notify`, shown in both. A group never gets one.
+  The other chat's AI reads it once, as untrusted data and not as a request. A **wake notice** also starts a turn there. Not a
+  **handoff** and not a message from the user
+  ([0278](docs/adr/0278-notices-between-chats.md), proposed).
 - **document**: One note of one bot (USER, of no bot, is the one
   exception), stored as a row in the database:
   a Markdown body with front matter in separate fields (title, summary,

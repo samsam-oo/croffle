@@ -71,6 +71,9 @@
   mode" Auto. The text below is unchanged.
   [0241](0241-approval-mode-for-all-nine-categories.md) (proposed) later
   removes that exception for "Approval mode" Auto, not the Manual default.
+- Amended in part by: [0278](0278-notices-between-chats.md) (proposed): the
+  `bots` category of item 1 also gates `/notify send` to a chat of another
+  bot, not to one of the same bot.
 
 ## Context
 

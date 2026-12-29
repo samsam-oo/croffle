@@ -37,6 +37,10 @@
   message or job runs in a separate AI session, without the notes and
   without `/history`.
 - Amended in part by:
+  [0278](0278-notices-between-chats.md) (proposed), only item 5: the
+  launcher also starts the turns of wake notices, within the same limit of 4.
+  `/bots` does not change.
+- Amended in part by:
   [0304](0304-resumed-and-nested-delegation.md) (proposed; the owner
   directed on 2026-12-29 that delegated work resumes after a restart and
   that a bot may delegate work it received again): items 5 to 7. A cut job,

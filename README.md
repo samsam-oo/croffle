@@ -458,7 +458,9 @@ action on a node's screen, browser actions (including signed-in sites
 in [protected browsers](#vault-and-secure-forms)), sensitive-looking
 channel posts, and the
 agent's SOUL changes, skill activations, schedules, and handoffs to
-other bots, also in scheduled turns nobody watches. Text the agent
+other bots, also in scheduled turns nobody watches. "Bot handoffs" also covers
+[notices](docs/documents.md#agent-tool-notify) to another bot's chat; a notice
+between chats of the same bot never asks. Text the agent
 reads (channel messages, node output, files, web pages) can steer all
 of that, and so can a [connected app](#what-chatting-allows) you let chat
 with the bot; pairing, node scopes, the secret guard, and revocation still
@@ -943,7 +945,10 @@ without asking, previous imports included, even if the chats or their
 folders are archived. Archiving isn't a way to keep that text private from
 the provider. This is on for every bot after the upgrade. To turn it off,
 open `/context` in a private chat with the bot before you send a message
-and turn off **Recall notes and other chats**. Migration `0126` indexes
+and turn off **Recall notes and other chats**. That also stops
+[notices](docs/documents.md#agent-tool-notify), short facts for another direct
+chat: this bot sends none, from group chats neither, and its chats get none.
+Migration `0126` indexes
 earlier messages, so with a long history this start can take longer and the
 database needs more disk space.
 
@@ -3516,9 +3521,11 @@ details, so repeat any critical correction. In `/context` you can turn off
 quota), **Keep Warm** (starting a CLI early uses memory) or
 **Recall notes and other chats** (matching excerpts from the bot's learned
 notes and [other private chats](docs/documents.md#recall-notes-and-other-chats)
-go to the AI provider with your message). All three start on
-for the bot, across its chats and your devices. See [what carries over,
-costs and recovery](docs/ai-engines.md#context-in-long-chats).
+go to the AI provider with your message; off also stops the
+[notices](docs/documents.md#agent-tool-notify) it sends and those to its
+chats). All three start on for the bot, across its chats and your devices.
+See [what carries over, costs and
+recovery](docs/ai-engines.md#context-in-long-chats).
 
 For a local upgrade, review the installer pins in
 `deploy/engine.Dockerfile`. Change `CODEX_CLI_VERSION` together with

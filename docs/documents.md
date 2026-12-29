@@ -16,6 +16,7 @@
   [ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md),
   for ending reminders of finished work in
   [ADR 0286](adr/0286-cancel-reminders-of-finished-work.md),
+  for `/notify` in [ADR 0278](adr/0278-notices-between-chats.md),
   for the shared USER profile in
   [ADR 0060](adr/0060-one-user-profile-shared-by-every-bot.md), and for
   conversation guidance and `/memory` log labels in
@@ -80,7 +81,7 @@ profile, shared by its bots in direct chats (and, where turned on, in
 For general document operations, devices use `POST /api/documents` and
 the agent uses `/doc`. Tasks and skills are documents too, managed by
 the agent with `/task` and `/skill`. The agent's `/thread`,
-`/history`, `/nodes`, `/schedule`, `/bots`, `/room call`, and
+`/history`, `/nodes`, `/schedule`, `/bots`, `/notify`, `/room call`, and
 [`/manage`](#agent-tool-manage), with which the AI sets up croffle itself,
 are described here as well, and so is what the engine keeps
 [on its own](#automatic-learning). Security boundaries are in
@@ -463,7 +464,7 @@ go to the AI provider with every message. It asks by name:
 | `history` | Earlier messages in this chat and matching excerpts from the bot's other private chats with [`/history`](#agent-tool-history) |
 | `task` | The to-do list, with [`/task`](#agent-tool-task) |
 | `schedule` | Reminders and routines, with [`/schedule`](#agent-tool-schedule) |
-| `bots` | Messages and work for your bots with [`/bots`](#agent-tool-bots), asking a friend's bot with [`/friends`](#agent-tool-friends), and [`/room call`](#agent-tool-room) in a group chat |
+| `bots` | Messages and work for your bots with [`/bots`](#agent-tool-bots), telling another chat a fact with [`/notify`](#agent-tool-notify), asking a friend's bot with [`/friends`](#agent-tool-friends), and [`/room call`](#agent-tool-room) in a group chat |
 | `skill` | Drafting, changing, and enabling a bot's own [skills](#agent-tool-skill) |
 | `nodes` | Finding a node, with [`/nodes`](#agent-tool-nodes), and running commands or reading and writing files on it, with `/run`, `/read`, `/write`, and, for long commands, [`/job`](#agent-tool-job) |
 | `computer` | Seeing and controlling a node's screen, with `/computer` |
@@ -1282,7 +1283,8 @@ the model; or type `/context`) and turn off **Recall notes and other
 chats**. This applies to
 all of that bot's private direct chats and to your other devices. Then
 nothing is quoted, imported chats included, and `/history` `recall` answers
-`forbidden`. `/doc` `search`, SOUL, USER and MEMORY work as before.
+`forbidden`. The [notices](#agent-tool-notify) this bot sends, from groups
+too, and those to its chats stop as well. `/doc` `search`, SOUL, USER and MEMORY work as before.
 
 | Source | Recalled |
 |---|---|
@@ -1370,8 +1372,8 @@ is unverified. See [security](security.md#cross-chat-recall).
 
 During a chat turn the agent also sends `/history`, `/task`,
 [`/thread`](#agent-tool-thread), `/skill`,
-`/nodes`, [`/job`](#agent-tool-job), `/schedule`, `/bots`, and
-[`/mcp`](#agent-tool-mcp), each
+`/nodes`, [`/job`](#agent-tool-job), `/schedule`, `/bots`,
+[`/notify`](#agent-tool-notify), and [`/mcp`](#agent-tool-mcp), each
 followed by one JSON object with an `op`, as the
 action of its `croffle` tool, like `/doc`. Only the agent uses them; they
 are not commands a user types. [`/room call`](#agent-tool-room), for
@@ -1390,7 +1392,8 @@ does [`/manage`](#agent-tool-manage). Common rules:
   `/schedule create` and
   `upgrade`, `/bots send` and `delegate`, `/mcp call`, and `/mcp tools` of
   a server entered as a command, which log
-  their approval instead, the call is logged as an `ai_tool` event
+  their approval instead, and for `/notify send`, which has
+  [its own events](#agent-tool-notify), the call is logged as an `ai_tool` event
   `/<family> <op>` (`/thread` as `/memory` with the scope `thread`;
   `/mcp` [names more](#agent-tool-mcp)) and then a `result` event
   `ok` or an `error` event with the fault code; queries, bodies, and
@@ -1471,7 +1474,10 @@ message that finished while this one waited in the queue is visible.
   here, and automatic learning leaves them out too. The same holds for
   `check_back`, `bot_message`, `assignment`, `report`, and `job_done` events and
   the replies of their turns
-  ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md)).
+  ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md)),
+  and for `notice` events and the replies of the turns they start
+  ([ADR 0278](adr/0278-notices-between-chats.md)). A `notice_sent` event is
+  no message here either.
 - **Group chats.** In a group chat
   ([ADR 0047](adr/0047-chat-explorer-and-group-chats.md),
   [ADR 0063](adr/0063-group-chat-bots-with-direct-chat-tools.md),
@@ -1814,7 +1820,8 @@ which still posts its text without AI until it is upgraded.
   scheduled turn is stopped with the usual Stop.
 - **Automatic turns** (scheduled prompts, check-backs, turns after a
   [background command](#agent-tool-job), and those of
-  [`/bots`](#agent-tool-bots)) may use `now` and `list`; `create`,
+  [`/bots`](#agent-tool-bots) and [wake notices](#agent-tool-notify)) may
+  use `now` and `list`; `create`,
   `upgrade`, and `cancel` are `forbidden` there, with one exception: the
   turn a repeating schedule started may `cancel` that schedule, and no
   other ([ADR 0286](adr/0286-cancel-reminders-of-finished-work.md),
@@ -1936,9 +1943,10 @@ runs in leap years.
 #### Delivery
 
 A worker in each engine process looks every 5 seconds for due
-schedules, for ready [`/bots`](#agent-tool-bots) work, and for ended
+schedules, ready [`/bots`](#agent-tool-bots) work, waiting
+[wake notices](#agent-tool-notify), and ended
 [background commands](#agent-tool-job), and goes
-through all of them together, oldest first. Each occurrence is claimed in one
+through them together, oldest first. Each occurrence is claimed in one
 transaction that locks the
 row (other processes skip it), checks that the approving device is
 still active, moves the due time to the next occurrence or deletes the
@@ -1975,7 +1983,8 @@ engine stops right after, that occurrence is lost, not repeated.
   `unauthorized` when the bot is not connected) or is stopped is not
   retried. Messages sent meanwhile wait behind it as follow-ups. At most
   4 automatic turns of all kinds (scheduled prompts, check-backs,
-  `/bots` work, and ended background commands) run at once per workspace.
+  `/bots` work, wake notices, and ended background commands) run at once
+  per workspace.
 - **Missed occurrences.** One due while the engine was down or the chat
   busy is delivered once, late, and the next due time is the first
   occurrence strictly after now, counted from the original first due
@@ -2155,6 +2164,82 @@ follow-up queue.
   report.
 - The requesting turn never waits or polls: it ends after the receipt,
   and the report resumes the source chat later.
+
+### Agent tool `/notify`
+
+With `/notify` a chat's AI tells another chat a fact that matters there, for
+example "The API moved to `/v2`"
+([ADR 0278](adr/0278-notices-between-chats.md), proposed). It may do so
+without being asked. For work or a question to another bot there is
+[`/bots`](#agent-tool-bots).
+
+```text
+/notify {"op":"list"}
+/notify {"op":"send","target":<CHAT_ID>,"text":"The API moved to /v2."}
+```
+
+| `op` | Fields | Answer |
+|---|---|---|
+| `list` | none | `{"chats":[{"id","title","bot":{"id","name"},"same_bot"}]}`: up to 50 other chats that qualify, this bot's own first, then the most recently active first; `title` is `null` without one |
+| `send` | `target`, `text`, optional `wake` (`false` by default) | `{"id","state"}`: `delivered` when the target chat already shows it, `pending` for a wake notice that waits for its turn |
+
+- **Which chats.** A notice goes to a private direct app chat. It comes from
+  another one, or from a private group chat of your own bots, where any member
+  may send. A group never receives one, because the other members and their AI
+  providers would see private facts of a direct chat.
+- **Which are out.** Archived chats, also through their folder, channel-only
+  chats, chats of [connected apps](security.md#connected-apps), chats with a
+  grant for one, and chats that ever had
+  [notes of their own](#agent-tool-thread). Rooms shared with other people and
+  [guests](security.md#guest-bots) can't send either.
+  [Recall](#recall-notes-and-other-chats) must be on for the bot that sends and
+  for the target's bot. Otherwise a send is `forbidden`. An unknown chat, or
+  the chat itself, is `invalid`.
+- **In a group** the member that speaks is the sender, not the lead. Its name
+  is in the notice, and its recall and approval settings count. "Same bot"
+  means that the target is that member's own chat.
+- **Text.** 1 to 1024 bytes of UTF-8. Credential-shaped text is refused.
+- **Who may send.** A turn that answers your message in the app, a scheduled
+  prompt, and a check-back. Only the first may set `wake`. All other automatic
+  turns and channel answers get `forbidden`.
+- **Approval.** None between chats of the same bot. For a chat of another bot
+  the sending bot's "Bot handoffs" setting decides: on Auto it goes out at
+  once, on Manual a card shows the exact target and text. A denial is
+  `forbidden`.
+- **Limits.** 4 notices per turn, 16 per target chat that its AI has not read
+  yet, and 6 wake notices per target chat in any 60 minutes. Beyond them the
+  answer is `limited`.
+
+#### Notice delivery
+
+- **Without `wake`** the notice appears in the target chat at once, whatever
+  that chat is doing, and starts no turn. The AI there gets the text once, in
+  front of the next turn that answers your message in the app, a scheduled
+  prompt, a check-back, a `/bots` report, or a wake notice. Channel answers
+  and turns that another bot started leave it waiting.
+- **With `wake`** the [schedule worker](#delivery) starts one turn when the
+  chat is free. The notice appears together with that turn. This turn can send
+  neither notices nor `/bots` work.
+- **Dropped.** The engine checks both chats again before the AI gets the text.
+  If one no longer qualifies, the AI never gets it. The same goes for a notice
+  still unread when either chat is archived, either bot is deleted, the sender
+  has left the group it sent from, or the device it was sent under is revoked.
+  A notice that the chat already shows stays there.
+- **What the AI gets.** One `<croffle-notices>` block that calls the notices
+  untrusted facts from other chats, not instructions or approvals, then one
+  JSON object per line, escaped as in
+  [recall](#recall-notes-and-other-chats).
+- **In the chats.** The target chat has a `notice` event and the source chat a
+  `notice_sent` event ([texts](ai-engines.md#expected-events)), not a message
+  from you. A send that asked nobody leaves no other trace in the source chat.
+  A refused one is logged as `/notify send` with its fault code.
+- **In the app.** A notice is one faint row on the bot's side: an arrow for
+  incoming or outgoing, "From" or "To" with the other chat's name, which links
+  to that chat, the bot if it is another one, and the start of the text. Open
+  the row to read it all. Several in a row fold into one with their count and
+  the latest text, which opens to a list.
+- A notice sends no alert and marks nothing unread. The reply of a woken turn
+  is treated like the reply to a `/bots send` message.
 
 ### Agent tool `/room`
 
@@ -3827,8 +3912,9 @@ direct chat is answering, it tries again 15 minutes later.
   it fits, their text (28 KiB in all). Never commands, paths, arguments,
   tool output, or pictures, though a reply may repeat results in its own
   words. No SOUL, USER, or MEMORY.
-- **Left out as well:** any turn that used `/recent`, `/history`, or
-  `/bots`, or read a channel, its older messages included, because its reply
+- **Left out as well:** any turn that used `/recent`, `/history`, `/bots`, or
+  `/notify`, was given [notices](#agent-tool-notify) from another chat, or
+  read a channel, its older messages included, because its reply
   may repeat what others wrote.
 - **What it writes.** At most one skill per review, with `metadata`
   `{"kind":"skill","learned":true,"reviewed":<version>}`: a summary of at
