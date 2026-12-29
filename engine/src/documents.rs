@@ -41,8 +41,9 @@
 //! subscribers are woken after commit. No document
 //! field, query, or answer reaches the event log or the logs.
 
-/// SQL condition that the event aliased `$event` may feed the bot's own
-/// memory: it is not in a group chat, not in the chat of a channel
+/// SQL condition that the event aliased `$event` may feed the memory of its
+/// bot: it is in a direct chat of that bot, where any other bot is a guest,
+/// not in a group chat, not in the chat of a channel
 /// connection, and not in a chat that ever had notes of its own. Such notes
 /// are for that chat only, and later replies there may repeat them, so
 /// clearing them does not bring the chat back.
@@ -51,7 +52,9 @@ macro_rules! direct {
         concat!(
             "EXISTS (SELECT 1 FROM croffle.sessions g WHERE g.id = ",
             $event,
-            ".session_id AND g.members = '{}' AND NOT g.channel_only AND g.notes_version = 0)"
+            ".session_id AND g.bot_id = ",
+            $event,
+            ".bot_id AND g.members = '{}' AND NOT g.channel_only AND g.notes_version = 0)"
         )
     };
 }

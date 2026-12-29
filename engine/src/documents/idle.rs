@@ -25,8 +25,8 @@
 //! said until it is on again is never sent, also when the reply comes
 //! later. A review running meanwhile loses its claim and can write nothing.
 //!
-//! Chats that `direct!` leaves out (group chats, chats of a channel
-//! connection, and chats that ever held notes for that chat only) do not
+//! Chats that `direct!` leaves out (group chats, chats of other bots where
+//! this one answered as a guest, chats of a channel connection, and chats that ever held notes for that chat only) do not
 //! exist for a review: their turns are never sent or counted and never are
 //! the bot's newest reply. The one exception is an exchange in
 //! `croffle.discord_turns`, a person's message on Discord and the answer

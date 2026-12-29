@@ -922,7 +922,7 @@ async fn add_links(
 }
 
 /// Records `sources`, which must be event cursors of `bot`, as provenance
-/// of document `id`. Those of a `review` must be replies in direct chats or
+/// of document `id`. Those of a `review` must be replies in its direct chats or
 /// answers in `croffle.discord_turns`; a note keeps its sources when their
 /// chat later gets notes of its own.
 async fn add_sources(
@@ -938,7 +938,7 @@ async fn add_sources(
     let found: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM croffle.events e WHERE e.cursor = ANY($1) AND e.bot_id = $2 \
          AND (NOT $3 OR (e.kind = 'assistant' AND EXISTS (\
-         SELECT 1 FROM croffle.sessions s WHERE s.id = e.session_id \
+         SELECT 1 FROM croffle.sessions s WHERE s.id = e.session_id AND s.bot_id = e.bot_id \
          AND s.members = '{}' AND NOT s.channel_only)) \
          OR EXISTS (SELECT 1 FROM croffle.discord_turns d WHERE d.reply_cursor = e.cursor))",
     )

@@ -20,7 +20,7 @@
 //!
 //! In the chats `direct!` lets through, only turns that a device's own
 //! `user` message started and that ended with a reply count: never group
-//! chats, chats that ever had notes of their own, scheduled turns, or work
+//! chats, a guest's answers, chats that ever had notes of their own, scheduled turns, or work
 //! handed over by another bot. Of channel conversations only the exchanges
 //! in `croffle.discord_turns` count, whether or not they feed MEMORY: a
 //! person's message on Discord, the reply posted to it, and the tool events
@@ -670,7 +670,7 @@ async fn load(
          WHERE a.session_id = $1 AND a.kind = 'assistant' AND a.cursor > $2 AND a.cursor <= $3 \
            AND t.cursor > o.since \
            AND EXISTS (SELECT 1 FROM croffle.events e WHERE e.session_id = a.session_id \
-               AND e.cursor > t.cursor AND e.cursor < a.cursor \
+               AND e.bot_id = a.bot_id AND e.cursor > t.cursor AND e.cursor < a.cursor \
                AND e.kind IN ('ai_tool', 'approval_requested')) AND ",
         direct!("a"),
         " ORDER BY a.cursor LIMIT $6) \
@@ -719,6 +719,7 @@ async fn load(
                  OR e.text ~ '\\[terminated( by signal [0-9]+)?\\]$' AS failed \
          FROM croffle.events e \
          WHERE e.session_id = $1 AND e.cursor > $2 AND e.cursor < $3 \
+           AND e.bot_id = (SELECT s.bot_id FROM croffle.sessions s WHERE s.id = $1) \
            AND e.kind IN ('ai_tool', 'approval_requested', 'result', 'error') \
          ORDER BY e.cursor",
     )
@@ -741,7 +742,8 @@ async fn load(
     let mut turns = Vec::with_capacity(rows.len());
     let mut calls = calls.as_slice();
     for (source, started, request, reply, split) in rows {
-        // Both lists are in log order and turns of one chat never overlap.
+        // Both lists are in log order and turns of one bot in a chat never
+        // overlap; a guest's beside them are in neither.
         calls = &calls[calls.partition_point(|call| call.cursor < started)..];
         let (own, rest) = calls.split_at(calls.partition_point(|call| call.cursor < source));
         calls = rest;
