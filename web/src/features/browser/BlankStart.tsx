@@ -9,14 +9,7 @@ import { cn } from "../../ui";
  * the caller's to know: `about:blank` alone does not say so, as a page that
  * opened it may have written to it.
  */
-export function BlankStart({
-  expanded,
-  held,
-}: {
-  readonly expanded: boolean;
-  /** The user has control, so the address field takes an address. */
-  readonly held: boolean;
-}) {
+export function BlankStart({ expanded }: { readonly expanded: boolean }) {
   return (
     <div
       className={cn(
@@ -34,18 +27,9 @@ export function BlankStart({
         strokeWidth={1.5}
         className={cn("shrink-0", expanded ? "size-6" : "size-5")}
       />
-      <div className="flex max-w-full flex-col gap-0.5">
-        <p className={cn("font-medium", expanded ? "text-lg" : "text-xs")}>
-          New tab
-        </p>
-        {expanded ? (
-          <p className="text-sm text-balance text-monitor-foreground/70">
-            {held
-              ? "Enter an address to open a page."
-              : "Pages the bot opens appear here."}
-          </p>
-        ) : null}
-      </div>
+      <p className={cn("font-medium", expanded ? "text-lg" : "text-xs")}>
+        New tab
+      </p>
     </div>
   );
 }

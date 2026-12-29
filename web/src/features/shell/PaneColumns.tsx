@@ -215,7 +215,6 @@ export function PaneColumns({
           aria-valuenow={box?.width}
           aria-valuemin={box?.min}
           aria-valuemax={box?.max}
-          title="Drag to resize. Double-click to reset."
           data-slot="pane-resizer"
           data-dragging={drag === null ? undefined : ""}
           onPointerDown={start}

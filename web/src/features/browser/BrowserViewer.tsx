@@ -207,7 +207,6 @@ export function BrowserViewer({
 }) {
   const botId = bot.id;
   const hintId = useId();
-  const protectionId = useId();
   const errorId = useId();
   const canvas = useRef<HTMLCanvasElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -785,11 +784,8 @@ export function BrowserViewer({
       </p>
     );
   const ControlIcon = wanted ? LogOut : Hand;
-  // The default profile's permanent policy change must also be visible
-  // before taking control on a phone, not just in a hover hint.
-  const explainProtection =
-    nodeId === null && phase === "live" && control === "none";
-  const quiet = control === "none" && notice === null && !explainProtection;
+  // "View only" says no more than the button to take control does.
+  const quiet = control === "none" && notice === null;
 
   // There, what is said lies above the row of the source and the control,
   // with the keyboard's button beside it.
@@ -808,20 +804,16 @@ export function BrowserViewer({
       ) : (
         <div
           className={cn(
-            `
-              flex min-w-0 flex-auto flex-col text-xs
-              sm:phone-stage:flex-1
-            `,
-            quiet ? "max-sm:sr-only" : "max-sm:order-first max-sm:basis-3/4",
+            "flex min-w-0 flex-auto flex-col text-xs",
+            quiet
+              ? "sr-only"
+              : `
+                max-sm:order-first max-sm:basis-3/4
+                sm:phone-stage:flex-1
+              `,
           )}
         >
-          {explainProtection ? (
-            <p id={protectionId} className="text-muted-foreground">
-              Taking control permanently limits this browser to your private
-              direct chats and eligible schedules. Computer use on Auto lets the
-              bot use signed-in accounts without asking.
-            </p>
-          ) : phase === "live" ? (
+          {phase === "live" ? (
             <p
               aria-live="polite"
               className={cn(
@@ -831,12 +823,15 @@ export function BrowserViewer({
               {controlLabel(state)}
             </p>
           ) : null}
-          <p id={hintId} hidden={!held} className="text-muted-foreground">
-            The bot can’t use this browser.
-            <span className="phone-stage:hidden">
-              {" "}
-              Shift+Esc returns control.
-            </span>
+          <p
+            id={hintId}
+            hidden={!held}
+            className="
+              text-muted-foreground
+              phone-stage:hidden
+            "
+          >
+            Shift+Esc returns control.
           </p>
           {noticeText}
         </div>
@@ -871,7 +866,6 @@ export function BrowserViewer({
           size="sm"
           className="ml-auto"
           disabled={phase !== "live"}
-          aria-describedby={explainProtection ? protectionId : undefined}
           onClick={toggleControl}
         >
           <ControlIcon aria-hidden="true" className="size-4" />
@@ -964,7 +958,7 @@ export function BrowserViewer({
             press.current = null;
           }}
         />
-        {blank ? <BlankStart expanded={expanded} held={held} /> : null}
+        {blank ? <BlankStart expanded={expanded} /> : null}
         {/* Takes the keys and the input method's text for the page. */}
         <div inert={!held} className="sr-only bottom-0 left-0">
           <Textarea

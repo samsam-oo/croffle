@@ -309,7 +309,7 @@ export function openScreen({
       };
     },
     () => {
-      fail("The screen viewer could not load. Reload the page to try again.");
+      fail("The screen viewer could not load. Reload the page.");
     },
   );
 

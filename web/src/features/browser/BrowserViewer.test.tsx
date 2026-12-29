@@ -289,16 +289,13 @@ describe("connection", () => {
     ).toBe("wss://engine.example.com:8443/api/browser/7");
   });
 
-  it("explains permanent protection before takeover and removes a locked page", async () => {
+  it("removes a locked page", async () => {
     render(<Host nodeId={null} />);
     const socket = lastSocket();
     act(() => {
       socket.binary(new TextEncoder().encode("ready"));
     });
     await frame(socket);
-    expect(button("Take control")).toHaveAccessibleDescription(
-      /permanently limits.*private direct chats and eligible schedules.*Computer use on Auto.*signed-in accounts without asking/,
-    );
     expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
     await reply(socket, { type: "error", code: "forbidden" });
     expect(screen.getByRole("alert")).toHaveTextContent("Vault");

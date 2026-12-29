@@ -51,8 +51,6 @@ const SampleScreen =
       )
     : null;
 
-const CONTROL_HINT = "The bot can still act. Press Shift+Esc to exit.";
-
 /**
  * Text in the footer of the large view: beside the buttons, but on an upright
  * phone on a line above them, so that they stay in one row whatever it says.
@@ -84,9 +82,6 @@ function CredentialsForm({
   };
   return (
     <form className="flex w-full flex-col items-start gap-3" onSubmit={submit}>
-      <p className="text-xs text-muted-foreground">
-        The screen asks for its own login. croffle does not keep it.
-      </p>
       {fields.map((field) => (
         <div key={field} className="flex w-full flex-col gap-1">
           <label
@@ -199,9 +194,7 @@ export function ScreenViewer({
       throw new Error("There is no screen to take control of now.");
     }
     if (!expanded) {
-      throw new Error(
-        "Control is only in the large view. Make the screen large first.",
-      );
+      throw new Error("Make the screen large first.");
     }
     toggle.current?.focus({ preventScroll: true });
   });
@@ -281,21 +274,22 @@ export function ScreenViewer({
               <div
                 className={cn(
                   "flex min-w-0 flex-auto flex-col text-xs",
-                  // The button beside it already says so on a phone.
-                  interactive ? LARGE_NOTE : "max-sm:sr-only",
+                  // "View only" says no more than the button beside it does.
+                  interactive ? LARGE_NOTE : "sr-only",
                 )}
               >
-                <p
-                  className={cn(
-                    interactive
-                      ? "font-medium text-warning"
-                      : "text-muted-foreground",
-                  )}
-                >
+                <p className={cn(interactive && "font-medium text-warning")}>
                   {interactive ? "You have control" : "View only"}
                 </p>
                 {interactive ? (
-                  <p className="text-muted-foreground">{CONTROL_HINT}</p>
+                  <p
+                    className="
+                      text-muted-foreground
+                      phone-stage:hidden
+                    "
+                  >
+                    Press Shift+Esc to exit.
+                  </p>
                 ) : null}
               </div>
             ) : null}
