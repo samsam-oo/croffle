@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { Markdown } from "./Markdown";
 
@@ -12,6 +13,11 @@ const BLOCKS: readonly (readonly [string, string])[] = [
   ["closing paragraph", "Last [link](https://example.com/) and `code`."],
 ];
 const TEXT = BLOCKS.map(([, source]) => source).join("\n\n");
+
+/** What shows in `element`, without the IDs that differ in each copy of it. */
+function html(element: Element | undefined): string {
+  return (element?.innerHTML ?? "").replace(/_r_\w+_/gu, "");
+}
 
 describe("Markdown while revealed", () => {
   it.each<readonly [string, string]>([
@@ -32,9 +38,9 @@ describe("Markdown while revealed", () => {
       expect(now.startsWith(before)).toBe(true);
       before = now;
     }
-    const revealed = container.innerHTML;
+    const revealed = html(container);
     rerender(<Markdown key="whole" text={text} />);
-    expect(container.innerHTML).toBe(revealed);
+    expect(html(container)).toBe(revealed);
   });
 
   it("shows formatted text as formatted from its first character on", () => {
@@ -78,7 +84,7 @@ describe("Markdown while revealed", () => {
         </>,
       );
       const [grown, alone] = container.children;
-      expect(grown?.innerHTML).toBe(alone?.innerHTML);
+      expect(html(grown)).toBe(html(alone));
     }
   });
 
@@ -112,6 +118,152 @@ describe("Markdown while revealed", () => {
     expect(container).toHaveTextContent(
       /^Intro\.\s*\[click\]\(javascript:alert\(1\)\) and \*\*m$/u,
     );
+  });
+});
+
+describe("the copy button of a code block", () => {
+  const button = () => screen.queryByRole("button", { name: "Copy code" });
+
+  /** In a quote, with a language, a hidden character, and white space. */
+  const QUOTED = "> ```ts\n>   a\u200Bb  \n>\n> c\n> ```\n\nand `inline`";
+  const CODE = "  a\u200Bb  \n\nc";
+
+  /** The browser on plain HTTP, whose older copy command answers `answer`. */
+  function onPlainHttp(answer: boolean): readonly string[] {
+    vi.spyOn(navigator, "clipboard", "get").mockReturnValue(
+      undefined as unknown as Clipboard,
+    );
+    const copied: string[] = [];
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: () => {
+        const copy = Object.assign(new Event("copy", { bubbles: true }), {
+          clipboardData: {
+            setData: (_type: string, text: string) => copied.push(text),
+          },
+        });
+        document.getSelection()?.anchorNode?.dispatchEvent(copy);
+        return answer;
+      },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(document, "execCommand");
+    });
+    return copied;
+  }
+
+  it("copies exactly what is in the block, and says so for a moment", async () => {
+    const user = userEvent.setup();
+    render(<Markdown text={QUOTED} />);
+    await user.click(screen.getByRole("button", { name: "Copy code" }));
+    await expect(navigator.clipboard.readText()).resolves.toBe(CODE);
+    expect(screen.getByRole("status")).toHaveTextContent("Copied.");
+  });
+
+  it("goes back to a copy button after a moment", async () => {
+    userEvent.setup();
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    render(<Markdown text={QUOTED} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByRole("status")).toHaveTextContent("Copied.");
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
+  it("copies the same on plain HTTP", async () => {
+    const user = userEvent.setup();
+    const copied = onPlainHttp(true);
+    render(<Markdown text={QUOTED} />);
+    await user.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(copied).toEqual([CODE]);
+    expect(screen.getByRole("status")).toHaveTextContent("Copied.");
+    expect(button()).toHaveFocus();
+  });
+
+  it.each([
+    [
+      "the clipboard",
+      () => {
+        vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
+          new DOMException("Write permission denied.", "NotAllowedError"),
+        );
+      },
+    ],
+    [
+      "the copy command",
+      () => {
+        onPlainHttp(false);
+      },
+    ],
+  ])(
+    "says that it failed when the browser refuses %s",
+    async (_what, refuse) => {
+      const user = userEvent.setup();
+      refuse();
+      render(<Markdown text={QUOTED} />);
+      await user.click(screen.getByRole("button", { name: "Copy code" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Copy failed.",
+      );
+      expect(screen.queryByText("Copied.")).toBeNull();
+    },
+  );
+
+  it("copies a leading mention by the name that shows", async () => {
+    const user = userEvent.setup();
+    render(
+      <Markdown
+        text="    @#12 hi"
+        mentions={[{ start: 4, end: 8, label: "@Bo" }]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Copy code" }));
+    await expect(navigator.clipboard.readText()).resolves.toBe("@Bo hi");
+  });
+
+  it("waits for the closing fence while the text is written", () => {
+    const text = "```\none\ntwo\n```";
+    const { rerender } = render(<Markdown text="" writing />);
+    for (let length = 1; length < text.length; length += 1) {
+      rerender(<Markdown text={text.slice(0, length)} writing />);
+      expect(button()).toBeNull();
+      // Nor while the rest is at hand but does not show yet.
+      rerender(<Markdown text={text} length={length} />);
+      expect(button()).toBeNull();
+    }
+    rerender(<Markdown text={text} writing />);
+    expect(button()).toBeInTheDocument();
+  });
+
+  it.each([
+    ["indented code", "    one"],
+    ["a fence that is never closed", "```\none"],
+    ["one in a quote", "> ```\n> one\n>"],
+  ])("shows with %s once nothing more can be in it", (_name, text) => {
+    const { rerender } = render(<Markdown text={text} writing />);
+    expect(button()).toBeNull();
+    rerender(<Markdown text={text} />);
+    expect(button()).toBeInTheDocument();
+  });
+
+  it.each([
+    ["indented code", "    one\n\nNext"],
+    ["a fence in a list", "- ```\n  one\n- two"],
+  ])("shows with %s that something follows", (_name, text) => {
+    render(<Markdown text={text} writing />);
+    expect(button()).toBeInTheDocument();
+  });
+
+  it.each([
+    ["inline code", "Run `ls` now."],
+    ["an empty block", "```\n```"],
+  ])("is not there for %s", (_name, text) => {
+    render(<Markdown text={text} />);
+    expect(button()).toBeNull();
   });
 });
 

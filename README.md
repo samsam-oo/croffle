@@ -1580,7 +1580,10 @@ Ordinary messages, in chats with bots and
 Markdown: bold `**`, italic `*`, strikethrough `~~`, inline code `` ` ``,
 quotes `>`, lists, headings, and fenced code, with line breaks kept; web,
 e-mail, phone and [app links](#links-in-the-app) become links, HTML is not interpreted, and images written in Markdown are not
-loaded. A fenced code block marked `mermaid` shows as a diagram, such as a
+loaded. The copy button in the top right corner of a code block copies its
+code exactly as written, also over plain HTTP; while a reply is still being
+written, it appears once the block is complete. A fenced code block marked
+`mermaid` shows as a diagram, such as a
 flowchart or a sequence, once it is complete: click it to enlarge it, or choose
 **Show code** for its source. One that has an error or is too large stays
 code. Commands,

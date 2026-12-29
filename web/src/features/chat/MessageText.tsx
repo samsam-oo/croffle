@@ -34,6 +34,7 @@ export type MessageMenuEvent =
  * with the message's text as written, not as shown. `length` shows only the
  * start of a Markdown text that is still being revealed; meanwhile the
  * bubble is marked busy, so assistive technology waits for the whole piece.
+ * `writing` tells that more of the text may still come.
  * Each mention that starts the text and names one of `participants`, or all
  * of a group, shows by name, highlighted. The message a
  * link just opened (`linked`) has a ring around its bubble.
@@ -42,6 +43,7 @@ export function MessageText({
   text,
   literal = false,
   length,
+  writing,
   participants,
   linked = false,
   className,
@@ -51,6 +53,8 @@ export function MessageText({
   readonly literal?: boolean;
   /** How much of the text shows, in UTF-16 code units; all when left out. */
   readonly length?: number;
+  /** Whether more text may still come; not when left out. */
+  readonly writing?: boolean;
   /** Whom its leading mentions can name; left out where they are text. */
   readonly participants?: readonly Participant[] | undefined;
   /** Marks the message a link just opened. */
@@ -109,7 +113,12 @@ export function MessageText({
       {literal ? (
         <PlainText text={shownMentions(text, participants)} />
       ) : (
-        <Markdown text={text} length={length} mentions={mentions} />
+        <Markdown
+          text={text}
+          length={length}
+          writing={writing}
+          mentions={mentions}
+        />
       )}
     </div>
   );

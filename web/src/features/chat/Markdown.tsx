@@ -27,6 +27,7 @@ import {
 
 import { cn } from "../../ui";
 import { followOwn } from "../shell/navigation";
+import { CodeBlock, Writing } from "./CodeBlock";
 import { sameElements } from "./kept";
 import { PlainText } from "./PlainText";
 import { safeHref } from "./safeHref";
@@ -107,17 +108,16 @@ function seen(value: string, node: Nodes, { source, cut }: Context): string {
 }
 
 /**
- * A leaf's text with the leading mentions it holds by their labels: each
- * highlighted, or plain where `highlight` is off. Only white space precedes
- * and separates the mentions in the message, so each one's placeholders are
- * the next run of them in the value.
+ * `value`, the text of `node` or its start, as the text around the leading
+ * mentions it holds, and these. Only white space precedes and separates the
+ * mentions in the message, so each one's placeholders are the next run of
+ * them in the value.
  */
-function leaf(
+function pieces(
   value: string,
   node: Nodes,
   context: Context,
-  highlight: boolean,
-): ReactNode {
+): readonly (string | Mention)[] {
   const start = node.position?.start.offset;
   const end = node.position?.end.offset;
   const held =
@@ -126,11 +126,7 @@ function leaf(
       : context.mentions.filter(
           (mention) => mention.start >= start && mention.end <= end,
         );
-  value = seen(value, node, context);
-  if (held.length === 0) {
-    return <PlainText text={value} />;
-  }
-  const parts: ReactNode[] = [];
+  const parts: (string | Mention)[] = [];
   let from = 0;
   for (const mention of held) {
     const length = mention.end - mention.start;
@@ -138,21 +134,25 @@ function leaf(
     if (at === -1) {
       break;
     }
-    const written = <PlainText text={mention.label} />;
-    parts.push(
-      <PlainText key={`text-${at.toString()}`} text={value.slice(from, at)} />,
-      highlight ? (
-        <span key={at} className="mention-highlight">
-          {written}
-        </span>
-      ) : (
-        <Fragment key={at}>{written}</Fragment>
-      ),
-    );
+    parts.push(value.slice(from, at), mention);
     from = at + length;
   }
-  parts.push(<PlainText key="rest" text={value.slice(from)} />);
+  parts.push(value.slice(from));
   return parts;
+}
+
+/** A leaf's text as far as it shows, its leading mentions highlighted. */
+function leaf(value: string, node: Nodes, context: Context): ReactNode {
+  return pieces(seen(value, node, context), node, context).map((piece, index) =>
+    // Pieces never move; the position is their identity.
+    typeof piece === "string" ? (
+      <PlainText key={index} text={piece} />
+    ) : (
+      <span key={index} className="mention-highlight">
+        <PlainText text={piece.label} />
+      </span>
+    ),
+  );
 }
 
 /** The text `node` was parsed from, exactly as written, as far as it shows. */
@@ -164,27 +164,17 @@ function sourceOf(node: Nodes, context: Context): string | null {
     : context.source.slice(start, Math.min(end, context.cut));
 }
 
-/**
- * Whether `node` is a ```mermaid block to draw: all of it shows, so its
- * closing fence is there, and it has no hidden characters, which only the
- * code spells out.
- */
-function drawable(node: Code, context: Context): boolean {
-  if (
-    node.lang?.toLowerCase() !== "mermaid" ||
-    (node.position?.end.offset ?? Infinity) > context.cut
-  ) {
+/** Whether `node`, all of which shows, ends with its closing fence. */
+function fenced(node: Code, context: Context): boolean {
+  const written = sourceOf(node, context) ?? "";
+  const last = written.lastIndexOf("\n");
+  const opening = /^(?:`{3,}|~{3,})/u.exec(written)?.[0];
+  if (last === -1 || opening === undefined) {
     return false;
   }
-  const written = sourceOf(node, context) ?? "";
-  const opening = /^(?:`{3,}|~{3,})/u.exec(written)?.[0];
   // In a quote, its mark comes before the fence.
-  const closing = /\n[\s>]*(`{3,}|~{3,})\s*$/u.exec(written)?.[1];
-  return (
-    opening !== undefined &&
-    closing?.startsWith(opening) === true &&
-    !reveal(node.value).some((segment) => segment.hidden)
-  );
+  const closing = /^[\s>]*(`{3,}|~{3,})\s*$/u.exec(written.slice(last + 1));
+  return closing?.[1]?.startsWith(opening) === true;
 }
 
 /** `node` shown as the Markdown it was written as, as plain text. */
@@ -301,7 +291,7 @@ function render(
 ): ReactNode {
   switch (node.type) {
     case "text":
-      return leaf(node.value, node, context, true);
+      return leaf(node.value, node, context);
     case "paragraph":
       return <p>{children(node, context, true)}</p>;
     case "heading":
@@ -364,21 +354,27 @@ function render(
     case "yaml":
       return inline ? literal(node, context) : <p>{literal(node, context)}</p>;
     case "code": {
+      const end = node.position?.end.offset ?? Infinity;
+      const whole = end <= context.cut;
+      const closed = whole && fenced(node, context);
+      // An indented first line makes even mentions code.
+      const text = pieces(seen(node.value, node, context), node, context)
+        .map((piece) => (typeof piece === "string" ? piece : piece.label))
+        .join("");
       const code = (
-        <pre
-          className="
-            max-w-full overflow-x-auto rounded-lg bg-current/10 px-3 py-2
-            font-mono text-base whitespace-pre
-            lg:text-xs lg:leading-normal
-          "
+        <CodeBlock
+          text={whole ? text : null}
+          // Without a fence it ends where anything else than a quote's marks
+          // comes after it.
+          closed={closed || /[^\s>]/u.test(context.source.slice(end))}
         >
-          <code>
-            {/* An indented first line makes even mentions code. */}
-            {leaf(node.value, node, context, false)}
-          </code>
-        </pre>
+          <PlainText text={text} />
+        </CodeBlock>
       );
-      return drawable(node, context) ? (
+      // Hidden characters are spelled out only by the code.
+      return closed &&
+        node.lang?.toLowerCase() === "mermaid" &&
+        !reveal(node.value).some((segment) => segment.hidden) ? (
         <Suspense fallback={code}>
           <Diagram key={node.value} source={node.value} code={code} />
         </Suspense>
@@ -625,15 +621,21 @@ class Reading {
  * `mentions`, a group message's leading mentions in order, each show their
  * label, never as Markdown, on a highlight; inside code they show it without
  * one. Each shows whole as soon as it starts, so its source never does.
+ *
+ * `writing` tells that more text may still come. A code block has its copy
+ * button once it is complete: closed, or at the end of a text that is.
  */
 export const Markdown = memo(function Markdown({
   text,
   length: revealed = text.length,
+  writing = false,
   mentions = NO_MENTIONS,
 }: {
   readonly text: string;
   /** How much of the text to show, in UTF-16 code units; all when left out. */
   readonly length?: number | undefined;
+  /** Whether more text may still come; not when left out. */
+  readonly writing?: boolean | undefined;
   /** The text's leading mentions, in order; none when left out. */
   readonly mentions?: readonly Mention[] | undefined;
 }) {
@@ -647,11 +649,13 @@ export const Markdown = memo(function Markdown({
   );
   // One flat list keyed by position, so a block that closes keeps its
   // elements in the page instead of being built again.
-  return useMemo(
+  const shown = useMemo(
     () =>
       blocks.map(({ start, end, element, upTo }) =>
         start >= length ? null : end <= length ? element : upTo(length),
       ),
     [blocks, length],
   );
+  // Only code blocks that could still grow read it, so no other renders.
+  return <Writing value={writing || length < text.length}>{shown}</Writing>;
 });

@@ -44,6 +44,7 @@ const settle = () =>
 
 const diagram = () =>
   screen.queryByRole("button", { name: /^Open .+ diagram$/u });
+const copyButton = () => screen.queryByRole("button", { name: "Copy code" });
 
 /** The SVG that shows, parsed. */
 function svg(): Document {
@@ -85,6 +86,7 @@ describe("a mermaid block", () => {
     await settle();
     expect(diagram()).toHaveAccessibleName("Open flowchart diagram");
     expect(container.querySelector("pre")).toBeNull();
+    expect(copyButton()).toBeNull();
     expect(svg().documentElement.textContent).toContain("주문 접수");
 
     const user = userEvent.setup();
@@ -93,6 +95,7 @@ describe("a mermaid block", () => {
       "textContent",
       source,
     );
+    expect(copyButton()).toBeVisible();
     expect(diagram()).toBeNull();
     await user.click(screen.getByRole("button", { name: "Show diagram" }));
     expect(diagram()).toBeVisible();
@@ -160,7 +163,8 @@ describe("a mermaid block", () => {
     await settle();
     expect(requests).toHaveLength(asked);
     expect(container.querySelector("pre")).not.toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    // Neither the diagram nor the button that swaps it.
+    expect(screen.getAllByRole("button")).toEqual([copyButton()]);
   });
 
   it("stays code when drawing it takes too long, and the next is drawn", async () => {

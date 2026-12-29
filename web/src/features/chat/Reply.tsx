@@ -57,6 +57,7 @@ function Words({
       <MessageText
         text={reply.text}
         length={shown}
+        writing={streaming}
         participants={participants}
         linked={linked}
         onQuickActions={onQuickActions}

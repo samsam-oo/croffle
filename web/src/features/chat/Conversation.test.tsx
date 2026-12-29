@@ -544,6 +544,8 @@ describe("Conversation", () => {
     expect(
       shown.getByText("<i>fenced</i> **not bold**").closest("pre"),
     ).not.toBeNull();
+    // Of the two, only the block has a button, not the code in the text.
+    expect(shown.getAllByRole("button", { name: "Copy code" })).toHaveLength(1);
     // Raw HTML is shown, never made into elements, and nothing loads.
     expect(message).toHaveTextContent(
       "<b>raw</b> <img src=x onerror=alert(1)>",
@@ -5057,7 +5059,7 @@ describe("Long press on a message", () => {
     expect(field).toHaveFocus();
   });
 
-  it("copies the message link on plain HTTP", () => {
+  it("copies the message link on plain HTTP", async () => {
     withoutClipboard();
     const selected = withCopyCommand(() => true);
     show();
@@ -5074,6 +5076,7 @@ describe("Long press on a message", () => {
     );
 
     expect(selected).toEqual([linkTo(10n, question.cursor)]);
+    await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.getByText("Copied.")).toBeInTheDocument();
     expect(menu()).toBeNull();
   });
