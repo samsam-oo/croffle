@@ -19,6 +19,9 @@
   - [0140](0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
     item 4: `/manage` from a channel is no longer limited to two requests, and
     the notice also comes for other approvals;
+  - [0142](0142-the-ai-continues-after-an-mcp-sign-in.md) item 3: a sign-in
+    asked for in a channel ends as in the app, also when the bot lost the
+    server meanwhile;
   - [0118](0118-permission-to-manage-croffle-per-bot.md): whose message can
     cause a `/manage` request;
   - [0132](0132-per-bot-channel-actions-and-file-transfer.md) and

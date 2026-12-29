@@ -3458,9 +3458,9 @@ Setting up Discord and Slack this way is described in
   The AI gets `{"status":"connected"}` once the sign-in is saved,
   `unavailable` when it failed or took too long, `conflict` when it was
   cancelled, disconnected, or replaced by another one, or the server was
-  removed or got another address or caller, `unauthorized` when a device it
-  depends on was revoked, and from
-  Discord or Slack `invalid` when the bot lost the server meanwhile. It is
+  removed or got another address or caller, and `unauthorized` when a device
+  it depends on was revoked. If the bot lost the server meanwhile, the sign-in
+  is still saved, but the bot's calls to that server are `invalid`. It is
   told not to start another unless you ask. If you stop the reply, you can
   still finish the sign-in, but the reply does not go on. A sign-in that you
   start in Settings tells no bot.

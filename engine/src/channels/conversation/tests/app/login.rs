@@ -147,7 +147,8 @@ enum End {
     Denies,
     Cancels,
     Connects,
-    /// Connects a server that was taken from the bot meanwhile.
+    /// Connects a server that was taken from the bot meanwhile: signed in, as
+    /// from the app, but not for this bot.
     Unassigns,
 }
 
@@ -174,7 +175,7 @@ async fn sign_ins(base: &str) {
         ("600", End::Denies, Err("unavailable")),
         ("601", End::Cancels, Err("conflict")),
         ("602", End::Connects, Ok(SIGNED_IN)),
-        ("603", End::Unassigns, Err("invalid")),
+        ("603", End::Unassigns, Ok(SIGNED_IN)),
     ]
     .into_iter()
     .enumerate()
@@ -220,12 +221,16 @@ async fn sign_ins(base: &str) {
         let expected = expected.map(str::to_owned).map_err(str::to_owned);
         assert_eq!(*signed_in, expected, "{message}");
         // The same run goes on, and only now with the account.
-        if expected.is_ok() {
-            let called = called.as_deref().expect("the server's answer");
-            let called: Value = serde_json::from_str(called).expect("JSON");
-            assert_eq!(called, used());
-        } else {
-            assert!(called.is_err(), "{message}: {called:?}");
+        match end {
+            End::Connects => {
+                let called = called.as_deref().expect("the server's answer");
+                let called: Value = serde_json::from_str(called).expect("JSON");
+                assert_eq!(called, used());
+            }
+            End::Unassigns => assert_eq!(*called, Err("invalid".to_owned())),
+            End::Denies | End::Cancels => {
+                assert!(called.is_err(), "{message}: {called:?}");
+            }
         }
         assert_eq!(live.asked().len(), runs + 1, "no further prompt");
         let posted: Vec<String> = live

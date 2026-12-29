@@ -1,6 +1,7 @@
 # 0142 — The AI continues by itself after an MCP sign-in
 
 - Status: proposed
+- Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): item 3, no `invalid` for Discord and Slack alone.
 - Date: 2026-12-24
 - Deciders: project owner
 - User direction, 2026-12-24 (summarized from Korean): when a sign-in to an
