@@ -148,7 +148,8 @@ function stateOf(items: readonly Item[]): ChatState {
   if (activity !== "idle") {
     return busyStates[activity];
   }
-  const last = items.at(-1);
+  // A notice from another chat changes nothing about how this one stands.
+  const last = items.findLast((item) => item.type !== "notice");
   const outcome =
     last?.type === "outcome"
       ? last
@@ -159,7 +160,11 @@ function stateOf(items: readonly Item[]): ChatState {
   // latest message failing blocks the chat, whichever ended last.
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
-    if (item?.type === "user" || item?.type === "automation") {
+    if (
+      item?.type === "user" ||
+      item?.type === "automation" ||
+      (item?.type === "notice" && item.woke)
+    ) {
       break;
     }
     if (item?.type === "reply" && item.state === "failed") {

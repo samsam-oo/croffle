@@ -1,13 +1,18 @@
 import type { ChatEvent } from "../connection";
 import { parseResolved, type Resolved } from "./asking/resolved";
 import { Kept, KeptList } from "./kept";
-import { parseAction, parseChannelCommand } from "./text";
 import {
   readersOf,
   recipientsOf,
   unmentioned,
   type Participant,
 } from "./mention";
+import {
+  parseAction,
+  parseChannelCommand,
+  parseNotice,
+  type NoticeText,
+} from "./text";
 import { quiet, toolKind, type ToolKind } from "./tool";
 import { parseToolLabel, type ToolDetail } from "./toolDetail";
 
@@ -76,7 +81,22 @@ export interface Reply {
   readonly beforeStep: boolean;
 }
 
+/** A fact one chat's bot told another chat; never a message of the user. */
+export interface Notice extends NoticeText {
+  readonly type: "notice";
+  readonly key: string;
+  /** `in` from the other chat it names, `out` to it. */
+  readonly direction: "in" | "out";
+  /** The bot of this chat that sent it, or that it came in for. */
+  readonly by: bigint;
+  /** It started the reply right after it. */
+  readonly woke: boolean;
+  /** That reply failed. */
+  readonly replyFailed: boolean;
+}
+
 export type Item =
+  | Notice
   | {
       /** A message from the source transcript, not a command or an AI turn. */
       readonly type: "import_user" | "import_assistant";
@@ -849,13 +869,18 @@ function readLog(
     current.segments.push(current.last);
   };
   /**
-   * Adds a tool call, approval, question, or images of the open turn, ending
-   * the words before it, and keeps a place after it for the words that
-   * follow; returns where `item` went, null for a place kept.
+   * Adds a tool call, approval, question, images, or a notice sent by the open
+   * turn, ending the words before it, and keeps a place after it for the words
+   * that follow; returns where `item` went, null for a place kept.
    */
   const separate = (current: Turn, item: Item | null): number => {
-    // Images and questions may come in while a step still runs.
-    if (item !== null && item.type !== "images" && item.type !== "ask") {
+    // Images, questions, and notices may come in while a step still runs.
+    if (
+      item !== null &&
+      item.type !== "images" &&
+      item.type !== "ask" &&
+      item.type !== "notice"
+    ) {
       settle(current, "step");
     }
     const segment = current.last;
@@ -1044,12 +1069,40 @@ function readLog(
       case "job_done":
         items.push({ type: "automation", key, kind, text, replyFailed: false });
         break;
+      case "notice":
+      case "notice_sent": {
+        const read = parseNotice(text);
+        const notice: Item =
+          read === null
+            ? { type: "note", key, kind, text, actorId }
+            : {
+                type: "notice",
+                key,
+                direction: kind === "notice" ? "in" : "out",
+                by: botId,
+                ...read,
+                woke: false,
+                replyFailed: false,
+              };
+        // One sent is a step of its turn. One that comes in is not: the words
+        // of a reply being written go on above it.
+        const current = kind === "notice" ? undefined : turns.get(botId);
+        if (current === undefined) {
+          items.push(notice);
+        } else {
+          separate(current, notice);
+        }
+        break;
+      }
       case "ai_started":
         if (!batched) {
           // A wake and its start are committed together. A turn can split
           // into several replies around tool calls before it fails.
-          trigger =
-            text !== "" && items.at(-1)?.key === text ? items.length - 1 : -1;
+          const cause = items.at(-1);
+          trigger = text !== "" && cause?.key === text ? items.length - 1 : -1;
+          if (trigger !== -1 && cause?.type === "notice") {
+            items[trigger] = { ...cause, woke: true };
+          }
           // The engine ends every turn of a batch before the next batch
           // starts; one left open was cut off.
           for (const cut of [...turns.keys()]) {
@@ -1179,7 +1232,7 @@ function readLog(
       case "ai_failed": {
         const cause = turns.get(botId)?.trigger ?? -1;
         const note = items[cause];
-        if (note?.type === "automation") {
+        if (note?.type === "automation" || note?.type === "notice") {
           items[cause] = { ...note, replyFailed: true };
         }
         end(key, botId, { state: "failed", code: text });
@@ -1535,8 +1588,11 @@ export function activityOf(items: readonly Item[]): Activity {
   if (items.some((item) => item.type === "approval" && !item.decision)) {
     return "waiting";
   }
-  // A reply with nothing yet waits on what came before it.
-  const last = items.findLast((item) => !unsaid(item));
+  // A reply with nothing yet waits on what came before it. A notice says
+  // nothing about what the chat is doing.
+  const last = items.findLast(
+    (item) => item.type !== "notice" && !unsaid(item),
+  );
   // Any open turn's call still running, even while another turn speaks.
   const open = openReplies(items);
   const speaking = new Set(open.map((reply) => reply.botId));

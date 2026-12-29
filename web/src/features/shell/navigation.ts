@@ -709,6 +709,12 @@ export function messagePage(sessionId: bigint, cursor: bigint): string {
   return `${String(sessionId)}/messages/${String(cursor)}`;
 }
 
+/** The link to the chat `id`; in development it stays in the design preview. */
+export function chatHref(id: number): string {
+  const preview = import.meta.env.DEV && window.location.hash === PREVIEW_HASH;
+  return `${CHATS_PATH}/${String(id)}${preview ? PREVIEW_HASH : ""}`;
+}
+
 /**
  * The link to the message at `cursor` in the chat `sessionId`. It takes only
  * the origin of the open address, whose query and fragment may hold anything.

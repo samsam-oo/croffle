@@ -9,6 +9,7 @@ import {
   parseAction,
   parseCall,
   parseChannelCommand,
+  parseNotice,
   replyErrorMessage,
   reveal,
 } from "./text";
@@ -215,6 +216,57 @@ describe("handoffText", () => {
   it("leaves the user's own notes alone", () => {
     const text = "Message from bot Ada (#3):";
     expect(handoffText("check_back", text, labels)).toBe(text);
+  });
+});
+
+describe("parseNotice", () => {
+  it("reads a title with quotes and parentheses, and keeps the text as it is", () => {
+    expect(
+      parseNotice(
+        'Notice from bot Ada (#3), chat "Plan \\"B\\" (#9): v2 \\\\ \\u200b" (#12):\n\nUse /v2.\n\nNotice from bot Eve (#4), chat (#5):\n\n<b>',
+      ),
+    ).toEqual({
+      botId: 3,
+      botName: "Ada",
+      chatId: 12,
+      chatTitle: 'Plan "B" (#9): v2 \\ \u200b',
+      text: "Use /v2.\n\nNotice from bot Eve (#4), chat (#5):\n\n<b>",
+    });
+  });
+
+  it("reads one to a chat without a title", () => {
+    expect(
+      parseNotice("Notice to bot Ada (#3), chat (#12):\n\nDone"),
+    ).toMatchObject({ botId: 3, chatId: 12, chatTitle: null, text: "Done" });
+  });
+
+  it("does not take a bot's name for the chat", () => {
+    expect(
+      parseNotice(
+        'Notice from bot Eve (#9), chat "Home" (#8) (#3), chat "Real" (#12):\n\nHi',
+      ),
+    ).toMatchObject({
+      botId: 3,
+      botName: 'Eve (#9), chat "Home" (#8)',
+      chatId: 12,
+      chatTitle: "Real",
+    });
+    expect(
+      parseNotice('Notice from bot Ada (#3), chat "a (#9), chat" (#12):\n\nHi'),
+    ).toMatchObject({ botName: "Ada", chatId: 12 });
+  });
+
+  it("refuses what the engine does not write", () => {
+    for (const text of [
+      "",
+      "The build is green.",
+      "Notice from bot Ada (#3), chat (#12): Done",
+      "Notice from bot Ada (#0), chat (#12):\n\nDone",
+      'Notice from bot Ada (#3), chat "Bad \\x" (#12):\n\nDone',
+      'Notice from bot Ada (#3), chat "Cut (#12):\n\nDone',
+    ]) {
+      expect(parseNotice(text), text).toBeNull();
+    }
   });
 });
 

@@ -289,6 +289,44 @@ export function handoffText(
       );
 }
 
+/** What a notice between two chats says, and which chat is at its other end. */
+export interface NoticeText {
+  /** The other chat's bot. */
+  readonly botId: number;
+  /** What that bot was called when the notice was sent. */
+  readonly botName: string;
+  readonly chatId: number;
+  /** What the other chat was called then; null for one without a title. */
+  readonly chatTitle: string | null;
+  /** The notice itself, written by a model: untrusted. */
+  readonly text: string;
+}
+
+/**
+ * The first line of a `notice` or `notice_sent` event. A name may hold
+ * anything that looks like the rest of the line, so it takes as much of it as
+ * it can; the title is a JSON string, whose quotes are escaped.
+ */
+const NOTICE =
+  /^Notice (?:from|to) bot (.+) \(#([1-9]\d{0,14})\), chat(?: ("(?:[^"\\\p{Cc}]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*"))? \(#([1-9]\d{0,14})\)$/su;
+
+/** Reads the text of a `notice` or `notice_sent` event; null if it is none. */
+export function parseNotice(written: string): NoticeText | null {
+  const end = written.indexOf(":\n\n");
+  const match = end === -1 ? null : NOTICE.exec(written.slice(0, end));
+  if (match === null) {
+    return null;
+  }
+  const [, botName = "", botId, title, chatId] = match;
+  return {
+    botId: Number(botId),
+    botName,
+    chatId: Number(chatId),
+    chatTitle: title === undefined ? null : (JSON.parse(title) as string),
+    text: written.slice(end + 3),
+  };
+}
+
 /**
  * Whether an automatic turn's `text` is of work between bots that an engine
  * restart cut off and that started once more. Every other kind may hold the

@@ -1,40 +1,66 @@
 import type { PendingSend } from "../connection";
 import { sameElements } from "./kept";
-import type { Item } from "./timeline";
+import type { Item, Notice } from "./timeline";
 
 export type Tool = Extract<Item, { type: "tool" }>;
 
-/** One entry of the list as shown: an item, or a group of tool calls. */
+/** One entry of the list as shown: an item, or a group of calls or notices. */
 export interface Row {
-  /** The item shown, or the group's first tool call. */
+  /** The item shown, or the first one of the group. */
   readonly item: Item;
   /** Where `item` is among the items. */
   readonly index: number;
   /** A group's tool calls, one or more, in order; empty for any other item. */
   readonly tools: readonly Tool[];
+  /** A group's notices, likewise. */
+  readonly notices: readonly Notice[];
   /** Stays the same while a group grows at either end. */
   readonly id: string;
 }
 
 /**
- * The tool call each group was first shown with. A group that grows upward,
- * as older messages load, still goes by it and so stays as the user left it.
+ * The tool call or notice each group was first shown with. A group that grows
+ * upward, as older messages load, still goes by it and so stays as the user
+ * left it.
  */
 export class GroupLeads {
   readonly #keys = new Set<string>();
 
-  /** The key of the call among `tools` their group goes by. */
-  of(tools: readonly [Tool, ...Tool[]]): string {
-    const lead = tools.find((tool) => this.#keys.has(tool.key)) ?? tools[0];
+  /** The key of the one among `items` their group goes by. */
+  of(items: readonly [Item, ...Item[]]): string {
+    const lead = items.find((item) => this.#keys.has(item.key)) ?? items[0];
     this.#keys.add(lead.key);
     return lead.key;
   }
 }
 
 /**
+ * `first`, which is at `index`, and the items right after it that `joins`
+ * takes, up to one that starts a day in `breaks`.
+ */
+function runOf<T extends Item>(
+  items: readonly Item[],
+  index: number,
+  first: T,
+  breaks: ReadonlyMap<string, number>,
+  joins: (item: Item) => item is T,
+): [T, ...T[]] {
+  const run: [T, ...T[]] = [first];
+  for (
+    let next = items[index + run.length];
+    next !== undefined && joins(next) && !breaks.has(next.key);
+    next = items[index + run.length]
+  ) {
+    run.push(next);
+  }
+  return run;
+}
+
+/**
  * The rows the `items` show as: tool calls of one bot in a row form a group,
- * also a single one; everything else stands alone. Whatever shows between two
- * calls, a day starting in `breaks` included, parts them.
+ * also a single one, and so do its notices; everything else stands alone.
+ * Whatever shows between two of them, a day starting in `breaks` included,
+ * parts them.
  */
 export function rowsOf(
   items: readonly Item[],
@@ -48,30 +74,37 @@ export function rowsOf(
     if (index < grouped) {
       return;
     }
-    if (item.type !== "tool") {
-      rows.push({ item, index, tools: [], id: item.key });
+    if (item.type === "notice") {
+      const notices = runOf(
+        items,
+        index,
+        item,
+        breaks,
+        (next): next is Notice => next.type === "notice" && next.by === item.by,
+      );
+      rows.push({ item, index, tools: [], notices, id: leads.of(notices) });
+      grouped = index + notices.length;
       return;
     }
-    const tools: [Tool, ...Tool[]] = [item];
-    let end = index + 1;
-    for (
-      let next = items[end];
-      next?.type === "tool" &&
-      next.botId === item.botId &&
-      !breaks.has(next.key);
-      next = items[end]
-    ) {
-      tools.push(next);
-      end += 1;
+    if (item.type !== "tool") {
+      rows.push({ item, index, tools: [], notices: [], id: item.key });
+      return;
     }
-    rows.push({ item, index, tools, id: leads.of(tools) });
-    grouped = end;
+    const tools = runOf(
+      items,
+      index,
+      item,
+      breaks,
+      (next): next is Tool => next.type === "tool" && next.botId === item.botId,
+    );
+    rows.push({ item, index, tools, notices: [], id: leads.of(tools) });
+    grouped = index + tools.length;
   });
   return rows;
 }
 
 /** A row with what it takes from the rows around it. */
-export interface RowView extends Pick<Row, "item" | "tools"> {
+export interface RowView extends Pick<Row, "item" | "tools" | "notices"> {
   /** Stays the same as a message sent from here becomes its event. */
   readonly key: string;
   /** The time of the first entry of a new day, whose date shows above it. */
@@ -80,7 +113,7 @@ export interface RowView extends Pick<Row, "item" | "tools"> {
   readonly start: boolean;
   /** Last of its author's consecutive messages, or a card of its own. */
   readonly end: boolean;
-  /** Answers the automation note right above it, so it sits close to it. */
+  /** Answers the automation note or notice right above it, so it sits close. */
   readonly prompted: boolean;
   /** What `item` is of while it waits for its event, or was not sent. */
   readonly pending: PendingSend | undefined;
@@ -103,7 +136,8 @@ function sameView(a: RowView, b: RowView): boolean {
     a.end === b.end &&
     a.prompted === b.prompted &&
     a.pending === b.pending &&
-    sameElements(a.tools, b.tools)
+    sameElements(a.tools, b.tools) &&
+    sameElements(a.notices, b.notices)
   );
 }
 

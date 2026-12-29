@@ -13,6 +13,8 @@ export function answering(items: readonly Item[]): ReadonlySet<number> {
       item.type === "images"
     ) {
       ids.add(Number(item.botId));
+    } else if (item.type === "notice" && item.direction === "out") {
+      ids.add(Number(item.by));
     }
   }
   return ids;

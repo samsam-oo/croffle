@@ -96,6 +96,21 @@ describe("summarize again as the log grows", () => {
   });
 });
 
+describe("summarize a chat that got a notice", () => {
+  const text = 'Notice from bot Bo (#3), chat "Site" (#30):\n\nBuild is green';
+
+  it("keeps how the chat stands and its latest message", () => {
+    const log = [
+      event(1, "user", "Hello"),
+      event(2, "ai_started", "1"),
+      event(3, "ai_failed", "limited"),
+    ];
+    const before = summary(log);
+    expect(before?.state).toBe("blocked");
+    expect(summary([...log, event(4, "notice", text)])).toEqual(before);
+  });
+});
+
 describe("summarize imported messages", () => {
   it("previews the original message and time, even when replay starts inside it", () => {
     const chat = { ...room, members: [] };

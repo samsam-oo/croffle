@@ -71,6 +71,15 @@ function room(
   };
 }
 
+const BOTS: readonly Bot[] = [
+  { id: 1, name: "Juniper", sessionId: 1n },
+  { id: 2, name: "Maple", sessionId: 2n },
+  { id: 3, name: "Atlas", sessionId: 3n },
+  { id: 4, name: "Wren", sessionId: 4n },
+  { id: 5, name: "Quill", sessionId: 5n },
+  { id: 6, name: "Sage", sessionId: 16n },
+];
+
 /** Maple leads the launch chats with Juniper and Wren. */
 const LAUNCH_BOTS = [2, 1, 4] as const;
 
@@ -104,6 +113,7 @@ const CHATS: readonly ChatRoom[] = [
   room(16, 6, PRIMARY_TITLE),
   room(17, 5, "Newsletter outline"),
   ...MANAGED.map(({ id, title }) => room(id, MANAGER, title)),
+  room(22, 1, "Release week", { folderId: 2 }),
 ];
 
 /** Every chat and folder as last arranged. */
@@ -119,6 +129,7 @@ const ORDER: readonly ChatRoot[] = [
     id,
   })),
   { kind: "folder", id: 4 },
+  { kind: "chat", id: 22 },
 ];
 
 /** Where Organize files each chat that is still loose, by folder title. */
@@ -587,6 +598,26 @@ function step(action: string, ms: number, result = "ok"): readonly Line[] {
   ];
 }
 
+/**
+ * What the engine logs of a notice from or to the chat `id`; in a group, `by`
+ * is the member that sent it.
+ */
+function notice(
+  way: "from" | "to",
+  id: number,
+  text: string,
+  by?: bigint,
+): Line {
+  const chat = CHATS.find((known) => known.id === id);
+  const bot = BOTS.find((known) => known.id === chat?.botId);
+  return [
+    way === "from" ? "notice" : "notice_sent",
+    `Notice ${way} bot ${bot?.name ?? ""} (#${String(bot?.id)}), chat ${JSON.stringify(chat?.title)} (#${String(id)}):\n\n${text}`,
+    SELF,
+    by,
+  ];
+}
+
 /** When the first line of every scripted chat was logged. */
 const SCRIPTED = LOADED - 10 * MINUTE;
 
@@ -673,6 +704,9 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
       ["user", "Outline the December newsletter."],
       ["ai_started"],
       ["assistant", "Three parts: what's new, a customer story, and dates."],
+      notice("from", 12, "The customer story is now on the launch page."),
+      ["ai_started"],
+      ["ai_failed", "limited"],
     ],
   ],
   [
@@ -684,6 +718,14 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
       ["user", "@Atlas how much is left?", SELF, 3n],
       ["ai_started", "", SELF, 3n],
       ["assistant", "38 GB free on /, about 22%.", SELF, 3n],
+      ["user", "@Juniper @Atlas tell your other chats about it.", SELF, 1n],
+      ["ai_started", "", SELF, 1n],
+      ["ai_started", "", SELF, 3n],
+      notice("to", 7, "38 GB are free on /, about 22%.", 1n),
+      notice("to", 3, "38 GB are free on /, about 22%.", 3n),
+      notice("to", 12, "The disk has room for the launch assets.", 3n),
+      ["assistant", "Told the disk alerts chat.", SELF, 1n],
+      ["assistant", "Told both of mine.", SELF, 3n],
     ],
   ],
   [
@@ -804,6 +846,54 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
     ],
   ],
   [
+    22n,
+    [
+      ["user", "Is everything ready for Thursday's release?"],
+      ["ai_started"],
+      [
+        "assistant",
+        "Almost: the backup is scheduled and the build is green. The changelog is still open.",
+      ],
+      notice("from", 6, "The nightly snapshot now runs at 01:00, not 02:30."),
+      ["user", "Move the release to 11:00, please."],
+      ["ai_started"],
+      ["ai_boundary", "51"],
+      notice(
+        "to",
+        12,
+        "The release moved from 10:00 to 11:00 on Thursday. The countdown on the launch page and the scheduled announcement still say 10:00, so both need the new time before Wednesday evening.",
+      ),
+      [
+        "assistant",
+        "Moved to 11:00. I'll let the launch page chat know. Nothing else depends on the old time.",
+      ],
+      notice("from", 12, "The countdown now says 11:00."),
+      notice(
+        "from",
+        4,
+        "All 48 site checks pass on the release branch.\n\nTwo warnings remain:\n- the press kit link redirects twice\n- the hero image is 1.8 MB on phones\n- two images on the press page have no alt text\n\nNone of them blocks the release.",
+      ),
+      notice(
+        "from",
+        9,
+        "This week's backup report is done: seven runs, no gaps.",
+      ),
+      ["user", "Good. Tell me if anything blocks it."],
+      ["ai_started"],
+      ["assistant", "Will do."],
+      notice(
+        "from",
+        7,
+        "The root disk on studio-mac passed 85%. The release build needs about 12 GB there and only 9 GB are free.",
+      ),
+      ["ai_started"],
+      [
+        "assistant",
+        "The release build is blocked: it needs 12 GB on studio-mac and only 9 GB are free. Clearing the two old snapshots would free 8 GB. Should I?",
+      ],
+    ],
+  ],
+  [
     4n,
     [
       ["user", "Does the site still build?"],
@@ -872,18 +962,13 @@ interface Demo
  * in Quill; a single call shows in Juniper and Wren. Atlas also has a command
  * that ran in the background and the note of its end, a run that reads and updates each kind of memory, and one that pages
  * through Gmail's tools, calls two, and opens a site, then a web search
- * with one successful and one failed page read. Each chat of `MANAGED`
- * waits for its change to be approved.
+ * with one successful and one failed page read. "Release week" has notices
+ * from and to other chats, "Newsletter outline" one whose reply failed, and
+ * "Ops standup" some that two members sent.
+ * Each chat of `MANAGED` waits for its change to be approved.
  */
 const DEMO: Demo = {
-  bots: [
-    { id: 1, name: "Juniper", sessionId: 1n },
-    { id: 2, name: "Maple", sessionId: 2n },
-    { id: 3, name: "Atlas", sessionId: 3n },
-    { id: 4, name: "Wren", sessionId: 4n },
-    { id: 5, name: "Quill", sessionId: 5n },
-    { id: 6, name: "Sage", sessionId: 16n },
-  ],
+  bots: BOTS,
   chats: CHATS,
   folders: FOLDERS,
   order: ORDER,
@@ -993,6 +1078,7 @@ const DEMO: Demo = {
   ],
   events: SCRIPT.reduce<readonly ChatEvent[]>((events, [sessionId, lines]) => {
     let time = SCRIPTED;
+    const last = events.at(-1)?.cursor ?? 0n;
     const first = (events.at(-1)?.cursor ?? 0n) + 1n;
     return append(
       events,
@@ -1002,7 +1088,11 @@ const DEMO: Demo = {
         return {
           kind,
           sessionId,
-          text,
+          // A notice right before a turn started it, so the turn names it.
+          text:
+            kind === "ai_started" && lines[index - 1]?.[0] === "notice"
+              ? String(last + BigInt(index))
+              : text,
           actorId,
           approvalId:
             kind !== "approval_requested"

@@ -476,6 +476,104 @@ describe("buildTimeline", () => {
   });
 });
 
+describe("buildTimeline with notices between chats", () => {
+  const FROM = 'Notice from bot Ada (#3), chat "Site" (#12):\n\nBuild is green';
+  const TO = 'Notice to bot Ada (#3), chat "Site" (#12):\n\nMoved to 11:00';
+
+  it("leaves a reply being written whole, above the notice that came in", () => {
+    const events = [
+      event(1, "user", "Hi"),
+      event(2, "ai_started", "1"),
+      event(3, "ai_delta", "One "),
+      event(4, "notice", FROM),
+      event(5, "ai_delta", "two"),
+    ];
+    const open = timeline(events);
+    expect(shown(open)).toEqual([
+      ["1", "user", "Hi"],
+      ["2", "streaming", "One two"],
+      ["4", "notice"],
+    ]);
+    expect(activityOf(open)).toBe("replying");
+    const ending = event(6, "assistant", "One two");
+    const whole = [
+      ["1", "user", "Hi"],
+      ["2", "done", "One two"],
+      ["4", "notice"],
+    ];
+    expect(shown(timeline([...events, ending]))).toEqual(whole);
+    expect(shown(timeline(compacted(events, ending)))).toEqual(whole);
+  });
+
+  it("goes on waiting for what ran when one came in", () => {
+    const step = [event(1, "ai_started"), event(2, "ai_tool", "/run@2 make")];
+    expect(activityOf(timeline([...step, event(3, "notice", FROM)]))).toBe(
+      "running",
+    );
+    expect(
+      shown(
+        timeline([
+          ...step,
+          event(3, "notice", FROM),
+          event(4, "result", "ok"),
+          event(5, "ai_delta", "Built."),
+        ]),
+      ),
+    ).toEqual([
+      ["2", "tool", "/run@2 make"],
+      ["1", "streaming", "Built."],
+      ["3", "notice"],
+    ]);
+    const command = [event(1, "user", "/run make"), event(2, "notice", FROM)];
+    expect(activityOf(timeline(command))).toBe("running");
+  });
+
+  it("puts one its turn sent between the words before and after", () => {
+    const events = [
+      event(1, "ai_started"),
+      event(2, "ai_delta", "Moved. "),
+      event(3, "ai_boundary", "7"),
+      event(4, "notice_sent", TO),
+      event(5, "ai_delta", "Bye"),
+    ];
+    const ending = event(6, "assistant", "Moved. Bye");
+    for (const log of [[...events, ending], compacted(events, ending)]) {
+      const items = timeline(log);
+      expect(shown(items)).toEqual([
+        ["1", "done", "Moved. "],
+        ["4", "notice"],
+        ["3", "done", "Bye"],
+      ]);
+      expect(items[1]).toMatchObject({
+        direction: "out",
+        chatId: 12,
+        text: "Moved to 11:00",
+        woke: false,
+      });
+    }
+  });
+
+  it("links a wake notice to its reply, and only that one", () => {
+    const items = timeline([
+      event(1, "notice", FROM),
+      event(2, "notice", FROM),
+      event(3, "ai_started", "2"),
+      event(4, "ai_failed", "limited"),
+    ]);
+    expect(items).toMatchObject([
+      { type: "notice", direction: "in", woke: false, replyFailed: false },
+      { type: "notice", woke: true, replyFailed: true },
+      { type: "reply", state: "failed" },
+    ]);
+  });
+
+  it("shows one it cannot read as a plain note", () => {
+    expect(timeline([event(1, "notice", "<b>odd</b>")])).toMatchObject([
+      { type: "note", kind: "notice", text: "<b>odd</b>" },
+    ]);
+  });
+});
+
 describe("buildTimeline with members answering at once", () => {
   const ADA = 2n;
   const BO = 3n;
@@ -537,6 +635,44 @@ describe("buildTimeline with members answering at once", () => {
     const done = group([...ended, event(9, "assistant", "Hey there", by(BO))]);
     expect(open(done)).toEqual([]);
     expect(activityOf(done)).toBe("idle");
+  });
+
+  it("puts a notice in the turn of the member that sent it, whole beside another's", () => {
+    const TO = 'Notice to bot Eve (#9), chat "Site" (#12):\n\nMoved to 11:00';
+    const events = [
+      event(1, "user", "@Ada @Bo hi", by(ADA)),
+      event(2, "ai_started", "1", by(ADA)),
+      event(3, "ai_started", "1", by(BO)),
+      event(4, "ai_delta", "Hey", by(BO)),
+      event(5, "ai_delta", "Moved. ", by(ADA)),
+      event(6, "ai_boundary", "7", by(ADA)),
+      event(7, "notice_sent", TO, by(ADA)),
+      event(8, "ai_delta", " there", by(BO)),
+      event(9, "ai_delta", "Bye", by(ADA)),
+    ];
+    const ada = event(10, "assistant", "Moved. Bye", by(ADA));
+    const bo = event(11, "assistant", "Hey there", by(BO));
+    const whole = [
+      ["1", "user", "@Ada @Bo hi"],
+      ["2", "done", "Moved. "],
+      ["3", "done", "Hey there"],
+      ["7", "notice"],
+      ["6", "done", "Bye"],
+    ];
+    for (const log of [
+      [...events, ada, bo],
+      compacted(compacted(events, ada), bo),
+    ]) {
+      const items = group(log);
+      expect(shown(items)).toEqual(whole);
+      expect(items[3]).toMatchObject({ by: ADA, botId: 9, direction: "out" });
+      expect(items[4]).toMatchObject({ botId: ADA });
+    }
+    // Neither turn ended yet: both still reply, each with its own words.
+    expect(open(group(events))).toEqual([
+      [BO, "3"],
+      [ADA, "6"],
+    ]);
   });
 
   it("answers and splits each bot's own tool calls, an error included", () => {

@@ -39,6 +39,7 @@ import { BotAvatar } from "../bots/BotAvatar";
 import type { Item as InboxItem } from "../inbox/api";
 import { botLabels, displayLabels } from "../labels";
 import { ChatAvatar } from "../roster/ChatAvatar";
+import { archiveIndex } from "../roster/explorer";
 import { useScreenshots, type Shot } from "../screen/shots";
 import {
   messageUrl,
@@ -93,6 +94,7 @@ import {
 } from "./mention";
 import { MessageSkeleton } from "./MessageSkeleton";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
+import { NoticeStack, type Place } from "./NoticeStack";
 import { Outcome } from "./Outcome";
 import { PlainText } from "./PlainText";
 import { ReceiptTime } from "./ReceiptTime";
@@ -116,6 +118,7 @@ import {
   Timeline,
   type Activity,
   type Item,
+  type Notice,
 } from "./timeline";
 import { ToolCallGroup } from "./ToolCall";
 import { handoffText, providerNames, reveal } from "./text";
@@ -293,11 +296,43 @@ function LoadFailed({
 }
 
 /**
+ * Whether a notice shows the bot that sent it, as a tool call does: where
+ * several may speak, or for a guest. One that came in is of no bot here.
+ */
+function signed(
+  { direction, by }: Notice,
+  { group, speaker, bot }: Pick<LogProps, "group" | "speaker" | "bot">,
+): boolean {
+  return direction === "out" && (group || speaker(by) !== bot);
+}
+
+/** The bot that `item` is a message or step of; null for any other item. */
+function botOf(
+  item: Item | undefined,
+  chat: Pick<LogProps, "group" | "speaker" | "bot">,
+): bigint | null {
+  switch (item?.type) {
+    case "reply":
+    case "tool":
+    case "images":
+      return item.botId;
+    case "notice":
+      return signed(item, chat) ? item.by : null;
+    default:
+      return null;
+  }
+}
+
+/**
  * Whether two items speak for one author; consecutive messages of one form a
  * group. A device's messages to another bot start a group of their own. A card
  * speaks for no one.
  */
-function sameAuthor(item: Item, other: Item | undefined): boolean {
+function sameAuthor(
+  item: Item,
+  other: Item | undefined,
+  chat: Pick<LogProps, "group" | "speaker" | "bot">,
+): boolean {
   switch (item.type) {
     case "import_user":
     case "import_assistant":
@@ -308,17 +343,10 @@ function sameAuthor(item: Item, other: Item | undefined): boolean {
         other.actorId === item.actorId &&
         other.botId === item.botId
       );
-    case "reply":
-    case "tool":
-    case "images":
-      return (
-        (other?.type === "reply" ||
-          other?.type === "tool" ||
-          other?.type === "images") &&
-        other.botId === item.botId
-      );
-    default:
-      return false;
+    default: {
+      const by = botOf(item, chat);
+      return by !== null && botOf(other, chat) === by;
+    }
   }
 }
 
@@ -464,6 +492,8 @@ interface LogProps {
   readonly nameOf: (botId: bigint) => string;
   /** What each bot is called, told apart from others of the same name. */
   readonly labels: ReadonlyMap<number, string>;
+  /** The user's chats, which notices link to; null while they load. */
+  readonly places: ReadonlyMap<number, Place> | null;
   /**
    * A group chat: each message names the bot it is to or from. In a direct
    * chat only those to or from a guest do.
@@ -515,10 +545,12 @@ interface EntryProps extends LogProps, Omit<RowView, "key" | "day"> {
 const Entry = memo(function Entry({
   item,
   tools,
+  notices,
   bot,
   speaker,
   nameOf,
   labels,
+  places,
   group,
   participants,
   mentionable,
@@ -862,6 +894,23 @@ const Entry = memo(function Entry({
           arriving={arriving}
         />
       );
+    case "notice":
+      return (
+        <NoticeStack
+          notices={notices}
+          labels={labels}
+          places={places}
+          group={group}
+          sender={
+            signed(item, { group, speaker, bot })
+              ? { bot: speaker(item.by), name: nameOf(item.by) }
+              : null
+          }
+          start={start}
+          prompted={prompted}
+          arriving={arriving}
+        />
+      );
     case "note":
       return (
         <li
@@ -917,7 +966,8 @@ const Entries = memo(function Entries({
             // sight, or leaves it, then renders no row again.
             shared.arrivals === null ||
             (pending === undefined &&
-              BigInt((row.tools.at(-1) ?? item).key) <= shared.arrivals)
+              BigInt((row.tools.at(-1) ?? row.notices.at(-1) ?? item).key) <=
+                shared.arrivals)
               ? null
               : pending === undefined
                 ? shared.arrivals
@@ -1075,6 +1125,7 @@ export function Conversation({
     bots: new Kept<readonly Bot[]>(),
     mentionable: new Kept<readonly Participant[]>(),
     accounts: new Kept<ReadonlyMap<number, string>>(),
+    places: new Kept<ReadonlyMap<number, Place> | null>(),
     live: new Timeline(),
     loaded: new Timeline(),
     settled: new KeptList<Item>(),
@@ -1158,6 +1209,20 @@ export function Conversation({
     [deviceId, key, generation],
   );
   const { nodes, devices, tree, decide, refresh } = engine;
+  const places = useMemo(() => {
+    if (tree === undefined) {
+      return kept.places.of(null);
+    }
+    const { hiddenChat } = archiveIndex(tree.folders);
+    return kept.places.of(
+      new Map(
+        tree.chats.map((chat) => [
+          chat.id,
+          { title: chat.title, open: !hiddenChat(chat) },
+        ]),
+      ),
+    );
+  }, [kept, tree]);
   const approving = useMemo<ApprovalEngine>(
     () => ({
       status: connection,
@@ -1526,40 +1591,42 @@ export function Conversation({
   }, [online, retrySend, discardSend]);
 
   const { confirmed } = engine;
-  const groups = useMemo(
-    () =>
-      kept.groups.of(
-        rows.map(({ item, index, tools, id }) => {
-          const before = items[index - 1];
-          const after = items[index + 1];
-          const day = breaks.get(item.key);
-          return {
-            key: confirmed?.get(id) ?? id,
-            item,
-            tools,
-            day,
-            // A new day starts a new group.
-            start: day !== undefined || !sameAuthor(item, before),
-            end:
-              after === undefined ||
-              breaks.has(after.key) ||
-              !sameAuthor(item, after),
-            // A plain reminder only notifies; the others start the turn that
-            // follows them.
-            prompted:
-              before?.type === "automation" && before.kind !== "reminder",
-            pending: sent.find((message) => String(message.id) === item.key),
-          };
-        }),
-      ),
-    [kept, rows, items, breaks, confirmed, sent],
-  );
+  const groups = useMemo(() => {
+    const chat = { group, speaker, bot };
+    return kept.groups.of(
+      rows.map(({ item, index, tools, notices, id }) => {
+        const before = items[index - 1];
+        const after = items[index + 1];
+        const day = breaks.get(item.key);
+        return {
+          key: confirmed?.get(id) ?? id,
+          item,
+          tools,
+          notices,
+          day,
+          // A new day starts a new group.
+          start: day !== undefined || !sameAuthor(item, before, chat),
+          end:
+            after === undefined ||
+            breaks.has(after.key) ||
+            !sameAuthor(item, after, chat),
+          // A plain reminder only notifies, as most notices do; the others
+          // start the turn that follows them.
+          prompted:
+            (before?.type === "automation" && before.kind !== "reminder") ||
+            (before?.type === "notice" && before.woke),
+          pending: sent.find((message) => String(message.id) === item.key),
+        };
+      }),
+    );
+  }, [kept, rows, items, breaks, confirmed, sent, group, speaker, bot]);
   const shared = useMemo<LogProps>(
     () => ({
       bot,
       speaker,
       nameOf,
       labels,
+      places,
       group,
       participants,
       mentionable,
@@ -1577,6 +1644,7 @@ export function Conversation({
       speaker,
       nameOf,
       labels,
+      places,
       group,
       participants,
       mentionable,
@@ -2029,8 +2097,8 @@ export function Conversation({
       return;
     }
     // The reader just opened or closed a group of tool calls, or a call in
-    // one, or used a question's card, which may grow or shrink with it: that
-    // is no new message, so the line they used stays in view.
+    // one, or a notice, or used a question's card, which may grow or shrink
+    // with it: that is no new message, so the line they used stays in view.
     let toggled = false;
     let frame = 0;
     // The click, also from the keyboard, comes right before the line opens or
@@ -2041,7 +2109,7 @@ export function Conversation({
       if (
         event.target instanceof Element &&
         event.target.closest(
-          '[data-slot="tool-calls"] summary, [data-slot="ask"]',
+          '[data-slot="tool-calls"] summary, [data-slot="notices"] summary, [data-slot="ask"]',
         ) !== null
       ) {
         toggled = true;

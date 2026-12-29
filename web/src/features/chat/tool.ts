@@ -582,6 +582,14 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
       "Cancel bot work",
     ),
   },
+  notify: {
+    list: phrase(
+      "Listing chats to notify",
+      "Listed chats to notify",
+      "List chats to notify",
+    ),
+    send: phrase("Notifying a chat", "Notified a chat", "Notify a chat"),
+  },
 };
 
 const UNKNOWN = phrase("Running action", "Ran action", "Run action");

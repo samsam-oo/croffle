@@ -132,6 +132,14 @@ describe("useUnread", () => {
     expect(unread.counts()).toEqual({ [OTHER]: 1 });
   });
 
+  it("counts the reply a notice started, not the notice", () => {
+    const unread = follow();
+    unread.arrive(event(1, "notice"), event(2, "notice_sent", { room: 30 }));
+    expect(unread.counts()).toEqual({});
+    unread.arrive(event(3, "ai_started"), event(4, "assistant"));
+    expect(unread.counts()).toEqual({ [OTHER]: 1 });
+  });
+
   it("counts the first message of an empty log", () => {
     const unread = follow();
     unread.arrive(event(1, "assistant"));
