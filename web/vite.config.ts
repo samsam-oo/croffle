@@ -102,10 +102,23 @@ function linkedDependencyMaps(): Plugin {
 function preloadApp(): Plugin {
   return {
     name: "croffle:preload-app",
-    transformIndexHtml(_html, { chunk }) {
+    transformIndexHtml(_html, { bundle, chunk }) {
       // In development Vite serves the source module directly.
-      const scripts = chunk ? chunk.dynamicImports : ["src/main.tsx"];
-      return scripts.map((script) => ({
+      const scripts = new Set(["src/main.tsx"]);
+      if (chunk) {
+        scripts.clear();
+        for (const name of chunk.dynamicImports) {
+          scripts.add(name);
+          // With what it shares with chunks loaded later. Vite itself does so
+          // for what boot needs.
+          const app = bundle?.[name];
+          if (app?.type !== "chunk") continue;
+          for (const shared of app.imports) {
+            if (!chunk.imports.includes(shared)) scripts.add(shared);
+          }
+        }
+      }
+      return [...scripts].map((script) => ({
         tag: "link",
         attrs: { rel: "modulepreload", href: `/${script}`, crossorigin: "" },
       }));

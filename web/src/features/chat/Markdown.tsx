@@ -1,6 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { Square, SquareCheck } from "lucide-react";
 import type {
+  Code,
   Definition,
   Link,
   Nodes,
@@ -15,7 +16,9 @@ import { gfmStrikethroughCjkFriendly } from "micromark-extension-cjk-friendly-gf
 import { gfm } from "micromark-extension-gfm";
 import {
   Fragment,
+  lazy,
   memo,
+  Suspense,
   useMemo,
   useState,
   type ReactElement,
@@ -27,6 +30,7 @@ import { followOwn } from "../shell/navigation";
 import { sameElements } from "./kept";
 import { PlainText } from "./PlainText";
 import { safeHref } from "./safeHref";
+import { reveal } from "./text";
 
 /**
  * A mention in a message, as UTF-16 offsets from its start, end exclusive,
@@ -58,6 +62,16 @@ interface Context {
 const PLACEHOLDER = "a";
 
 const NO_MENTIONS: readonly Mention[] = [];
+
+/**
+ * What draws a diagram, loaded with the first one. Where that fails, as
+ * without a connection, its block stays code.
+ */
+const Diagram = lazy(() =>
+  import("./Diagram").catch(() => ({
+    default: ({ code }: { readonly code: ReactNode }) => <>{code}</>,
+  })),
+);
 
 /** Whether `node` starts where nothing of the message shows yet. */
 function unseen(node: Nodes, { cut }: Context): boolean {
@@ -148,6 +162,29 @@ function sourceOf(node: Nodes, context: Context): string | null {
   return start === undefined || end === undefined
     ? null
     : context.source.slice(start, Math.min(end, context.cut));
+}
+
+/**
+ * Whether `node` is a ```mermaid block to draw: all of it shows, so its
+ * closing fence is there, and it has no hidden characters, which only the
+ * code spells out.
+ */
+function drawable(node: Code, context: Context): boolean {
+  if (
+    node.lang?.toLowerCase() !== "mermaid" ||
+    (node.position?.end.offset ?? Infinity) > context.cut
+  ) {
+    return false;
+  }
+  const written = sourceOf(node, context) ?? "";
+  const opening = /^(?:`{3,}|~{3,})/u.exec(written)?.[0];
+  // In a quote, its mark comes before the fence.
+  const closing = /\n[\s>]*(`{3,}|~{3,})\s*$/u.exec(written)?.[1];
+  return (
+    opening !== undefined &&
+    closing?.startsWith(opening) === true &&
+    !reveal(node.value).some((segment) => segment.hidden)
+  );
 }
 
 /** `node` shown as the Markdown it was written as, as plain text. */
@@ -326,8 +363,8 @@ function render(
     case "footnoteDefinition":
     case "yaml":
       return inline ? literal(node, context) : <p>{literal(node, context)}</p>;
-    case "code":
-      return (
+    case "code": {
+      const code = (
         <pre
           className="
             max-w-full overflow-x-auto rounded-lg bg-current/10 px-3 py-2
@@ -341,6 +378,14 @@ function render(
           </code>
         </pre>
       );
+      return drawable(node, context) ? (
+        <Suspense fallback={code}>
+          <Diagram key={node.value} source={node.value} code={code} />
+        </Suspense>
+      ) : (
+        code
+      );
+    }
     case "blockquote":
       return (
         <blockquote className="space-y-2 rounded-lg bg-current/5 px-3 py-1">
@@ -565,7 +610,8 @@ class Reading {
  * Untrusted chat text rendered as Markdown: CommonMark with GFM tables,
  * task lists, `~~strikethrough~~`, and autolinks. Only absolute http(s) links
  * become links, opening in a new tab without referrer; raw HTML, images, and
- * other links stay visible as the text that was written. Hidden characters
+ * other links stay visible as the text that was written. A complete
+ * ```mermaid block shows as its diagram (Diagram.tsx). Hidden characters
  * show as code points. Line breaks inside a paragraph stay visible where the
  * container keeps white space (`whitespace-pre-wrap`). Memoized on the text,
  * so a message is parsed again only when its text changes, and then only from

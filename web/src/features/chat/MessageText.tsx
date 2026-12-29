@@ -59,7 +59,13 @@ export function MessageText({
   readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
 }) {
   const open = (event: MessageMenuEvent) => {
-    onQuickActions(event, text);
+    // React also passes on what happens in a dialog that a diagram opened.
+    if (
+      event.target instanceof Node &&
+      event.currentTarget.contains(event.target)
+    ) {
+      onQuickActions(event, text);
+    }
   };
   // Kept while they read the same, so neither revealing more nor a bot
   // renamed that the text does not mention parses it again.
