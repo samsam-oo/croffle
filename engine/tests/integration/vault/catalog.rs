@@ -35,6 +35,8 @@ pub(super) const LIVE_METADATA: [&str; 11] = [
 ];
 const OP: &str = r#"#!/bin/sh
 set -eu
+# Listed ahead whenever a connection is saved or Vault is unlocked.
+[ "$*" != 'item list --categories Login --format=json' ] || { echo '[]'; exit 0; }
 echo x >> "$0.calls"
 [ "$OP_SERVICE_ACCOUNT_TOKEN" = test-only-provider-token ] || exit 1
 echo "$OP_SERVICE_ACCOUNT_TOKEN" >&2
@@ -368,6 +370,41 @@ async fn reply(
     .await;
 }
 
+/// The list of all logins, asked for ahead and by a form for any site.
+async fn names(link: &mut Node, rows: &Value) {
+    reply(link, &json!({"action":"all_logins"}), rows, async {}).await;
+}
+
+fn none() -> Value {
+    json!({"entries":[]})
+}
+
+/// Rows as that list has them, with their site.
+fn on_site(rows: &Value) -> Value {
+    let mut rows = rows.clone();
+    for row in rows["entries"].as_array_mut().expect("rows") {
+        row["sites"] = json!([SITE]);
+    }
+    rows
+}
+
+/// Usernames of listed logins that came without one. Null: there is none.
+async fn usernames(link: &mut Node, told: &[(&str, Value)]) {
+    let ids: Vec<_> = told.iter().map(|(id, _)| *id).collect();
+    let rows: Vec<_> = told
+        .iter()
+        .map(|(id, username)| {
+            let mut row = json!({"id":id,"label":"Username"});
+            if !username.is_null() {
+                row["username"] = username.clone();
+            }
+            row
+        })
+        .collect();
+    let action = json!({"action":"usernames","logins":ids});
+    reply(link, &action, &json!({"entries":rows}), async {}).await;
+}
+
 pub(super) async fn answer(
     link: &mut Node,
     expected: Value,
@@ -395,6 +432,7 @@ async fn node_browsing_rejects_excess_data_and_revoked_authority() {
     let read = async || accounts::parsed(client.request(None).await, 200);
     wait_for_reader(node, true, read).await;
     let provider = client.save("op", Some(node)).await;
+    names(&mut link, &none()).await;
     let action = json!({"action":"vaults"});
     let body = browse(&provider, action.clone());
     let listing = json!({"entries":[{"id":TEAM,"label":"Fixture Team"}]});
@@ -439,6 +477,7 @@ async fn paired_edit_requires_current_authority_and_private_node_confirmation() 
     let (node, mut link) = connect(&client.pool, client.engine.addr).await;
     wait_for_reader(node, true, async || client.device.get(VAULT).await).await;
     let provider = client.save("op", Some(node)).await;
+    names(&mut link, &none()).await;
     let other = client.save("dcli", Some(node)).await;
     let edit = json!({
         "vault":TEAM,"item":LOGIN,"version":7,"no_passkey":true,
@@ -473,6 +512,7 @@ async fn paired_edit_requires_current_authority_and_private_node_confirmation() 
     let unlocked = client
         .post(&json!({"op":"unlock","epoch":locked["epoch"]}))
         .await;
+    names(&mut link, &none()).await;
     client.rejected(&body, 409).await;
     body["epoch"] = unlocked["epoch"].clone();
     let mut rename = json!({
@@ -480,6 +520,7 @@ async fn paired_edit_requires_current_authority_and_private_node_confirmation() 
     });
     rename["provider"]["name"] = json!("Renamed");
     let changed = client.post(&rename).await;
+    names(&mut link, &none()).await;
     client.rejected(&body, 409).await;
     let current = changed["providers"]
         .as_array()
@@ -516,7 +557,7 @@ async fn paired_edit_requires_current_authority_and_private_node_confirmation() 
 }
 
 pub(super) async fn reader(setup: &Setup, bots: &[i64]) -> (i64, Node, Value) {
-    let (node, link) = connect(setup.pool(), setup.harness.addr()).await;
+    let (node, mut link) = connect(setup.pool(), setup.harness.addr()).await;
     wait_for_reader(node, true, async || device(setup, VAULT, None).await).await;
     let create = json!({"op":"save_provider", "epoch":0, "provider":{
         "id":"", "name":"Work", "kind":"op", "node":node, "bots":bots,
@@ -524,6 +565,7 @@ pub(super) async fn reader(setup: &Setup, bots: &[i64]) -> (i64, Node, Value) {
     }, "values":{"token":TOKEN}});
     let overview = device(setup, VAULT, Some(&create)).await;
     assert_eq!(overview["items"], json!([]));
+    names(&mut link, &none()).await;
     (node, link, overview["providers"][0].clone())
 }
 
@@ -783,6 +825,7 @@ async fn catalog_cannot_borrow_another_bots_connection_or_node_grant() {
             provider["bots"] = json!([setup.bot, other]);
             let edit = json!({"op":"save_provider","epoch":0,"provider":provider,"values":{}});
             let changed = device(setup, VAULT, Some(&edit)).await;
+            names(&mut link, &none()).await;
             let args = json!({"provider_id":changed["providers"][0]["id"]});
             let action = json!({"action":"vaults"});
             let vaults = json!({"entries":[{"id":TEAM,"label":"Fixture Team"}]});

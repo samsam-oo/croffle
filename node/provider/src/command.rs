@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use zeroize::Zeroizing;
 
-use super::{Config, MAX_OUTPUT};
+use super::{Config, Failure, MAX_OUTPUT};
 
 #[derive(Serialize)]
 struct Request<'a> {
@@ -128,7 +128,7 @@ pub(super) async fn run(
         }
     });
     // Do not create another group here: it would escape a cancelled worker.
-    let bytes = invoke(command, &input, false).await?;
+    let bytes = invoke(command, &input, false, MAX_OUTPUT).await.ok()?;
     parse_output(kind, reference, &bytes)
 }
 
@@ -187,7 +187,8 @@ pub(super) async fn invoke(
     mut command: Command,
     input: &[u8],
     leader: bool,
-) -> Option<Zeroizing<Vec<u8>>> {
+    max_output: usize,
+) -> Result<Zeroizing<Vec<u8>>, Failure> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -200,9 +201,10 @@ pub(super) async fn invoke(
         wrap.wrap(process_wrap::tokio::JobObject);
     }
     wrap.wrap(KillOnDrop);
-    let mut group = Group(wrap.spawn().ok()?);
-    let mut stdin = group.0.stdin().take()?;
-    let mut stdout = group.0.stdout().take()?.take(MAX_OUTPUT as u64 + 1);
+    let mut group = Group(wrap.spawn().map_err(|_| Failure::Exit)?);
+    let mut stdin = group.0.stdin().take().ok_or(Failure::Exit)?;
+    let stdout = group.0.stdout().take().ok_or(Failure::Exit)?;
+    let mut stdout = stdout.take(max_output as u64 + 1);
     let write = async move {
         stdin.write_all(input).await?;
         stdin.shutdown().await
@@ -210,13 +212,21 @@ pub(super) async fn invoke(
     let mut bytes = Zeroizing::new(Vec::new());
     let read = async {
         let n = stdout.read_to_end(&mut bytes).await?;
-        if n > MAX_OUTPUT {
-            return Err(std::io::ErrorKind::InvalidData.into());
+        if n > max_output {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
         }
         Ok(())
     };
-    let ((), (), status) = tokio::try_join!(write, read, group.0.wait()).ok()?;
-    status.success().then_some(bytes)
+    let done = tokio::try_join!(write, read, group.0.wait());
+    let ((), (), status) = done.map_err(|error| match error.kind() {
+        std::io::ErrorKind::FileTooLarge => Failure::TooLarge,
+        _ => Failure::Exit,
+    })?;
+    if status.success() {
+        Ok(bytes)
+    } else {
+        Err(Failure::of(status.code()))
+    }
 }
 
 #[cfg(test)]

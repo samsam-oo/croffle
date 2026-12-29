@@ -31,7 +31,11 @@ pub(super) fn announce(registry: &Registry, tx: &mpsc::Sender<Frame>) -> bool {
 }
 
 pub(super) async fn resolve(registry: &Registry, data: Vec<u8>) -> Option<String> {
-    registry.resolve_frame(data).await
+    registry
+        .resolve_frame(data)
+        .await
+        .inspect_err(|failure| eprintln!("croffle node: vault reader: {}", failure.reason()))
+        .ok()
 }
 
 pub(super) fn reply(id: u64, value: Option<String>) -> Frame {

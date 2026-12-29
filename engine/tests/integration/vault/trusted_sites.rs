@@ -12,7 +12,7 @@ const OTHER_PORT: &str = "https://signin.example.com:8443";
 /// The account is never alone: an unrelated login must not block its reuse.
 fn portal(version: u32) -> Value {
     json!({"entries":[
-        {"id":format!("{TEAM}/{SECOND_LOGIN}/9"),"label":"Unrelated"},
+        {"id":format!("{TEAM}/{SECOND_LOGIN}/9"),"label":"Unrelated","username":SECOND_USER},
         {"id":format!("{TEAM}/{LOGIN}/{version}"),"label":TITLE,"username":"alex@example.com"}
     ]})
 }
@@ -114,10 +114,7 @@ async fn asks_here(setup: &Setup, service: &BrowserService, prompt: &Value) -> V
 /// Opens the other logins of a pending form and answers the portal's ID.
 async fn pick(setup: &Setup, form: &Form, link: &mut Node) -> Value {
     let (browse, rows) = (browse_others(form), portal(1));
-    let (found, ()) = tokio::join!(
-        device(setup, REQUESTS, Some(&browse)),
-        others(link, None, &rows)
-    );
+    let (found, ()) = tokio::join!(device(setup, REQUESTS, Some(&browse)), names(link, &rows));
     named(&found["items"], PORTAL)["id"].clone()
 }
 
@@ -352,11 +349,11 @@ async fn a_proposed_account_is_used_without_a_card_only_where_it_is_the_trusted_
             let rows = json!({"entries":[{"id":format!("{TEAM}/{SECOND_LOGIN}/9"),
                 "label":"Exact","username":SECOND_USER}]});
             let exact = json!({"action":"logins","origin":SITE});
-            let none = json!({"entries":[]});
+            let none = none();
             let (card, ()) = tokio::join!(asks_here(setup, &service, &prompt), async {
                 reply(&mut link, &exact, &rows, async {}).await;
                 // The card is open. This only looks ahead for the account.
-                others(&mut link, Some("Alex@Example.com"), &none).await;
+                names(&mut link, &none).await;
             });
             assert_eq!(card["items"], json!([]));
             assert_eq!(card["account"], prompt["account"]);
@@ -367,12 +364,14 @@ async fn a_proposed_account_is_used_without_a_card_only_where_it_is_the_trusted_
             let mut forced = prompt.clone();
             forced["choose_login"] = json!(true);
             asks_here(setup, &service, &other).await;
-            others(&mut link, Some("sam@example.com"), &none).await;
+            names(&mut link, &none).await;
             asks_here(setup, &service, &forced).await;
+            names(&mut link, &none).await;
             idle(&service, &mut link).await;
             snapshot(setup, &service, BINDING).await;
             setup.store_approvals(setup.bot, &["computer"]).await;
             let (form, _) = Form::pending(setup, &prompt).await;
+            names(&mut link, &none).await;
             let cancel = json!({"action":"cancel","id":form.id});
             device(setup, REQUESTS, Some(&cancel)).await;
             assert_outcome(setup, form.call, "cancelled").await;
@@ -381,10 +380,11 @@ async fn a_proposed_account_is_used_without_a_card_only_where_it_is_the_trusted_
             device(setup, VAULT, Some(&local(setup, "Second", OTHER, SAVED))).await;
             tokio::join!(
                 trust_saved(setup, &service, "Second", SAVED),
-                exact_empty(&mut link)
+                names(&mut link, &none)
             );
             assert_eq!(trusted(setup).await.as_array().expect("sites").len(), 2);
             asks_here(setup, &service, &prompt).await;
+            names(&mut link, &none).await;
             idle(&service, &mut link).await;
         },
     )
@@ -404,11 +404,12 @@ async fn unclear_live_trust_asks_and_can_be_revoked_offline_while_locked() {
 
             // Forced review and Manual don't even look for the trusted login.
             let forced = choosing();
-            tokio::join!(asks_here(setup, &service, &forced), exact_empty(&mut link));
+            let all = portal(1);
+            tokio::join!(asks_here(setup, &service, &forced), names(&mut link, &all));
             snapshot(setup, &service, BINDING).await;
             setup.store_approvals(setup.bot, &["computer"]).await;
             let (form, ()) =
-                tokio::join!(Form::request(setup, false, None), exact_empty(&mut link));
+                tokio::join!(Form::request(setup, false, None), names(&mut link, &all));
             let cancel = json!({"action":"cancel","id":form.id});
             device(setup, REQUESTS, Some(&cancel)).await;
             assert_outcome(setup, form.call, "cancelled").await;
@@ -436,6 +437,7 @@ async fn unclear_live_trust_asks_and_can_be_revoked_offline_while_locked() {
             let edit = json!({"op":"save_provider","epoch":0,"provider":provider,"values":{}});
             let state = device(setup, VAULT, Some(&edit)).await;
             assert_ne!(state["providers"][0]["id"], provider["id"]);
+            names(&mut link, &none()).await;
             let rows = portal(1);
             tokio::join!(asks_here(setup, &service, &prompt), async {
                 exact_empty(&mut link).await;

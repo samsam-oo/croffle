@@ -3,6 +3,13 @@ use super::*;
 const VAULT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ITEM: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+fn listing(entries: Vec<Choice>) -> Listing {
+    Listing {
+        entries,
+        partial: false,
+    }
+}
+
 fn field(id: &str, kind: &str) -> Field {
     Field {
         id: id.into(),
@@ -62,29 +69,28 @@ fn source(id: &str, kind: &str, label: &str) -> Choice {
         version: None,
         editable: None,
         website_editable: None,
+        sites: Vec::new(),
     }
 }
 
 #[test]
 fn only_top_level_standard_fields_and_one_generated_code() {
-    let mut listing = Listing {
-        entries: vec![
-            source("section/username", "text", "Username"),
-            source("other", "password", "Password"),
-            source("password", "concealed", "Password"),
-            source("code", "text", "One-time code"),
-        ],
-    };
-    assert!(Role::Username.reference(&listing).is_none());
-    assert!(Role::Password.reference(&listing).is_none());
-    assert!(Role::Otp.reference(&listing).is_none());
-    listing.entries.truncate(2);
-    listing.entries.extend([
+    let mut listed = listing(vec![
+        source("section/username", "text", "Username"),
+        source("other", "password", "Password"),
+        source("password", "concealed", "Password"),
+        source("code", "text", "One-time code"),
+    ]);
+    assert!(Role::Username.reference(&listed).is_none());
+    assert!(Role::Password.reference(&listed).is_none());
+    assert!(Role::Otp.reference(&listed).is_none());
+    listed.entries.truncate(2);
+    listed.entries.extend([
         source("username", "text", "Account"),
         source("password", "password", "Sign in"),
         source("section/totp", "otp", "Code"),
     ]);
-    assert!(listing.valid_for(
+    assert!(listed.valid_for(
         "op",
         &Browse::Fields {
             vault: VAULT.into(),
@@ -93,22 +99,22 @@ fn only_top_level_standard_fields_and_one_generated_code() {
     ));
     assert_eq!(
         Role::Username
-            .reference(&listing)
+            .reference(&listed)
             .expect("standard username"),
         format!("op://{VAULT}/{ITEM}/username")
     );
     assert_eq!(
         Role::Password
-            .reference(&listing)
+            .reference(&listed)
             .expect("standard password"),
         format!("op://{VAULT}/{ITEM}/password")
     );
     assert_eq!(
-        Role::Otp.reference(&listing).expect("generated code"),
+        Role::Otp.reference(&listed).expect("generated code"),
         format!("op://{VAULT}/{ITEM}/section/totp?attribute=otp")
     );
-    listing.entries.push(source("another", "otp", "Backup"));
-    assert!(Role::Otp.reference(&listing).is_none());
+    listed.entries.push(source("another", "otp", "Backup"));
+    assert!(Role::Otp.reference(&listed).is_none());
 }
 
 #[test]
@@ -127,23 +133,22 @@ fn dashlane_maps_either_username_source_and_only_a_generated_code() {
         version: None,
         editable: None,
         website_editable: None,
+        sites: Vec::new(),
     };
     for (label, kind, suffix) in [("Username", "text", "login"), ("Email", "email", "email")] {
-        let listing = Listing {
-            entries: vec![
-                source("username", label, kind, suffix),
-                source("password", "Password", "password", "password"),
-                source("otp", "One-time password", "otp", "otp"),
-            ],
-        };
-        assert!(listing.valid_for("dcli", &browse));
+        let listed = listing(vec![
+            source("username", label, kind, suffix),
+            source("password", "Password", "password", "password"),
+            source("otp", "One-time password", "otp", "otp"),
+        ]);
+        assert!(listed.valid_for("dcli", &browse));
         for (role, expected) in [
             (Role::Username, suffix),
             (Role::Password, "password"),
             (Role::Otp, "otp"),
         ] {
             assert_eq!(
-                role.reference(&listing).expect("supported role"),
+                role.reference(&listed).expect("supported role"),
                 format!("dl://{ITEM_ID}/{expected}")
             );
         }
@@ -183,6 +188,7 @@ fn choice(item: &str, version: u64, title: &str) -> Choice {
         version: None,
         editable: None,
         website_editable: None,
+        sites: Vec::new(),
     }
 }
 
@@ -249,18 +255,14 @@ fn other_sites_require_consent_and_pin_the_destination_privately() {
     let same = "0".repeat(26);
     assert_eq!(
         login.confirm(
-            Listing {
-                entries: vec![choice(&same, 3, "Example")]
-            },
+            listing(vec![choice(&same, 3, "Example")]),
             Selection::Paired
         ),
         Ok(())
     );
     assert_eq!(
         login.confirm(
-            Listing {
-                entries: vec![choice(&same, 4, "Example")]
-            },
+            listing(vec![choice(&same, 4, "Example")]),
             Selection::Paired
         ),
         Err(Fault::Conflict)
@@ -289,9 +291,7 @@ fn trusted_lookup_requires_the_same_bot_destination_and_versioned_account() {
     assert!(asks_by_title(login.lookup(7, trusted), "Example"));
     assert_eq!(
         login.confirm(
-            Listing {
-                entries: vec![choice(VAULT, 1, "Other"), choice(ITEM, 3, "Example")]
-            },
+            listing(vec![choice(VAULT, 1, "Other"), choice(ITEM, 3, "Example")]),
             trusted
         ),
         Ok(())
@@ -349,9 +349,16 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
             login.lookup(7, selection),
             Ok(Browse::Logins { origin }) if origin == "https://example.com"
         ));
-        let confirm = |entries| login.confirm(Listing { entries }, selection);
+        let confirm = |entries| login.confirm(listing(entries), selection);
         assert_eq!(confirm(vec![choice(ITEM, 3, "Example")]), Ok(()));
         assert_eq!(confirm(vec![]), Err(Fault::Conflict));
+        // A login that was left out may be another match for this site.
+        let mut cut = listing(vec![choice(ITEM, 3, "Example")]);
+        cut.partial = true;
+        assert_eq!(
+            login.confirm(cut, selection).is_err(),
+            matches!(selection, Selection::SoleMatch)
+        );
         // A slow reader may leave the username out of either listing.
         let unnamed = |version, title| Choice {
             username: None,
@@ -363,10 +370,7 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
         }
         let entries = vec![choice(ITEM, 3, "Example")];
         let found_unnamed = exact_login(unnamed(3, "Example"), "op", &fields);
-        assert_eq!(
-            found_unnamed.confirm(Listing { entries }, selection),
-            Ok(())
-        );
+        assert_eq!(found_unnamed.confirm(listing(entries), selection), Ok(()));
         for other in [
             choice(ITEM, 3, "Renamed"),
             Choice {
@@ -391,29 +395,35 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
 }
 
 #[test]
-fn known_names_answer_a_search_unless_a_missing_username_may_be_the_one() {
-    let unnamed = || Choice {
-        username: None,
-        ..choice(ITEM, 3, "Example")
+fn kept_names_fill_in_for_a_reader_without_changing_what_is_listed() {
+    let fields = [field("pass", "password")];
+    let logins = |rows: Vec<Choice>, unavailable| Logins {
+        entries: rows
+            .into_iter()
+            .map(|row| exact_login(row, "op", &fields))
+            .collect(),
+        unavailable,
+        ..Logins::default()
     };
-    for (kind, entries, query, enough) in [
-        ("op", vec![], "alex", true),
-        ("op", vec![choice(ITEM, 3, "Example")], "sam", true),
-        ("op", vec![unnamed()], "", true),
-        ("op", vec![unnamed()], "exam", true),
-        ("op", vec![unnamed()], "alex", false),
-        (
-            "op",
-            vec![unnamed(), choice(VAULT, 3, "Other")],
-            "alex",
-            true,
-        ),
-        // Dashlane never tells one, so asking again changes nothing.
-        ("dcli", vec![unnamed()], "alex", true),
-    ] {
-        let listing = Listing { entries };
-        assert_eq!(tells(&connection(kind), &listing, query), enough, "{query}");
-    }
+    let mut card = logins(vec![choice(ITEM, 3, "Example")], true);
+    let shown = card.entries[0].item.id.clone();
+    let rows = || vec![choice(ITEM, 3, "Example"), choice(VAULT, 1, "Other")];
+    card.fill(logins(rows(), false));
+    assert_eq!(card.entries.len(), 2);
+    assert_eq!(card.entries[0].item.id, shown);
+    assert!(card.kept && card.unavailable, "the reader gave no answer");
+
+    // The next answer to a search keeps the IDs of what it lists again.
+    let mut again = logins(rows(), false);
+    again.keep_ids(&card.entries);
+    let ids = |logins: &Logins| -> Vec<_> {
+        let entries = logins.entries.iter();
+        entries.map(|login| login.item.id.clone()).collect()
+    };
+    assert_eq!(ids(&again), ids(&card));
+    let mut newer = logins(vec![choice(ITEM, 4, "Example")], false);
+    newer.keep_ids(&card.entries);
+    assert_ne!(newer.entries[0].item.id, shown);
 }
 
 #[test]

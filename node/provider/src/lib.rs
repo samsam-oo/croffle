@@ -22,9 +22,15 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub type Config = BTreeMap<String, String>;
 pub const MAX_VALUE: usize = 64 * 1024;
+/// All logins of an account at once: names and sites, never a value.
+pub const MAX_LOGINS: usize = 1024 * 1024;
 const LIMIT: Duration = Duration::from_secs(15);
+// Listing covers the whole account, however few of its logins are wanted.
+const LIST_LIMIT: Duration = Duration::from_secs(60);
 const MAX_CATALOG: usize = 32 * 1024;
 const MAX_OUTPUT: usize = 512 * 1024;
+// What `op item list` prints, under 1 KiB for a usual login.
+const MAX_LIST: usize = 8 * 1024 * 1024;
 const MANAGED_CLI_ROOT: &str = "/opt/croffle/cli";
 // Only these reader hosts can isolate dcli from the system keyring. Clients
 // on other platforms can still select a supported node's advertised schema.
@@ -35,6 +41,56 @@ const DCLI_SUPPORTED: bool = cfg!(all(
 static SLOTS: Semaphore = Semaphore::const_new(4);
 #[cfg(target_os = "macos")]
 static PROMPT: Semaphore = Semaphore::const_new(1);
+
+/// Why a reader gave no answer. Safe to log: it says nothing about the
+/// account, and what the program printed is never part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// Not something this reader is set up to do.
+    Refused,
+    /// Too many readers run already.
+    Busy,
+    Timeout,
+    TooLarge,
+    /// The program could not be started, or ended with an error.
+    Exit,
+    Unreadable,
+}
+
+impl Failure {
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Refused => "refused",
+            Self::Busy => "busy",
+            Self::Timeout => "timeout",
+            Self::TooLarge => "output too large",
+            Self::Exit => "nonzero exit",
+            Self::Unreadable => "unreadable answer",
+        }
+    }
+
+    // The worker's exit code is all that it tells about a failure. 1 is any
+    // other, and Rust uses 101 for a panic.
+    const fn code(self) -> u8 {
+        match self {
+            Self::Refused => 10,
+            Self::Timeout => 11,
+            Self::TooLarge => 12,
+            Self::Unreadable => 13,
+            Self::Busy | Self::Exit => 1,
+        }
+    }
+
+    const fn of(code: Option<i32>) -> Self {
+        match code {
+            Some(10) => Self::Refused,
+            Some(11) => Self::Timeout,
+            Some(12) => Self::TooLarge,
+            Some(13) => Self::Unreadable,
+            _ => Self::Exit,
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -408,12 +464,19 @@ impl Registry {
         .then_some(entry)
     }
 
-    pub async fn browse(&self, kind: &str, config: &Config, browse: &Browse) -> Option<Listing> {
-        let entry = self.discoverable(kind, config, browse)?;
-        let _slot = SLOTS.try_acquire().ok()?;
-        tokio::time::timeout(LIMIT, worker::browse(entry, config, browse))
+    pub async fn browse(
+        &self,
+        kind: &str,
+        config: &Config,
+        browse: &Browse,
+    ) -> Result<Listing, Failure> {
+        let entry = self
+            .discoverable(kind, config, browse)
+            .ok_or(Failure::Refused)?;
+        let _slot = SLOTS.try_acquire().map_err(|_| Failure::Busy)?;
+        tokio::time::timeout(browse.limit(), worker::browse(entry, config, browse))
             .await
-            .ok()?
+            .map_err(|_| Failure::Timeout)?
     }
 
     // Recheck inside the worker. An allowlist grants only individual reads,
@@ -436,22 +499,22 @@ impl Registry {
 
     /// A private node frame selects exactly one operation. A failed browse
     /// or edit must never fall back to resolving a secret.
-    pub async fn resolve_frame(&self, data: Vec<u8>) -> Option<String> {
-        let request = worker::parse(&Zeroizing::new(data))?;
+    pub async fn resolve_frame(&self, data: Vec<u8>) -> Result<String, Failure> {
+        let request = worker::parse(&Zeroizing::new(data)).ok_or(Failure::Refused)?;
         if let Some(edit) = &request.edit {
-            self.edit(&request.kind, &request.config, edit).await?;
-            return Some(worker::EDITED.to_owned());
+            self.edit(&request.kind, &request.config, edit)
+                .await
+                .ok_or(Failure::Exit)?;
+            return Ok(worker::EDITED.to_owned());
         }
         if let Some(browse) = &request.browse {
             let listing = self.browse(&request.kind, &request.config, browse).await?;
-            return serde_json::to_string(&listing).ok();
+            return serde_json::to_string(&listing).map_err(|_| Failure::Unreadable);
         }
-        self.resolve(
-            &request.kind,
-            &request.config,
-            request.reference.as_deref()?,
-        )
-        .await
+        let reference = request.reference.as_deref().ok_or(Failure::Refused)?;
+        self.resolve(&request.kind, &request.config, reference)
+            .await
+            .ok_or(Failure::Exit)
     }
 
     // Private to this crate: called by the child, never as a failure fallback.

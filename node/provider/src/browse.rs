@@ -14,7 +14,8 @@ use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use tokio::time::Instant;
 
-use super::{Config, command, component};
+use super::{Config, Failure, LIMIT, LIST_LIMIT, MAX_LIST, MAX_LOGINS, MAX_OUTPUT, MAX_VALUE};
+use super::{command, component};
 
 // Serde structs ordinarily accept positional arrays. Require named fields,
 // including inside the CLI's arrays, so no position can become a label.
@@ -66,7 +67,15 @@ pub enum Browse {
         #[serde(skip_serializing_if = "Option::is_none")]
         query: Option<String>,
     },
+    /// Every login with its sites. Only `op` has usernames, and tells them
+    /// for up to [`MAX_USERNAMES`] logins of such a list at a time.
+    AllLogins,
+    Usernames {
+        logins: Vec<String>,
+    },
 }
+
+const MAX_USERNAMES: usize = 64;
 
 // Internally tagged unit variants would otherwise silently accept extra keys.
 #[derive(Deserialize)]
@@ -81,6 +90,8 @@ struct Query {
     origin: Option<String>,
     #[serde(default, deserialize_with = "present")]
     query: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    logins: Option<Vec<String>>,
 }
 
 impl TryFrom<Object<Query>> for Browse {
@@ -93,16 +104,19 @@ impl TryFrom<Object<Query>> for Browse {
             item,
             origin,
             query,
+            logins,
         } = input;
-        let action = match (action.as_str(), vault, item, origin, query) {
-            ("test", None, None, None, None) => Self::Test,
-            ("vaults", None, None, None, None) => Self::Vaults,
-            ("items", Some(vault), None, None, None) => Self::Items { vault },
-            ("fields", Some(vault), Some(item), None, None) => Self::Fields { vault, item },
-            ("logins", None, None, Some(origin), None) => Self::Logins { origin },
-            ("other_logins", None, None, Some(origin), query) => {
+        let action = match (action.as_str(), vault, item, origin, query, logins) {
+            ("test", None, None, None, None, None) => Self::Test,
+            ("vaults", None, None, None, None, None) => Self::Vaults,
+            ("items", Some(vault), None, None, None, None) => Self::Items { vault },
+            ("fields", Some(vault), Some(item), None, None, None) => Self::Fields { vault, item },
+            ("logins", None, None, Some(origin), None, None) => Self::Logins { origin },
+            ("other_logins", None, None, Some(origin), query, None) => {
                 Self::OtherLogins { origin, query }
             }
+            ("all_logins", None, None, None, None, None) => Self::AllLogins,
+            ("usernames", None, None, None, None, Some(logins)) => Self::Usernames { logins },
             _ => return Err("invalid selection"),
         };
         action.valid().then_some(action).ok_or("invalid identifier")
@@ -137,6 +151,16 @@ fn item_id(kind: &str, id: &str) -> bool {
     }
 }
 
+/// Vault, item and version of a login in a list.
+fn locator<'a>(kind: &str, id: &'a str) -> Option<(&'a str, &'a str, NonZeroU64)> {
+    let (path, version) = id.rsplit_once('/')?;
+    let (vault, item) = path.split_once('/')?;
+    if !vault_id(kind, vault) || !item_id(kind, item) || version.starts_with(['+', '0']) {
+        return None;
+    }
+    Some((vault, item, version.parse().ok()?))
+}
+
 fn site(origin: &str) -> bool {
     origin.len() <= 512
         && origin.starts_with("https://")
@@ -167,6 +191,34 @@ impl Browse {
             Self::OtherLogins { origin, query } => {
                 site(origin) && query.as_deref().is_none_or(search)
             }
+            Self::AllLogins => true,
+            Self::Usernames { logins } => {
+                let mut seen = HashSet::new();
+                kind == "op"
+                    && (1..=MAX_USERNAMES).contains(&logins.len())
+                    && logins
+                        .iter()
+                        .all(|id| locator(kind, id).is_some() && seen.insert(id))
+            }
+        }
+    }
+
+    /// The longest that a reader may take. Whoever waits may give up sooner.
+    pub fn limit(&self) -> Duration {
+        match self {
+            Self::Test | Self::Vaults | Self::Items { .. } | Self::Fields { .. } => LIMIT,
+            Self::Logins { .. }
+            | Self::OtherLogins { .. }
+            | Self::AllLogins
+            | Self::Usernames { .. } => LIST_LIMIT,
+        }
+    }
+
+    /// The longest answer, in bytes.
+    pub fn max_reply(&self) -> usize {
+        match self {
+            Self::AllLogins => MAX_LOGINS,
+            _ => MAX_VALUE,
         }
     }
 }
@@ -175,23 +227,29 @@ impl Browse {
 #[serde(from = "Object<Rows>")]
 pub struct Listing {
     pub entries: Vec<Choice>,
+    /// Some logins could not be read and are left out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rows {
     entries: Vec<Object<Choice>>,
+    #[serde(default)]
+    partial: bool,
 }
 
 impl From<Object<Rows>> for Listing {
     fn from(Object(rows): Object<Rows>) -> Self {
         Self {
             entries: rows.entries.into_iter().map(|Object(row)| row).collect(),
+            partial: rows.partial,
         }
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Choice {
     pub id: String,
@@ -232,7 +290,13 @@ pub struct Choice {
         skip_serializing_if = "Option::is_none"
     )]
     pub website_editable: Option<bool>,
+    /// The HTTPS origins of a login's websites, never a path or a query.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<String>,
 }
+
+/// Stands for a title that is no safe name, such as an address.
+const UNTITLED: &str = "Untitled login";
 
 pub(super) fn label(text: &str) -> bool {
     text.len() <= 512
@@ -297,6 +361,7 @@ impl Choice {
             version: None,
             editable: None,
             website_editable: None,
+            sites: Vec::new(),
         }
     }
 
@@ -307,7 +372,11 @@ impl Choice {
                 provider != "op"
                     || !matches!(
                         browse,
-                        Browse::Items { .. } | Browse::Logins { .. } | Browse::OtherLogins { .. }
+                        Browse::Items { .. }
+                            | Browse::Logins { .. }
+                            | Browse::OtherLogins { .. }
+                            | Browse::AllLogins
+                            | Browse::Usernames { .. }
                     )
                     || !username(name)
             })
@@ -325,6 +394,7 @@ impl Choice {
                         Some("text" | "email" | "password" | "concealed" | "url")
                     )
             })
+            || (!self.sites.is_empty() && !self.has_sites(browse))
             || (provider == "dcli"
                 && (self.label.contains("dl://") || self.label.contains("op://")))
         {
@@ -335,15 +405,21 @@ impl Choice {
                 vault_id(provider, &self.id) && (provider != "dcli" || self.label == "Dashlane")
             }
             (Browse::Items { .. }, None, None) => item_id(provider, &self.id),
-            (Browse::Logins { .. } | Browse::OtherLogins { .. }, None, None) => {
-                let (path, version) = self.id.rsplit_once('/')?;
-                let (vault, item) = path.split_once('/')?;
-                return (vault_id(provider, vault)
-                    && item_id(provider, item)
-                    && !version.starts_with(['+', '0'])
-                    && version.parse::<NonZeroU64>().is_ok()
-                    && !self.label.contains("://"))
-                .then_some(path);
+            (
+                Browse::Logins { .. }
+                | Browse::OtherLogins { .. }
+                | Browse::AllLogins
+                | Browse::Usernames { .. },
+                None,
+                None,
+            ) => {
+                locator(provider, &self.id)?;
+                let asked = match browse {
+                    Browse::Usernames { logins } => logins.contains(&self.id),
+                    _ => true,
+                };
+                let (path, _) = self.id.rsplit_once('/')?;
+                return (asked && !self.label.contains("://")).then_some(path);
             }
             (Browse::Fields { item, .. }, Some(reference), Some(kind)) if provider == "dcli" => {
                 let (target, suffix) = dashlane_reference(reference)?;
@@ -369,9 +445,25 @@ impl Choice {
         };
         valid.then_some(&self.id)
     }
+
+    fn has_sites(&self, browse: &Browse) -> bool {
+        let mut seen = HashSet::new();
+        matches!(browse, Browse::AllLogins)
+            && self
+                .sites
+                .iter()
+                .all(|origin| site(origin) && seen.insert(origin))
+    }
 }
 
 impl Listing {
+    fn whole(entries: Vec<Choice>) -> Self {
+        Self {
+            entries,
+            partial: false,
+        }
+    }
+
     /// Revalidate the entire result against the request, including results
     /// received from a node rather than the local worker.
     pub fn valid_for(&self, kind: &str, browse: &Browse) -> bool {
@@ -391,6 +483,7 @@ impl Listing {
                 || row.username.as_ref().is_some_and(|u| u.contains(needle))
                 || row.reference.as_ref().is_some_and(|r| r.contains(needle))
                 || row.kind.as_ref().is_some_and(|k| k.contains(needle))
+                || row.sites.iter().any(|site| site.contains(needle))
         })
     }
 }
@@ -415,19 +508,30 @@ struct Website {
 }
 
 impl Website {
-    fn matches(&self, origin: &reqwest::Url) -> bool {
+    fn url(&self) -> Option<reqwest::Url> {
         // URL parsers can repair missing slashes, discard empty userinfo and
         // treat backslashes as separators. Require an unambiguous authority.
-        let Some((scheme, rest)) = self.href.split_once("://") else {
-            return false;
-        };
+        let (scheme, rest) = self.href.split_once("://")?;
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        scheme.eq_ignore_ascii_case("https")
-            && !authority.is_empty()
-            && !authority.contains(['@', '\\'])
-            && !self.href.chars().any(char::is_control)
-            && reqwest::Url::parse(&self.href)
-                .is_ok_and(|url| url.host_str() == origin.host_str() && url.port() == origin.port())
+        if !scheme.eq_ignore_ascii_case("https")
+            || authority.is_empty()
+            || authority.contains(['@', '\\'])
+            || self.href.chars().any(char::is_control)
+        {
+            return None;
+        }
+        reqwest::Url::parse(&self.href).ok()
+    }
+
+    fn matches(&self, origin: &reqwest::Url) -> bool {
+        self.url()
+            .is_some_and(|url| url.host_str() == origin.host_str() && url.port() == origin.port())
+    }
+
+    fn origin(&self) -> Option<String> {
+        self.url()
+            .map(|url| url.origin().ascii_serialization())
+            .filter(|origin| site(origin))
     }
 }
 
@@ -484,6 +588,7 @@ impl OpField {
 
 fn project(browse: &Browse, bytes: &[u8]) -> Option<(Listing, identity::Pending)> {
     let mut pending = identity::Pending::default();
+    let mut partial = false;
     let entries = match browse {
         Browse::Test | Browse::Vaults => {
             let vaults: Vec<Object<Vault>> = serde_json::from_slice(bytes).ok()?;
@@ -496,21 +601,20 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<(Listing, identity::Pending)
                 {
                     return None;
                 }
-                return Some((
-                    Listing {
-                        entries: Vec::new(),
-                    },
-                    pending,
-                ));
+                return Some((Listing::whole(Vec::new()), pending));
             }
             vaults
                 .into_iter()
                 .map(|Object(v)| Choice::named(v.id, v.name))
                 .collect()
         }
-        Browse::Items { .. } | Browse::Logins { .. } | Browse::OtherLogins { .. } => {
-            pending.inventory(browse, bytes)?
+        Browse::Items { vault } => pending.items(vault, bytes)?,
+        Browse::Logins { .. } | Browse::OtherLogins { .. } | Browse::AllLogins => {
+            let logins;
+            (logins, partial) = pending.logins(browse, bytes)?;
+            logins
         }
+        Browse::Usernames { .. } => return None,
         Browse::Fields { vault, item } => {
             let Object(details): Object<Details> = serde_json::from_slice(bytes).ok()?;
             if details.id != *item || details.vault.0.id != *vault {
@@ -530,16 +634,23 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<(Listing, identity::Pending)
             entries
         }
     };
-    let listing = Listing { entries };
+    let listing = Listing { entries, partial };
     listing
         .valid_for("op", browse)
         .then_some((listing, pending))
 }
 
-pub(super) async fn discover_op(path: &Path, config: &Config, browse: &Browse) -> Option<Listing> {
-    // The engine's own 15 s started earlier and covers every connection. Stop
+pub(super) async fn discover_op(
+    path: &Path,
+    config: &Config,
+    browse: &Browse,
+) -> Result<Listing, Failure> {
+    if let Browse::Usernames { logins } = browse {
+        return identity::usernames(path, config, logins).await;
+    }
+    // A form waits 15 s, from earlier on and for every connection. Stop
     // optional enrichment well before it, so stalled names don't lose the titles.
-    let deadline = Instant::now() + super::LIMIT - Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT - Duration::from_secs(5);
     discover_until(path, config, browse, deadline).await
 }
 
@@ -548,26 +659,30 @@ async fn discover_until(
     config: &Config,
     browse: &Browse,
     deadline: Instant,
-) -> Option<Listing> {
-    let (mut cli, scratch) = command::isolated(path)?;
-    command::op(&mut cli, scratch.path(), config.get("token")?);
+) -> Result<Listing, Failure> {
+    let (mut cli, scratch) = command::isolated(path).ok_or(Failure::Exit)?;
+    let token = config.get("token").ok_or(Failure::Refused)?;
+    command::op(&mut cli, scratch.path(), token);
+    let mut max_output = MAX_OUTPUT;
     match browse {
         Browse::Test | Browse::Vaults => cli.args(["vault", "list"]),
         Browse::Items { vault } => cli.args(["item", "list", "--vault", vault]),
-        Browse::Logins { .. } | Browse::OtherLogins { .. } => {
+        Browse::Logins { .. } | Browse::OtherLogins { .. } | Browse::AllLogins => {
+            max_output = MAX_LIST;
             cli.args(["item", "list", "--categories", "Login"])
         }
         Browse::Fields { vault, item } => cli.args(["item", "get", item, "--vault", vault]),
+        Browse::Usernames { .. } => return Err(Failure::Refused),
     }
     .arg("--format=json");
-    let bytes = command::invoke(cli, &[], false).await?;
-    let (mut listing, pending) = project(browse, &bytes)?;
+    let bytes = command::invoke(cli, &[], false, max_output).await?;
+    let (mut listing, pending) = project(browse, &bytes).ok_or(Failure::Unreadable)?;
     drop(bytes);
     if !pending.is_empty() {
         let enrich = pending.enrich(path, config, &mut listing);
         let _ = tokio::time::timeout_at(deadline, enrich).await;
     }
-    Some(listing)
+    Ok(listing)
 }
 
 #[cfg(test)]
@@ -795,13 +910,28 @@ mod tests {
             ("state", json!(null)),
             ("urls", json!([[ORIGIN]])),
             ("urls", json!([{"href":null}])),
-            ("title", json!("unsafe\nlabel")),
         ] {
             let mut row = login.clone();
             row[key] = bad;
+            let mut good = login.clone();
+            good["id"] = json!(VAULT);
+            let bytes = serde_json::to_vec(&[row, good]).expect("fixture");
+            for request in &requests {
+                let (list, _) = project(request, &bytes).expect("the other login");
+                assert!(list.partial);
+                assert_eq!(list.entries.len(), 1);
+                assert_eq!(list.entries[0].id, format!("{VAULT}/{VAULT}/7"));
+            }
+        }
+        // A title that is no safe name costs the login only its name.
+        for title in ["unsafe\nlabel", " ", "https://example.com/?key=private"] {
+            let mut row = login.clone();
+            row["title"] = json!(title);
             let bytes = serde_json::to_vec(&[row]).expect("fixture");
             for request in &requests {
-                assert!(project(request, &bytes).is_none());
+                let (list, _) = project(request, &bytes).expect("login");
+                assert!(!list.partial);
+                assert_eq!(list.entries[0].label, UNTITLED);
             }
         }
         let id = format!("{VAULT}/{ITEM}/7");
@@ -846,6 +976,70 @@ mod tests {
         ] {
             assert_eq!(accepted(entries), [false, false]);
         }
+    }
+
+    #[test]
+    fn all_logins_have_only_plain_https_origins_and_usernames_only_what_was_asked() {
+        let login = json!({
+            "id":ITEM,"vault":{"id":VAULT},"version":7,"category":"LOGIN","title":"Example",
+            "urls":[
+                {"href":"HTTPS://EXAMPLE.com:443/sign-in?key=private#secret"},
+                {"href":"https://example.com/again"},{"href":"https://user:private@example.com"},
+                {"href":"http://plain.example"},{"href":"https://example.com:8443"},{"href":"notes"}
+            ]
+        });
+        let bytes = serde_json::to_vec(&[login]).expect("fixture");
+        let (list, pending) = project(&Browse::AllLogins, &bytes).expect("logins");
+        assert!(pending.is_empty(), "their usernames are asked for apart");
+        let id = format!("{VAULT}/{ITEM}/7");
+        let row = json!({"id":id,"label":"Example","sites":[ORIGIN, "https://example.com:8443"]});
+        assert_eq!(json!(list), json!({"entries":[row]}));
+
+        let accepts = |browse: &Browse, row: &serde_json::Value| {
+            serde_json::from_value::<Listing>(json!({"entries":[row]}))
+                .is_ok_and(|list| list.valid_for("op", browse))
+        };
+        assert!(accepts(&Browse::AllLogins, &row));
+        let exact = Browse::Logins {
+            origin: ORIGIN.into(),
+        };
+        assert!(!accepts(&exact, &row), "sites belong to no other list");
+        for sites in [
+            json!([ORIGIN, ORIGIN]),
+            json!(["https://example.com/path"]),
+            json!(["http://example.com"]),
+            json!([""]),
+        ] {
+            let mut row = row.clone();
+            row["sites"] = sites;
+            assert!(!accepts(&Browse::AllLogins, &row));
+        }
+
+        let names = |logins: serde_json::Value| {
+            serde_json::from_value::<Browse>(json!({"action":"usernames","logins":logins}))
+        };
+        let asked = names(json!([id])).expect("one login");
+        assert!(!asked.valid_for("dcli"));
+        let told = json!({"id":id,"label":"Username","username":"alex"});
+        assert!(accepts(&asked, &told));
+        let mut other = told;
+        other["id"] = json!(format!("{VAULT}/{ITEM}/8"));
+        assert!(!accepts(&asked, &other));
+        let many: Vec<_> = (0..=MAX_USERNAMES)
+            .map(|n| format!("{VAULT}/{n:026}/1"))
+            .collect();
+        for logins in [
+            json!([]),
+            json!([id, id]),
+            json!([ITEM]),
+            json!([format!("{VAULT}/--help/7")]),
+            json!(many),
+            json!(null),
+        ] {
+            assert!(names(logins).is_err());
+        }
+        let all = json!({"action":"all_logins","origin":ORIGIN});
+        assert!(serde_json::from_value::<Browse>(all).is_err());
     }
 
     #[test]

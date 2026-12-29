@@ -279,6 +279,9 @@ struct Form {
     /// The browser may also submit the direct inputs it fills. Only for a
     /// service that offered it with the snapshot.
     submits: bool,
+    /// When it was asked for. Whatever says that a login is missing must
+    /// have been looked up since.
+    began: Instant,
 }
 
 /// Whether `account` is the whole account, or the whole name, in the shown
@@ -353,6 +356,7 @@ impl Form {
             account,
             item_id,
             submits: false,
+            began: Instant::now(),
         })
     }
 
@@ -469,6 +473,7 @@ impl Form {
         bound: &FormBinding,
     ) -> Result<Option<(Selection, Permission)>, Fault> {
         if !bound.compatible
+            || logins.kept
             || logins.unavailable
             || logins.entries.len() > 1
             || !can_auto(context).await?
@@ -729,6 +734,8 @@ impl OtherLogins {
 struct Picker {
     /// What was last looked for, found or not.
     query: Option<String>,
+    /// Names were still being looked up when it was answered.
+    loading: bool,
     listed: Option<OtherLogins>,
 }
 
@@ -744,6 +751,18 @@ struct Card {
 }
 
 impl Card {
+    /// This site's own live logins aren't all on the card: it opened before
+    /// they were looked up, or without an answer from every reader.
+    fn own_logins(&self) -> Own {
+        if self.form.account.is_some() {
+            Own::First
+        } else if self.logins.incomplete() {
+            Own::Too
+        } else {
+            Own::Shown
+        }
+    }
+
     /// Reject overlapping searches or an alternate approval during refresh.
     /// Cancellation and ordinary answers never wait on a provider.
     fn other_choices(&self) -> Result<tokio::sync::MutexGuard<'_, Picker>, Fault> {
@@ -1000,7 +1019,7 @@ async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
             account: form.account.as_deref(),
             item_id: form.item_id.as_deref(),
             items: Items { saved, live },
-            live_logins_unavailable: card.logins.unavailable,
+            live_logins_unavailable: card.logins.incomplete(),
         });
     }
     Ok(api::respond(StatusCode::OK, &Listing { requests }))
@@ -1018,36 +1037,48 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 struct OtherListing<'a> {
     items: Items<'a>,
     unavailable: bool,
+    /// More names are being looked up. The same search again waits for them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    loading: bool,
 }
 
-/// Logins for a card's search: with a proposed account the site's own ones
-/// first, and only if there is none those of other sites. Readers have few
-/// slots, so never ask both at once. `wanted` tells before the second lookup
+/// What a card's search does with live logins of the site itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Own {
+    /// The card already has them.
+    Shown,
+    /// With a proposed account, those of other sites count only if there are
+    /// none.
+    First,
+    Too,
+}
+
+/// Logins for a card's search. `wanted` tells before the second lookup
 /// whether anyone still waits for it.
 async fn find_logins(
     pool: &PgPool,
     nodes: &Hub,
     search: vault::Search<'_>,
-    exact_first: bool,
+    own: Own,
     wanted: impl Fn() -> Result<(), Fault>,
 ) -> Result<(Vec<Item>, vault::Logins), Fault> {
-    let mut incomplete = false;
-    let mut unnamed = false;
-    if exact_first {
-        let exact = vault::logins(pool, nodes, search).await?;
-        if !exact.entries.is_empty() {
-            return Ok((Vec::new(), exact));
+    let mut found = vault::Logins::default();
+    if own != Own::Shown {
+        found = vault::logins(pool, nodes, search).await?;
+        if own == Own::First && !found.entries.is_empty() {
+            return Ok((Vec::new(), found));
         }
-        incomplete = exact.unavailable;
-        unnamed = exact.unnamed;
         wanted()?;
     }
     let (saved, mut others) = vault::other_logins(pool, nodes, search).await?;
+    found.entries.append(&mut others.entries);
+    found.loading |= others.loading;
     // A login without its username may be the one searched for. Don't
     // claim that there is none.
-    unnamed |= others.unnamed;
-    others.unavailable |= incomplete || (unnamed && saved.is_empty() && others.entries.is_empty());
-    Ok((saved, others))
+    let unnamed = found.unnamed || others.unnamed;
+    found.unavailable |=
+        others.unavailable || (unnamed && saved.is_empty() && found.entries.is_empty());
+    Ok((saved, found))
 }
 
 /// Looks for the proposed account while the user reads the card, which opens
@@ -1057,8 +1088,9 @@ fn look_ahead(context: &Context<'_>, form: Arc<Form>) {
     let (pool, nodes) = (context.pool.clone(), context.nodes.clone());
     tokio::spawn(async move {
         if let Some(account) = &form.account {
-            let search = form.search(form.caller.device, account, Names::Known);
-            let _ = find_logins(&pool, &nodes, search, true, || Ok(())).await;
+            let names = Names::known(form.began);
+            let search = form.search(form.caller.device, account, names);
+            let _ = find_logins(&pool, &nodes, search, Own::First, || Ok(())).await;
         }
     });
 }
@@ -1078,22 +1110,30 @@ async fn other_logins(
     }
     let pending = state.events.secret_input();
     pending.find(&card.id)?;
-    // Asking for the same again means that what was found is not enough.
+    // Asking for the same again means that what was found is not enough,
+    // unless the answer said that more is on its way.
     let query = query.trim();
     let again = choices.query.as_deref() == Some(query);
+    let loading = std::mem::take(&mut choices.loading);
     choices.query = Some(query.to_owned());
-    let names = if again { Names::Fresh } else { Names::Known };
-    // A card with a proposed account opened without its own site's logins.
+    let names = match (again, loading) {
+        (false, _) => Names::known(form.began),
+        (true, true) => Names::rest(form.began),
+        (true, false) => Names::again(),
+    };
     let lookup = find_logins(
         &state.pool,
         &state.nodes,
         form.search(device, query, names),
-        form.account.is_some(),
+        card.own_logins(),
         || pending.find(&card.id).map(drop),
     );
-    let (saved, logins) = time::timeout_at(card.deadline, lookup)
+    let (saved, mut logins) = time::timeout_at(card.deadline, lookup)
         .await
         .map_err(|_| Fault::Conflict)??;
+    if let Some(listed) = choices.listed.as_ref().filter(|l| l.device == device) {
+        logins.keep_ids(&listed.live);
+    }
     // Reader I/O may outlive the turn, either device, the Vault epoch or
     // a connection grant. Never issue IDs for a stale or cancelled list.
     let live = caller.visible(&state.pool, device, &logins).await?;
@@ -1103,11 +1143,13 @@ async fn other_logins(
     let listing = OtherListing {
         items: Items { saved, live },
         unavailable: logins.unavailable,
+        loading: logins.loading,
     };
     let response = api::respond(StatusCode::OK, &listing);
     if !Arc::ptr_eq(&pending.find(&card.id)?, card) {
         return Err(Fault::Conflict);
     }
+    choices.loading = logins.loading;
     choices.listed = Some(OtherLogins {
         device,
         saved: listing
@@ -1166,10 +1208,13 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                 }
                 let form = &card.form;
                 let mut remember = None;
-                // A card with a proposed account opened without live choices.
-                // Any it has now were listed for one device, like other sites'.
+                // A live choice that the card didn't open with was listed for
+                // one device since, like other sites'.
+                let shown = |id: &str| card.logins.entries.iter().any(|l| l.item.id == id);
                 let listed = other_site.is_some()
-                    || (form.account.is_some() && item_id.as_deref().is_some_and(live_id));
+                    || item_id
+                        .as_deref()
+                        .is_some_and(|id| live_id(id) && !shown(id));
                 let decision = if listed {
                     if other_site.as_ref().is_some_and(|site| *site != form.origin)
                         || !once
@@ -1676,19 +1721,26 @@ async fn request(
     // logins. Reuse that listing if the user needs to choose an account.
     // Don't keep the user waiting to choose a proposed one, unless they
     // already trust it here.
+    // Only what may be used without asking needs the reader's own answer. On
+    // the card, kept names do, and fill in for a reader that gave none.
     let mut logins = vault::Logins::default();
+    let automatic = !choose_login && bound.compatible && can_auto(context).await?;
     if form.item_id.is_none()
-        && (form.account.is_none()
-            || (!choose_login && form.trusts_account(context, &bound).await?))
+        && (automatic || source == Source::User)
+        && (form.account.is_none() || (automatic && form.trusts_account(context, &bound).await?))
     {
-        logins = vault::logins(
-            context.pool,
-            context.nodes,
-            form.search(form.caller.device, "", Names::Fresh),
-        )
-        .await?;
-        if !choose_login {
+        let find = |names| {
+            let search = form.search(form.caller.device, "", names);
+            vault::logins(context.pool, context.nodes, search)
+        };
+        if automatic {
+            logins = find(Names::Fresh).await?;
             auto = form.automatic_login(context, &mut logins, &bound).await?;
+            if auto.is_none() && logins.unavailable && form.account.is_none() {
+                logins.fill(find(Names::at_once()).await?);
+            }
+        } else {
+            logins = find(Names::known(form.began)).await?;
         }
         // That card's live choices come only from the user's own search.
         if form.account.is_some() {

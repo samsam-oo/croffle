@@ -9,10 +9,10 @@ use serde::{Deserialize, Deserializer};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
-    Browse, Choice, DASHLANE, Listing, Object, Website, dashlane_choice, dashlane_id,
+    Browse, Choice, DASHLANE, Listing, Object, UNTITLED, Website, dashlane_choice, dashlane_id,
     dashlane_reference, label,
 };
-use crate::{Config, MANAGED_CLI_ROOT, command};
+use crate::{Config, Failure, MANAGED_CLI_ROOT, MAX_LIST, MAX_OUTPUT, command};
 
 // The vendor tries the desktop keychain even with service credentials, and
 // @napi-rs/keyring falls back to the persistent Linux kernel keyring. Block
@@ -53,21 +53,26 @@ async fn password(
     config: &Config,
     item: Option<&str>,
     otp: bool,
-) -> Option<Zeroizing<Vec<u8>>> {
-    let (mut cli, scratch) = command::isolated(path)?;
+) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    let (mut cli, scratch) = command::isolated(path).ok_or(Failure::Exit)?;
     // Managed installations pre-extract native modules on an executable
     // volume. Don't trust a shared native-module cache in /tmp.
     let cache = match path.strip_prefix(MANAGED_CLI_ROOT) {
-        Ok(relative) if relative == Path::new("dcli/package/dcli") => path.parent()?,
+        Ok(relative) if relative == Path::new("dcli/package/dcli") => {
+            path.parent().ok_or(Failure::Exit)?
+        }
         _ => scratch.path(),
     };
     cli.env("PKG_NATIVE_CACHE_PATH", cache)
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
-        .env("DASHLANE_SERVICE_DEVICE_KEYS", config.get("token")?)
+        .env(
+            "DASHLANE_SERVICE_DEVICE_KEYS",
+            config.get("token").ok_or(Failure::Refused)?,
+        )
         .arg("password");
     if let Some(id) = item {
         if !dashlane_id(id) {
-            return None;
+            return Err(Failure::Refused);
         }
         cli.arg(format!("id={id}"));
     }
@@ -76,7 +81,8 @@ async fn password(
     } else {
         cli.args(["-o", "json"]);
     }
-    command::invoke(cli, &[], false).await
+    let max_output = if item.is_some() { MAX_OUTPUT } else { MAX_LIST };
+    command::invoke(cli, &[], false, max_output).await
 }
 
 // Winston writes this specific ANSI-prefixed keychain warning to stdout.
@@ -123,13 +129,22 @@ struct Metadata<'a> {
     status: Option<&'a str>,
 }
 
+impl Metadata<'_> {
+    fn current(&self) -> bool {
+        matches!(
+            self.status,
+            None | Some("ACCOUNT_VERIFIED" | "ACCOUNT_NOT_VERIFIED")
+        )
+    }
+}
+
 fn name(title: String, url: &str) -> String {
     // Unlike the interactive dcli picker, never fall back to a URL or
     // account value. A URL-shaped title isn't a safe display name either.
     if label(&title) && !title.contains("://") && title != url {
         title
     } else {
-        "Untitled login".into()
+        UNTITLED.into()
     }
 }
 
@@ -234,12 +249,7 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<Listing> {
                 .filter_map(|Object(row)| {
                     // dcli lists current credentials only. Don't offer a
                     // login marked invalid or unknown as an alternate.
-                    if !exact
-                        && !matches!(
-                            row.status,
-                            None | Some("ACCOUNT_VERIFIED" | "ACCOUNT_NOT_VERIFIED")
-                        )
-                    {
+                    if !exact && !row.current() {
                         return None;
                     }
                     let site = Website { href: row.url };
@@ -250,20 +260,39 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<Listing> {
                 })
                 .collect()
         }
+        Browse::AllLogins => metadata()?
+            .into_iter()
+            // As an alternate, never offer a login marked invalid or unknown.
+            .filter(|Object(row)| row.current())
+            .map(|Object(row)| {
+                let site = Website { href: row.url };
+                let id = format!("{DASHLANE}/{}/{}", row.id, row.modification_datetime);
+                Choice {
+                    sites: site.origin().into_iter().collect(),
+                    ..Choice::named(id, name(row.title, &site.href))
+                }
+            })
+            .collect(),
         Browse::Fields { item, .. } => selected(item, bytes)?.choices()?,
+        // Its lists never have usernames.
+        Browse::Usernames { .. } => return None,
     };
-    let listing = Listing { entries };
+    let listing = Listing::whole(entries);
     listing.valid_for("dcli", browse).then_some(listing)
 }
 
-pub(crate) async fn discover(path: &Path, config: &Config, browse: &Browse) -> Option<Listing> {
+pub(crate) async fn discover(
+    path: &Path,
+    config: &Config,
+    browse: &Browse,
+) -> Result<Listing, Failure> {
     let item = match browse {
         Browse::Fields { item, .. } => Some(item.as_str()),
         _ => None,
     };
-    block_keyring()?;
+    block_keyring().ok_or(Failure::Exit)?;
     let bytes = password(path, config, item, false).await?;
-    project(browse, &bytes)
+    project(browse, &bytes).ok_or(Failure::Unreadable)
 }
 
 fn code(bytes: &[u8]) -> Option<String> {
@@ -279,7 +308,7 @@ pub(crate) async fn resolve(path: &Path, config: &Config, reference: &str) -> Op
     let (item, field) = dashlane_reference(reference)?;
     block_keyring()?;
     {
-        let bytes = password(path, config, Some(item), false).await?;
+        let bytes = password(path, config, Some(item), false).await.ok()?;
         let fields = selected(item, &bytes)?;
         if field != "otp" {
             return fields.value(field);
@@ -288,7 +317,7 @@ pub(crate) async fn resolve(path: &Path, config: &Config, reference: &str) -> Op
             return None;
         }
     }
-    code(&password(path, config, Some(item), true).await?)
+    code(&password(path, config, Some(item), true).await.ok()?)
 }
 
 #[cfg(test)]

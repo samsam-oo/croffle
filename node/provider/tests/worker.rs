@@ -28,6 +28,8 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         Some("--fixture-op") => unix::op_host(args.next().is_some()),
         #[cfg(unix)]
+        Some("--fixture-account") => unix::account_host(),
+        #[cfg(unix)]
         Some("--fixture-dcli") => unix::dcli_host(args.next().is_some()),
         #[cfg(unix)]
         Some("--fixture-hold") => {
@@ -41,7 +43,7 @@ fn main() -> ExitCode {
                 .env_clear()
                 .output()
                 .expect("launch without a profile");
-            assert_eq!(denied.status.code(), Some(1));
+            assert!(!denied.status.success());
             assert!(denied.stdout.is_empty() && denied.stderr.is_empty());
             #[cfg(unix)]
             unix::exercise();
@@ -59,7 +61,7 @@ mod unix {
     use std::process::{Command, ExitCode};
     use std::time::Duration;
 
-    use croffle_provider::{Browse, Config, Edit, Registry};
+    use croffle_provider::{Browse, Config, Edit, Failure, MAX_LOGINS, Registry};
     use serde_json::json;
     use tokio::io::AsyncReadExt;
     use tokio::net::UnixListener;
@@ -69,6 +71,7 @@ mod unix {
         let exe = std::env::current_exe().expect("host");
         let dir = tempfile::tempdir().expect("private directory");
         exercise_op(&exe, dir.path());
+        exercise_account(&exe, dir.path());
         if cfg!(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -248,7 +251,7 @@ esac
         if restricted {
             assert!(registry.edit("op", config, &edit).await.is_none());
             let reply = registry.resolve_frame(frame.to_string().into_bytes()).await;
-            assert!(reply.is_none());
+            assert!(reply.is_err());
             return;
         }
         for (key, extra) in [
@@ -260,7 +263,7 @@ esac
             let mut bad = frame.clone();
             bad[key] = extra;
             let reply = registry.resolve_frame(bad.to_string().into_bytes()).await;
-            assert!(reply.is_none());
+            assert!(reply.is_err());
         }
         edit.no_passkey = false;
         assert!(registry.edit("op", config, &edit).await.is_none());
@@ -272,7 +275,7 @@ esac
             .insert("password".into(), "denied-replacement-fixture".into());
         assert!(registry.edit("op", config, &edit).await.is_none());
         let reply = registry.resolve_frame(frame.to_string().into_bytes()).await;
-        assert!(reply.as_deref() == Some("edited"));
+        assert!(reply.as_deref() == Ok("edited"));
     }
 
     pub fn op_host(restricted: bool) -> ExitCode {
@@ -291,16 +294,21 @@ esac
                 let frame = json!({"kind":"op","config":config,"browse":fields}).to_string();
                 if restricted {
                     for request in [Browse::Vaults, items, fields, logins, others] {
-                        assert!(registry.browse("op", &config, &request).await.is_none());
+                        assert!(registry.browse("op", &config, &request).await.is_err());
                     }
-                    assert!(registry.resolve_frame(frame.into_bytes()).await.is_none());
-                    assert!(registry.resolve_frame(login_frame.into_bytes()).await.is_none());
+                    assert!(registry.resolve_frame(frame.into_bytes()).await.is_err());
+                    assert!(registry.resolve_frame(login_frame.into_bytes()).await.is_err());
                     assert!(registry.resolve("op", &config, "op://v/i/f").await.as_deref() == Some("manual"));
                     return;
                 }
-                for token in ["failed", "echoed", "oversized"] {
+                for (token, reason) in [
+                    ("failed", Failure::Exit),
+                    ("echoed", Failure::Unreadable),
+                    ("oversized", Failure::TooLarge),
+                ] {
                     let invalid = Config::from([("token".into(), token.into())]);
-                    assert!(registry.browse("op", &invalid, &Browse::Vaults).await.is_none());
+                    let answer = registry.browse("op", &invalid, &Browse::Vaults).await;
+                    assert!(answer.err() == Some(reason));
                 }
                 for (request, row) in [
                     (Browse::Vaults, json!({"id":VAULT,"label":"보관함 / Work"})),
@@ -310,7 +318,7 @@ esac
                     assert!(json!(listing) == json!({"entries":[row]}));
                 }
                 let echoed = Config::from([("token".into(), "echoed-login".into())]);
-                assert!(registry.browse("op", &echoed, &logins).await.is_none());
+                assert!(registry.browse("op", &echoed, &logins).await.is_err());
                 let other_frame = json!({"kind":"op","config":config,"browse":others}).to_string();
                 let expected = json!({"entries":[{"id":format!("{VAULT}/{ITEM}/17"),"label":"Équipe","username":"actual-user"}]});
                 // The fixture answers `item get` only for the one matching login.
@@ -327,6 +335,118 @@ esac
                     {"id":"add more/code","label":"인증 / OTP","kind":"otp","reference":format!("op://{VAULT}/{ITEM}/add more/code?attribute=otp")}
                 ]});
                 assert!(serde_json::from_str::<serde_json::Value>(&reply).ok() == Some(expected));
+            });
+        ExitCode::SUCCESS
+    }
+
+    /// The token says how many logins the account has. Login 7 can't be read,
+    /// and its title is an address.
+    fn exercise_account(exe: &Path, dir: &Path) {
+        let path = dir.join("op-account");
+        fs::write(&path, r#"#!/bin/sh
+set -eu
+vault=aaaaaaaaaaaaaaaaaaaaaaaaaa
+case "$*" in
+    'item list --categories Login --format=json')
+        awk -v n="$OP_SERVICE_ACCOUNT_TOKEN" -v vault="$vault" 'BEGIN {
+            printf "["
+            for (i = 0; i < n; i++) {
+                title = i == 7 ? "https://site7.example.com/?key=private" : "Example service " i
+                printf "%s{\n  \"id\": \"%026d\",\n  \"title\": \"%s\",\n  \"version\": 3,\n  \"vault\": {\n    \"id\": \"%s\",\n    \"name\": \"private vault\"\n  },\n", (i ? ",\n" : ""), i, title, vault
+                printf "  \"category\": \"LOGIN\",\n  \"last_edited_by\": \"PRIVATE00000000000000EDITOR\",\n  \"created_at\": \"2024-03-01T10:00:00Z\",\n  \"updated_at\": \"2025-03-01T10:00:00Z\",\n  \"additional_information\": \"private%d@example.com\",\n", i
+                printf "  \"urls\": [\n    {\n      \"label\": \"website\",\n      \"primary\": true,\n      \"href\": \"https://site%d.example.com/login?token=private\"\n    },\n    {\n      \"label\": \"website\",\n      \"href\": \"https://site%d.example.com:8443/account\"\n    }\n  ]\n}", i, i
+            }
+            print "]"
+        }' ;;
+    'item get - --format=json')
+        cat | tr '{' '\n' | sed -n 's/^"id":"\([0-9]*\)".*/\1/p' | while read -r id; do
+            [ "$id" != 00000000000000000000000007 ] || exit 1
+            printf '{"id":"%s","vault":{"id":"%s"},"category":"LOGIN","version":3,"fields":[{"id":"username","type":"STRING","purpose":"USERNAME","value":"user-%s"},{"id":"password","type":"CONCEALED","purpose":"PASSWORD","value":"private"}]}' "$id" "$vault" "$id"
+        done ;;
+    *) exit 1 ;;
+esac
+"#).expect("op account fixture");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("executable");
+        let output = Command::new(exe)
+            .arg("--fixture-account")
+            .env_clear()
+            .env(
+                "CROFFLE_VAULT_PROVIDERS",
+                json!([{"kind":"op","program":path}]).to_string(),
+            )
+            .output()
+            .expect("op host");
+        assert!(output.status.success(), "a large account was lost");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+
+    pub fn account_host() -> ExitCode {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(async {
+                let registry = Registry::load(true);
+                let login = |index: usize| format!("{VAULT}/{index:026}/3");
+                // 1,200 logins print about 750 KiB.
+                let account = |count: usize| Config::from([("token".into(), count.to_string())]);
+                let large = account(1200);
+                let list = registry
+                    .browse("op", &large, &Browse::AllLogins)
+                    .await
+                    .expect("logins");
+                assert!(!list.partial && list.entries.len() == 1200);
+                assert!(
+                    json!(list.entries[7])
+                        == json!({"id":login(7),"label":"Untitled login",
+                    "sites":["https://site7.example.com","https://site7.example.com:8443"]})
+                );
+                assert!(!json!(list).to_string().contains("private"));
+                let site = Browse::Logins {
+                    origin: "https://site9.example.com".into(),
+                };
+                let list = registry
+                    .browse("op", &large, &site)
+                    .await
+                    .expect("one site");
+                assert!(
+                    json!(list.entries)
+                        == json!([{"id":login(9),"label":"Example service 9",
+                    "username":format!("user-{:026}", 9)}])
+                );
+                // More than fits still answers, and says that it is cut.
+                let list = registry
+                    .browse("op", &account(9000), &Browse::AllLogins)
+                    .await
+                    .expect("cut");
+                assert!(list.partial && list.entries.len() > 4000);
+                assert!(json!(list).to_string().len() <= MAX_LOGINS);
+
+                let names = |logins: &[usize]| Browse::Usernames {
+                    logins: logins.iter().map(|index| login(*index)).collect(),
+                };
+                let list = registry
+                    .browse("op", &large, &names(&[8, 9]))
+                    .await
+                    .expect("usernames");
+                let told: Vec<_> = list
+                    .entries
+                    .iter()
+                    .map(|row| (&row.id, row.username.as_deref()))
+                    .collect();
+                let users = [8, 9].map(|index| format!("user-{index:026}"));
+                assert!(
+                    told == [
+                        (&login(8), Some(users[0].as_str())),
+                        (&login(9), Some(users[1].as_str()))
+                    ]
+                );
+                let answer = registry.browse("op", &large, &names(&[6, 7, 8])).await;
+                assert!(answer.err() == Some(Failure::Exit));
+                let absent = registry
+                    .browse("op", &large, &Browse::Usernames { logins: Vec::new() })
+                    .await;
+                assert!(absent.err() == Some(Failure::Refused));
             });
         ExitCode::SUCCESS
     }
@@ -402,23 +522,24 @@ esac
                 let otp = format!("dl://{UUID}/otp");
                 assert!(registry.resolve("dcli", &config, &password).await.as_deref() == Some("private password"));
                 assert!(registry.resolve("dcli", &config, "op://v/i/f").await.is_none());
-                assert!(registry.browse("op", &config, &items).await.is_none());
+                assert!(registry.browse("op", &config, &items).await.is_err());
                 if restricted {
                     for request in [Browse::Vaults, items, fields, logins, others] {
-                        assert!(registry.resolve_frame(frame(&request)).await.is_none());
+                        assert!(registry.resolve_frame(frame(&request)).await.is_err());
                     }
                     assert!(registry.resolve("dcli", &config, &otp).await.is_none());
                     return;
                 }
                 for token in ["dls_fixture_failed", "dls_fixture_echoed"] {
                     let invalid = Config::from([("token".into(), token.into())]);
-                    assert!(registry.browse("dcli", &invalid, &items).await.is_none());
+                    assert!(registry.browse("dcli", &invalid, &items).await.is_err());
                 }
                 for (request, expected) in [
                     (Browse::Vaults, json!([{"id":"dashlane","label":"Dashlane"}])),
                     (items, json!([{"id":UUID,"label":"Équipe"}])),
                     (logins, json!([{"id":format!("dashlane/{UUID}/17"),"label":"Équipe"}])),
                     (others, json!([{"id":format!("dashlane/{UUID}/17"),"label":"Équipe"}])),
+                    (Browse::AllLogins, json!([{"id":format!("dashlane/{UUID}/17"),"label":"Équipe","sites":["https://example.com:8443"]}])),
                     (fields, json!([
                         {"id":"username","label":"Username","kind":"text","reference":format!("dl://{UUID}/login")},
                         {"id":"password","label":"Password","kind":"password","reference":password},
@@ -429,7 +550,7 @@ esac
                     assert!(serde_json::from_str::<serde_json::Value>(&reply).ok() == Some(json!({"entries":expected})));
                 }
                 let request = json!({"kind":"dcli","config":config,"reference":otp}).to_string();
-                assert!(registry.resolve_frame(request.into_bytes()).await.as_deref() == Some("012345"));
+                assert!(registry.resolve_frame(request.into_bytes()).await.as_deref() == Ok("012345"));
             });
         ExitCode::SUCCESS
     }
