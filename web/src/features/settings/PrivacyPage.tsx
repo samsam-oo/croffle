@@ -2,7 +2,6 @@ import { useState } from "react";
 
 import { SettingsGroup, SettingsRow, SettingsSection, Switch } from "../../ui";
 import { Problem } from "./Problem";
-import { REPORT_CONTENTS } from "./TelemetryNotice";
 import type { Telemetry } from "./useTelemetry";
 
 /**
@@ -16,17 +15,15 @@ export function PrivacyPage({ telemetry }: { readonly telemetry: Telemetry }) {
   /** The choice last sent, so a failed save can be retried as it was. */
   const [attempt, setAttempt] = useState<boolean | null>(null);
 
-  let description: string;
+  let description: string | undefined;
   if (state === null) {
-    description = "Not available from this engine. Nothing is sent.";
+    description = "Not available from this engine.";
   } else if (stale === "offline") {
-    description = "Connect to the engine to change this. Nothing is sent.";
+    description = "Connect to the engine to change this.";
   } else if (stale === "failed") {
-    description = "Could not check the current choice. Nothing is sent.";
-  } else if (state.configured) {
-    description = "The choice applies to every paired device.";
-  } else {
-    description = "This engine has no report endpoint, so nothing is sent.";
+    description = "Could not check the current choice.";
+  } else if (!state.configured) {
+    description = "This engine has no report endpoint.";
   }
   const choose = (enabled: boolean) => {
     setAttempt(enabled);
@@ -34,10 +31,7 @@ export function PrivacyPage({ telemetry }: { readonly telemetry: Telemetry }) {
   };
 
   return (
-    <SettingsSection
-      title="Privacy"
-      description={`Reports go to the croffle project. ${REPORT_CONTENTS}`}
-    >
+    <SettingsSection title="Privacy">
       <SettingsGroup>
         <SettingsRow
           id="reports"

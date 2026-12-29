@@ -54,7 +54,7 @@ function DomainList({
   onChange,
 }: {
   readonly label: string;
-  readonly help: string;
+  readonly help?: string;
   readonly placeholder: string;
   readonly value: string;
   readonly disabled: boolean;
@@ -66,12 +66,14 @@ function DomainList({
       <label htmlFor={id} className="text-base font-medium">
         {label}
       </label>
-      <p id={`${id}-hint`} className="text-sm text-muted-foreground">
-        {help}
-      </p>
+      {help === undefined ? null : (
+        <p id={`${id}-hint`} className="text-sm text-muted-foreground">
+          {help}
+        </p>
+      )}
       <Textarea
         id={id}
-        aria-describedby={`${id}-hint`}
+        aria-describedby={help === undefined ? undefined : `${id}-hint`}
         rows={2}
         className="min-h-16"
         placeholder={placeholder}
@@ -204,19 +206,11 @@ function Policy({
         ) : undefined
       }
     >
-      <SettingsSection
-        id={FEDERATION_ID}
-        description={
-          <p className="px-2">
-            Other servers can keep copies of shared messages.
-          </p>
-        }
-      >
+      <SettingsSection id={FEDERATION_ID}>
         <Problem>{error}</Problem>
         <SettingsGroup>
           <SettingsRow
             label="Enable federation"
-            description="Chat with friends on other servers."
             control={
               <Switch
                 label="Enable federation"
@@ -308,7 +302,7 @@ function Policy({
               >
                 <DomainList
                   label="Allowed domains"
-                  help="One per line. Leave empty to allow all."
+                  help="One per line."
                   placeholder="friends.example.com"
                   value={draft.allowed}
                   disabled={saving}
@@ -318,7 +312,6 @@ function Policy({
                 />
                 <DomainList
                   label="Blocked domains"
-                  help="Blocks override the allowed list."
                   placeholder="blocked.example.com"
                   value={draft.blocked}
                   disabled={saving}

@@ -22,7 +22,7 @@ function failureMessage(error: unknown): string {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 409:
-        return "This bot is busy or assigned to a channel. Stop work or wait for it to finish, and resolve pending approvals. In Settings → Channels, change the answering bot or remove the connection, even if disabled. Remove outgoing webhooks for this bot.";
+        return "This bot is busy, waiting for approval or used in Settings → Channels.";
       case 400:
         return "This bot is no longer available. Refresh the bot list.";
       case 401:
@@ -30,7 +30,7 @@ function failureMessage(error: unknown): string {
         return "This device can’t delete bots. Check your pairing.";
     }
   }
-  return "Couldn’t confirm deletion. Check your connection and refresh the bot list before trying again.";
+  return "Couldn’t confirm deletion. Refresh the bot list before trying again.";
 }
 
 /** A link or search only reveals the row. Each bot gets a fresh confirmation. */
@@ -73,11 +73,7 @@ export function DeleteBot({
       <SettingsGroup>
         <SettingsRow
           label={label}
-          description={
-            online
-              ? "Removes this bot and your private chats with it on every device."
-              : "Reconnect to delete this bot."
-          }
+          description={online ? undefined : "Reconnect to delete this bot."}
           control={
             <Dialog
               open={open}
@@ -104,26 +100,8 @@ export function DeleteBot({
                   <DialogTitle className="wrap-anywhere">
                     Delete {label}?
                   </DialogTitle>
-                  <DialogDescription asChild>
-                    <div className="flex flex-col gap-2">
-                      <p>
-                        You’ll lose access to all your private chats with this
-                        bot, including archived chats and entire chats with
-                        multiple bots.
-                      </p>
-                      <p>
-                        Sharing stops. Chats with friends that include this bot
-                        close, but earlier messages stay available.
-                      </p>
-                      <p>
-                        Schedules and handoffs for this bot are canceled.
-                        Connected apps lose access to it.
-                      </p>
-                      <p>
-                        The server keeps bot and chat records. You can’t undo
-                        this.
-                      </p>
-                    </div>
+                  <DialogDescription>
+                    You’ll lose every private chat that includes this bot.
                   </DialogDescription>
                 </DialogHeader>
                 <Problem>

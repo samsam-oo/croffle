@@ -1,4 +1,3 @@
-import { isTauri } from "@tauri-apps/api/core";
 import { Check } from "lucide-react";
 
 import { keepsPreferences } from "../../preferences";
@@ -83,20 +82,8 @@ export function AppearancePage({
   readonly onChooseTheme: (theme: ThemeChoice) => void;
 }) {
   const windows = inWindowsApp() && keepsPreferences();
-  const inApp = isTauri();
-  const host = inApp ? "this app" : "this browser";
-  const remembered = !inApp || keepsPreferences();
   return (
-    <SettingsSection
-      title="Appearance"
-      description={
-        windows
-          ? "System follows Windows. Your choice is saved in this app for this server."
-          : remembered
-            ? `Your theme is saved only in ${host}.`
-            : "This app starts in Light each time it opens."
-      }
-    >
+    <SettingsSection title="Appearance">
       <SettingsGroup id="theme">
         <div
           role="group"

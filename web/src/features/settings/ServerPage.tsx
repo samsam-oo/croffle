@@ -1,4 +1,3 @@
-import { inDesktopApp } from "../../desktop";
 import { useServerSetup } from "../../server";
 import {
   Button,
@@ -20,9 +19,7 @@ export function ServerPage() {
   const { open, problem } = useServerSetup();
   return (
     <SettingsPage title="Server">
-      <SettingsSection
-        description={`This device keeps its key for this server, so you can switch back without pairing again. A different server may ask you to pair first.${inDesktopApp() ? " A node running on this computer stops before the switch." : ""}`}
-      >
+      <SettingsSection>
         <SettingsGroup>
           <SettingsRow
             id={SERVER_ID}

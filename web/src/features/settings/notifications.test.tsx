@@ -1305,7 +1305,6 @@ describe("the Windows app", () => {
       binding: BINDING,
     });
     expect(await toggle()).toBeChecked();
-    expect(screen.getByText(/taskbar badge/)).toBeVisible();
     expect(engine.registrations).toEqual([]);
   });
 });
@@ -1344,7 +1343,6 @@ describe("the Mac app", () => {
         expect(control).toBeEnabled();
       });
       expect(control).toBeChecked();
-      expect(screen.getByText(/only while croffle is running/)).toBeVisible();
       expect(engine.posted).toEqual([]);
 
       view.unmount();

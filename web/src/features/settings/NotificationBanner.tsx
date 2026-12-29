@@ -237,7 +237,7 @@ function AlertCard({
       // An answer may have arrived all the same; a reply has not.
       response.type === "reply"
         ? "Not sent. The engine did not answer in time."
-        : "The engine did not answer in time. Check the chat before you try again.",
+        : "No answer in time. Check the chat before you try again.",
       // Too late to be reported is too late to be sent.
       (inTime) =>
         sendNotificationResponse(

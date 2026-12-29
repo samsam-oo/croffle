@@ -18,7 +18,7 @@ function problemText({ platform, problem }: Notifications): string | null {
       return null;
     case "check":
       return platform === "web"
-        ? "Could not check Web Push. Make sure the engine is reachable and set up for HTTPS, then try again."
+        ? "Could not check Web Push. Make sure the engine is reachable over HTTPS."
         : "Could not check the notifications of this device.";
     case "renew":
       return "Notifications may not arrive: this device could not register again.";
@@ -28,10 +28,10 @@ function problemText({ platform, problem }: Notifications): string | null {
         : "This Mac could not show an alert. Check notifications in System Settings, then try again.";
     case "on":
       if (platform === "android") {
-        return "Could not turn on notifications. Check your connection and Google Play services, then try again.";
+        return "Could not turn on notifications. Check your connection and Google Play services.";
       }
       return platform === "web"
-        ? "Could not turn on Web Push. Check your connection and site permissions. For Safari, ask the engine operator to set CROFFLE_WEB_PUSH_SUBJECT."
+        ? "Could not turn on Web Push. Check site permissions. Safari also needs CROFFLE_WEB_PUSH_SUBJECT."
         : "Could not turn on notifications.";
     case "off":
       return "Could not turn off notifications.";
@@ -42,7 +42,7 @@ function problemText({ platform, problem }: Notifications): string | null {
         return "Allow notifications for croffle in Windows Settings → System → Notifications, then try again.";
       }
       if (platform === "web") {
-        return "Allow notifications for this site in your browser settings, then try again.";
+        return "Allow notifications for this site in your browser settings.";
       }
       if (platform === "android") {
         return "In Android Settings → Apps → croffle → Notifications, allow notifications, then try again.";
@@ -62,29 +62,8 @@ function problemText({ platform, problem }: Notifications): string | null {
   }
 }
 
-function delivery({ platform, gateway, local }: Notifications): string {
-  switch (platform) {
-    case "tab":
-      return "On HTTP, alerts appear here only while this tab is open. No system permission is needed.";
-    case "web":
-      return "Your browser’s push service delivers alerts even when this tab is closed.";
-    case "windows":
-      return "Windows shows previews and a taskbar badge while croffle is running and connected, including in the system tray. Previews can appear on the lock screen.";
-    case "mac":
-      return gateway === null || local
-        ? "This Mac can show alerts only while croffle is running. Alerts when closed need a gateway on both the app and engine."
-        : "This Mac shows local alerts while croffle is running. With a gateway, Apple also delivers alerts when the app is closed.";
-    case "android":
-      return "The notification gateway and Google deliver alerts when croffle is in the background or closed.";
-    case "ios":
-      return "The notification gateway and Apple deliver alerts while croffle is not open.";
-    case "unsupported":
-      return "Notifications aren’t available here.";
-  }
-}
-
 function deviceChoice(notifications: Notifications): {
-  readonly description: string;
+  readonly description: string | undefined;
   readonly control: ReactNode;
 } {
   const { platform, online, gateway, on, switching, problem, choose } =
@@ -93,15 +72,15 @@ function deviceChoice(notifications: Notifications): {
   if (checked === null) {
     if (online && problem === null) {
       return {
-        description: "Checking this device…",
+        description: undefined,
         control: <Badge variant="secondary">Checking</Badge>,
       };
     }
     // Whether they are on is not known, but they can be turned off anyway.
     return {
       description: online
-        ? "Not known right now. You can still turn them off."
-        : "Connect to the engine to see this. You can still turn them off.",
+        ? "Not known right now."
+        : "Connect to the engine to see this.",
       control: (
         <Button
           variant="outline"
@@ -121,12 +100,13 @@ function deviceChoice(notifications: Notifications): {
     !checked
   ) {
     return {
-      description: "This engine has no notification gateway, so none are sent.",
+      description: "This engine has no notification gateway.",
       control: <Badge variant="secondary">Not set up</Badge>,
     };
   }
   const needsConnection = !online && platform !== "tab";
-  let description = delivery(notifications);
+  let description =
+    platform === "tab" ? "Only while this tab is open." : undefined;
   if (switching !== null) {
     description = switching ? "Turning on…" : "Turning off…";
   } else if (!checked && needsConnection) {
@@ -192,10 +172,7 @@ export function NotificationsPage({
 }) {
   const { description, control } = deviceChoice(notifications);
   return (
-    <SettingsSection
-      title="Notifications"
-      description="Your Inbox keeps activity even with notifications off. Alerts stay quiet while you’re viewing your Inbox or the chat they’re about."
-    >
+    <SettingsSection title="Notifications">
       <SettingsGroup>
         <SettingsRow
           id="reply-finished"

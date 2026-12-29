@@ -50,7 +50,6 @@ export function MembersPage({
   return (
     <SettingsPage
       title="Members"
-      description="Each member has a private workspace."
       action={
         <Button
           size="sm"
