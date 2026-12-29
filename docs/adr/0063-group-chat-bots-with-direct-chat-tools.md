@@ -40,6 +40,7 @@
   0053 item 4 (typed actions in a
   group follow the policy of the bot they are addressed to). Their texts
   are not rewritten.
+- Amended in part by [0288](0288-mention-any-of-your-bots-in-any-chat.md) (proposed): a guest, a bot named in a chat it is not part of, has fewer tools than a member.
 - Completed by [0290](0290-group-chats-with-every-permission.md) (proposed): the
   permissions that later records kept to private direct chats.
 - Builds on: [0037](0037-send-during-a-reply-and-paged-history.md)

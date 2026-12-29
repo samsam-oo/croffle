@@ -46,6 +46,7 @@
   no account, model, effort, or Fast mode choice, as items 10 and 13
   here already said before 0063 brought it back. The rest of this ADR
   stands.
+- Amended in part by [0288](0288-mention-any-of-your-bots-in-any-chat.md) (proposed): a leading mention may also name a bot that is not a member.
 - Superseded in part by: [0083](0083-names-instead-of-internal-ids.md)
   (proposed; the owner directed on 2026-12-22 that the app show no
   internal IDs), only in item 10: the draft shows a name, not `@#<id>`,

@@ -36,6 +36,7 @@
   a single addressed member no longer keeps a choice either, every
   group message carrying one is refused with `invalid`, and nothing
   stands in the picker's place. The rest of this ADR stands.
+- Amended in part by [0288](0288-mention-any-of-your-bots-in-any-chat.md) (proposed), item 1: a leading mention may also name a bot that is not a member, and works in direct chats.
 - Note (2026-12-22, before the owner's direction on model choice above):
   the user asked that only the account and model
   choice stand under the message field, in existing and new chats. The
