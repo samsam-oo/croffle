@@ -26,7 +26,7 @@
 //! checks back on the request it was created in (`original_turn`, the
 //! creating turn), with the reminder text as its own note, and may continue
 //! that work with the usual permissions and approvals. In a group chat,
-//! "this bot" is the member whose turn the approval belongs to, for
+//! "this bot" is the member whose turn created or upgraded it (`bot_id`), for
 //! scheduled prompts too, not the group's lead. A reminder from
 //! before only posts its text without AI until an explicit `upgrade` in an
 //! interactive turn approves exactly its current text, next due time, zone,
@@ -61,28 +61,39 @@
 //!
 //! Device-authenticated `POST /api/schedules` ([`handle`]) lists and
 //! cancels the same schedules for any active device, so they stay
-//! manageable without a working AI account.
+//! manageable without a working AI account. The page for schedules does the
+//! rest ([`device`]): a device may also create, edit, pause, and run them.
+//! While one is paused, the answers here say so with `paused`, and an upgrade
+//! leaves it paused. An edit makes the editing device the approving one, and
+//! an upgrade under way then ends in `Conflict`. Every change here appends
+//! [`changed`].
 //! [`confirmed_prompt`] registers only the recurring prompt an active
 //! device explicitly approved on a current idea, in its bot's primary chat.
 //!
 //! A request is an object with an `op` and no unknown fields; JSON `null`
 //! counts as an omitted field.
 
+mod device;
+
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::parse;
 use crate::Fault;
 use crate::api;
 use crate::auth::Auth;
+use crate::chat::schedule::changed;
 use crate::documents::Unique;
+use crate::events;
 use crate::guard;
-use crate::http::{self, AppState};
+use crate::http::{self, AppState, MAX_SCHEDULE_BYTES};
 use crate::schedule_cron;
+
+pub(crate) use device::get;
 
 /// How the agent's `croffle` tool uses schedules.
 pub(super) const HELP: &str = "/schedule <JSON object> keeps reminders and scheduled prompts of \
@@ -101,7 +112,9 @@ Schedule; \
 keeping its text and timing, after the user's approval where the engine requires one, and \
 answers a Schedule. \
 A Schedule is {id,kind,text,at,zone,repeat,every_seconds,wake,new_chat}, at its next due local \
-time, plus cron when repeat is cron. \
+time, plus cron when repeat is cron, and paused true while the user has paused it: then no due \
+time runs until they resume it. The user sees, edits, pauses, and runs all schedules in \
+Settings > Schedules; you cannot pause or edit one. \
 Create or upgrade only when the user explicitly asked for this reminder, scheduled prompt, or \
 upgrade, with its text and time; never on your own initiative. A reminder with wake true starts \
 this bot's AI in this chat at each due time to check back on the request it was created in, \
@@ -150,7 +163,7 @@ const REPEATS: [&str; 6] = ["once", "daily", "weekdays", "weekly", "interval", "
 macro_rules! entry {
     () => {
         "s.id, s.kind, s.body, croffle.schedule_local(s.due_at, s.zone), s.zone, s.recurrence, \
-         s.every_seconds, (s.kind = 'prompt' OR s.wake), s.cron, s.new_chat"
+         s.every_seconds, (s.kind = 'prompt' OR s.wake), s.cron, s.new_chat, s.paused"
     };
 }
 
@@ -183,7 +196,8 @@ macro_rules! due {
 }
 
 /// A schedule as listed: id, kind, text, local due time, zone, repeat rule,
-/// interval, wake, cron expression, whether each run opens a chat.
+/// interval, wake, cron expression, whether each run opens a chat, whether
+/// it is paused.
 type Row = (
     i64,
     String,
@@ -194,6 +208,7 @@ type Row = (
     Option<i32>,
     bool,
     Option<String>,
+    bool,
     bool,
 );
 
@@ -325,36 +340,45 @@ pub(super) async fn execute(
 /// `POST /api/schedules` `{"session_id":n,"op":"list"|"cancel",…}`: lists
 /// or cancels the schedules of a session for an active device, with the
 /// same request fields and answers as the agent's `list` and `cancel`.
-/// `Invalid` for an unknown session.
+/// `Invalid` for an unknown session. Without `session_id`, and for `create`,
+/// it does what [`device::answer`] tells.
 pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let mut body = match api::read_json(request).await {
+    let body = match api::read_json_within(request, MAX_SCHEDULE_BYTES).await {
         Ok(Unique(Value::Object(body))) => body,
         Ok(_) => return http::fault(Fault::Invalid),
         Err(response) => return response,
     };
-    let session = body.remove("session_id").as_ref().and_then(Value::as_i64);
-    let op = body.remove("op");
-    let (Some(session), Some(op)) = (session, op.as_ref().and_then(Value::as_str)) else {
-        return http::fault(Fault::Invalid);
-    };
-    match manage(&state.pool, device, session, op, Value::Object(body)).await {
-        Ok(answer) => api::respond(StatusCode::OK, &answer),
+    let reads = matches!(
+        body.get("op").and_then(Value::as_str),
+        Some("list" | "runs")
+    );
+    match device::answer(&state.pool, device, body).await {
+        Ok(answer) => {
+            if !reads {
+                state.events.notify();
+            }
+            api::respond(StatusCode::OK, &answer)
+        }
         Err(fault) => http::fault(fault),
     }
 }
 
-/// `list` or `cancel` of [`handle`] for `device`.
-async fn manage(
+/// `list` or `cancel` of [`handle`] for `device`, as `body` asks.
+pub(super) async fn manage(
     pool: &PgPool,
     device: i64,
-    session: i64,
-    op: &str,
-    body: Value,
+    mut body: Map<String, Value>,
 ) -> Result<Value, Fault> {
+    let session = body.remove("session_id").as_ref().and_then(Value::as_i64);
+    let op = body.remove("op");
+    let (Some(session), Some(op)) = (session, op.as_ref().and_then(Value::as_str)) else {
+        return Err(Fault::Invalid);
+    };
+    let body = Value::Object(body);
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1)")
             .bind(session)
@@ -644,9 +668,11 @@ async fn insert(
         decider,
         approval,
         Some(context.turn),
+        context.bot,
         plan,
     )
     .await?;
+    events::append_in(&mut tx, decider, changed()).await?;
     tx.commit().await?;
     Ok(row)
 }
@@ -688,19 +714,21 @@ pub(in crate::ai) async fn confirmed_prompt(
         return Err(Fault::Limited);
     }
     let approval = super::preapproved(tx, session, device, None, &plan.approval_text()).await?;
-    Ok(register(tx, session, device, approval, None, &plan)
-        .await?
-        .0)
+    let row = register(tx, session, device, approval, None, bot, &plan).await?;
+    events::append_in(tx, device, changed()).await?;
+    Ok(row.0)
 }
 
 /// Insert exactly what the caller has approved under the session lock.
-/// A device-confirmed prompt has no AI turn; a tool always has one.
+/// A device-confirmed prompt has no AI turn; a tool always has one. `bot`
+/// answers it.
 async fn register(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     decider: i64,
     approval: i64,
     turn: Option<i64>,
+    bot: i64,
     plan: &Plan,
 ) -> Result<Row, Fault> {
     let first = match &plan.cron {
@@ -720,11 +748,11 @@ async fn register(
     let row: Option<Row> = sqlx::query_as(concat!(
         "WITH s AS (INSERT INTO croffle.schedules \
              (session_id, device_id, approval_id, kind, body, due_at, zone, recurrence, \
-              every_seconds, local_time, wake, original_turn, cron, new_chat) \
+              every_seconds, local_time, wake, original_turn, cron, new_chat, bot_id) \
          SELECT $4, $5, a.id, $7, $8, x.due, $2::text, $9, $10, \
              CASE WHEN $9 IN ('daily', 'weekdays', 'weekly') \
                  THEN (x.due AT TIME ZONE $2::text)::time END, \
-             true, CASE WHEN $7::text = 'reminder' THEN $11::bigint END, $13::text, $14 \
+             true, CASE WHEN $7::text = 'reminder' THEN $11::bigint END, $13::text, $14, $15 \
          FROM croffle.approvals a \
          CROSS JOIN LATERAL (SELECT coalesce(to_timestamp($12::bigint), ",
         due!("a.decided_at"),
@@ -752,6 +780,7 @@ async fn register(
     .bind(first)
     .bind(&plan.cron)
     .bind(plan.new_chat)
+    .bind(bot)
     .fetch_optional(&mut **tx)
     .await?;
     row.ok_or(Fault::Invalid)
@@ -855,7 +884,8 @@ async fn rewake(
     };
     let row: Option<Row> = sqlx::query_as(concat!(
         "WITH s AS (UPDATE croffle.schedules s \
-             SET wake = true, device_id = a.decided_by, approval_id = a.id, \
+             SET wake = true, device_id = a.decided_by, approval_id = a.id, bot_id = $14, \
+                 revision = s.revision + 1, \
                  original_turn = coalesce(s.original_turn, \
                      (SELECT o.ai_turn FROM croffle.approvals o WHERE o.id = s.approval_id)) \
          FROM croffle.approvals a \
@@ -886,9 +916,11 @@ async fn rewake(
     .bind(approval)
     .bind(context.turn)
     .bind(decider)
+    .bind(context.bot)
     .fetch_optional(&mut *tx)
     .await?;
     let row = row.ok_or(Fault::Conflict)?;
+    events::append_in(&mut tx, decider, changed()).await?;
     tx.commit().await?;
     Ok(row)
 }
@@ -974,6 +1006,7 @@ async fn cancel(
     .fetch_optional(&mut **tx)
     .await?;
     let id = id.ok_or(Fault::Invalid)?;
+    events::append_in(tx, device, changed()).await?;
     Ok(json!({"id": id, "cancelled": true}))
 }
 
@@ -1076,8 +1109,9 @@ async fn count<'e>(db: impl sqlx::PgExecutor<'e>, session: i64) -> Result<i64, F
     )
 }
 
-/// The Schedule answer of `row`, with `cron` only for a cron schedule.
-fn view((id, kind, text, at, zone, repeat, every, wake, cron, new_chat): Row) -> Value {
+/// The Schedule answer of `row`, with `cron` only for a cron schedule and
+/// `paused` only for a paused one.
+fn view((id, kind, text, at, zone, repeat, every, wake, cron, new_chat, paused): Row) -> Value {
     let mut schedule = json!({
         "id": id,
         "kind": kind,
@@ -1091,6 +1125,9 @@ fn view((id, kind, text, at, zone, repeat, every, wake, cron, new_chat): Row) ->
     });
     if let Some(cron) = cron {
         schedule["cron"] = Value::String(cron);
+    }
+    if paused {
+        schedule["paused"] = Value::Bool(true);
     }
     schedule
 }
@@ -1208,6 +1245,7 @@ mod tests {
                 true,
                 Some("*".repeat(128)),
                 false,
+                true,
             )
         };
         let one = super::super::size(&view(row())) + 1;

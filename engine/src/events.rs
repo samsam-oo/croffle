@@ -79,9 +79,10 @@ type Row = (i64, i64, String, i64, i64, i64, String, i64, i32, i64);
 /// pending approvals (`approvals_pending`, then `events_approval_requests`)
 /// of those sessions. It also includes channel-only approval request and
 /// decision events in the tail, and pending requests from hidden sessions
-/// with their session IDs projected to zero. `chat_read` events are left out:
-/// they only clear what a client counted as unread since it connected, and
-/// must not take the place of messages. An ending commits together with
+/// with their session IDs projected to zero. `chat_read` and
+/// `schedules_changed` events are left out: they only tell a client that was
+/// connected of a change, and must not take the place of messages. An ending
+/// commits together with
 /// taking its cursor out of `ai_turn` or `parallel_turns`, and a decision
 /// with leaving `pending`, so no extra event belongs to a turn or approval
 /// that the window shows closed.
@@ -92,7 +93,7 @@ const RECENT: &str = "\
             e.created_at_ms, e.image_count, e.call_id \
         FROM croffle.events e \
         LEFT JOIN croffle.sessions s ON s.id = e.session_id \
-        WHERE e.kind NOT IN ('channel', 'chat_read') AND (e.session_id = 0 OR NOT s.channel_only \
+        WHERE e.kind NOT IN ('channel', 'chat_read', 'schedules_changed') AND (e.session_id = 0 OR NOT s.channel_only \
             OR (s.channel_only AND e.kind IN ('approval_requested', 'approval_approved', 'approval_denied'))) \
         ORDER BY e.cursor DESC LIMIT $1 \
     ), edge AS ( \
@@ -245,7 +246,8 @@ impl Events {
     /// requests, so a client can stop a turn or decide an approval. A turn's
     /// assignment or most recent gallery also lets it distinguish internal
     /// work and image-only replies when the turn finishes live. Read from
-    /// one snapshot, without any `chat_read`. When the log holds more than 100
+    /// one snapshot, without any `chat_read` or `schedules_changed`. When the
+    /// log holds more than 100
     /// visible events, the last 100 returned are the window and anything
     /// before them is such an extra event; older history comes from
     /// [`Events::history`]. Continue with [`Events::visible`] from the

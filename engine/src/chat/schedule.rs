@@ -1,5 +1,5 @@
 //! Delivery of due schedules (`croffle.schedules`, migrations 0024, 0025,
-//! 0069, and 0143) and the one launcher of every automatic AI turn: the reminders
+//! 0069, 0143, and 0144) and the one launcher of every automatic AI turn: the reminders
 //! and scheduled prompts created through the AI's `/schedule` tool,
 //! the bot work of [`handoff`] (messages and delegated jobs between
 //! bots, and the report of a finished delegation), the waking notices
@@ -53,6 +53,20 @@
 //! place in line and the lease of the home chat are taken before the chat
 //! list lock, as always, and the schedule is claimed anew.
 //!
+//! A device may pause a schedule, which is then never due, and ask for one
+//! run outside its times ([`crate::ai::tools::schedule`]), also of a paused
+//! one. Such a request (`requested_at`) is taken like a due occurrence, by the
+//! same claim and under the same limits, but clears itself instead of moving
+//! or deleting the schedule. A schedule that is due and asked for runs twice,
+//! once for each: the request first, so that it is not lost with a schedule
+//! that happens once, and the occurrence on a later pass, once the first run
+//! has ended.
+//!
+//! The transaction that starts a run also stores it in
+//! `croffle.schedule_runs`, which keeps the newest [`KEPT_RUNS`] of a schedule
+//! and goes with it, and appends [`changed`]. The end of a run is read from
+//! its events and is announced only by them.
+//!
 //! All events of an item are in its session, or in the chat opened for the
 //! run, with the approving device
 //! (the requester under automatic approval) as actor:
@@ -82,11 +96,9 @@
 //!   the same with `notice` and [`notice::claim`];
 //! - an ended background command does the same with [`job::claim`].
 //!
-//! A scheduled prompt or waking reminder is answered by the bot of the
-//! turn its approval belongs to (`approvals.ai_turn`), the member that
-//! created or upgraded it in a group, only while that bot is still the
-//! chat's bot or a member of its group. Only a direct chat's schedule
-//! approved without a turn is answered by the chat's bot; any other
+//! A scheduled prompt or waking reminder is answered by the bot stored with it
+//! (`bot_id`), the one that created or upgraded it or that a device chose,
+//! only while that bot is the chat's bot or a member of its group. A
 //! schedule no bot may answer is never claimed and never runs, never
 //! falling back to a group's lead. Bot work is answered by the bot
 //! [`handoff::claim`] names, a notice by its chat's bot, and an ended
@@ -120,6 +132,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use croffle_proto::v1;
 use sqlx::{Postgres, Transaction};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
@@ -138,6 +151,8 @@ pub const POLL: Duration = Duration::from_secs(5);
 /// Most automatic AI turns (scheduled prompts, waking reminders, bot work,
 /// waking notices, and ended commands together) one engine runs at once.
 pub const MAX_RUNNING: usize = 4;
+/// Runs kept of each schedule.
+const KEPT_RUNS: i64 = 20;
 /// What the model reads before a scheduled prompt.
 pub const PROMPT_PREFIX: &str = "[Scheduled prompt] This is not a new message from the user: \
 it was scheduled earlier to run automatically at this time. Carry it out as \
@@ -146,6 +161,8 @@ turn.\n\n";
 /// What the model reads next when the prompt runs in a chat of its own.
 pub const OWN_CHAT: &str = "This chat was opened for this run: earlier messages of the original \
 chat, where the prompt was scheduled, are not in it.\n\n";
+/// What the model reads next when a device asked for the run.
+pub const BY_HAND: &str = "The user started this run by hand, outside its times.\n\n";
 /// What the model reads first when a waking reminder is due; the due time,
 /// the approved note, and the quoted original request follow.
 pub const CHECK_BACK_PREFIX: &str = "[Reminder check-back] This is not a new message from the \
@@ -283,30 +300,30 @@ impl Label {
     }
 }
 
-/// The bot that answers the scheduled prompt or waking reminder `sc` of
-/// the session `s`, approved by `a`: the bot of the turn `a` belongs to,
-/// only while it is the chat's bot or a member of its group, or the chat's
-/// bot for a direct chat's schedule approved without a turn. `NULL`
-/// otherwise: such a schedule never runs, and never falls back to a
-/// group's lead.
+/// Whether a bot may answer the scheduled prompt or waking reminder `sc` of
+/// the session `s`: its own, only while that is the chat's bot or a member of
+/// its group. Not true without one: such a schedule never runs, and never
+/// falls back to a group's lead.
 macro_rules! answering {
     () => {
-        "(CASE WHEN a.ai_turn IS NULL AND cardinality(s.members) = 0 THEN s.bot_id \
-              ELSE (SELECT t.bot_id FROM croffle.events t \
-                    WHERE t.cursor = a.ai_turn AND t.kind = 'ai_started' \
-                      AND t.session_id = s.id \
-                      AND (t.bot_id = s.bot_id OR t.bot_id = ANY (s.members))) END)"
+        "(sc.bot_id = s.bot_id OR sc.bot_id = ANY (s.members))"
     };
 }
 
-/// Whether no earlier run of the schedule `sc` is still going, for one that
-/// opens a chat for each run, wherever that run is. The runs of any other
-/// schedule share one chat and so its lease.
+/// Whether schedule `sc` is to run now: asked for by a device, or due.
+macro_rules! ready {
+    () => {
+        "(sc.requested_at IS NOT NULL OR (NOT sc.paused AND sc.due_at <= now()))"
+    };
+}
+
+/// Whether no earlier run of the schedule `sc` is still going, wherever that
+/// is: runs share one chat and so its lease only while none opens its own.
 macro_rules! alone {
     () => {
-        "(NOT sc.new_chat OR NOT EXISTS (SELECT 1 FROM croffle.events r \
+        "NOT EXISTS (SELECT 1 FROM croffle.events r \
               JOIN croffle.sessions c ON c.id = r.session_id AND c.ai_turn = r.cursor \
-              WHERE r.cursor = sc.last_turn AND c.lease_expires > now()))"
+              WHERE r.cursor = sc.last_turn AND c.lease_expires > now())"
     };
 }
 
@@ -314,19 +331,19 @@ macro_rules! alone {
 /// commands, oldest first, adding the turns it starts to `turns`; returns how
 /// many items it delivered. A scheduled prompt or waking reminder no bot may
 /// answer (`answering!`) is left alone, and so is one whose last run still
-/// goes on in a chat of its own (`alone!`).
+/// goes on (`alone!`).
 async fn sweep(chat: &Chat, channels: &Channels, turns: &mut JoinSet<()>) -> Result<usize, Fault> {
     let schedules: Vec<(i64, i64, bool, bool, i64)> = sqlx::query_as(concat!(
         "SELECT sc.id, sc.session_id, sc.kind = 'prompt' OR sc.wake, sc.new_chat, \
-                (extract(epoch FROM sc.due_at) * 1000000)::bigint \
+                (extract(epoch FROM coalesce(sc.requested_at, sc.due_at)) * 1000000)::bigint \
          FROM croffle.schedules sc JOIN croffle.sessions s ON s.id = sc.session_id \
-         JOIN croffle.approvals a ON a.id = sc.approval_id \
-         WHERE sc.due_at <= now() \
-           AND (NOT (sc.kind = 'prompt' OR sc.wake) OR ",
+         WHERE ",
+        ready!(),
+        " AND (NOT (sc.kind = 'prompt' OR sc.wake) OR ",
         answering!(),
-        " IS NOT NULL) AND ",
+        ") AND ",
         alone!(),
-        " ORDER BY sc.due_at, sc.id"
+        " ORDER BY coalesce(sc.requested_at, sc.due_at), sc.id"
     ))
     .fetch_all(&chat.pool)
     .await?;
@@ -417,30 +434,96 @@ async fn remind(chat: &Chat, id: i64, session: i64) -> Result<bool, Fault> {
     let Some(bot) = bot else {
         return Ok(false);
     };
-    let locked: Option<(String, bool)> = sqlx::query_as(
-        "SELECT body, recurrence = 'once' FROM croffle.schedules \
-         WHERE id = $1 AND session_id = $2 AND device_id = $3 \
-           AND kind = 'reminder' AND NOT wake AND due_at <= now() \
-         FOR UPDATE SKIP LOCKED",
-    )
+    let locked: Option<(String, bool, bool)> = sqlx::query_as(concat!(
+        "SELECT sc.body, sc.recurrence = 'once', sc.requested_at IS NOT NULL \
+         FROM croffle.schedules sc \
+         WHERE sc.id = $1 AND sc.session_id = $2 AND sc.device_id = $3 \
+           AND sc.kind = 'reminder' AND NOT sc.wake AND ",
+        ready!(),
+        " FOR UPDATE SKIP LOCKED",
+    ))
     .bind(id)
     .bind(session)
     .bind(device)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((body, once)) = locked else {
+    let Some((body, once, manual)) = locked else {
         return Ok(false);
     };
-    advance(&mut tx, id, once).await?;
+    if manual {
+        clear_request(&mut tx, id).await?;
+    } else {
+        advance(&mut tx, id, once).await?;
+    }
     tree::unhide(&mut tx, session, device).await?;
-    events::append_in(&mut tx, device, event("reminder", bot, session, 0, &body)).await?;
+    let note = event("reminder", bot, session, 0, &body);
+    let cause = events::append_in(&mut tx, device, note).await?.cursor;
+    record_run(&mut tx, id, device, cause, None, manual).await?;
     chat.commit(tx).await?;
     Ok(true)
 }
 
+/// Ends the request for a run of schedule `id`, whose times stay.
+async fn clear_request(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<(), Fault> {
+    sqlx::query("UPDATE croffle.schedules SET requested_at = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Stores the run of schedule `id` that began with the event `cause` and, but
+/// for a reminder without AI, answers it in `turn`, drops the runs beyond
+/// [`KEPT_RUNS`], and tells devices as `device`. A schedule that happened once
+/// is gone already and keeps none. `manual` is a run a device asked for.
+async fn record_run(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    device: i64,
+    cause: i64,
+    turn: Option<i64>,
+    manual: bool,
+) -> Result<(), Fault> {
+    sqlx::query(
+        "INSERT INTO croffle.schedule_runs (schedule_id, session_id, cursor, turn, manual) \
+         SELECT sc.id, e.session_id, e.cursor, $3, $4 \
+         FROM croffle.schedules sc, croffle.events e WHERE sc.id = $1 AND e.cursor = $2",
+    )
+    .bind(id)
+    .bind(cause)
+    .bind(turn)
+    .bind(manual)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM croffle.schedule_runs WHERE schedule_id = $1 AND id <= ( \
+             SELECT id FROM croffle.schedule_runs WHERE schedule_id = $1 \
+             ORDER BY id DESC OFFSET $2 LIMIT 1)",
+    )
+    .bind(id)
+    .bind(KEPT_RUNS)
+    .execute(&mut **tx)
+    .await?;
+    events::append_in(tx, device, changed()).await?;
+    Ok(())
+}
+
+/// The event that tells devices to read `GET /api/schedules` again: everything
+/// but its kind empty, so it shows in no chat and names no schedule.
+pub(crate) fn changed() -> v1::Event {
+    v1::Event {
+        kind: "schedules_changed".to_owned(),
+        ..v1::Event::default()
+    }
+}
+
 /// Moves schedule `id` to its next occurrence, or deletes it when `once`.
 /// Not for a cron schedule, which [`advance_cron`] moves.
-async fn advance(tx: &mut Transaction<'_, Postgres>, id: i64, once: bool) -> Result<(), Fault> {
+pub(crate) async fn advance(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    once: bool,
+) -> Result<(), Fault> {
     let advance = if once {
         "DELETE FROM croffle.schedules WHERE id = $1"
     } else {
@@ -456,7 +539,7 @@ async fn advance(tx: &mut Transaction<'_, Postgres>, id: i64, once: bool) -> Res
 /// Moves the cron schedule `id` to the first match of `cron` in `zone`
 /// strictly after `now`, in whole Unix seconds of the database clock, so
 /// matches missed meanwhile are skipped.
-async fn advance_cron(
+pub(crate) async fn advance_cron(
     tx: &mut Transaction<'_, Postgres>,
     id: i64,
     cron: &str,
@@ -589,8 +672,15 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
         Err(fault) => return Err(fault),
     };
     let mut tx = chat.pool.begin().await?;
+    let mut manual = false;
     let claimed = match job {
-        Job::Schedule { id, .. } => claim_schedule(&mut tx, *id, session, lease.token).await?,
+        Job::Schedule { id, .. } => {
+            let claimed = claim_schedule(&mut tx, *id, session, lease.token).await?;
+            claimed.map(|occurrence| {
+                manual = occurrence.manual;
+                occurrence.start
+            })
+        }
         Job::Work(pending) => claim_work(&mut tx, pending, lease.token).await?,
         Job::Notice(pending) => {
             if lock_sponsored(&mut tx, pending.device, pending.session, lease.token).await? {
@@ -609,9 +699,12 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
     if matches!(job, Job::Schedule { .. }) {
         tree::unhide(&mut tx, session, start.device).await?;
     }
-    let turn = store(&mut tx, &start, session).await?;
+    let (cause, turn) = store(&mut tx, &start, session).await?;
     match job {
-        Job::Schedule { id, .. } => mark_started(&mut tx, *id, turn).await?,
+        Job::Schedule { id, .. } => {
+            mark_started(&mut tx, *id, turn).await?;
+            record_run(&mut tx, *id, start.device, cause, Some(turn), manual).await?;
+        }
         Job::Work(pending) => handoff::mark_started(&mut tx, pending, turn).await?,
         Job::Notice(pending) => notice::mark_started(&mut tx, pending, turn).await?,
         Job::Command(pending) => job::mark_started(&mut tx, pending, turn).await?,
@@ -632,34 +725,39 @@ async fn begin_apart(chat: &Chat, id: i64, home: i64) -> Result<Apart, Fault> {
     let Some(device) = lock_approver(&mut tx, id).await? else {
         return Ok(Apart::Later);
     };
-    let Some(Occurrence { start, due, once }) =
-        claim_due(&mut tx, id, home, device, OWN_CHAT).await?
+    let Some(Occurrence {
+        start,
+        due,
+        gone,
+        manual,
+    }) = claim_due(&mut tx, id, home, device, OWN_CHAT).await?
     else {
         return Ok(Apart::Later);
     };
     let title = tree::scheduled_title(&start.text, &due);
-    // A schedule that happened once is gone already.
-    let link = (!once).then_some(id);
+    let link = (!gone).then_some(id);
     let session = tree::scheduled_chat(&mut tx, home, link, &title, device).await?;
     let (recorded, slot) = chat.queue(session)?.into_parts();
     let lease = Lease::on_created(&mut tx, &chat.pool, session, slot).await?;
-    let turn = store(&mut tx, &start, session).await?;
+    let (cause, turn) = store(&mut tx, &start, session).await?;
     mark_started(&mut tx, id, turn).await?;
+    record_run(&mut tx, id, device, cause, Some(turn), manual).await?;
     chat.commit(tx).await?;
     drop(recorded);
     Ok(Apart::Begun(Begun { start, turn, lease }))
 }
 
 /// Stores the event that `start` answers and its turn's `ai_started` in
-/// `session`, whose row and lease the caller holds; answers the turn.
+/// `session`, whose row and lease the caller holds; answers the two cursors.
 async fn store(
     tx: &mut Transaction<'_, Postgres>,
     start: &Start,
     session: i64,
-) -> Result<i64, Fault> {
+) -> Result<(i64, i64), Fault> {
     let cause = event(start.kind, start.bot, session, 0, &start.text);
     let cause = events::append_in(tx, start.device, cause).await?.cursor;
-    start_turn(tx, start.device, start.bot, session, Some(cause)).await
+    let turn = start_turn(tx, start.device, start.bot, session, Some(cause)).await?;
+    Ok((cause, turn))
 }
 
 /// Locks the device that approved schedule `id`; `None` when the schedule is
@@ -701,7 +799,8 @@ async fn lock_session(
 /// A claimed schedule: text, whether it happens once, whether it is a
 /// prompt, the turn that asked for it, its due and the current local wall
 /// time, its zone, its repeat rule, its cron expression, the current time
-/// in whole Unix seconds, and the bot that answers it.
+/// in whole Unix seconds, the bot that answers it, and whether a device asked
+/// for this run.
 type Claimed = (
     String,
     bool,
@@ -714,15 +813,18 @@ type Claimed = (
     Option<String>,
     i64,
     i64,
+    bool,
 );
 
-/// One claimed occurrence of a schedule.
+/// One claimed occurrence of a schedule, or a run a device asked for.
 struct Occurrence {
     start: Start,
-    /// When it was due, as local wall time in the schedule's zone.
+    /// When it was due, as local wall time in the schedule's zone; now for a
+    /// run a device asked for.
     due: String,
     /// Whether it was the only one, so that the schedule is gone.
-    once: bool,
+    gone: bool,
+    manual: bool,
 }
 
 /// Claims the due scheduled prompt or waking reminder `id` of `session` to
@@ -735,7 +837,7 @@ async fn claim_schedule(
     id: i64,
     session: i64,
     token: Option<i64>,
-) -> Result<Option<Start>, Fault> {
+) -> Result<Option<Occurrence>, Fault> {
     tree::lock(tx).await?;
     let Some(device) = lock_approver(tx, id).await? else {
         return Ok(None);
@@ -743,13 +845,13 @@ async fn claim_schedule(
     if !lock_session(tx, session, token).await? {
         return Ok(None);
     }
-    let claimed = claim_due(tx, id, session, device, "").await?;
-    Ok(claimed.map(|occurrence| occurrence.start))
+    claim_due(tx, id, session, device, "").await
 }
 
-/// Locks the due schedule `id` of the chat `session`, approved by `device`,
-/// and moves it to its next occurrence or deletes it. The model reads `place`
-/// before a prompt. `None` when the row is gone, no longer due, held by
+/// Locks the schedule `id` of the chat `session`, approved by `device`, that is
+/// to run now (`ready!`), and clears the request for this run or, without one,
+/// moves it to its next occurrence or deletes it. The model reads `place`
+/// before a prompt. `None` when the row is gone, no longer to run, held by
 /// another transaction, no longer one that starts a turn, or its last run
 /// still goes on (`alone!`). The caller holds the chat list lock and the
 /// device.
@@ -764,14 +866,15 @@ async fn claim_due(
         "SELECT sc.body, sc.recurrence = 'once', sc.kind = 'prompt', sc.original_turn, \
                 croffle.schedule_local(sc.due_at, sc.zone), \
                 croffle.schedule_local(now(), sc.zone), sc.zone, sc.recurrence, sc.cron, \
-                floor(extract(epoch FROM now()))::bigint, ",
-        answering!(),
-        " FROM croffle.schedules sc JOIN croffle.sessions s ON s.id = sc.session_id \
-         JOIN croffle.approvals a ON a.id = sc.approval_id \
+                floor(extract(epoch FROM now()))::bigint, sc.bot_id, \
+                sc.requested_at IS NOT NULL \
+         FROM croffle.schedules sc JOIN croffle.sessions s ON s.id = sc.session_id \
          WHERE sc.id = $1 AND sc.session_id = $2 AND sc.device_id = $3 \
-           AND (sc.kind = 'prompt' OR sc.wake) AND sc.due_at <= now() AND ",
+           AND (sc.kind = 'prompt' OR sc.wake) AND ",
+        ready!(),
+        " AND ",
         answering!(),
-        " IS NOT NULL AND ",
+        " AND ",
         alone!(),
         " FOR UPDATE OF sc SKIP LOCKED",
     ))
@@ -780,25 +883,50 @@ async fn claim_due(
     .bind(device)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((body, once, prompt, original_turn, due, now, zone, repeat, cron, epoch, bot)) =
-        locked
+    let Some((
+        body,
+        once,
+        prompt,
+        original_turn,
+        mut due,
+        now,
+        zone,
+        repeat,
+        cron,
+        epoch,
+        bot,
+        manual,
+    )) = locked
     else {
         return Ok(None);
     };
-    match &cron {
-        Some(cron) => advance_cron(tx, id, cron, &zone, epoch).await?,
-        None => advance(tx, id, once).await?,
-    }
+    let by_hand = if manual {
+        clear_request(tx, id).await?;
+        due.clone_from(&now);
+        BY_HAND
+    } else {
+        match &cron {
+            Some(cron) => advance_cron(tx, id, cron, &zone, epoch).await?,
+            None => advance(tx, id, once).await?,
+        }
+        ""
+    };
+    let gone = once && !manual;
     let repeating = if once { String::new() } else { repeating(id) };
     if prompt {
         let start = Start {
             device,
             bot,
             kind: "scheduled",
-            prompt: format!("{PROMPT_PREFIX}{place}{repeating}{body}"),
+            prompt: format!("{PROMPT_PREFIX}{by_hand}{place}{repeating}{body}"),
             text: body,
         };
-        return Ok(Some(Occurrence { start, due, once }));
+        return Ok(Some(Occurrence {
+            start,
+            due,
+            gone,
+            manual,
+        }));
     }
     let original = match original_turn {
         Some(turn) => super::original_request(tx, session, turn).await?,
@@ -809,7 +937,7 @@ async fn claim_due(
         None => repeat,
     };
     let mut prompt = format!(
-        "{CHECK_BACK_PREFIX}{repeating}Due: {due} {zone} (repeat {repeat}); now {now} {zone}.\n\n\
+        "{CHECK_BACK_PREFIX}{by_hand}{repeating}Due: {due} {zone} (repeat {repeat}); now {now} {zone}.\n\n\
          Approved note:\n{body}"
     );
     if let Some(original) = original {
@@ -823,7 +951,12 @@ async fn claim_due(
         text: body,
         prompt,
     };
-    Ok(Some(Occurrence { start, due, once }))
+    Ok(Some(Occurrence {
+        start,
+        due,
+        gone,
+        manual,
+    }))
 }
 
 /// What the model reads in a turn of the repeating schedule `id`: how to

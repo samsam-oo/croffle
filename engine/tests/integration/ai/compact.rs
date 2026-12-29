@@ -570,12 +570,13 @@ async fn lists_return_once_after_every_native_compaction() {
              (session_id, requested_by, action, state, decided_by, decided_at) \
              VALUES ($1, $2, '/schedule', 'approved', $2, now()) RETURNING id) \
          INSERT INTO croffle.schedules (session_id, device_id, approval_id, kind, body, \
-             due_at, zone, recurrence) \
+             due_at, zone, recurrence, bot_id) \
          SELECT $1, $2, id, 'prompt', 'on time', \
-             date_trunc('second', now()) - interval '1 second', 'UTC', 'once' FROM a",
+             date_trunc('second', now()) - interval '1 second', 'UTC', 'once', $3 FROM a",
     )
     .bind(env.session)
     .bind(env.device)
+    .bind(env.bot)
     .execute(&env.pool)
     .await
     .expect("add a due prompt");

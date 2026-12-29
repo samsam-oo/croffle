@@ -216,7 +216,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
 }
 
 /// Resolves the failure of the last run (`last_turn`) of the schedule
-/// `schedule`, as its next run starts, when each run has a chat of its own:
+/// `schedule`, as its next run starts, when that run had a chat of its own:
 /// no later reply in that chat would clear it, so every failed run would stay
 /// pending. The caller appends events in `tx`, which invalidates the feed.
 pub(crate) async fn supersede(
@@ -233,7 +233,7 @@ pub(crate) async fn supersede(
                  AND o.kind IN ('assistant', 'ai_failed', 'ai_cancelled') \
              ORDER BY o.cursor LIMIT 1 \
          ) e \
-         WHERE sc.id = $1 AND sc.new_chat AND e.kind = 'ai_failed' \
+         WHERE sc.id = $1 AND (sc.new_chat OR t.session_id <> sc.session_id) AND e.kind = 'ai_failed' \
          ON CONFLICT (id) DO UPDATE SET resolved = true",
     )
     .bind(schedule)

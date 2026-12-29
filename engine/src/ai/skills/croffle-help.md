@@ -41,8 +41,10 @@ selecting the bot's name at the top of its direct chat.
 - **Skills**: Profile > Skills shows each as Enabled or Disabled. Guide `skill`.
 - **Memory and documents**: Profile > Memories; what all bots know of the user
   is "About you" on Profile > About. Guide `memory`.
-- **Schedules**: no page lists them. `/schedule` shows this chat's, `/manage`
-  `schedules` another chat's. Guide `schedule`.
+- **Schedules**: Settings > Schedules lists all of them. The user creates,
+  edits, pauses, runs, and deletes them there and sees the last runs.
+  `/schedule` shows this chat's, `/manage` `schedules` another chat's. Guide
+  `schedule`.
 - **Nodes**: Settings > Nodes. **Edit access** sets the permissions (Shell,
   Files, Screen, Browser, MCP) and which bots may use the node; **Review**
   approves a new one. `nodes`, `node_scopes`. Guide `nodes`.
@@ -95,13 +97,15 @@ cause only if a read shows it; otherwise call it a possibility.
 
 1. `/schedule` `list` in the chat where it was made. Compare `at` and `zone`
    with `{"op":"now","zone":"…"}`. Without a zone it was made in UTC.
-2. Still listed with a time that has passed: it waits while its chat is busy
+2. Listed with `"paused":true`: the user paused it. They resume it in Settings >
+   Schedules, where the last runs and why one failed are shown too.
+3. Still listed with a time that has passed: it waits while its chat is busy
    and runs once when free. Missed repeats are skipped, not made up.
-3. Not listed: a single run is removed when it starts, even if it then fails,
+4. Not listed: a single run is removed when it starts, even if it then fails,
    and a failed run is not repeated. Look for its result in the chat. Otherwise
    it was cancelled, perhaps by the bot because its work was over, or the device
    it was made or approved on was unpaired.
-4. It ran but did not do the work: an action may have waited for an approval, or
+5. It ran but did not do the work: an action may have waited for an approval, or
    needed `/ask` or `/manage`, which no scheduled turn can use. An older
    reminder with `"wake":false` only posts its text.
 

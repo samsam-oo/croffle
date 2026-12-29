@@ -36,7 +36,7 @@
 //! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/models`
 //! (see [`crate::ai::catalog`]), `POST /api/ai/login`
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
-//! [`crate::chat`]), `POST /api/schedules` (see [`ai::tools::schedule`]),
+//! [`crate::chat`]), `GET`/`POST /api/schedules` (see [`ai::tools::schedule`]),
 //! `POST /api/manage` (see `ai/tools/manage.rs`),
 //! `POST /api/documents` and `POST /api/bots/profile` (see [`crate::documents`]),
 //! `GET`/`POST /api/mcp`
@@ -71,6 +71,7 @@
 //! `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
 //! `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
 //! `/api/ai/dreams`, bounded by [`MAX_IDEA_BYTES`],
+//! `/api/schedules`, bounded by [`MAX_SCHEDULE_BYTES`],
 //! `/api/nodes/{id}/scopes`, bounded by [`MAX_NODE_GRANT_BYTES`],
 //! `/api/nodes/{id}/bot-import`, bounded by [`MAX_NODE_IMPORT_BYTES`],
 //! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/notifications`
@@ -170,6 +171,9 @@ pub(crate) const MAX_NODE_IMPORT_BYTES: usize = 8 * 1024;
 pub const MAX_AI_SETTINGS_BYTES: usize = 128 * 1024;
 /// Largest `POST /api/ai/dreams` body, including an escaped skill draft.
 pub const MAX_IDEA_BYTES: usize = 64 * 1024;
+/// Largest JSON body of `/api/schedules`, in bytes: a schedule's text of 2048
+/// bytes, however it is escaped, and 1 KiB for the rest.
+pub const MAX_SCHEDULE_BYTES: usize = 6 * 2048 + 1024;
 /// Largest accepted JSON request body of `POST /api/chat/tree`, in bytes:
 /// a group chat of the most members with the longest IDs and title fits.
 pub const MAX_TREE_BYTES: usize = 4 * 1024;
@@ -299,7 +303,6 @@ const JSON_ROUTES: &[&str] = &[
     "/api/chat/compact",
     "/api/chat/context/settings",
     "/api/chat/read",
-    "/api/schedules",
     "/api/connect/consent",
 ];
 
@@ -736,7 +739,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/schedules",
-            post(account(ai::tools::schedule::handle)).fallback(method_not_allowed),
+            get(account(ai::tools::schedule::get))
+                .post(account(ai::tools::schedule::handle))
+                .fallback(method_not_allowed),
         )
         .route(
             "/api/manage",
@@ -1159,6 +1164,8 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_AI_SETTINGS_BYTES)
     } else if path == "/api/ai/dreams" {
         Some(MAX_IDEA_BYTES)
+    } else if path == "/api/schedules" {
+        Some(MAX_SCHEDULE_BYTES)
     } else if path == "/api/chat/tree" {
         Some(MAX_TREE_BYTES)
     } else if path == "/api/inbox" {
@@ -1543,6 +1550,7 @@ mod tests {
         )));
         for (path, limit) in [
             ("/api/ai/dreams", MAX_IDEA_BYTES),
+            ("/api/schedules", MAX_SCHEDULE_BYTES),
             ("/api/nodes/12/scopes", MAX_NODE_GRANT_BYTES),
             ("/api/mcp/oauth/callback", MAX_MCP_OAUTH_BYTES),
             ("/api/manage", MAX_MANAGE_BYTES),

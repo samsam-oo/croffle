@@ -237,6 +237,12 @@ async fn the_document_is_served_at_every_page_with_a_strict_policy() {
         "/settings/integrations/app_0123456789abcdef0123456789abcdef",
         "/settings/integrations/app_0123456789abcdef0123456789abcdef/access",
         "/settings/integrations/app_0123456789abcdef0123456789abcdef/edit",
+        "/settings/schedules",
+        "/settings/schedules/new",
+        "/settings/schedules/7",
+        "/settings/schedules/7/edit",
+        "/settings/schedules/bots/2",
+        "/settings/schedules/items/schedules",
     ] {
         let document = support::get(addr, page).await;
         assert_document_headers(&document);
@@ -621,6 +627,13 @@ async fn nothing_else_on_disk_or_in_the_api_falls_through_to_the_ui() {
         "/settings/integrations/0123456789abcdef0123456789abcdef",
         "/settings/integrations/app_0123456789abcdef0123456789abcdef/signin",
         "/settings/integrations/app_0123456789abcdef0123456789abcdef/edit/",
+        "/settings/schedules/0",
+        "/settings/schedules/new/edit",
+        "/settings/schedules/7/runs",
+        "/settings/schedules/bots",
+        "/settings/schedules/bots/0",
+        "/settings/schedules/bots/edit",
+        "/settings/schedules/items/theme",
         "/unknown",
     ] {
         let response = support::get(addr, target).await;

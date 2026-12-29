@@ -3,7 +3,7 @@
 use futures_util::TryStreamExt;
 use sqlx::{Postgres, Transaction};
 
-use super::{Chat, event, lifecycle, notice, tree};
+use super::{Chat, event, lifecycle, notice, schedule, tree};
 use crate::accounts::social;
 use crate::http::AppState;
 use crate::{Fault, events, settings};
@@ -31,7 +31,7 @@ pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Resul
     if answers_elsewhere(tx, bot).await? {
         return Err(Fault::Conflict);
     }
-    lifecycle::retire(tx, bot, &sessions).await?;
+    let unscheduled = lifecycle::retire(tx, bot, &sessions).await?;
     remove_chats(tx, &sessions).await?;
     notice::drop_ineligible(tx).await?;
     sqlx::query("UPDATE croffle.bot_records SET deleted_at = now() WHERE id = $1")
@@ -43,6 +43,9 @@ pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Resul
     lifecycle::grants(tx, device, bot).await?;
     events::append_in(tx, device, event("bot_profile_changed", bot, 0, 0, "")).await?;
     events::append_in(tx, device, tree::notice()).await?;
+    if unscheduled {
+        events::append_in(tx, device, schedule::changed()).await?;
+    }
     deletion.commit(bot).await?;
     state.events.notify();
     Ok(())

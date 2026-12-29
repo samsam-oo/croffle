@@ -45,7 +45,11 @@ or another bot says so.
   runs, such as every few minutes, tell them so.
 - `{"op":"list"}` shows pending schedules. Match the exact item before
   `{"op":"cancel","id":<id>}`. Cancellation stops future runs only.
-  Changing a schedule requires cancelling and creating a new one.
+  You change a schedule by cancelling it and creating a new one. The user can
+  also see, edit, pause, and run all schedules in Settings > Schedules.
+- `"paused":true` means that the user paused it there: it does not run until
+  they resume it, so never announce its `at` as the next run. You cannot resume
+  it.
 - A reminder with `"wake":false` is an older one that only posts its text,
   without you. Only if the user asks to have it check back,
   `{"op":"upgrade","id":<id>}` turns it into a waking reminder with the same

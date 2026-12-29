@@ -22,12 +22,13 @@ pub(super) async fn lock(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result
 
 /// The caller holds the bot and every affected session for update, with
 /// no running or queued turns. Never silently decide an outstanding request
-/// or transfer a channel (even a disabled one) to a different bot.
+/// or transfer a channel (even a disabled one) to a different bot. Whether
+/// schedules went with the chats, which the caller announces.
 pub(super) async fn retire(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     sessions: &[i64],
-) -> Result<(), Fault> {
+) -> Result<bool, Fault> {
     let blocked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.channel_connections \
                         WHERE config->'owner' = to_jsonb($1::bigint)) \
@@ -62,10 +63,11 @@ pub(super) async fn retire(
         return Err(Fault::Conflict);
     }
 
-    sqlx::query("DELETE FROM croffle.schedules WHERE session_id = ANY($1)")
+    let schedules = sqlx::query("DELETE FROM croffle.schedules WHERE session_id = ANY($1)")
         .bind(sessions)
         .execute(&mut **tx)
-        .await?;
+        .await?
+        .rows_affected();
     handoff::retire(tx, sessions).await?;
 
     // The next pass of `super::job` stops these on their nodes, which needs
@@ -86,7 +88,7 @@ pub(super) async fn retire(
     ] {
         sqlx::query(statement).bind(bot).execute(&mut **tx).await?;
     }
-    Ok(())
+    Ok(schedules > 0)
 }
 
 /// Remove only explicit assignments. Empty still means none; never turn it

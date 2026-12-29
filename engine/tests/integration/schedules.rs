@@ -53,6 +53,8 @@ mod notices;
 mod schedule_archive;
 #[path = "schedule_new_chat.rs"]
 mod schedule_new_chat;
+#[path = "schedule_page.rs"]
+mod schedule_page;
 
 /// Longest wait for a turn, an approval, or a fake to react.
 const WAIT: Duration = Duration::from_secs(30);
@@ -217,11 +219,14 @@ impl Env {
                  VALUES ($1, $2, $3, 'approved', $4, now(), $10) RETURNING id), \
              t AS (SELECT date_trunc('second', now()) + make_interval(secs => $7) AS due) \
              INSERT INTO croffle.schedules (session_id, device_id, approval_id, kind, body, \
-                 due_at, zone, recurrence, every_seconds, local_time) \
+                 due_at, zone, recurrence, every_seconds, local_time, bot_id) \
              SELECT $1, $4, a.id, $5, $6, t.due, 'UTC', $8, $9, \
                     CASE WHEN $8 IN ('daily', 'weekdays', 'weekly') \
-                         THEN (t.due AT TIME ZONE 'UTC')::time END \
-             FROM a, t \
+                         THEN (t.due AT TIME ZONE 'UTC')::time END, \
+                    CASE WHEN $10 IS NOT NULL \
+                             THEN (SELECT e.bot_id FROM croffle.events e WHERE e.cursor = $10) \
+                         WHEN cardinality(s.members) = 0 THEN s.bot_id END \
+             FROM a, t, croffle.sessions s WHERE s.id = $1 \
              RETURNING id, extract(epoch FROM due_at)::bigint",
         )
         .bind(self.session)

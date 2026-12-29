@@ -42,6 +42,8 @@ use sqlx::PgPool;
 use crate::Fault;
 use crate::accounts::Accounts;
 use crate::accounts::routing::ROUTE_BYTES;
+use crate::chat::schedule;
+use crate::events;
 use crate::user_agent::Client;
 
 const SECRET_BYTES: usize = 32;
@@ -630,14 +632,21 @@ impl Auth {
         .bind(device_id)
         .execute(&self.pool)
         .await?;
-        let known: bool = sqlx::query_scalar(
+        let mut tx = self.pool.begin().await?;
+        // Every part reads the rows as they were before the deletion.
+        let (known, scheduled): (bool, bool) = sqlx::query_as(
             "WITH gone AS (DELETE FROM croffle.devices WHERE id = $1 RETURNING id) \
              SELECT EXISTS (SELECT 1 FROM gone) \
-                 OR EXISTS (SELECT 1 FROM croffle.actors WHERE id = $1)",
+                 OR EXISTS (SELECT 1 FROM croffle.actors WHERE id = $1), \
+                 EXISTS (SELECT 1 FROM croffle.schedules WHERE device_id = $1)",
         )
         .bind(device_id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        if scheduled {
+            events::append_in(&mut tx, device_id, schedule::changed()).await?;
+        }
+        tx.commit().await?;
         if known { Ok(()) } else { Err(Fault::Invalid) }
     }
 

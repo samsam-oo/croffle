@@ -445,6 +445,10 @@ impl Plan {
             (Op::Local, _) => body = local::checked(body)?,
             _ => {}
         }
+        // Without a chat its route takes what only a person may ask for.
+        if op == Op::Schedules && !body.contains_key("session_id") {
+            return Err(Fault::Invalid);
+        }
         let fields = fields(op, verb, &body, credentials.is_some())?;
         if credentials.is_some() && fields.is_empty() {
             return Err(Fault::Invalid);

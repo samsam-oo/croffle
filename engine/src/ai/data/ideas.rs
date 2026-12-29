@@ -110,7 +110,6 @@ async fn apply(state: &AppState, device: i64, body: Value) -> Result<Option<i64>
     if consumed.rows_affected() == 0 {
         return Err(Fault::Conflict);
     }
-    let draft = matches!(choice, Choice::Skill { .. });
     let id = match choice {
         Choice::Later {} | Choice::Dismiss {} => {
             sqlx::query(
@@ -151,7 +150,7 @@ async fn apply(state: &AppState, device: i64, body: Value) -> Result<Option<i64>
         } => Some(documents::draft_skill(&mut tx, bot, device, &title, &summary, &content).await?),
     };
     tx.commit().await?;
-    if draft {
+    if id.is_some() {
         state.events.notify();
     }
     Ok(id)

@@ -1742,8 +1742,8 @@ either a **reminder**, whose text is a note that later wakes the bot
 there for a [check-back](#delivery) turn, or a **prompt**, whose text
 later starts a normal AI turn there or, with `new_chat`, in a
 [new chat for each run](#a-new-chat-for-each-run). Schedules are stored in
-`croffle.schedules` (migrations `0024`, `0025`, `0062`, `0069`, `0128`, and
-`0143`), active
+`croffle.schedules` (migrations `0024`, `0025`, `0062`, `0069`, `0128`,
+`0143`, and `0144`), active
 ones only: a schedule that ends or is cancelled is deleted. A schedule
 answer is `{id,kind,text,at,zone,repeat,every_seconds,wake,new_chat}`: `at` is the
 next due time as local wall time `YYYY-MM-DDTHH:MM:SS` (no offset) in
@@ -1753,7 +1753,11 @@ with `repeat` `cron` also has `cron`, its expression as given, and `wake` is
 reminder created before `0025`
 ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md)),
 which still posts its text without AI until it is upgraded. `new_chat` is
-always there, `true` only for a prompt that opens a chat for each run.
+always there, `true` only for a prompt that opens a chat for each run. While
+the user has [paused](#get-apischedules) a schedule, the answer also has
+`paused` `true`. The bot can neither pause nor edit one: that is for a paired
+device, on the page Settings > Schedules
+([ADR 0330](adr/0330-a-page-to-manage-schedules.md), proposed).
 
 | `op` | Fields | Answer |
 |---|---|---|
@@ -1818,7 +1822,7 @@ always there, `true` only for a prompt that opens a chat for each run.
   byte length. One transaction then checks the turn and both devices
   and that the row still has the text, zone, due time, repeat,
   interval, approval, and approving device that were shown (else
-  `conflict`, unchanged), sets `wake` `true`, makes the upgrade's
+  `conflict`, unchanged, so also after an edit from a device), sets `wake` `true`, makes the upgrade's
   approval and deciding device the schedule's, and sets
   `original_turn`, unless already set, to the original approval's
   turn. A prompt, a reminder that already wakes, or an ID that is not
@@ -1903,7 +1907,7 @@ ask the bot to cancel it.
 With `repeat` `cron` a schedule runs at every time that matches a cron
 expression ([ADR 0120](adr/0120-cron-expressions-for-schedules.md),
 proposed). It runs the bot in this chat like any other reminder or prompt.
-It never runs a shell command, and there is no page for it in the app: ask
+It never runs a shell command, and the app has no form for it: ask
 the bot, for example "every Monday, Wednesday, and Friday at 9, summarize my
 open tasks".
 
@@ -1996,7 +2000,10 @@ transaction that locks the
 row (other processes skip it), checks that the approving device is
 still active, moves the due time to the next occurrence or deletes the
 row, and appends the events, so it is delivered at most once; if the
-engine stops right after, that occurrence is lost, not repeated.
+engine stops right after, that occurrence is lost, not repeated. The bot that
+answers is stored with the schedule: the one that created or upgraded it, or
+that a device chose. It answers only while it is of the chat; a schedule without
+such a bot never runs.
 
 - A **reminder** created before migration `0025` (`wake` `false`)
   appends one `reminder` event with the text, whatever the chat is
@@ -2039,6 +2046,22 @@ engine stops right after, that occurrence is lost, not repeated.
   occurrence strictly after now, counted from the original first due
   time or, with `cron`, the next match of the expression: missed
   repetitions are skipped, not replayed, and do not drift.
+- **Paused.** A paused schedule is never due and keeps its time. Resuming it
+  moves that to the first occurrence after now, so what it missed is skipped. A
+  schedule that runs once and whose time has passed can't be resumed.
+- **Run now.** A run that a device asks for is taken like a due occurrence,
+  with the same waiting, limits, chat and events, also while the schedule is
+  paused. The rule and the next due time stay, also for a schedule that runs
+  once. The model is told that the user started it by hand. When a schedule is
+  both due and asked for, it runs twice, once for each: first the run asked for,
+  then, on a later pass and after that run has ended, the one that was due.
+- **One run at a time.** The next run of a schedule waits while its last one
+  goes on, in whichever chat.
+- **Runs.** The transaction that starts a run records it in
+  `croffle.schedule_runs` (migration `0144`): the chat, the first event and the
+  turn, whether it was asked for, and the time, but no text. The newest 20 of a
+  schedule are kept and go with it, so nothing is left of one that has run once.
+  How a run ended is read from its turn's events.
 - **Archived chats.** Archiving a chat doesn't stop its schedules. When one
   runs in it, the same transaction brings the chat back into the list, announced by
   a `chat_tree` event; from an archived folder it moves to the top level and
@@ -2050,19 +2073,81 @@ engine stops right after, that occurrence is lost, not repeated.
   stays in the chat; a finished reply to a scheduled prompt can still
   [notify you](../README.md#notifications-optional) like any other reply.
 
+#### `GET /api/schedules`
+
+What the page Settings > Schedules shows
+([ADR 0330](adr/0330-a-page-to-manage-schedules.md), proposed). An active
+paired device (a node key gets `403`) gets every schedule of its account as
+`{"schedules":[S]}`, the soonest first and paused ones last. S is
+`{"id","kind","text","at","zone","repeat","every_seconds","cron"?,"wake","new_chat","bot_id","session_id","channel"?,"due_at_ms","paused","requested","revision","last_run"}`:
+
+- the first fields are those of the tool's answer, `every_seconds` being
+  `null` and `cron` absent where they don't apply;
+- `bot_id` is the bot that answers and `session_id` the home chat. In a chat
+  that only holds a channel's conversation, which is in no list, `channel` is
+  `{"provider","name"}` of its connection: the platform and the name you gave
+  it, never a message, a sender or a room. Once the connection is removed,
+  `provider` is `unknown`;
+- `due_at_ms` is `at` as an instant. That of a paused schedule may have passed;
+- `requested`: a run was asked for and has not started. `revision` rises with
+  every edit;
+- `last_run` is `null` or a run
+  `{"id","at_ms","session_id","cursor","outcome","fault"?,"manual"}`: when it
+  started, the chat it ran in, its first event, and whether it was asked for.
+  `outcome` is `running`, `waiting` (for an approval), `done`, `stopped`, or
+  `failed` with the code in `fault`, such as `interrupted` after a restart. A
+  reminder without AI is `done` at once.
+
+An event `schedules_changed` (bot and session 0, no text) commits with every
+change of this list: a schedule created, edited, paused, resumed or cancelled,
+by a bot or a device, a run asked for or started, and a device revoked or a bot
+deleted that had schedules. The end of a run has none; its chat's own events
+tell it. A fresh connection doesn't get earlier ones, so read the list again
+after connecting.
+
 #### `POST /api/schedules`
 
-To check or stop schedules without the AI, an active device sends
-`{"session_id","op":"list","limit"?,"offset"?}` or
-`{"session_id","op":"cancel","id"}` with `Authorization: Bearer <key>`
-(a node key gets `403`), under the JSON and `Origin` rules of
-`POST /api/documents` with a 1 KiB body limit. Answers have the tool's
-shapes, `wake` and `new_chat` included, and in a chat that a repeating
-schedule opened they cover that schedule too; an unknown `session_id` or
-field is `invalid`
-(`400`), and the other faults map to their usual status codes. There is
-no `create` or `upgrade` here. Use `/schedule create` in chat. A paired
-device can also confirm a recurring prompt from a [Dream idea](#ideas).
+Works without the AI, for an active device (a node key gets `403`), under the
+JSON and `Origin` rules of `POST /api/documents` with a 13 KiB body limit,
+which fits any 2048-byte text however it is escaped.
+
+| Body | Answer |
+|---|---|
+| `{"op":"create","bot_id","session_id","text","timing","new_chat"}` | S, always a prompt. The bot is the chat's own or a member of its group |
+| `{"op":"update","id","revision","text"?,"timing"?,"new_chat"?}` | S. What is left out stays, so without `timing` the rule and the next due time too. Kind, bot and home chat never change |
+| `{"op":"pause","id"}`, `{"op":"resume","id"}` | S |
+| `{"op":"run","id"}` | S with `requested` `true`. Asking again before it has started changes nothing |
+| `{"op":"cancel","id"}` | `{"id","cancelled":true}` |
+| `{"op":"runs","id"}` | `{"runs":[…]}`, the newest 20 at most, newest first |
+| `{"session_id","op":"list","limit"?,"offset"?}`, `{"session_id","op":"cancel","id"}` | As the tool in that chat, also for a schedule that [opened it](#a-new-chat-for-each-run) |
+
+`timing` is one of these. The engine works out the first run: the first match
+after now, tomorrow for a time that has passed today.
+
+- `{"repeat":"once","at":"YYYY-MM-DDTHH:MM:SS","zone"}`
+- `{"repeat":"daily","time":"HH:MM","zone"}`, or `weekdays`
+- `{"repeat":"weekly","weekday","time":"HH:MM","zone"}`, 1 being Monday and 7
+  Sunday
+
+Intervals and cron expressions come only from the bot; an edit without `timing`
+keeps them. Zones and times that do not exist follow the
+[rules of the tool](#agent-tool-schedule).
+
+- **Approval.** `create` and `update` are the approval themselves, whatever the
+  bot's "Schedules" setting. The same transaction stores an approved
+  `croffle.approvals` row that names the exact text, next time, zone, rule and
+  place, with the device as requester and decider. The schedule then belongs to
+  that device and goes when it is revoked, also when another device approved it
+  before. The other operations need no new approval.
+- **Errors.** `400` for anything malformed, a time that has passed, `new_chat`
+  for a reminder, and an unknown schedule, chat or bot; `403` for `create` in
+  the chat of a channel or connected app, and for `new_chat` there; `409` when
+  `revision` is no longer the current one, and for resuming a schedule that runs
+  once and has passed; `429` for a chat that already has 64 schedules.
+
+There is no `upgrade` here, and [`/manage`](#agent-tool-manage) reaches only the
+two forms with `session_id`. A paired device can also confirm a recurring
+prompt from a [Dream idea](#ideas).
 
 ### Agent tool `/friends`
 

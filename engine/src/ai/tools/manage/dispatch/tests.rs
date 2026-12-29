@@ -41,7 +41,14 @@ fn only_complete_requests_of_known_operations_pass() {
         json!({"op": "mcp_node"}),
         json!({"op": "chat", "body": {"op": "delete", "id": 1}}),
         json!({"op": "login", "body": {"account_id": 1}}),
+        // Creating, changing, and running schedules is for people alone.
         json!({"op": "schedules", "body": {"op": "create", "session_id": 1}}),
+        json!({"op": "schedules", "body": {"op": "update", "id": 1, "revision": 1}}),
+        json!({"op": "schedules", "body": {"op": "pause", "id": 1}}),
+        json!({"op": "schedules", "body": {"op": "resume", "id": 1}}),
+        json!({"op": "schedules", "body": {"op": "run", "session_id": 1, "id": 1}}),
+        json!({"op": "schedules", "body": {"op": "runs", "id": 1}}),
+        json!({"op": "schedules", "body": {"op": "cancel", "id": 1}}),
         // Connected apps have no profile or notes of their own to change.
         json!({"op": "connected_apps", "body": {"op": "profile", "bot_id": 1, "name": "A",
             "description": "", "capabilities": []}}),

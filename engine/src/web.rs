@@ -67,7 +67,7 @@ pub const MAX_ASSETS: usize = 1024;
 /// Routes of the document. The app reads the page from the address, so a
 /// reload or a copied link needs the document there too. A parameter matches
 /// any segment; [`WebAssets::page`] checks its shape.
-pub(crate) const PAGE_ROUTES: [&str; 29] = [
+pub(crate) const PAGE_ROUTES: [&str; 32] = [
     "/",
     "/chats",
     NEW_CHAT,
@@ -97,6 +97,9 @@ pub(crate) const PAGE_ROUTES: [&str; 29] = [
     "/settings/mcp/{server}/{view}",
     "/settings/integrations/{app}",
     "/settings/integrations/{app}/{view}",
+    "/settings/schedules/{schedule}",
+    "/settings/schedules/{schedule}/edit",
+    "/settings/schedules/bots/{bot}",
 ];
 
 /// Address of a new chat, the only page that takes a query.
@@ -137,6 +140,7 @@ const SEARCH_ITEMS: &[(&str, &str)] = &[
     ("vault", "vault-providers"),
     ("vault", "vault-trusted-sites"),
     ("vault", "vault-activity"),
+    ("schedules", "schedules"),
     ("channels", "channels"),
     ("notifications", "reply-finished"),
     ("helper-model", "helper-model"),
@@ -507,8 +511,12 @@ fn is_settings_item(section: &str, item: &str) -> bool {
                     None | Some("answers" | "access" | "bots" | "setup" | "events")
                 )
         }
-        ("ai-accounts" | "mcp", "new") => view.is_none(),
-        ("ai-accounts", _) => is_decimal(id, MAX_PAGE_ID) && matches!(view, None | Some("edit")),
+        ("ai-accounts" | "mcp" | "schedules", "new") => view.is_none(),
+        // The list, of one bot alone.
+        ("schedules", "bots") => view.is_some_and(|bot| is_decimal(bot, MAX_PAGE_ID)),
+        ("ai-accounts" | "schedules", _) => {
+            is_decimal(id, MAX_PAGE_ID) && matches!(view, None | Some("edit"))
+        }
         ("nodes", _) => is_decimal(id, MAX_PAGE_ID) && matches!(view, None | Some("scopes")),
         ("devices", _) => is_decimal(id, MAX_PAGE_ID) && view.is_none(),
         ("bot-settings", _) => {
