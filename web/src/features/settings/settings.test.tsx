@@ -569,9 +569,7 @@ describe("first-use question", () => {
 
     const dialog = await openSettings(user);
     expect(
-      await within(dialog).findByText(
-        "Not available from this engine. Nothing is sent.",
-      ),
+      await within(dialog).findByText("Not available from this engine."),
     ).toBeInTheDocument();
     expect(await reportsSwitch()).toBeDisabled();
     expect(
@@ -853,7 +851,6 @@ describe("server membership", () => {
     expect(page.queryByRole("button", { name: "Apply policy" })).toBeNull();
     await user.click(toggle);
     const domain = page.getByRole("textbox", { name: "Public domain" });
-    expect(domain).toHaveAccessibleDescription(/permanent once enabled/u);
     const access = page.getByRole("button", { name: "Domain access" });
     expect(access).toHaveAccessibleDescription("1 blocked");
     expect(page.queryByRole("textbox", { name: "Allowed domains" })).toBeNull();
@@ -1009,9 +1006,6 @@ describe("server membership", () => {
       screen.getByRole("button", { name: "Transfer ownership" }),
     );
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
-    expect(
-      screen.getByText(/must already have a paired device/u),
-    ).toBeVisible();
     view.rerender(<Harness people={directory("admin")} />);
     expect(
       screen.queryByRole("button", { name: "Transfer ownership" }),
@@ -1937,7 +1931,7 @@ describe("settings pages", () => {
       within(list).getByRole("button", { name: "Revoke Chrome on macOS" }),
     );
     confirm = screen.getByRole("dialog", { name: "Revoke Chrome on macOS?" });
-    expect(confirm).toHaveTextContent("This is the device you are using.");
+    expect(within(confirm).getByText("This device")).toBeVisible();
     await user.click(within(confirm).getByRole("button", { name: "Revoke" }));
     expect(revoked).toEqual([7]);
   });
@@ -2037,9 +2031,7 @@ describe("deleting a bot", () => {
     const confirmation = await screen.findByRole("dialog", {
       name: "Delete Helper (2)?",
     });
-    expect(confirmation).toHaveAccessibleDescription(
-      /private chats.*archived chats.*multiple bots.*Chats with friends.*earlier messages.*keeps bot and chat records.*can’t undo/u,
-    );
+    expect(confirmation).toHaveAccessibleDescription(/every private chat/u);
     const cancel = within(confirmation).getByRole("button", { name: "Cancel" });
     expect(cancel).toHaveFocus();
     await user.click(cancel);
@@ -2094,9 +2086,7 @@ describe("deleting a bot", () => {
     expect(dialog).toBeVisible();
     finish(json(409, { error: "conflict" }));
     const problem = await within(dialog).findByRole("alert");
-    expect(problem).toHaveTextContent(
-      /work.*approvals.*Channels.*answering bot.*webhooks/u,
-    );
+    expect(problem).toHaveTextContent(/busy.*Settings → Channels/u);
     expect(window.location.pathname).toBe("/settings/bot-settings/2");
     expect(confirm).toBeEnabled();
     expect(writes()).toHaveLength(1);

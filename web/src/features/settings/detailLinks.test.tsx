@@ -1040,7 +1040,10 @@ describe.each([
       ).toHaveAttribute("aria-pressed", "true");
       expect(address()).toBe(`${list}/${next}`);
 
-      // Escape closes the dialog, not Settings below it.
+      // Escape closes the dialog, not Settings below it, once it has the focus.
+      await waitFor(() => {
+        expect(screen.getByRole("dialog", { name })).toHaveFocus();
+      });
       await user.keyboard("{Escape}");
       await expectList();
       expect(engine.changes).toEqual([]);

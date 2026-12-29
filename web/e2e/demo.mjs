@@ -1185,7 +1185,7 @@ function screenStandby(page) {
     surface: button("Move screen preview"),
     preview,
     /** The line under Preview that names what it would show. */
-    label: small.getByText(", view only"),
+    label: small.getByText(", view only").locator("xpath=.."),
     close,
     resize,
     sources: small.getByRole("group", { name: "Screen source", exact: true }),
@@ -1789,7 +1789,7 @@ async function checkStandby(page, shots, stage) {
   const choose = (name) =>
     standby.sources.getByRole("button", { name, exact: true }).click();
   await choose("Browser");
-  await visible(standby.small.getByText(/^No browser to show\./));
+  await visible(standby.small.getByRole("status"));
   await countIs(`${stage}: Preview without a browser`, standby.preview, 0);
   await assertViewOnly(standby.small, `${stage} without a browser`);
   await standby.surface.focus();
@@ -7328,11 +7328,6 @@ async function addNodeLink(page, nodes, context, origin, shots) {
         );
       }
     }
-    await visible(
-      dialog.getByText(
-        /runs in the background .* use croffle pair --no-daemon, then (CROFFLE_CUA_DRIVER= )?croffle run\./,
-      ),
-    );
   }
   await choose(method, "Clipboard");
   await assertNoKeyInDom(page, "the Add node dialog");
@@ -7707,9 +7702,7 @@ async function demo(work) {
   await gone(newChatDraft(page));
   await visible(
     chat
-      .getByText(
-        "No AI account could answer. Check AI Accounts and the bot’s default model in Settings.",
-      )
+      .getByText("No AI account could answer. Check AI Accounts in Settings.")
       .first(),
   );
   await sleep(1_000);

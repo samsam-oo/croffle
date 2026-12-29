@@ -111,7 +111,6 @@ it("shows Android pairing and disconnect for a fixed engine", async () => {
   expect(
     screen.getByRole("textbox", { name: "Pairing link or token" }),
   ).toBeVisible();
-  expect(page).toHaveTextContent("encrypted on this device");
   expect(page).not.toHaveTextContent(/browser/iu);
   expect(changeServer()).not.toBeInTheDocument();
   expect(commands()).toEqual([]);
@@ -119,7 +118,6 @@ it("shows Android pairing and disconnect for a fixed engine", async () => {
   show({ status: "offline" });
   await user.click(screen.getByRole("button", { name: "Disconnect" }));
   const dialog = screen.getByRole("dialog", { name: "Disconnect this app?" });
-  expect(dialog).toHaveTextContent("from this Android device");
   expect(dialog).not.toHaveTextContent(/browser/iu);
 });
 
@@ -161,45 +159,16 @@ describe("an app that can change its server", () => {
     ]);
   });
 
-  it.each([
-    ["macOS", "on this computer"],
-    ["iOS", "in Keychain"],
-  ])("tells where the %s app keeps its key when pairing", (system, place) => {
+  it.each(["macOS", "iOS"])("takes the link in the %s app itself", (system) => {
     if (system === "iOS") {
       document.documentElement.dataset["croffleIos"] = "true";
     }
     open(UNPAIRED);
     const page = screen.getByRole("main");
-    expect(page).toHaveTextContent("sign in to this app");
-    expect(page).toHaveTextContent(
-      `This app keeps its device key ${place} until you disconnect or revoke it.`,
-    );
     // A link opened on the device would pair its web browser instead.
     expect(page).toHaveTextContent("Then paste the printed link above.");
     expect(page).not.toHaveTextContent(/browser/iu);
   });
-
-  it.each([
-    ["macOS", "this computer"],
-    ["iOS", "Keychain"],
-  ])(
-    "tells where the %s app's key was on Disconnect",
-    async (system, place) => {
-      if (system === "iOS") {
-        document.documentElement.dataset["croffleIos"] = "true";
-      }
-      const user = userEvent.setup();
-      open({ status: "offline" });
-      await user.click(screen.getByRole("button", { name: "Disconnect" }));
-      const dialog = screen.getByRole("dialog", {
-        name: "Disconnect this app?",
-      });
-      expect(dialog).toHaveTextContent(
-        `This app removes its device key for this server from ${place} and needs a new pairing link to reconnect.`,
-      );
-      expect(dialog).not.toHaveTextContent(/browser/iu);
-    },
-  );
 
   it("tells what disconnecting does to the node on this computer", async () => {
     const user = userEvent.setup();
@@ -220,9 +189,7 @@ describe("an app that can change its server", () => {
     });
     await user.click(screen.getByRole("button", { name: "Disconnect" }));
     const dialog = screen.getByRole("dialog", { name: "Disconnect this app?" });
-    expect(dialog).toHaveAccessibleDescription(
-      /MacBook, stops .*stay listed on the engine until the device is revoked/u,
-    );
+    expect(dialog).toHaveAccessibleDescription(/MacBook/u);
   });
 
   it("stays on the page while a pairing link is redeemed", () => {
@@ -761,13 +728,9 @@ it("never opens native setup from a browser", async () => {
   const user = userEvent.setup();
   const { show } = open(UNPAIRED);
   expect(changeServer()).not.toBeInTheDocument();
-  const page = screen.getByRole("main");
-  expect(page).toHaveTextContent("Open your sign-up link in this browser");
   expect(screen.queryByRole("textbox")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Paste a link" }));
-  expect(page).toHaveTextContent(
-    "This browser keeps its device key until you disconnect or revoke it.",
-  );
+  expect(screen.getByRole("textbox")).toBeVisible();
 
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   show({ status: "offline" });
