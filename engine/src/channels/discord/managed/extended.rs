@@ -399,15 +399,16 @@ mod tests {
     #[tokio::test]
     async fn files_in_a_private_thread_are_read_only_for_a_message_written_there() {
         let (mock, api) = super::super::tests::mock().await;
+        // Not one of the public threads the mock already knows.
         mock.answer(
-            "GET /channels/300",
+            "GET /channels/310",
             200,
-            json!({"id": "300", "type": 12, "parent_id": "100"}),
+            json!({"id": "310", "type": 12, "parent_id": "100"}),
         );
         mock.answer(
-            "GET /channels/300/messages/201",
+            "GET /channels/310/messages/201",
             200,
-            json!({"id": "201", "channel_id": "300", "attachments": []}),
+            json!({"id": "201", "channel_id": "310", "attachments": []}),
         );
         let (c, s) = (
             super::super::tests::connection(),
@@ -418,7 +419,7 @@ mod tests {
         let mut op = Operation {
             op: "attachments".into(),
             channel: "100".into(),
-            thread: Some("300".into()),
+            thread: Some("310".into()),
             message: "201".into(),
             ..Operation::default()
         };

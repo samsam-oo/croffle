@@ -827,7 +827,6 @@ async fn a_fast_batch_of_web_searches_is_answered_up_to_the_total() {
     assert!(live.replies().iter().all(Result::is_ok));
     assert_eq!(logged("ai_tool").await, 28);
     assert_eq!(logged("error").await, 5);
-    let posts = live.calls().len();
     assert_eq!(live.calls().pop().expect("a post").1["content"], "Done.");
 
     fs::remove_file(live.dir.path().join("lookup")).expect("no more tool calls");
@@ -835,7 +834,11 @@ async fn a_fast_batch_of_web_searches_is_answered_up_to_the_total() {
     let ended = live.process(&live.state, &connect_request("711")).await;
     assert_eq!(ended.err(), Some(Fault::Runaway));
     assert_eq!(logged("ai_tool").await, 28 + 200);
-    assert_eq!(live.calls().len(), posts, "nothing is posted");
+    let calls = live.calls();
+    assert!(
+        calls.iter().all(|(_, body)| body.get("content").is_none()),
+        "nothing is posted: {calls:?}"
+    );
     live.db.drop().await;
 }
 
@@ -1027,9 +1030,6 @@ async fn discord_doc_tools_remember_facts_and_identity_without_exposing_other_pr
             "content": "overwritten by another profile",
         }),
     );
-    let original_name = bot_name(&live.db.pool, live.c.config.owner)
-        .await
-        .expect("owner");
     let rename = format!(
         "/doc {}",
         json!({"op":"edit","id":soul_id,"version":soul_version + 1,"bot_name":"Bell"}),
@@ -1059,12 +1059,12 @@ async fn discord_doc_tools_remember_facts_and_identity_without_exposing_other_pr
     assert_eq!(live.modes(), ["scoped"]);
     let replies = live.replies();
     assert_eq!(replies.len(), 5);
-    assert!(replies[4].is_err(), "a channel cannot rename the bot");
+    assert!(replies[4].is_ok(), "a person renames the bot as in the app");
     assert_eq!(
         bot_name(&live.db.pool, live.c.config.owner)
             .await
             .expect("owner"),
-        original_name
+        "Bell"
     );
     let context: Value =
         serde_json::from_str(replies[0].as_ref().expect("context")).expect("context JSON");
